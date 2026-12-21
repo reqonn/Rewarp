@@ -44,8 +44,8 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_NV12, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, IDXGIDevice, IDXGIFactory1, IDXGIOutput, IDXGIOutput1, IDXGIOutput5, IDXGIOutput6,
-    IDXGIOutputDuplication, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
+    CreateDXGIFactory1, IDXGIAdapter, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIOutput, IDXGIOutput1, IDXGIOutput5, IDXGIOutput6,
+    IDXGIOutputDuplication, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
 };
 use windows::Win32::Graphics::Gdi::{MonitorFromPoint, HMONITOR, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::Media::MediaFoundation::*;
@@ -171,7 +171,7 @@ impl GpuCapturePipeline {
             let _ = RoInitialize(RO_INIT_MULTITHREADED);
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             crate::mf::keep_running();
-            let (device, context) = gpu::create_device(None).ok()?;
+            let (device, context) = gpu::create_device(recording_card().as_ref()).ok()?;
             let dxgi_manager = gpu::share_with_media_foundation(&device).ok()?;
 
             let monitor = match source.window {
@@ -580,11 +580,21 @@ mod tests {
         let mut ring = CompressedRingBuffer::new(60, 1 << 30);
         ring.begin_stream(StreamFormat { width: pipe.width, height: pipe.height, fps: 60, codec: pipe.active_codec });
         let mut pace = crate::pace::Pacer::new(60);
-        let start = std::time::Instant::now();
+        let cpu = || {
+            use windows::Win32::Foundation::FILETIME;
+            use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+            let (mut a, mut b, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+            let _ = unsafe { GetProcessTimes(GetCurrentProcess(), &mut a, &mut b, &mut k, &mut u) };
+            let t = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32 | u64::from(f.dwLowDateTime)) as f64 / 1e7;
+            t(k) + t(u)
+        };
+        let (start, cpu_before) = (std::time::Instant::now(), cpu());
         while start.elapsed().as_secs_f32() < 3.0 {
             pipe.capture_and_encode_frame().into_iter().for_each(|p| ring.push(p));
             pace.wait();
         }
+        let cores = (cpu() - cpu_before) / start.elapsed().as_secs_f64();
+        println!("processor: {cores:.2} cores busy");
         let parts = ring.footage().parts(60);
         assert_eq!(parts.len(), 1);
         let f = parts[0].format;
@@ -596,6 +606,43 @@ mod tests {
         let _ = std::fs::remove_file(&out);
         println!("{shown} of {} frames play", parts[0].packets.len());
         assert!(fps > 50.0, "too slow: {fps:.1} fps");
+        assert!(shown + 3 >= parts[0].packets.len());
+    }
+
+/// The main card has no encoder but the processor's graphics have one: it
+    /// records there. Here forced onto Intel graphics next to NVIDIA.
+    /// `cargo test --lib other_card -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn records_on_the_other_card() {
+        use crate::ring_buffer::{CompressedRingBuffer, StreamFormat};
+        hardware::FORCE_CARD.with(|c| c.set(Some(gpu::INTEL)));
+        let Some(card) = recording_card() else {
+            println!("no Intel graphics here");
+            return;
+        };
+        println!("card: {}", from_wide_slice(&unsafe { card.GetDesc() }.unwrap().Description));
+        let hw = detect_hardware();
+        let cfg = AppConfig { codec: VideoCodec::H264, resolution: Resolution::P1080, fps: FrameRate::Fps60, ..AppConfig::default() };
+        let mut pipe = GpuCapturePipeline::open(&cfg, &hw, Source::default()).expect("pipeline on the other card");
+        let mut ring = CompressedRingBuffer::new(60, 1 << 30);
+        ring.begin_stream(StreamFormat { width: pipe.width, height: pipe.height, fps: 60, codec: pipe.active_codec });
+        let mut pace = crate::pace::Pacer::new(60);
+        let start = std::time::Instant::now();
+        while start.elapsed().as_secs_f32() < 3.0 {
+            pipe.capture_and_encode_frame().into_iter().for_each(|p| ring.push(p));
+            pace.wait();
+        }
+        let parts = ring.footage().parts(60);
+        let f = parts[0].format;
+        let fps = parts[0].packets.len() as f64 / start.elapsed().as_secs_f64();
+        println!("{}x{} {:?}: {fps:.1} fps", f.width, f.height, f.codec);
+        let out = std::env::temp_dir().join(format!("rewarp_other_card_{}.mp4", std::process::id()));
+        crate::remuxer::mux_packets_to_mp4(&out, &parts[0].packets, f.width, f.height, f.fps, f.codec, false).unwrap();
+        let shown = crate::player::count_frames_for_test(&out);
+        let _ = std::fs::remove_file(&out);
+        println!("{shown} of {} frames play", parts[0].packets.len());
+        assert!(fps > 55.0);
         assert!(shown + 3 >= parts[0].packets.len());
     }
 

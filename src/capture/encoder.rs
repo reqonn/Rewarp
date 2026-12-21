@@ -100,7 +100,7 @@ unsafe fn find_encoder(format: GUID, wanted: &Wanted) -> Option<(IMFTransform, S
     let mut found: Vec<(IMFActivate, String)> = encoders(format)
         .into_iter()
         .filter(|a| {
-            let card = a.GetUINT32(&MFT_ENUM_HARDWARE_VENDOR_ID_Attribute).unwrap_or(0);
+            let card = encoder_vendor(a);
             wanted.vendor_id == 0 || card == 0 || card == wanted.vendor_id
         })
         .map(|a| {
