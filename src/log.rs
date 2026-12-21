@@ -40,13 +40,13 @@ struct LogState {
 static LOG_STATE: OnceLock<Mutex<LogState>> = OnceLock::new();
 
 /// The day a log file is for, from its first line.
+/// The first dated line counts: logs of old versions start without dates.
 fn file_day(path: &Path) -> Option<String> {
     use std::io::Read;
-    let mut head = [0_u8; 10];
-    File::open(path).ok()?.read_exact(&mut head).ok()?;
-    let day = std::str::from_utf8(&head).ok()?;
-    let digits = day.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() });
-    digits.then(|| day.to_owned())
+    let mut head = Vec::new();
+    File::open(path).ok()?.take(256 * 1024).read_to_end(&mut head).ok()?;
+    let is_day = |d: &[u8]| d.len() == 10 && d.iter().enumerate().all(|(i, b)| if i == 4 || i == 7 { *b == b'-' } else { b.is_ascii_digit() });
+    head.split(|b| *b == b'\n').map(|line| &line[..line.len().min(10)]).find(|d| is_day(d)).map(|d| String::from_utf8_lossy(d).into_owned())
 }
 
 /// Renames a finished log to `rewarp-<day>.log` (or `-2`, `-3` … when the
@@ -100,7 +100,7 @@ fn prune(dir: &Path) {
 fn open_log_file(path: &Path, today: &str) -> (Option<File>, u64) {
     let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     // Another program writing the same log may have done this already.
-    if size >= MAX_LOG_BYTES || (size > 0 && file_day(path).is_some_and(|d| d != today)) {
+    if size >= MAX_LOG_BYTES || (size > 0 && file_day(path).as_deref() != Some(today)) {
         retire(path);
         if let Some(dir) = path.parent() {
             prune(dir);
@@ -318,6 +318,9 @@ mod tests {
         drop(super::open_log_file(&log, "2026-12-20"));
         assert!(dir.join("rewarp-2026-12-19-2.log").exists(), "the same day again");
         assert_eq!(super::old_logs(&dir).len(), 2);
+        std::fs::write(&log, "[1797780671][INFO][daemon] from an old version\n2026-12-20 08:00:00 INFO  app      [start] three\n").unwrap();
+        drop(super::open_log_file(&log, "2026-12-21"));
+        assert!(dir.join("rewarp-2026-12-20.log").exists(), "an old log starts without a date");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
