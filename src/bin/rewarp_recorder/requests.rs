@@ -56,6 +56,11 @@ fn answer(req: IpcRequest, core: &Core, stop: &Arc<AtomicBool>) -> Answer {
                 g.preferred_game = game;
                 PREFERRED_GAME_CHANGED.store(true, Ordering::Release);
             }
+            // Choosing a game means recording it, not the whole screen.
+            if g.preferred_game.is_some() && g.records_desktop() {
+                drop(g);
+                return settings::set_source(core, None);
+            }
             done(&mut g, None)
         }
         IpcRequest::ToggleRecording => {

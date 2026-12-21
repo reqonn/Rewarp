@@ -8,6 +8,9 @@ pub(super) struct PacketSink {
     pub(super) format: Option<StreamFormat>,
     pub(super) recording_spooler: Option<RecordingSpooler>,
     pub(super) keep_replay: bool,
+    /// The user chose another source: the next video replaces the footage so far
+    /// instead of following it.
+    pub(super) start_fresh: bool,
     pub(super) ring_buffer_bytes: Arc<AtomicU64>,
     pub(super) recording_active: Arc<AtomicBool>,
     pub(super) recording_started_at_secs: Arc<AtomicU64>,
@@ -38,8 +41,8 @@ pub(super) struct DaemonCore {
     /// Bookmarks, newest last: when the key was pressed and how far before
     /// that the mark goes (capture clock, 100 ns).
     pub(super) bookmarks: VecDeque<(i64, i64)>,
-    /// The game recorded last, also after it was closed.
-    pub(super) last_captured_game: Option<String>,
+    /// What was recorded last, also after it was closed: a game or "Desktop".
+    pub(super) last_recorded: Option<String>,
     pub(super) manual_source: Option<String>,
     /// Game pinned by the user for capture (session only).
     pub(super) preferred_game: Option<String>,
@@ -143,6 +146,7 @@ impl DaemonCore {
             format: None,
             recording_spooler: None,
             keep_replay: config.replay_on,
+            start_fresh: false,
             ring_buffer_bytes: ring_buffer_bytes.clone(),
             recording_active: recording_active.clone(),
             recording_started_at_secs: recording_started_at_secs.clone(),
@@ -163,7 +167,7 @@ impl DaemonCore {
             active_hwnd: initial_game.as_ref().map(|g| g.hwnd),
             profile_game: None,
             bookmarks: VecDeque::new(),
-            last_captured_game: None,
+            last_recorded: None,
             manual_source: initial_manual,
             preferred_game: None,
             running_games: Vec::new(),
@@ -225,16 +229,31 @@ impl DaemonCore {
         self.recent_events.truncate(12);
     }
 
+    pub(super) fn records_desktop(&self) -> bool {
+        self.manual_source.as_deref() == Some("Desktop")
+    }
+
+    /// The game that is recorded. None while the desktop is, also when a game
+    /// runs there.
+    pub(super) fn recorded_game(&self) -> Option<&str> {
+        self.active_game.as_deref().filter(|_| !self.records_desktop())
+    }
+
+    /// Name of what is recorded: the game or "Desktop".
+    pub(super) fn source_name(&self) -> Option<&str> {
+        self.recorded_game().or(self.manual_source.as_deref())
+    }
+
     /// The settings to capture with right now: the config with the running
     /// game's own settings on top.
     pub(super) fn live_config(&mut self) -> AppConfig {
         if !self.recording_active.load(Ordering::Relaxed) {
-            self.profile_game = self.active_game.clone();
+            self.profile_game = self.recorded_game().map(str::to_owned);
         }
         let mut cfg = effective_config(&self.config, self.profile_game.as_deref(), &self.hardware);
         // Of the desktop you want to hear everything: no tracks split off for
         // chat or music, only the microphone apart.
-        if self.active_game.is_none() && self.manual_source.as_deref() == Some("Desktop") {
+        if self.records_desktop() {
             cfg.voice_track_enabled = false;
             cfg.music_track_enabled = false;
         }
@@ -299,7 +318,7 @@ impl DaemonCore {
             hardware: self.hardware.clone(),
             replay_on: self.config.replay_on,
             capture_active: self.capture_active,
-            active_game: self.active_game.clone(),
+            active_game: self.recorded_game().map(str::to_owned),
             manual_source: self.manual_source.clone(),
             running_games: self.running_games.clone(),
             preferred_game: self.preferred_game.clone(),

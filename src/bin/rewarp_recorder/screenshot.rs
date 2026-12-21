@@ -28,13 +28,8 @@ pub(super) fn take_screenshot(core: &Arc<Mutex<DaemonCore>>) -> std::sync::mpsc:
         }
         let _busy = BusyGuard;
         let Some((game, hwnd, clips_folder, capturing)) = core.lock().ok().map(|g| {
-            let desktop = g.manual_source.as_deref() == Some("Desktop");
-            let game = if desktop {
-                "Desktop".to_owned()
-            } else {
-                g.active_game.clone().unwrap_or_else(|| "Desktop".to_owned())
-            };
-            let hwnd = if desktop { None } else { g.active_hwnd };
+            let game = g.recorded_game().unwrap_or("Desktop").to_owned();
+            let hwnd = g.active_hwnd.filter(|_| !g.records_desktop());
             (game, hwnd, g.config.clips_folder.clone(), g.capture_active)
         }) else {
             let _ = done_tx.send(Err("The recorder had a problem".to_owned()));

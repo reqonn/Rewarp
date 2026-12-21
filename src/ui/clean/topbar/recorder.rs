@@ -86,7 +86,9 @@ pub(super) fn recorder_popout(ctx: &egui::Context, state: &mut RewarpUiState, an
         let box_resp = ui.interact(bx, id.with("status"), Sense::click());
         ui.painter().rect_filled(bx, Rounding::same(radius::SM), if box_resp.hovered() { color::SURFACE } else { color::INSET });
         let game = state.snapshot.active_game.clone();
+        let desktop = state.snapshot.manual_source.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("Desktop"));
         let (title, sub) = match &game {
+            None if desktop => (tr_ui("Capturing desktop").to_owned(), tr_ui("Ready. Press your clip key any time.").to_owned()),
             Some(g) => (g.clone(), tr_ui("Ready. Press your clip key any time.").to_owned()),
             None => (
                 tr_ui("No game detected").to_owned(),
@@ -98,22 +100,17 @@ pub(super) fn recorder_popout(ctx: &egui::Context, state: &mut RewarpUiState, an
             let r = Rect::from_center_size(icon_c, Vec2::splat(20.0));
             paint_game_badge(ui, state, r, g, color::TEXT_DIM);
         } else {
-            icons::paint(ui.painter(), icon_c, icons::GAMES, 18.0, color::TEXT_DIM);
+            icons::paint(ui.painter(), icon_c, if desktop { icons::DESKTOP } else { icons::GAMES }, 18.0, color::TEXT_DIM);
         }
-        ui.painter().text(Pos2::new(bx.center().x, bx.top() + 42.0), Align2::CENTER_CENTER, title, text::label(), if game.is_some() { color::TEXT } else { color::TEXT_MUTED });
+        ui.painter().text(Pos2::new(bx.center().x, bx.top() + 42.0), Align2::CENTER_CENTER, title, text::label(), if game.is_some() || desktop { color::TEXT } else { color::TEXT_MUTED });
         ui.painter().text(Pos2::new(bx.center().x, bx.top() + 59.0), Align2::CENTER_CENTER, sub, text::caption(), color::TEXT_DIM);
-        if box_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && game.is_none() {
+        if box_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && game.is_none() && !desktop {
             go_settings = Some(SettingsCategory::Detection);
         }
         ui.add_space(space::XS);
 
         game_picker(ui, state, now_secs);
 
-        let desktop = state
-            .snapshot
-            .manual_source
-            .as_deref()
-            .is_some_and(|m| m.eq_ignore_ascii_case("Desktop"));
         let src = if desktop { tr_ui("Desktop") } else { tr_ui("Game") };
         if popout_row(ui, icons::DESKTOP, "Capture source", src, Some(icons::SETTINGS))
             .on_hover_text(tr_ui("Switch between recording the game and the whole screen"))

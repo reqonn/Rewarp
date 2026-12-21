@@ -67,15 +67,15 @@ impl Status {
         let language = cfg.language;
         let tr = |t| rewarp::i18n::tr(language, t);
         let recording = g.recording_active.load(Ordering::Relaxed);
-        let desktop = g.manual_source.as_deref() == Some("Desktop");
+        let desktop = g.records_desktop();
         let (text, light) = if recording {
             let start = g.recording_started_at_secs.load(Ordering::Relaxed) as i64;
             let secs = (unix_now_secs() - start).max(0);
             (format!("{} {:02}:{:02}", tr("Recording"), secs / 60, secs % 60), color::RECORD)
         } else if !cfg.replay_on {
             (tr("Replay is off").to_owned(), color::WARNING)
-        } else if let Some(game) = &g.active_game {
-            (game.clone(), color::ACCENT_DEFAULT)
+        } else if let Some(game) = g.recorded_game() {
+            (game.to_owned(), color::ACCENT_DEFAULT)
         } else if desktop {
             (tr("Capturing desktop").to_owned(), color::ACCENT_DEFAULT)
         } else {

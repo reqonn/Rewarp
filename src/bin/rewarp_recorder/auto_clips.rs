@@ -37,7 +37,7 @@ struct Wanted {
 fn wanted(core: &Arc<Mutex<DaemonCore>>) -> Option<Wanted> {
     let g = core.lock().ok()?;
     let c = &g.config;
-    let game = g.active_game.as_deref();
+    let game = g.recorded_game();
     let tail = game.and_then(|n| c.profile(n)).and_then(|p| p.post_buffer).unwrap_or(c.clip_post_buffer_secs);
     Some(Wanted {
         on: c.auto_clips,

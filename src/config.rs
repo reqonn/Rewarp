@@ -54,7 +54,6 @@ pub struct AppConfig {
     pub rate_control: RateControl,
     pub cqp_qp: u32,
     pub bitrate_mbps: u32,
-    pub gop_secs: u32,
     pub container: ContainerFormat,
 
     pub game_audio_device: String,
@@ -182,7 +181,6 @@ impl Default for AppConfig {
             rate_control: RateControl::Cqp,
             cqp_qp: 19,
             bitrate_mbps: 30,
-            gop_secs: 2,
             container: ContainerFormat::Mp4,
             game_audio_device: "Default System Output".to_owned(),
             game_audio_volume: 100,

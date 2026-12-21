@@ -113,7 +113,6 @@ pub(super) fn run_foreground_poll_loop(core: &Arc<Mutex<DaemonCore>>, stop: &Ato
                     .map(|t| t.elapsed() < Duration::from_secs(2))
                     .unwrap_or(false);
                 if let Ok(mut g) = core.lock() {
-                    g.last_captured_game = Some(dg.display_name.clone());
                     g.active_game = Some(dg.display_name);
                     g.active_hwnd = Some(dg.hwnd);
                     if newly_detected

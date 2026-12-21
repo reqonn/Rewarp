@@ -73,12 +73,9 @@ pub(super) fn toggle_recording_now(core: &Arc<Mutex<DaemonCore>>) -> Result<Stri
         return Ok("Stopping recording...".to_owned());
     }
 
-    let target = if let Some(game) = &g.active_game {
-        (game.clone(), false)
-    } else if let Some(src) = &g.manual_source {
-        (src.clone(), false)
-    } else {
-        ("Desktop".to_owned(), true)
+    let target = match g.source_name() {
+        Some(name) => (name.to_owned(), false),
+        None => ("Desktop".to_owned(), true),
     };
 
     let clips_dir = PathBuf::from(&g.config.clips_folder);

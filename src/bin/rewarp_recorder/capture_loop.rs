@@ -21,6 +21,9 @@ fn run_packet_sink(sink: &Mutex<PacketSink>, packets: &Receiver<SinkMsg>) {
         match msg {
             SinkMsg::Stream(format) => {
                 sink.format = Some(format);
+                if std::mem::take(&mut sink.start_fresh) {
+                    sink.ring_buffer.clear();
+                }
                 sink.ring_buffer.begin_stream(format);
                 if let Some(spooler) = &sink.recording_spooler {
                     spooler.begin_stream(format);
@@ -62,10 +65,13 @@ impl Live {
             _ => core.lock().ok(),
         };
         let Some(mut g) = guard else { return false };
-        let desktop = g.manual_source.as_deref() == Some("Desktop");
+        let desktop = g.records_desktop();
         let wanted = g.config.replay_on || g.recording_active.load(Ordering::Relaxed);
         let capturing = wanted && (g.active_game.is_some() || desktop);
         g.capture_active = capturing;
+        if capturing && g.last_recorded.as_deref() != g.source_name() {
+            g.last_recorded = g.source_name().map(str::to_owned);
+        }
         *live = Some(Self {
             cfg: g.live_config(),
             hardware: g.hardware.clone(),
@@ -83,7 +89,7 @@ struct OpenedFor {
     resolution: rewarp::config::Resolution,
     fps: rewarp::config::FrameRate,
     codec: VideoCodec,
-    rate: (rewarp::config::RateControl, u32, u32, u32),
+    rate: (rewarp::config::RateControl, u32, u32),
     encoder: EncoderPreference,
     sharpen: rewarp::config::SharpenLevel,
     window: Option<isize>,
@@ -99,7 +105,7 @@ impl OpenedFor {
             resolution: cfg.resolution,
             fps: cfg.fps,
             codec: cfg.codec,
-            rate: (cfg.rate_control, cfg.cqp_qp, cfg.bitrate_mbps, cfg.gop_secs),
+            rate: (cfg.rate_control, cfg.cqp_qp, cfg.bitrate_mbps),
             encoder: cfg.encoder_preference,
             sharpen: cfg.capture_sharpen,
             window: live.window,

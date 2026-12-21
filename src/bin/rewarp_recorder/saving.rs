@@ -92,7 +92,7 @@ struct ClipInfo<'a> {
 
 impl DaemonCore {
     pub(super) fn has_capture_source(&self) -> bool {
-        self.active_game.is_some() || self.manual_source.as_deref() == Some("Desktop")
+        self.active_game.is_some() || self.records_desktop()
     }
 
     /// Whether the replay buffer holds something from just now, also when
@@ -115,11 +115,10 @@ pub(super) fn save_clip_named(core: &Arc<Mutex<DaemonCore>>, title: Option<Strin
             return Err("No capture source active — launch a game or select Desktop.".to_owned());
         }
         let game = guard
-            .active_game
-            .clone()
-            .or_else(|| guard.manual_source.clone())
-            .or_else(|| guard.last_captured_game.clone())
-            .unwrap_or_else(|| "Desktop".to_owned());
+            .source_name()
+            .or(guard.last_recorded.as_deref())
+            .unwrap_or("Desktop")
+            .to_owned();
         (guard.packet_sink.clone(), guard.live_config(), game)
     };
 

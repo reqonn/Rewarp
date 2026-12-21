@@ -11,6 +11,9 @@ pub(super) fn set_source(core: &Core, source: Option<String>) -> Answer {
         // Another picture would not fit into the running recording.
         let recording = stop_recording_locked(&mut g);
         g.manual_source = source;
+        if let Ok(mut sink) = g.packet_sink.lock() {
+            sink.start_fresh = true;
+        }
         recording
     };
     finish_recording(core, recording);

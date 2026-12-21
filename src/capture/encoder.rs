@@ -293,6 +293,10 @@ pub(super) fn scaled_cqp_cap_bps(w: u32, h: u32, fps: u32, cfg_mbps: u32) -> u32
     mbps.max(cfg_mbps.clamp(20, 180)) * 1_000_000
 }
 
+/// A clip starts on a key frame, so this is how much longer than asked for it
+/// can get.
+const KEYFRAME_SECS: u32 = 1;
+
 /// Everything about quality. An encoder says no to what it does not know.
 pub(super) unsafe fn set_quality(mft: &IMFTransform, wanted: &Wanted, full_range: bool) {
     let Ok(api) = mft.cast::<ICodecAPI>() else { return };
@@ -310,7 +314,7 @@ pub(super) unsafe fn set_quality(mft: &IMFTransform, wanted: &Wanted, full_range
         set(&CODECAPI_AVEncCommonMaxBitRate, VARIANT::from(bits));
         set(&CODECAPI_AVEncCommonBufferSize, VARIANT::from(bits / 2));
     }
-    set(&CODECAPI_AVEncMPVGOPSize, VARIANT::from((fps * wanted.cfg.gop_secs.max(1)).max(15)));
+    set(&CODECAPI_AVEncMPVGOPSize, VARIANT::from((fps * KEYFRAME_SECS).max(15)));
     set(&CODECAPI_AVLowLatencyMode, VARIANT::from(fps < 100));
     set(&CODECAPI_AVEncMPVDefaultBPictureCount, VARIANT::from(0_u32));
     set(&CODECAPI_AVEncH264CABACEnable, VARIANT::from(true));
