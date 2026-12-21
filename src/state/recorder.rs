@@ -19,6 +19,9 @@ impl RewarpUiState {
         } else if snap.auto_close_ui_counter < self.last_seen_auto_close_counter {
             self.last_seen_auto_close_counter = snap.auto_close_ui_counter;
         }
+        if crate::dev::demo::fill(&mut snap, &mut self.snapshot.clips) {
+            self.clips_rev = self.clips_rev.wrapping_add(1);
+        }
         let preserve_cfg = self.pending_config_update.is_some();
         let local_cfg = if preserve_cfg {
             Some(self.snapshot.config.clone())
@@ -105,6 +108,10 @@ impl RewarpUiState {
                 | IpcRequest::DeleteClip { .. }
         ) {
             self.clips_rev = self.clips_rev.wrapping_add(1);
+        }
+        // A made-up library only changes in the window, never in the recorder.
+        if crate::dev::demo::get().is_some() && !req.is_question() {
+            return;
         }
         self.send_async(req);
     }

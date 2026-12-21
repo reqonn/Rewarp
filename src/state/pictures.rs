@@ -116,7 +116,7 @@ pub(super) fn enqueue_game_icon(game_name: String, tx: mpsc::Sender<(String, Opt
         let (q_tx, q_rx) = mpsc::channel::<GameIconJob>();
         thread::spawn(move || {
             while let Ok((name, reply_tx)) = q_rx.recv() {
-                let img = resolve_local_icon(&name).and_then(|p| load_color_image_from_disk(&p));
+                let img = crate::dev::demo::icon(&name).or_else(|| resolve_local_icon(&name)).and_then(|p| load_color_image_from_disk(&p));
                 let _ = reply_tx.send((name, img));
             }
         });
