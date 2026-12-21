@@ -100,7 +100,8 @@ pub fn detect_hardware() -> HardwareInfo {
     let _com = crate::mf::Com::start();
     crate::mf::keep_running();
     let mut info = HardwareInfo {
-        supports_hevc: !encoders(MFVideoFormat_HEVC).is_empty(),
+        // Without a decoder (no HEVC Video Extensions) the clips would not play.
+        supports_hevc: !encoders(MFVideoFormat_HEVC).is_empty() && has_decoder(MFVideoFormat_HEVC),
         // Useless without a way to play it.
         supports_av1: !encoders(MFVideoFormat_AV1).is_empty() && has_decoder(MFVideoFormat_AV1),
         supports_h264: !encoders(MFVideoFormat_H264).is_empty(),

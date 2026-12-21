@@ -1,0 +1,4 @@
+# Link the C runtime into the programs: a fresh Windows does not have
+# vcruntime140.dll, and without it Rewarp and Setup would not even start.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

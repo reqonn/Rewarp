@@ -1,7 +1,8 @@
 //! Rewarp Setup: one small window that installs or updates Rewarp. The work is
 //! done in `install.rs`. `--uninstall` shows the one that removes it.
 //! With `--quiet` either happens without a window. With `--dir`, which is how
-//! Rewarp updates itself, it starts at once and closes by itself.
+//! Rewarp updates itself, it starts at once and closes by itself. `--portable`
+//! keeps the settings in the app folder and makes no shortcuts.
 
 #![windows_subsystem = "windows"]
 
@@ -20,6 +21,7 @@ use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{close_button_at, icons, Button, Toggle};
 use rewarp::win_ffi::{apply_win11_rounded_corners_to_active_window, pick_install_folder_dialog};
 
+mod checks;
 mod install;
 
 use install::Target;
@@ -59,6 +61,8 @@ struct Setup {
     logo: egui::TextureHandle,
     rounded: bool,
     script: Script,
+    /// What the check of this PC found; it runs while the window is up.
+    pc: checks::PcCheck,
 }
 
 impl Setup {
@@ -70,7 +74,7 @@ impl Setup {
         });
         let logo = rewarp::app_icon::render_icon_rgba(192);
         let logo = egui::ColorImage::from_rgba_unmultiplied([192, 192], &logo);
-        let target = install::find_target();
+        let target = with_options(install::find_target());
         let mut setup = Self {
             job,
             update: target.exists(),
@@ -82,9 +86,12 @@ impl Setup {
             logo: ctx.load_texture("logo", logo, egui::TextureOptions::LINEAR),
             rounded: false,
             script: Script::default(),
+            pc: checks::PcCheck::default(),
         };
         if setup.by_itself {
             setup.start(ctx);
+        } else if job == Job::Install {
+            setup.pc = checks::PcCheck::start(ctx, setup.clips.clone());
         }
         setup
     }
@@ -110,6 +117,8 @@ impl Setup {
     fn ready(&mut self, ui: &mut Ui) {
         let update = self.target.exists();
         title(ui, if update { "Update Rewarp" } else { "Install Rewarp" }, concat!("Version ", env!("CARGO_PKG_VERSION")));
+        self.pc.show(ui);
+        ui.add_space(space::SM);
 
         row(ui, |ui| {
             ui.label(icons::text(icons::FOLDER, 18.0, color::TEXT_MUTED));
@@ -132,12 +141,10 @@ impl Setup {
                 });
             });
         });
-        ui.add_space(space::SM);
-        let what = "Keeps the settings in this folder too. No shortcuts.";
-        switch_row(ui, "Portable", what, &mut self.target.portable);
 
         let label = if update { "Update" } else { "Install" };
-        if bottom(ui, |ui| ui.add(Button::accent(label).full_width()).clicked()) {
+        let button = if self.pc.blocks() { Button::secondary("Install anyway") } else { Button::accent(label) };
+        if bottom(ui, |ui| ui.add(button.full_width()).clicked()) {
             self.start(&ui.ctx().clone());
         }
     }
@@ -298,6 +305,15 @@ impl eframe::App for Setup {
     }
 }
 
+/// `--portable`: settings in the app folder and no shortcuts, for a USB
+/// stick. Few need it, so it is not a switch in the window.
+fn with_options(mut target: Target) -> Target {
+    if std::env::args().skip(1).any(|a| a.eq_ignore_ascii_case("--portable")) {
+        target.portable = true;
+    }
+    target
+}
+
 fn main() -> eframe::Result<()> {
     rewarp::win_ffi::harden_dll_search_order();
     let asked = |names: &[&str]| std::env::args().skip(1).any(|a| names.iter().any(|n| a.eq_ignore_ascii_case(n)));
@@ -305,7 +321,7 @@ fn main() -> eframe::Result<()> {
     if asked(&["--silent", "--quiet", "/S"]) {
         let progress = AtomicU32::new(0);
         let done = match job {
-            Job::Install => install::install(&install::find_target(), &progress, false),
+            Job::Install => install::install(&with_options(install::find_target()), &progress, false),
             Job::Remove => install::uninstall(true, &progress),
         };
         if done.is_err() {
