@@ -92,7 +92,7 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now:
             let gone = "Your user name and clip names are left out.";
             ui.label(RichText::new(tr_ui(gone)).font(text::caption()).color(color::TEXT_MUTED));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add(Button::secondary(tr_ui("Preview")).small()).clicked() {
+                if ui.add(Button::secondary(tr_ui("View log")).small()).clicked() {
                     show_what_is_sent();
                 }
             });

@@ -184,6 +184,25 @@ fn replace_ignoring_case(text: &str, word: &str, instead: &str) -> String {
     out
 }
 
+/// A random id made once on this PC. It says nothing about the PC or who
+/// uses it; it only lets the bot put reports from one PC in one thread.
+fn pc_id() -> String {
+    use windows::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
+    let file = crate::config::AppConfig::app_data_dir().join("report_id");
+    let known = std::fs::read_to_string(&file).unwrap_or_default().trim().to_owned();
+    if known.len() == 32 && known.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return known;
+    }
+    let mut bytes = [0_u8; 16];
+    // SAFETY: fills the buffer it is given.
+    if unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.is_err() {
+        return String::new();
+    }
+    let id = hex(&bytes);
+    let _ = std::fs::write(&file, &id);
+    id
+}
+
 fn sha256(data: &[u8]) -> [u8; 32] {
     use windows::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE};
     let mut hash = [0_u8; 32];
@@ -237,6 +256,7 @@ pub fn send(report: &Prepared, note: &str, crash: bool) -> Result<(), String> {
         "log": report.log,
         "stamp": stamp,
         "nonce": nonce.to_string(),
+        "pc": pc_id(),
     });
     let file = std::env::temp_dir().join(format!("rewarp-report-{}.json", std::process::id()));
     std::fs::write(&file, body.to_string()).map_err(|e| format!("report file: {e}"))?;
@@ -318,7 +338,7 @@ mod tests {
     fn the_bot_takes_a_report() {
         let report = prepare();
         let t = std::time::Instant::now();
-        let sent = send(&report, "Testing the new report layout.", false);
+        let sent = send(&report, "Testing reports from one PC going into one thread.", false);
         let said = std::fs::read_to_string(std::env::temp_dir().join("rewarp.log")).unwrap_or_default();
         let last = said.lines().rev().find(|l| l.contains("[report]")).unwrap_or("").to_owned();
         println!("{sent:?} in {:?}; {last}", t.elapsed());
