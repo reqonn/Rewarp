@@ -54,6 +54,10 @@ pub(super) fn update(core: &Core, mut new: AppConfig) -> Answer {
     rewarp::mic_fx::set_mic_on(new.mic_enabled);
     rewarp::audio::set_sounds(&new);
     let old = std::mem::replace(&mut g.config, new.clone());
+    let changed = rewarp::report::settings_changes(&old, &new);
+    if !changed.is_empty() {
+        rewarp::log::info("settings", &changed);
+    }
 
     if new.real_files && !old.real_files {
         // Once; from now on moves and renames keep the files in step.

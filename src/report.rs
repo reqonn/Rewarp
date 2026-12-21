@@ -13,8 +13,9 @@ use serde_json::json;
 const REPORT_URL: &str = "https://bot-production-4779a9a1.up.railway.app/report";
 /// Leading zero bits of the proof; the bot asks for the same.
 const DIFFICULTY: u32 = 20;
-/// What is sent at most: the end of the log, where the problem is.
-const MOST_LOG: usize = 900_000;
+/// What is sent at most: the newest part of the last week of logs. The bot
+/// takes up to 7 MB.
+const MOST_LOG: usize = 6_500_000;
 pub const MOST_NOTE: usize = 1_000;
 const NO_WINDOW: u32 = 0x0800_0000;
 
@@ -30,16 +31,85 @@ pub struct Prepared {
 /// UI thread.
 pub fn prepare() -> Prepared {
     let dir = crate::log::log_dir();
-    let read = |name: &str| std::fs::read(dir.join(name)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-    let (old, now) = (read("rewarp.old.log"), read("rewarp.log"));
-    let whole = if now.len() < MOST_LOG { format!("{old}{now}") } else { now };
-    let log = scrub(tail(&whole, MOST_LOG), &private_words());
-    let graphics = log
-        .lines()
-        .rev()
-        .find_map(|l| l.split_once("[hardware] ").map(|(_, rest)| rest.split(" (").next().unwrap_or(rest).to_owned()))
-        .unwrap_or_default();
-    Prepared { log, windows: crate::log::windows_name(), graphics }
+    let week = std::time::Duration::from_secs(crate::log::KEEP_DAYS * 24 * 3600);
+    let mut files: Vec<_> = crate::log::old_logs(&dir)
+        .into_iter()
+        .filter(|(_, at, _)| at.elapsed().map_or(true, |age| age <= week))
+        .map(|(path, _, _)| path)
+        .collect();
+    files.push(crate::log::log_path());
+    let mut whole = String::new();
+    for file in files {
+        if let Ok(bytes) = std::fs::read(file) {
+            whole.push_str(&String::from_utf8_lossy(&bytes));
+        }
+    }
+    let private = private_words();
+    let log = scrub(tail(&whole, MOST_LOG), &private);
+    let graphics = graphics_in(&log);
+    let windows = crate::log::windows_name();
+    let head = scrub(&summary(&windows, &graphics, &log), &private);
+    Prepared { log: format!("{head}\n{log}"), windows, graphics }
+}
+
+/// The graphics card the recorder found, else the one the player uses.
+fn graphics_in(log: &str) -> String {
+    let lines = || log.lines().rev();
+    let hardware = lines().find_map(|l| l.split_once("[hardware] ").map(|(_, rest)| rest.split(" (").next().unwrap_or(rest).to_owned()));
+    let player = || lines().find_map(|l| l.split_once("renderer=").map(|(_, rest)| rest.split(&['/', ','][..]).next().unwrap_or(rest).to_owned()));
+    hardware.or_else(player).unwrap_or_default()
+}
+
+/// What a report starts with: this PC, the settings, the clips, and which
+/// days the log covers.
+fn summary(windows: &str, graphics: &str, log: &str) -> String {
+    let config = crate::config::AppConfig::load_from_dir(&crate::config::AppConfig::app_data_dir());
+    let clips = Path::new(&config.clips_folder);
+    let free = crate::library::free_disk_space_bytes(clips).map_or("unknown".to_owned(), |b| format!("{:.0} GB", b as f64 / 1e9));
+    let drive = config.clips_folder.chars().take(2).collect::<String>();
+    let days = |mut lines: Box<dyn Iterator<Item = &str> + '_>| lines.find(|l| l.len() > 10 && l.as_bytes()[4] == b'-').map(|l| l[..10].to_owned());
+    let first = days(Box::new(log.lines())).unwrap_or_default();
+    let last = days(Box::new(log.lines().rev())).unwrap_or_default();
+    let crashes = log.lines().filter(|l| l.contains("PANIC")).count();
+    let problems = log.lines().filter(|l| l.contains(" ERROR ") || l.contains(" WARN ")).count();
+    [
+        format!("Rewarp {} report, made {}", env!("CARGO_PKG_VERSION"), crate::log::now_text()),
+        format!("Windows: {windows}"),
+        format!("Graphics: {graphics}"),
+        format!("Clips folder: on {drive}, {free} free"),
+        format!("Log: {first} to {last}, {problems} warnings or errors, {crashes} crashes"),
+        format!("Settings: {}", settings(&config)),
+        "-".repeat(72),
+    ]
+    .join("\n")
+}
+
+/// The settings as one line, without folders, device names and other things
+/// that say who somebody is.
+pub fn settings(config: &crate::config::AppConfig) -> String {
+    let Ok(serde_json::Value::Object(mut all)) = serde_json::to_value(config) else { return String::new() };
+    let private = ["clips_folder", "library_folders", "trashed_folders", "game_audio_device", "mic_device", "desktop_monitor", "discord_app_id"];
+    for key in private {
+        if let Some(value) = all.get_mut(key) {
+            let set = !(value.is_null() || value.as_str() == Some("") || value.as_array().is_some_and(Vec::is_empty));
+            *value = serde_json::Value::from(if set { "set" } else { "default" });
+        }
+    }
+    for key in ["window_width", "window_height", "window_x", "window_y", "last_tab"] {
+        all.remove(key);
+    }
+    serde_json::Value::Object(all).to_string()
+}
+
+/// What changed between two settings, like `fps: 60 -> 120`.
+pub fn settings_changes(old: &crate::config::AppConfig, new: &crate::config::AppConfig) -> String {
+    let parse = |c| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&settings(c)).unwrap_or_default();
+    let (old, new) = (parse(old), parse(new));
+    new.iter()
+        .filter(|(key, value)| old.get(*key) != Some(*value))
+        .map(|(key, value)| format!("{key}: {} -> {value}", old.get(key).map_or("none".to_owned(), ToString::to_string)))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The last `most` bytes, from the start of a line.
@@ -231,15 +301,24 @@ mod tests {
         assert_eq!(zero_bits(&[0, 0x1f]), 11);
     }
 
-    /// Sends a made-up report to the bot. It answers 503 while no channel is
-    /// set, which still shows the report was taken.
+    /// What this PC would send: the start, its size, and nothing private.
+    #[test]
+    #[ignore]
+    fn what_this_pc_sends() {
+        let report = prepare();
+        report.log.lines().take(7).for_each(|l| println!("{}", &l[..l.len().min(400)]));
+        println!("{} lines, {} KB; graphics: {}", report.log.lines().count(), report.log.len() / 1024, report.graphics);
+        let name = std::env::var("USERNAME").unwrap().to_lowercase();
+        assert!(!report.log.to_lowercase().contains(&name));
+    }
+
+    /// Sends what this PC would send, as a test.
     #[test]
     #[ignore]
     fn the_bot_takes_a_report() {
-        let log = "2026-12-21 21:00:00 INFO  app      [start] a test report, please ignore\n".to_owned();
-        let report = Prepared { log, windows: "Windows 11 test".into(), graphics: "test".into() };
+        let report = prepare();
         let t = std::time::Instant::now();
-        let sent = send(&report, "test", false);
+        let sent = send(&report, "A test from the new build.", false);
         let said = std::fs::read_to_string(std::env::temp_dir().join("rewarp.log")).unwrap_or_default();
         let last = said.lines().rev().find(|l| l.contains("[report]")).unwrap_or("").to_owned();
         println!("{sent:?} in {:?}; {last}", t.elapsed());

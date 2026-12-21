@@ -589,7 +589,7 @@ pub(super) static TEXTS: &[(&str, &str, &str)] = &[
     ("Send them to us when something goes wrong.", "Schick sie uns, wenn etwas nicht klappt.", "Στείλε τα σε εμάς όταν κάτι πάει στραβά."),
     ("Send", "Senden", "Αποστολή"),
     ("Sending…", "Wird gesendet…", "Αποστολή…"),
-    ("Send logs", "Protokolle senden", "Αποστολή καταγραφών"),
+    ("Report a problem", "Problem melden", "Αναφορά προβλήματος"),
     ("Rewarp closed unexpectedly", "Rewarp wurde unerwartet beendet", "Το Rewarp έκλεισε απροσδόκητα"),
     ("Sorry about that. Your log can help us fix it.", "Das tut uns leid. Dein Protokoll hilft uns, es zu beheben.", "Λυπούμαστε γι' αυτό. Η καταγραφή σου μας βοηθά να το διορθώσουμε."),
     ("Tell us what went wrong and we'll take a look.", "Sag uns, was schiefging, und wir sehen es uns an.", "Πες μας τι πήγε στραβά και θα το κοιτάξουμε."),

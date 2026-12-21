@@ -173,7 +173,11 @@ pub(super) fn save_clip_immediate(core: &Arc<Mutex<DaemonCore>>) -> Result<(), S
                 separate_audio: cfg.separate_audio_tracks,
                 created_unix,
             };
+            let took = Instant::now();
             let res = finalize_to_library(&core_bg, &part, &info);
+            let mb = std::fs::metadata(&path).map_or(0.0, |m| m.len() as f64 / 1e6);
+            let how = if res.is_ok() { "saved" } else { "not saved" };
+            rewarp::log::info("save", &format!("clip {how} in {} ms, {:.1} s, {mb:.1} MB", took.elapsed().as_millis(), part.secs()));
             if let Ok(mut g) = core_bg.lock() {
                 match res {
                     Ok(()) => g.push_event(format!("Saved clip: {title}")),

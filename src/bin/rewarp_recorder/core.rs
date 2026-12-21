@@ -101,6 +101,7 @@ impl DaemonCore {
         ));
         apply_cached_encode_budget(&mut hardware, &mut config);
         sanitize_config_for_hardware(&mut config, &hardware);
+        rewarp::log::info("settings", &rewarp::report::settings(&config));
         let (library, library_notice) = open_library(&app_dir);
         // Spools left by a recording that never finished: ones with their
         // details file are recovered into clips right after start-up

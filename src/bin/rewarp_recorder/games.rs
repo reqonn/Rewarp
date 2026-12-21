@@ -26,6 +26,7 @@ pub(super) fn run_foreground_poll_loop(core: &Arc<Mutex<DaemonCore>>, stop: &Ato
             stop_failing_recording(core);
             if let Some(ghwnd) = tracked_game_hwnd {
                 if !is_window_alive(ghwnd) {
+                    rewarp::log::info("game", "closed");
                     tracked_game_hwnd = None;
                     last_game_exit_at = Some(Instant::now());
                     if let Ok(mut g) = core.lock() {
@@ -101,6 +102,7 @@ pub(super) fn run_foreground_poll_loop(core: &Arc<Mutex<DaemonCore>>, stop: &Ato
             if let Some(dg) = detected {
                 let newly_detected = tracked_game_hwnd != Some(dg.hwnd);
                 if newly_detected {
+                    rewarp::log::info("game", &format!("found {} ({})", dg.display_name, dg.exe_name));
                     rewarp::local_game_icons::queue_exe_icon(&dg);
                 }
                 // Switching because the user pinned a game from the UI is not

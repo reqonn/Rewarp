@@ -178,6 +178,11 @@ fn render_rail(ctx: &egui::Context, state: &mut RewarpUiState) {
                 if storage.clicked() {
                     state.open_settings(SettingsCategory::Storage, 0);
                 }
+                // Sends the log to us, with a few words about what went wrong.
+                let open = state.clean.send_logs.is_some();
+                if widgets::rail_button(ui, icons::CHAT, "Report a problem", open).clicked() && !open {
+                    state.clean.send_logs = Some(super::send_logs::SendLogs::asked());
+                }
             });
         });
 }

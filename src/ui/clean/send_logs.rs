@@ -64,7 +64,7 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now:
         let (title, under, icon) = if dialog.crash {
             ("Rewarp closed unexpectedly", "Sorry about that. Your log can help us fix it.", icons::WARNING)
         } else {
-            ("Send logs", "Tell us what went wrong and we'll take a look.", icons::CHAT)
+            ("Report a problem", "Tell us what went wrong and we'll take a look.", icons::CHAT)
         };
         head(ui, icon, tr_ui(title), tr_ui(under));
         ui.add_space(space::LG);
