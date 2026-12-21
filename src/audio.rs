@@ -20,7 +20,7 @@ mod track;
 pub use devices::{enumerate_input_devices, enumerate_output_devices, full_name};
 pub use sounds::{play, preview_sound, set_sounds, Chime};
 pub(crate) use stream::f32_48k;
-pub use stream::SoundStream;
+pub use stream::{skipped, SoundStream};
 
 use devices::{wanted, Way};
 use routing::{GameRoute, Plan};

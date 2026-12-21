@@ -100,6 +100,7 @@ impl Clock {
         if self.next == 0 || start > self.next + 250 * MS_100NS {
             self.next = start;
         } else if self.next > now + 50 * MS_100NS {
+            super::stream::skipped("ahead of the clock");
             return None;
         }
         Some(self.packet(pcm.to_vec()))

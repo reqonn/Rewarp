@@ -57,7 +57,9 @@ pub(super) fn run_audio_capture_loop(core: &Arc<Mutex<DaemonCore>>, stop: &Atomi
         }
         let read = sounds.read(&live.cfg, qpc_now_100ns());
         if !read.is_empty() {
-            let _ = packets.try_send(SinkMsg::Packets(read));
+            if packets.try_send(SinkMsg::Packets(read)).is_err() {
+                rewarp::audio::skipped("the recorder was busy");
+            }
         }
         sounds.wait(16);
     }

@@ -7,7 +7,8 @@ use windows::core::{implement, Interface, HRESULT, PROPVARIANT};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::{
     ActivateAudioInterfaceAsync, IActivateAudioInterfaceAsyncOperation, IActivateAudioInterfaceCompletionHandler,
-    IActivateAudioInterfaceCompletionHandler_Impl, IAudioCaptureClient, IAudioClient, AUDCLNT_BUFFERFLAGS_SILENT,
+    IActivateAudioInterfaceCompletionHandler_Impl, IAudioCaptureClient, IAudioClient, AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY,
+    AUDCLNT_BUFFERFLAGS_SILENT,
     AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
     AUDCLNT_STREAMFLAGS_LOOPBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, AUDIOCLIENT_ACTIVATION_PARAMS,
     AUDIOCLIENT_ACTIVATION_PARAMS_0, AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
@@ -40,6 +41,8 @@ pub(crate) fn f32_48k(channels: u16) -> WAVEFORMATEX {
 pub struct SoundStream {
     /// The device is gone; open a new one.
     pub lost: bool,
+    /// Nothing read yet: Windows marks the first sound as a gap.
+    fresh: bool,
     /// The recorded program (the root of its tree); 0 for a device.
     pub(super) program: u32,
     /// Read but not yet mixed with the other streams of the track.
@@ -105,6 +108,7 @@ impl SoundStream {
         client.Start()?;
         Ok(Self {
             lost: false,
+            fresh: true,
             program: 0,
             pending: Vec::new(),
             client,
@@ -138,6 +142,10 @@ impl SoundStream {
                     break;
                 }
                 let frames = got as usize;
+                let first = std::mem::take(&mut self.fresh);
+                if flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0 && !first {
+                    skipped("Windows dropped sound before it was read");
+                }
                 if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
                     self.out.resize(self.out.len() + frames * 4, 0);
                 } else {
@@ -172,6 +180,18 @@ impl Drop for SoundStream {
     fn drop(&mut self) {
         // SAFETY: a plain call.
         let _ = unsafe { self.client.Stop() };
+    }
+}
+
+/// Sound that went missing, in the log so a report shows it. At most one line
+/// in ten seconds, with how often it happened.
+pub fn skipped(why: &str) {
+    static SEEN: Mutex<(Option<std::time::Instant>, u32)> = Mutex::new((None, 0));
+    let Ok(mut seen) = SEEN.try_lock() else { return };
+    seen.1 += 1;
+    if seen.0.is_none_or(|t| t.elapsed().as_secs() >= 10) {
+        crate::log::warn("sound", &format!("sound skipped {}x: {why}", seen.1));
+        *seen = (Some(std::time::Instant::now()), 0);
     }
 }
 
