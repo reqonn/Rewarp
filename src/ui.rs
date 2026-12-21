@@ -155,20 +155,6 @@ pub fn render_app(ctx: &egui::Context, state: &mut RewarpUiState) {
 
     if state.selected_clip_id.is_some() {
         render_clip_modal(ctx, state, now_secs);
-    } else if crate::gl_interop::has_active_ring() {
-        let r = Rect::from_min_size(ctx.screen_rect().left_top(), Vec2::splat(2.0));
-        ctx.layer_painter(egui::LayerId::new(
-            Order::Background,
-            Id::new("gl_ring_release"),
-        ))
-        .add(egui::PaintCallback {
-            rect: r,
-            callback: std::sync::Arc::new(eframe::egui_glow::CallbackFn::new(
-                move |_info, painter| {
-                    crate::gl_interop::release_ring_keep_device(painter.gl());
-                },
-            )),
-        });
     }
 
     if !editing {

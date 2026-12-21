@@ -3,7 +3,6 @@
 mod art;
 mod dev;
 mod game_icon;
-mod gl_interop;
 mod state;
 mod ui;
 
@@ -31,8 +30,6 @@ impl RewarpApp {
         setup_fonts(&cc.egui_ctx);
         dev::boot_mark("fonts");
         apply_dark_fluent_visuals(&cc.egui_ctx);
-        let zc_ok = cc.gl.as_deref().is_some_and(gl_interop::probe_support);
-        dev::boot_mark("video support");
         rewarp::player::prewarm_device();
         let woken = waiting.is_some();
         if let Some(w) = waiting {
@@ -49,7 +46,6 @@ impl RewarpApp {
             quit.store(true, std::sync::atomic::Ordering::Release);
             ctx.request_repaint();
         });
-        state.player.zero_copy_works.store(zc_ok, std::sync::atomic::Ordering::Release);
         if dev::window_pos().is_none() {
             let data = rewarp::config::AppConfig::app_data_dir();
             let cfg = rewarp::config::AppConfig::load_from_dir(&data);
@@ -153,15 +149,12 @@ impl eframe::App for RewarpApp {
         self.give_back_memory(ctx);
     }
 
-    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if dev::window_pos().is_some() {
             // Scripted dev run: leave the user's saved settings alone.
             return;
         }
         ui::editor::keep_draft(&self.state);
-        if let Some(gl_ctx) = gl {
-            gl_interop::cleanup(gl_ctx);
-        }
         let dir = rewarp::config::AppConfig::app_data_dir();
         let mut cfg = if let Some(pending) = self.state.pending_config_update.take() {
             pending

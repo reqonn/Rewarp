@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::decoder::{Link, PlayerCmd};
-use super::blitter::Picture;
+use egui::ColorImage;
 use super::frame_pool::buffer_capacity_for_dims;
 use super::video_reader::VideoReader;
 use crate::win_ffi::{display_refresh_hz, HighResTimer, TimerPeriodGuard};
@@ -22,12 +22,10 @@ use sound::Sound;
 
 /// After this many broken frames in a row, the clip counts as over.
 const MAX_DECODE_ERRORS: u32 = 8;
-/// Frames held ready while they stay on the graphics card.
-const GPU_FRAMES: usize = 6;
 
 struct Frame {
     pts: f32,
-    picture: Picture,
+    picture: ColorImage,
 }
 
 /// Where playing is. Stopped while paused.
@@ -87,10 +85,9 @@ pub(super) fn run(
     cmds: Receiver<PlayerCmd>,
     link: Link,
     ctx: Option<egui::Context>,
-    zero_copy: bool,
 ) {
     let sound = Sound::load(path.clone(), dur_hint, link.gain_bits.clone(), link.cancel.clone());
-    let Ok(video) = VideoReader::open(&path, zero_copy) else {
+    let Ok(video) = VideoReader::open(&path) else {
         link.cancel.store(true, Ordering::Release);
         link.with(|g| {
             g.preload_ready = true;
@@ -131,7 +128,7 @@ pub(super) fn run(
         video,
         link,
     };
-    if w.preload().is_continue() && w.warm_up().is_continue() {
+    if w.preload().is_continue() {
         w.begin();
         while w.step().is_continue() {}
     }
@@ -142,7 +139,7 @@ impl Worker {
     fn preload(&mut self) -> ControlFlow<()> {
         self.take_commands()?;
         self.size_queue();
-        let frames = self.queue_max.min(if self.video.zero_copy { GPU_FRAMES } else { 4 });
+        let frames = self.queue_max.min(4);
         for i in 1..=frames {
             self.take_commands()?;
             // Opened at a place in the middle: one frame is enough to warm up.
@@ -158,25 +155,6 @@ impl Worker {
         Continue(())
     }
 
-    /// Gives the UI a moment to take the first frame onto the graphics card.
-    fn warm_up(&mut self) -> ControlFlow<()> {
-        let Some(Frame { picture: Picture::ZeroCopy(zc), .. }) = self.queue.front() else {
-            return Continue(());
-        };
-        let zc = zc.clone();
-        self.link.with(|g| g.warmup_zc = Some(zc));
-        self.repaint();
-        let start = Instant::now();
-        while self.video.zero_copy
-            && !self.link.gl_warmed.load(Ordering::Acquire)
-            && start.elapsed() < Duration::from_millis(250)
-        {
-            self.take_commands()?;
-            thread::sleep(Duration::from_millis(4));
-        }
-        Continue(())
-    }
-
     /// Shows the first frame.
     fn begin(&mut self) {
         if let Some(t) = self.seek.take() {
@@ -185,7 +163,6 @@ impl Worker {
             self.show(first.picture, 0.0);
         }
         self.link.with(|g| {
-            g.warmup_zc = None;
             g.preload_progress = 1.0;
             g.preload_ready = true;
         });
@@ -244,22 +221,9 @@ impl Worker {
                 if !self.playing && self.seek.is_none() && self.video.effective_out_dims() != before {
                     self.seek = Some(self.position());
                 }
-                if !self.video.zero_copy {
-                    let (w, h) = self.video.effective_out_dims();
-                    self.queue_max = buffer_capacity_for_dims(w, h);
-                }
+                let (w, h) = self.video.effective_out_dims();
+                self.queue_max = buffer_capacity_for_dims(w, h);
             }
-            PlayerCmd::SetZeroCopy(on) if on != self.video.zero_copy => {
-                self.video.zero_copy = on;
-                // Waiting frames of the other kind are useless. While stopped
-                // they are what comes next, so they are read again.
-                if !self.queue.is_empty() && self.clock.began.is_none() && self.seek.is_none() {
-                    self.seek = Some(self.position());
-                }
-                self.clear_queue();
-                self.size_queue();
-            }
-            PlayerCmd::SetZeroCopy(_) => {}
             PlayerCmd::SetTrackVolumes(v) => self.sound.wishes.volumes = v,
             PlayerCmd::SetEditState { muted_tracks, audio_mute_ranges, cut_ranges } => {
                 self.sound.wishes.muted = muted_tracks;
@@ -501,7 +465,7 @@ impl Worker {
         true
     }
 
-    fn show(&self, picture: Picture, at: f32) {
+    fn show(&self, picture: ColorImage, at: f32) {
         if self.link.hand_out(picture, at) {
             self.repaint();
         }
@@ -517,10 +481,6 @@ impl Worker {
     }
 
     fn size_queue(&mut self) {
-        if self.video.zero_copy {
-            self.queue_max = GPU_FRAMES;
-            return;
-        }
         let (w, h) = self.video.effective_out_dims();
         self.queue_max = buffer_capacity_for_dims(w, h);
         self.link.pool.preallocate(w as usize * h as usize, self.queue_max);
@@ -533,7 +493,7 @@ impl Worker {
     }
 
     fn recycle(&self, frame: Option<Frame>) {
-        if let Some(Frame { picture: Picture::Image(img), .. }) = frame {
+        if let Some(Frame { picture: img, .. }) = frame {
             self.link.pool.recycle_image(img);
         }
     }

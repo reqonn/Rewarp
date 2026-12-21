@@ -13,7 +13,6 @@ use std::time::Instant;
 
 use egui::ColorImage;
 
-use super::blitter::Picture;
 use super::frame_pool::FrameBufferPool;
 use super::video_reader::VideoReader;
 
@@ -65,7 +64,7 @@ impl Scrubber {
                     windows::Win32::System::Threading::THREAD_PRIORITY_BELOW_NORMAL,
                 );
             }
-            if let Ok(r) = VideoReader::open(&path, false) {
+            if let Ok(r) = VideoReader::open(&path) {
                 Worker::new(&s1, r, frame, size, ctx).run();
             }
         });
@@ -339,7 +338,7 @@ impl<'a> Worker<'a> {
         }
         // Never read past the very frame that is wanted.
         let from = from.min((goal.to - self.frame * 0.95).max(0.0));
-        let Some((pts, Picture::Image(img))) = self.r.next_frame_at(from, &self.pool, &self.s.stop) else {
+        let Some((pts, img)) = self.r.next_frame_at(from, &self.pool, &self.s.stop) else {
             // End of the clip: its last frame is the answer.
             let last = self.cache.frames.iter().next_back().map(|(k, i)| (secs(*k), i.clone()));
             if let Some(f) = last.filter(|_| goal.show) {

@@ -11,14 +11,12 @@ use std::thread::{self, JoinHandle};
 use egui::{Color32, ColorImage};
 
 use super::audio_decode::AudioTrackInfo;
-use super::blitter::{Picture, ZeroCopyFrame};
 use super::frame_pool::FrameBufferPool;
 
 pub(super) enum PlayerCmd {
     SetPlaying(bool),
     Seek(f32),
     SetTargetDims(u32, u32),
-    SetZeroCopy(bool),
     SetTrackVolumes(Vec<(usize, f32)>),
     SetEditState {
         muted_tracks: Vec<usize>,
@@ -31,8 +29,6 @@ pub(super) enum PlayerCmd {
 #[derive(Default)]
 pub(super) struct PlayerShared {
     latest_frame: Option<ColorImage>,
-    latest_zc: Option<ZeroCopyFrame>,
-    pub(super) warmup_zc: Option<ZeroCopyFrame>,
     frame_seq: u64,
     pub(super) pos_secs: f32,
     pub(super) native_dims: (u32, u32),
@@ -52,7 +48,6 @@ pub(super) struct PlayerShared {
 pub(super) struct Link {
     shared: Arc<Mutex<PlayerShared>>,
     pub(super) cancel: Arc<AtomicBool>,
-    pub(super) gl_warmed: Arc<AtomicBool>,
     pub(super) unfocused: Arc<AtomicBool>,
     /// A repaint was asked for and has not come yet.
     repaint_pending: Arc<AtomicBool>,
@@ -70,20 +65,11 @@ impl Link {
     }
 
     /// Puts a frame out for the UI. True when a repaint has to be asked for.
-    pub(super) fn hand_out(&self, frame: Picture, pos_secs: f32) -> bool {
+    pub(super) fn hand_out(&self, frame: ColorImage, pos_secs: f32) -> bool {
         let displaced = self.with(|g| {
             g.frame_seq += 1;
             g.pos_secs = pos_secs;
-            match frame {
-                Picture::Image(img) => {
-                    g.latest_zc = None;
-                    g.latest_frame.replace(img)
-                }
-                Picture::ZeroCopy(zc) => {
-                    g.latest_zc = Some(zc);
-                    g.latest_frame.take()
-                }
-            }
+            g.latest_frame.replace(frame)
         });
         if let Some(old) = displaced.flatten() {
             self.pool.recycle_image(old);
@@ -101,14 +87,13 @@ pub struct VideoDecoder {
 
 impl VideoDecoder {
     pub fn open(path: &Path, duration_hint_secs: f32) -> Result<Self, String> {
-        Self::open_with_ctx(path, duration_hint_secs, None, false)
+        Self::open_with_ctx(path, duration_hint_secs, None)
     }
 
     pub fn open_with_ctx(
         path: &Path,
         duration_hint_secs: f32,
         ctx: Option<egui::Context>,
-        initial_zero_copy: bool,
     ) -> Result<Self, String> {
         if !path.exists() {
             return Err("Video file does not exist".to_owned());
@@ -124,7 +109,6 @@ impl VideoDecoder {
         let link = Link {
             shared: Arc::default(),
             cancel: Arc::default(),
-            gl_warmed: Arc::default(),
             unfocused: Arc::default(),
             repaint_pending: Arc::default(),
             seek_seq: Arc::default(),
@@ -134,21 +118,13 @@ impl VideoDecoder {
         };
         let worker = thread::spawn({
             let link = link.clone();
-            move || super::worker::run(path, dur_hint, cmd_rx, link, ctx, initial_zero_copy)
+            move || super::worker::run(path, dur_hint, cmd_rx, link, ctx)
         });
         Ok(Self { cmd_tx, link, last_playing: AtomicBool::new(true), worker: Some(worker) })
     }
 
-    pub fn gl_warmed_flag(&self) -> Arc<AtomicBool> {
-        self.link.gl_warmed.clone()
-    }
-
     pub fn set_unfocused(&self, unfocused: bool) {
         self.link.unfocused.store(unfocused, Ordering::Release);
-    }
-
-    pub fn take_warmup_zero_copy(&self) -> Option<ZeroCopyFrame> {
-        self.link.shared.lock().ok()?.warmup_zc.take()
     }
 
     pub fn recycle_frame_pixels(&self, pixels: Vec<Color32>) {
@@ -201,22 +177,6 @@ impl VideoDecoder {
 
     pub fn set_target_dims(&self, w: u32, h: u32) {
         let _ = self.cmd_tx.send(PlayerCmd::SetTargetDims(w, h));
-    }
-
-    pub fn set_zero_copy(&self, enabled: bool) {
-        let _ = self.cmd_tx.send(PlayerCmd::SetZeroCopy(enabled));
-    }
-
-    pub fn take_latest_zero_copy(&self, last_seq: &mut u64) -> Option<ZeroCopyFrame> {
-        self.link.repaint_pending.store(false, Ordering::Release);
-        let mut guard = self.link.shared.lock().ok()?;
-        if guard.frame_seq > *last_seq && guard.latest_zc.is_some() {
-            *last_seq = guard.frame_seq;
-            guard.latest_frame = None;
-            guard.latest_zc.take()
-        } else {
-            None
-        }
     }
 
     /// Changes whenever [`Self::audio_tracks`] would return something new.

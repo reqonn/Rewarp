@@ -88,7 +88,7 @@ Shared by all three binaries.
   `clean/projects.rs`), `modals.rs`
   (dialogs), `toast.rs`, `import.rs` and
   `onboarding.rs`. There is one interface; the old Classic style is gone.
-- `gl_interop.rs`, `art.rs`: GPU video frames and image loading.
+- `art.rs`: image loading.
 
 ### Frame flow
 

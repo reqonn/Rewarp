@@ -10,7 +10,6 @@ use std::thread;
 
 use egui::ColorImage;
 
-use super::blitter::Picture;
 use super::frame_pool::FrameBufferPool;
 use super::video_reader::VideoReader;
 
@@ -123,7 +122,7 @@ fn work(s: &Shared) {
             if open.as_ref().is_none_or(|o| o.0 != j.path) {
                 // Close the old one first: graphics memory.
                 drop(open.take());
-                open = VideoReader::open(&j.path, false).ok().map(|r| (j.path.clone(), r));
+                open = VideoReader::open(&j.path).ok().map(|r| (j.path.clone(), r));
             }
             let Some((_, r)) = &mut open else {
                 if let Ok(mut g) = s.inner.lock() {
@@ -144,7 +143,7 @@ fn work(s: &Shared) {
             continue;
         }
         match frame {
-            Some((pts, Picture::Image(img))) => {
+            Some((pts, img)) => {
                 at = f64::from(pts) + step.max(0.0005);
                 g.frames.push_back((f64::from(pts), img));
             }

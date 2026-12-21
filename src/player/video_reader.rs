@@ -6,10 +6,11 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use egui::ColorImage;
 use windows::core::GUID;
 use windows::Win32::Media::MediaFoundation::*;
 
-use super::blitter::{Blit, Picture, Blitter};
+use super::blitter::{Blit, Blitter};
 use super::frame_pool::FrameBufferPool;
 use super::pixels::{bgra_image, Crop, Nv12};
 use crate::mf::{open_reader, seek, unpack, visible, MediaFoundation};
@@ -40,7 +41,6 @@ pub(super) struct VideoReader {
     format: Format,
     /// The size frames are wanted in.
     target: Option<(u32, u32)>,
-    pub(super) zero_copy: bool,
     /// Last, so it goes after the reader.
     _mf: MediaFoundation,
 }
@@ -55,11 +55,11 @@ enum Read {
 
 impl VideoReader {
     /// Decodes on the GPU, or on the CPU if that does not work.
-    pub(super) fn open(path: &Path, zero_copy: bool) -> Result<Self, String> {
+    pub(super) fn open(path: &Path) -> Result<Self, String> {
         let mf = MediaFoundation::start()?;
         let on_gpu = Blitter::new().and_then(|b| Some((source(path, Some(&b.manager), false).ok()?, b)));
         match on_gpu {
-            Some((reader, blitter)) => Self::with(mf, reader, Some(blitter), zero_copy),
+            Some((reader, blitter)) => Self::with(mf, reader, Some(blitter)),
             None => Self::open_cpu(path),
         }
     }
@@ -68,12 +68,12 @@ impl VideoReader {
     pub(super) fn open_cpu(path: &Path) -> Result<Self, String> {
         let mf = MediaFoundation::start()?;
         let reader = source(path, None, false).or_else(|_| source(path, None, true))?;
-        Self::with(mf, reader, None, false)
+        Self::with(mf, reader, None)
     }
 
-    fn with(mf: MediaFoundation, reader: IMFSourceReader, blitter: Option<Blitter>, zero_copy: bool) -> Result<Self, String> {
+    fn with(mf: MediaFoundation, reader: IMFSourceReader, blitter: Option<Blitter>) -> Result<Self, String> {
         let format = read_format(&reader).ok_or("the clip has no readable picture format")?;
-        Ok(Self { reader, blitter, format, target: None, zero_copy, _mf: mf })
+        Ok(Self { reader, blitter, format, target: None, _mf: mf })
     }
 
     /// The size of the picture.
@@ -91,7 +91,7 @@ impl VideoReader {
     /// The size frames come in. The CPU can only halve them.
     pub(super) fn effective_out_dims(&self) -> (u32, u32) {
         let (w, h) = self.size();
-        let Some((tw, th)) = self.target.filter(|_| !self.zero_copy) else { return (w, h) };
+        let Some((tw, th)) = self.target else { return (w, h) };
         let scale = (f64::from(tw) / f64::from(w)).min(f64::from(th) / f64::from(h)).min(1.0);
         if self.blitter.is_none() {
             return if scale <= 0.5 { (w / 2, h / 2) } else { (w, h) };
@@ -128,12 +128,12 @@ impl VideoReader {
 
     /// `exact`: this very frame, and not the one before it, which is quicker
     /// to get.
-    fn picture(&mut self, frame: &IMFSample, pool: &FrameBufferPool, exact: bool) -> Option<Picture> {
+    fn picture(&mut self, frame: &IMFSample, pool: &FrameBufferPool, exact: bool) -> Option<ColorImage> {
         let (out_w, out_h) = self.effective_out_dims();
         let Format { see, stride, fps, bt601, full_range, nv12 } = self.format;
         if let Some(blitter) = &mut self.blitter {
             let blit = Blit { see, out_w, out_h, fps, bt601, full_range };
-            if let Some(done) = blitter.picture(frame, &blit, pool, self.zero_copy, exact) {
+            if let Some(done) = blitter.picture(frame, &blit, pool, exact) {
                 return Some(done);
             }
         }
@@ -151,7 +151,7 @@ impl VideoReader {
                 bgra_image(data, see.w, see.h, stride, pool)
             };
             let _ = buffer.Unlock();
-            image.map(Picture::Image)
+            image
         }
     }
 
@@ -163,7 +163,7 @@ impl VideoReader {
         min_pts: f32,
         at_most: Duration,
         cancel: &AtomicBool,
-    ) -> Result<Option<(f32, Picture)>, ()> {
+    ) -> Result<Option<(f32, ColorImage)>, ()> {
         let deadline = Instant::now() + at_most;
         let mut passed: Option<(f32, IMFSample)> = None;
         let mut empty = 0;
@@ -194,7 +194,7 @@ impl VideoReader {
     /// Reads on to the first frame at or after `min_pts`; the ones before it are
     /// decoded but not converted, which is cheap. Unlike the paced reader it
     /// always returns that frame's own picture. `None` at the end or on errors.
-    pub(super) fn next_frame_at(&mut self, min_pts: f32, pool: &FrameBufferPool, stop: &AtomicBool) -> Option<(f32, Picture)> {
+    pub(super) fn next_frame_at(&mut self, min_pts: f32, pool: &FrameBufferPool, stop: &AtomicBool) -> Option<(f32, ColorImage)> {
         let mut empty = 0;
         while empty < MOST_EMPTY && !stop.load(Ordering::Acquire) {
             match self.read() {
@@ -213,7 +213,7 @@ impl VideoReader {
     }
 
     /// The key frame before `secs`: the quickest way to a picture from there.
-    pub(super) fn key_frame(&mut self, secs: f32, pool: &FrameBufferPool) -> Option<(f32, Picture)> {
+    pub(super) fn key_frame(&mut self, secs: f32, pool: &FrameBufferPool) -> Option<(f32, ColorImage)> {
         self.seek(secs);
         self.next_frame_at(0.0, pool, &AtomicBool::new(false))
     }
@@ -226,7 +226,7 @@ impl VideoReader {
         pool: &FrameBufferPool,
         cancel: &AtomicBool,
         newest: Option<(&AtomicU64, u64)>,
-    ) -> Option<(f32, Picture)> {
+    ) -> Option<(f32, ColorImage)> {
         self.seek(secs);
         let deadline = Instant::now() + Duration::from_millis(450);
         let mut closest: Option<(f32, IMFSample)> = None;

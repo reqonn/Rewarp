@@ -10,7 +10,6 @@ use egui::ColorImage;
 use image::imageops::FilterType;
 use image::{ImageBuffer, Rgb, Rgba};
 
-use super::blitter::Picture;
 use super::frame_pool::FrameBufferPool;
 use super::video_reader::VideoReader;
 
@@ -21,7 +20,7 @@ pub fn extract_mp4_thumbnail_jpg(clip: &Path, picture: &Path, seek_secs: f32) ->
     // Half the size of a 1080p clip.
     reader.set_target_dims(960, 960);
     let frame = reader.key_frame(seek_secs, &FrameBufferPool::new());
-    let Some((_, Picture::Image(frame))) = frame else { return Err("Failed to decode frame for thumbnail".to_owned()) };
+    let Some((_, frame)) = frame else { return Err("Failed to decode frame for thumbnail".to_owned()) };
     let (w, h) = (frame.size[0] as u32, frame.size[1] as u32);
     let frame: ImageBuffer<Rgba<u8>, _> = ImageBuffer::from_raw(w, h, frame.as_raw()).ok_or("not a whole picture")?;
 
@@ -64,12 +63,9 @@ pub fn decode_poster(path: &Path, max_w: u32, at_secs: f32) -> Option<ColorImage
     // spike video memory, which the driver then keeps reserved.
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    let mut r = VideoReader::open(path, false).ok()?;
+    let mut r = VideoReader::open(path).ok()?;
     r.set_target_dims(max_w, max_w);
-    match r.seek_and_land(at_secs, &FrameBufferPool::new(), &AtomicBool::new(false), None)? {
-        (_, Picture::Image(img)) => Some(img),
-        _ => None,
-    }
+    r.seek_and_land(at_secs, &FrameBufferPool::new(), &AtomicBool::new(false), None).map(|(_, picture)| picture)
 }
 
 /// Makes the graphics device for video in the background: 0.3-0.4 s that
@@ -88,7 +84,7 @@ pub fn prewarm_video(path: &Path) {
     }
     let path = path.to_path_buf();
     thread::spawn(move || {
-        if let Ok(mut r) = VideoReader::open(&path, false) {
+        if let Ok(mut r) = VideoReader::open(&path) {
             r.set_target_dims(480, 480);
             let _ = r.key_frame(0.0, &FrameBufferPool::new());
         }

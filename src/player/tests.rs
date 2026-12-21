@@ -113,7 +113,7 @@ fn live_playback_concurrent_with_1080p120_capture() {
         .recv_timeout(Duration::from_secs(10))
         .expect("capture worker failed to start");
 
-    let dec = VideoDecoder::open_with_ctx(&clip_path, 60.0, None, true)
+    let dec = VideoDecoder::open_with_ctx(&clip_path, 60.0, None)
         .expect("VideoDecoder::open_with_ctx failed");
     dec.set_audio_gain(0.0);
     dec.set_playing(true);
@@ -133,9 +133,7 @@ fn live_playback_concurrent_with_1080p120_capture() {
     let mut max_gap_ms = 0_u128;
     let play_start = Instant::now();
     while play_start.elapsed() < Duration::from_secs(3) {
-        let got_zc = dec.take_latest_zero_copy(&mut seq).is_some();
-        let got_img = dec.take_latest_frame(&mut seq).is_some();
-        if got_zc || got_img {
+        if dec.take_latest_frame(&mut seq).is_some() {
             frames += 1;
             let gap = last_frame_at.elapsed().as_millis();
             if gap > max_gap_ms {

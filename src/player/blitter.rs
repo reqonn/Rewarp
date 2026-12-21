@@ -1,11 +1,9 @@
 //! The GPU half of decoding: one graphics device for all of it, the blitter
-//! that scales and converts decoded frames, and the zero-copy frames handed to
-//! the UI. Reads no files and paces nothing. Anything OpenGL shares goes
-//! through `dx_interop_lock`.
+//! that scales and converts decoded frames and reads the pictures back. Reads no
+//! files and paces nothing.
 
 use std::mem::ManuallyDrop;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Mutex;
 
 use egui::{Color32, ColorImage};
 use windows::core::Interface;
@@ -19,17 +17,7 @@ use windows::Win32::Media::MediaFoundation::{IMFDXGIBuffer, IMFDXGIDeviceManager
 use super::frame_pool::FrameBufferPool;
 use super::pixels::{from_bgra, Crop};
 use crate::enhance::GpuEffect;
-use crate::gpu::{create_device, share_with_media_foundation, vendor_of};
-
-/// Pictures a zero-copy player needs: those that wait, the one on screen and
-/// the one being made.
-const RING: usize = 10;
-
-/// Held by whoever uses textures OpenGL shares with us.
-pub fn dx_interop_lock() -> MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
+use crate::gpu::{create_device, share_with_media_foundation};
 
 /// Direct3D 11 objects may be used from any thread; their types don't say so.
 struct AnyThread<T>(T);
@@ -41,9 +29,6 @@ unsafe impl<T> Sync for AnyThread<T> {}
 /// The graphics device, shared by every open clip.
 #[derive(Clone)]
 struct Gpu {
-    /// Another one after the driver was reset.
-    no: u64,
-    vendor: u32,
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     video: ID3D11VideoDevice,
@@ -62,11 +47,8 @@ impl Gpu {
     }
 
     fn create() -> Option<Self> {
-        static CREATED: AtomicU64 = AtomicU64::new(1);
         let (device, context) = create_device(None).ok()?;
         Some(Self {
-            no: CREATED.fetch_add(1, Ordering::Relaxed),
-            vendor: vendor_of(&device),
             video: device.cast().ok()?,
             video_context: context.cast().ok()?,
             device,
@@ -91,38 +73,6 @@ impl Gpu {
         self.device.CreateTexture2D(&desc, None, Some(&mut texture)).ok()?;
         texture
     }
-}
-
-/// A frame that stays on the GPU; OpenGL draws straight from its texture.
-#[derive(Clone)]
-pub struct ZeroCopyFrame {
-    pub device_gen: u64,
-    pub ring_gen: u64,
-    pub adapter_vendor_id: u32,
-    pub device_raw: usize,
-    pub tex_raw: usize,
-    /// Every texture the frames of this clip can be in.
-    pub ring_tex_raws: Arc<[usize]>,
-    pub slot_idx: usize,
-    pub width: u32,
-    pub height: u32,
-    pub is_bgra: bool,
-    displayed_slot: Arc<AtomicUsize>,
-    _keep: Keep,
-}
-
-/// What the raw pointers of a [`ZeroCopyFrame`] point to.
-type Keep = Arc<AnyThread<(ID3D11Device, Vec<ID3D11Texture2D>)>>;
-
-impl ZeroCopyFrame {
-    pub fn mark_displayed(&self) {
-        self.displayed_slot.store(self.slot_idx, Ordering::Release);
-    }
-}
-
-pub(super) enum Picture {
-    Image(ColorImage),
-    ZeroCopy(ZeroCopyFrame),
 }
 
 /// What to make of a decoded frame.
@@ -165,9 +115,8 @@ impl Blitter {
         frame: &IMFSample,
         blit: &Blit,
         pool: &FrameBufferPool,
-        zero_copy: bool,
         exact: bool,
-    ) -> Option<Picture> {
+    ) -> Option<ColorImage> {
         // SAFETY: COM calls with checked results, on our own device.
         unsafe {
             let buffer: IMFDXGIBuffer = frame.GetBufferByIndex(0).ok()?.cast().ok()?;
@@ -179,19 +128,15 @@ impl Blitter {
             decoded.GetDesc(&mut desc);
 
             let stored = (desc.Width.max(blit.see.x + blit.see.w), desc.Height.max(blit.see.y + blit.see.h));
-            let targets = if zero_copy { RING } else { 1 };
-            let fits = |p: &Pipeline| p.blit == *blit && p.stored == stored && p.targets.len() == targets;
+            let fits = |p: &Pipeline| p.blit == *blit && p.stored == stored;
             if !self.pipeline.as_ref().is_some_and(fits) {
                 // The old one goes first, for its memory.
                 self.pipeline = None;
-                self.pipeline = Some(Pipeline::new(&self.gpu, *blit, stored, targets)?);
+                self.pipeline = Some(Pipeline::new(&self.gpu, *blit, stored)?);
             }
             let p = self.pipeline.as_mut()?;
-            let slot = p.convert(&self.gpu, &decoded, slice, zero_copy)?;
-            if zero_copy {
-                return Some(Picture::ZeroCopy(p.hand_over(&self.gpu, slot)));
-            }
-            p.read_back(&self.gpu, slot, pool, exact).map(Picture::Image)
+            p.convert(&self.gpu, &decoded, slice)?;
+            p.read_back(&self.gpu, pool, exact)
         }
     }
 }
@@ -218,15 +163,10 @@ impl Target {
 struct Pipeline {
     blit: Blit,
     stored: (u32, u32),
-    ring_no: u64,
     enumerator: ID3D11VideoProcessorEnumerator,
     processor: ID3D11VideoProcessor,
-    /// Pictures are made in these, one after the other.
-    targets: Vec<Target>,
-    next: usize,
-    raws: Arc<[usize]>,
-    keep: Keep,
-    displayed: Arc<AtomicUsize>,
+    /// Pictures are made in this one.
+    target: Target,
     bgra: bool,
     /// Makes the picture as small as it is wanted, when that is not its size.
     shrink: Option<GpuEffect>,
@@ -240,10 +180,9 @@ struct Pipeline {
 }
 
 impl Pipeline {
-    unsafe fn new(gpu: &Gpu, blit: Blit, stored: (u32, u32), targets: usize) -> Option<Self> {
-        static MADE: AtomicU64 = AtomicU64::new(1);
+    unsafe fn new(gpu: &Gpu, blit: Blit, stored: (u32, u32)) -> Option<Self> {
         let wanted = (blit.out_w, blit.out_h);
-        let smaller = targets == 1 && wanted.0 < blit.see.w && wanted.1 < blit.see.h;
+        let smaller = wanted.0 < blit.see.w && wanted.1 < blit.see.h;
         let shrink = smaller.then(|| GpuEffect::shrink(&gpu.device, wanted)).flatten();
         // It gets twice the size at most; from there it is quick.
         let whole = blit;
@@ -272,28 +211,22 @@ impl Pipeline {
         let processor = gpu.video.CreateVideoProcessor(&enumerator, 0).ok()?;
         set_up(&gpu.video_context, &processor, &blit);
 
-        let make = |format| -> Option<(Vec<Target>, [ID3D11Texture2D; 2])> {
-            let made: Option<Vec<Target>> = (0..targets).map(|_| Target::new(gpu, &enumerator, &blit, format)).collect();
+        let make = |format| -> Option<(Target, [ID3D11Texture2D; 2])> {
+            let made = Target::new(gpu, &enumerator, &blit, format)?;
             let format = if shrink.is_some() { DXGI_FORMAT_R8G8B8A8_UNORM } else { format };
             let staging = || gpu.texture(wanted.0, wanted.1, format, true);
-            Some((made?, [staging()?, staging()?]))
+            Some((made, [staging()?, staging()?]))
         };
-        let (bgra, (targets, staging)) = match make(DXGI_FORMAT_R8G8B8A8_UNORM) {
+        let (bgra, (target, staging)) = match make(DXGI_FORMAT_R8G8B8A8_UNORM) {
             Some(made) => (false, made),
             None => (true, make(DXGI_FORMAT_B8G8R8A8_UNORM)?),
         };
-        let textures: Vec<ID3D11Texture2D> = targets.iter().map(|t| t.texture.clone()).collect();
         Some(Self {
             blit: whole,
             stored,
-            ring_no: MADE.fetch_add(1, Ordering::Relaxed),
             enumerator,
             processor,
-            next: 0,
-            raws: textures.iter().map(|t| t.as_raw() as usize).collect(),
-            keep: Arc::new(AnyThread((gpu.device.clone(), textures))),
-            displayed: Arc::new(AtomicUsize::new(usize::MAX)),
-            targets,
+            target,
             bgra: bgra && shrink.is_none(),
             shrink,
             staging,
@@ -325,52 +258,21 @@ impl Pipeline {
         Some(view)
     }
 
-    /// Makes the picture of a decoded frame and says in which target it is.
-    unsafe fn convert(&mut self, gpu: &Gpu, decoded: &ID3D11Texture2D, slice: u32, zero_copy: bool) -> Option<usize> {
+    /// Makes the picture of a decoded frame.
+    unsafe fn convert(&mut self, gpu: &Gpu, decoded: &ID3D11Texture2D, slice: u32) -> Option<()> {
         let input = self.input(gpu, decoded, slice)?;
-        // Never into the one on screen.
-        if zero_copy && self.next == self.displayed.load(Ordering::Acquire) {
-            self.next = (self.next + 1) % self.targets.len();
-        }
-        let slot = self.next;
         let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
             Enable: true.into(),
             pInputSurface: ManuallyDrop::new(Some(input)),
             ..Default::default()
         };
-        let shared = zero_copy.then(dx_interop_lock);
-        let view = &self.targets[slot].view;
-        let done = gpu.video_context.VideoProcessorBlt(&self.processor, view, 0, std::slice::from_ref(&stream));
+        let done = gpu.video_context.VideoProcessorBlt(&self.processor, &self.target.view, 0, std::slice::from_ref(&stream));
         ManuallyDrop::drop(&mut stream.pInputSurface);
-        done.ok()?;
-        if zero_copy {
-            gpu.context.Flush();
-        }
-        drop(shared);
-        self.next = (slot + 1) % self.targets.len();
-        Some(slot)
+        done.ok()
     }
 
-    fn hand_over(&mut self, gpu: &Gpu, slot: usize) -> ZeroCopyFrame {
-        self.waiting = false;
-        ZeroCopyFrame {
-            device_gen: gpu.no,
-            ring_gen: self.ring_no,
-            adapter_vendor_id: gpu.vendor,
-            device_raw: gpu.device.as_raw() as usize,
-            tex_raw: self.raws[slot],
-            ring_tex_raws: self.raws.clone(),
-            slot_idx: slot,
-            width: self.blit.out_w,
-            height: self.blit.out_h,
-            is_bgra: self.bgra,
-            displayed_slot: self.displayed.clone(),
-            _keep: self.keep.clone(),
-        }
-    }
-
-    unsafe fn read_back(&mut self, gpu: &Gpu, slot: usize, pool: &FrameBufferPool, exact: bool) -> Option<ColorImage> {
-        let made = &self.targets[slot].texture;
+    unsafe fn read_back(&mut self, gpu: &Gpu, pool: &FrameBufferPool, exact: bool) -> Option<ColorImage> {
+        let made = &self.target.texture;
         let made = self.shrink.as_ref().map_or(made, |s| s.apply(&gpu.context, made));
         gpu.context.CopyResource(&self.staging[self.stage], made);
         let other = 1 - self.stage;

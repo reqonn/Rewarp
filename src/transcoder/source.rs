@@ -207,16 +207,17 @@ impl Source {
 
     fn to_nv12(&self, raw: &[u8]) -> Vec<u8> {
         let (w, h) = (self.pic.width as usize, self.pic.height as usize);
-        let (cw, ch) = (self.coded.0 as usize, self.coded.1 as usize);
-        let stride = self.stride as usize;
+        // Without a stride, rows are as wide as the decoder made them.
+        let stride = (self.stride as usize).max(self.coded.0 as usize);
+        let from = cpu::Picture { bytes: raw, stride, rows: self.coded.1 as usize, size: (w, h) };
         let mut out = Vec::new();
         if self.subtype == MFVideoFormat_P010 {
-            cpu::p010_to_nv12(raw, stride, cw, ch, w, h, &mut out);
+            cpu::nv12_from_p010(&from, &mut out);
         } else if self.subtype == MFVideoFormat_RGB32 {
-            cpu::bgra_to_nv12(raw, stride, cw, w, h, &mut out);
+            cpu::nv12_from_bgra(&from, &mut out);
         } else {
             out.resize(w * h * 3 / 2, 0);
-            cpu::scale_nv12(raw, stride.max(cw), ch, w, h, w, h, &mut out);
+            cpu::resize_nv12(&from, (w, h), &mut out);
         }
         out
     }

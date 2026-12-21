@@ -28,7 +28,6 @@ pub(in crate::ui) use actions::*;
 use clean::push_edit_state;
 use controls::*;
 use layout::ModalLayout;
-use video::gl_paint;
 
 pub(in crate::ui) fn format_file_size(bytes: u64) -> String {
     let mb = (bytes as f32) / (1024.0 * 1024.0);
@@ -47,15 +46,15 @@ pub(in crate::ui) fn snap_rect_to_pixels(rect: Rect, ppp: f32) -> Rect {
     )
 }
 
-pub(in crate::ui) fn preview_fit_and_filter(
+pub(in crate::ui) fn fit_picture(
     avail: Rect,
     tw: usize,
     th: usize,
     ppp: f32,
     stretch_16_9: bool,
-) -> (Rect, bool) {
+) -> Rect {
     if tw == 0 || th == 0 {
-        return (snap_rect_to_pixels(avail, ppp), false);
+        return snap_rect_to_pixels(avail, ppp);
     }
     let tw_f = tw as f32;
     let th_f = th as f32;
@@ -71,9 +70,9 @@ pub(in crate::ui) fn preview_fit_and_filter(
     let rw = (avail.width() * ppp) / tw_f;
     let rh = (avail.height() * ppp) / th_f;
     let ratio = rw.min(rh);
-    let want_nearest = (!stretch_16_9 || (native_ar - 16.0 / 9.0).abs() < 0.01)
+    let pixel_for_pixel = (!stretch_16_9 || (native_ar - 16.0 / 9.0).abs() < 0.01)
         && (ratio - 1.0).abs() <= 0.02;
-    let draw_sz = if want_nearest {
+    let draw_sz = if pixel_for_pixel {
         Vec2::new(tw_f / ppp, th_f / ppp)
     } else {
         let box_ar = avail.width() / avail.height().max(1.0);
@@ -83,10 +82,7 @@ pub(in crate::ui) fn preview_fit_and_filter(
             Vec2::new(avail.width(), avail.width() / vid_ar)
         }
     };
-    (
-        snap_rect_to_pixels(Rect::from_center_size(avail.center(), draw_sz), ppp),
-        want_nearest,
-    )
+    snap_rect_to_pixels(Rect::from_center_size(avail.center(), draw_sz), ppp)
 }
 
 pub(in crate::ui) const TRIM_SNAP_PX: f32 = 7.0;

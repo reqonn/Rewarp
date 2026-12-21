@@ -319,7 +319,7 @@ impl VideoOut {
         let (src, stride) = if nv12 {
             (data, stride)
         } else {
-            cpu::bgra_to_nv12(data, stride, w, w, h, &mut own);
+            cpu::nv12_from_bgra(&cpu::Picture { bytes: data, stride, rows: h, size: (w, h) }, &mut own);
             (own.as_slice(), w)
         };
         let (ow, oh) = (self.settings.width as usize, self.settings.height as usize);
@@ -329,7 +329,7 @@ impl VideoOut {
             return m.write_nv12(&src[..(ow * oh * 3 / 2).min(src.len())], pts_100ns, frame);
         }
         let mut scaled = vec![0; ow * oh * 3 / 2];
-        cpu::scale_nv12(src, stride, h, w, h, ow, oh, &mut scaled);
+        cpu::resize_nv12(&cpu::Picture { bytes: src, stride, rows: h, size: (w, h) }, (ow, oh), &mut scaled);
         m.write_nv12(&scaled, pts_100ns, frame)
     }
 

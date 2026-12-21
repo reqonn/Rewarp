@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::decoder::VideoDecoder;
-use super::blitter::{Blitter, Picture};
+use super::blitter::Blitter;
 use super::frame_pool::FrameBufferPool;
 use super::video_reader::VideoReader;
 
@@ -31,7 +31,7 @@ mod frame_dump {
         let (pool, go_on) = (FrameBufferPool::new(), AtomicBool::new(false));
         let mut next = from;
         let mut n = 0;
-        while let Some((pts, Picture::Image(f))) = r.next_frame_at(0.0, &pool, &go_on) {
+        while let Some((pts, f)) = r.next_frame_at(0.0, &pool, &go_on) {
             if pts > to {
                 break;
             }
@@ -56,7 +56,7 @@ mod viewer_bench {
     fn viewer_playback_bench() {
         let Ok(path) = std::env::var("REWARP_TEST_CLIP") else { return };
         let t0 = Instant::now();
-        let d = VideoDecoder::open_with_ctx(Path::new(&path), 30.0, None, false).expect("open");
+        let d = VideoDecoder::open_with_ctx(Path::new(&path), 30.0, None).expect("open");
         d.set_target_dims(1190, 670);
         d.set_audio_gain(0.0);
         let mut seq = 0;
@@ -126,7 +126,7 @@ mod open_cost {
             let dev = t.elapsed();
             drop(b);
             let t = Instant::now();
-            let mut r = VideoReader::open(Path::new(&path), false).expect("open");
+            let mut r = VideoReader::open(Path::new(&path)).expect("open");
             let open = t.elapsed();
             r.set_target_dims(480, 480);
             let pool = FrameBufferPool::new();
@@ -458,12 +458,12 @@ mod shrink {
         // About the size of the player in a full HD window.
         let (w, h) = (1398, 786);
         let shot = |w: u32, h: u32| {
-            let mut r = VideoReader::open(Path::new(&clip), false).expect("open");
+            let mut r = VideoReader::open(Path::new(&clip)).expect("open");
             r.set_target_dims(w, h);
             let pool = FrameBufferPool::new();
             r.seek(at);
             let t = Instant::now();
-            let Some((pts, Picture::Image(f))) = r.next_frame_at(at, &pool, &AtomicBool::new(false)) else { panic!("no frame") };
+            let Some((pts, f)) = r.next_frame_at(at, &pool, &AtomicBool::new(false)) else { panic!("no frame") };
             println!("{w}x{h}: {:?} at {pts}, {:?}", f.size, t.elapsed());
             let t = Instant::now();
             let mut n = 0;
@@ -491,7 +491,7 @@ mod paused_resize {
     #[ignore]
     fn paused_resize() {
         let Ok(path) = std::env::var("REWARP_TEST_CLIP") else { return };
-        let d = VideoDecoder::open_with_ctx(Path::new(&path), 30.0, None, false).expect("open");
+        let d = VideoDecoder::open_with_ctx(Path::new(&path), 30.0, None).expect("open");
         d.set_audio_gain(0.0);
         d.set_target_dims(984, 554);
         let mut seq = 0;
@@ -532,7 +532,7 @@ mod quick_toggles {
     #[ignore]
     fn quick_toggles() {
         let Ok(path) = std::env::var("REWARP_TEST_CLIP") else { return };
-        let d = VideoDecoder::open_with_ctx(Path::new(&path), 30.0, None, false).expect("open");
+        let d = VideoDecoder::open_with_ctx(Path::new(&path), 30.0, None).expect("open");
         d.set_audio_gain(0.0);
         d.set_target_dims(984, 554);
         thread::sleep(Duration::from_millis(900));

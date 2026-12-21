@@ -47,7 +47,7 @@ impl Drop for HoverPlay {
 fn open_decoder(ctx: &Context, clip: &ClipRecord, want_w: u32, gain: f32) -> Option<VideoDecoder> {
     let path = std::path::Path::new(&clip.file_path);
     let w = want_w.clamp(160, 1920);
-    let dec = VideoDecoder::open_with_ctx(path, clip.duration_secs, Some(ctx.clone()), false).ok()?;
+    let dec = VideoDecoder::open_with_ctx(path, clip.duration_secs, Some(ctx.clone())).ok()?;
     // The clip's own shape: a 16:9 box would letterbox a 16:10 clip, so the
     // picture would shrink and jump against the poster when it starts.
     let h = if clip.width > 0 && clip.height > 0 { (w as u64 * clip.height as u64 / clip.width as u64) as u32 } else { w * 9 / 16 };

@@ -11,7 +11,7 @@ use super::mix::Mixer;
 use super::model::{Media, Part, Placed, Project};
 use crate::config::VideoCodec;
 use crate::transcoder::source::{self, Frame, Info, Picker, Pixels, Source};
-use crate::video_out::{attempts, Backend, Gpu, MediaFoundation, Rate, Settings, VideoOut};
+use crate::video_out::{attempts, cpu, Backend, Gpu, MediaFoundation, Rate, Settings, VideoOut};
 
 pub const CANCELLED: &str = "Cancelled";
 
@@ -337,7 +337,8 @@ fn still(path: &Path) -> Result<(Vec<u8>, u32, u32), String> {
         *p = [(u16::from(p[2]) * a / 255) as u8, (u16::from(p[1]) * a / 255) as u8, (u16::from(p[0]) * a / 255) as u8, 255];
     }
     let mut out = Vec::new();
-    crate::video_out::cpu::bgra_to_nv12(&bgra, w as usize * 4, h as usize, w as usize, h as usize, &mut out);
+    let from = cpu::Picture { bytes: &bgra, stride: w as usize * 4, rows: h as usize, size: (w as usize, h as usize) };
+    cpu::nv12_from_bgra(&from, &mut out);
     Ok((out, w, h))
 }
 

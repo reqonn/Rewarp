@@ -25,7 +25,6 @@ mod tests;
 pub(crate) use audio_mix::soft_limit;
 pub use audio_decode::{AudioTrackInfo, decode_audio_tracks_for_export};
 pub use decoder::VideoDecoder;
-pub use blitter::{ZeroCopyFrame, dx_interop_lock};
 pub use filmstrip::Filmstrip;
 pub(crate) use reel::Reel;
 pub use scrub::Scrubber;

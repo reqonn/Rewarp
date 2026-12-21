@@ -10,7 +10,6 @@ use std::time::Duration;
 
 use egui::ColorImage;
 
-use super::blitter::Picture;
 use super::frame_pool::FrameBufferPool;
 use super::video_reader::VideoReader;
 
@@ -36,7 +35,7 @@ impl Filmstrip {
             if stop_w.load(Ordering::Acquire) {
                 return;
             }
-            let Ok(mut reader) = VideoReader::open(&path, false) else { return };
+            let Ok(mut reader) = VideoReader::open(&path) else { return };
             reader.set_target_dims(max_w, max_w);
             let pool = FrameBufferPool::new();
             for i in 0..count {
@@ -45,7 +44,7 @@ impl Filmstrip {
                 }
                 let at = dur * (i as f32 + 0.5) / count as f32;
                 // The nearest keyframe is close enough and the cheapest.
-                if let Some((_, Picture::Image(img))) = reader.key_frame(at, &pool) {
+                if let Some((_, img)) = reader.key_frame(at, &pool) {
                     if tx.send((i, img)).is_err() {
                         return;
                     }

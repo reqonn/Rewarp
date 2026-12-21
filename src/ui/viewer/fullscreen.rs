@@ -21,7 +21,7 @@ pub(super) fn render_fullscreen(state: &mut RewarpUiState, f: &ViewerFrame, l: &
         let size = state.player.shape(clip);
         let known = [clip.width as usize, clip.height as usize];
         let shape = size.unwrap_or(if known.contains(&0) { [1920, 1080] } else { known });
-        let (rect, nearest) = video::fit(state, visible, shape, ppp);
+        let rect = video::fit(state, visible, shape, ppp);
         video::prepare(ctx, state, rect, ppp);
         ui.data_mut(|d| {
             d.insert_temp(Id::new(swap::VIDEO_RECT), rect);
@@ -34,7 +34,7 @@ pub(super) fn render_fullscreen(state: &mut RewarpUiState, f: &ViewerFrame, l: &
             backdrop::paint_backdrop(ui, state, l);
         }
         ui.painter().rect_filled(screen, Rounding::ZERO, Color32::from_black_alpha((255.0 * settled) as u8));
-        video::paint_picture(ui, state, l, rect, VIDEO_RADIUS * (1.0 - settled), nearest && !moving);
+        video::paint_picture(ui, state, l, rect, VIDEO_RADIUS * (1.0 - settled));
 
         let alpha = l.hud_alpha * settled;
         render_player_controls_overlay(ui, state, f, visible, rect, alpha);

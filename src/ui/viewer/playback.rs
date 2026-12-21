@@ -1,7 +1,6 @@
 //! Looks after the player every frame: takes the newest picture from the
 //! decoder, and keeps playing inside the trim range.
 
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,7 +20,6 @@ pub(super) fn update_player(state: &mut RewarpUiState, f: &ViewerFrame) -> bool 
         decoder.set_unfocused(!f.ctx.input(|i| i.focused));
         decoder.set_playing(state.player.playing && !scrubbing);
     }
-    take_zero_copy(state, f, ready);
     take_image(state, f);
     if ready && state.player.playing && f.dur > 0.2 {
         follow(state, f, scrubbing);
@@ -54,45 +52,11 @@ fn end_scrub_on_release(state: &mut RewarpUiState, f: &ViewerFrame) -> bool {
     still
 }
 
-/// Pictures that stay on the graphics card.
-fn take_zero_copy(state: &mut RewarpUiState, f: &ViewerFrame, ready: bool) {
-    let player = &mut state.player;
-    let Some(decoder) = &player.decoder else { return };
-    if !player.is_zero_copy() {
-        // It stopped working: the decoder has to send pictures from now on.
-        if player.zero_copy.take().is_some() | player.warmup.take().is_some() {
-            decoder.set_zero_copy(false);
-            decoder.seek(player.pos_secs);
-            f.ctx.request_repaint();
-        }
-        return;
-    }
-    if let Some(frame) = decoder.take_latest_zero_copy(&mut player.frame_seq) {
-        player.zero_copy = Some(frame);
-        player.texture = None;
-        player.frame = None;
-    }
-    let warmup = if ready { None } else { decoder.take_warmup_zero_copy() };
-    if let Some(frame) = warmup.or_else(|| player.warmup.take()) {
-        let (works, warmed, ctx) = (player.zero_copy_works.clone(), decoder.gl_warmed_flag(), f.ctx.clone());
-        let corner = Rect::from_min_size(ctx.screen_rect().left_top(), Vec2::splat(2.0));
-        let layer = egui::LayerId::new(Order::Background, Id::new("gl_ring_prewarm"));
-        f.ctx.layer_painter(layer).add(gl_paint(corner, move |_, gl| {
-            if !crate::gl_interop::prewarm_ring(gl, &frame) {
-                works.store(false, Ordering::Release);
-            }
-            warmed.store(true, Ordering::Release);
-            ctx.request_repaint();
-        }));
-    }
-}
-
-/// Pictures in ordinary memory.
+/// Shows the newest picture of the decoder.
 fn take_image(state: &mut RewarpUiState, f: &ViewerFrame) {
     let player = &mut state.player;
     let Some(decoder) = &player.decoder else { return };
     let Some(image) = decoder.take_latest_frame(&mut player.frame_seq) else { return };
-    player.zero_copy = None;
     if let Some(old) = player.frame.take().and_then(|old| Arc::try_unwrap(old).ok()) {
         decoder.recycle_frame_pixels(old.pixels);
     }
