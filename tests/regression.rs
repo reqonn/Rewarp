@@ -437,3 +437,18 @@ fn damaged_toml_falls_back_to_the_json_copy() {
     fs::write(dir.join("config.toml"), "start_with_win").unwrap();
     assert!(AppConfig::load_from_dir(&dir).start_with_windows);
 }
+
+/// The spare settings copy is hidden and can still be replaced.
+#[test]
+fn hidden_json_copy_is_saved_again() {
+    use std::os::windows::fs::MetadataExt;
+    let dir = TestDir::new("cfg_hidden_copy");
+    let mut cfg = AppConfig { clips_folder: dir.join("clips").to_string_lossy().into_owned(), ..Default::default() };
+    cfg.save_to_dir(&dir).expect("save config");
+    cfg.start_with_windows = !cfg.start_with_windows;
+    cfg.save_to_dir(&dir).expect("save config again");
+    let hidden = fs::metadata(dir.join("config.json")).unwrap().file_attributes() & 0x2 != 0;
+    assert!(hidden);
+    fs::write(dir.join("config.toml"), "start_with_win").unwrap();
+    assert_eq!(AppConfig::load_from_dir(&dir).start_with_windows, cfg.start_with_windows);
+}

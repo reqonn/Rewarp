@@ -112,13 +112,34 @@ unsafe fn find_encoder(format: GUID, wanted: &Wanted) -> Option<(IMFTransform, S
     found.into_iter().find_map(|(a, name)| Some((a.ActivateObject::<IMFTransform>().ok()?, name)))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Acts as if the card had no encoder, to test the software one.
+    pub(super) static FORCE_SOFTWARE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Windows' H.264 encoder on the processor, when the card has none.
+unsafe fn software_encoder() -> Option<(IMFTransform, String)> {
+    software_h264_encoders().into_iter().find_map(|a| {
+        let name = crate::mf::text(&a, &MFT_FRIENDLY_NAME_Attribute).unwrap_or_default().to_ascii_lowercase();
+        Some((a.ActivateObject::<IMFTransform>().ok()?, format!("software: {name}")))
+    })
+}
+
 unsafe fn open_encoder(codec: VideoCodec, wanted: &Wanted, gpu: &IMFDXGIDeviceManager) -> windows::core::Result<HardwareEncoder> {
     let format = match codec {
         VideoCodec::Hevc => MFVideoFormat_HEVC,
         VideoCodec::Av1 => MFVideoFormat_AV1,
         VideoCodec::H264 => MFVideoFormat_H264,
     };
-    let (mft, name) = find_encoder(format, wanted).ok_or(windows::Win32::Foundation::E_NOINTERFACE)?;
+    #[cfg(test)]
+    let hardware = if FORCE_SOFTWARE.with(std::cell::Cell::get) { None } else { find_encoder(format, wanted) };
+    #[cfg(not(test))]
+    let hardware = find_encoder(format, wanted);
+    let software = hardware.is_none() && codec == VideoCodec::H264;
+    let (mft, name) = hardware
+        .or_else(|| if software { software_encoder() } else { None })
+        .ok_or(windows::Win32::Foundation::E_NOINTERFACE)?;
     let mut works_alone = false;
     if let Ok(settings) = mft.GetAttributes() {
         works_alone = settings.GetUINT32(&MF_TRANSFORM_ASYNC).unwrap_or(0) != 0;
@@ -134,6 +155,14 @@ unsafe fn open_encoder(codec: VideoCodec, wanted: &Wanted, gpu: &IMFDXGIDeviceMa
     let full_range = set_output(&mft, codec, format, wanted)?;
     let nv12 = set_input(&mft, wanted, full_range)?;
     set_quality(&mft, wanted, full_range);
+    if software {
+        // The processor also runs the game: the fastest setting, and every
+        // frame out at once.
+        if let Ok(api) = mft.cast::<ICodecAPI>() {
+            let _ = api.SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &VARIANT::from(0_u32));
+            let _ = api.SetValue(&CODECAPI_AVLowLatencyMode, &VARIANT::from(true));
+        }
+    }
 
     let _ = mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
     let _ = mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);

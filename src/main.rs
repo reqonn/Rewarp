@@ -237,30 +237,8 @@ fn main() -> eframe::Result<()> {
     if !go {
         return Ok(());
     }
-    std::panic::set_hook(Box::new(|info| {
-        use std::io::Write;
-        let loc = info
-            .location()
-            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
-            .unwrap_or_else(|| "unknown".to_owned());
-        let msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
-            (*s).to_owned()
-        } else if let Some(s) = info.payload().downcast_ref::<String>() {
-            s.clone()
-        } else {
-            "non-string panic payload".to_owned()
-        };
-        rewarp::log::error("rewarp-ui", &format!("PANIC at {loc}: {msg}"));
-        let dir = rewarp::config::AppConfig::app_data_dir();
-        let _ = std::fs::create_dir_all(&dir);
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(dir.join("ui_panic.log"))
-        {
-            let _ = writeln!(f, "{info}");
-        }
-    }));
+    rewarp::log::install_panic_hook("ui");
+    rewarp::log::starting();
     let app_dir = rewarp::config::AppConfig::app_data_dir();
     let cfg = rewarp::config::AppConfig::load_from_dir(&app_dir);
     dev::boot_mark("settings read");

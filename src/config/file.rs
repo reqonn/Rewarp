@@ -1,5 +1,5 @@
 //! Reads and writes the settings file. They are saved twice, as TOML and as
-//! JSON, so that a damaged file does not lose them.
+//! a hidden JSON copy, so that a damaged file does not lose them.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -47,6 +47,8 @@ impl AppConfig {
     }
 
     pub fn load_from_dir(dir: &Path) -> Self {
+        // Older versions left the spare copy in sight.
+        crate::win_ffi::hide_path(&dir.join("config.json"));
         let files = [
             read(&dir.join("config.toml"), |text| toml::from_str(text).map_err(|e| e.to_string())),
             read(&dir.join("config.json"), |text| serde_json::from_str(text).map_err(|e| e.to_string())),
@@ -81,7 +83,11 @@ impl AppConfig {
         let _ = fs::create_dir_all(&self.clips_folder);
         let toml = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
         write_atomic(&dir.join("config.toml"), toml.as_bytes())?;
-        write_atomic(&dir.join("config.json"), &serde_json::to_vec_pretty(self)?)
+        // The spare copy is hidden: people should only see one settings file.
+        let spare = dir.join("config.json");
+        write_atomic(&spare, &serde_json::to_vec_pretty(self)?)?;
+        crate::win_ffi::hide_path(&spare);
+        Ok(())
     }
 }
 

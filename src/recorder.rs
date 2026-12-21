@@ -55,16 +55,36 @@ pub fn remove_spool(spool: &Path) {
     let _ = fs::remove_file(spool_meta_path(spool));
 }
 
-/// Spools left in the clips folder by a recording that never finished.
-pub fn leftover_spools(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
-    entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name().and_then(|s| s.to_str()).is_some_and(|n| n.starts_with(".recording_") && n.ends_with(".spool"))
-        })
-        .collect()
+/// Where a recording is written until it is finished: a hidden folder inside
+/// the clips folder, so it is on the same drive but out of sight.
+pub fn spool_dir(clips_root: &Path) -> PathBuf {
+    let dir = crate::backup::backup_dir(clips_root).with_file_name("recording");
+    if fs::create_dir_all(&dir).is_ok() {
+        if let Some(hidden) = dir.parent() {
+            crate::win_ffi::hide_path(hidden);
+        }
+    }
+    dir
+}
+
+/// Spools left by a recording that never finished. Older versions wrote
+/// them straight into the clips folder.
+pub fn leftover_spools(clips_root: &Path) -> Vec<PathBuf> {
+    let in_dir = |dir: &Path| {
+        let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
+        entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|n| n.starts_with(".recording_") && n.ends_with(".spool"))
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut found = in_dir(clips_root);
+    found.extend(in_dir(&spool_dir(clips_root)));
+    found
 }
 
 /// While recording, data is pushed to the disk this often, so a power cut or
@@ -456,6 +476,21 @@ mod tests {
         // 2 s of video, but the keyframe only arrives 1.6 s in.
         let pkts = video_run(0, 125, Some(100));
         assert_eq!(check_recording_packets(&pkts), RecordingCheck::TooShort);
+    }
+
+    #[test]
+    fn spools_hide_but_old_ones_are_still_found() {
+        let root = std::env::temp_dir().join(format!("rewarp_spool_dir_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let hidden = spool_dir(&root);
+        assert_eq!(hidden, root.join(".rewarp").join("recording"));
+        fs::write(hidden.join(".recording_5_0.spool"), b"").unwrap();
+        fs::write(root.join(".recording_4_0.spool"), b"").unwrap();
+        fs::write(root.join("clip.mp4"), b"").unwrap();
+        let mut found = leftover_spools(&root);
+        found.sort();
+        assert_eq!(found, vec![root.join(".recording_4_0.spool"), hidden.join(".recording_5_0.spool")]);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

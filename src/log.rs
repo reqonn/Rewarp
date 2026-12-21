@@ -1,9 +1,12 @@
 use std::fs::{File, OpenOptions};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-const MAX_LOG_BYTES: u64 = 256 * 1024;
+/// A full log is renamed to `rewarp.old.log`, so two runs of this size stay.
+const MAX_LOG_BYTES: u64 = 1024 * 1024;
+const LOG_NAME: &str = "rewarp.log";
+const OLD_LOG_NAME: &str = "rewarp.old.log";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
@@ -30,10 +33,10 @@ struct LogState {
 
 static LOG_STATE: OnceLock<Mutex<LogState>> = OnceLock::new();
 
-fn open_log_file(path: &PathBuf) -> (Option<File>, u64) {
+fn open_log_file(path: &Path) -> (Option<File>, u64) {
     if let Ok(meta) = std::fs::metadata(path) {
         if meta.len() >= MAX_LOG_BYTES {
-            let old = path.with_extension("log.old");
+            let old = path.with_file_name(OLD_LOG_NAME);
             let _ = std::fs::remove_file(&old);
             let _ = std::fs::rename(path, &old);
         }
@@ -51,11 +54,44 @@ fn is_test_program() -> bool {
     name.rsplit_once('-').is_some_and(|(_, id)| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
+/// The folder with the log files, the one "App log" in the settings opens.
+pub fn log_dir() -> PathBuf {
+    crate::config::AppConfig::app_data_dir().join("logs")
+}
+
+/// The log people send when they report a problem.
+pub fn log_path() -> PathBuf {
+    log_dir().join(LOG_NAME)
+}
+
+/// Moves the log out of the settings folder into `logs`, and removes the
+/// logs older versions left there.
+fn tidy(data: &Path, logs: &Path) {
+    let current = data.join(LOG_NAME);
+    if current.exists() && !logs.join(LOG_NAME).exists() {
+        let _ = std::fs::rename(&current, logs.join(LOG_NAME));
+    }
+    let gone = [LOG_NAME, "rewarp.log.old", "rewind.log", "rewind.log.old", "audio_diag.log", "encoder_diag.log", "ui_panic.log"];
+    for name in gone {
+        let _ = std::fs::remove_file(data.join(name));
+    }
+    // An empty folder from an old version.
+    let _ = std::fs::remove_dir(data.join("kws"));
+}
+
 fn state() -> &'static Mutex<LogState> {
     LOG_STATE.get_or_init(|| {
-        let dir = if is_test_program() { std::env::temp_dir() } else { crate::config::AppConfig::app_data_dir() };
-        let _ = std::fs::create_dir_all(&dir);
-        let file_path = dir.join("rewarp.log");
+        let dir = if is_test_program() {
+            std::env::temp_dir()
+        } else {
+            let dir = log_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            if let Some(data) = dir.parent() {
+                tidy(data, &dir);
+            }
+            dir
+        };
+        let file_path = dir.join(LOG_NAME);
         let (file, bytes_written) = open_log_file(&file_path);
         Mutex::new(LogState {
             file_path,
@@ -65,15 +101,47 @@ fn state() -> &'static Mutex<LogState> {
     })
 }
 
-fn unix_secs_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+/// Local time, like `2026-12-21 17:00:38`, so a report can be matched with
+/// what the person says happened.
+fn time_now() -> String {
+    let unix = crate::win_ffi::unix_now_secs();
+    match crate::win_ffi::local_datetime_parts(unix) {
+        Some((y, mo, d, h, mi, s)) => format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}"),
+        None => unix.to_string(),
+    }
+}
+
+/// `app`, `recorder` or `installer`: the logs of all three are in one file.
+fn program() -> &'static str {
+    static NAME: OnceLock<&'static str> = OnceLock::new();
+    NAME.get_or_init(|| {
+        let exe = std::env::current_exe().ok();
+        let stem = exe.as_ref().and_then(|e| e.file_stem()).map(|s| s.to_string_lossy().to_ascii_lowercase());
+        match stem.as_deref() {
+            Some(s) if s.contains("recorder") => "recorder",
+            Some(s) if s.contains("setup") || s.contains("install") => "installer",
+            _ => "app",
+        }
+    })
+}
+
+/// First line of a run: what is running, and on which Windows.
+pub fn starting() {
+    use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+    let key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+    let read = |name| crate::win_ffi::reg_string(HKEY_LOCAL_MACHINE, key, name).unwrap_or_default();
+    let build = read("CurrentBuild");
+    let mut name = read("ProductName");
+    // Windows 11 still calls itself Windows 10 there; the build tells.
+    if build.parse::<u32>().is_ok_and(|b| b >= 22_000) {
+        name = name.replace("Windows 10", "Windows 11");
+    }
+    let windows = format!("{name} {} build {build}", read("DisplayVersion"));
+    info("start", &format!("Rewarp {} {} starting on {}", env!("CARGO_PKG_VERSION"), program(), windows.trim()));
 }
 
 pub fn write_entry(level: Level, target: &str, msg: &str) {
-    let line = format!("[{}][{}][{}] {}\n", unix_secs_now(), level.tag(), target, msg);
+    let line = format!("{} {:<5} {:<8} [{}] {}\n", time_now(), level.tag(), program(), target, msg);
     let mut guard = state().lock().unwrap_or_else(|e| e.into_inner());
     if guard.file.is_none() || guard.bytes_written >= MAX_LOG_BYTES {
         guard.file = None;

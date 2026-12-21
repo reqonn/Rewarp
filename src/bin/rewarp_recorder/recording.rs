@@ -93,7 +93,7 @@ pub(super) fn toggle_recording_now(core: &Arc<Mutex<DaemonCore>>) -> Result<Stri
     }
 
     let seq = SPOOL_SEQ.fetch_add(1, Ordering::Relaxed);
-    let spool_path = clips_dir
+    let spool_path = rewarp::recorder::spool_dir(&clips_dir)
         .join(format!(".recording_{}_{seq}.spool", unix_now_secs()));
     let forced_desktop = target.1;
     let target = target.0;

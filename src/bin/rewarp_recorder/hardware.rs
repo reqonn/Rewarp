@@ -31,6 +31,16 @@ pub(super) fn sanitize_config_for_hardware(cfg: &mut AppConfig, hw: &HardwareInf
             VideoCodec::H264
         };
     }
+    if !hw.supports_h264 && !hw.supports_hevc && !hw.supports_av1 {
+        // No video encoder on the card: the processor encodes, next to the
+        // game. More than 1080p at 60 fps would cost the game frames.
+        if !matches!(cfg.resolution, rewarp::config::Resolution::P720 | rewarp::config::Resolution::P1080) {
+            cfg.resolution = rewarp::config::Resolution::P1080;
+        }
+        if cfg.fps == rewarp::config::FrameRate::Fps120 {
+            cfg.fps = rewarp::config::FrameRate::Fps60;
+        }
+    }
     cfg.downgrade_to_encode_budget(hw.encode_budget_pixels_per_sec);
 }
 

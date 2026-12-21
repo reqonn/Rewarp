@@ -125,6 +125,12 @@ pub(super) fn encoders(format: GUID) -> Vec<IMFActivate> {
     crate::mf::transforms(MFT_CATEGORY_VIDEO_ENCODER, flags, None, Some(video(format)))
 }
 
+/// Windows' own H.264 encoder, which runs on the processor. For graphics
+/// cards without a video encoder (AMD RX 6400/6500, some laptops).
+pub(super) fn software_h264_encoders() -> Vec<IMFActivate> {
+    crate::mf::transforms(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_SYNCMFT, None, Some(video(MFVideoFormat_H264)))
+}
+
 fn has_decoder(format: GUID) -> bool {
     let flags = MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_SYNCMFT;
     !crate::mf::transforms(MFT_CATEGORY_VIDEO_DECODER, flags, Some(video(format)), None).is_empty()

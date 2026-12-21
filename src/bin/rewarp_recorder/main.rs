@@ -127,7 +127,7 @@ fn main() {
     let Some(_only_one) = OnlyOne::get(if is_restart { 100 } else { 1 }) else { return };
 
     rewarp::log::install_panic_hook("rewarp-recorder");
-    rewarp::log::info("daemon", "rewarp-recorder starting");
+    rewarp::log::starting();
     crash::restart_after_crash();
     if elevation_declined {
         rewarp::log::warn(

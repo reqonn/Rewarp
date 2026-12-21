@@ -107,7 +107,11 @@ unsafe fn open_menu(hwnd: HWND) {
             }
         }
         // These take a moment, and hotkeys come in on this thread.
-        menu::Action::SaveClip => drop(thread::spawn(move || trigger_save_clip(core))),
+        menu::Action::SaveClip => drop(thread::spawn(move || {
+            if let Err(e) = trigger_save_clip(core) {
+                let _ = core.lock().map(|mut g| g.push_event(format!("Clip not saved: {e}")));
+            }
+        })),
         menu::Action::Record => drop(thread::spawn(move || toggle_recording(core))),
         menu::Action::Replay => {
             if let Ok(mut g) = core.lock() {

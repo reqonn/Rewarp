@@ -87,6 +87,18 @@ impl DaemonCore {
             config.start_with_windows = is_start_with_windows_enabled();
         }
         let mut hardware = detect_hardware();
+        let yes_no = |b: bool| if b { "yes" } else { "no" };
+        rewarp::log::info("hardware", &format!(
+            "{} ({} MB), video encoders: H.264 {}, HEVC {}, AV1 {}; capture {} at {} fps, {}",
+            hardware.gpu_name,
+            hardware.vram_mb,
+            yes_no(hardware.supports_h264),
+            yes_no(hardware.supports_hevc),
+            yes_no(hardware.supports_av1),
+            config.resolution.label(),
+            config.fps.as_u32(),
+            config.codec.short_name(),
+        ));
         apply_cached_encode_budget(&mut hardware, &mut config);
         sanitize_config_for_hardware(&mut config, &hardware);
         let (library, library_notice) = open_library(&app_dir);
@@ -199,10 +211,13 @@ impl DaemonCore {
     }
 
     pub(super) fn push_event(&mut self, msg: impl Into<String>) {
+        let message = msg.into();
+        // One short line: what people saw is what a bug report needs.
+        rewarp::log::info("event", &message);
         self.recent_events.insert(
             0,
             DaemonEvent {
-                message: msg.into(),
+                message,
                 unix_secs: unix_now_secs(),
             },
         );

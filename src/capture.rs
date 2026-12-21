@@ -565,6 +565,40 @@ mod tests {
         }
     }
 
+    /// A card without a video encoder (AMD RX 6500 XT): Windows' software
+    /// encoder takes over and the clip plays.
+    /// `cargo test --lib software_encoder -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn software_encoder_when_the_card_has_none() {
+        use crate::ring_buffer::{CompressedRingBuffer, StreamFormat};
+        encoder::FORCE_SOFTWARE.with(|f| f.set(true));
+        let hw = HardwareInfo { supports_h264: false, supports_hevc: false, supports_av1: false, ..detect_hardware() };
+        let cfg = AppConfig { codec: VideoCodec::H264, resolution: Resolution::P1080, fps: FrameRate::Fps60, ..AppConfig::default() };
+        let mut pipe = GpuCapturePipeline::open(&cfg, &hw, Source::default()).expect("software pipeline");
+        assert_eq!(pipe.active_codec, VideoCodec::H264);
+        let mut ring = CompressedRingBuffer::new(60, 1 << 30);
+        ring.begin_stream(StreamFormat { width: pipe.width, height: pipe.height, fps: 60, codec: pipe.active_codec });
+        let mut pace = crate::pace::Pacer::new(60);
+        let start = std::time::Instant::now();
+        while start.elapsed().as_secs_f32() < 3.0 {
+            pipe.capture_and_encode_frame().into_iter().for_each(|p| ring.push(p));
+            pace.wait();
+        }
+        let parts = ring.footage().parts(60);
+        assert_eq!(parts.len(), 1);
+        let f = parts[0].format;
+        let fps = parts[0].packets.len() as f64 / start.elapsed().as_secs_f64();
+        println!("software {}x{}: {} packets, {fps:.1} fps", f.width, f.height, parts[0].packets.len());
+        let out = std::env::temp_dir().join(format!("rewarp_software_{}.mp4", std::process::id()));
+        crate::remuxer::mux_packets_to_mp4(&out, &parts[0].packets, f.width, f.height, f.fps, f.codec, false).unwrap();
+        let shown = crate::player::count_frames_for_test(&out);
+        let _ = std::fs::remove_file(&out);
+        println!("{shown} of {} frames play", parts[0].packets.len());
+        assert!(fps > 50.0, "too slow: {fps:.1} fps");
+        assert!(shown + 3 >= parts[0].packets.len());
+    }
+
     #[test]
     fn high_frame_rates_get_the_quick_settings() {
         assert!(quality_vs_speed_for(120, false) <= 15);
