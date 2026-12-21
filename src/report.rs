@@ -318,7 +318,7 @@ mod tests {
     fn the_bot_takes_a_report() {
         let report = prepare();
         let t = std::time::Instant::now();
-        let sent = send(&report, "A test from the new build.", false);
+        let sent = send(&report, "Testing the new report layout.", false);
         let said = std::fs::read_to_string(std::env::temp_dir().join("rewarp.log")).unwrap_or_default();
         let last = said.lines().rev().find(|l| l.contains("[report]")).unwrap_or("").to_owned();
         println!("{sent:?} in {:?}; {last}", t.elapsed());
