@@ -13,6 +13,11 @@ const MESSAGE: u32 = 1;
 /// Discord fetches the picture itself.
 const LOGO: &str = "https://raw.githubusercontent.com/reqonn/Rewarp/main/assets/icon.png";
 
+/// The two buttons under the status. Discord shows them to others, not to
+/// the one whose status it is.
+const BUTTONS: [(&str, &str); 2] =
+    [("Download Rewarp", "https://github.com/reqonn/Rewarp/releases/latest"), ("Website", "https://rewarp.app")];
+
 /// What others see.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Activity {
@@ -25,11 +30,10 @@ pub struct Activity {
 
 impl Activity {
     pub fn of(game: Option<&str>, replay_on: bool, since: i64) -> Self {
-        let replay = if replay_on { "Replay On" } else { "Replay Paused" };
-        let (title, details, state) = match game {
-            Some("Desktop") => ("Rewarp".to_owned(), "Idle on Desktop".to_owned(), replay),
-            Some(game) => (format!("{game} with Rewarp"), format!("Clipping {game}"), "with Rewarp"),
-            None => ("Rewarp".to_owned(), "Idle · Ready to Clip".to_owned(), replay),
+        let state = if replay_on { "Instant replay on" } else { "Instant replay paused" };
+        let (title, details) = match game {
+            Some("Desktop") | None => ("Rewarp".to_owned(), "Ready to clip".to_owned()),
+            Some(game) => (format!("{game} with Rewarp"), format!("Clipping {game}")),
         };
         Self { title, details, state, since }
     }
@@ -41,7 +45,8 @@ impl Activity {
             "state": self.state,
             "status_display_type": 0,
             "timestamps": { "start": self.since },
-            "assets": { "large_image": LOGO, "large_text": "Rewarp — A clipping software" },
+            "assets": { "large_image": LOGO, "large_text": "Rewarp · free game clipper" },
+            "buttons": BUTTONS.map(|(label, url)| json!({ "label": label, "url": url })),
         })
     }
 }
@@ -159,8 +164,12 @@ mod tests {
     #[test]
     fn says_what_is_clipped() {
         let a = Activity::of(Some("Valorant"), true, 5);
-        assert_eq!((a.title.as_str(), a.details.as_str(), a.state), ("Valorant with Rewarp", "Clipping Valorant", "with Rewarp"));
-        assert_eq!(Activity::of(None, false, 5).state, "Replay Paused");
+        assert_eq!((a.title.as_str(), a.details.as_str(), a.state), ("Valorant with Rewarp", "Clipping Valorant", "Instant replay on"));
+        assert_eq!(Activity::of(None, false, 5).state, "Instant replay paused");
+        assert_eq!(Activity::of(Some("Desktop"), true, 5).details, "Ready to clip");
+        let buttons = a.to_json()["buttons"].clone();
+        assert_eq!(buttons.as_array().map(Vec::len), Some(2));
+        assert!(BUTTONS.iter().all(|(label, url)| label.len() <= 32 && url.starts_with("https://")));
         assert_eq!(a.to_json()["timestamps"]["start"], 5);
         assert_eq!(frame(1, &json!({})), [1, 0, 0, 0, 2, 0, 0, 0, b'{', b'}']);
     }
