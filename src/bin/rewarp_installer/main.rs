@@ -26,7 +26,7 @@ mod install;
 
 use install::Target;
 
-const SIZE: Vec2 = Vec2::new(520.0, 420.0);
+const SIZE: Vec2 = Vec2::new(520.0, 572.0);
 /// The strip at the top that moves the window.
 const BAR_H: f32 = 44.0;
 /// Setup closes itself this long after it is done.
@@ -115,11 +115,9 @@ impl Setup {
     }
 
     fn ready(&mut self, ui: &mut Ui) {
-        let update = self.target.exists();
+        // `REWARP_DEV_FRESH`: shows what a first install looks like, for screenshots.
+        let update = self.target.exists() && scripted::var("REWARP_DEV_FRESH").is_none();
         title(ui, if update { "Update Rewarp" } else { "Install Rewarp" }, concat!("Version ", env!("CARGO_PKG_VERSION")));
-        self.pc.show(ui);
-        ui.add_space(space::SM);
-
         row(ui, |ui| {
             ui.label(icons::text(icons::FOLDER, 18.0, color::TEXT_MUTED));
             ui.add_space(space::XS);
@@ -132,7 +130,8 @@ impl Setup {
                         let dir = if own || Target::at(dir).exists() { dir.to_owned() } else { dir.join("Rewarp") };
                         let found = Target::at(&dir);
                         let portable = if found.exists() { found.portable } else { self.target.portable };
-                        self.target = Target { portable, ..found };
+                        let Target { desktop, start_menu, start_with_windows, .. } = self.target;
+                        self.target = Target { portable, desktop, start_menu, start_with_windows, ..found };
                     }
                 }
                 ui.add_space(space::SM);
@@ -141,6 +140,17 @@ impl Setup {
                 });
             });
         });
+        // An update keeps what was chosen before.
+        if !update && !self.target.portable {
+            ui.add_space(space::SM);
+            toggle_row(ui, "Desktop shortcut", &mut self.target.desktop);
+            ui.add_space(space::SM);
+            toggle_row(ui, "Start menu shortcut", &mut self.target.start_menu);
+            ui.add_space(space::SM);
+            toggle_row(ui, "Start with Windows", &mut self.target.start_with_windows);
+        }
+        ui.add_space(space::MD);
+        self.pc.show(ui);
 
         let label = if update { "Update" } else { "Install" };
         let button = if self.pc.blocks() { Button::secondary("Install anyway") } else { Button::accent(label) };
@@ -228,6 +238,18 @@ fn two_lines(ui: &mut Ui, name: &str, what: &str) -> egui::Response {
         ui.add(egui::Label::new(RichText::new(what).font(text::caption()).color(color::TEXT_MUTED)).truncate());
     })
     .response
+}
+
+/// A switch with only a name.
+fn toggle_row(ui: &mut Ui, name: &str, on: &mut bool) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::hover());
+    ui.painter().rect_filled(rect, Rounding::same(radius::MD), color::SURFACE);
+    let inner = rect.shrink2(Vec2::new(space::MD, 0.0));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)));
+    child.label(RichText::new(name).font(text::label()).color(color::TEXT));
+    child.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.add(Toggle::new(on, color::ACCENT_DEFAULT));
+    });
 }
 
 fn switch_row(ui: &mut Ui, name: &str, what: &str, on: &mut bool) {

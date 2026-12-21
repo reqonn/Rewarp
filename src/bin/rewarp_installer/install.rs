@@ -39,11 +39,23 @@ const NO_WINDOW: u32 = 0x0800_0000;
 pub struct Target {
     pub dir: String,
     pub portable: bool,
+    /// For a new install: a shortcut on the desktop.
+    pub desktop: bool,
+    /// For a new install: Rewarp in the Start menu.
+    pub start_menu: bool,
+    /// For a new install: the recorder starts when Windows does.
+    pub start_with_windows: bool,
 }
 
 impl Target {
     pub fn at(dir: &Path) -> Self {
-        Self { dir: dir.to_string_lossy().into_owned(), portable: dir.join(PORTABLE).exists() }
+        Self {
+            dir: dir.to_string_lossy().into_owned(),
+            portable: dir.join(PORTABLE).exists(),
+            desktop: true,
+            start_menu: true,
+            start_with_windows: true,
+        }
     }
 
     /// Rewarp is there already, maybe still as Rewind.
@@ -130,9 +142,13 @@ pub fn install(to: &Target, progress: &AtomicU32, open: bool) -> Result<(), Stri
     } else {
         let _ = fs::remove_file(&flag);
         // An update does not bring back a shortcut someone removed.
-        for (link, before) in shortcuts().into_iter().zip(old_shortcuts()) {
+        let wanted = [to.desktop, to.start_menu];
+        for ((link, before), want) in shortcuts().into_iter().zip(old_shortcuts()).zip(wanted) {
             let replaces = old.is_some() && before.exists();
             if update && !link.exists() && !replaces {
+                continue;
+            }
+            if !update && !want {
                 continue;
             }
             if let Err(e) = create_shortcut(&link, &app_exe, &dir, &icon) {
@@ -142,6 +158,9 @@ pub fn install(to: &Target, progress: &AtomicU32, open: bool) -> Result<(), Stri
             }
         }
         register(&dir, &icon);
+    }
+    if !update {
+        first_settings(to);
     }
     step(85);
     let by_old_task = old.as_ref().is_some_and(|old| {
@@ -162,6 +181,19 @@ pub fn install(to: &Target, progress: &AtomicU32, open: bool) -> Result<(), Stri
     }
     step(100);
     Ok(())
+}
+
+/// A new install starts with the choices made in Setup. Settings from before
+/// (Rewarp was installed and removed with "keep settings") stay as they were.
+fn first_settings(to: &Target) {
+    let data = data_dir(to);
+    if data.join("config.toml").exists() || data.join("config.json").exists() {
+        return;
+    }
+    let cfg = rewarp::config::AppConfig { start_with_windows: to.start_with_windows, ..Default::default() };
+    if let Err(e) = cfg.save_to_dir(&data) {
+        rewarp::log::warn("installer", &format!("first settings not written: {e}"));
+    }
 }
 
 const PINNED: &str = r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar";

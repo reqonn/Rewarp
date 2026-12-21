@@ -158,6 +158,18 @@ pub fn right_aligned_row(ui: &mut Ui, buttons: Vec<Button<'_>>) -> Option<usize>
     clicked
 }
 
+/// Words that do something, inside a sentence: white, underlined under the
+/// pointer. For actions that would look heavy as a button.
+pub fn link(ui: &mut Ui, words: &str, font: egui::FontId) -> Response {
+    let id = ui.next_auto_id();
+    let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
+    let mut text = egui::RichText::new(words).font(font).color(if hovered { color::TEXT_BRIGHT } else { color::TEXT });
+    if hovered {
+        text = text.underline();
+    }
+    ui.add(egui::Label::new(text).sense(egui::Sense::click())).on_hover_cursor(CursorIcon::PointingHand)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

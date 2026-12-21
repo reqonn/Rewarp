@@ -1,18 +1,16 @@
-//! The row that says whether this PC can run Rewarp. The check runs on its
+//! The line that says whether this PC can run Rewarp. The check runs on its
 //! own thread while the window is up; installing never waits for it.
 
 use std::sync::mpsc::{self, Receiver};
 
-use egui::{Align, Context, Layout, RichText, Ui};
-use rewarp::compat::{self, Level, Report};
+use egui::{Align, Color32, Context, Layout, RichText, Ui, Vec2};
+use rewarp::compat::{self, Check, Level, Report};
 use rewarp::ui_kit::theme::{color, space, text};
-use rewarp::ui_kit::{icons, Button};
-
-use super::{row, two_lines};
+use rewarp::ui_kit::icons;
 
 #[derive(Default)]
 pub(super) enum PcCheck {
-    /// Not asked for (updates and removing).
+    /// Not asked for (updates by Rewarp itself, removing).
     #[default]
     Off,
     Running(Receiver<Report>),
@@ -28,7 +26,7 @@ impl PcCheck {
             let mut report = compat::check_this_pc(std::path::Path::new(&clips));
             // For screenshots: `REWARP_DEV_PC=note` or `problem`.
             if let Some(kind) = rewarp::scripted::var("REWARP_DEV_PC") {
-                report.checks.insert(0, compat::Check::made_up(kind == "problem"));
+                report.checks.insert(0, Check::made_up(kind == "problem"));
             }
             let _ = tx.send(report);
             ctx.request_repaint();
@@ -49,57 +47,62 @@ impl PcCheck {
         }
         match self {
             Self::Off => {}
-            Self::Running(_) => row(ui, |ui| {
-                ui.add(egui::Spinner::new().size(16.0).color(color::TEXT_MUTED));
-                ui.add_space(space::SM);
-                two_lines(ui, "Checking this PC", "Windows, graphics card and video encoder");
-            }),
+            Self::Running(_) => {
+                line(ui, |ui| {
+                    ui.add(egui::Spinner::new().size(14.0).color(color::TEXT_MUTED));
+                    ui.label(RichText::new("Checking your PC").font(text::body()).color(color::TEXT_MUTED));
+                });
+            }
             Self::Done(report) => result(ui, report),
         }
     }
 }
 
+/// One line, or two when the words need it, starting at the edge of the
+/// rows above.
+fn line(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> egui::Response {
+    let width = ui.available_width() - 2.0 * space::MD;
+    ui.horizontal(|ui| {
+        ui.add_space(space::MD);
+        ui.allocate_ui_with_layout(Vec2::new(width, 0.0), Layout::left_to_right(Align::Center).with_main_wrap(true), |ui| {
+            ui.spacing_mut().item_spacing.x = space::SM;
+            add(ui);
+        })
+        .response
+    })
+    .inner
+}
+
 fn result(ui: &mut Ui, report: &Report) {
     let worst = report.worst();
-    let (icon, tint) = match worst {
-        Level::Fine => (icons::CHECK, color::ACCENT_DEFAULT),
-        Level::Note => (icons::INFO, color::WARNING),
-        Level::Problem => (icons::WARNING, color::DANGER),
-    };
-    let heading = match worst {
-        Level::Fine => "This PC can run Rewarp",
-        Level::Note => "Rewarp runs here, with a note",
-        Level::Problem => "Rewarp will not work yet",
-    };
-    let first = report.first(worst);
-    let line = match first {
-        Some(c) if worst != Level::Fine => c.short.clone(),
-        _ => [Some(report.windows.clone()), report.graphics.clone()].into_iter().flatten().collect::<Vec<_>>().join(" · "),
-    };
-    let details = report
+    let shown = report.first(worst);
+    let everything = report
         .checks
         .iter()
-        .map(|c| match c.level {
-            Level::Fine => c.text.clone(),
-            Level::Note => format!("Note: {}", c.text),
-            Level::Problem => format!("Problem: {}", c.text),
-        })
+        .map(|c| c.item.clone())
         .collect::<Vec<_>>()
         .join("\n");
-    let fix = first.filter(|c| c.fix.is_some() && worst != Level::Fine);
-    row(ui, |ui| {
-        ui.label(icons::text(icon, 18.0, tint));
-        ui.add_space(space::XS);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if let Some(c) = fix {
-                if ui.add(Button::secondary("Fix").small()).clicked() {
-                    compat::open_fix(c);
-                }
-                ui.add_space(space::SM);
+    let ink = |level: Level| -> Color32 {
+        match level {
+            Level::Problem => color::DANGER,
+            _ => color::TEXT_MUTED,
+        }
+    };
+    let words = match (worst, shown) {
+        (Level::Fine, _) | (_, None) => "Your PC is ready for Rewarp".to_owned(),
+        (_, Some(c)) => c.text.clone(),
+    };
+    line(ui, |ui| {
+        if worst == Level::Fine {
+            ui.label(icons::text(icons::CHECK, 14.0, color::ACCENT_DEFAULT));
+        }
+        ui.label(RichText::new(words).font(text::body()).color(ink(worst)))
+            .on_hover_text(RichText::new(&everything).font(text::caption()));
+        if let Some(c) = shown.filter(|c| c.fix.is_some()) {
+            let label = c.fix.map_or("", |f| f.0);
+            if rewarp::ui_kit::button::link(ui, label, text::body()).clicked() {
+                compat::open_fix(c);
             }
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                two_lines(ui, heading, &line).on_hover_text(RichText::new(details).font(text::caption()));
-            });
-        });
+        }
     });
 }
