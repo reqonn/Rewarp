@@ -15,7 +15,8 @@ pub enum ButtonKind {
     Primary,
     /// Other actions.
     Secondary,
-    /// Low-emphasis actions such as Cancel.
+    /// Cancel and other ways out. Looks like [`Self::Secondary`]: every
+    /// button has a visible fill, never bare text.
     Ghost,
     /// Delete, Discard and other actions that lose data.
     Danger,
@@ -28,10 +29,8 @@ impl ButtonKind {
             (Self::Primary, true) => (color::PRIMARY_HOVER, color::ON_PRIMARY),
             (Self::Accent, false) => (color::ACCENT_DEFAULT, color::ON_PRIMARY),
             (Self::Accent, true) => (color::ACCENT_HOVER, color::ON_PRIMARY),
-            (Self::Secondary, false) => (grey.0, color::TEXT),
-            (Self::Secondary, true) => (grey.1, color::TEXT),
-            (Self::Ghost, false) => (Color32::TRANSPARENT, color::TEXT_MUTED),
-            (Self::Ghost, true) => (color::HOVER_VEIL, color::TEXT),
+            (Self::Secondary | Self::Ghost, false) => (grey.0, color::TEXT),
+            (Self::Secondary | Self::Ghost, true) => (grey.1, color::TEXT),
             (Self::Danger, false) => (color::DANGER_BG, color::DANGER),
             (Self::Danger, true) => (color::DANGER_BG_HOVER, color::DANGER),
         }
