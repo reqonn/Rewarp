@@ -10,3 +10,17 @@ install it. As with every website, GitHub sees your IP address then. See
 
 Unless you turn off "Show activity on Discord", Rewarp tells the Discord app on your PC
 which game you are playing. Discord shows it on your profile.
+
+## Reports
+
+When you press **Report a problem** (or agree after a crash), Rewarp sends what
+you wrote and the last 7 days of its log to the Rewarp team. Nothing is sent
+unless you press Send, and **View log** shows exactly what goes.
+
+The log says what Rewarp did: versions, your graphics card, your settings and
+errors. Your Windows user name, your user folder and the names of your clips
+are taken out first. A random code made on your PC once is sent along, so
+reports from one PC can be kept together; it says nothing about you.
+
+Reports go to the Rewarp Discord bot, which posts them in a private channel only
+the team can read. The bot keeps nothing else about them.

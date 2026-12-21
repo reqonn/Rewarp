@@ -21,7 +21,10 @@ struct News {
 }
 
 /// Newest first. Only what somebody notices.
-const NEWS: [News; 6] = [
+const NEWS: [News; 9] = [
+    News { version: "2.1.2", icon: icons::CHAT, title: "Report a problem", text: "Tell us what went wrong. Your log goes with it." },
+    News { version: "2.1.2", icon: icons::RECORDING, title: "Records on more PCs", text: "Also on graphics cards without a video encoder." },
+    News { version: "2.1.2", icon: icons::SETTINGS, title: "A tidier setup", text: "Setup checks your PC first. Logs keep a week." },
     News { version: "2.1.1", icon: icons::RESTORE, title: "Updates in one click", text: "Rewarp installs them and opens again by itself." },
     News { version: "2.1.1", icon: icons::PLAY, title: "A better player", text: "Quick, sharp full screen. Play and pause follow every click." },
     News { version: "2.1.1", icon: icons::INFO, title: "An About page", text: "Updates, news and our Discord in one place, in the settings." },
