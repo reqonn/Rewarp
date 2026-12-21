@@ -18,6 +18,7 @@ mod shell;
 mod stills;
 mod topbar;
 pub(in crate::ui) mod trash;
+pub(crate) mod send_logs;
 pub(crate) mod whats_new;
 pub(crate) mod widgets;
 
@@ -48,6 +49,8 @@ pub enum LibraryView {
 pub struct CleanState {
     /// "What's new", after an update.
     pub whats_new: Option<whats_new::WhatsNew>,
+    /// "Send logs", asked for or after a crash.
+    pub send_logs: Option<send_logs::SendLogs>,
     pub view: LibraryView,
     /// Only show clips of this game (library filter).
     pub game_filter: Option<String>,

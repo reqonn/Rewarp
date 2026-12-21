@@ -127,6 +127,11 @@ fn program() -> &'static str {
 
 /// First line of a run: what is running, and on which Windows.
 pub fn starting() {
+    info("start", &format!("Rewarp {} {} starting on {}", env!("CARGO_PKG_VERSION"), program(), windows_name()));
+}
+
+/// Like `Windows 11 Home 24H2 build 26100`.
+pub fn windows_name() -> String {
     use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
     let key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
     let read = |name| crate::win_ffi::reg_string(HKEY_LOCAL_MACHINE, key, name).unwrap_or_default();
@@ -136,8 +141,17 @@ pub fn starting() {
     if build.parse::<u32>().is_ok_and(|b| b >= 22_000) {
         name = name.replace("Windows 10", "Windows 11");
     }
-    let windows = format!("{name} {} build {build}", read("DisplayVersion"));
-    info("start", &format!("Rewarp {} {} starting on {}", env!("CARGO_PKG_VERSION"), program(), windows.trim()));
+    format!("{name} {} build {build}", read("DisplayVersion")).trim().to_owned()
+}
+
+/// Left by a crash of the app, so the next start can offer to send the log.
+fn crash_mark() -> PathBuf {
+    log_dir().join("crashed")
+}
+
+/// Whether the app crashed last time; forgets it once asked.
+pub fn take_crash_mark() -> bool {
+    std::fs::remove_file(crash_mark()).is_ok()
 }
 
 pub fn write_entry(level: Level, target: &str, msg: &str) {
@@ -195,6 +209,9 @@ pub fn install_panic_hook(component: &'static str) {
             "non-string panic payload".to_owned()
         };
         error(component, &format!("PANIC at {loc}: {msg}"));
+        if !is_test_program() {
+            let _ = std::fs::write(crash_mark(), b"");
+        }
         prev(info);
     }));
 }

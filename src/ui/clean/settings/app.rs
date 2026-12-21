@@ -397,10 +397,12 @@ pub(super) fn help(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             }
         });
         divider(ui);
-        row(ui, "Logs", tr_ui("Handy when you report a problem."), |ui| {
-            let app_log = rewarp::log::log_path();
+        row(ui, "Logs", tr_ui("Send them to us when something goes wrong."), |ui| {
+            if ui.add(Button::secondary(tr_ui("Send"))).clicked() {
+                state.clean.send_logs = Some(crate::ui::clean::send_logs::SendLogs::asked());
+            }
             if ui.add(Button::secondary(tr_ui("App log"))).clicked() {
-                rewarp::win_ffi::reveal_in_explorer(&app_log.to_string_lossy());
+                rewarp::win_ffi::reveal_in_explorer(&rewarp::log::log_path().to_string_lossy());
             }
         });
         divider(ui);

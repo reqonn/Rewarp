@@ -24,6 +24,7 @@ pub mod pace;
 pub mod player;
 pub mod recorder;
 pub mod remuxer;
+pub mod report;
 pub mod ring_buffer;
 pub mod screenshot;
 pub mod scripted;

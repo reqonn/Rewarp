@@ -168,6 +168,7 @@ impl DevOverrides {
             Some("record") => state.clean.record_open = true,
             Some("updates") => state.clean.updates_open = true,
             Some("news") => state.clean.whats_new = Some(crate::ui::clean::whats_new::WhatsNew::all()),
+            Some("sendlogs") => state.clean.send_logs = Some(crate::ui::clean::send_logs::SendLogs::asked()),
             Some("compress") => {}
             _ => {}
         }
