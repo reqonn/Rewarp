@@ -8,6 +8,7 @@
 mod about;
 mod app;
 mod audio;
+mod auto_clips;
 mod backups;
 mod kit;
 mod game_profiles;
@@ -72,7 +73,7 @@ fn meta(cat: SettingsCategory) -> PageMeta {
             "Clips",
             "How clips are made and played.",
             &[],
-            "clipping length post tail replay buffer duration aspect stretch countdown bookmark player autoplay",
+            "clipping length post tail replay buffer duration aspect stretch countdown bookmark player autoplay automatic auto kill kills highlight league legends counter strike cs2 dota ace",
         ),
         C::Screen => (
             icons::DESKTOP,
@@ -341,6 +342,7 @@ fn page_body(ui: &mut Ui, state: &mut RewarpUiState, cat: SettingsCategory, tab:
         }
         (C::Clipping, _) => {
             recording::clips(ui, state, now);
+            auto_clips::auto_clips(ui, state, now);
             recording::full_recording(ui, state, now);
             recording::player(ui, state, now);
         }

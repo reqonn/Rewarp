@@ -18,7 +18,7 @@ const WAIT_FOR_VIDEO: Duration = Duration::from_secs(3);
 
 pub(super) static SAVE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
-struct SaveInFlightGuard;
+pub(super) struct SaveInFlightGuard;
 impl Drop for SaveInFlightGuard {
     fn drop(&mut self) {
         SAVE_IN_FLIGHT.store(false, Ordering::Release);
@@ -104,6 +104,11 @@ impl DaemonCore {
 }
 
 pub(super) fn save_clip_immediate(core: &Arc<Mutex<DaemonCore>>) -> Result<(), String> {
+    save_clip_named(core, None)
+}
+
+/// Saves the replay buffer; `title` names the clip instead of a made-up name.
+pub(super) fn save_clip_named(core: &Arc<Mutex<DaemonCore>>, title: Option<String>) -> Result<(), String> {
     let (packet_sink, cfg, game_name) = {
         let mut guard = core.lock().map_err(|_| "Mutex poisoned".to_owned())?;
         if !guard.has_capture_source() && !guard.has_recent_footage() {
@@ -164,7 +169,7 @@ pub(super) fn save_clip_immediate(core: &Arc<Mutex<DaemonCore>>) -> Result<(), S
         for part in parts {
             let created_unix = now - (newest_end - part.end_100ns) / 10_000_000;
             let (path, ms, seq) = unique_clip_path(&game_dir, &safe_game, "", cfg.container.ext(), created_unix);
-            let title = format!("{game_name} Clip {created_unix}_{ms:03}_{seq}");
+            let title = title.clone().unwrap_or_else(|| format!("{game_name} Clip {created_unix}_{ms:03}_{seq}"));
             let info = ClipInfo {
                 path: &path,
                 title: &title,

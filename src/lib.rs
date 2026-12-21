@@ -1,6 +1,7 @@
 pub mod app_icon;
 pub mod audio;
 pub mod audio_out;
+pub mod auto_clip;
 pub mod backup;
 pub mod capture;
 pub mod clip_tag;

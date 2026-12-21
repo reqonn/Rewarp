@@ -414,8 +414,10 @@ fn find_steam_appid(apps: &[SteamApp], game_name: &str) -> Option<String> {
         .map(|a| a.appid.clone())
 }
 
-fn build_steam_index() -> Option<SteamIndex> {
-    let root = steam_root()?;
+/// Steam's library folders on this PC, its own folder first. Empty without
+/// Steam.
+pub fn steam_libraries() -> Vec<PathBuf> {
+    let Some(root) = steam_root() else { return Vec::new() };
     let mut libs = vec![root.clone()];
     for vdf in [
         root.join("steamapps").join("libraryfolders.vdf"),
@@ -430,6 +432,12 @@ fn build_steam_index() -> Option<SteamIndex> {
             break;
         }
     }
+    libs
+}
+
+fn build_steam_index() -> Option<SteamIndex> {
+    let libs = steam_libraries();
+    let root = libs.first()?.clone();
     let mut apps = Vec::new();
     for lib in libs {
         let Ok(rd) = std::fs::read_dir(lib.join("steamapps")) else {

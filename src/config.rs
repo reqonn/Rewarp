@@ -159,6 +159,16 @@ pub struct AppConfig {
     pub sounds_off: Vec<UiSound>,
     /// Clips start playing when opened in the app.
     pub autoplay_clips: bool,
+    /// Saves a clip by itself after a kill, in the games below. Off until
+    /// the user turns it on.
+    pub auto_clips: bool,
+    pub auto_clips_league: bool,
+    /// Writes a small cfg file into the game, only while on.
+    pub auto_clips_cs2: bool,
+    pub auto_clips_dota2: bool,
+    pub auto_clip_moments: AutoClipMoments,
+    /// Also when the player dies.
+    pub auto_clip_deaths: bool,
 }
 
 impl Default for AppConfig {
@@ -243,6 +253,12 @@ impl Default for AppConfig {
             only_game_audio: false,
             sounds_off: Vec::new(),
             autoplay_clips: true,
+            auto_clips: false,
+            auto_clips_league: true,
+            auto_clips_cs2: true,
+            auto_clips_dota2: true,
+            auto_clip_moments: AutoClipMoments::Everything,
+            auto_clip_deaths: false,
         }
     }
 }

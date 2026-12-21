@@ -25,6 +25,7 @@ keeps running if the daemon restarts.
 | `games` | Which game is running and in front. |
 | `hotkeys`, `tray`, `menu`, `window` | Keys, the tray icon and its menu, and opening the Rewarp window. |
 | `hardware`, `elevate`, `discord` | Encoder checks, admin start, Discord status. |
+| `auto_clips` | Automatic clips: asks League for its events, takes the game state CS2 and Dota 2 post to `127.0.0.1:3721`, and saves a clip after a kill. |
 | `crash` | Starts the recorder again when all of it crashes; single threads are restarted by `supervised` in `main`. |
 
 ## Lib crate (`src/lib.rs`)
@@ -70,6 +71,7 @@ Shared by all three binaries.
 | `audio_out` | The one stream everything is played through (clips, UI sounds). Fades inside the mix; never reset the device. |
 | `mic_fx` | Microphone noise reduction (RNNoise) and the push-to-talk gate. |
 | `test_dir` | Tests only: a folder that removes itself. |
+| `auto_clip` | Highlights (kill, multikill, ace, round won) from League's Live Client Data (`league`, read with WinHTTP in `live_client`) and Valve's Game State Integration (`gsi`; its cfg file in the game, `gsi_files`); `Combiner` makes one clip of a multikill. |
 | `updater`, `discord_rpc`, `log`, `app_icon` | Update checks, Discord status, logging, icons. |
 
 ## The UI binary

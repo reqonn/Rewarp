@@ -490,6 +490,30 @@ impl EcoMode {
     }
 }
 
+/// Which moments automatic clips are made of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AutoClipMoments {
+    /// Every kill and every round won.
+    #[default]
+    Everything,
+    /// Two kills or more in a row.
+    Multikills,
+    /// Aces and penta kills only.
+    Aces,
+}
+
+impl AutoClipMoments {
+    pub const ALL: [AutoClipMoments; 3] = [Self::Everything, Self::Multikills, Self::Aces];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Everything => "Every kill",
+            Self::Multikills => "Multikills",
+            Self::Aces => "Aces and pentas",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum AppLanguage {
     #[default]
