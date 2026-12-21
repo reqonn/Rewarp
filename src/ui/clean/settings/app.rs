@@ -388,15 +388,22 @@ pub(super) fn general(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 }
 
 pub(super) fn help(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    card(ui, "Help", |ui| {
-        row(ui, "Welcome tour", tr_ui("Go through the first setup again."), |ui| {
-            if ui.add(Button::secondary(tr_ui("Replay tour"))).clicked() {
+    card(ui, "Setup", |ui| {
+        row(ui, "Set up Rewarp", tr_ui("Go through the first steps again."), |ui| {
+            if ui.add(Button::secondary(tr_ui("Start setup"))).clicked() {
                 state.force_onboarding_preview = true;
                 state.onboarding_step = 0;
                 state.active_tab = NavTab::Home;
             }
         });
         divider(ui);
+        row(ui, "Reset settings", tr_ui("Your clips and folders stay."), |ui| {
+            if ui.add(Button::new(tr_ui("Reset"), ButtonKind::Danger)).clicked() {
+                state.clean.confirm_reset = true;
+            }
+        });
+    });
+    card(ui, "Help", |ui| {
         row(ui, "Report a problem", tr_ui("Tell us what went wrong. Your logs go with it."), |ui| {
             if ui.add(Button::secondary(tr_ui("Report"))).clicked() {
                 state.clean.send_logs = Some(crate::ui::clean::send_logs::SendLogs::asked());
@@ -406,12 +413,6 @@ pub(super) fn help(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         row(ui, "Logs", tr_ui("Kept on this PC for 7 days."), |ui| {
             if ui.add(Button::secondary(tr_ui("Open folder"))).clicked() {
                 rewarp::win_ffi::reveal_in_explorer(&rewarp::log::log_path().to_string_lossy());
-            }
-        });
-        divider(ui);
-        row(ui, "Reset settings", tr_ui("Your clips and folders stay."), |ui| {
-            if ui.add(Button::new(tr_ui("Reset"), ButtonKind::Danger)).clicked() {
-                state.clean.confirm_reset = true;
             }
         });
     });
