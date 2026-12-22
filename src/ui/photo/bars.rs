@@ -22,7 +22,7 @@ const fn entry(tool: Tool, icon: &'static str, name: &'static str, key: Key) -> 
 }
 
 /// Two beside each other, in groups.
-pub(super) const TOOLS: [Entry; 14] = [
+pub(super) const TOOLS: [Entry; 13] = [
     entry(Tool::Move, icons::POINTER_LINE, "Move", Key::V),
     entry(Tool::Crop, icons::FRAME, "Crop", Key::C),
     entry(Tool::Look, icons::ADJUST, "Adjust", Key::U),
@@ -36,7 +36,6 @@ pub(super) const TOOLS: [Entry; 14] = [
     entry(Tool::Draw(Kind::Box), icons::SQUARE, "Shape", Key::R),
     entry(Tool::Draw(Kind::Number), icons::NUMBER, "Steps", Key::N),
     entry(Tool::Draw(Kind::Image), icons::IMAGE, "Image", Key::I),
-    entry(Tool::Draw(Kind::Emoji), icons::EMOJI, "Emoji", Key::S),
 ];
 /// A line comes after these.
 const GROUPS: [usize; 3] = [4, 8, 12];
@@ -94,7 +93,9 @@ pub(super) fn tools(ui: &mut Ui, e: &mut PhotoEditor, places: &Places) {
         icons::paint(ui.painter(), Pos2::new(r.center().x, r.center().y - 8.0), tool.icon, 19.0, ink);
         ui.painter().text(Pos2::new(r.center().x, r.center().y + 14.0), Align2::CENTER_CENTER, widgets::fit(ui, tr_ui(tool.name), text::caption(), r.width() - 2.0), text::caption(), ink);
         let clicked = resp.clicked();
-        resp.on_hover_text(format!("{} ({:?})", tr_ui(tool.name), tool.key));
+        // Emojis have no tool of their own.
+        let says = if tool.tool == Tool::Draw(Kind::Text) { "Text and emoji" } else { tool.name };
+        resp.on_hover_text(format!("{} ({:?})", tr_ui(says), tool.key));
         if clicked {
             e.choose(tool.tool);
             if tool.tool == Tool::Draw(Kind::Image) {

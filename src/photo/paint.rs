@@ -1,5 +1,7 @@
 //! Draws marks into the pixels, with soft edges.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
 use image::{Rgba, RgbaImage};
 
 use super::{Cover, Kind, Letters, Mark, Point};
@@ -298,20 +300,15 @@ fn number(on: &mut RgbaImage, m: &Mark, size: (u32, u32)) {
     let ink = if light { [16; 3] } else { [255; 3] };
     let words = m.number.to_string();
     let height = m.width * if words.len() > 1 { 0.46 } else { 0.58 };
-    if let Some(letters) = letters(&words, ink, height, TitleStyle::Plain, size) {
+    if let Some(letters) = letters(title(&words, ink, height, TitleStyle::Plain, size), size) {
         put(on, &letters, middle, m.solid);
     }
 }
 
 fn emoji(on: &mut RgbaImage, m: &Mark) {
-    let side = m.width.round().max(8.0) as u32;
-    let (Some(&middle), Some(drawn)) = (m.points.first(), super::emoji::picture(&m.text, side)) else { return };
-    if drawn.width == side {
-        return put(on, &drawn, middle, m.solid);
+    if let (Some(&middle), Some(drawn)) = (m.points.first(), super::emoji::in_size(&m.text, m.width.round().max(8.0) as u32)) {
+        put(on, &drawn, middle, m.solid);
     }
-    let Some(small) = RgbaImage::from_raw(drawn.width, drawn.height, drawn.rgba.clone()) else { return };
-    let large = image::imageops::resize(&small, side, side, image::imageops::FilterType::Triangle);
-    put(on, &Picture { width: side, height: side, rgba: large.into_raw(), ink: [0, 0, side, side] }, middle, m.solid);
 }
 
 /// Corners of an arrow's head, the tip first, and where its line ends.
@@ -440,36 +437,62 @@ fn blocks(on: &mut RgbaImage, m: &Mark, [l, t, r, b]: [u32; 4]) {
     }
 }
 
-/// The letters of a text mark, as they are put into a picture of this size.
-pub fn text_picture(m: &Mark, size: (u32, u32)) -> Option<Picture> {
+/// A text mark as a title in a picture of this size.
+fn title_of(m: &Mark, size: (u32, u32)) -> Title {
     let style = match m.letters {
         Letters::Shadow => TitleStyle::Clean,
         Letters::Outline => TitleStyle::Bold,
         Letters::Box => TitleStyle::Boxed,
         Letters::Label => TitleStyle::Marker,
     };
-    letters(&m.text, m.color, m.width, style, size)
+    title(&m.text, m.color, m.width, style, size)
 }
 
-fn letters(text: &str, color: [u8; 3], height: f32, style: TitleStyle, size: (u32, u32)) -> Option<Picture> {
-    let (w, h) = (size.0.max(1) as f32, size.1.max(1) as f32);
-    let title = Title {
+/// How large a text mark is, and in how many lines. Costs next to nothing.
+pub fn text_size(m: &Mark, size: (u32, u32)) -> Option<([u32; 2], usize)> {
+    let (w, h) = (size.0.max(1), size.1.max(1));
+    titles::measure(&title_of(m, size), w as f32 / h as f32, h)
+}
+
+fn title(text: &str, color: [u8; 3], height: f32, style: TitleStyle, size: (u32, u32)) -> Title {
+    Title {
         id: 0,
         text: text.to_owned(),
         at: 0.0,
         secs: 0.0,
         pos: (0.5, 0.5),
-        size: height / h,
+        size: height / size.1.max(1) as f32,
         style,
         color,
         turn: 0.0,
         lettering: None,
-    };
-    titles::draw(&title, w / h, size.1.max(1))
+    }
+}
+
+/// The letters as they are put into a picture of this size. The last ones are
+/// kept: the same text is often needed several times in a row.
+fn letters(title: Title, size: (u32, u32)) -> Option<Arc<Picture>> {
+    type Known = Mutex<Vec<(Title, (u32, u32), Arc<Picture>)>>;
+    static KNOWN: Known = Mutex::new(Vec::new());
+    const KEPT: usize = 6;
+    /// Bytes; larger ones are not worth the memory.
+    const MOST: usize = 24_000_000;
+    let known = || KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, _, found)) = known().iter().find(|(t, s, _)| *s == size && *t == title) {
+        return Some(found.clone());
+    }
+    let (w, h) = (size.0.max(1), size.1.max(1));
+    let drawn = Arc::new(titles::draw(&title, w as f32 / h as f32, h)?);
+    if drawn.rgba.len() <= MOST {
+        let mut known = known();
+        known.insert(0, (title, size, drawn.clone()));
+        known.truncate(KEPT);
+    }
+    Some(drawn)
 }
 
 fn write(on: &mut RgbaImage, m: &Mark, size: (u32, u32)) {
-    if let (Some(&middle), Some(words)) = (m.points.first(), text_picture(m, size)) {
+    if let (Some(&middle), Some(words)) = (m.points.first(), letters(title_of(m, size), size)) {
         put(on, &words, middle, m.solid);
     }
 }

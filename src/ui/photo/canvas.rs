@@ -29,6 +29,13 @@ impl View {
         self.fit * self.zoom
     }
 
+    /// What is in the middle of the stage when one looks at `part`.
+    pub(super) fn middle(&self, part: Area, ppp: f32) -> Point {
+        let by = ppp / self.percent();
+        let at = |low: f32, high: f32, pan: f32| ((low + high) / 2.0 - pan * by).clamp(low, high);
+        [at(part[0], part[2], self.pan.x), at(part[1], part[3], self.pan.y)]
+    }
+
     pub(super) fn is_all(&self) -> bool {
         self.zoom == 1.0 && self.pan == Vec2::ZERO
     }
@@ -152,7 +159,7 @@ pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor, stage: Rect) {
             moving(ui, e, map, at.filter(|_| pressed), at.filter(|_| held), over, twice);
         }
         Tool::Erase => erase::erasing(ui, e, map, at.filter(|_| pressed), at.filter(|_| held), over),
-        Tool::Draw(kind @ (Kind::Number | Kind::Emoji)) => stamping(ui, e, map, kind, at.filter(|_| pressed), at.filter(|_| held), over),
+        Tool::Draw(Kind::Number) => stamping(ui, e, map, Kind::Number, at.filter(|_| pressed), at.filter(|_| held), over),
         Tool::Draw(Kind::Text) => writing(ui, e, map, at.filter(|_| pressed), over),
         Tool::Draw(kind) => drawing(ui, e, map, kind, at.filter(|_| pressed), at.filter(|_| held), square, over),
     }
@@ -307,6 +314,8 @@ fn stretching(ui: &Ui, e: &mut PhotoEditor, map: Map, pressed: Option<Pos2>, hel
         if let (Some(p), Some(id)) = (held, e.sel) {
             let kind = e.selected().map_or(Kind::Line, |m| m.kind);
             let (shift, long) = (ui.input(|i| i.modifiers.shift), e.long_side());
+            // Letters do not get larger than this.
+            let most = if kind == Kind::Text { e.h.now().size.1 as f32 / 2.0 } else { long * 2.0 };
             e.h.adjust(|photo| {
                 let Some(mark) = photo.mark(id) else { return };
                 match pull {
@@ -318,7 +327,7 @@ fn stretching(ui: &Ui, e: &mut PhotoEditor, map: Map, pressed: Option<Pos2>, hel
                         let stays = if shift { middle } else { [middle[0] * 2.0 - from[0], middle[1] * 2.0 - from[1]] };
                         let far = |p: Point| (p[0] - stays[0]).hypot(p[1] - stays[1]);
                         let was = was.as_ref().map_or(mark.width, |m| m.width).max(1.0);
-                        mark.width = (was * far(p) / far(from).max(1.0)).clamp(8.0_f32.min(long), long * 2.0);
+                        mark.width = (was * far(p) / far(from).max(1.0)).clamp(8.0_f32.min(long), most);
                         let by = mark.width / was;
                         mark.points = vec![[0, 1].map(|i| stays[i] + (middle[i] - stays[i]) * by)];
                     }
@@ -372,8 +381,7 @@ fn pick(ui: &Ui, e: &mut PhotoEditor, painter: &egui::Painter, pointer: Option<P
     }
 }
 
-/// A click puts down the next number or an emoji; it can be dragged into place
-/// at once.
+/// A click puts down the next number; it can be dragged into place at once.
 fn stamping(ui: &Ui, e: &mut PhotoEditor, map: Map, kind: Kind, pressed: Option<Point>, held: Option<Point>, over: bool) {
     let edge = 4.0 / map.scale;
     if let Some(p) = pressed.filter(|p| e.h.now().mark_at(*p, edge).is_none_or(|id| e.h.now().marks.iter().any(|m| m.id == id && m.kind != kind))) {
@@ -455,11 +463,12 @@ fn writing(ui: &Ui, e: &mut PhotoEditor, map: Map, pressed: Option<Point>, over:
         ui.ctx().set_cursor_icon(CursorIcon::Text);
     }
     let Some(p) = pressed else { return };
-    let was_typing = e.typing.is_some();
+    // Text and emojis are both of this tool.
+    let was_busy = e.typing.is_some() || e.selected().is_some_and(|m| m.kind == Kind::Emoji);
     e.settle();
-    let there = e.h.now().mark_at(p, 4.0 / map.scale).filter(|id| e.h.now().marks.iter().any(|m| m.id == *id && m.kind == Kind::Text));
-    if there.is_none() && was_typing {
-        // The first click elsewhere only ends the text.
+    let there = e.h.now().mark_at(p, 4.0 / map.scale).filter(|id| e.h.now().marks.iter().any(|m| m.id == *id && matches!(m.kind, Kind::Text | Kind::Emoji)));
+    if there.is_none() && was_busy {
+        // The first click elsewhere only lets go of it.
         e.sel = None;
         return;
     }

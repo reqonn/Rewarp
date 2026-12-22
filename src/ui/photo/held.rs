@@ -16,12 +16,52 @@ pub(super) struct Drawn {
     texture: TextureHandle,
     /// Around its first point, in pixels of the picture.
     area: Area,
+    shape: Shape,
 }
 
 /// What lies above it in the picture, or nothing.
 pub(super) struct Above {
     pub(super) of: u64,
     texture: Option<TextureHandle>,
+}
+
+/// How wide a mark is and in how many lines it is written.
+#[derive(Clone, Copy)]
+struct Shape {
+    wide: f32,
+    lines: usize,
+}
+
+impl Shape {
+    fn of(m: &Mark, size: (u32, u32)) -> Self {
+        let [l, _, r, _] = m.bounds(size);
+        let lines = if m.kind == Kind::Text { photo::text_size(m, size).map_or(0, |t| t.1) } else { 0 };
+        Self { wide: (r - l).max(1.0), lines }
+    }
+}
+
+impl Drawn {
+    #[cfg(test)]
+    pub(super) fn width_drawn(&self) -> f32 {
+        self.like.width
+    }
+
+    /// By how much this has to be stretched to look like `now`, which differs
+    /// only in its size. Drawing it anew at every step would be slow.
+    fn stretched(&self, now: &Mark, scale: f32, shape: Shape) -> Option<f32> {
+        const LEAST: f32 = 0.3;
+        const MOST: f32 = 1.6;
+        let old = &self.like;
+        let by = shape.wide / self.shape.wide;
+        let fits = matches!(now.kind, Kind::Text | Kind::Number | Kind::Emoji)
+            && old.width != now.width
+            && self.scale == scale
+            && shape.lines == self.shape.lines
+            && old.rubs.len() == now.rubs.len()
+            && (LEAST..=MOST).contains(&by)
+            && *old == Mark { width: old.width, rubs: old.rubs.clone(), ..now.clone() };
+        fits.then_some(by)
+    }
 }
 
 impl PhotoEditor {
@@ -113,11 +153,15 @@ pub(super) fn paint(ui: &Ui, p: &egui::Painter, e: &mut PhotoEditor, map: Map) {
             // Where it is makes no difference, not even in the last digit.
             like.points.iter_mut().flatten().for_each(|v| *v = (*v * 16.0).round() / 16.0);
         }
-        if e.over.as_ref().is_none_or(|o| o.like != like || o.scale != scale || o.below != below) {
-            draw(ui.ctx(), e, like, scale, below);
+        let shape = Shape::of(&like, size);
+        let same = |o: &Drawn| o.like == like && o.scale == scale && o.below == below;
+        let by = e.over.as_ref().and_then(|o| if same(o) { Some(1.0) } else { o.stretched(&like, scale, shape) });
+        if by.is_none() {
+            draw(ui.ctx(), e, like, scale, below, shape);
         }
+        let by = by.unwrap_or(1.0);
         if let Some(over) = &e.over {
-            let a = over.area;
+            let a = over.area.map(|v| v * by);
             let r = map.area([at[0] + a[0], at[1] + a[1], at[0] + a[2], at[1] + a[3]]);
             p.image(over.texture.id(), r, WHOLE, Color32::WHITE);
         }
@@ -132,7 +176,7 @@ pub(super) fn paint_above(p: &egui::Painter, e: &PhotoEditor, map: Map) {
     }
 }
 
-fn draw(ctx: &egui::Context, e: &mut PhotoEditor, like: Mark, scale: f32, below: u64) {
+fn draw(ctx: &egui::Context, e: &mut PhotoEditor, like: Mark, scale: f32, below: u64, shape: Shape) {
     let (picture, area) = if like.kind == Kind::Blur {
         let Some((part, picture)) = photo::covered(&e.shown, &like) else {
             e.over = None;
@@ -151,11 +195,11 @@ fn draw(ctx: &egui::Context, e: &mut PhotoEditor, like: Mark, scale: f32, below:
     match &mut e.over {
         Some(over) => {
             over.texture.set(picture, TextureOptions::LINEAR);
-            (over.like, over.scale, over.below, over.area) = (like, scale, below, area);
+            (over.like, over.scale, over.below, over.area, over.shape) = (like, scale, below, area, shape);
         }
         None => {
             let texture = ctx.load_texture("photo_over", picture, TextureOptions::LINEAR);
-            e.over = Some(Drawn { like, scale, below, texture, area });
+            e.over = Some(Drawn { like, scale, below, texture, area, shape });
         }
     }
 }

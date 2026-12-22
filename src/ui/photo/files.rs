@@ -36,6 +36,8 @@ pub(super) enum Done {
     /// To be laid on the picture, and where. Or what is wrong.
     Piece(Result<RgbaImage, &'static str>, Option<Point>),
     Copied(bool),
+    /// All emojis in small.
+    Faces(Vec<egui::ColorImage>),
     /// `None`: there are none.
     Words(Option<bool>),
 }
@@ -54,6 +56,7 @@ impl Files {
 
     pub(super) fn reading(ctx: &egui::Context, path: PathBuf) -> Self {
         let files = Self::new(ctx);
+        files.draw_faces();
         let original = shot_original::place(&path);
         if original.exists() {
             let _ = files.tell.send(Done::HasOriginal);
@@ -64,6 +67,7 @@ impl Files {
 
     pub(super) fn looking_at(ctx: &egui::Context, video: rewarp::editor::Project, at: f64, old: Option<(PathBuf, [f32; 4])>) -> Self {
         let files = Self::new(ctx);
+        files.draw_faces();
         files.run(move || {
             let below = rewarp::editor::render::frame(&video, at).map_err(|e| rewarp::log::warn("editor", &format!("nothing to draw on: {e}")));
             let old = old.and_then(|(file, [x, y, w, h])| {
@@ -89,6 +93,12 @@ impl Files {
             }
             Done::Saved(saved.then_some(file))
         });
+    }
+
+    /// They are ready before one looks for them.
+    pub(super) fn draw_faces(&self) {
+        let side = (super::faces::SIDE * self.ctx.pixels_per_point()).round() as u32;
+        self.run(move || Done::Faces(super::faces::draw(side)));
     }
 
     fn run(&self, job: impl FnOnce() -> Done + Send + 'static) {

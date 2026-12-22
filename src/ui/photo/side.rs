@@ -1,12 +1,12 @@
 //! The panel on the right: what belongs to the tool or mark in hand.
 
-use egui::{Align, Align2, ColorImage, CursorIcon, Id, Key, Layout, Pos2, Rect, RichText, Rounding, Sense, TextEdit, TextureOptions, Ui, Vec2};
-use rewarp::photo::{emoji, Cover, Kind, Letters, Mark};
+use egui::{Align, Align2, CursorIcon, Id, Key, Layout, Pos2, Rect, RichText, Rounding, Sense, TextEdit, Ui, Vec2};
+use rewarp::photo::{Cover, Kind, Letters, Mark};
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{self, icons};
 
 use super::bars::{Places, TOOLS};
-use super::{colors, erase, level_of, sample, width_of, PhotoEditor, Tool};
+use super::{colors, erase, faces, level_of, sample, width_of, PhotoEditor, Tool};
 use crate::ui::tr_ui;
 
 /// What the cut can be held to; 0 is free.
@@ -26,7 +26,9 @@ pub(in crate::ui) const SHAPES: [(&str, f32); 9] = [
 pub(super) fn panel(ui: &mut Ui, e: &mut PhotoEditor, places: &Places) {
     let r = places.panel;
     ui.painter().rect_filled(r, Rounding::same(radius::LG), color::SURFACE);
-    let mut child = ui.new_child(egui::UiBuilder::new().id_salt("photo_side").max_rect(r.shrink(space::LG)).layout(Layout::top_down(Align::Min)));
+    // The bar for scrolling goes beside what is in it, not over it.
+    let inner = r.shrink(space::LG).with_max_x(r.right() - space::XS);
+    let mut child = ui.new_child(egui::UiBuilder::new().id_salt("photo_side").max_rect(inner).layout(Layout::top_down(Align::Min)));
     let below = r.bottom() - space::SM;
     child.set_clip_rect(Rect::from_min_max(r.min, Pos2::new(r.right(), below)));
     // On a small screen not everything fits.
@@ -103,7 +105,8 @@ fn painted(ui: &mut Ui, id: &str, icon: Option<&str>, words: &str, width: f32, f
 
 /// Look of the mark in hand, or of the next one.
 fn mark(ui: &mut Ui, e: &mut PhotoEditor, kind: Kind) {
-    let name = TOOLS.iter().find(|t| t.tool == Tool::Draw(kind)).map_or("Shape", |t| t.name);
+    let name = if kind == Kind::Emoji { Some("Emoji") } else { None };
+    let name = name.or_else(|| TOOLS.iter().find(|t| t.tool == Tool::Draw(kind)).map(|t| t.name)).unwrap_or("Shape");
     heading(ui, name);
     let now = e.selected().filter(|m| m.kind == kind).cloned().unwrap_or_else(|| e.next_mark(kind, vec![[0.0; 2]]));
     if let Some(what) = purpose(kind) {
@@ -111,8 +114,12 @@ fn mark(ui: &mut Ui, e: &mut PhotoEditor, kind: Kind) {
         ui.add_space(space::LG);
     }
     match kind {
-        Kind::Text => words(ui, e),
-        Kind::Emoji => emojis(ui, e, &now),
+        Kind::Text => {
+            words(ui, e);
+            label(ui, "Emoji", "");
+            faces::show(ui, e);
+        }
+        Kind::Emoji => faces::show(ui, e),
         Kind::Image => images(ui, e),
         _ => {}
     }
@@ -215,39 +222,6 @@ fn images(ui: &mut Ui, e: &mut PhotoEditor) {
     ui.add_space(space::LG);
 }
 
-/// The emojis to choose from. The one in hand is lit.
-fn emojis(ui: &mut Ui, e: &mut PhotoEditor, now: &Mark) {
-    const COLUMNS: usize = 5;
-    let ppp = ui.ctx().pixels_per_point();
-    // A few in each picture of the screen, so nothing stops for them.
-    for name in emoji::ALL.iter().skip(e.faces.len()).take(8) {
-        let picture = emoji::picture(name, (28.0 * ppp).round() as u32);
-        let picture = picture.map(|p| ColorImage::from_rgba_unmultiplied([p.width as usize, p.height as usize], &p.rgba));
-        e.faces.push(ui.ctx().load_texture("emoji", picture.unwrap_or_default(), TextureOptions::LINEAR));
-    }
-    if e.faces.len() < emoji::ALL.len() {
-        ui.ctx().request_repaint();
-    }
-    let cell = Vec2::new(ui.available_width() / COLUMNS as f32, 40.0);
-    let rows = emoji::ALL.len().div_ceil(COLUMNS);
-    let (all, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), cell.y * rows as f32), Sense::hover());
-    for (n, (name, face)) in emoji::ALL.iter().zip(e.faces.clone()).enumerate() {
-        let r = Rect::from_min_size(all.min + Vec2::new((n % COLUMNS) as f32 * cell.x, (n / COLUMNS) as f32 * cell.y), cell).shrink(1.0);
-        let resp = ui.interact(r, Id::new(("photo_emoji", n)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-        let on = now.text == *name;
-        if on || resp.hovered() {
-            ui.painter().rect_filled(r, Rounding::same(radius::MD), if on { color::GREY_BUTTON_HOVER } else { color::HOVER });
-        }
-        let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-        ui.painter().image(face.id(), Rect::from_center_size(r.center(), Vec2::splat(28.0)), whole, egui::Color32::WHITE);
-        if resp.clicked() {
-            e.emoji = name;
-            e.alter(|m| m.text = (*name).to_owned());
-        }
-    }
-    ui.add_space(space::LG);
-}
-
 fn solid(ui: &mut Ui, e: &mut PhotoEditor, now: &Mark) {
     let kind = now.kind;
     label(ui, "Opacity", &format!("{:.0}%", now.solid * 100.0));
@@ -278,7 +252,7 @@ fn choice<T: Copy + PartialEq>(ui: &mut Ui, id: &str, all: &[(T, &str)], now: T,
 
 impl PhotoEditor {
     /// Changes the selected mark, as one step.
-    fn alter(&mut self, how: impl FnOnce(&mut Mark)) {
+    pub(super) fn alter(&mut self, how: impl FnOnce(&mut Mark)) {
         let Some(id) = self.sel else { return };
         let change = |p: &mut rewarp::photo::Photo| {
             if let Some(mark) = p.mark(id) {
@@ -307,6 +281,8 @@ impl PhotoEditor {
     }
 }
 
+pub(super) const WORDS: &str = "photo_words";
+
 /// The field for the words of a text.
 fn words(ui: &mut Ui, e: &mut PhotoEditor) {
     let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::hover());
@@ -322,7 +298,7 @@ fn words(ui: &mut Ui, e: &mut PhotoEditor) {
     let place = Rect::from_center_size(r.center(), Vec2::new(r.width() - 24.0, row));
     let field = ui.new_child(egui::UiBuilder::new().max_rect(place)).add(
         TextEdit::singleline(&mut typed)
-            .id(Id::new("photo_words"))
+            .id(Id::new(WORDS))
             .frame(false)
             .margin(egui::Margin::ZERO)
             .font(text::body())

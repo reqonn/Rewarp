@@ -6,6 +6,7 @@ mod canvas;
 mod colors;
 mod cut;
 mod erase;
+mod faces;
 mod files;
 mod goal;
 mod held;
@@ -22,7 +23,7 @@ use std::sync::Arc;
 
 use egui::{Color32, ColorImage, Key, Modifiers, Pos2, Rect, TextureFilter, TextureHandle, TextureOptions, Vec2};
 use image::RgbaImage;
-use rewarp::photo::{self, emoji, Cover, History, Ink, Kind, Letters, Mark, Photo, Point};
+use rewarp::photo::{self, Cover, History, Ink, Kind, Letters, Mark, Photo, Point};
 use rewarp::ui_kit::theme::color;
 use rewarp::ui_kit::{ConfirmDialog, DialogOutcome};
 
@@ -119,9 +120,9 @@ pub(crate) struct PhotoEditor {
     /// The code of a colour while it is typed.
     code: Option<String>,
     styles: HashMap<Kind, Style>,
-    emoji: &'static str,
-    /// Small pictures of the emojis to choose from.
+    /// Small pictures of the emojis to choose from, and whether all are shown.
     faces: Vec<TextureHandle>,
+    all_faces: bool,
     /// How the mark in hand looks.
     sample: Option<(Mark, [u32; 2], TextureHandle)>,
     /// The next click takes a colour from the picture.
@@ -240,8 +241,8 @@ impl PhotoEditor {
             mixing: false,
             code: None,
             styles: HashMap::new(),
-            emoji: emoji::ALL[0],
             faces: Vec::new(),
+            all_faces: false,
             sample: None,
             picking: false,
             stretch: None,
@@ -335,9 +336,8 @@ impl PhotoEditor {
         let Style { thick, solid, letters, cover, filled, dashed, round, both } = self.style(kind);
         let width = width_of(kind, thick, self.long_side());
         let number = if kind == Kind::Number { self.h.now().next_number() } else { 0 };
-        let text = if kind == Kind::Emoji { self.emoji.to_owned() } else { String::new() };
         let mark = Mark::new(self.next_id, kind, points, self.color_for(kind), width);
-        Mark { sheet: self.sheet(), letters, cover, filled, dashed, round, both, solid, number, text, ..mark }
+        Mark { sheet: self.sheet(), letters, cover, filled, dashed, round, both, solid, number, ..mark }
     }
 
     fn style(&self, kind: Kind) -> Style {
@@ -618,6 +618,10 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
         let words = match done {
             files::Done::Read(Some(file)) => {
                 e.take_file(file);
+                continue;
+            }
+            files::Done::Faces(faces) => {
+                e.take_faces(ctx, faces);
                 continue;
             }
             files::Done::Video(Some(below), old) => {

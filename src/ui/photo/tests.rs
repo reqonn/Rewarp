@@ -1,6 +1,7 @@
 use super::*;
 use egui::{Event, PointerButton, RawInput};
 use image::Rgba;
+use rewarp::photo::emoji;
 
 const SCREEN: Vec2 = Vec2::new(1280.0, 800.0);
 
@@ -242,9 +243,10 @@ fn a_given_up_line_leaves_nothing_behind() {
 #[test]
 fn emojis_are_put_down_and_pulled_larger() {
     let mut run = Run::new((1600, 900));
-    run.editor().choose(Tool::Draw(Kind::Emoji));
+    run.editor().choose(Tool::Draw(Kind::Text));
+    let ctx = run.ctx.clone();
+    run.editor().take_emoji(&ctx, emoji::ALL[0]);
     run.frame(vec![]);
-    run.drag([0.5, 0.5], [0.5, 0.5]);
     let mark = run.editor().h.now().marks[0].clone();
     assert_eq!(mark.text, emoji::ALL[0]);
     // Its lower right corner.
@@ -253,6 +255,67 @@ fn emojis_are_put_down_and_pulled_larger() {
     let now = run.editor().h.now().marks.clone();
     assert_eq!(now.len(), 1);
     assert!((now[0].width / mark.width - 1.5).abs() < 0.1, "{} {}", now[0].width, mark.width);
+}
+
+#[test]
+fn emojis_go_into_the_text_or_stand_alone() {
+    let mut run = Run::new((1600, 900));
+    let ctx = run.ctx.clone();
+    run.editor().choose(Tool::Draw(Kind::Text));
+    run.drag([0.5, 0.3], [0.5, 0.3]);
+    run.frame(vec![]);
+    run.frame(vec![Event::Text("gg".into())]);
+    run.editor().take_emoji(&ctx, "🔥");
+    run.frame(vec![]);
+    run.frame(vec![]);
+    run.frame(vec![Event::Text("!".into())]);
+    let marks = run.editor().h.now().marks.clone();
+    assert_eq!((marks.len(), marks[0].text.as_str()), (1, "gg🔥!"), "one goes on typing behind it");
+    run.key(Key::Enter, Modifiers::NONE);
+    // By itself, and a second one beside it.
+    run.editor().sel = None;
+    run.editor().take_emoji(&ctx, "👀");
+    run.editor().take_emoji(&ctx, "👀");
+    run.frame(vec![]);
+    let marks = run.editor().h.now().marks.clone();
+    assert_eq!((marks.len(), marks[1].points[0]), (3, [800.0, 450.0]));
+    assert!(marks[2].points[0][0] > 800.0);
+    // A click elsewhere lets go of it, and only the next one begins a text.
+    run.drag([0.1, 0.9], [0.1, 0.9]);
+    assert!(run.editor().sel.is_none() && run.editor().typing.is_none());
+    // It is moved with the tool for text.
+    run.drag([0.5, 0.5], [0.3, 0.7]);
+    let at = run.editor().h.now().marks[1].points[0];
+    assert!((at[0] - 480.0).abs() < 6.0 && (at[1] - 630.0).abs() < 6.0, "{at:?}");
+    let e = run.editor();
+    assert!(e.shown == photo::finish(e.h.now(), &e.base));
+}
+
+#[test]
+fn what_is_pulled_is_stretched_and_not_drawn_at_every_step() {
+    for (kind, words) in [(Kind::Text, "What a game 🔥"), (Kind::Emoji, "🔥"), (Kind::Number, "")] {
+        let mut run = Run::new((1600, 900));
+        let e = run.editor();
+        let mark = Mark { width: 80.0, text: words.into(), ..e.new_mark(kind, vec![[600.0, 400.0]]) };
+        e.sel = Some(mark.id);
+        e.tool = Tool::Move;
+        e.h.change(|p| p.add(mark));
+        run.frame(vec![]);
+        let widen = |run: &mut Run, width: f32| {
+            run.editor().tuning.get_or_insert_with(|| Photo::new((1600, 900)));
+            let id = run.editor().sel.unwrap();
+            run.editor().h.adjust(|p| p.mark(id).unwrap().resize(width));
+            let now = run.time + 0.05;
+            run.time = now;
+            let button = Event::PointerButton { pos: Pos2::new(2.0, 700.0), button: PointerButton::Middle, pressed: true, modifiers: Modifiers::NONE };
+            run.frame(vec![button]);
+            run.editor().over.as_ref().map(|o| o.width_drawn()).expect("in hand")
+        };
+        assert_eq!(widen(&mut run, 82.0), 82.0);
+        assert_eq!(widen(&mut run, 90.0), 82.0, "{kind:?} only stretched");
+        assert_eq!(widen(&mut run, 110.0), 82.0);
+        assert_eq!(widen(&mut run, 170.0), 170.0, "{kind:?} clear again");
+    }
 }
 
 #[test]
@@ -557,4 +620,89 @@ fn the_zoom_bar_does_not_draw() {
     run.frame(vec![]);
     let e = run.editor();
     assert!(e.view.percent() > before * 1.2 && e.h.now().marks.is_empty() && e.live.is_none());
+}
+
+/// How long one picture of the window takes while something is pulled larger.
+#[test]
+#[ignore = "measures"]
+fn how_long_pulling_takes() {
+    let ms = |from: std::time::Instant| from.elapsed().as_secs_f64() * 1000.0;
+    for size in [(1920, 1080), (3840, 2160)] {
+        for kind in [Kind::Emoji, Kind::Text, Kind::Number, Kind::Box, Kind::Blur] {
+            let mut run = Run::new(size);
+            let e = run.editor();
+            let (w, h) = (size.0 as f32, size.1 as f32);
+            let points = if kind.has_two_points() { vec![[w * 0.3, h * 0.3], [w * 0.5, h * 0.5]] } else { vec![[w * 0.5, h * 0.5]] };
+            let mut mark = e.new_mark(kind, points);
+            if !kind.has_two_points() {
+                mark.width = w * if kind == Kind::Text { 0.05 } else { 0.1 };
+            }
+            if kind == Kind::Text {
+                mark.text = "What a game".into();
+            }
+            e.choose(if kind == Kind::Emoji { Tool::Move } else { Tool::Draw(kind) });
+            if kind == Kind::Emoji {
+                mark.text = "🔥".into();
+            }
+            e.sel = Some(mark.id);
+            let [_, _, r, b] = mark.bounds(size);
+            e.h.change(|p| p.add(mark));
+            run.frame(vec![]);
+            let place = run.place();
+            let at = |k: f32| place.min + Vec2::new(r + k * w * 0.25, b + k * h * 0.25) * place.width() / w;
+            let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            run.frame(vec![Event::PointerMoved(at(0.0))]);
+            run.frame(vec![button(at(0.0), true)]);
+            let mut all: Vec<f64> = (1..=60)
+                .map(|n| {
+                    let from = std::time::Instant::now();
+                    run.frame(vec![Event::PointerMoved(at(n as f32 / 60.0))]);
+                    ms(from)
+                })
+                .collect();
+            let from = std::time::Instant::now();
+            run.frame(vec![button(at(1.0), false)]);
+            let end = ms(from);
+            all.sort_by(f64::total_cmp);
+            println!("{size:?} {kind:?}: middle {:.1} ms, worst {:.1} ms, letting go {end:.1} ms", all[30], all[59]);
+        }
+    }
+    let from = std::time::Instant::now();
+    for name in emoji::ALL {
+        emoji::picture(name, 28).unwrap();
+    }
+    println!("all emojis {:.1} ms", ms(from));
+    let mut run = Run::new((1920, 1080));
+    let from = std::time::Instant::now();
+    run.frame(vec![]);
+    println!("a frame at rest {:.1} ms", ms(from));
+}
+
+/// How long it takes until a picture is there.
+#[test]
+#[ignore = "measures"]
+fn how_long_opening_takes() {
+    let dir = std::env::temp_dir().join(format!("rewarp-photo-open-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (w, h) in [(1920, 1080), (3840, 2160)] {
+        let file = dir.join("Quake.png");
+        RgbaImage::from_fn(w, h, |x, y| Rgba([(x * 7 ^ y * 3) as u8, (x / 5 + y) as u8, (x * y / 900) as u8, 255])).save(&file).unwrap();
+        let from = std::time::Instant::now();
+        let mut run = Run::new((8, 8));
+        println!("({w}, {h}) window {:.1}", from.elapsed().as_secs_f64() * 1000.0);
+        let from = std::time::Instant::now();
+        let ctx = run.ctx.clone();
+        run.state.photo = Some(Box::new(PhotoEditor::open_file(&ctx, file.clone())));
+        while run.state.photo.as_ref().is_some_and(|e| e.file.is_none()) {
+            let one = std::time::Instant::now();
+            run.frame(vec![]);
+            let took = one.elapsed().as_secs_f64() * 1000.0;
+            if took > 5.0 {
+                println!("  one frame {took:.1}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        println!("({w}, {h}) there after {:.1} ms", from.elapsed().as_secs_f64() * 1000.0);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }

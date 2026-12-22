@@ -14,7 +14,7 @@ use crate::editor::look;
 use crate::editor::model::Look;
 
 pub use ink::Ink;
-pub use paint::{smooth, text_picture};
+pub use paint::{smooth, text_size};
 pub use piece::{corner_of, Piece};
 pub use rub::{Rub, Rubber};
 pub use sheets::{Sheet, FIRST};
@@ -133,7 +133,7 @@ impl Mark {
     pub fn bounds(&self, size: (u32, u32)) -> Area {
         let a = self.area();
         if self.kind == Kind::Text {
-            let half = text_picture(self, size).map_or([self.width; 2], |p| [p.width as f32 / 2.0, p.height as f32 / 2.0]);
+            let half = text_size(self, size).map_or([self.width; 2], |(s, _)| s.map(|v| v as f32 / 2.0));
             return [a[0] - half[0], a[1] - half[1], a[0] + half[0], a[1] + half[1]];
         }
         if let (Kind::Image, Some(piece)) = (self.kind, &self.piece) {

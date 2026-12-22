@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 use ab_glyph::{point, Font, FontVec, Glyph, PxScale, ScaleFont};
 
 use super::model::{Lettering, Title, TitleStyle};
+use crate::photo::emoji;
 
 /// Straight (not premultiplied) RGBA.
 #[derive(Debug, Clone, PartialEq)]
@@ -197,13 +198,39 @@ fn smooth(v: &[f32], r: usize, mut put: impl FnMut(usize, f32)) {
     }
 }
 
+/// What a line is made of.
+enum Sign<'a> {
+    Letter(char),
+    Emoji(&'a str),
+}
+
+/// How wide an emoji is, for letters of a certain size.
+const FACE: f32 = 1.16;
+
+fn signs<'a>(text: &'a str, font: &'a FontVec) -> impl Iterator<Item = Sign<'a>> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        if let Some(face) = emoji::leading(rest, |c| font.glyph_id(c).0 != 0) {
+            rest = &rest[face.len()..];
+            return Some(Sign::Emoji(face));
+        }
+        let c = rest.chars().next()?;
+        rest = &rest[c.len_utf8()..];
+        Some(Sign::Letter(c))
+    })
+}
+
 /// Breaks the text so that no line is wider than most of the picture. Worked
 /// out at one fixed size, so preview and file break alike.
 fn wrapped(text: &str, font: &FontVec, size: f32, gap: f32, aspect: f32) -> Vec<String> {
     const H: f32 = 1080.0;
     let f = font.as_scaled(PxScale::from(size * H * 1.2));
     let room = (aspect * H * 0.94).max(size * H);
-    let width = |s: &str| s.chars().map(|c| f.h_advance(font.glyph_id(c)) + gap * size * H).sum::<f32>();
+    let wide_is = |s: &Sign| match s {
+        Sign::Letter(c) => f.h_advance(font.glyph_id(*c)),
+        Sign::Emoji(_) => size * H * FACE,
+    };
+    let width = |s: &str| signs(s, font).map(|s| wide_is(&s) + gap * size * H).sum::<f32>();
     let mut out = Vec::new();
     for line in text.lines() {
         let mut now = String::new();
@@ -218,14 +245,17 @@ fn wrapped(text: &str, font: &FontVec, size: f32, gap: f32, aspect: f32) -> Vec<
                 wide += width(" ");
             }
             // A word too long for a line of its own is cut.
-            for c in word.chars() {
-                let letter = f.h_advance(font.glyph_id(c));
-                if !now.is_empty() && wide + letter > room {
+            for sign in signs(word, font) {
+                let one = wide_is(&sign);
+                if !now.is_empty() && wide + one > room {
                     out.push(std::mem::take(&mut now));
                     wide = 0.0;
                 }
-                now.push(c);
-                wide += letter + gap * size * H;
+                match sign {
+                    Sign::Letter(c) => now.push(c),
+                    Sign::Emoji(face) => now.push_str(face),
+                }
+                wide += one + gap * size * H;
             }
         }
         out.push(now);
@@ -235,9 +265,26 @@ fn wrapped(text: &str, font: &FontVec, size: f32, gap: f32, aspect: f32) -> Vec<
     out
 }
 
-/// The title for a picture `frame_h` pixels high and `aspect` times as wide.
-/// `None` for empty text.
-pub fn draw(t: &Title, aspect: f32, frame_h: u32) -> Option<Picture> {
+/// Where everything of a title goes, before it is drawn.
+struct Plan {
+    font: &'static FontVec,
+    px: f32,
+    pad: f32,
+    line_h: f32,
+    ascent: f32,
+    text_w: f32,
+    lines: Vec<Line>,
+    size: (usize, usize),
+}
+
+struct Line {
+    glyphs: Vec<Glyph>,
+    /// Emojis and where they begin.
+    faces: Vec<(String, f32)>,
+    width: f32,
+}
+
+fn plan(t: &Title, aspect: f32, frame_h: u32) -> Option<Plan> {
     let text = if t.style == TitleStyle::Meme { t.text.to_uppercase() } else { t.text.clone() };
     if text.trim().is_empty() {
         return None;
@@ -256,10 +303,20 @@ pub fn draw(t: &Title, aspect: f32, frame_h: u32) -> Option<Picture> {
     // Room around the letters for outline, shadow or box.
     let pad = (px * if t.style == TitleStyle::Neon { 0.7 } else { 0.4 }).ceil();
 
-    let mut lines: Vec<(Vec<Glyph>, f32)> = Vec::new();
+    let mut lines = Vec::new();
     for line in wrapped(&text, font, size, gap, aspect.clamp(0.2, 5.0)) {
-        let (mut x, mut glyphs, mut last) = (0.0, Vec::new(), None);
-        for c in line.chars().filter(|c| !c.is_control()) {
+        let (mut x, mut glyphs, mut faces, mut last) = (0.0, Vec::new(), Vec::new(), None);
+        for sign in signs(&line, font) {
+            let c = match sign {
+                Sign::Letter(c) if c.is_control() || matches!(c, '\u{FE0F}' | '\u{200D}') => continue,
+                Sign::Letter(c) => c,
+                Sign::Emoji(face) => {
+                    faces.push((face.to_owned(), x));
+                    x += px * FACE + gap * px;
+                    last = None;
+                    continue;
+                }
+            };
             let id = font.glyph_id(c);
             if let Some(l) = last {
                 x += f.kern(l, id);
@@ -268,17 +325,33 @@ pub fn draw(t: &Title, aspect: f32, frame_h: u32) -> Option<Picture> {
             x += f.h_advance(id) + gap * px;
             last = Some(id);
         }
-        lines.push((glyphs, (x - gap * px).max(0.0)));
+        lines.push(Line { glyphs, faces, width: (x - gap * px).max(0.0) });
     }
-    let text_w = lines.iter().map(|l| l.1).fold(0.0, f32::max);
+    let text_w = lines.iter().map(|l| l.width).fold(0.0, f32::max);
     let (w, h) = ((text_w + pad * 2.0).ceil() as usize, (line_h * lines.len() as f32 + pad * 2.0).ceil() as usize);
     if w == 0 || h == 0 || w * h > 64_000_000 {
         return None;
     }
+    Some(Plan { font, px, pad, line_h, ascent: f.ascent(), text_w, lines, size: (w, h) })
+}
+
+/// How large the picture of a title will be, and in how many lines, without
+/// drawing it.
+pub fn measure(t: &Title, aspect: f32, frame_h: u32) -> Option<([u32; 2], usize)> {
+    plan(t, aspect, frame_h).map(|p| ([p.size.0 as u32, p.size.1 as u32], p.lines.len()))
+}
+
+/// The title for a picture `frame_h` pixels high and `aspect` times as wide.
+/// `None` for empty text.
+pub fn draw(t: &Title, aspect: f32, frame_h: u32) -> Option<Picture> {
+    let Plan { font, px, pad, line_h, ascent, text_w, lines, size: (w, h) } = plan(t, aspect, frame_h)?;
     let mut ink = Mask::new(w, h);
-    for (n, (glyphs, line_w)) in lines.into_iter().enumerate() {
-        let (dx, dy) = (pad + (text_w - line_w) / 2.0, pad + f.ascent() + line_h * n as f32);
-        for mut g in glyphs {
+    let mut faces = Vec::new();
+    for (n, line) in lines.into_iter().enumerate() {
+        let (dx, dy) = (pad + (text_w - line.width) / 2.0, pad + ascent + line_h * n as f32);
+        // Their middle is that of a capital letter.
+        faces.extend(line.faces.into_iter().map(|(face, x)| (face, [x + dx, dy - px * (0.32 + FACE / 2.0)])));
+        for mut g in line.glyphs {
             g.position = point(g.position.x + dx, dy);
             let Some(o) = font.outline_glyph(g) else { continue };
             let b = o.px_bounds();
@@ -346,7 +419,27 @@ pub fn draw(t: &Title, aspect: f32, frame_h: u32) -> Option<Picture> {
         rgba.extend(c.map(|v| v.round() as u8));
         rgba.push((alpha * 255.0).round() as u8);
     }
+    for (face, [x, y]) in faces {
+        if let Some(face) = emoji::in_size(&face, (px * FACE).round().max(8.0) as u32) {
+            lay(&mut rgba, (w, h), &face, [x.round() as usize, y.round().max(0.0) as usize]);
+        }
+    }
     Some(Picture::new(w as u32, h as u32, rgba))
+}
+
+/// Puts an emoji over what is there.
+fn lay(on: &mut [u8], (w, h): (usize, usize), face: &Picture, [left, top]: [usize; 2]) {
+    let rows = face.rgba.chunks_exact(face.width as usize * 4).zip(on.chunks_exact_mut(w * 4).take(h).skip(top));
+    for (from, to) in rows {
+        for (new, old) in from.as_chunks::<4>().0.iter().zip(to.as_chunks_mut::<4>().0.iter_mut().skip(left)) {
+            let (a, below) = (f32::from(new[3]) / 255.0, f32::from(old[3]) / 255.0);
+            let all = a + below * (1.0 - a);
+            if a > 0.0 {
+                (0..3).for_each(|c| old[c] = ((f32::from(new[c]) * a + f32::from(old[c]) * below * (1.0 - a)) / all).round() as u8);
+                old[3] = (all * 255.0).round() as u8;
+            }
+        }
+    }
 }
 
 fn rounded_box(w: usize, h: usize, inset: f32, r: f32, solid: f32) -> Mask {

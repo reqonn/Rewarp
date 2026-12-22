@@ -247,6 +247,33 @@ fn titles_draw_in_every_style() {
 }
 
 #[test]
+fn emojis_in_a_title_have_their_colours() {
+    let title = |text: &str, style| Title {
+        id: 1,
+        text: text.into(),
+        at: 0.0,
+        secs: 3.0,
+        pos: (0.5, 0.5),
+        size: 0.08,
+        style,
+        color: [255; 3],
+        turn: 0.0,
+        lettering: None,
+    };
+    for style in [TitleStyle::Plain, TitleStyle::Clean, TitleStyle::Bold, TitleStyle::Boxed, TitleStyle::Neon, TitleStyle::Meme] {
+        let draw = |text: &str| super::titles::draw(&title(text, style), 16.0 / 9.0, 1080).unwrap();
+        let coloured = |p: &super::titles::Picture| p.rgba.chunks(4).filter(|c| c[3] > 200 && c[0] > 200 && c[2] < 90).count();
+        let (without, with, alone) = (draw("Ace"), draw("Ace 🔥"), draw("🔥❤️"));
+        assert_eq!(coloured(&without), 0, "{style:?}");
+        assert!(coloured(&with) > 300 && coloured(&alone) > 600 && with.width > without.width + 80, "{style:?}");
+        assert_eq!(with.height, without.height);
+        let (size, lines) = super::titles::measure(&title("Ace 🔥\ngg", style), 16.0 / 9.0, 1080).unwrap();
+        let p = draw("Ace 🔥\ngg");
+        assert_eq!((size, lines), ([p.width, p.height], 2));
+    }
+}
+
+#[test]
 fn long_titles_break_and_stay_drawable() {
     let t = Title {
         id: 1,
@@ -380,6 +407,7 @@ fn title_sheet() {
             lettering,
         };
         let d = super::titles::draw(&t, 16.0 / 9.0, 1080).unwrap();
+        assert_eq!(super::titles::measure(&t, 16.0 / 9.0, 1080).unwrap().0, [d.width, d.height]);
         let img = image::RgbaImage::from_raw(d.width, d.height, d.rgba).unwrap();
         image::imageops::overlay(&mut sheet, &img, 10 + (i as i64 % 3) * 490, 5 + (i as i64 / 3) * 165);
     }
