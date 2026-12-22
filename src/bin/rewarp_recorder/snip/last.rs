@@ -23,9 +23,6 @@ pub(super) fn chosen() -> Chosen {
 }
 
 pub(super) fn keep(chosen: Chosen) {
-    if chosen.0 == Take::Text {
-        rewarp::read_text::prepare();
-    }
     let Ok(mut last) = LAST.lock() else { return };
     // Tests leave the user's file alone.
     if last.replace(chosen) != Some(chosen) && !cfg!(test) {

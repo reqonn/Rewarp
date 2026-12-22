@@ -39,16 +39,6 @@ impl Goal {
         matches!(self, Self::File)
     }
 
-    /// What the button says.
-    pub(super) fn save(&self) -> &'static str {
-        match self {
-            Self::File => "Save",
-            Self::Video(_) => "Use in video",
-            Self::Drawing(d) if d.part.is_none() => "Add to video",
-            Self::Drawing(_) => "Update drawing",
-        }
-    }
-
     /// Beside the name, so nobody fears for the screenshot.
     pub(super) fn note(&self) -> Option<&'static str> {
         match self {

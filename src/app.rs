@@ -100,6 +100,7 @@ struct App {
     overrides: dev::DevOverrides,
     /// Present in a scripted run, which gets its input from here.
     script: Option<dev::Script>,
+    let_go: ui::let_go::LetGo,
     dev_log: bool,
     woken: bool,
     frame: u32,
@@ -172,6 +173,7 @@ impl App {
             for_photo: photo.is_some(),
             overrides: dev::DevOverrides::from_env(),
             script: scripted.then(dev::Script::default),
+            let_go: Default::default(),
             dev_log: scripted && std::env::var_os("REWARP_DEV_LOG").is_some(),
             woken,
             frame: 0,
@@ -256,6 +258,8 @@ impl eframe::App for App {
         if let Some(script) = &mut self.script {
             raw.events.retain(|e| matches!(e, egui::Event::Screenshot { .. }));
             script.feed(ctx, raw);
+        } else {
+            self.let_go.look(ctx, raw);
         }
         if self.dev_log {
             let line = format!(

@@ -197,12 +197,20 @@ pub(super) fn video(ui: &mut Ui, e: &mut Editor, a: &Axis, rows: &Rows) {
     let Some(part) = p.any(id) else { return };
     let spot = spot_for(e, &p, a, rows, at, id, a.t(at.x) - grab, part.len());
     show_spot(ui, &p, a, rows, spot, part.len(), p.part(id));
-    // What is held follows the pointer.
+    // What is held follows the pointer, but not out of the timeline: nothing
+    // begins before 0.
     let h = if p.part(id).is_some() { PART_H } else { LAYER_H };
-    let ghost = a.span(a.t(at.x) - grab, part.len(), at.y - h / 2.0, h);
+    let seen = a.r.intersect(ui.clip_rect());
+    let y = held_y(at.y, h, seen.y_range());
+    let ghost = a.span((a.t(at.x) - grab).max(0.0), part.len(), y, h);
     draw_part(ui, e, &p, part, ghost, 0.85);
     selected(ui, ghost);
     ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+}
+
+/// The top of something `h` high whose middle is at the pointer, kept inside.
+fn held_y(pointer: f32, h: f32, room: egui::Rangef) -> f32 {
+    (pointer - h / 2.0).min(room.max - h).max(room.min)
 }
 
 /// One part of any track: clicks, its edges, dragging, and its picture.

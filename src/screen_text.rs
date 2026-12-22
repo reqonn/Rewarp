@@ -145,10 +145,9 @@ impl TextReader {
     }
 }
 
-/// All text in a picture, line by line. `None` when there is none. Until the
-/// models for all languages have arrived, Windows reads what it can.
+/// All text in a picture, line by line. `None` when there is none. Without
+/// the models for more languages Windows reads what it can.
 pub fn words_in(frame: &RawFrame) -> Option<String> {
-    crate::read_text::prepare();
     let rgb = frame.bgra.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0]]).collect();
     let picture = image::RgbImage::from_raw(frame.width, frame.height, rgb)?;
     crate::read_text::all_in(&picture).unwrap_or_else(|| words_by_windows(frame))

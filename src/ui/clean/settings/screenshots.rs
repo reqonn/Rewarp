@@ -5,6 +5,7 @@ use std::path::Path;
 
 use egui::Ui;
 use rewarp::config::{Hotkey, ScreenshotCard, ScreenshotSettings, SnipBar};
+use rewarp::read_text::{self, Stand};
 use rewarp::ui_kit::theme::color;
 use rewarp::ui_kit::{icons, Button, Toggle};
 
@@ -43,6 +44,7 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         divider(ui);
         switch(ui, state, now, "Include the mouse cursor", "Shows your cursor in the screenshot.", |s| &mut s.pointer);
     });
+    card(ui, "Copy text", |ui| more_languages(ui, now));
     card(ui, "After a screenshot", |ui| {
         switch(ui, state, now, "Copy to clipboard", "Paste it anywhere with Ctrl + V.", |s| &mut s.copy);
         divider(ui);
@@ -62,6 +64,44 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
                 std::thread::spawn(move || rewarp::win_ffi::reveal_in_explorer(&folder));
             }
         });
+    });
+}
+
+/// The larger text reader is only there for those who want it.
+fn more_languages(ui: &mut Ui, now: f64) {
+    let id = egui::Id::new("text_models");
+    let known = ui.data(|d| d.get_temp::<(f64, Stand)>(id)).filter(|(at, _)| (0.0..0.5).contains(&(now - at)));
+    let stand = known.map_or_else(read_text::stand, |k| k.1);
+    if known.is_none() {
+        ui.data_mut(|d| d.insert_temp(id, (now, stand)));
+    }
+    let failed = egui::Id::new("text_models_failed");
+    let about = match stand {
+        Stand::Missing if ui.data(|d| d.get_temp(failed)).unwrap_or(false) => "The download stopped. Try again.",
+        Stand::There => "Installed. Reads most languages and symbols on your screen.",
+        _ => "Optional. Reads most languages and symbols on your screen.",
+    };
+    row(ui, "More languages", tr_ui(about), |ui| {
+        let ctx = ui.ctx().clone();
+        let changed = match stand {
+            Stand::Missing => ui.add(Button::secondary(tr_ui("Download (90 MB)"))).clicked().then(|| {
+                ctx.data_mut(|d| d.remove::<bool>(failed));
+                let shown = ctx.clone();
+                read_text::get(move |ok| {
+                    shown.data_mut(|d| d.insert_temp(failed, !ok));
+                    shown.request_repaint();
+                });
+            }),
+            Stand::Coming(part) => {
+                ui.add(Button::secondary(&format!("{} {part}%", tr_ui("Downloading"))).enabled(false));
+                ctx.request_repaint_after(std::time::Duration::from_millis(500));
+                None
+            }
+            Stand::There => ui.add(Button::secondary(tr_ui("Remove"))).clicked().then(read_text::remove),
+        };
+        if changed.is_some() {
+            ctx.data_mut(|d| d.remove::<(f64, Stand)>(id));
+        }
     });
 }
 

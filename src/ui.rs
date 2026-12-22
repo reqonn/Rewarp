@@ -5,6 +5,7 @@ pub(crate) mod clean;
 pub mod editor;
 mod import;
 mod modals;
+pub mod let_go;
 pub(crate) mod photo;
 mod scrub_pictures;
 mod toast;

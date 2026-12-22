@@ -143,7 +143,7 @@ pub(super) fn top(ui: &mut Ui, e: &mut PhotoEditor, state: &mut RewarpUiState, r
     let mut s = ui.new_child(egui::UiBuilder::new().max_rect(slot).layout(Layout::right_to_left(Align::Center)));
     s.spacing_mut().item_spacing.x = space::SM;
     let free = e.file.is_some() && !e.saving;
-    if s.add(Button::accent(tr_ui(e.goal.save())).enabled(free && e.is_changed())).clicked() {
+    if s.add(Button::accent(tr_ui("Save")).enabled(free && e.is_changed())).clicked() {
         e.save(false);
     }
     if e.goal.is_file() && s.add(Button::secondary(tr_ui("Save as copy")).enabled(free)).clicked() {

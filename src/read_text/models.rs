@@ -1,6 +1,6 @@
 //! The models that read text: PaddleOCR (Apache 2.0). They are large, so they do
-//! not come with the setup but are fetched once, when text is copied for the
-//! first time. Afterwards all of it happens on this PC.
+//! not come with the setup: who wants more languages than Windows can read gets
+//! them in the settings, and can remove them there. Reading happens on this PC.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -119,21 +119,64 @@ pub(super) fn are_ready(folder: &Path) -> bool {
     MODELS[..2].iter().all(|m| m.is_there(folder))
 }
 
-/// Fetches what is missing, away from this thread. The next call tries again
-/// what did not work.
-pub fn prepare() {
-    static BUSY: AtomicBool = AtomicBool::new(false);
-    let folder = folder();
-    if cfg!(test) || MODELS.iter().all(|m| m.is_there(&folder)) || BUSY.swap(true, Ordering::AcqRel) {
+/// How it stands with the models, for the settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stand {
+    Missing,
+    /// So many percent are there.
+    Coming(u32),
+    There,
+}
+
+/// Bytes of all of them, for the progress.
+const ALL: u64 = 92_450_000;
+
+static BUSY: AtomicBool = AtomicBool::new(false);
+
+pub fn stand() -> Stand {
+    stand_in(&folder(), BUSY.load(Ordering::Acquire))
+}
+
+fn stand_in(folder: &Path, busy: bool) -> Stand {
+    if busy {
+        let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
+        let bytes: u64 = files.filter_map(|f| Some(f.metadata().ok()?.len())).sum();
+        return Stand::Coming((bytes * 100 / ALL).min(99) as u32);
+    }
+    if MODELS.iter().all(|m| m.is_there(folder)) { Stand::There } else { Stand::Missing }
+}
+
+/// Fetches what is missing, away from this thread. `done` hears whether it
+/// worked. What arrived already is not fetched again after a failure.
+pub fn get(done: impl FnOnce(bool) + Send + 'static) {
+    if BUSY.swap(true, Ordering::AcqRel) {
         return;
     }
     std::thread::spawn(move || {
         crate::win_ffi::lower_thread_priority();
-        if let Err(e) = fetch_all(&folder) {
+        let fetched = fetch_all(&folder());
+        if let Err(e) = &fetched {
             crate::log::warn("text", &format!("a model did not arrive: {e}"));
         }
         BUSY.store(false, Ordering::Release);
+        done(fetched.is_ok());
     });
+}
+
+/// Windows reads text again then.
+pub fn remove() {
+    if !BUSY.load(Ordering::Acquire) {
+        remove_from(&folder());
+    }
+}
+
+/// Only our own files.
+fn remove_from(folder: &Path) {
+    for m in &MODELS {
+        let _ = std::fs::remove_file(m.net_in(folder));
+        let _ = std::fs::remove_file(m.signs_in(folder));
+    }
+    let _ = std::fs::remove_dir(folder);
 }
 
 fn fetch_all(folder: &Path) -> Result<(), String> {
@@ -143,6 +186,21 @@ fn fetch_all(folder: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn they_are_all_there_or_can_be_had() {
+        let dir = crate::test_dir::TestDir::new("text_models");
+        let folder = dir.join("text");
+        assert_eq!(stand_in(&folder, false), Stand::Missing);
+        std::fs::create_dir_all(&folder).unwrap();
+        for m in &MODELS {
+            std::fs::write(m.net_in(&folder), [0; 9]).unwrap();
+            std::fs::write(m.signs_in(&folder), [0; 9]).unwrap();
+        }
+        assert_eq!((stand_in(&folder, false), stand_in(&folder, true)), (Stand::There, Stand::Coming(0)));
+        remove_from(&folder);
+        assert!(!folder.exists());
+    }
 
     /// `cargo test models_arrive -- --ignored`: goes online, about 90 MB.
     #[test]

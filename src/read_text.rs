@@ -12,7 +12,7 @@ use rten::{NodeId, RunOptions, ThreadPool};
 use rten_tensor::prelude::*;
 use rten_tensor::NdTensor;
 
-pub use models::prepare;
+pub use models::{get, remove, stand, Stand};
 use models::{Model, MODELS};
 
 type Threads = Arc<ThreadPool>;

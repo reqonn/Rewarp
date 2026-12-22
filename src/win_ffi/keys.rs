@@ -239,6 +239,15 @@ fn is_recordable(vk: u32) -> bool {
 /// What [`poll_pressed_hotkey_combo`] calls the Escape key.
 pub const ESC_HOTKEY: &str = "Esc";
 
+/// Whether any button of the mouse is down now, wherever the pointer is.
+pub fn mouse_is_down() -> bool {
+    // Left, right and middle.
+    [0x01, 0x02, 0x04].into_iter().any(|key| {
+        // SAFETY: only asks.
+        unsafe { GetAsyncKeyState(key) < 0 }
+    })
+}
+
 /// The hotkey held down right now, while the user sets one.
 ///
 /// `Some(ESC_HOTKEY)` means Escape alone, which cannot be a hotkey. `None` means nothing

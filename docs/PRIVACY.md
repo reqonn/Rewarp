@@ -5,8 +5,8 @@ no statistics, and no clip is ever uploaded.
 
 Rewarp goes online for two things. While its window is open, it asks GitHub
 whether there is a new version, and it downloads that version when you choose to
-install it. And the first time you use Copy text, it downloads the free PaddleOCR
-models (about 90 MB) from [Hugging Face](https://huggingface.co/privacy) once.
+install it. And if you choose to download more languages for Copy text, it gets the
+free PaddleOCR models (about 90 MB) from [Hugging Face](https://huggingface.co/privacy) once.
 Reading text then happens on your PC; your screen is never sent anywhere. As with
 every website, both see your IP address then. See
 [GitHub's privacy statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement).
