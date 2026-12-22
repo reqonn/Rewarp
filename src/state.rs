@@ -457,6 +457,16 @@ impl RewarpUiState {
         self.push_config_update(now_secs);
     }
 
+    /// Esc while a hotkey is set: in the pop-outs of the top bar everything
+    /// stays as it was, anywhere else it switches the hotkey off.
+    pub fn escape_rebind(&mut self, now_secs: f64) {
+        if self.clean.clips_open || self.clean.record_open {
+            self.rebind_target = RebindTarget::None;
+        } else {
+            self.apply_rebind("None".to_owned(), now_secs);
+        }
+    }
+
     /// The folder picker blocks this window on purpose, like any file dialog.
     pub fn pick_clips_folder(&mut self, now_secs: f64) {
         let current = &self.snapshot.config.clips_folder;

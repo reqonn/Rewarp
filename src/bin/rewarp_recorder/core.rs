@@ -5,7 +5,7 @@ mod snapshot;
 mod startup;
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
@@ -23,6 +23,7 @@ use rewarp::{log, mic_fx};
 
 use super::hardware::{effective_config, replay_budget};
 use super::lifecycle::Background;
+use super::recording::{left_folder, unfinished};
 use super::saving::KEEP_FOOTAGE_SECS;
 
 pub(super) type Core = Arc<Mutex<DaemonCore>>;
@@ -232,6 +233,23 @@ impl DaemonCore {
         }
     }
 
+    /// Uses another clips folder from now on. Settings are not saved yet.
+    pub(super) fn use_clips_folder(&mut self, folder: String) {
+        let old = std::mem::replace(&mut self.config.clips_folder, folder);
+        self.clips_folder_left(&old);
+    }
+
+    /// A recording may still be on its way in the folder used until now.
+    pub(super) fn clips_folder_left(&self, old: &str) {
+        if old != self.config.clips_folder {
+            left_folder(&self.data_dir, Path::new(old));
+        }
+    }
+
+    pub(super) fn unfinished_recordings(&self) -> Vec<PathBuf> {
+        unfinished(&self.data_dir, Path::new(&self.config.clips_folder))
+    }
+
     // What is recorded
 
     pub(super) fn records_desktop(&self) -> bool {
@@ -356,14 +374,7 @@ impl DaemonCore {
         self.audio_apps = apps;
     }
 
-    /// Writes a clip's details into its file, now or later.
-    pub(super) fn tag(&mut self, id: i64) {
-        if self.library.write_tag(id).is_err() {
-            self.tag_later(id);
-        }
-    }
-
-    /// Leaves the tag to the upkeep, for a file that is in use.
+    /// Leaves writing a clip's details into its file to the upkeep.
     pub(super) fn tag_later(&mut self, id: i64) {
         if !self.pending_tags.contains(&id) {
             self.pending_tags.push(id);
@@ -477,11 +488,11 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_tag_is_remembered_once() {
+    fn a_tag_for_later_is_remembered_once() {
         let core = TestCore::new();
         let mut c = core.hold();
-        c.tag(99);
-        c.tag(99);
+        c.tag_later(99);
+        c.tag_later(99);
         assert_eq!(c.pending_tags, [99]);
     }
 

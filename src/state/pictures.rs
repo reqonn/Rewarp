@@ -99,6 +99,9 @@ pub(super) struct ThumbLoader {
     /// When each texture was last wanted, in calls instead of seconds.
     last_used: HashMap<String, u64>,
     uses: u64,
+    /// `uses` when the frame before began. What was wanted since then is on
+    /// the screen.
+    on_screen_since: u64,
 }
 
 impl ThumbLoader {
@@ -112,6 +115,7 @@ impl ThumbLoader {
             last_ticket: 0,
             last_used: HashMap::new(),
             uses: 0,
+            on_screen_since: 0,
         }
     }
 
@@ -301,10 +305,12 @@ impl RewarpUiState {
         if any {
             self.drop_old_thumbnails();
         }
+        self.thumbs.on_screen_since = self.thumbs.uses;
         any
     }
 
     /// Failed ones take no memory and must not be tried again, so they stay.
+    /// So do those on the screen, or they would be read again and again.
     fn drop_old_thumbnails(&mut self) {
         let mut kept: Vec<(u64, String)> = self
             .thumb_cache
@@ -319,7 +325,8 @@ impl RewarpUiState {
             .collect();
         kept.sort_unstable();
         let too_many = kept.len().saturating_sub(MAX_THUMBS);
-        for (_, path) in &kept[..too_many] {
+        let since = self.thumbs.on_screen_since;
+        for (_, path) in kept[..too_many].iter().filter(|(used, _)| *used <= since) {
             self.thumb_cache.remove(path);
             self.thumbs.last_used.remove(path);
         }
@@ -440,6 +447,9 @@ mod tests {
             state.thumbs.mark_used(&name);
         }
         state.thumb_cache.insert("failed".into(), None);
+        state.drop_old_thumbnails();
+        assert_eq!(state.thumb_cache.len(), MAX_THUMBS + 2, "all of them are on the screen");
+        state.thumbs.on_screen_since = state.thumbs.uses;
         state.get_or_load_thumbnail(&ctx, "0");
         state.drop_old_thumbnails();
         assert!(state.thumb_cache.contains_key("0"));

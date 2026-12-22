@@ -75,21 +75,25 @@ pub(super) struct Clock {
     kind: PacketTrack,
     /// Where the next sound goes; 0 before the first.
     next: i64,
+    /// Nothing came for a while.
+    quiet: bool,
 }
 
 impl Clock {
     pub(super) fn new(kind: PacketTrack) -> Self {
-        Self { kind, next: 0 }
+        Self { kind, next: 0, quiet: false }
     }
 
     pub(super) fn restart(&mut self) {
         self.next = 0;
+        self.quiet = false;
     }
 
     /// `pcm` ended just now. Nothing at all for over 120 ms means that nothing
     /// plays: silence is filled in, up to 40 ms behind.
     pub(super) fn stamp(&mut self, pcm: &[u8], now: i64) -> Option<EncodedPacket> {
         if pcm.is_empty() {
+            self.quiet |= now > self.next + 50 * MS_100NS;
             if self.next == 0 || now <= self.next + 120 * MS_100NS {
                 return None;
             }
@@ -97,8 +101,16 @@ impl Clock {
             return Some(self.packet(vec![0; ms.clamp(0, 40) as usize * MS]));
         }
         let start = (now - length(pcm.len())).max(0);
-        if self.next == 0 || start > self.next + 250 * MS_100NS {
+        // Sound that starts after silence has a time of its own. In a steady
+        // stream only a real hole or a slow clock gets this far behind.
+        let quiet = std::mem::take(&mut self.quiet);
+        let late = start - self.next;
+        if self.next == 0 || late > 250 * MS_100NS {
             self.next = start;
+        } else if late > if quiet { 20 } else { 80 } * MS_100NS {
+            let mut filled = vec![0; (late / MS_100NS) as usize * MS];
+            filled.extend_from_slice(pcm);
+            return Some(self.packet(filled));
         } else if self.next > now + 50 * MS_100NS {
             super::stream::skipped("ahead of the clock");
             return None;
@@ -155,6 +167,22 @@ mod tests {
         let s = c.stamp(&[], NOW + 1_300_000).unwrap();
         assert_eq!((s.pts_100ns, s.duration_100ns), (NOW, 400_000));
         assert!(s.data.read().unwrap().iter().all(|b| *b == 0));
+    }
+
+    #[test]
+    fn sound_after_silence_is_not_early() {
+        let mut c = Clock::new(PacketTrack::GameAudio);
+        let ten_ms = vec![1; 10 * MS];
+        c.stamp(&ten_ms, NOW);
+        // 100 ms of nothing: too short to be filled in while it lasts.
+        assert!(c.stamp(&[], NOW + 100 * MS_100NS).is_none());
+        let p = c.stamp(&ten_ms, NOW + 110 * MS_100NS).unwrap();
+        assert_eq!((p.pts_100ns, p.duration_100ns), (NOW, 110 * MS_100NS));
+        let data = p.data.read().unwrap();
+        assert!(data[..100 * MS].iter().all(|b| *b == 0) && data[100 * MS..].iter().all(|b| *b == 1));
+        // Behind by less than that without a pause is only the delivery.
+        assert_eq!(c.stamp(&ten_ms, NOW + 180 * MS_100NS).unwrap().pts_100ns, NOW + 110 * MS_100NS);
+        assert_eq!(c.stamp(&ten_ms, NOW + 230 * MS_100NS).unwrap().duration_100ns, 110 * MS_100NS);
     }
 
     #[test]

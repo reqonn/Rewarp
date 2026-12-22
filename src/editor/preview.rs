@@ -603,7 +603,7 @@ mod bench {
         let Ok(path) = std::env::var("REWARP_TEST_CLIP") else { return };
         let of = crate::remuxer::probe_mp4_metadata(Path::new(&path)).expect("clip");
         let secs = f64::from(of.duration_secs);
-        let media = Media { path, name: String::new(), secs, width: of.width, height: of.height, fps: of.fps, still: false };
+        let media = Media { path, name: String::new(), secs, width: of.width, height: of.height, fps: of.fps, still: false, clip: None };
         let mut p = Preview::open(Arc::new(Project::new(media)), (1440, 810), egui::Context::default());
         p.set_gain(0.0);
         thread::sleep(Duration::from_millis(700));

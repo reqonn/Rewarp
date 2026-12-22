@@ -54,12 +54,14 @@ pub fn read_spool_meta(spool: &Path) -> Option<SpoolMeta> {
 }
 
 pub fn update_spool_meta(spool: &Path, meta: &SpoolMeta) {
-    let written = serde_json::to_vec_pretty(meta)
-        .map_err(io::Error::from)
-        .and_then(|json| replace_file(&draft_path(spool), &meta_path(spool), &json));
-    if let Err(e) = written {
+    if let Err(e) = write_spool_meta(spool, meta) {
         log::warn(LOG, &format!("recording details not written: {e}"));
     }
+}
+
+pub(super) fn write_spool_meta(spool: &Path, meta: &SpoolMeta) -> io::Result<()> {
+    let json = serde_json::to_vec_pretty(meta)?;
+    replace_file(&draft_path(spool), &meta_path(spool), &json)
 }
 
 /// Without its details a spool cannot be recovered, so a power cut in here has
@@ -120,13 +122,21 @@ pub fn clips_root_of(spool: &Path) -> PathBuf {
         .to_path_buf()
 }
 
-/// Without their details spools cannot be turned into clips.
-pub fn remove_spools_without_details(clips_root: &Path) {
+/// Without their details spools cannot be turned into clips. Empty ones go;
+/// one that holds a recording gets another name, so that it is not tried at
+/// every start and nothing is lost either.
+pub fn put_aside_spools_without_details(clips_root: &Path) {
     for spool in leftover_spools(clips_root) {
-        if read_spool_meta(&spool).is_none() {
-            log::warn(LOG, &format!("{} has no details and is removed", spool.display()));
-            remove_spool(&spool);
+        if read_spool_meta(&spool).is_some() {
+            continue;
         }
+        if fs::metadata(&spool).is_ok_and(|m| m.len() == 0) {
+            remove_spool(&spool);
+            continue;
+        }
+        let aside = spool.with_extension("spool.unreadable");
+        let moved = fs::rename(&spool, &aside);
+        log::warn(LOG, &format!("{} has no details; kept as {} ({moved:?})", spool.display(), aside.display()));
     }
 }
 

@@ -2,7 +2,7 @@ use crate::config::VideoCodec;
 use super::model::*;
 
 fn media(path: &str, secs: f64) -> Media {
-    Media { path: path.to_owned(), name: path.to_owned(), secs, width: 1920, height: 1080, fps: 60, still: false }
+    Media { path: path.to_owned(), name: path.to_owned(), secs, width: 1920, height: 1080, fps: 60, still: false, clip: None }
 }
 
 fn project() -> Project {
@@ -147,6 +147,20 @@ fn imported_videos_wait_until_used() {
 }
 
 #[test]
+fn a_renamed_clip_is_found_again() {
+    let here = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+    let mut old = media("C:/gone/old name.mp4", 10.0);
+    old.clip = Some(7);
+    let mut p = Project::new(old);
+    let id = p.parts[0].id;
+    p.detach_sound(id, &[], None).unwrap();
+    assert!(p.clone().repair().is_none());
+    p.find_moved(|_, m| (m.clip == Some(7)).then(|| here.clone()));
+    let (p, lost) = p.repair().unwrap();
+    assert!(!lost && p.media[0].path == here && p.music[0].path == here);
+}
+
+#[test]
 fn sound_comes_off_a_part() {
     let mut p = project();
     let id = p.parts[1].id;
@@ -210,7 +224,7 @@ fn title_speed() {
 
 #[test]
 fn titles_stay_with_their_moment() {
-    let m = |n: &str| Media { path: n.into(), name: n.into(), secs: 60.0, width: 1920, height: 1080, fps: 60, still: false };
+    let m = |n: &str| Media { path: n.into(), name: n.into(), secs: 60.0, width: 1920, height: 1080, fps: 60, still: false, clip: None };
     let mut p = Project::new(m("a"));
     p.add_title("x", 50.0);
     let id = p.parts[0].id;

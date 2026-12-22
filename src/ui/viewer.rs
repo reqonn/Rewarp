@@ -90,7 +90,9 @@ pub(in crate::ui) fn render_clip_modal(ctx: &egui::Context, state: &mut RewarpUi
         trashed,
         modal_blocked: state.edit_discard_prompt_open
             || state.trim_replace_confirm.is_some()
-            || state.clean.forever.is_some(),
+            || state.clean.forever.is_some()
+            || state.show_close_recording_notice
+            || crate::ui::editor::asks_to_close(ctx),
         scrub_id: Id::new(("trim_scrub_drag", id)),
     };
     menus::begin_frame(state, &f);

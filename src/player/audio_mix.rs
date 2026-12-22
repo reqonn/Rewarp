@@ -137,7 +137,8 @@ pub(super) fn mix_tracks_slice(
         if fade.is_silent() || master.is_silent() {
             continue;
         }
-        let pcm = track.pcm.get(first * FRAME_BYTES..).unwrap_or(&[]);
+        let from = (first * FRAME_BYTES).checked_sub(track.from);
+        let pcm = from.and_then(|at| track.pcm.get(at..)).unwrap_or(&[]);
         let has_mutes = audio_mute_ranges.iter().any(|r| r.0 == id);
         let pcm = pcm.as_chunks::<FRAME_BYTES>().0;
         let sums = accum.as_chunks_mut::<2>().0;
@@ -175,7 +176,8 @@ mod tests {
 
     fn track(track_idx: usize, samples: impl Iterator<Item = i16>) -> PreloadedAudioTrack {
         PreloadedAudioTrack {
-            info: AudioTrackInfo { track_idx, label: String::new(), peaks: Vec::new() },
+            info: AudioTrackInfo { track_idx, label: String::new() },
+            from: 0,
             pcm: samples.flat_map(i16::to_le_bytes).collect(),
         }
     }
@@ -263,6 +265,14 @@ mod tests {
         let backwards = std::ops::Range { start: 80, end: 40 };
         assert!(mixer.mix(&tracks, &[], &[], backwards, 1.0).is_empty());
         assert_eq!(mixer.mix(&tracks, &[], &[], 9_000..9_008, 1.0), [0; 4]);
+    }
+
+    #[test]
+    fn a_later_piece_of_a_track_plays_in_its_place() {
+        let mut later = steady(0, 500, 10);
+        later.from = 40;
+        let heard = Mixer::new(1.0).mix(&[later], &[], &[], 48..88, 1.0);
+        assert!(heard[..16].iter().all(|&s| s == 500) && heard[16..].iter().all(|&s| s == 0));
     }
 
     #[test]

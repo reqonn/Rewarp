@@ -57,6 +57,18 @@ pub(super) fn monitor_models() -> Vec<(String, Option<String>, bool)> {
 
 /// All screens, the main one first, the others from left to right.
 pub fn monitors() -> Vec<Monitor> {
+    let mut list = plain_monitors();
+    let models = monitor_models();
+    for m in &mut list {
+        if let Some((_, model, built_in)) = models.iter().find(|x| x.0 == m.name) {
+            (m.model, m.built_in) = (model.clone(), *built_in);
+        }
+    }
+    list
+}
+
+/// The same without `model` and `built_in`, which take longer to find out.
+fn plain_monitors() -> Vec<Monitor> {
     use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, MONITORINFOEXW};
 
     unsafe extern "system" fn add(h: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> BOOL {
@@ -76,15 +88,14 @@ pub fn monitors() -> Vec<Monitor> {
         let _ = EnumDisplayMonitors(None, None, Some(add), LPARAM(std::ptr::addr_of_mut!(list) as isize));
     }
     list.sort_by_key(|(left, m)| (!m.main, *left));
-    let models = monitor_models();
-    list.into_iter()
-        .map(|(_, mut m)| {
-            if let Some((_, model, built_in)) = models.iter().find(|x| x.0 == m.name) {
-                (m.model, m.built_in) = (model.clone(), *built_in);
-            }
-            m
-        })
-        .collect()
+    list.into_iter().map(|(_, m)| m).collect()
+}
+
+/// The handle of the screen called `name`, or of the main one when that is
+/// not connected. Cheap enough to ask every second.
+pub fn screen_or_main(name: &str) -> Option<isize> {
+    let screens = plain_monitors();
+    screens.iter().find(|m| m.name == name).or(screens.first()).map(|m| m.handle)
 }
 
 /// The screen called `name`; `None` when it is not connected.

@@ -200,8 +200,7 @@ impl Threads {
     fn start(core: &Core, stop: &Arc<AtomicBool>, scripted: bool) -> Self {
         // Listed before anything can record, or a new recording would be
         // taken for an interrupted one.
-        let folder = hold(core).config.clips_folder.clone();
-        let interrupted = rewarp::recorder::leftover_spools(Path::new(&folder));
+        let interrupted = hold(core).unfinished_recordings();
 
         let once = |name: &'static str, work: fn(&Core, &AtomicBool)| {
             let (core, stop) = (core.clone(), stop.clone());

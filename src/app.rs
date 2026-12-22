@@ -276,6 +276,10 @@ impl eframe::App for App {
             window_place::remember(&mut config, place);
         }
         config.last_tab = Some(self.state.active_tab.as_str().to_owned());
+        // The recorder has a copy of its own, and would save that over ours.
+        if self.state.snapshot_loaded && rewarp::ipc::hand_over_settings(config.clone()) {
+            return;
+        }
         if let Err(error) = config.save_to_dir(&AppConfig::app_data_dir()) {
             rewarp::log::info("ui", &format!("settings not saved on exit: {error}"));
         }

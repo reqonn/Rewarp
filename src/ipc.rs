@@ -203,6 +203,12 @@ pub fn send_request_to_old(request: &IpcRequest) -> Result<IpcResponse, String> 
     pipe::ask(crate::old_name::PIPE_NAME, request, request.patience())
 }
 
+/// Gives the recorder the settings while the window closes. It saves them.
+pub fn hand_over_settings(settings: AppConfig) -> bool {
+    let request = IpcRequest::UpdateConfig(settings);
+    pipe::ask(pipe_name(), &request, Duration::from_secs(2)).is_ok_and(|answer| answer.ok)
+}
+
 /// The recorder's state, or `None` if it does not answer within a second.
 pub fn current_snapshot() -> Option<DaemonSnapshot> {
     let answer = pipe::ask(pipe_name(), &IpcRequest::GetSnapshot, Duration::from_secs(1)).ok()?;

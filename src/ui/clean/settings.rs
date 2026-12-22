@@ -25,7 +25,7 @@ use egui::{
 use rewarp::ui_kit::icons::{self, glyph};
 use rewarp::ui_kit::theme::{color, radius, space, text};
 
-use crate::state::{RewarpUiState, SettingsCategory};
+use crate::state::{RebindTarget, RewarpUiState, SettingsCategory};
 use crate::ui::tr_ui;
 
 const NAV_W: f32 = 240.0;
@@ -154,6 +154,7 @@ pub(super) fn render(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
         kit::close_dropdowns(ui.ctx());
         state.clean.mic_test = None;
         state.clean.drive = None;
+        state.rebind_target = RebindTarget::None;
     }
 
     let full = ui.available_rect_before_wrap();

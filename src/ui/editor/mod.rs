@@ -33,7 +33,7 @@ pub(crate) use drafts::{list as projects, remove as remove_project, Listed};
 pub(crate) use library::{Chosen, Picked, Picker};
 pub(in crate::ui) use library::picture;
 pub(crate) use save::SaveJob;
-pub(super) use save::{hold_close, render_close_question};
+pub(super) use save::{asks_to_close, hold_close, render_close_question};
 
 const TOP_H: f32 = 56.0;
 const RAIL_W: f32 = 76.0;
@@ -109,6 +109,7 @@ fn media_of(clip: &ClipRecord, name: &str) -> Media {
         height: clip.height.max(16),
         fps: clip.fps.max(10),
         still: false,
+        clip: (clip.id > 0).then_some(clip.id),
     }
 }
 
@@ -477,7 +478,8 @@ impl Editor {
 
     /// Returns true when the editor should close.
     fn keys(&mut self, ctx: &egui::Context, state: &mut RewarpUiState) -> bool {
-        if ctx.wants_keyboard_input() || self.picker.is_some() || self.menu.is_some() || state.show_close_recording_notice {
+        let asked = state.show_close_recording_notice || save::asks_to_close(ctx);
+        if asked || ctx.wants_keyboard_input() || self.picker.is_some() || self.menu.is_some() {
             return false;
         }
         let hit = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
@@ -553,14 +555,18 @@ fn show(state: &mut RewarpUiState, e: Editor) {
 /// Goes on with a project.
 pub(crate) fn open_project(ctx: &egui::Context, state: &mut RewarpUiState, id: &str) {
     let now = ctx.input(|i| i.time);
-    let Some(f) = drafts::load(id) else {
+    let path_of = |clip: i64| state.snapshot.clips.iter().find(|c| c.id == clip).map(|c| c.file_path.clone());
+    let Some(f) = drafts::load(id, path_of) else {
         state.status_banner = Some(("This project's files could not be found".to_owned(), now));
         return;
     };
     let first = f.edit.media.first().map(|m| m.path.clone()).unwrap_or_default();
     let clip = state.snapshot.clips.iter().find(|c| c.file_path == first).cloned().or(f.clip);
     let clip = clip.unwrap_or_else(|| stand_in(&f.edit.media[0]));
-    show(state, Editor::open(ctx, id.to_owned(), &clip, f.name, f.edit, f.note));
+    // With parts missing it goes on as another project. The one on disk stays
+    // whole, for when the files are back.
+    let id = if f.lost { drafts::new_id() } else { id.to_owned() };
+    show(state, Editor::open(ctx, id, &clip, f.name, f.edit, f.note));
 }
 
 /// A new project with the clips picked: the first one is on the timeline, the

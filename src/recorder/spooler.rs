@@ -1,7 +1,8 @@
 //! The recorder's end of a spool: hands packets to the writer thread.
 
 use super::writer::{Item, SpoolWriter};
-use super::{update_spool_meta, SpoolMeta, LOG};
+use super::files::write_spool_meta;
+use super::{SpoolMeta, LOG};
 use crate::log;
 use crate::ring_buffer::{EncodedPacket, StreamFormat};
 use std::fs::{self, File};
@@ -33,7 +34,8 @@ impl RecordingSpooler {
         if let Some(folder) = spool_path.parent() {
             fs::create_dir_all(folder).map_err(|e| format!("create_dir_all failed: {e}"))?;
         }
-        update_spool_meta(&spool_path, meta);
+        // Without them the recording could not be saved after a crash.
+        write_spool_meta(&spool_path, meta).map_err(|e| format!("write details failed: {e}"))?;
         let file =
             File::create(&spool_path).map_err(|e| format!("create spool file failed: {e}"))?;
         Self::with_file(spool_path, file)

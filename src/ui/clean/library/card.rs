@@ -193,7 +193,7 @@ pub(in crate::ui) fn clip_card(
     let title_rect = Rect::from_min_size(Pos2::new(card.left() + pad - 4.0, thumb.bottom() + 9.0), Vec2::new(card_w - pad * 2.0 + 8.0, 26.0));
     let editing = !trash && state.clean.title_edit.as_ref().is_some_and(|(id, _)| *id == clip.id);
     if editing {
-        clicked |= title_editor(ui, state, clip, title_rect, now_secs);
+        clicked |= title_editor(ui, state, title_rect, now_secs);
     } else {
         let auto = is_auto_title(&clip.title, &clip.game);
         let shown = if auto { tr_ui("Untitled").to_owned() } else { clip.title.clone() };
@@ -209,7 +209,7 @@ pub(in crate::ui) fn clip_card(
                 clicked = true;
                 let start = if auto { String::new() } else { clip.title.clone() };
                 state.clean.title_edit = Some((clip.id, start));
-                ui.ctx().data_mut(|d| d.remove::<bool>(Id::new("clean_card_title_edit").with("init")));
+                ui.ctx().data_mut(|d| d.remove::<bool>(Id::new(TITLE_EDIT).with("init")));
             }
         }
     }
@@ -383,12 +383,14 @@ pub(in crate::ui) fn select_click(state: &mut RewarpUiState, list: &[usize], pos
     }
 }
 
+const TITLE_EDIT: &str = "clean_card_title_edit";
+
 /// Inline name editor on a card: the text stays exactly where the name was
 /// drawn (no box, no shift), with a caret. Enter or clicking away saves, Esc
 /// cancels.
 /// Returns true when it handled a click (so the card does not also open).
-pub(in crate::ui) fn title_editor(ui: &mut Ui, state: &mut RewarpUiState, clip: &ClipRecord, rect: Rect, now_secs: f64) -> bool {
-    let id = Id::new("clean_card_title_edit");
+fn title_editor(ui: &mut Ui, state: &mut RewarpUiState, rect: Rect, now_secs: f64) -> bool {
+    let id = Id::new(TITLE_EDIT);
     let Some((_, buf)) = state.clean.title_edit.as_mut() else {
         return false;
     };
@@ -407,21 +409,24 @@ pub(in crate::ui) fn title_editor(ui: &mut Ui, state: &mut RewarpUiState, clip: 
     if !(enter || esc || (resp.lost_focus() && !first)) {
         return resp.clicked();
     }
-    ui.ctx().data_mut(|d| d.remove::<bool>(id.with("init")));
-    let Some((cid, text)) = state.clean.title_edit.take() else {
-        return true;
-    };
-    if !esc {
-        let new = text.trim().to_owned();
-        // An empty name keeps the old one (a clip always has a name).
-        let changed = !new.is_empty() && new != clip.title.trim();
-        if changed {
-            if let Some(c) = state.snapshot.clips.iter_mut().find(|c| c.id == cid) {
-                c.title = new.clone();
-            }
-            state.clips_rev = state.clips_rev.wrapping_add(1);
-            state.dispatch_ipc(IpcRequest::RenameClip { id: cid, title: new }, now_secs);
-        }
-    }
+    finish_title(ui.ctx(), state, !esc, now_secs);
     true
+}
+
+/// Ends typing a name, and gives it to the clip if it is to be kept.
+pub(super) fn finish_title(ctx: &egui::Context, state: &mut RewarpUiState, keep: bool, now_secs: f64) {
+    ctx.data_mut(|d| d.remove::<bool>(Id::new(TITLE_EDIT).with("init")));
+    let Some((id, text)) = state.clean.title_edit.take() else { return };
+    let new = text.trim();
+    // An empty name keeps the old one (a clip always has a name).
+    if !keep || new.is_empty() {
+        return;
+    }
+    let Some(clip) = state.snapshot.clips.iter_mut().find(|c| c.id == id) else { return };
+    if clip.title.trim() == new {
+        return;
+    }
+    clip.title = new.to_owned();
+    state.clips_rev = state.clips_rev.wrapping_add(1);
+    state.dispatch_ipc(IpcRequest::RenameClip { id, title: new.to_owned() }, now_secs);
 }

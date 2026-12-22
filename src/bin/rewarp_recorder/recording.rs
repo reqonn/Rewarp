@@ -4,6 +4,7 @@
 //! second start away meanwhile.
 
 mod finish;
+mod folders;
 
 use std::fmt::Display;
 use std::fs;
@@ -25,6 +26,7 @@ use super::requests::finish_recording;
 use super::saving::{free_space_near, next_number};
 
 pub(super) use finish::{finish_in_background, recover_recordings};
+pub(super) use folders::{left_folder, unfinished};
 
 const MIB: u64 = 1 << 20;
 const MIN_FREE_MIB: u64 = 2048;

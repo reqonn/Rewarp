@@ -132,12 +132,18 @@ pub(super) struct Found {
     pub edit: Project,
     pub name: String,
     pub clip: Option<ClipRecord>,
+    /// Some of it was left out, because files are missing.
+    pub lost: bool,
     /// Something to say about it.
     pub note: Option<&'static str>,
 }
 
-pub(super) fn load(id: &str) -> Option<Found> {
-    let d: Draft = serde_json::from_str(&std::fs::read_to_string(file(id)).ok()?).ok()?;
+/// `path_of` tells where a clip of the library is now.
+pub(super) fn load(id: &str, path_of: impl Fn(i64) -> Option<String>) -> Option<Found> {
+    let mut d: Draft = serde_json::from_str(&std::fs::read_to_string(file(id)).ok()?).ok()?;
+    // Older files know the clip of the first video only.
+    let first = d.clip.as_ref().map(|c| c.id);
+    d.edit.find_moved(|i, m| path_of(m.clip.or(first.filter(|_| i == 0))?));
     let changed = d.edit.media.first().is_some_and(|m| d.stamp != stamp(&m.path));
     let (edit, lost) = d.edit.repair()?;
     let note = match (lost, changed) {
@@ -145,7 +151,7 @@ pub(super) fn load(id: &str) -> Option<Found> {
         (false, true) => Some("A clip was changed since, so this edit may look different"),
         _ => None,
     };
-    Some(Found { edit, name: d.name, clip: d.clip, note })
+    Some(Found { edit, name: d.name, clip: d.clip, lost, note })
 }
 
 /// Writes the edit, or removes it when nothing was changed.

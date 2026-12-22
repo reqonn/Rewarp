@@ -30,13 +30,14 @@ pub(super) struct Drawn<'a> {
 /// The piece of a picture a part shows.
 pub(super) fn cut(pic: PictureIn, from: &[f32; 4]) -> PictureIn {
     let (w, h) = (pic.width as f32, pic.height as f32);
-    let x = ((from[0] * w) as u32) & !1;
-    let y = ((from[1] * h) as u32) & !1;
+    // At least 16 pixels are left, also of a picture moved almost out of view.
+    let at = |start: f32, len: u32| ((start * len as f32) as u32).min(len.saturating_sub(16)) & !1;
+    let (x, y) = (at(from[0], pic.width), at(from[1], pic.height));
     PictureIn {
         x: pic.x + x,
         y: pic.y + y,
-        width: (((from[2] * w).round() as u32).clamp(16, pic.width - x)) & !1,
-        height: (((from[3] * h).round() as u32).clamp(16, pic.height - y)) & !1,
+        width: (((from[2] * w).round() as u32).max(16).min(pic.width - x)) & !1,
+        height: (((from[3] * h).round() as u32).max(16).min(pic.height - y)) & !1,
         ..pic
     }
 }
@@ -375,4 +376,18 @@ fn spread(tiny: &[[f32; 3]], (tw, th): (usize, usize), out: &mut [u8], (fw, fh):
     let (luma, chroma) = out.split_at_mut(fw * fh);
     plane(luma, fw, fh, &[0]);
     plane(chroma, fw / 2, fh / 2, &[1, 2]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_almost_out_of_view_can_be_cut() {
+        for from in [[0.999, 0.999, 0.001, 0.001], [1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]] {
+            let c = cut(PictureIn::whole(1920, 1080), &from);
+            assert!(c.width >= 16 && c.height >= 16);
+            assert!(c.x + c.width <= 1920 && c.y + c.height <= 1080);
+        }
+    }
 }

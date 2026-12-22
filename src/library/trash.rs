@@ -55,13 +55,15 @@ impl ClipLibrary {
     }
 
     /// Deletes clips until they fit into `max_bytes`; never the one called
-    /// `keep`, nor anything outside the clips folder.
+    /// `keep`, nor anything outside the clips folder. Only clips count: other
+    /// files in that folder would otherwise cost the user every clip.
     pub fn enforce_quota(&self, root: &Path, max_bytes: u64, on: bool, keep: Option<i64>) -> Result<usize, String> {
         if !on || max_bytes == 0 {
             return Ok(0);
         }
-        invalidate_disk_usage_cache();
-        let mut used = total_disk_usage_bytes(root);
+        let in_folder = |clip: &ClipRecord| is_inside(root, Path::new(&clip.file_path));
+        let size_of = |clip: &ClipRecord| fs::metadata(&clip.file_path).map_or(0, |m| m.len());
+        let mut used: u64 = self.clips("", [])?.iter().filter(|c| in_folder(c)).map(size_of).sum();
         if used <= max_bytes {
             return Ok(0);
         }
@@ -70,10 +72,10 @@ impl ClipLibrary {
             if used <= max_bytes {
                 break;
             }
-            if Some(clip.id) == keep || !is_inside(root, Path::new(&clip.file_path)) {
+            if Some(clip.id) == keep || !in_folder(&clip) {
                 continue;
             }
-            let size = fs::metadata(&clip.file_path).map_or(0, |m| m.len());
+            let size = size_of(&clip);
             if remove_files(&clip) {
                 let _ = self.forget(clip.id);
                 used = used.saturating_sub(size);

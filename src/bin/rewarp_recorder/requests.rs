@@ -235,28 +235,25 @@ impl DaemonCore {
     fn forget_undo(&mut self, gone: impl Fn(i64) -> bool) {
         self.pending_undo = self.pending_undo.filter(|(id, _)| !gone(*id));
     }
+}
 
-    /// Moves every clip that is in a folder of the app into the real folder of
-    /// that name. Returns how many could not be moved.
-    pub(super) fn file_into_real_folders(&mut self) -> usize {
-        let clips = match self.library.list_active_clips() {
-            Ok(clips) => clips,
-            Err(e) => {
-                self.push_event(format!("The clips failed to move into folders: {e}"));
-                return 0;
-            }
-        };
-        let root = Path::new(&self.config.clips_folder);
-        let failed = clips
-            .iter()
-            .filter(|clip| clip.collection.is_some())
-            .filter(|clip| {
-                self.library.move_clip(clip.id, clip.collection.as_deref(), root, true).is_err()
-            })
-            .count();
-        self.clips_dirty = true;
-        failed
-    }
+/// Moves every clip that is in a folder of the app into the real folder of
+/// that name. Returns how many could not be moved.
+fn file_into_real_folders(core: &Core, root: &Path) -> usize {
+    let moved = with_library(core, |library| {
+        let clips = library.list_active_clips()?;
+        let in_folder = clips.iter().filter(|clip| clip.collection.is_some());
+        let failed = in_folder.filter(|clip| {
+            library.move_clip(clip.id, clip.collection.as_deref(), root, true).is_err()
+        });
+        Ok(failed.count())
+    });
+    let mut c = hold(core);
+    c.clips_dirty = true;
+    moved.unwrap_or_else(|e| {
+        c.push_event(format!("The clips failed to move into folders: {e}"));
+        0
+    })
 }
 
 /// Sends a message to the tray window, if there is one.
@@ -334,7 +331,7 @@ mod tests {
             let collection = folder.map(str::to_owned);
             assert!(ask(&core, IpcRequest::SetCollection { id, collection }).ok);
         }
-        assert_eq!(core.hold().file_into_real_folders(), 1);
+        assert_eq!(file_into_real_folders(&core.arc(), &core.clips_folder()), 1);
     }
 
     #[test]

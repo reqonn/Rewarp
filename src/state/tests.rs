@@ -674,3 +674,26 @@ fn an_install_waits_for_the_editor() {
     let failed = UpdateStatus::Error(ReleaseInfo::default(), "no space".into());
     assert_eq!(state.update_status, failed);
 }
+
+#[test]
+fn a_page_change_ends_waiting_for_a_hotkey() {
+    let (mut state, _recorder) = test_state();
+    state.navigate(NavTab::Settings);
+    state.rebind_target = RebindTarget::SaveClip;
+    state.go_back();
+    assert_eq!(state.rebind_target, RebindTarget::None);
+}
+
+#[test]
+fn esc_leaves_a_hotkey_alone_in_a_pop_out() {
+    let (mut state, _recorder) = test_state();
+    let key = state.snapshot.config.hotkey_save_clip.clone();
+    state.clean.clips_open = true;
+    state.rebind_target = RebindTarget::SaveClip;
+    state.escape_rebind(0.0);
+    assert_eq!((state.rebind_target, &state.snapshot.config.hotkey_save_clip), (RebindTarget::None, &key));
+    state.clean.clips_open = false;
+    state.rebind_target = RebindTarget::SaveClip;
+    state.escape_rebind(0.0);
+    assert_eq!(state.snapshot.config.hotkey_save_clip, "None");
+}

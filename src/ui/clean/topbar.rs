@@ -267,4 +267,6 @@ fn close_all(state: &mut RewarpUiState) {
     state.clean.record_open = false;
     state.clean.updates_open = false;
     state.clean.quality_open = false;
+    // The field that waited for keys is gone as well.
+    state.rebind_target = RebindTarget::None;
 }

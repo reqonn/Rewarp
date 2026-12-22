@@ -33,7 +33,7 @@ pub(super) fn set_folder(core: &Core, path: String) -> Answer {
     }
     {
         let mut g = lock(core)?;
-        g.config.clips_folder.clone_from(&path);
+        g.use_clips_folder(path.clone());
         let _ = g.config.save_to_dir(&AppConfig::app_data_dir());
     }
     let _ = sync(Path::new(&path));
@@ -69,16 +69,20 @@ pub(super) fn restore(core: &Core, file: &Path, real_folders: bool) -> Answer {
         None => PathBuf::from(&lock(core)?.config.clips_folder),
     };
     let _ = sync(&root);
+    // With many clips this takes a while, so the recorder's state is free.
+    let (restored, missing) = with_library(core, |library| {
+        rewarp::backup::apply_backup(library, &backup, &root)
+    })?;
+    if real_folders {
+        file_into_real_folders(core, &root);
+    }
+    let clips = with_library(core, ClipLibrary::list_active_clips).unwrap_or_default();
     let mut g = lock(core)?;
-    g.config.clips_folder = root.to_string_lossy().into_owned();
-    let (restored, missing) = rewarp::backup::apply_backup(&g.library, &backup, &root)?;
+    g.use_clips_folder(root.to_string_lossy().into_owned());
     rewarp::backup::merge_config(&mut g.config, &backup);
     g.config.real_files = real_folders;
-    if real_folders {
-        g.file_into_real_folders();
-    }
-    for clip in g.library.list_active_clips().unwrap_or_default() {
-        g.tag(clip.id);
+    for clip in clips {
+        g.tag_later(clip.id);
     }
     let _ = g.config.save_to_dir(&AppConfig::app_data_dir());
     g.clips_dirty = true;

@@ -79,9 +79,14 @@ pub(in crate::ui) fn hold_close(ctx: &egui::Context, state: &RewarpUiState) -> b
 
 const ASK: &str = "editor_close_while_saving";
 
+/// The question about closing while an edit is saved is on the screen.
+pub(in crate::ui) fn asks_to_close(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(Id::new(ASK))).unwrap_or(false)
+}
+
 pub(in crate::ui) fn render_close_question(ctx: &egui::Context, state: &mut RewarpUiState) {
     let ask = Id::new(ASK);
-    if !ctx.data(|d| d.get_temp::<bool>(ask)).unwrap_or(false) {
+    if !asks_to_close(ctx) {
         return;
     }
     let outcome = ConfirmDialog::new(ask, tr_ui("Close without saving your edit?"), tr_ui("It is still being saved. Wait a moment, or stop it and close. The edit itself is kept."))

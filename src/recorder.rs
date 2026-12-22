@@ -13,7 +13,7 @@ mod writer;
 
 pub(crate) use files::recording_folder;
 pub use files::{
-    clips_root_of, leftover_spools, read_spool_meta, remove_spool, spool_dir, update_spool_meta, SpoolMeta, remove_spools_without_details,
+    clips_root_of, leftover_spools, read_spool_meta, remove_spool, spool_dir, update_spool_meta, SpoolMeta, put_aside_spools_without_details,
 };
 pub use reader::read_spool_parts;
 pub use spooler::RecordingSpooler;

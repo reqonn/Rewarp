@@ -1,5 +1,5 @@
-//! Finds a clip's audio tracks and decodes them to 48 kHz stereo PCM, with
-//! waveform peaks. Mixes and plays nothing.
+//! Finds a clip's audio tracks and decodes them to 48 kHz stereo PCM. Mixes
+//! and plays nothing.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -8,35 +8,41 @@ use std::time::Duration;
 
 use windows::Win32::Media::MediaFoundation::*;
 
-use crate::mf::{open_reader, MediaFoundation};
+use crate::mf::{open_reader, seek, MediaFoundation};
 
-/// The most sound of one track that is kept: 12 minutes.
-const MOST: usize = 128 * 1024 * 1024;
 /// 48 kHz, stereo, 16 bit.
-const BYTES_PER_SEC: f32 = 192_000.0;
+const FRAMES_PER_SEC: f64 = 48_000.0;
+const FRAME: usize = 4;
 
-/// How much to decode.
-#[derive(Clone, Copy)]
-pub(super) enum Part {
-    /// The first seconds only.
-    First(f32),
-    /// All of it; about this long.
-    All(f32),
+/// The bytes before a moment of the clip.
+pub(super) fn byte_at(secs: f64) -> usize {
+    (secs.max(0.0) * FRAMES_PER_SEC) as usize * FRAME
 }
 
-/// The sound of one stream. Media Foundation must run on this thread. With
-/// `gently` it pauses again and again, to leave time for the picture.
-fn decode_stream(path: &Path, stream: u32, part: Part, gently: bool, cancel: &AtomicBool) -> Option<Vec<u8>> {
+/// Which seconds of a clip to decode. It may end before `to`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Span {
+    pub(super) from: f64,
+    pub(super) to: f64,
+}
+
+/// The sound of one stream, from `span.from` on. Media Foundation must run on
+/// this thread. With `gently` it pauses again and again, to leave time for the
+/// picture.
+fn decode_stream(path: &Path, stream: u32, span: Span, gently: bool, cancel: &AtomicBool) -> Option<Vec<u8>> {
     let reader = open_reader(path, None).ok()?;
     choose_pcm(&reader, stream).ok()?;
-    let (about, end) = match part {
-        Part::First(secs) => (secs + 2.0, (f64::from(secs) * 1e7) as i64),
-        Part::All(secs) => (secs.max(1.0) + 1.0, i64::MAX),
-    };
+    let most = byte_at(span.to - span.from);
     let mut pcm = Vec::new();
-    let _ = pcm.try_reserve_exact(((about * BYTES_PER_SEC) as usize).min(MOST));
+    pcm.try_reserve_exact(most.checked_add(byte_at(1.0))?).ok()?;
+    // Bytes to leave out: a reader starts a little before the place asked for.
+    let mut early = 0;
+    let mut first = span.from > 0.0;
+    if first {
+        seek(&reader, (span.from * 1e7) as i64).ok()?;
+    }
     for n in 1_u32.. {
-        if cancel.load(Ordering::Acquire) || pcm.len() >= MOST {
+        if cancel.load(Ordering::Acquire) || pcm.len() >= most {
             break;
         }
         if gently && n.is_multiple_of(64) {
@@ -45,21 +51,30 @@ fn decode_stream(path: &Path, stream: u32, part: Part, gently: bool, cancel: &At
         let (mut flags, mut at, mut sample) = (0, 0, None);
         // SAFETY: a plain call with room for its answers.
         let read = unsafe { reader.ReadSample(stream, 0, None, Some(&mut flags), Some(&mut at), Some(&mut sample)) };
-        if read.is_err() || flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 || at > end {
+        if read.is_err() || flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
             break;
         }
         // SAFETY: read between locking and unlocking, up to the given length.
         unsafe {
             let Some(Ok(buffer)) = sample.map(|s| s.ConvertToContiguousBuffer()) else { continue };
+            if std::mem::take(&mut first) {
+                let at = at as f64 / 1e7;
+                early = byte_at(span.from - at);
+                pcm.resize(byte_at(at - span.from).min(most), 0);
+            }
             let (mut data, mut len) = (std::ptr::null_mut(), 0);
             if buffer.Lock(&mut data, None, Some(&mut len)).is_ok() {
                 if !data.is_null() {
-                    pcm.extend_from_slice(std::slice::from_raw_parts(data, len as usize));
+                    let sound = std::slice::from_raw_parts(data, len as usize);
+                    let skip = early.min(sound.len());
+                    early -= skip;
+                    pcm.extend_from_slice(&sound[skip..]);
                 }
                 let _ = buffer.Unlock();
             }
         }
     }
+    pcm.truncate(most);
     Some(pcm)
 }
 
@@ -82,26 +97,13 @@ fn choose_pcm(reader: &IMFSourceReader, stream: u32) -> windows::core::Result<()
 pub struct AudioTrackInfo {
     pub track_idx: usize,
     pub label: String,
-    pub peaks: Vec<f32>,
 }
 
 pub(super) struct PreloadedAudioTrack {
     pub(super) info: AudioTrackInfo,
+    /// Where in the clip `pcm` begins, in bytes.
+    pub(super) from: usize,
     pub(super) pcm: Vec<u8>,
-}
-
-/// How loud each of `buckets` equal parts is at most. Looks at 64 samples per
-/// part, which is plenty for a picture.
-fn waveform(pcm: &[u8], buckets: usize) -> Vec<f32> {
-    let frames = pcm.as_chunks::<4>().0;
-    (0..buckets)
-        .map(|i| {
-            let part = &frames[i * frames.len() / buckets..(i + 1) * frames.len() / buckets];
-            let loud = |f: &[u8; 4]| [[f[0], f[1]], [f[2], f[3]]].map(|b| i16::from_le_bytes(b).unsigned_abs()).into_iter().max();
-            let peak = part.iter().step_by((part.len() / 64).max(1)).filter_map(loud).max().unwrap_or(0);
-            (f32::from(peak) / 32_768.0).clamp(0.05, 1.0)
-        })
-        .collect()
 }
 
 /// A track to decode: its place among the clip's, its stream, its name.
@@ -111,11 +113,16 @@ pub(super) struct TrackSpec {
     label: String,
 }
 
-/// Every track of a clip by name, decoded.
-pub fn decode_audio_tracks_for_export(path: &Path, about_secs: f32) -> Vec<(String, Vec<u8>)> {
+/// Every track of a clip by name, decoded up to `secs`.
+pub fn decode_audio_tracks_for_export(path: &Path, secs: f32) -> Vec<(String, Vec<u8>)> {
+    decode_audio_between(path, 0.0, f64::from(secs) + 1.0)
+}
+
+/// Every track of a clip by name, from one moment to another.
+pub fn decode_audio_between(path: &Path, from: f64, to: f64) -> Vec<(String, Vec<u8>)> {
     let cancel = AtomicBool::new(false);
     let specs = probe_audio_track_specs(path, &cancel);
-    let tracks = decode_audio_tracks(path, &specs, Part::All(about_secs), false, &cancel);
+    let tracks = decode_audio_tracks(path, &specs, Span { from, to }, false, &cancel);
     tracks.into_iter().map(|t| (t.info.label, t.pcm)).collect()
 }
 
@@ -160,18 +167,18 @@ fn label(name: Option<&String>, place: usize, only: bool) -> String {
 pub(super) fn decode_audio_tracks(
     path: &Path,
     specs: &[TrackSpec],
-    part: Part,
+    span: Span,
     gently: bool,
     cancel: &AtomicBool,
 ) -> Vec<PreloadedAudioTrack> {
     let decode = |spec: &TrackSpec| {
         let _mf = MediaFoundation::start().ok()?;
-        let pcm = decode_stream(path, spec.stream, part, gently, cancel)?;
+        let pcm = decode_stream(path, spec.stream, span, gently, cancel)?;
         if cancel.load(Ordering::Acquire) {
             return None;
         }
-        let info = AudioTrackInfo { track_idx: spec.place, label: spec.label.clone(), peaks: waveform(&pcm, 128) };
-        Some(PreloadedAudioTrack { info, pcm })
+        let info = AudioTrackInfo { track_idx: spec.place, label: spec.label.clone() };
+        Some(PreloadedAudioTrack { info, from: byte_at(span.from), pcm })
     };
     if gently {
         return specs.iter().filter_map(decode).collect();
@@ -204,12 +211,30 @@ mod tests {
         assert_eq!(label(None, 3, false), "Audio 4");
     }
 
+    /// A piece from the middle has to fit exactly to what was heard before:
+    /// `REWARP_TEST_CLIP=<mp4> cargo test --lib a_piece_is_where -- --ignored --nocapture`
     #[test]
-    fn the_waveform_follows_the_sound() {
-        let quiet = [0_u8; 4 * 1000];
-        let loud: Vec<u8> = [0_u8, 64].repeat(2000);
-        let peaks = waveform(&[&quiet[..], &loud[..]].concat(), 4);
-        assert_eq!(peaks, [0.05, 0.05, 0.5, 0.5]);
-        assert_eq!(waveform(&[], 3), [0.05; 3]);
+    #[ignore]
+    fn a_piece_is_where_it_belongs() {
+        let Ok(path) = std::env::var("REWARP_TEST_CLIP") else { return };
+        let (path, on) = (Path::new(&path), AtomicBool::new(false));
+        let specs = probe_audio_track_specs(path, &on);
+        let decode = |from, to| decode_audio_tracks(path, &specs, Span { from, to }, false, &on);
+        let began = std::time::Instant::now();
+        let whole = decode(0.0, 90.0);
+        println!("90 s of {} track(s): {:?}", whole.len(), began.elapsed());
+        for from in [3.0, 31.37, 60.001] {
+            for (all, piece) in whole.iter().zip(decode(from, from + 10.0)) {
+                assert_eq!(piece.pcm.len(), byte_at(10.0));
+                // The decoder needs a moment to settle.
+                let (all, piece) = (&all.pcm[piece.from..], &piece.pcm);
+                let settled = byte_at(0.1)..byte_at(10.0);
+                let differ = settled.step_by(2).filter(|&i| {
+                    let at = |pcm: &[u8]| i32::from(i16::from_le_bytes([pcm[i], pcm[i + 1]]));
+                    (at(all) - at(piece)).abs() > 40
+                });
+                assert_eq!(differ.count(), 0, "from {from}");
+            }
+        }
     }
 }

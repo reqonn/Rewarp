@@ -1,6 +1,6 @@
 //! Pages, with a back and forward history like a browser.
 
-use super::{NavTab, RewarpUiState, SettingsCategory};
+use super::{NavTab, RebindTarget, RewarpUiState, SettingsCategory};
 
 /// Never empty; `at` is the place we are at.
 pub(super) struct History {
@@ -42,8 +42,15 @@ impl RewarpUiState {
     pub fn navigate(&mut self, tab: NavTab) {
         if self.active_tab != tab {
             self.history.visit(tab);
-            self.active_tab = tab;
+            self.enter(tab);
         }
+    }
+
+    /// The hotkey field that waited for keys is gone with its page; the next
+    /// key typed anywhere would become the hotkey.
+    fn enter(&mut self, page: NavTab) {
+        self.active_tab = page;
+        self.rebind_target = RebindTarget::None;
     }
 
     pub fn can_go_back(&self) -> bool {
@@ -56,13 +63,13 @@ impl RewarpUiState {
 
     pub fn go_back(&mut self) {
         if let Some(page) = self.history.step_back() {
-            self.active_tab = page;
+            self.enter(page);
         }
     }
 
     pub fn go_forward(&mut self) {
         if let Some(page) = self.history.step_forward() {
-            self.active_tab = page;
+            self.enter(page);
         }
     }
 

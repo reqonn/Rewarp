@@ -234,6 +234,20 @@ impl Project {
         plain(self) == plain(o)
     }
 
+    /// Follows files that have another name now. `path_of` gives the new one.
+    pub fn find_moved(&mut self, path_of: impl Fn(usize, &Media) -> Option<String>) {
+        let exists = |path: &str| std::path::Path::new(path).exists();
+        for i in 0..self.media.len() {
+            if exists(&self.media[i].path) {
+                continue;
+            }
+            let Some(new) = path_of(i, &self.media[i]).filter(|p| exists(p)) else { continue };
+            let old = std::mem::replace(&mut self.media[i].path, new.clone());
+            // Sound taken off the clip is read from the same file.
+            self.music.iter_mut().filter(|m| m.path == old).for_each(|m| m.path.clone_from(&new));
+        }
+    }
+
     /// Drops what cannot work (an old draft whose files are gone). The flag
     /// says whether anything went.
     pub fn repair(mut self) -> Option<(Self, bool)> {

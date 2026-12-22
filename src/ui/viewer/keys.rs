@@ -90,6 +90,10 @@ pub(super) fn handle(state: &mut RewarpUiState, f: &ViewerFrame) -> Next {
 
 /// Closes the innermost thing only.
 fn escape(state: &mut RewarpUiState, f: &ViewerFrame, typing: bool) -> Next {
+    // They close on Esc by themselves.
+    if state.show_close_recording_notice || crate::ui::editor::asks_to_close(f.ctx) {
+        return Next::Draw;
+    }
     if state.compress_open {
         state.compress_open = false;
         consume(f.ctx, Key::Escape);

@@ -204,6 +204,15 @@ pub(super) fn clip_grid(
     }
     ui.allocate_space(Vec2::new(avail, rows.saturating_sub(last) as f32 * row_h));
 
+    // Scrolled away or filtered out while its name was typed: the name counts,
+    // and the keys belong to the library again.
+    if let (Some((id, _)), Source::Library, None) = (&state.clean.title_edit, src, one_row) {
+        let drawn = &list[(first * cols).min(list.len())..(last * cols).min(list.len())];
+        if !drawn.iter().any(|&i| state.snapshot.clips.get(i).is_some_and(|c| c.id == *id)) {
+            card::finish_title(ui.ctx(), state, true, now_secs);
+        }
+    }
+
     if selecting && !any_card_clicked && ui.input(|i| i.pointer.primary_clicked()) {
         let over_bar = ui
             .ctx()

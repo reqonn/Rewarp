@@ -102,8 +102,9 @@ pub(super) fn update(state: &mut RewarpUiState, f: &ViewerFrame, dragging: bool)
         if wait <= 0.0 && view.size.0 > 0 {
             view.open(f);
             view.asked_at = f.now_secs;
-        } else {
-            f.ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait.max(0.1)));
+        } else if wait > 0.0 {
+            // A clip that cannot be opened never gets a size: nothing to wait for.
+            f.ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
         }
         return;
     }

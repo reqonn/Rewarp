@@ -474,6 +474,20 @@ fn the_storage_limit_spares_the_clip_being_kept() {
 }
 
 #[test]
+fn only_clips_count_for_the_storage_limit() {
+    let folder = TestDir::new("quota-foreign");
+    let (library, root) = library(&folder);
+    let file = root.join("clip.mp4");
+    std::fs::write(&file, vec![1u8; 400]).unwrap();
+    library
+        .register_clip(&file, &root, "clip", "Hades", &metadata(640), 1)
+        .unwrap();
+    std::fs::write(root.join("holiday.iso"), vec![1u8; 5000]).unwrap();
+    assert_eq!(library.enforce_quota(&root, 500, true, None), Ok(0));
+    assert!(file.exists());
+}
+
+#[test]
 fn a_file_missing_once_is_not_forgotten() {
     let folder = TestDir::new("missing");
     let (library, root) = library(&folder);

@@ -110,7 +110,12 @@ impl<'a> SoundPlan<'a> {
         };
         check_cancelled(self.spec)?;
         let end = pieces.last().map_or(0.0, |(_, to)| *to);
-        let decoded = crate::player::decode_audio_tracks_for_export(src, end as f32);
+        // A piece of a long recording: the hours before it stay out of memory.
+        // A second more, for the decoder to settle.
+        let skipped = pieces.first().map_or(0.0, |(from, _)| (from - 1.0).floor());
+        let skipped = if skipped >= 60.0 { skipped } else { 0.0 };
+        let pieces: Vec<_> = pieces.iter().map(|(a, b)| (a - skipped, b - skipped)).collect();
+        let decoded = crate::player::decode_audio_between(src, skipped, end + 1.0);
         if decoded.iter().all(|(_, pcm)| pcm.is_empty()) {
             return Err(NO_SOUND.into());
         }
@@ -122,11 +127,11 @@ impl<'a> SoundPlan<'a> {
                 continue;
             }
             for (from, to) in self.muted_parts(index) {
-                silence(&mut pcm, from, to);
+                silence(&mut pcm, (from - skipped).max(0.0), (to - skipped).max(0.0));
             }
-            layers.push((take_pieces(&pcm, pieces), volume));
+            layers.push((take_pieces(&pcm, &pieces), volume));
         }
-        Ok(Some((name.to_string(), self.mixed(layers, pieces))))
+        Ok(Some((name.to_string(), self.mixed(layers, &pieces))))
     }
 
     fn mixed(&self, mut layers: Vec<(Vec<u8>, f64)>, pieces: &[(f64, f64)]) -> Vec<u8> {

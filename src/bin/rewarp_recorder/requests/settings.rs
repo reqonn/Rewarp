@@ -63,16 +63,17 @@ pub(super) fn update(core: &Core, mut new: AppConfig) -> Answer {
         rewarp::log::info("settings", &changed);
     }
 
+    let other_folder = old.clips_folder != new.clips_folder;
+    g.clips_folder_left(&old.clips_folder);
+    g.clips_dirty = true;
+    drop(g);
     if new.real_files && !old.real_files {
         // Once; from now on moves and renames keep the files in step.
-        let failed = g.file_into_real_folders();
+        let failed = file_into_real_folders(core, Path::new(&new.clips_folder));
         if failed > 0 {
             rewarp::log::warn("library", &format!("real files: {failed} clip(s) could not be moved"));
         }
     }
-    let other_folder = old.clips_folder != new.clips_folder;
-    g.clips_dirty = true;
-    drop(g);
     if other_folder {
         if let Err(e) = super::clips::sync(Path::new(&new.clips_folder)) {
             lock(core)?.push_event(e);

@@ -386,6 +386,22 @@ fn a_dropped_recording_is_found_again() {
 }
 
 #[test]
+fn a_recording_without_details_is_kept_aside() {
+    let dir = TestDir::new("aside");
+    let (full, empty) = (dir.join(".recording_1_1.spool"), dir.join(".recording_2_1.spool"));
+    fs::write(&full, "video").unwrap();
+    fs::write(&empty, "").unwrap();
+    put_aside_spools_without_details(&dir);
+    assert!(leftover_spools(&dir).is_empty() && !empty.exists());
+    assert_eq!(fs::read(dir.join(".recording_1_1.spool.unreadable")).unwrap(), b"video");
+
+    // Something in the way of the details: better no recording than one that
+    // a crash would lose.
+    fs::create_dir(dir.join(".recording_3_1.json")).unwrap();
+    assert!(RecordingSpooler::start(dir.join(".recording_3_1.spool"), &meta()).is_err());
+}
+
+#[test]
 fn a_running_recording_is_on_the_disk_after_two_seconds() {
     let dir = TestDir::new("running");
     let spooler = RecordingSpooler::start(new_spool(&dir), &meta()).unwrap();

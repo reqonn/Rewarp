@@ -236,9 +236,12 @@ fn is_recordable(vk: u32) -> bool {
         )
 }
 
+/// What [`poll_pressed_hotkey_combo`] calls the Escape key.
+pub const ESC_HOTKEY: &str = "Esc";
+
 /// The hotkey held down right now, while the user sets one.
 ///
-/// `Some("None")` means Escape: the user wants no hotkey. `None` means nothing
+/// `Some(ESC_HOTKEY)` means Escape alone, which cannot be a hotkey. `None` means nothing
 /// usable is held, or the keys are meant for another program.
 pub fn poll_pressed_hotkey_combo() -> Option<String> {
     let ours = find_own_main_hwnd()?;
@@ -264,7 +267,7 @@ fn combo_of_held_keys(is_down: impl Fn(u32) -> bool) -> Option<String> {
         .map(|(_, name)| name.to_string())
         .collect();
     if parts.is_empty() && is_down(u32::from(VK_ESCAPE.0)) {
-        return Some(NO_HOTKEY.to_string());
+        return Some(ESC_HOTKEY.to_string());
     }
     let key = (0x08..=0xFE).find(|&vk| is_recordable(vk) && is_down(vk))?;
     parts.push(name_of_key(key));
@@ -418,7 +421,7 @@ mod tests {
         assert_eq!(held(&[0x77, 0x12, 0x11]).as_deref(), Some("Ctrl+Alt+F8"));
         assert_eq!(held(&[0x10, 0xB3]).as_deref(), Some("Shift+VK_0xB3"));
         assert_eq!(held(&[0x42, 0x41]).as_deref(), Some("A"));
-        assert_eq!(held(&[0x1B, 0x41]).as_deref(), Some("None"));
+        assert_eq!(held(&[0x1B, 0x41]).as_deref(), Some(ESC_HOTKEY));
         assert_eq!(held(&[0x11, 0x1B]), None);
         assert_eq!(held(&[0x11, 0xA2]), None);
         assert_eq!(held(&[0x01, 0x5B]), None);

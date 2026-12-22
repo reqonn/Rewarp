@@ -95,11 +95,14 @@ struct OpenedFor {
     window: Option<isize>,
     window_is_there: bool,
     monitor: String,
+    /// The handle of the recorded screen. It is a new one after the screen was
+    /// unplugged, and the old one then shows a still picture for ever.
+    screen: Option<isize>,
     cursor: bool,
 }
 
 impl OpenedFor {
-    fn new(live: &Live) -> Self {
+    fn new(live: &Live, screen: Option<isize>) -> Self {
         let cfg = &live.cfg;
         Self {
             resolution: cfg.resolution,
@@ -111,6 +114,7 @@ impl OpenedFor {
             window: live.window,
             window_is_there: live.window.is_some_and(is_window_alive),
             monitor: cfg.desktop_monitor.clone(),
+            screen,
             cursor: cfg.show_cursor,
         }
     }
@@ -119,6 +123,7 @@ impl OpenedFor {
 /// Frames come at a steady rate even when nothing moves. None at all for this
 /// long means the GPU or the encoder is gone (driver reset, sleep).
 const STALLED: Duration = Duration::from_secs(3);
+const LOOK_FOR_SCREEN: Duration = Duration::from_secs(1);
 const RETRY: Duration = Duration::from_secs(2);
 
 struct Capture {
@@ -127,6 +132,8 @@ struct Capture {
     packets: SyncSender<SinkMsg>,
     pipeline: Option<GpuCapturePipeline>,
     opened_for: Option<OpenedFor>,
+    /// The screen to record, and when that was last looked up.
+    screen: Option<(Instant, String, Option<isize>)>,
     /// When opening it last failed.
     failed_at: Option<Instant>,
     /// Sizes it was opened anew for, and when: a source that keeps changing
@@ -163,6 +170,7 @@ pub(super) fn run_capture_loop(core: &Arc<Mutex<DaemonCore>>, stop: &Arc<AtomicB
         packets,
         pipeline: None,
         opened_for: None,
+        screen: None,
         failed_at: None,
         resized_to: None,
         resized_at: None,
@@ -240,7 +248,7 @@ impl Capture {
 
     /// One frame.
     fn tick(&mut self, live: &Live) {
-        let wanted = OpenedFor::new(live);
+        let wanted = OpenedFor::new(live, self.screen_of(live));
         let changed = self.opened_for.as_ref() != Some(&wanted);
         let retry = self.pipeline.is_none() && self.failed_at.is_none_or(|t| t.elapsed() >= RETRY);
         if changed {
@@ -255,6 +263,23 @@ impl Capture {
         self.restart_if_stalled();
         self.pace.set_fps(live.cfg.fps.as_u32());
         self.pace.wait();
+    }
+
+    /// The screen that is recorded, if it is not a window. Looked up once a
+    /// second.
+    fn screen_of(&mut self, live: &Live) -> Option<isize> {
+        if live.window.is_some() {
+            return None;
+        }
+        let name = &live.cfg.desktop_monitor;
+        match &self.screen {
+            Some((at, of, screen)) if of == name && at.elapsed() < LOOK_FOR_SCREEN => *screen,
+            _ => {
+                let screen = rewarp::win_ffi::screen_or_main(name);
+                self.screen = Some((Instant::now(), name.clone(), screen));
+                screen
+            }
+        }
     }
 
     fn encode_frame(&mut self) {

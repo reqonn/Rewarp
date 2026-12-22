@@ -17,6 +17,7 @@ use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::UI::Shell::{IShellLinkW, ShellExecuteW, ShellLink};
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, SW_HIDE, WM_CLOSE};
 
+use rewarp::game_detector::is_program_running as running;
 use rewarp::ipc::{send_request, send_request_to_old, IpcRequest, RECORDER_EXE};
 use rewarp::old_name;
 use rewarp::win_ffi::{
@@ -114,9 +115,9 @@ pub fn install(to: &Target, progress: &AtomicU32, open: bool) -> Result<(), Stri
     step(25);
     let old = to.has_old_name().then(|| dir.clone());
     if old.is_some() {
-        close_old();
+        close_old()?;
     }
-    close_rewarp();
+    close_rewarp()?;
     step(35);
     let dir = match &old {
         Some(old) => take_along(old, to.portable)?,
@@ -269,7 +270,7 @@ pub fn uninstall(keep: bool, progress: &AtomicU32) -> Result<(), String> {
     let step = |p| progress.store(p, Ordering::Release);
     let target = installed();
     step(10);
-    close_rewarp();
+    close_rewarp()?;
     kill_rewarp();
     step(45);
     for link in shortcuts() {
@@ -446,21 +447,26 @@ fn register(dir: &Path, icon: &Path) {
 // The Rewarp that is running
 
 /// Asks the recorder and the window to close, so nothing being saved is lost.
-fn close_rewarp() {
-    close("Rewarp", "rewarp.exe", send_request);
+/// Refused while a recording runs.
+fn close_rewarp() -> Result<(), String> {
+    close("Rewarp", "rewarp.exe", send_request, || running(RECORDER_EXE))
 }
 
 /// The same for our Rewind, and makes sure of it: its files get other names,
 /// so nothing else would notice that it still runs.
-fn close_old() {
-    close(old_name::NAME, old_name::APP_EXE, send_request_to_old);
+fn close_old() -> Result<(), String> {
+    let runs = || running(old_name::RECORDER_EXE) || running(old_name::FIRST_RECORDER_EXE);
+    close(old_name::NAME, old_name::APP_EXE, send_request_to_old, runs)?;
     kill(&[old_name::APP_EXE, old_name::RECORDER_EXE, old_name::FIRST_RECORDER_EXE]);
+    Ok(())
 }
+
+const RECORDING: &str = "A recording is running. Stop it first, then try again.";
 
 type Ask = fn(&IpcRequest) -> Result<rewarp::ipc::IpcResponse, String>;
 
-fn close(title: &str, app_exe: &str, ask: Ask) {
-    end_recorder(ask, Duration::from_millis(100));
+fn close(title: &str, app_exe: &str, ask: Ask, runs: fn() -> bool) -> Result<(), String> {
+    end_recorder(ask, runs, Duration::from_millis(100))?;
     let title = to_wide_null(title);
     // SAFETY: plain calls; the window is only asked to close.
     unsafe {
@@ -471,38 +477,42 @@ fn close(title: &str, app_exe: &str, ask: Ask) {
         }
     }
     sleep(Duration::from_millis(450));
+    Ok(())
 }
 
 /// Up to 2.1.2 the graphics driver could crash the recorder while it closed,
 /// and a crashed recorder starts again. Without a second look the new one would
 /// be in the way of the setup. It does not come back twice.
-fn end_recorder(ask: Ask, step: Duration) {
+fn end_recorder(ask: Ask, runs: fn() -> bool, step: Duration) -> Result<(), String> {
+    /// It saves what it is working on first, for 2 minutes at most.
+    const SAVES_FOR: usize = 1300;
     const ROUNDS: usize = 3;
     /// Until one that crashed answers again.
     const COMES_BACK: u32 = 25;
     for _ in 0..ROUNDS {
         match ask(&IpcRequest::ShutdownDaemon) {
-            Ok(answer) if !answer.ok => return sleep(step * 5),
+            Ok(answer) if !answer.ok => return Err(RECORDING.to_owned()),
             Ok(_) => {}
             // Not running.
-            Err(_) => return,
+            Err(_) => return Ok(()),
         }
-        let answers = || ask(&IpcRequest::GetSnapshot).is_ok();
-        // It finishes what it is saving first: 12 s at most.
-        for _ in 0..120 {
-            if !answers() {
+        // It stops answering long before it is done.
+        for _ in 0..SAVES_FOR {
+            if !runs() {
                 break;
             }
             sleep(step);
         }
+        let answers = || ask(&IpcRequest::GetSnapshot).is_ok();
         let back = (0..COMES_BACK).any(|_| {
             sleep(step);
             answers()
         });
         if !back {
-            return;
+            return Ok(());
         }
     }
+    Ok(())
 }
 
 fn kill_rewarp() {
@@ -511,7 +521,6 @@ fn kill_rewarp() {
 
 /// Ends these programs: the window, and the names of the recorder.
 fn kill(programs: &[&str]) {
-    use rewarp::game_detector::is_program_running as running;
     let recorder_runs = || programs.iter().skip(1).any(|p| running(p));
     if !programs.iter().any(|p| running(p)) {
         return;
@@ -561,9 +570,33 @@ mod tests {
             }
             Ok(rewarp::ipc::IpcResponse::ok("here"))
         }
-        end_recorder(ask, Duration::ZERO);
+        assert!(end_recorder(ask, || false, Duration::ZERO).is_ok());
         assert_eq!(ASKED_TO_CLOSE.load(SeqCst), 2);
         assert!(GONE_FOR.load(SeqCst) > 0);
+    }
+
+    /// It no longer answers, but still writes a clip.
+    #[test]
+    fn a_recorder_that_saves_is_waited_for() {
+        use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+        static SAVES_FOR: AtomicU32 = AtomicU32::new(400);
+        fn ask(request: &IpcRequest) -> Result<rewarp::ipc::IpcResponse, String> {
+            match request {
+                IpcRequest::ShutdownDaemon => Ok(rewarp::ipc::IpcResponse::ok("closing")),
+                _ => Err("not there".to_owned()),
+            }
+        }
+        let saves = || SAVES_FOR.fetch_sub(1, SeqCst) > 1;
+        assert!(end_recorder(ask, saves, Duration::ZERO).is_ok());
+        assert_eq!(SAVES_FOR.load(SeqCst), 0);
+    }
+
+    #[test]
+    fn a_recorder_that_records_is_left_alone() {
+        fn ask(_: &IpcRequest) -> Result<rewarp::ipc::IpcResponse, String> {
+            Ok(rewarp::ipc::IpcResponse::err("Cannot shut down while a recording is in progress".to_owned()))
+        }
+        assert_eq!(end_recorder(ask, || true, Duration::ZERO), Err(RECORDING.to_owned()));
     }
 
     #[test]

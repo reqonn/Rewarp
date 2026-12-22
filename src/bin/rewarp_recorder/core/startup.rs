@@ -8,7 +8,7 @@ use rewarp::capture::{detect_hardware, HardwareInfo};
 use rewarp::config::AppConfig;
 use rewarp::library::ClipLibrary;
 use rewarp::win_ffi::is_start_with_windows_enabled;
-use rewarp::{log, mic_fx, recorder, report};
+use rewarp::{log, mic_fx, report};
 
 use super::{DaemonCore, DESKTOP};
 use crate::hardware::sanitize_config_for_hardware;
@@ -34,7 +34,6 @@ impl DaemonCore {
         log::info("settings", &report::settings(&config));
 
         let opened = open_library(&data_dir);
-        recorder::remove_spools_without_details(Path::new(&config.clips_folder));
 
         let (outputs, inputs) = (enumerate_output_devices(), enumerate_input_devices());
         complete_name(&mut config.game_audio_device, &outputs);

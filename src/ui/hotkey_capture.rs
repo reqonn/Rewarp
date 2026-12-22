@@ -2,10 +2,8 @@
 
 use crate::state::{RebindTarget, RewarpUiState};
 use eframe::egui::{self, Event, Key, Modifiers};
+use rewarp::win_ffi::ESC_HOTKEY;
 use std::time::Duration;
-
-/// The setting for a hotkey that is switched off.
-const NO_HOTKEY: &str = "None";
 
 /// True while keys belong to the new hotkey, also in the frame that ends it.
 pub fn run(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -> bool {
@@ -15,6 +13,7 @@ pub fn run(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -> bool {
     let combo = rewarp::win_ffi::poll_pressed_hotkey_combo()
         .or_else(|| ctx.input(|i| combo_from_events(&i.events, i.modifiers)));
     match combo {
+        Some(combo) if combo == ESC_HOTKEY => state.escape_rebind(now),
         Some(combo) => state.apply_rebind(combo, now),
         None => ctx.request_repaint_after(Duration::from_millis(16)),
     }
@@ -26,7 +25,7 @@ fn combo_from_events(events: &[Event], held: Modifiers) -> Option<String> {
         // A repeat comes from a key held since before, such as the Enter that
         // pressed the button.
         Event::Key { key: Key::Escape, pressed: true, repeat: false, .. } => {
-            Some(NO_HOTKEY.to_owned())
+            Some(ESC_HOTKEY.to_owned())
         }
         Event::Key { key, pressed: true, repeat: false, modifiers, .. } => {
             Some(combo(*modifiers, key_name(*key)?))
@@ -115,7 +114,7 @@ mod tests {
             (Key::Plus, "Plus"),
             (Key::Backslash, "\\"),
             (Key::Backtick, "`"),
-            (Key::Escape, "None"),
+            (Key::Escape, "Esc"),
         ] {
             assert_eq!(plain(key).as_deref(), Some(text));
         }
