@@ -5,6 +5,8 @@ pub mod emoji;
 mod ink;
 mod paint;
 mod piece;
+mod rub;
+mod sheets;
 
 use image::RgbaImage;
 
@@ -14,6 +16,8 @@ use crate::editor::model::Look;
 pub use ink::Ink;
 pub use paint::{smooth, text_picture};
 pub use piece::{corner_of, Piece};
+pub use rub::{Rub, Rubber};
+pub use sheets::{Sheet, FIRST};
 
 /// Left, top, right, bottom in pixels.
 pub type Area = [f32; 4];
@@ -83,6 +87,8 @@ impl Kind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mark {
     pub id: u64,
+    /// The layer it is on.
+    pub sheet: u32,
     pub kind: Kind,
     /// The line of a pen, two ends or corners, or the middle of anything else.
     pub points: Vec<Point>,
@@ -104,12 +110,14 @@ pub struct Mark {
     pub solid: f32,
     pub number: u32,
     pub piece: Option<Piece>,
+    /// What the eraser took away of it.
+    pub rubs: Vec<Rub>,
 }
 
 impl Mark {
     pub fn new(id: u64, kind: Kind, points: Vec<Point>, color: [u8; 3], width: f32) -> Self {
         let (letters, cover) = Default::default();
-        Self { id, kind, points, color, width, text: String::new(), letters, cover, filled: false, dashed: false, round: false, both: false, solid: kind.solid(), number: 0, piece: None }
+        Self { id, sheet: FIRST, kind, points, color, width, text: String::new(), letters, cover, filled: false, dashed: false, round: false, both: false, solid: kind.solid(), number: 0, piece: None, rubs: Vec::new() }
     }
 
     /// The area between two corners.
@@ -140,26 +148,41 @@ impl Mark {
         [a[0] - r, a[1] - r, a[2] + r, a[3] + r]
     }
 
+    /// Every place of it counts, not only a line.
+    fn is_whole_area(&self) -> bool {
+        self.filled || matches!(self.kind, Kind::Blur | Kind::Text | Kind::Number | Kind::Emoji | Kind::Image)
+    }
+
     /// Whether a click at `p` means this one. `near`: how far beside it still
     /// counts.
     pub fn is_at(&self, p: Point, near: f32, size: (u32, u32)) -> bool {
         let inside = |a: Area| p[0] >= a[0] - near && p[0] <= a[2] + near && p[1] >= a[1] - near && p[1] <= a[3] + near;
-        if matches!(self.kind, Kind::Blur | Kind::Text | Kind::Number | Kind::Emoji | Kind::Image) || self.filled {
+        if self.rubs.iter().any(|r| r.holds(p)) {
+            return false;
+        }
+        if self.is_whole_area() {
             return inside(self.bounds(size));
         }
         inside(self.bounds(size)) && paint::outline(self).windows(2).any(|l| paint::distance(p, l[0], l[1]) <= self.width / 2.0 + near)
     }
 
     pub fn shift(&mut self, by: Point) {
-        for p in &mut self.points {
-            *p = [p[0] + by[0], p[1] + by[1]];
-        }
+        self.move_points(|p| [p[0] + by[0], p[1] + by[1]]);
+    }
+
+    /// With what was rubbed out of it.
+    fn move_points(&mut self, to: impl Fn(Point) -> Point) {
+        self.points.iter_mut().for_each(|p| *p = to(*p));
+        self.rubs.iter_mut().for_each(|r| r.fit(1.0, &to));
     }
 
     /// The same in a picture that is this much larger.
     pub fn scaled(&self, by: f32) -> Self {
-        let points = self.points.iter().map(|p| [p[0] * by, p[1] * by]).collect();
-        Self { points, width: self.width * by, ..self.clone() }
+        let mut out = self.clone();
+        out.move_points(|p| p.map(|v| v * by));
+        out.rubs.iter_mut().for_each(|r| r.width *= by);
+        out.width *= by;
+        out
     }
 
     /// Too small to have been meant.
@@ -186,6 +209,9 @@ pub struct Photo {
     /// Mirrored after that.
     pub flipped: bool,
     pub look: Look,
+    /// The lowest first.
+    pub sheets: Vec<Sheet>,
+    /// In the order they are drawn in: those of a lower layer come first.
     pub marks: Vec<Mark>,
     /// What is left of it. `None`: everything.
     pub crop: Option<Area>,
@@ -193,7 +219,7 @@ pub struct Photo {
 
 impl Photo {
     pub fn new(size: (u32, u32)) -> Self {
-        Self { size, turns: 0, flipped: false, look: Look::default(), marks: Vec::new(), crop: None }
+        Self { size, turns: 0, flipped: false, look: Look::default(), sheets: Sheet::first(), marks: Vec::new(), crop: None }
     }
 
     /// The part that is left.
@@ -204,6 +230,23 @@ impl Photo {
     /// The same picture in another size.
     pub fn scaled(&self, by: f32, size: (u32, u32)) -> Self {
         Self { size, marks: self.marks.iter().map(|m| m.scaled(by)).collect(), crop: None, ..self.clone() }
+    }
+
+    /// The area all that is seen on it covers, if there is something.
+    pub fn ink(&self) -> Option<Area> {
+        let mut area = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        self.marks.iter().filter(|m| self.is_seen(m)).for_each(|m| grow(&mut area, m.bounds(self.size)));
+        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
+        let area = [area[0].max(0.0), area[1].max(0.0), area[2].min(w), area[3].min(h)];
+        (area[2] > area[0] && area[3] > area[1]).then_some(area)
+    }
+
+    /// All marks this much larger, so that what was at `from` is at `to`.
+    pub fn carry(&mut self, by: f32, from: Point, to: Point) {
+        for mark in &mut self.marks {
+            *mark = mark.scaled(by);
+            mark.shift([to[0] - from[0] * by, to[1] - from[1] * by]);
+        }
     }
 
     /// Cuts to `area`; whole pixels, inside the picture, not next to nothing.
@@ -221,7 +264,7 @@ impl Photo {
         let h = self.size.1 as f32;
         let turned = |[x, y]: Point| [h - y, x];
         for mark in &mut self.marks {
-            mark.points.iter_mut().for_each(|p| *p = turned(*p));
+            mark.move_points(turned);
             if let Some(piece) = &mut mark.piece {
                 mark.width = piece.height(mark.width);
                 *piece = Piece::new(image::imageops::rotate90(&*piece.pixels));
@@ -237,7 +280,7 @@ impl Photo {
     pub fn flip(&mut self) {
         let w = self.size.0 as f32;
         for mark in &mut self.marks {
-            mark.points.iter_mut().for_each(|p| p[0] = w - p[0]);
+            mark.move_points(|p| [w - p[0], p[1]]);
             if let Some(piece) = &mut mark.piece {
                 *piece = Piece::new(image::imageops::flip_horizontal(&*piece.pixels));
             }
@@ -258,24 +301,12 @@ impl Photo {
 
     /// The topmost mark at a place.
     pub fn mark_at(&self, p: Point, near: f32) -> Option<u64> {
-        self.marks.iter().rev().find(|m| m.is_at(p, near, self.size)).map(|m| m.id)
+        self.mark_on(p, near, |_| true)
     }
 
-    /// Lays a mark over all others, or below them.
-    pub fn put(&mut self, id: u64, on_top: bool) {
-        if let Some(at) = self.marks.iter().position(|m| m.id == id) {
-            let mark = self.marks.remove(at);
-            self.marks.insert(if on_top { self.marks.len() } else { 0 }, mark);
-        }
-    }
-
-    /// Lays a mark between others: below the one that is `at` now.
-    pub fn place(&mut self, id: u64, at: usize) {
-        if let Some(from) = self.marks.iter().position(|m| m.id == id) {
-            let mark = self.marks.remove(from);
-            let at = if at > from { at - 1 } else { at };
-            self.marks.insert(at.min(self.marks.len()), mark);
-        }
+    /// The same among those that count.
+    pub fn mark_on(&self, p: Point, near: f32, counts: impl Fn(&Mark) -> bool) -> Option<u64> {
+        self.marks.iter().rev().find(|m| counts(m) && self.is_seen(m) && m.is_at(p, near, self.size)).map(|m| m.id)
     }
 
     pub fn mark(&mut self, id: u64) -> Option<&mut Mark> {
@@ -355,7 +386,7 @@ pub fn draw_part(photo: &Photo, base: &RgbaImage, [left, top, width, height]: Pa
 
 /// `on` is that `area` of the picture.
 fn draw_marks(on: &mut RgbaImage, photo: &Photo, area: Area) {
-    for mark in &photo.marks {
+    for mark in photo.marks.iter().filter(|m| photo.is_seen(m)) {
         if touch(area, mark.bounds(photo.size)) {
             let mut moved = mark.clone();
             moved.shift([-area[0], -area[1]]);
@@ -420,7 +451,7 @@ pub fn covered(below: &RgbaImage, mark: &Mark) -> Option<(Part, RgbaImage)> {
 
 /// Several marks without the picture, to lie over something that is moved.
 /// `all` is the picture with everything on it.
-pub fn layer(marks: &[Mark], all: &RgbaImage, scale: f32) -> RgbaImage {
+pub fn layer<'a>(marks: impl IntoIterator<Item = &'a Mark>, all: &RgbaImage, scale: f32) -> RgbaImage {
     let around = in_scale(all.dimensions(), scale);
     let mut out = RgbaImage::new(around.0, around.1);
     for mark in marks {

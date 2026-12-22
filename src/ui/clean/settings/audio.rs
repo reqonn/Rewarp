@@ -1,6 +1,7 @@
 //! Settings > Audio: the list of everything that can be recorded with its
 //! volume, the microphone, and the sound effects.
 
+use rewarp::audio::{DEFAULT_INPUT, DEFAULT_OUTPUT};
 use rewarp::config::Hotkey;
 use egui::{Align, Layout, Pos2, Rounding, Sense, Ui, UiBuilder, Vec2};
 use rewarp::config::UiSound;
@@ -78,7 +79,7 @@ fn flip_app(state: &mut RewarpUiState, exe: &str, now: f64) {
 pub(super) fn sources(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "", |ui| {
         let only = state.snapshot.config.sound.only_game;
-        row(ui, "While you play, record", tr_ui("Microphone and chat have their own tick."), |ui| {
+        row(ui, "Sounds to record", tr_ui("Tick what should be in your clips."), |ui| {
             if let Some(v) = kit::segmented(ui, "only_game", &[(false, "Everything"), (true, "Only the game")], only) {
                 state.snapshot.config.sound.only_game = v;
                 commit(state, now);
@@ -165,13 +166,18 @@ fn source_list(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     }
 }
 
+/// The one Windows uses goes by one name, for output and input.
+fn device_name(name: &str) -> &str {
+    if [DEFAULT_OUTPUT, DEFAULT_INPUT].contains(&name) { tr_ui("Windows default") } else { name }
+}
+
 pub(super) fn output_device_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     let dev = state.snapshot.config.sound.output.clone();
     row(ui, "Output device", tr_ui("Rewarp records what plays here."), |ui| {
-        kit::dropdown(ui, "game_audio", &dev, DEVICE_DD_W, 300.0, |ui| {
+        kit::dropdown(ui, "game_audio", device_name(&dev), DEVICE_DD_W, 300.0, |ui| {
             let mut picked = false;
             for d in state.snapshot.sound.outputs.clone() {
-                if kit::option(ui, &d, state.snapshot.config.sound.output == d) {
+                if kit::option(ui, device_name(&d), state.snapshot.config.sound.output == d) {
                     state.snapshot.config.sound.output = d;
                     commit(state, now);
                     picked = true;
@@ -184,13 +190,21 @@ pub(super) fn output_device_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64
 
 /// Own tracks for chat and music, to change them later in the editor.
 fn tracks(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    row(ui, "Separate audio tracks", tr_ui("Lets you turn each sound up or down later."), |ui| {
-        if ui.add(Toggle::new(&mut state.snapshot.config.sound.separate_tracks, color::ACCENT_DEFAULT)).changed() {
+    let many = state.snapshot.config.sound.separate_tracks;
+    let about = if many { "Change each sound on its own later, in games and on the desktop." } else { "All sounds together in one track." };
+    row(ui, "Audio tracks", tr_ui(about), |ui| {
+        if let Some(chosen) = kit::segmented(ui, "audio_tracks", &[(false, "Single"), (true, "Multiple")], many) {
+            let sound = &mut state.snapshot.config.sound;
+            sound.separate_tracks = chosen;
+            if chosen {
+                // Whoever asks for several gets all there are.
+                (sound.voice.on, sound.music.on) = (true, true);
+            }
             kit::close_dropdowns(ui.ctx());
             commit(state, now);
         }
     });
-    if state.snapshot.config.sound.separate_tracks {
+    if many {
         divider(ui);
         row(ui, "Chat app", tr_ui("Gets its own track, like Discord."), |ui| app_dropdown(ui, "voice_app", state, true, now));
         divider(ui);
@@ -246,11 +260,11 @@ pub(super) fn mic_rows(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     });
     divider(ui);
     let dev = state.snapshot.config.sound.mic.device.clone();
-    row(ui, "Input device", "", |ui| {
-        kit::dropdown(ui, "mic_device", &dev, DEVICE_DD_W, 300.0, |ui| {
+    row(ui, "Input device", tr_ui("The microphone you talk into."), |ui| {
+        kit::dropdown(ui, "mic_device", device_name(&dev), DEVICE_DD_W, 300.0, |ui| {
             let mut picked = false;
             for d in state.snapshot.sound.inputs.clone() {
-                if kit::option(ui, &d, state.snapshot.config.sound.mic.device == d) {
+                if kit::option(ui, device_name(&d), state.snapshot.config.sound.mic.device == d) {
                     state.snapshot.config.sound.mic.device = d;
                     state.clean.mic_test = None;
                     commit(state, now);
@@ -314,7 +328,7 @@ pub(super) fn microphone(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 // --- sound effects -----------------------------------------------------------
 
 pub(super) fn sounds_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    row(ui, "Sound effects", tr_ui("When you clip, record or mute your mic."), |ui| {
+    row(ui, "Play sounds", tr_ui("When you clip, record or mute your mic."), |ui| {
         if ui.add(Toggle::new(&mut state.snapshot.config.app.sounds, color::ACCENT_DEFAULT)).changed() {
             commit(state, now);
         }
@@ -328,7 +342,7 @@ pub(super) fn sound_effects(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         divider(ui);
         let mut v = state.snapshot.config.app.sound_volume as f32;
         ui.add_enabled_ui(on, |ui| {
-            row(ui, "Sound volume", "", |ui| {
+            row(ui, "Volume", "", |ui| {
                 kit::value_label(ui, &format!("{}%", v.round()), 48.0);
                 if kit::slider(ui, "sound_vol", &mut v, 0.0..=100.0, SLIDER_W) {
                     state.snapshot.config.app.sound_volume = v.round() as u32;

@@ -53,9 +53,8 @@ pub(super) fn render(ctx: &Context, e: &mut Editor) {
         let mut first = Vec::new();
         if title {
             first.push((Act::EditText, tr_ui("Edit text"), "", true));
-        } else {
-            first.push((Act::Split, tr_ui("Split"), "S", e.can_split()));
         }
+        first.push((Act::Split, tr_ui("Split"), "S", e.can_split()));
         first.push((Act::Duplicate, tr_ui("Duplicate"), "Ctrl+D", true));
         groups.push(first);
         if let Some(v) = volume.filter(|_| !still && part.as_ref().is_none_or(|q| e.has_sound(q))) {
@@ -66,12 +65,12 @@ pub(super) fn render(ctx: &Context, e: &mut Editor) {
             groups.push(g);
         }
         if let Some(p) = &part {
-            if still {
+            if still && p.hides.is_none() {
                 groups.push(vec![(Act::EditPicture, tr_ui(edit), "", true)]);
             }
             groups.push(vec![
                 (Act::Turn, tr_ui("Rotate"), "90°", true),
-                (Act::ResetPicture, tr_ui("Reset position and size"), "", p.picture_moved()),
+                (Act::ResetPicture, tr_ui("Reset position and size"), "", e.picture_moved(p)),
             ]);
         }
     }
@@ -119,12 +118,7 @@ pub(super) fn render(ctx: &Context, e: &mut Editor) {
         }
         Act::Turn => e.turn_picture(id),
         Act::ResetPicture => {
-            e.h.edit("picture", |p| {
-                if let Some(p) = p.any_mut(id) {
-                    p.reset_picture();
-                }
-            });
-            e.h.settle();
+            e.reset_picture(id);
         }
     }
 }

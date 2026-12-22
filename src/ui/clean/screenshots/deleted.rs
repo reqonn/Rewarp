@@ -2,11 +2,11 @@
 
 use std::path::PathBuf;
 
-use egui::{Id, Pos2, Rect, Rounding, Sense, Ui, Vec2};
-use rewarp::ui_kit::theme::{color, radius};
+use egui::{Id, Pos2, Rect, Sense, Ui, Vec2};
 
-use super::{caption, columns, preview, Job, Place, Screenshots, Shot, GAP, INFO_H, MENU};
+use super::{caption, preview, Job, Place, Screenshots, Shot, MENU};
 use crate::state::RewarpUiState;
+use crate::ui::clean::tile::{self, GAP, INFO_H};
 use crate::ui::clean::trash::{restore_or_delete, Forever};
 use crate::ui::clean::widgets::{chosen_edge, forget_menu, menu_divider, menu_item, popup_menu, ItemKind};
 use crate::ui::tr_ui;
@@ -55,8 +55,8 @@ pub(in crate::ui::clean) fn tend(ctx: &egui::Context, state: &mut RewarpUiState,
 /// The tiles. Restore and delete are on each, and in the menu of a click.
 pub(in crate::ui::clean) fn tiles(ui: &mut Ui, state: &mut RewarpUiState) {
     let shots = state.clean.screenshots.deleted().to_vec();
-    let (cols, w) = columns(ui, state.clean.compact);
-    let pic_h = (w * 9.0 / 16.0).round();
+    let (cols, w) = tile::columns(ui.available_width(), state.clean.compact);
+    let pic_h = tile::picture_height(w);
     let row_h = pic_h + INFO_H + GAP;
     let rows = shots.len().div_ceil(cols);
     let (all, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), rows as f32 * row_h), Sense::hover());
@@ -74,13 +74,15 @@ fn tile(ui: &mut Ui, state: &mut RewarpUiState, shot: &Shot, r: Rect, pic_h: f32
     let id = Id::new(("deleted_screenshot", &shot.path));
     let resp = ui.interact(r, id, Sense::click());
     let over = ui.rect_contains_pointer(r);
-    ui.painter().rect_filled(r, Rounding::same(radius::MD), if over { color::HOVER } else { color::SURFACE });
+    tile::back(ui.painter(), r);
     let picture = state.clean.screenshots.small(&shot.path);
     let place = Rect::from_min_size(r.min, Vec2::new(r.width(), pic_h));
-    preview(ui, place, picture.as_ref(), shot.size);
-    caption(ui, state, shot, r, pic_h);
+    preview(ui, place, picture.as_ref(), shot.size, true);
+    caption(ui, state, shot, r, true);
     if state.clean.screenshots.menu.as_ref().is_some_and(|(open, _)| *open == shot.path) {
         chosen_edge(ui.painter(), r);
+    } else {
+        tile::edge(ui, id, r, over);
     }
     match restore_or_delete(ui, Pos2::new(place.right() - 8.0, place.top() + 22.0), id.with("do"), over, true) {
         Some(true) => state.clean.screenshots.restore(shot.path.clone()),

@@ -21,7 +21,8 @@ pub(super) fn scroll(ui: &mut Ui, card: Rect, id: &str, add: impl FnOnce(&mut Ui
     let mut ui = super::child(ui, area);
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     egui::ScrollArea::vertical().id_salt(id).auto_shrink(false).show(&mut ui, |ui| {
-        ui.set_max_width(card.width() - PAD * 2.0);
+        // Room for the bar beside it, whether it is there or not.
+        ui.set_max_width(card.width() - PAD * 2.0 - 5.0);
         ui.add_space(PAD);
         add(ui);
         ui.add_space(PAD);

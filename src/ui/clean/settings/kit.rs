@@ -183,6 +183,26 @@ pub(super) fn block(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     ui.add_space(space::LG);
 }
 
+/// A folder on one line: written the Windows way, a long one without its middle.
+pub(super) fn path(folder: &str) -> String {
+    const MOST: usize = 58;
+    let folder = folder.replace('/', "\\");
+    if folder.chars().count() <= MOST {
+        return folder;
+    }
+    let (start, rest) = folder.split_once('\\').unwrap_or(("", &folder));
+    let room = MOST - start.chars().count() - 3;
+    // As many of the last folders as there is room for, always the last one.
+    let mut end = String::new();
+    for part in rest.rsplit('\\') {
+        if !end.is_empty() && end.chars().count() + part.chars().count() + 1 > room {
+            break;
+        }
+        end = if end.is_empty() { part.to_owned() } else { format!("{part}\\{end}") };
+    }
+    format!("{start}\\…\\{end}")
+}
+
 /// Muted caption text, e.g. under a list.
 pub(super) fn caption(ui: &mut Ui, s: &str) {
     ui.label(RichText::new(s).font(desc_font()).color(color::TEXT_DIM));
@@ -537,5 +557,18 @@ pub(super) fn level_bar(ui: &mut Ui, size: Vec2, level: f32) {
     if level > 0.02 {
         let w = (size.x * level.clamp(0.0, 1.0)).max(size.y);
         ui.painter().rect_filled(Rect::from_min_size(r.min, Vec2::new(w, size.y)), round, color::ACCENT_DEFAULT);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::path;
+
+    #[test]
+    fn long_folders_lose_their_middle() {
+        assert_eq!(path("D:/Clips/Rewarp"), r"D:\Clips\Rewarp");
+        let long = path(r"C:\Users\Somebody\Documents\A folder with a long name\Another one of those\Videos\Rewarp");
+        assert_eq!(long, r"C:\…\Another one of those\Videos\Rewarp");
+        assert!(path(&"x".repeat(200)).ends_with("xxx"));
     }
 }

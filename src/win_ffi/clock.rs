@@ -25,6 +25,16 @@ pub fn format_local_datetime(unix: i64) -> String {
     format!("{day} {month} {year}, {hour:02}:{minute:02}")
 }
 
+/// Which day it is there and then, counted from 1 January 1970.
+pub fn local_day(unix: i64) -> i64 {
+    let Some((year, month, day, ..)) = local_datetime_parts(unix) else { return unix.div_euclid(86_400) };
+    // Years are counted from March, so that a leap day is the last of its year.
+    let (month, day) = (i64::from(month), i64::from(day));
+    let year = i64::from(year) - i64::from(month < 3);
+    let before = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    year * 365 + year.div_euclid(4) - year.div_euclid(100) + year.div_euclid(400) + before - 719_468
+}
+
 pub fn unix_now_secs() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }

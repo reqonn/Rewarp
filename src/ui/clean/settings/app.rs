@@ -9,6 +9,7 @@ use rewarp::ui_kit::theme::{color, space};
 use rewarp::ui_kit::{Button, ButtonKind, ConfirmDialog, DialogOutcome, Toggle};
 
 use super::kit::{self, card, divider, row};
+use super::recording::DD_W;
 use super::{commit, commit_soon};
 use crate::state::{NavTab, RewarpUiState};
 use crate::ui::tr_ui;
@@ -73,7 +74,7 @@ fn layout_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 
 pub(super) fn space(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "", |ui| drive(ui, state));
-    card(ui, "", |ui| {
+    card(ui, "Limits", |ui| {
         storage_limit_row(ui, state, now);
         divider(ui);
         auto_delete_row(ui, state, now);
@@ -81,7 +82,7 @@ pub(super) fn space(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         let days = state.snapshot.config.library.trash_days.clamp(1, 90);
         let label = |d: u32| if d == 1 { tr_ui("1 day").to_owned() } else { format!("{d} {}", tr_ui("days")) };
         row(ui, "Empty the Trash after", tr_ui("After that, they are gone for good."), |ui| {
-            kit::dropdown(ui, "trash_days", &label(days), 160.0, 160.0, |ui| {
+            kit::dropdown(ui, "trash_days", &label(days), DD_W, DD_W, |ui| {
                 let mut picked = false;
                 for d in [1_u32, 3, 5, 7, 14, 30] {
                     if kit::option(ui, &label(d), d == days) {
@@ -98,7 +99,7 @@ pub(super) fn space(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 
 pub(super) fn clips_folder_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     let dir = state.snapshot.config.library.folder.clone();
-    row(ui, "Save clips to", &dir, |ui| {
+    row(ui, "Save clips to", &kit::path(&dir), |ui| {
         if ui.add(Button::secondary(tr_ui("Change folder"))).clicked() {
             state.pick_clips_folder(now);
         }
@@ -234,10 +235,10 @@ enum GameList {
 }
 
 pub(super) fn detection(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    card(ui, "Always games", |ui| {
+    card(ui, "Added games", |ui| {
         game_list(ui, state, now, GameList::Recognized);
     });
-    card(ui, "Never games", |ui| {
+    card(ui, "Ignored apps", |ui| {
         game_list(ui, state, now, GameList::Ignored);
     });
     kit::caption(ui, tr_ui("Rewarp only looks at window names. It never touches the game itself."));
@@ -392,8 +393,8 @@ fn running_apps_dropdown(ui: &mut Ui, state: &mut RewarpUiState, now: f64, list:
 // ---------------------------------------------------------------------------
 
 pub(super) fn general(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    card(ui, "", |ui| {
-        row(ui, "Language", "", |ui| language_dropdown(ui, "language", 168.0, state, now));
+    card(ui, "App", |ui| {
+        row(ui, "Language", "", |ui| language_dropdown(ui, "language", DD_W, state, now));
         divider(ui);
         start_with_windows_row(ui, state, now);
         divider(ui);

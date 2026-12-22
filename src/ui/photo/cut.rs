@@ -8,10 +8,10 @@ use super::canvas::Map;
 
 /// The frame for cutting.
 #[derive(Default)]
-pub(super) struct Cut {
-    pub(super) area: Area,
+pub(in crate::ui) struct Cut {
+    pub(in crate::ui) area: Area,
     /// Width by height it is held to; 0 for none.
-    pub(super) shape: f32,
+    pub(in crate::ui) shape: f32,
     /// The area as it was last drawn by hand. Every shape is made from that, so
     /// going through them never makes it smaller.
     hand: Option<Area>,
@@ -21,13 +21,13 @@ pub(super) struct Cut {
 }
 
 impl Cut {
-    pub(super) fn begin(&mut self, area: Area) {
+    pub(in crate::ui) fn begin(&mut self, area: Area) {
         *self = Self { area, ..Self::default() };
     }
 
     /// The largest area of this shape in the picture, or one as large as what was
     /// drawn by hand, around the same place.
-    pub(super) fn hold(&mut self, shape: f32, size: Point) {
+    pub(in crate::ui) fn hold(&mut self, shape: f32, size: Point) {
         self.shape = shape;
         let [l, t, r, b] = self.hand.unwrap_or([0.0, 0.0, size[0], size[1]]);
         if shape <= 0.0 {
@@ -43,7 +43,7 @@ impl Cut {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn drag(&mut self, ui: &Ui, painter: &egui::Painter, map: Map, size: Point, pressed: Option<Pos2>, held: Option<Pos2>, over: bool) {
+    pub(in crate::ui) fn drag(&mut self, ui: &Ui, painter: &egui::Painter, map: Map, size: Point, pressed: Option<Pos2>, held: Option<Pos2>, over: bool) {
         let frame = map.area(self.area);
         // Around everything it cannot be moved: there a new one is drawn.
         let whole = self.area == [0.0, 0.0, size[0], size[1]] && self.grab.is_none();

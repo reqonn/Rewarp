@@ -76,9 +76,9 @@ fn draw_button(ui: &mut Ui, e: &mut Editor, at: Rect) {
     let fg = if lit { color::TEXT } else if can { color::TEXT_MUTED } else { color::TEXT_DIM };
     icons::paint(ui.painter(), Pos2::new(at.center().x, at.top() + at.height() * 0.39), icons::PEN, 22.0, fg);
     ui.painter().text(Pos2::new(at.center().x, at.bottom() - at.height() * 0.24), Align2::CENTER_CENTER, tr_ui("Draw"), text::body(), fg);
-    let resp = resp.on_hover_text(tr_ui("Arrows, shapes, text and more on your video"));
+    let resp = resp.on_hover_text(tr_ui("Arrows, shapes, blur and more on your video"));
     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-        e.draw = Some(None);
+        e.draw_here();
     }
 }
 
@@ -192,7 +192,7 @@ fn frame(ui: &mut Ui, e: &mut Editor) {
     }
     ui.add_space(space::MD);
     parts::heading(ui, "Around the clip");
-    let options = [(Edges::Black, "Black"), (Edges::Blur, "Blur"), (Edges::Fill, "Crop")];
+    let options = [(Edges::Black, "Black"), (Edges::Blur, "Blur"), (Edges::Fill, "Fill")];
     if let Some(edges) = parts::choice(ui, "editor_edges", &options, e.h.now().edges) {
         e.h.edit("edges", |p| p.edges = edges);
         e.h.settle();

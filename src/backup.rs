@@ -17,10 +17,10 @@ use serde::{Deserialize, Serialize};
 use crate::config::{AppConfig, TrashedFolder};
 use crate::library::ClipLibrary;
 
-/// Automatic backups that are kept: the newest, and before those the last one
-/// of each day.
-const KEEP_NEWEST: usize = 10;
-const KEEP_DAYS: usize = 7;
+/// Automatic backups that are kept: the newest, and one from each of these
+/// spans of days before.
+const KEEP_NEWEST: usize = 3;
+const SPANS: [std::ops::Range<i64>; 4] = [1..2, 2..4, 4..7, 7..i64::MAX];
 const VERSION: u32 = 1;
 
 /// Who made a backup. The file name says which (older files are all
@@ -222,27 +222,24 @@ fn backups_in(dir: &Path) -> Vec<BackupFile> {
 /// Removes the automatic backups that are not needed any more.
 fn prune(dir: &Path) {
     let automatic = backups_in(dir).into_iter().filter(|b| b.kind == Kind::Automatic).collect();
-    let day = |b: &BackupFile| crate::win_ffi::local_datetime_parts(b.created_unix).map(|(y, mo, d, ..)| (y, mo, d));
-    for old in not_needed(automatic, day) {
+    for old in not_needed(automatic, |b| crate::win_ffi::local_day(b.created_unix)) {
         let _ = fs::remove_file(old.path);
     }
 }
 
 /// `newest_first` without the ones to keep.
-fn not_needed<T, D: PartialEq>(newest_first: Vec<T>, day_of: impl Fn(&T) -> D) -> Vec<T> {
-    let mut days: Vec<D> = Vec::new();
-    let mut old = Vec::new();
-    for (i, backup) in newest_first.into_iter().enumerate() {
-        let day = day_of(&backup);
-        let last_of_day = !days.contains(&day);
-        if last_of_day {
-            days.push(day);
-        }
-        if i >= KEEP_NEWEST && !(last_of_day && days.len() <= KEEP_DAYS) {
-            old.push(backup);
-        }
+fn not_needed<T>(newest_first: Vec<T>, day_of: impl Fn(&T) -> i64) -> Vec<T> {
+    let days: Vec<i64> = newest_first.iter().map(&day_of).collect();
+    let Some(&today) = days.first() else { return Vec::new() };
+    let mut keep: Vec<usize> = (0..KEEP_NEWEST).collect();
+    for span in SPANS {
+        let inside = days.iter().copied().filter(|day| span.contains(&(today - day)));
+        // The oldest day grows into the next span. Of the last span, the
+        // newest is old enough. Of a day, its last backup.
+        let day = if span.end == i64::MAX { inside.max() } else { inside.min() };
+        keep.extend(day.and_then(|day| days.iter().position(|d| *d == day)));
     }
-    old
+    newest_first.into_iter().enumerate().filter(|(i, _)| !keep.contains(i)).map(|(_, b)| b).collect()
 }
 
 /// When the newest automatic backup in `clips_root` was written (unix seconds).
@@ -383,14 +380,40 @@ mod tests {
 
     #[test]
     fn a_busy_day_does_not_push_out_the_days_before() {
-        // Day and number, newest first: 30 today, then 3 on each of 10 days.
-        let mut all: Vec<(u32, u32)> = (0..30).map(|n| (0, n)).collect();
+        // Days ago and number, newest first: 30 today, then 3 on each of 10 days.
+        let mut all: Vec<(i64, u32)> = (0..30).map(|n| (0, n)).collect();
         all.extend((1..=10).flat_map(|day| (0..3).map(move |n| (day, n))));
-        let old = not_needed(all.clone(), |b| b.0);
+        let old = not_needed(all.clone(), |b| -b.0);
         let kept: Vec<_> = all.into_iter().filter(|b| !old.contains(b)).collect();
-        assert_eq!(kept.iter().filter(|b| b.0 == 0).count(), KEEP_NEWEST);
-        // Of the days before, the last one of each.
-        assert_eq!(kept[KEEP_NEWEST..], [(1, 0), (2, 0), (3, 0), (4, 0), (5, 0), (6, 0)]);
+        assert_eq!(kept, [(0, 0), (0, 1), (0, 2), (1, 0), (3, 0), (6, 0), (7, 0)]);
+    }
+
+    #[test]
+    fn there_is_always_one_from_a_week_ago() {
+        // Five backups a day, cleaned up after each.
+        let mut kept: Vec<(i64, u32)> = Vec::new();
+        for (day, n) in (0..60).flat_map(|day| (0..5).map(move |n| (day, n))) {
+            kept.insert(0, (day, n));
+            let old = not_needed(kept.clone(), |b| b.0);
+            kept.retain(|b| !old.contains(b));
+            assert!(kept.len() <= KEEP_NEWEST + SPANS.len());
+            if day >= 7 {
+                assert!(kept.iter().any(|b| (7..=10).contains(&(day - b.0))), "day {day}: {kept:?}");
+                assert!(kept.iter().any(|b| day - b.0 == 1));
+            }
+        }
+    }
+
+    #[test]
+    fn days_are_counted_one_by_one() {
+        use crate::win_ffi::local_day;
+        // Noon to noon, over a leap day and a new year.
+        for start in [1_709_035_200_i64, 1_798_545_600] {
+            for n in 0..10 {
+                assert_eq!(local_day(start + n * 86_400) - local_day(start), n);
+            }
+        }
+        assert!((local_day(1_798_545_600) - 1_798_545_600 / 86_400).abs() <= 1);
     }
 
     #[test]

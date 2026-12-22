@@ -104,6 +104,9 @@ pub const NUMBER: &str = "line:\u{E2A2}";
 pub const IMAGE: &str = "line:\u{E2CA}";
 pub const EMOJI: &str = "line:\u{E436}";
 pub const PASTE: &str = glyph::CLIPBOARD;
+/// Something is seen, or not.
+pub const SHOWN: &str = glyph::EYE;
+pub const HIDDEN: &str = glyph::EYE_SLASH;
 pub const PICK: &str = glyph::EYEDROPPER;
 
 const LINE_ICONS: [&str; 25] = [FLIP, AREA, ARROW, LINE, SQUARE, CIRCLE, SNAP, DETACH, UNDO, REDO, TURN, FIT, TEXT, FRAME, CLOSE, ADD, MINUS, MORE, CHECK, CHEVRON_DOWN, CHEVRON_UP, BACK, FORWARD, GO, SEARCH];

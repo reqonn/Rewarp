@@ -2,6 +2,7 @@
 
 use rewarp::ipc::ClipChange;
 use super::*;
+use crate::ui::clean::tile;
 
 /// Opens a clip of the page. Going on in the viewer keeps to the clips there,
 /// except on Home, which only shows the newest few.
@@ -40,29 +41,16 @@ pub(in crate::ui) fn clip_card(
     // Pointer anywhere on the card counts, also over the scrub bar or the
     // select / star / sound buttons (they are widgets of their own).
     let hovered = ui.rect_contains_pointer(card) || resp.dragged();
-    let hover_t = ui.ctx().animate_bool_with_time(resp.id, hovered, 0.12);
     let selected = !trash && state.marked.has(clip.id);
     let thumb = Rect::from_min_size(card.min, Vec2::new(card_w, thumb_h));
     // One box: the thumbnail (rounded on top) joined to the info panel.
-    let round = Rounding { nw: radius::MD, ne: radius::MD, sw: 0.0, se: 0.0 };
+    let round = tile::TOP;
     let p = ui.painter().clone();
     // The card keeps its colour on hover (a thin edge shows hover instead).
-    p.rect_filled(card, Rounding::same(radius::MD), color::SURFACE);
+    tile::back(&p, card);
 
     let thumb_tex = state.get_or_load_thumbnail(ui.ctx(), &clip.picture);
-    if let Some(tex) = &thumb_tex {
-        crate::art::paint_rounded_image(
-            &p,
-            tex.id(),
-            thumb,
-            round,
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            if trash { Color32::from_gray(150) } else { Color32::WHITE },
-        );
-    } else {
-        p.rect_filled(thumb, round, color::SURFACE);
-        icons::paint(&p, thumb.center(), icons::CLIPS, 24.0, color::TEXT_DIM);
-    }
+    tile::picture(&p, thumb, thumb_tex.as_ref(), icons::CLIPS, trash);
     // Play a muted preview as soon as the pointer is on the card. The bar
     // along the bottom of the thumbnail scrubs while pressed or dragged.
     // Selection mode (Shift or Ctrl held, or anything selected): no previews; the
@@ -124,13 +112,7 @@ pub(in crate::ui) fn clip_card(
     }
 
     // Duration chip
-    let g = p.layout_no_wrap(clip.duration_str(), text::caption(), color::TEXT);
-    let chip = Rect::from_min_size(
-        Pos2::new(thumb.right() - g.size().x - 14.0, thumb.bottom() - 26.0),
-        Vec2::new(g.size().x + 8.0, 18.0),
-    );
-    p.rect_filled(chip, Rounding::same(4.0), Color32::from_black_alpha(180));
-    p.galley(chip.center() - g.size() / 2.0, g, color::TEXT);
+    tile::duration(&p, thumb, clip.duration_str());
 
     let mut clicked = false;
     if trash {
@@ -172,7 +154,7 @@ pub(in crate::ui) fn clip_card(
 
     // Info panel: the name (click to rename; auto names read "Untitled"),
     // then game icon · game · when · size.
-    let pad = 12.0;
+    let pad = tile::PAD;
     let title_rect = Rect::from_min_size(Pos2::new(card.left() + pad - 4.0, thumb.bottom() + 9.0), Vec2::new(card_w - pad * 2.0 + 8.0, 26.0));
     let editing = !trash && state.clean.title_edit.as_ref().is_some_and(|(id, _)| *id == clip.id);
     if editing {
@@ -180,7 +162,7 @@ pub(in crate::ui) fn clip_card(
     } else {
         let auto = is_auto_title(&clip.title, &clip.game);
         let shown = if auto { tr_ui("Untitled").to_owned() } else { clip.title.clone() };
-        let fg = if trash || auto { color::TEXT_MUTED } else { color::TEXT };
+        let fg = tile::name_color(trash || auto);
         let g = p.layout_no_wrap(widgets::fit(ui, &shown, text::title(), title_rect.width() - 8.0), text::title(), fg);
         let tp = Pos2::new(title_rect.left() + 4.0, title_rect.center().y - g.size().y / 2.0);
         // Only the text itself renames (no hover chrome): click it to type.
@@ -197,7 +179,7 @@ pub(in crate::ui) fn clip_card(
         }
     }
     let now_unix = rewarp::win_ffi::unix_now_secs();
-    let meta_y = thumb.bottom() + 47.0;
+    let meta_y = thumb.bottom() + tile::LINE_Y;
     let badge = Rect::from_center_size(Pos2::new(card.left() + pad + 8.0, meta_y), Vec2::splat(16.0));
     // Clips with no known game ("Imported") read "Unknown", with no icon.
     let unknown = is_unknown_game(&clip.game);
@@ -228,8 +210,8 @@ pub(in crate::ui) fn clip_card(
     let its_menu = state.clean.clip_menu.is_some_and(|(id, _)| id == clip.id);
     if selected || its_menu {
         widgets::chosen_edge(&p, card);
-    } else if hover_t > 0.0 && !selection_mode {
-        p.rect_stroke(card.shrink(0.5), Rounding::same(radius::MD), Stroke::new(1.0_f32, widgets::lerp(color::SURFACE, color::CARD_EDGE_HOVER, hover_t)));
+    } else if !selection_mode {
+        tile::edge(ui, resp.id, card, hovered);
     }
 
     // Drag onto a folder

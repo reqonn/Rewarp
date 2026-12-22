@@ -3,18 +3,17 @@
 
 use std::sync::{Arc, OnceLock};
 
-use egui::{Align, Align2, Id, Layout, Pos2, Rect, RichText, Rounding, Sense, Ui, Vec2};
-use rewarp::ui_kit::theme::{color, radius, space, text};
+use egui::{Align, Align2, Id, Layout, Pos2, Rect, RichText, Sense, Ui, Vec2};
+use rewarp::ui_kit::theme::{color, space, text};
 use rewarp::ui_kit::{icons, Button};
 
+use super::tile::{self, GAP, INFO_H};
 use super::trash::{restore_or_delete, Forever};
 use super::widgets::{self, forget_menu, menu_item, popup_menu, ItemKind};
 use crate::state::RewarpUiState;
 use crate::ui::editor::{self, Listed, Picked, Picker};
 use crate::ui::tr_ui;
 
-const GAP: f32 = 16.0;
-const INFO_H: f32 = 64.0;
 const MENU: &str = "project_menu";
 
 /// What the page remembers.
@@ -103,9 +102,8 @@ pub(super) fn render(ui: &mut Ui, state: &mut RewarpUiState) {
 
 fn grid(ui: &mut Ui, state: &mut RewarpUiState) {
     let list = state.clean.projects.shown.clone();
-    let cols = ((ui.available_width() + GAP) / (240.0 + GAP)).floor().clamp(2.0, 4.0) as usize;
-    let w = (ui.available_width() - GAP * (cols - 1) as f32) / cols as f32;
-    let pic_h = (w * 9.0 / 16.0).round();
+    let (cols, w) = tile::columns(ui.available_width(), state.clean.compact);
+    let pic_h = tile::picture_height(w);
     for row in list.chunks(cols) {
         let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), pic_h + INFO_H + GAP), Sense::hover());
         if !ui.is_rect_visible(line) {
@@ -120,9 +118,8 @@ fn grid(ui: &mut Ui, state: &mut RewarpUiState) {
 
 /// The deleted ones on the page of the Trash.
 pub(super) fn deleted_tiles(ui: &mut Ui, state: &mut RewarpUiState, list: &[Listed]) {
-    let cols = ((ui.available_width() + GAP) / (240.0 + GAP)).floor().clamp(2.0, 4.0) as usize;
-    let w = (ui.available_width() - GAP * (cols - 1) as f32) / cols as f32;
-    let pic_h = (w * 9.0 / 16.0).round();
+    let (cols, w) = tile::columns(ui.available_width(), state.clean.compact);
+    let pic_h = tile::picture_height(w);
     for row in list.chunks(cols) {
         let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), pic_h + INFO_H + GAP), Sense::hover());
         if !ui.is_rect_visible(line) {
@@ -132,7 +129,8 @@ pub(super) fn deleted_tiles(ui: &mut Ui, state: &mut RewarpUiState, list: &[List
             let r = Rect::from_min_size(line.min + Vec2::new(i as f32 * (w + GAP), 0.0), Vec2::new(w, pic_h + INFO_H));
             let id = Id::new(("deleted_project", &p.id));
             let over = ui.rect_contains_pointer(r);
-            face(ui, state, p, r, pic_h, over);
+            face(ui, state, p, r, pic_h, true);
+            tile::edge(ui, id, r, over);
             match restore_or_delete(ui, Pos2::new(r.right() - 8.0, r.top() + 22.0), id, over, true) {
                 Some(true) => state.clean.projects.take_deleted(&p.id, true),
                 Some(false) => state.clean.forever = Some(Forever::Project(p.id.clone())),
@@ -144,7 +142,8 @@ pub(super) fn deleted_tiles(ui: &mut Ui, state: &mut RewarpUiState, list: &[List
 
 fn card(ui: &mut Ui, state: &mut RewarpUiState, p: &Listed, r: Rect, pic_h: f32) {
     let resp = ui.interact(r, Id::new(("project", &p.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    face(ui, state, p, r, pic_h, resp.hovered());
+    face(ui, state, p, r, pic_h, false);
+    tile::edge(ui, resp.id, r, resp.hovered());
     if state.clean.projects.menu.as_ref().is_some_and(|(id, _)| *id == p.id) {
         widgets::chosen_edge(ui.painter(), r);
     }
@@ -159,19 +158,18 @@ fn card(ui: &mut Ui, state: &mut RewarpUiState, p: &Listed, r: Rect, pic_h: f32)
 }
 
 /// Picture, name and what is in it.
-fn face(ui: &mut Ui, state: &mut RewarpUiState, p: &Listed, r: Rect, pic_h: f32, over: bool) {
-    ui.painter().rect_filled(r, Rounding::same(radius::MD), if over { color::HOVER } else { color::SURFACE });
+fn face(ui: &mut Ui, state: &mut RewarpUiState, p: &Listed, r: Rect, pic_h: f32, deleted: bool) {
+    tile::back(ui.painter(), r);
     let clip = state.snapshot.library.clips.iter().find(|c| c.file == p.path).map(|c| (c.picture.clone(), editor::clip_name(c)));
     let tex = clip.as_ref().and_then(|c| state.get_or_load_thumbnail(ui.ctx(), &c.0));
     let top = Rect::from_min_size(r.min, Vec2::new(r.width(), pic_h));
-    editor::picture(ui, top, tex.as_ref(), Some(p.secs));
+    tile::picture(ui.painter(), top, tex.as_ref(), icons::CLIPS, deleted);
+    let secs = p.secs.round() as u64;
+    tile::duration(ui.painter(), top, format!("{}:{:02}", secs / 60, secs % 60));
     let name = if p.name.trim().is_empty() { clip.map_or_else(|| tr_ui("Untitled").to_owned(), |c| c.1) } else { p.name.clone() };
-    let x = r.left() + space::MD;
-    let name = widgets::fit(ui, &name, text::title(), r.width() - space::MD * 2.0);
-    ui.painter().text(Pos2::new(x, top.bottom() + 21.0), Align2::LEFT_CENTER, name, text::title(), color::TEXT);
     let parts = format!("{} {}", p.clips, tr_ui(if p.clips == 1 { "part" } else { "parts" }));
     let line = format!("{parts}  ·  {}", RewarpUiState::format_relative_unix(p.changed_unix));
-    ui.painter().text(Pos2::new(x, top.bottom() + 43.0), Align2::LEFT_CENTER, line, text::body(), color::TEXT_DIM);
+    tile::words(ui, r, &name, r.left() + tile::PAD, &line, deleted);
 }
 
 /// The right-click menu, and picking clips.

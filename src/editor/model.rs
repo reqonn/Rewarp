@@ -142,7 +142,7 @@ impl Project {
     /// of it. Usually of the main track; where that is empty, of one above.
     pub fn bottom_at(&self, t: f64) -> Option<(&Part, f64)> {
         let main = self.part_at(t).map(|(i, at)| (&self.parts[i], at));
-        main.or_else(|| self.layers_at(t).first().map(|l| (&l.part, l.at)))
+        main.or_else(|| self.layers_at(t).into_iter().find(|l| l.part.hides.is_none()).map(|l| (&l.part, l.at)))
     }
 
     /// Whether this is the only video there is.

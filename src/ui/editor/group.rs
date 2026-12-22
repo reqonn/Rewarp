@@ -29,7 +29,7 @@ impl Editor {
         !self.others().is_empty()
     }
 
-    fn all_picked(&self) -> Vec<u64> {
+    pub(super) fn all_picked(&self) -> Vec<u64> {
         self.sel.into_iter().chain(self.others().iter().copied()).collect()
     }
 

@@ -322,12 +322,7 @@ impl DaemonCore {
         if !self.is_recording() {
             self.profile_game = self.recorded_game().map(str::to_owned);
         }
-        let mut live = effective_config(&self.config, self.profile_game.as_deref(), &self.hardware);
-        if self.records_desktop() {
-            live.sound.voice.on = false;
-            live.sound.music.on = false;
-        }
-        live
+        effective_config(&self.config, self.profile_game.as_deref(), &self.hardware)
     }
 
     /// Fits the replay buffer to the current settings.
@@ -544,13 +539,13 @@ mod tests {
     }
 
     #[test]
-    fn the_desktop_has_no_separate_voice_and_music() {
+    fn the_desktop_has_the_same_tracks_as_a_game() {
         let core = TestCore::new();
         let mut c = core.hold();
-        assert!(c.live_config().sound.voice.on);
+        (c.config.sound.separate_tracks, c.config.sound.music.on) = (true, true);
         c.manual_source = Some(DESKTOP.into());
         let live = c.live_config();
-        assert!(!live.sound.voice.on && !live.sound.music.on);
+        assert!(live.sound.separate_tracks && live.sound.voice.on && live.sound.music.on);
     }
 
     #[test]

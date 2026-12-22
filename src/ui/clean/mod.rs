@@ -18,6 +18,7 @@ mod settings;
 mod setup;
 mod shell;
 mod stills;
+mod tile;
 mod topbar;
 pub(in crate::ui) mod trash;
 pub(crate) mod send_logs;

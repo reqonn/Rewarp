@@ -6,7 +6,8 @@ use egui::{Context, Event, Id, Key, Pos2};
 use image::RgbaImage;
 use rewarp::photo::{Kind, Mark, Piece, Point};
 
-use super::{PhotoEditor, Tool};
+use super::{layers, PhotoEditor, Tool};
+use crate::ui::tr_ui;
 use crate::ui::clean::widgets::{forget_menu, menu_divider, menu_item, popup_menu, ItemKind};
 
 const MENU: &str = "photo_menu";
@@ -15,6 +16,10 @@ pub(super) fn show(ctx: &Context, e: &mut PhotoEditor) {
     let Some((at, place)) = e.menu else { return };
     let mut done = false;
     let (on_mark, e_draws) = (e.sel.is_some(), e.goal.is_drawing());
+    // The nearest ones do; a list of all would be endless.
+    let own = e.sheet();
+    let mut sheets: Vec<u32> = e.h.now().sheets.iter().rev().map(|s| s.id).filter(|id| *id != own).collect();
+    sheets.truncate(5);
     let close = popup_menu(ctx, Id::new(MENU), at, 210.0, |ui| {
         let mut item = |ui: &mut egui::Ui, words: &str, kind: ItemKind, act: &mut dyn FnMut(&mut PhotoEditor)| {
             if menu_item(ui, words, kind, None) {
@@ -26,6 +31,12 @@ pub(super) fn show(ctx: &Context, e: &mut PhotoEditor) {
             item(ui, "Duplicate", ItemKind::Primary, &mut PhotoEditor::duplicate);
             item(ui, "Bring to front", ItemKind::Normal, &mut |e| e.stack(true));
             item(ui, "Send to back", ItemKind::Normal, &mut |e| e.stack(false));
+            menu_divider(ui);
+            for id in sheets {
+                let words = format!("{} {}", tr_ui("Move to"), layers::name(id));
+                item(ui, &words, ItemKind::Normal, &mut |e| e.move_to_sheet(Some(id)));
+            }
+            item(ui, "Move to a new layer", ItemKind::Normal, &mut |e| e.move_to_sheet(None));
             menu_divider(ui);
             item(ui, "Remove", ItemKind::Danger, &mut PhotoEditor::remove_selected);
             return;
@@ -103,6 +114,6 @@ impl PhotoEditor {
         let mark = self.new_mark(Kind::Image, vec![at.unwrap_or([(l + r) / 2.0, (t + b) / 2.0])]);
         let mark = Mark { width, piece: Some(piece), ..mark };
         self.sel = Some(mark.id);
-        self.h.change(|p| p.marks.push(mark));
+        self.h.change(|p| p.add(mark));
     }
 }

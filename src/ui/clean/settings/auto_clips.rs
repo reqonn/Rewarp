@@ -1,4 +1,4 @@
-//! Automatic clips: on the Clips page, below the instant replay.
+//! Automatic clips: a tab of the Clips page.
 
 use egui::Ui;
 use rewarp::config::{AutoClipSettings, AutoKeep};
@@ -37,28 +37,29 @@ const MOMENTS: [Switch; 6] = [
 ];
 
 pub(super) fn auto_clips(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    card(ui, "Automatic clipping", |ui| {
+    card(ui, "", |ui| {
         switch(ui, state, now, ON);
         if !state.snapshot.config.games.auto.on {
             return;
         }
         divider(ui);
         what_to_save(ui, state, now);
-        for game in GAMES {
-            divider(ui);
-            switch(ui, state, now, game);
-        }
     });
     if state.snapshot.config.games.auto.on {
-        card(ui, "Which moments", |ui| {
-            for (i, moment) in MOMENTS.into_iter().enumerate() {
-                if i > 0 {
-                    divider(ui);
-                }
-                switch(ui, state, now, moment);
-            }
-        });
+        switches(ui, state, now, "Games", &GAMES);
+        switches(ui, state, now, "Moments", &MOMENTS);
     }
+}
+
+fn switches(ui: &mut Ui, state: &mut RewarpUiState, now: f64, title: &str, all: &[Switch]) {
+    card(ui, title, |ui| {
+        for (i, one) in all.iter().enumerate() {
+            if i > 0 {
+                divider(ui);
+            }
+            switch(ui, state, now, *one);
+        }
+    });
 }
 
 fn switch(ui: &mut Ui, state: &mut RewarpUiState, now: f64, (name, about, of): Switch) {

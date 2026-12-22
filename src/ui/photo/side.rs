@@ -6,11 +6,11 @@ use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{self, icons};
 
 use super::bars::{Places, TOOLS};
-use super::{colors, level_of, sample, width_of, PhotoEditor, Tool};
+use super::{colors, erase, level_of, sample, width_of, PhotoEditor, Tool};
 use crate::ui::tr_ui;
 
 /// What the cut can be held to; 0 is free.
-const SHAPES: [(&str, f32); 9] = [
+pub(in crate::ui) const SHAPES: [(&str, f32); 9] = [
     ("Free", 0.0),
     ("16:9", 16.0 / 9.0),
     ("4:3", 4.0 / 3.0),
@@ -22,14 +22,12 @@ const SHAPES: [(&str, f32); 9] = [
     ("21:9", 21.0 / 9.0),
 ];
 
-const ZOOM_H: f32 = 34.0;
-
 /// The panel on the right.
 pub(super) fn panel(ui: &mut Ui, e: &mut PhotoEditor, places: &Places) {
     let r = places.panel;
     ui.painter().rect_filled(r, Rounding::same(radius::LG), color::SURFACE);
     let mut child = ui.new_child(egui::UiBuilder::new().id_salt("photo_side").max_rect(r.shrink(space::LG)).layout(Layout::top_down(Align::Min)));
-    let below = r.bottom() - ZOOM_H - space::LG;
+    let below = r.bottom() - space::SM;
     child.set_clip_rect(Rect::from_min_max(r.min, Pos2::new(r.right(), below)));
     // On a small screen not everything fits.
     let tall = below - child.cursor().top();
@@ -37,7 +35,6 @@ pub(super) fn panel(ui: &mut Ui, e: &mut PhotoEditor, places: &Places) {
         ui.set_width(r.width() - space::LG * 2.0);
         inside(ui, e);
     });
-    zoom(ui, e, r);
 }
 
 fn inside(ui: &mut Ui, e: &mut PhotoEditor) {
@@ -48,11 +45,26 @@ fn inside(ui: &mut Ui, e: &mut PhotoEditor) {
         (Tool::Look, None) => adjust(ui, e),
         (Tool::Erase, _) => {
             heading(ui, "Eraser");
-            ui.label(RichText::new(tr_ui("Click or drag over what you drew.")).font(text::body()).color(color::TEXT_MUTED));
+            erase::settings(ui, e);
         }
         (_, Some(kind)) => mark(ui, e, kind),
         _ => picture(ui, e),
     }
+}
+
+/// What a tool is for, where its name does not say it.
+fn purpose(kind: Kind) -> Option<&'static str> {
+    match kind {
+        Kind::Number => Some("Each click adds the next number: 1, 2, 3. Good for showing steps in order."),
+        Kind::Marker => Some("Highlights, like a text marker."),
+        Kind::Blur => Some("Hides names, chats and faces."),
+        _ => None,
+    }
+}
+
+/// A short line that says what something is for.
+pub(super) fn hint(ui: &mut Ui, words: &str) {
+    ui.label(RichText::new(tr_ui(words)).font(text::body()).color(color::TEXT_MUTED));
 }
 
 fn heading(ui: &mut Ui, words: &str) {
@@ -68,7 +80,7 @@ pub(super) fn label(ui: &mut Ui, words: &str, value: &str) {
 }
 
 /// A button as wide as asked for, with its words in the middle.
-fn wide(ui: &mut Ui, id: &str, icon: Option<&str>, words: &str, width: f32, on: bool) -> bool {
+pub(super) fn wide(ui: &mut Ui, id: &str, icon: Option<&str>, words: &str, width: f32, on: bool) -> bool {
     let resting = if on { color::GREY_BUTTON_HOVER } else { color::HOVER };
     let lit = if on { color::GREY_BUTTON_HOVER } else { color::GREY_BUTTON };
     painted(ui, id, icon, words, width, [resting, lit], if on { color::TEXT_BRIGHT } else { color::TEXT })
@@ -94,6 +106,10 @@ fn mark(ui: &mut Ui, e: &mut PhotoEditor, kind: Kind) {
     let name = TOOLS.iter().find(|t| t.tool == Tool::Draw(kind)).map_or("Shape", |t| t.name);
     heading(ui, name);
     let now = e.selected().filter(|m| m.kind == kind).cloned().unwrap_or_else(|| e.next_mark(kind, vec![[0.0; 2]]));
+    if let Some(what) = purpose(kind) {
+        hint(ui, what);
+        ui.add_space(space::LG);
+    }
     match kind {
         Kind::Text => words(ui, e),
         Kind::Emoji => emojis(ui, e, &now),
@@ -333,7 +349,7 @@ fn words(ui: &mut Ui, e: &mut PhotoEditor) {
     }
 }
 
-fn slider(ui: &mut Ui, level: &mut f32) -> bool {
+pub(super) fn slider(ui: &mut Ui, level: &mut f32) -> bool {
     let changed = ui_kit::media::level_slider(ui, level, Vec2::new(ui.available_width(), 22.0));
     ui.add_space(space::MD);
     changed
@@ -350,12 +366,17 @@ fn thickness(ui: &mut Ui, e: &mut PhotoEditor, now: &Mark) {
     label(ui, name, &format!("{:.0}", now.width.max(1.0)));
     if slider(ui, &mut level) {
         e.style_mut(kind).thick = level;
-        e.tune_mark(|m| m.width = width_of(kind, level, long));
+        e.tune_mark(|m| m.resize(width_of(kind, level, long)));
     }
 }
 
 /// Nothing in hand: what is done to the whole picture.
 fn picture(ui: &mut Ui, e: &mut PhotoEditor) {
+    if e.goal.is_drawing() {
+        heading(ui, "Video");
+        hint(ui, "To crop the clip or change its colors, click it in the video editor.");
+        return;
+    }
     heading(ui, "Picture");
     let half = (ui.available_width() - space::SM) / 2.0;
     if !e.goal.is_drawing() { ui.horizontal(|ui| {
@@ -448,27 +469,4 @@ fn cutting(ui: &mut Ui, e: &mut PhotoEditor) {
             e.apply_cut();
         }
     });
-}
-
-/// At the bottom of the panel: how closely one looks.
-fn zoom(ui: &mut Ui, e: &mut PhotoEditor, panel: Rect) {
-    let r = Rect::from_min_max(Pos2::new(panel.left() + space::LG, panel.bottom() - space::LG - ZOOM_H), panel.max - Vec2::splat(space::LG));
-    ui.painter().rect_filled(r, Rounding::same(radius::MD), color::INSET);
-    let mut button = |icon: &str, x: f32, by: f32| {
-        let at = Rect::from_center_size(Pos2::new(x, r.center().y), Vec2::splat(30.0));
-        let mut place = ui.new_child(egui::UiBuilder::new().id_salt(icon).max_rect(at));
-        if ui_kit::icon_button(&mut place, icon, 30.0, 13.0, color::TEXT_MUTED).clicked() {
-            e.view.zoom_by(by);
-        }
-    };
-    button(icons::MINUS, r.left() + 19.0, 1.0 / 1.25);
-    button(icons::ADD, r.right() - 19.0, 1.25);
-    let middle = Rect::from_center_size(r.center(), Vec2::new(r.width() - 80.0, 30.0));
-    let resp = ui.interact(middle, Id::new("photo_fit"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-    let ink = if resp.hovered() { color::TEXT_BRIGHT } else { color::TEXT };
-    ui.painter().text(middle.center(), Align2::CENTER_CENTER, format!("{:.0}%", e.view.percent() * 100.0), text::body(), ink);
-    let tip = if e.view.is_all() { "Real size" } else { "Show all of it" };
-    if resp.on_hover_text(tr_ui(tip)).clicked() {
-        if e.view.is_all() { e.view.show_pixels() } else { e.view = Default::default() }
-    }
 }

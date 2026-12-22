@@ -4,6 +4,7 @@
 //! titles, so what you see is what you get. No UI code in here.
 
 mod canvas;
+pub mod hide;
 pub mod look;
 pub mod media;
 mod mix;
@@ -18,5 +19,5 @@ mod tests;
 
 pub use mix::Mixer;
 pub use canvas::{soften, BLUR_CALM, BLUR_LIGHT, BLUR_MOST, BLUR_W};
-pub use model::{Edges, History, Layer, Lettering, Look, Media, Music, Part, Project, Shape, Title, TitleStyle};
+pub use model::{Edges, Hides, History, Layer, Lettering, Look, Media, Music, Part, Project, Shape, Title, TitleStyle};
 pub use preview::{Preview, Shot, MAIN};

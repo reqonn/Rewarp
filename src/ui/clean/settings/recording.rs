@@ -89,9 +89,10 @@ pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
                 picked
             });
         });
-        divider(ui);
+    });
+    card(ui, "Quality and size", |ui| {
         let rc = state.snapshot.config.video.rate_control;
-        row(ui, "Rate control", tr_ui("CQP keeps fast scenes sharp. CBR keeps file sizes even."), |ui| {
+        row(ui, "Rate control", tr_ui("Same quality keeps fast scenes sharp. Same bitrate keeps file sizes even."), |ui| {
             kit::dropdown(ui, "rate_control", tr_ui(rc.label()), DD_W, DD_W, |ui| {
                 let mut picked = false;
                 for r in [RateControl::Cqp, RateControl::Cbr] {
@@ -119,19 +120,15 @@ pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         } else {
             let desc = format!("{} {est} MB {}", tr_ui("Lower is sharper. About"), tr_ui("per clip."));
             let mut v = state.snapshot.config.video.quality as f32;
-            row(ui, "Quality target", &desc, |ui| {
-                kit::value_label(ui, &format!("CQP {}", v.round()), VALUE_W);
+            row(ui, "Quality level", &desc, |ui| {
+                kit::value_label(ui, &format!("{}", v.round()), VALUE_W);
                 if kit::slider(ui, "cqp", &mut v, 14.0..=28.0, SLIDER_W) {
                     state.snapshot.config.video.quality = v.round() as u32;
                     commit_soon(ui, state, now);
                 }
             });
         }
-    });
-}
-
-pub(super) fn performance(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    card(ui, "Performance", |ui| {
+        divider(ui);
         let cur = state.snapshot.config.video.sharpen;
         row(ui, "Sharpening", tr_ui("Makes the picture a little crisper. Experimental."), |ui| {
             let opts: Vec<(SharpenLevel, &str)> = SharpenLevel::ALL.iter().map(|l| (*l, l.label())).collect();
@@ -140,7 +137,11 @@ pub(super) fn performance(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
                 commit(state, now);
             }
         });
-        divider(ui);
+    });
+}
+
+pub(super) fn performance(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+    card(ui, "Performance", |ui| {
         let cur = state.snapshot.config.video.eco;
         row(ui, "Eco mode", tr_ui("Less work for slow PCs and laptops on battery."), |ui| {
             let opts: Vec<(EcoMode, &str)> = EcoMode::ALL.iter().map(|m| (*m, m.label())).collect();
@@ -297,8 +298,8 @@ pub(super) fn clips(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         clip_length_rows(ui, state, now);
         divider(ui);
         let tail = state.snapshot.config.replay.after_secs;
-        let tails = [(0_u32, "Instant"), (5, "5 seconds"), (10, "10 seconds"), (15, "15 seconds")];
-        let tail_label = tails.iter().find(|(s, _)| *s == tail).map_or("Instant", |(_, l)| l);
+        let tails = [(0_u32, "Off"), (5, "5 seconds"), (10, "10 seconds"), (15, "15 seconds")];
+        let tail_label = tails.iter().find(|(s, _)| *s == tail).map_or("Off", |(_, l)| l);
         row(ui, "Keep recording after saving", tr_ui("Catches what happens right after you press."), |ui| {
             kit::dropdown(ui, "post_tail", tr_ui(tail_label), DD_W, DD_W, |ui| {
                 let mut picked = false;
@@ -319,7 +320,7 @@ pub(super) fn clips(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 pub(super) fn screen(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "", |ui| {
         monitor_row(ui, state, now);
-        row(ui, "Show the mouse pointer", tr_ui("In recordings of your screen. Games draw their own."), |ui| {
+        row(ui, "Show the mouse cursor", tr_ui("In recordings of your screen. Games draw their own."), |ui| {
             if ui.add(Toggle::new(&mut state.snapshot.config.video.pointer, color::ACCENT_DEFAULT)).changed() {
                 commit(state, now);
             }
@@ -369,7 +370,7 @@ fn monitor_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     // The main one is first in the list; it is also used when the chosen one is gone.
     let on = list.iter().position(|m| m.name == state.snapshot.config.video.screen).unwrap_or(0);
     row(ui, "Screen to record", tr_ui("Games are found on any screen."), |ui| {
-        kit::dropdown(ui, "monitor", &name(on), 300.0, 300.0, |ui| {
+        kit::dropdown(ui, "monitor", &name(on), DEVICE_DD_W, 300.0, |ui| {
             let mut picked = false;
             for (i, m) in list.iter().enumerate() {
                 if kit::option(ui, &name(i), i == on) {
@@ -395,7 +396,7 @@ pub(super) fn full_recording(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         });
         divider(ui);
         let secs = [(0_u32, "When you press"), (3, "3 seconds before"), (5, "5 seconds before"), (10, "10 seconds before")];
-        row(ui, "Place bookmarks", tr_ui("A little early, so you don't miss the moment."), |ui| {
+        row(ui, "Bookmark position", tr_ui("A little early, so you don't miss the moment."), |ui| {
             if let Some(v) = kit::choice(ui, "bookmark_lead", state.snapshot.config.replay.bookmark_lead_secs, &secs, DD_W) {
                 state.snapshot.config.replay.bookmark_lead_secs = v;
                 commit(state, now);
@@ -405,7 +406,7 @@ pub(super) fn full_recording(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 }
 
 pub(super) fn player(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    card(ui, "Player", |ui| {
+    card(ui, "", |ui| {
         row(ui, "Play clips when opened", tr_ui("When off, clips open paused."), |ui| {
             if ui.add(Toggle::new(&mut state.snapshot.config.app.autoplay, color::ACCENT_DEFAULT)).changed() {
                 commit(state, now);
@@ -426,17 +427,24 @@ pub(super) fn player(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 // Hotkeys
 // ---------------------------------------------------------------------------
 
+/// Push to talk is set where the microphone is.
+const HOTKEYS: [(&str, &[Hotkey]); 3] = [
+    ("Clips", &[Hotkey::SaveClip, Hotkey::Replay]),
+    ("Recording", &[Hotkey::Record, Hotkey::Bookmark, Hotkey::Microphone]),
+    ("Screenshots", &[Hotkey::Screenshot, Hotkey::QuickScreenshot]),
+];
+
 pub(super) fn hotkeys(ui: &mut Ui, state: &mut RewarpUiState) {
-    card(ui, "", |ui| {
-        // Push to talk is set where the microphone is.
-        let shown = Hotkey::ALL.into_iter().filter(|key| *key != Hotkey::PushToTalk);
-        for (i, target) in shown.enumerate() {
-            if i > 0 {
-                divider(ui);
+    for (title, keys) in HOTKEYS {
+        card(ui, title, |ui| {
+            for (i, target) in keys.iter().enumerate() {
+                if i > 0 {
+                    divider(ui);
+                }
+                hotkey_row(ui, state, *target);
             }
-            hotkey_row(ui, state, target);
-        }
-    });
+        });
+    }
 }
 
 /// One shortcut: what it does and the key, click to change.
@@ -459,4 +467,16 @@ pub(super) fn hotkey_row(ui: &mut Ui, state: &mut RewarpUiState, target: Hotkey)
             state.settings.rebind = (!rebinding).then_some(target);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_hotkey_can_be_changed_once() {
+        for key in Hotkey::ALL.into_iter().filter(|k| *k != Hotkey::PushToTalk) {
+            assert_eq!(HOTKEYS.iter().flat_map(|(_, keys)| keys.iter()).filter(|k| **k == key).count(), 1);
+        }
+    }
 }

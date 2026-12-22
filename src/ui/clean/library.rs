@@ -27,9 +27,7 @@ mod toolbar;
 
 pub(in crate::ui) use {card::*, details::*, folders_row::*, list::*, menus::*, toolbar::*};
 
-pub(super) const CARD_GAP: f32 = 16.0;
-/// Height of the info panel under a card's thumbnail (title + one line).
-pub(super) const INFO_H: f32 = 68.0;
+pub(super) use super::tile::{GAP as CARD_GAP, INFO_H};
 pub(super) const TILE_W: f32 = 196.0;
 pub(super) const TILE_H: f32 = 56.0;
 
@@ -154,13 +152,9 @@ pub(super) fn clip_grid(
 ) {
     let list = &list[..one_row.map_or(list.len(), |l| l.min(list.len()))];
     let avail = ui.available_width();
-    // 4 per row (8 in compact), fewer only when the window is too narrow.
-    let wanted = if state.clean.compact { 8 } else { 4 };
-    let min_card = if state.clean.compact { 120.0 } else { 200.0 };
-    let fit = ((avail + CARD_GAP) / (min_card + CARD_GAP)).floor().max(2.0) as usize;
-    let cols = one_row.unwrap_or(wanted.min(fit));
+    let cols = one_row.unwrap_or_else(|| super::tile::columns(avail, state.clean.compact).0);
     let card_w = (avail - CARD_GAP * (cols - 1) as f32) / cols as f32;
-    let thumb_h = (card_w * 9.0 / 16.0).round();
+    let thumb_h = super::tile::picture_height(card_w);
     let row_h = thumb_h + INFO_H + CARD_GAP;
     let rows = list.len().div_ceil(cols);
 

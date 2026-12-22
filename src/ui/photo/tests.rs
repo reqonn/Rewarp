@@ -55,7 +55,7 @@ impl Run {
     fn place(&mut self) -> Rect {
         let e = self.editor();
         let all = Rect::from_min_size(Pos2::ZERO, SCREEN);
-        let room = bars::places(Rect::from_min_max(Pos2::new(0.0, TOP_H), all.max), false).stage.shrink(canvas::MARGIN);
+        let room = canvas::room(bars::places(Rect::from_min_max(Pos2::new(0.0, TOP_H), all.max)).stage);
         let (w, h) = e.h.now().size;
         let part = if e.tool == Tool::Crop { [0.0, 0.0, w as f32, h as f32] } else { e.h.now().visible() };
         canvas::Map::new(part, room, e.view, 1.0).rect
@@ -268,6 +268,7 @@ fn numbers_erasing_and_copies() {
     assert_eq!(run.editor().h.now().marks.len(), 4);
     run.key(Key::Z, Modifiers::COMMAND);
     run.editor().choose(Tool::Erase);
+    run.editor().eraser.whole = true;
     run.drag([0.1, 0.5], [0.6, 0.5]);
     assert_eq!(run.editor().h.now().marks.len(), 1, "only the last is left");
     run.key(Key::Z, Modifiers::COMMAND);
@@ -315,7 +316,7 @@ fn a_slider_that_is_pulled_over_the_picture_leaves_it_alone() {
     run.frame(vec![]);
     let before = run.place();
     // The first slider, then far to the left, over the picture.
-    let panel = bars::places(Rect::from_min_max(Pos2::new(0.0, TOP_H), Pos2::ZERO + SCREEN), false).panel;
+    let panel = bars::places(Rect::from_min_max(Pos2::new(0.0, TOP_H), Pos2::ZERO + SCREEN)).panel;
     let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
     let from = (0..40).map(|n| Pos2::new(panel.center().x + 20.0, panel.top() + 40.0 + n as f32 * 4.0)).find(|p| {
         run.frame(vec![Event::PointerMoved(*p)]);
@@ -414,39 +415,133 @@ fn the_picture_stays_in_the_middle_until_one_looks_closer() {
 }
 
 #[test]
-fn layers_are_taken_moved_and_removed() {
+fn what_is_drawn_lands_on_the_chosen_layer() {
+    let mut run = Run::new((1600, 900));
+    let order = |run: &mut Run| run.editor().h.now().marks.iter().map(|m| (m.sheet, m.kind)).collect::<Vec<_>>();
+    run.editor().choose(Tool::Draw(Kind::Pen));
+    run.drag([0.2, 0.2], [0.6, 0.6]);
+    run.editor().add_sheet();
+    assert_eq!(run.editor().sheet(), 2);
+    assert!(run.editor().h.now().sheets.len() == 2);
+    run.editor().choose(Tool::Draw(Kind::Marker));
+    run.drag([0.2, 0.6], [0.6, 0.2]);
+    // Below again: over the first line, under what is on the other layer.
+    run.editor().sheet = 1;
+    for kind in [Kind::Pen, Kind::Box, Kind::Number] {
+        run.editor().choose(Tool::Draw(kind));
+        run.drag([0.3, 0.2], [0.4, 0.7]);
+        run.frame(vec![]);
+        let e = run.editor();
+        assert!(e.above.is_none(), "{kind:?}");
+        let done = photo::finish(e.h.now(), &e.base);
+        let other = e.shown.enumerate_pixels().zip(done.pixels()).filter(|((_, _, a), b)| (0..4).any(|c| a.0[c].abs_diff(b.0[c]) > 2)).map(|((x, y, a), b)| (x, y, a.0, b.0)).collect::<Vec<_>>();
+        assert!(other.is_empty(), "{kind:?} {} {:?}", other.len(), &other[..other.len().min(5)]);
+        assert_eq!(e.sheet(), 1);
+    }
+    assert_eq!(order(&mut run), [(1, Kind::Pen), (1, Kind::Pen), (1, Kind::Box), (1, Kind::Number), (2, Kind::Marker)]);
+    // A layer that is hidden is neither seen nor taken in hand.
+    run.editor().settle();
+    run.editor().sel = None;
+    run.editor().h.change(|p| p.sheets[0].hidden = true);
+    run.frame(vec![]);
+    let e = run.editor();
+    assert_eq!((e.drawn.as_ref().unwrap().marks.len(), e.shown.get_pixel(320, 180).0), (1, [90, 90, 90, 255]));
+    assert!(e.h.now().mark_at([320.0, 180.0], 5.0).is_none());
+}
+
+#[test]
+fn layers_are_chosen_moved_and_removed() {
     let mut run = Run::new((1600, 900));
     let e = run.editor();
-    let marks = [Kind::Line, Kind::Box, Kind::Blur].map(|kind| e.new_mark(kind, vec![[100.0, 100.0], [500.0, 400.0]]));
-    let ids = marks.clone().map(|m| m.id);
-    e.h.change(|p| p.marks.extend(marks));
+    for sheet in 1..=3 {
+        if sheet > 1 {
+            e.add_sheet();
+        }
+        let mark = e.new_mark(Kind::Line, vec![[100.0, 100.0], [500.0, 400.0]]);
+        e.h.change(|p| p.add(mark));
+    }
     run.frame(vec![]);
-    let list = bars::places(Rect::from_min_max(Pos2::new(0.0, TOP_H), Pos2::ZERO + SCREEN), true).layers.expect("room for them");
-    let order = |run: &mut Run| run.editor().h.now().marks.iter().map(|m| m.id).collect::<Vec<_>>();
-    // Where the topmost one is.
+    let list = bars::places(Rect::from_min_max(Pos2::new(0.0, TOP_H), Pos2::ZERO + SCREEN)).layers.expect("room for them");
+    let order = |run: &mut Run| run.editor().h.now().marks.iter().map(|m| m.sheet).collect::<Vec<_>>();
     let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
-    let first = (30..70).map(|y| list.min + Vec2::new(60.0, y as f32)).find(|p| {
+    run.editor().sheet = 1;
+    // Where the topmost one is.
+    let first = (30..90).map(|y| list.min + Vec2::new(130.0, y as f32)).find(|p| {
         run.frame(vec![Event::PointerMoved(*p)]);
         run.frame(vec![button(*p, true)]);
         run.frame(vec![button(*p, false)]);
-        run.editor().sel == Some(ids[2])
+        run.editor().sheet() == 3
     });
     let first = first.expect("a row");
-    assert_eq!(run.editor().tool, Tool::Move);
+    assert_eq!(run.editor().tool, Tool::Draw(Kind::Pen), "one goes on drawing");
     // Down below all others.
     run.frame(vec![button(first, true)]);
     for n in 1..=8 {
-        run.frame(vec![Event::PointerMoved(first + Vec2::new(0.0, n as f32 * 11.0))]);
+        run.frame(vec![Event::PointerMoved(first + Vec2::new(0.0, n as f32 * 17.0))]);
     }
-    run.frame(vec![button(first + Vec2::new(0.0, 88.0), false)]);
-    assert_eq!(order(&mut run), [ids[2], ids[0], ids[1]]);
+    run.frame(vec![button(first + Vec2::new(0.0, 136.0), false)]);
+    assert_eq!(order(&mut run), [3, 1, 2]);
     let e = run.editor();
-    assert!(e.shown == rewarp::photo::finish(e.h.now(), &e.base));
-    // The bin at the end of the row.
+    assert!(e.shown == photo::finish(e.h.now(), &e.base));
+    // The bin at the end of the topmost row.
     let bin = Pos2::new(list.right() - 26.0, first.y + 14.0);
     run.frame(vec![Event::PointerMoved(bin)]);
     run.frame(vec![]);
     run.frame(vec![button(bin, true)]);
     run.frame(vec![button(bin, false)]);
-    assert_eq!(order(&mut run), [ids[2], ids[0]]);
+    assert_eq!(order(&mut run), [3, 1]);
+    // An empty one more is nothing to save.
+    let before = run.editor().h.now().clone();
+    run.editor().add_sheet();
+    assert!(run.editor().h.now().looks_like(&before));
+}
+
+#[test]
+fn the_eraser_only_takes_what_it_goes_over() {
+    let mut run = Run::new((1600, 900));
+    run.editor().choose(Tool::Draw(Kind::Line));
+    run.drag([0.1, 0.5], [0.9, 0.5]);
+    run.editor().add_sheet();
+    run.editor().choose(Tool::Draw(Kind::Line));
+    run.drag([0.1, 0.6], [0.9, 0.6]);
+    run.editor().sheet = 1;
+    run.editor().choose(Tool::Erase);
+    let red = |run: &mut Run, x: u32, y: u32| run.editor().shown.get_pixel(x, y).0 != [90, 90, 90, 255];
+    run.drag([0.5, 0.4], [0.5, 0.7]);
+    let e = run.editor();
+    assert!(e.rubber.is_none() && e.shown == photo::finish(e.h.now(), &e.base));
+    assert!(!red(&mut run, 800, 450) && red(&mut run, 400, 450) && red(&mut run, 1200, 450));
+    assert!(red(&mut run, 800, 540), "another layer is left alone");
+    // Moved, the gap goes along.
+    run.editor().choose(Tool::Move);
+    run.drag([0.3, 0.5], [0.3, 0.3]);
+    assert!(!red(&mut run, 800, 270) && red(&mut run, 400, 270));
+    run.key(Key::Z, Modifiers::COMMAND);
+    run.key(Key::Z, Modifiers::COMMAND);
+    assert!(red(&mut run, 800, 450), "one stroke is one step");
+    // All of it rubbed out is all of it gone.
+    run.editor().choose(Tool::Erase);
+    run.drag([0.05, 0.5], [0.95, 0.5]);
+    assert_eq!(run.editor().h.now().marks.len(), 1);
+    // Where nothing is, nothing happens.
+    let before = run.editor().h.now().clone();
+    run.drag([0.2, 0.1], [0.3, 0.1]);
+    assert!(run.editor().h.now() == &before);
+    let e = run.editor();
+    assert!(e.shown == photo::finish(e.h.now(), &e.base));
+}
+
+#[test]
+fn the_zoom_bar_does_not_draw() {
+    let mut run = Run::new((1600, 900));
+    let stage = bars::places(Rect::from_min_max(Pos2::new(0.0, TOP_H), Pos2::ZERO + SCREEN)).stage;
+    let plus = zoom::place(stage).right_center() - Vec2::new(18.0, 0.0);
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let before = run.editor().view.percent();
+    run.frame(vec![Event::PointerMoved(plus)]);
+    run.frame(vec![button(plus, true)]);
+    run.frame(vec![button(plus, false)]);
+    run.frame(vec![]);
+    let e = run.editor();
+    assert!(e.view.percent() > before * 1.2 && e.h.now().marks.is_empty() && e.live.is_none());
 }

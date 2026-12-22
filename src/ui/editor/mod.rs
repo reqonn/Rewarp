@@ -7,7 +7,6 @@ use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
 use egui::{Id, Key, Modifiers, Pos2, Rect, Rounding, Sense, Ui};
-use rewarp::editor::model::MIN_LEN;
 use rewarp::editor::{History, Media, Part, Preview, Project, TitleStyle};
 use rewarp::library::ClipRecord;
 use rewarp::ui_kit::theme::{color, radius};
@@ -15,8 +14,10 @@ use rewarp::ui_kit::theme::{color, radius};
 use crate::state::RewarpUiState;
 
 mod clips;
+mod crop;
 mod drafts;
 mod group;
+mod hidden;
 mod inspect;
 mod lanes;
 mod library;
@@ -28,6 +29,7 @@ mod save;
 mod stage;
 mod strips;
 mod timeline;
+mod split;
 mod tools;
 mod top;
 
@@ -104,7 +106,11 @@ pub(crate) struct Editor {
     /// To draw on the video, or to change this drawing.
     draw: Option<Option<u64>>,
     /// The marks of drawings made since the editor was opened, by their file.
-    drawings: HashMap<String, Vec<rewarp::photo::Mark>>,
+    drawings: HashMap<String, rewarp::photo::Photo>,
+    /// Areas that hide something, as they look now.
+    hidden: HashMap<u64, egui::TextureHandle>,
+    /// A clip that is being cut to a piece of its picture.
+    cropping: Option<crop::Cropping>,
     /// The box on the picture being moved, as it was.
     grab: Option<stage::Grab>,
     prefs: drafts::Prefs,
@@ -198,6 +204,8 @@ impl Editor {
             edit_picture: None,
             draw: None,
             drawings: HashMap::new(),
+            hidden: HashMap::new(),
+            cropping: None,
             grab: None,
             kept: prefs.clone(),
             prefs,
@@ -210,39 +218,6 @@ impl Editor {
     fn target(&self) -> Option<u64> {
         let p = self.h.now();
         self.sel.or_else(|| p.bottom_at(self.preview.pos()).map(|(q, _)| q.id))
-    }
-
-    fn split(&mut self) {
-        let (t, id) = (self.preview.pos(), self.cuttable());
-        if let Some(id) = id.and_then(|id| self.h.edit("split", |p| p.split_one(id, t))) {
-            self.sel = Some(id);
-        }
-        self.h.settle();
-    }
-
-    /// What the scissors work on: the selected part or sound if the playhead
-    /// is inside it, else the part of the main track.
-    fn cuttable(&self) -> Option<u64> {
-        let (p, t) = (self.h.now(), self.preview.pos());
-        let inside = |at: f64, len: f64| t - at >= MIN_LEN && at + len - t >= MIN_LEN;
-        let picked = self.sel.filter(|id| {
-            let part = p.any(*id).zip(p.begins(*id)).map(|(q, at)| (at, q.len()));
-            part.or_else(|| p.music.iter().find(|m| m.id == *id).map(|m| (m.at, m.secs))).is_some_and(|(at, len)| inside(at, len))
-        });
-        picked.or_else(|| p.part_at(t).filter(|(i, at)| inside(*at, p.parts[*i].len())).map(|(i, _)| p.parts[i].id))
-    }
-
-    fn trim(&mut self, left: bool) {
-        let (t, id) = (self.preview.pos(), self.cuttable());
-        // Only the main track closes up.
-        let at = self.h.now().part_at(t).filter(|(i, _)| Some(self.h.now().parts[*i].id) == id).map(|p| p.1);
-        if self.h.edit("trim", |p| p.trim_to(t, left, id)) {
-            if let (true, Some(at)) = (left, at) {
-                self.sync(false);
-                self.preview.seek(at);
-            }
-        }
-        self.h.settle();
     }
 
     /// The sound track that is selected instead of the whole clip.
@@ -301,11 +276,6 @@ impl Editor {
         self.target().is_some()
     }
 
-    /// The playhead is inside a part, not at its very edge.
-    fn can_split(&self) -> bool {
-        self.cuttable().is_some()
-    }
-
     fn open_picker(&mut self) {
         self.preview.pause();
         self.picker = Some(Picker::default());
@@ -313,6 +283,12 @@ impl Editor {
 
     /// Silences a part or a sound, or lets it be heard again.
     fn mute(&mut self) {
+        if self.has_several() {
+            let ids = self.all_picked();
+            self.h.edit("mute", |p| p.mute_all(&ids));
+            self.h.settle();
+            return;
+        }
         let Some(id) = self.target() else { return };
         let flip = |v: &mut f32| *v = if *v > 0.0 { 0.0 } else { 1.0 };
         let sound = self.sound();
@@ -539,6 +515,14 @@ impl Editor {
             return false;
         }
         let hit = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
+        if self.cropping.is_some() {
+            if hit(Modifiers::NONE, Key::Enter) {
+                self.end_crop(true);
+            } else if hit(Modifiers::NONE, Key::Escape) {
+                self.end_crop(false);
+            }
+            return false;
+        }
         let (none, ctrl, shift) = (Modifiers::NONE, Modifiers::COMMAND, Modifiers::SHIFT);
         let frame = 1.0 / f64::from(self.h.now().top_fps());
         if hit(ctrl | shift, Key::Z) || hit(ctrl, Key::Y) {
@@ -781,7 +765,11 @@ fn layout(ui: &mut Ui, e: &mut Editor, state: &mut RewarpUiState, all: Rect) -> 
         inspect::render(ui, e, side);
     }
     let middle = cut(left, y0, side.left() - GAP, y1);
-    stage::render(ui, e, middle);
+    if e.cropped().is_some() {
+        crop::show(ui, e, middle);
+    } else {
+        stage::render(ui, e, middle);
+    }
 
     // The buttons and the tracks are two things.
     let bar = below.with_max_y(below.top() + tools::H);

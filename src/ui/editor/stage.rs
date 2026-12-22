@@ -7,6 +7,7 @@ use rewarp::editor::model::ZOOM;
 use rewarp::editor::{soften, titles, Edges, Part, Project, Title, BLUR_CALM, BLUR_LIGHT, BLUR_MOST, BLUR_W, MAIN};
 use rewarp::ui_kit::theme::color;
 
+use super::hidden::Below;
 use super::Editor;
 
 /// Room around the picture, so its handles can be reached.
@@ -52,14 +53,14 @@ pub(super) struct Grab {
 
 /// A turned box: the point it turns around, its sides from there, degrees.
 #[derive(Clone, Copy)]
-struct Frame {
+pub(super) struct Frame {
     at: Pos2,
-    sides: Rect,
+    pub(super) sides: Rect,
     turn: f32,
 }
 
 impl Frame {
-    fn point(&self, v: Vec2) -> Pos2 {
+    pub(super) fn point(&self, v: Vec2) -> Pos2 {
         self.at + egui::emath::Rot2::from_angle(self.turn.to_radians()) * v
     }
     fn corners(&self) -> [Pos2; 4] {
@@ -67,10 +68,14 @@ impl Frame {
         [s.left_top(), s.right_top(), s.right_bottom(), s.left_bottom()].map(|p| self.point(p.to_vec2()))
     }
     fn holds(&self, p: Pos2) -> bool {
-        let v = egui::emath::Rot2::from_angle(-self.turn.to_radians()) * (p - self.at);
-        self.sides.contains(v.to_pos2())
+        self.share(p).is_some()
     }
-    fn mesh(&self, tex: &TextureHandle, uv: Rect, tint: Color32) -> Mesh {
+    /// Where in it a point is, from 0 to 1 along its sides.
+    pub(super) fn share(&self, p: Pos2) -> Option<Vec2> {
+        let v = egui::emath::Rot2::from_angle(-self.turn.to_radians()) * (p - self.at);
+        self.sides.contains(v.to_pos2()).then(|| (v.to_pos2() - self.sides.min) / self.sides.size())
+    }
+    pub(super) fn mesh(&self, tex: &TextureHandle, uv: Rect, tint: Color32) -> Mesh {
         let mut m = Mesh::with_texture(tex.id());
         let uv = [uv.left_top(), uv.right_top(), uv.right_bottom(), uv.left_bottom()];
         m.vertices.extend(self.corners().into_iter().zip(uv).map(|(pos, uv)| egui::epaint::Vertex {
@@ -83,7 +88,7 @@ impl Frame {
     }
 }
 
-const WHOLE: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(1.0, 1.0) };
+pub(super) const WHOLE: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(1.0, 1.0) };
 
 pub(super) fn render(ui: &mut Ui, e: &mut Editor, r: Rect) {
     let area = r.shrink2(ROOM);
@@ -135,7 +140,7 @@ fn take_picture(ui: &Ui, e: &mut Editor, shape: f32) {
 }
 
 /// Where the preview puts the pictures of a part.
-fn slot_of(p: &Project, part: &Part) -> u64 {
+pub(super) fn slot_of(p: &Project, part: &Part) -> u64 {
     if p.layer(part.id).is_some() { part.id } else { MAIN }
 }
 
@@ -147,7 +152,7 @@ fn follow(ctx: &egui::Context, e: &mut Editor, img: &ColorImage, shape: f32) {
     }
     let Some((part, _)) = e.h.now().bottom_at(e.preview.pos()) else { return };
     let of = (part.id, shape);
-    let (new, w, h) = tiny(img, shape);
+    let (new, w, h) = tiny(img, piece(part), shape);
     let calm = e.preview.playing() && e.soft.as_ref().is_some_and(|s| s.of == of && s.dots.len() == new.len());
     let dots = match e.soft.take() {
         Some(mut s) => {
@@ -181,9 +186,12 @@ fn picture_of(dots: &[[f32; 3]], w: usize, h: usize) -> ColorImage {
 
 /// The middle of a picture in the frame's shape, small, dark and blurred, like
 /// the background of the finished video.
-fn tiny(img: &ColorImage, shape: f32) -> (Vec<[f32; 3]>, usize, usize) {
+fn tiny(img: &ColorImage, piece: Rect, shape: f32) -> (Vec<[f32; 3]>, usize, usize) {
     const N: usize = 4;
-    let (w, h) = (img.size[0], img.size[1]);
+    let [all_w, all_h] = img.size;
+    let part = |share: f32, all: usize| (share * all as f32) as usize;
+    let (left, top) = (part(piece.left(), all_w), part(piece.top(), all_h));
+    let (w, h) = (part(piece.width(), all_w).max(1), part(piece.height(), all_h).max(1));
     let th = ((BLUR_W as f32 / shape) as usize).clamp(4, BLUR_MOST);
     let (cw, ch) = if w as f32 > h as f32 * shape { ((h as f32 * shape) as usize, h) } else { (w, (w as f32 / shape) as usize) };
     let (cx, cy) = (w.saturating_sub(cw) / 2, h.saturating_sub(ch) / 2);
@@ -193,7 +201,7 @@ fn tiny(img: &ColorImage, shape: f32) -> (Vec<[f32; 3]>, usize, usize) {
         for k in 0..N * N {
             let x = cx + ((i % BLUR_W) * N + k % N) * cw / (BLUR_W * N);
             let y = cy + ((i / BLUR_W) * N + k / N) * ch / (th * N);
-            let p = img.pixels[y.min(h - 1) * w + x.min(w - 1)];
+            let p = img.pixels[(top + y.min(h - 1)).min(all_h - 1) * all_w + (left + x.min(w - 1)).min(all_w - 1)];
             sum = [sum[0] + u32::from(p.r()), sum[1] + u32::from(p.g()), sum[2] + u32::from(p.b())];
         }
         *o = sum.map(|v| v as f32 / (N * N) as f32 * BLUR_LIGHT);
@@ -206,7 +214,13 @@ fn inside(canvas: Rect, part: [f32; 4]) -> Rect {
     Rect::from_min_size(canvas.min + Vec2::new(part[0], part[1]) * canvas.size(), Vec2::new(part[2], part[3]) * canvas.size())
 }
 
-/// The whole picture of a part as a box on screen.
+/// The piece of its picture a part shows.
+fn piece(part: &Part) -> Rect {
+    let [x, y, w, h] = part.piece();
+    Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h))
+}
+
+/// What shows of a part as a box on screen.
 fn picture_frame(p: &Project, part: &Part, canvas: Rect, shape: f32) -> Frame {
     let r = inside(canvas, p.whole(part, shape));
     Frame { at: r.center(), sides: Rect::from_center_size(Pos2::ZERO, r.size()), turn: part.turn }
@@ -250,10 +264,27 @@ fn paint(ui: &mut Ui, e: &mut Editor, canvas: Rect, room: Vec2, shape: f32) {
             p.rect_filled(canvas, Rounding::ZERO, Color32::from_black_alpha(((1.0 - level) * 255.0) as u8));
         }
     }
-    for l in project.layers_at(t).into_iter().filter(|l| bottom.is_none_or(|b| b.0.id != l.part.id)) {
+    // Only what is hidden needs to know what lies below it.
+    let layers = project.layers_at(t);
+    let mut below: Vec<Below> = Vec::new();
+    let hides = layers.iter().any(|l| l.part.hides.is_some());
+    e.hidden.retain(|id, _| layers.iter().any(|l| l.part.id == *id));
+    if let Some((part, at)) = bottom.filter(|_| hides) {
+        below.extend(lies_below(ui.ctx(), e, &project, part, part.level((t - at).max(0.0)), canvas, shape));
+    }
+    for l in layers.into_iter().filter(|l| bottom.is_none_or(|b| b.0.id != l.part.id)) {
+        let level = l.part.level(t - l.at);
+        if let Some(how) = &l.part.hides {
+            let frame = picture_frame(&project, &l.part, canvas, shape);
+            super::hidden::paint(ui, e, &p, &l.part, how, &frame, canvas.height(), level, &below);
+            continue;
+        }
+        if hides {
+            below.extend(lies_below(ui.ctx(), e, &project, &l.part, level, canvas, shape));
+        }
         if let Some(tex) = texture(ui.ctx(), e, &project, &l.part, l.part.id) {
-            let tint = Color32::WHITE.gamma_multiply(l.part.level(t - l.at));
-            p.add(picture_frame(&project, &l.part, canvas, shape).mesh(&tex, WHOLE, tint));
+            let tint = Color32::WHITE.gamma_multiply(level);
+            p.add(picture_frame(&project, &l.part, canvas, shape).mesh(&tex, piece(&l.part), tint));
         }
     }
     let px = (canvas.height() * ppp).round() as u32;
@@ -292,8 +323,15 @@ fn paint(ui: &mut Ui, e: &mut Editor, canvas: Rect, room: Vec2, shape: f32) {
     }
 }
 
+/// The dots of a part as it is now, for what hides it.
+fn lies_below(ctx: &egui::Context, e: &mut Editor, p: &Project, part: &Part, level: f32, canvas: Rect, shape: f32) -> Option<Below> {
+    let m = &p.media[part.media];
+    let img = if m.still { e.strips.still_in(ctx, &m.path, &part.look)?.1 } else { e.pictures.get(&slot_of(p, part))?.clone() };
+    Some(Below { img, frame: picture_frame(p, part, canvas, shape), piece: piece(part), level })
+}
+
 /// The picture of a part as it is now, if it has arrived.
-fn texture(ctx: &egui::Context, e: &mut Editor, p: &Project, part: &Part, slot: u64) -> Option<TextureHandle> {
+pub(super) fn texture(ctx: &egui::Context, e: &mut Editor, p: &Project, part: &Part, slot: u64) -> Option<TextureHandle> {
     let m = &p.media[part.media];
     if m.still {
         return e.strips.still_in(ctx, &m.path, &part.look).map(|s| s.0);
@@ -318,7 +356,7 @@ fn main_picture(ui: &Ui, e: &mut Editor, painter: &egui::Painter, p: &Project, p
     if let Some(s) = e.soft.as_ref().filter(|_| p.edges == Edges::Blur && gaps) {
         painter.image(s.tex.id(), canvas, WHOLE, Color32::WHITE);
     }
-    painter.add(picture_frame(p, part, canvas, shape).mesh(&tex, WHOLE, Color32::WHITE));
+    painter.add(picture_frame(p, part, canvas, shape).mesh(&tex, piece(part), Color32::WHITE));
 }
 
 fn shows(t: &Title, at: f64) -> bool {

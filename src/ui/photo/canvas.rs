@@ -1,10 +1,10 @@
 //! The picture on the stage and everything the pointer does on it.
 
 use egui::{Align2, Color32, CursorIcon, Id, PointerButton, Pos2, Rect, Sense, Stroke, Ui, Vec2};
-use rewarp::photo::{Area, Ink, Kind, Mark, Photo, Point};
+use rewarp::photo::{Area, Ink, Kind, Mark, Point};
 use rewarp::ui_kit::theme::{color, text};
 
-use super::{held, rgb, width_of, PhotoEditor, Tool};
+use super::{erase, held, rgb, width_of, zoom, PhotoEditor, Tool};
 use crate::ui::tr_ui;
 
 /// Around the picture.
@@ -13,7 +13,7 @@ pub(super) const MARGIN: f32 = 24.0;
 
 /// How closely one looks, and where.
 #[derive(Clone, Copy)]
-pub(super) struct View {
+pub(in crate::ui) struct View {
     /// 1 shows all of it.
     zoom: f32,
     pan: Vec2,
@@ -53,16 +53,16 @@ impl Default for View {
 
 /// Between places in the picture and on screen.
 #[derive(Clone, Copy)]
-pub(super) struct Map {
+pub(in crate::ui) struct Map {
     /// The visible part on screen, with the room around it.
-    pub(super) rect: Rect,
+    pub(in crate::ui) rect: Rect,
     from: Pos2,
     pub(super) scale: f32,
 }
 
 impl Map {
     /// `part` of the picture as large as fits into `room`, but not blown up.
-    pub(super) fn new(part: Area, room: Rect, view: View, ppp: f32) -> Self {
+    pub(in crate::ui) fn new(part: Area, room: Rect, view: View, ppp: f32) -> Self {
         let size = Vec2::new((part[2] - part[0]).max(1.0), (part[3] - part[1]).max(1.0));
         let fits = (room.width() / size.x).min(room.height() / size.y);
         // Never blown up by itself: that only makes it blurry.
@@ -88,16 +88,22 @@ impl Map {
     }
 }
 
+/// Where all of the picture fits in.
+pub(super) fn room(stage: Rect) -> Rect {
+    let r = stage.shrink(MARGIN);
+    r.with_max_y(r.bottom() - zoom::ROOM)
+}
+
 pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor, stage: Rect) {
     let Some(texture) = e.texture.clone() else {
         ui.painter().text(stage.center(), Align2::CENTER_CENTER, tr_ui("Loading..."), text::body(), color::TEXT_DIM);
         return;
     };
-    let room = stage.shrink(MARGIN);
+    let room = room(stage);
     let size = [e.h.now().size.0 as f32, e.h.now().size.1 as f32];
     let part = if e.tool == Tool::Crop { [0.0, 0.0, size[0], size[1]] } else { e.h.now().visible() };
     let resp = ui.interact(stage, Id::new("photo_stage"), Sense::click_and_drag());
-    let over = resp.contains_pointer();
+    let over = resp.contains_pointer() && !ui.rect_contains_pointer(zoom::place(stage));
     look_closer(ui, e, room, part, over);
     let ppp = ui.ctx().pixels_per_point();
     e.view.fit = Map::new(part, room, View::default(), ppp).scale * ppp;
@@ -145,7 +151,7 @@ pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor, stage: Rect) {
             let twice = over && resp.double_clicked();
             moving(ui, e, map, at.filter(|_| pressed), at.filter(|_| held), over, twice);
         }
-        Tool::Erase => erasing(ui, e, map, at.filter(|_| held), over),
+        Tool::Erase => erase::erasing(ui, e, map, at.filter(|_| pressed), at.filter(|_| held), over),
         Tool::Draw(kind @ (Kind::Number | Kind::Emoji)) => stamping(ui, e, map, kind, at.filter(|_| pressed), at.filter(|_| held), over),
         Tool::Draw(Kind::Text) => writing(ui, e, map, at.filter(|_| pressed), over),
         Tool::Draw(kind) => drawing(ui, e, map, kind, at.filter(|_| pressed), at.filter(|_| held), square, over),
@@ -156,6 +162,7 @@ pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor, stage: Rect) {
     if let Some(live) = &e.live {
         paint_tail(&on_picture, map, live, &e.tail, at.filter(|_| held));
     }
+    held::paint_above(&on_picture, e, map);
     if let Some(mark) = e.selected().filter(|_| e.tool != Tool::Crop && e.live.is_none()) {
         paint_selected(&painter, map, mark, e.h.now().size);
     }
@@ -214,8 +221,13 @@ fn paint_selected(p: &egui::Painter, map: Map, mark: &Mark, size: (u32, u32)) {
 
 /// Pen, marker and eraser show how thick they are.
 fn tip_of_the_tool(ui: &Ui, e: &PhotoEditor, p: &egui::Painter, map: Map, pointer: Option<Pos2>) {
-    let (Some(at), Tool::Draw(kind @ (Kind::Pen | Kind::Marker))) = (pointer, e.tool) else { return };
-    let r = width_of(kind, e.style(kind).thick, e.long_side()) * map.scale / 2.0;
+    let wide = match e.tool {
+        Tool::Draw(kind @ (Kind::Pen | Kind::Marker)) => width_of(kind, e.style(kind).thick, e.long_side()),
+        Tool::Erase if !e.eraser.whole => e.eraser_width(),
+        _ => return,
+    };
+    let Some(at) = pointer else { return };
+    let r = wide * map.scale / 2.0;
     if r < 3.0 {
         return;
     }
@@ -290,7 +302,7 @@ fn stretching(ui: &Ui, e: &mut PhotoEditor, map: Map, pressed: Option<Pos2>, hel
     if let Some(pull) = pressed.and_then(near) {
         e.stretch = Some((pull, e.h.now().clone()));
     }
-    if let Some((pull, was)) = e.stretch.as_ref().map(|(pull, before)| (*pull, e.sel.and_then(|id| width_in(before, id)))) {
+    if let Some((pull, was)) = e.stretch.as_ref().map(|(pull, before)| (*pull, before.marks.iter().find(|m| Some(m.id) == e.sel).cloned())) {
         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         if let (Some(p), Some(id)) = (held, e.sel) {
             let kind = e.selected().map_or(Kind::Line, |m| m.kind);
@@ -305,11 +317,14 @@ fn stretching(ui: &Ui, e: &mut PhotoEditor, map: Map, pressed: Option<Pos2>, hel
                     Pull::Size { middle, from } => {
                         let stays = if shift { middle } else { [middle[0] * 2.0 - from[0], middle[1] * 2.0 - from[1]] };
                         let far = |p: Point| (p[0] - stays[0]).hypot(p[1] - stays[1]);
-                        let was = was.unwrap_or(mark.width).max(1.0);
+                        let was = was.as_ref().map_or(mark.width, |m| m.width).max(1.0);
                         mark.width = (was * far(p) / far(from).max(1.0)).clamp(8.0_f32.min(long), long * 2.0);
                         let by = mark.width / was;
                         mark.points = vec![[0, 1].map(|i| stays[i] + (middle[i] - stays[i]) * by)];
                     }
+                }
+                if let Some(was) = &was {
+                    mark.take_rubs(was);
                 }
             });
         } else if let Some((_, before)) = e.stretch.take() {
@@ -322,10 +337,6 @@ fn stretching(ui: &Ui, e: &mut PhotoEditor, map: Map, pressed: Option<Pos2>, hel
         ui.ctx().set_cursor_icon(CursorIcon::Grab);
     }
     hot
-}
-
-fn width_in(photo: &Photo, id: u64) -> Option<f32> {
-    photo.marks.iter().find(|m| m.id == id).map(|m| m.width)
 }
 
 /// Takes a colour from the picture, which is shown beside the pointer.
@@ -361,26 +372,6 @@ fn pick(ui: &Ui, e: &mut PhotoEditor, painter: &egui::Painter, pointer: Option<P
     }
 }
 
-/// Everything the pointer goes over disappears; all of it is one step.
-fn erasing(ui: &Ui, e: &mut PhotoEditor, map: Map, held: Option<Point>, over: bool) {
-    if over {
-        ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
-    }
-    let Some(p) = held else { return };
-    // All the way since the last picture of the screen: a quick hand would
-    // otherwise jump over things.
-    let (by, just) = ui.input(|i| (i.pointer.delta(), i.pointer.primary_pressed()));
-    let by = if just { Vec2::ZERO } else { by };
-    let steps = (by.length() / 4.0).ceil().max(1.0) as usize;
-    for n in 0..=steps {
-        let back = by * (n as f32 / steps as f32) / map.scale;
-        while let Some(id) = e.h.now().mark_at([p[0] - back.x, p[1] - back.y], 6.0 / map.scale) {
-            e.sel = None;
-            e.tune(|photo| photo.marks.retain(|m| m.id != id));
-        }
-    }
-}
-
 /// A click puts down the next number or an emoji; it can be dragged into place
 /// at once.
 fn stamping(ui: &Ui, e: &mut PhotoEditor, map: Map, kind: Kind, pressed: Option<Point>, held: Option<Point>, over: bool) {
@@ -390,7 +381,7 @@ fn stamping(ui: &Ui, e: &mut PhotoEditor, map: Map, kind: Kind, pressed: Option<
         let before = e.h.now().clone();
         let mark = e.new_mark(kind, vec![p]);
         e.sel = Some(mark.id);
-        e.h.adjust(|photo| photo.marks.push(mark));
+        e.h.adjust(|photo| photo.add(mark));
         e.grab = Some((p, before));
         return;
     }
@@ -439,7 +430,7 @@ fn drawing(ui: &Ui, e: &mut PhotoEditor, map: Map, kind: Kind, pressed: Option<P
     if !live.is_nothing() {
         // Selected, so it can be pulled into shape right away.
         e.sel = kind.has_two_points().then_some(live.id);
-        e.h.change(|p| p.marks.push(live));
+        e.h.change(|p| p.add(live));
     } else if let Some(id) = e.h.now().mark_at(live.points[0], 6.0 / map.scale) {
         // A click on something that is there already is for that.
         e.sel = Some(id);
@@ -482,7 +473,7 @@ fn writing(ui: &Ui, e: &mut PhotoEditor, map: Map, pressed: Option<Point>, over:
     let id = {
         let mark = e.new_mark(Kind::Text, vec![p]);
         let id = mark.id;
-        e.h.adjust(|photo| photo.marks.push(mark));
+        e.h.adjust(|photo| photo.add(mark));
         id
     };
     e.sel = Some(id);

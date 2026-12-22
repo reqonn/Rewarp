@@ -369,3 +369,51 @@ fn how_fast() {
         timed(&format!("{cover:?}"), &mut || drop(covered(&base, &m)));
     }
 }
+
+#[test]
+fn what_was_rubbed_out_goes_along() {
+    let base = RgbaImage::from_pixel(200, 100, GREY);
+    let mut photo = Photo::new((200, 100));
+    photo.add(mark(Kind::Line, &[[20.0, 50.0], [180.0, 50.0]], 8.0));
+    let rub = Rub { points: vec![[100.0, 20.0], [100.0, 80.0]], width: 20.0 };
+    assert!(photo.rub(FIRST, &rub));
+    assert!(!photo.rub(FIRST, &Rub { points: vec![[100.0, 5.0]], width: 6.0 }), "nothing there");
+    let gone = |photo: &Photo, x: u32, y: u32| finish(photo, &base).get_pixel(x, y) == &GREY;
+    assert!(gone(&photo, 100, 50) && !gone(&photo, 60, 50) && photo.mark_at([100.0, 50.0], 2.0).is_none());
+    // Only on nothing it shows whether anything is left.
+    assert_eq!(drawing(&photo).get_pixel(100, 50).0[3], 0);
+    // Upright, half as long: the gap is in its middle again.
+    let was = photo.marks[0].clone();
+    photo.marks[0].points = vec![[50.0, 10.0], [50.0, 90.0]];
+    photo.marks[0].take_rubs(&was);
+    assert!(gone(&photo, 50, 50) && !gone(&photo, 50, 20) && !gone(&photo, 50, 80));
+    photo.turn();
+    assert!(gone(&photo, 50, 50) && !gone(&photo, 80, 50));
+    // A new one over it is whole.
+    photo.add(Mark { id: 9, ..mark(Kind::Line, &[[10.0, 50.0], [90.0, 50.0]], 8.0) });
+    assert!(!gone(&photo, 50, 50));
+    // All of the first one.
+    assert!(photo.rub(FIRST, &Rub { points: vec![[0.0, 50.0], [100.0, 50.0]], width: 60.0 }));
+    assert!(photo.marks.is_empty());
+}
+
+#[test]
+fn layers_keep_their_order() {
+    let mut photo = Photo::new((200, 100));
+    let line = |id: u64, sheet: u32| Mark { id, sheet, ..mark(Kind::Line, &[[20.0, 50.0], [180.0, 50.0]], 8.0) };
+    assert_eq!((photo.new_sheet(FIRST), photo.new_sheet(FIRST)), (2, 3));
+    [line(1, 2), line(2, 1), line(3, 3), line(4, 1)].into_iter().for_each(|m| photo.add(m));
+    let order = |p: &Photo| p.marks.iter().map(|m| m.id).collect::<Vec<_>>();
+    assert_eq!(order(&photo), [2, 4, 3, 1], "3 was put right above 1");
+    photo.put(2, true);
+    assert_eq!(order(&photo), [4, 2, 3, 1], "only within its layer");
+    photo.move_sheet(1, 3);
+    assert_eq!(order(&photo), [3, 1, 4, 2]);
+    photo.to_sheet(4, 3);
+    assert_eq!(order(&photo), [3, 4, 1, 2]);
+    photo.remove_sheet(3);
+    assert_eq!((order(&photo), photo.sheets.len()), (vec![1, 2], 2));
+    photo.remove_sheet(1);
+    photo.remove_sheet(2);
+    assert_eq!((photo.marks.len(), photo.sheets.len()), (0, 1), "one always stays");
+}

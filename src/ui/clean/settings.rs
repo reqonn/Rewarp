@@ -39,15 +39,13 @@ const GROUPS: [(&str, &[SettingsCategory]); 3] = [
         "Recording",
         &[
             SettingsCategory::Capture,
-            SettingsCategory::Clipping,
-            SettingsCategory::Screenshots,
-            SettingsCategory::Screen,
             SettingsCategory::Audio,
-            SettingsCategory::Hotkeys,
+            SettingsCategory::Screen,
+            SettingsCategory::Games,
         ],
     ),
-    ("Games", &[SettingsCategory::Games, SettingsCategory::Detection]),
-    ("App", &[SettingsCategory::Storage, SettingsCategory::General, SettingsCategory::About]),
+    ("Clips and screenshots", &[SettingsCategory::Clipping, SettingsCategory::Screenshots, SettingsCategory::Hotkeys]),
+    ("App", &[SettingsCategory::General, SettingsCategory::Storage, SettingsCategory::About]),
 ];
 
 /// Icon, title, one-line description, tabs and search keywords of a page.
@@ -81,7 +79,7 @@ fn meta(cat: SettingsCategory) -> PageMeta {
             icons::TRIM,
             "Clips",
             "How clips are made and played.",
-            &[],
+            &["Saving", "Automatic", "Playback"],
             "clipping length post tail replay buffer duration aspect stretch countdown bookmark player autoplay automatic auto kill kills highlight league legends counter strike cs2 dota ace",
         ),
         C::Screen => (
@@ -107,17 +105,10 @@ fn meta(cat: SettingsCategory) -> PageMeta {
         ),
         C::Games => (
             icons::GAMES,
-            "Game settings",
-            "Different settings for a single game.",
-            &[],
-            "game settings per game custom own length resolution frame rate",
-        ),
-        C::Detection => (
-            glyph::CROSSHAIR,
-            "Game detection",
-            "What counts as a game.",
-            &[],
-            "game detection custom ignored excluded exe executable app",
+            "Games",
+            "Which apps are games, and settings for single games.",
+            &["Detection", "Per game"],
+            "game settings per game custom own length resolution frame rate detection ignored excluded exe executable app",
         ),
         C::Storage => (
             icons::STORAGE,
@@ -350,20 +341,20 @@ fn page_body(ui: &mut Ui, state: &mut RewarpUiState, cat: SettingsCategory, tab:
             recording::encoding(ui, state, now);
             recording::performance(ui, state, now);
         }
-        (C::Clipping, _) => {
+        (C::Clipping, 0) => {
             recording::clips(ui, state, now);
-            auto_clips::auto_clips(ui, state, now);
             recording::full_recording(ui, state, now);
-            recording::player(ui, state, now);
         }
+        (C::Clipping, 1) => auto_clips::auto_clips(ui, state, now),
+        (C::Clipping, _) => recording::player(ui, state, now),
         (C::Screen, _) => recording::screen(ui, state, now),
         (C::Audio, 0) => audio::sources(ui, state, now),
         (C::Audio, 1) => audio::microphone(ui, state, now),
         (C::Audio, _) => audio::sound_effects(ui, state, now),
         (C::Hotkeys, _) => recording::hotkeys(ui, state),
         (C::Screenshots, _) => screenshots::page(ui, state, now),
+        (C::Games, 0) => app::detection(ui, state, now),
         (C::Games, _) => game_profiles::profiles(ui, state, now),
-        (C::Detection, _) => app::detection(ui, state, now),
         (C::Storage, 0) => {
             app::space(ui, state, now);
             app::folder(ui, state, now);

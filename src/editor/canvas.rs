@@ -164,7 +164,10 @@ impl Canvas {
     /// The frame at `t`: the main picture if there is one, then `above` from
     /// the lowest up, then text.
     pub fn draw(&mut self, gpu: Option<&Gpu>, main: Option<Drawn>, above: &[Drawn], t: f64) -> Result<(), String> {
-        // Nothing on the main track: the lowest picture takes its place.
+        // Nothing on the main track: the lowest picture takes its place. What
+        // hides something below that has nothing to hide.
+        let first = if main.is_none() { above.iter().position(|d| d.part.hides.is_none()).unwrap_or(above.len()) } else { 0 };
+        let above = &above[first..];
         let (bottom, above) = match (&main, above) {
             (None, [first, rest @ ..]) => (Some(first), rest),
             _ => (main.as_ref(), above),
@@ -178,11 +181,23 @@ impl Canvas {
         for d in above {
             let placed = self.project.place(d.part, self.size.0 as f32 / self.size.1 as f32);
             let whole = self.project.whole(d.part, self.size.0 as f32 / self.size.1 as f32);
+            if let Some(how) = &d.part.hides {
+                super::hide::on_nv12(&mut self.nv12, frame, whole, placed.turn, how, d.level);
+                continue;
+            }
             let size = sized(whole[2] * self.size.0 as f32, whole[3] * self.size.1 as f32);
             if let Some(image) = &d.clear {
                 let key = (d.part.id, size);
                 if !self.clear.iter().any(|c| c.0 == key) {
-                    let pic = resized(image, size);
+                    let pic = match d.part.crop {
+                        Some([x, y, w, h]) => {
+                            let at = |v: f32, all: u32| (v * all as f32).round() as u32;
+                            let (all_w, all_h) = image.dimensions();
+                            let piece = image::imageops::crop_imm(&**image, at(x, all_w), at(y, all_h), at(w, all_w).max(1), at(h, all_h).max(1));
+                            resized(&piece.to_image(), size)
+                        }
+                        None => resized(image, size),
+                    };
                     let pic = if placed.turn == 0.0 { pic } else { pic.turned(placed.turn) };
                     let middle = (whole[0] + whole[2] / 2.0, whole[1] + whole[3] / 2.0);
                     self.clear.push((key, Overlay::new(0, &pic, middle, self.size)));
@@ -192,7 +207,7 @@ impl Canvas {
                 }
                 continue;
             }
-            let pic = self.picture(gpu, d, &[0.0, 0.0, 1.0, 1.0], size)?;
+            let pic = self.picture(gpu, d, &d.part.piece(), size)?;
             let to = Placed { from: [0.0, 0.0, 1.0, 1.0], to: whole, turn: placed.turn };
             super::turn::blend(&pic, (size.0 as usize, size.1 as usize), &mut self.nv12, frame, &to, d.level);
         }

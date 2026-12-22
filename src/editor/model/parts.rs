@@ -53,6 +53,15 @@ impl Look {
     }
 }
 
+/// An area that hides what lies below it, instead of showing something.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Hides {
+    /// Blurred, not in squares.
+    pub soft: bool,
+    /// How coarse, as a share of the height of the video.
+    pub much: f32,
+}
+
 /// A stretch of one video. On the main track parts play in order, without gaps.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Part {
@@ -78,6 +87,12 @@ pub struct Part {
     pub turn: f32,
     #[serde(default)]
     pub look: Look,
+    /// What of its picture shows: left, top, width and height as shares of it.
+    /// `None`: all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<[f32; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hides: Option<Hides>,
     /// Volumes of its separate sound tracks (number, 0 to 2) where they are not
     /// 1; below 0: the track was deleted.
     #[serde(default)]
@@ -129,13 +144,20 @@ impl Part {
         (self.start + at * f64::from(self.speed)).min(self.end)
     }
 
-    /// Back to where a new part's picture is.
-    pub fn reset_picture(&mut self) {
-        (self.zoom, self.pos, self.turn) = (1.0, middle(), 0.0);
+    /// The piece of its picture that shows.
+    pub fn piece(&self) -> [f32; 4] {
+        self.crop.unwrap_or([0.0, 0.0, 1.0, 1.0])
     }
 
-    pub fn picture_moved(&self) -> bool {
-        (self.zoom, self.pos, self.turn) != (1.0, middle(), 0.0)
+    /// Where the middle of that piece is while the whole picture is in place.
+    pub fn home(&self) -> (f32, f32) {
+        let [x, y, w, h] = self.piece();
+        (x + w / 2.0, y + h / 2.0)
+    }
+
+    /// Back to where it was drawn, or where a new part's picture is.
+    pub fn reset_picture(&mut self) {
+        (self.zoom, self.pos, self.turn) = (1.0, self.home(), 0.0);
     }
 
     /// Volume of one of its sound tracks; `None` when it was deleted.

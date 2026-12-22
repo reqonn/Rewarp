@@ -38,15 +38,29 @@ impl PhotoEditor {
         self.selected().filter(|_| busy)
     }
 
+    /// The mark whose place in the picture is open, and where that is. All from
+    /// there on is drawn over the picture.
+    pub(super) fn in_hand(&self) -> Option<(u64, usize)> {
+        let now = self.h.now();
+        if let Some(live) = &self.live {
+            let at = now.end_of(live.sheet);
+            // A line of the pen is drawn into the picture, if nothing is above.
+            let counts = if live.kind.has_two_points() { !live.is_nothing() } else { now.marks[at..].iter().any(|m| now.is_seen(m)) };
+            return counts.then_some((live.id, at));
+        }
+        let held = self.held()?.id;
+        Some((held, now.marks.iter().position(|m| m.id == held)?))
+    }
+
     /// To be called while everything is still in the picture.
     pub(super) fn look_above(&mut self, ctx: &egui::Context) {
-        let of = self.held().map(|m| m.id);
-        if self.above.as_ref().map(|a| a.of) == of {
+        let hand = self.in_hand();
+        if self.above.as_ref().map(|a| a.of) == hand.map(|h| h.0) {
             return;
         }
-        self.above = of.map(|of| {
-            let marks = &self.h.now().marks;
-            let above = marks.iter().position(|m| m.id == of).map_or(&[][..], |at| &marks[at + 1..]);
+        self.above = hand.map(|(of, at)| {
+            let now = self.h.now();
+            let above: Vec<&Mark> = now.marks[at..].iter().filter(|m| m.id != of && now.is_seen(m)).collect();
             let texture = (!above.is_empty() && self.shown.dimensions() == self.h.now().size).then(|| {
                 let layer = photo::layer(above, &self.shown, self.view.percent().min(1.0));
                 ctx.load_texture("photo_above", mixed(&layer), TextureOptions::LINEAR)
@@ -70,7 +84,7 @@ impl PhotoEditor {
 }
 
 /// Colours that are mixed with their opacity already.
-fn mixed(picture: &image::RgbaImage) -> ColorImage {
+pub(super) fn mixed(picture: &image::RgbaImage) -> ColorImage {
     ColorImage::from_rgba_premultiplied([picture.width() as usize, picture.height() as usize], picture.as_raw())
 }
 
@@ -108,6 +122,11 @@ pub(super) fn paint(ui: &Ui, p: &egui::Painter, e: &mut PhotoEditor, map: Map) {
             p.image(over.texture.id(), r, WHOLE, Color32::WHITE);
         }
     }
+}
+
+/// All that lies over what is in hand.
+pub(super) fn paint_above(p: &egui::Painter, e: &PhotoEditor, map: Map) {
+    let size = e.h.now().size;
     if let Some(above) = e.above.as_ref().and_then(|a| a.texture.as_ref()) {
         p.image(above.id(), map.area([0.0, 0.0, size.0 as f32, size.1 as f32]), WHOLE, Color32::WHITE);
     }

@@ -33,6 +33,28 @@ fn split_keeps_the_length_and_joins() {
 }
 
 #[test]
+fn the_scissors_cut_what_is_selected_or_everything() {
+    let mut p = project();
+    let main = p.parts[0].id;
+    let clip = Media { path: "over.mp4".into(), ..p.media[0].clone() };
+    let above = p.add_layer(clip, 1.0, 1);
+    let title = p.add_title("hi", 3.0);
+    p.titles[0].secs = 4.0;
+    assert_eq!(p.to_split(&[], 4.0), [main, above, title]);
+    assert_eq!(p.to_split(&[title, above], 4.0), [title, above]);
+    assert_eq!(p.to_split(&[title], 1.5), [main, above], "what is selected is elsewhere");
+    let total = p.total();
+    let ids = p.to_split(&[], 4.0);
+    let new: Vec<u64> = ids.into_iter().filter_map(|id| p.split_one(id, 4.0)).collect();
+    assert_eq!((new.len(), p.titles.len(), p.layers.len(), p.total()), (3, 2, 2, total));
+    assert_eq!((p.titles[0].secs, p.titles[1].at, p.titles[1].secs), (1.0, 4.0, 3.0));
+    p.mute_all(&new);
+    assert!(p.any(new[0]).unwrap().volume == 0.0 && p.any(main).unwrap().volume > 0.0);
+    p.mute_all(&new);
+    assert!(p.any(new[1]).unwrap().volume == 1.0);
+}
+
+#[test]
 fn delete_pulls_titles_along_and_may_empty_the_edit() {
     let mut p = project();
     let b = p.split(4.0).unwrap();
@@ -480,6 +502,51 @@ fn a_drawing_lies_over_the_video_and_is_clear_elsewhere() {
     (part.zoom, part.pos) = (0.5, (0.25, 0.5));
     let shown = look(&project, 2.0);
     assert!(near(shown.get_pixel(80, 90).0, [243, 115, 115]) && near(shown.get_pixel(200, 90).0, [230; 3]));
+}
+
+#[test]
+fn a_piece_of_a_picture_stays_or_fits() {
+    let mut p = Project::new(Media { secs: 60.0, still: false, ..Media::picture("a.mp4".into(), "a".into(), 1600, 900) });
+    let main = p.parts[0].id;
+    let above = p.add_layer(Media::picture("b.png".into(), "b".into(), 1600, 900), 1.0, 1);
+    let shape = p.aspect();
+    let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.001);
+    p.crop(above, Some([0.5, 0.0, 0.25, 0.5]));
+    assert!(near(p.whole(p.any(above).unwrap(), shape), [0.5, 0.0, 0.25, 0.5]), "where it was");
+    // Half as large, then the other piece of it.
+    p.any_mut(above).unwrap().zoom = 0.5;
+    p.crop(above, Some([0.75, 0.0, 0.25, 0.5]));
+    let now = p.whole(p.any(above).unwrap(), shape);
+    assert!(near(now, [0.6875, 0.125, 0.125, 0.25]), "{now:?}");
+    let back = p.settled(p.any(above).unwrap(), true);
+    assert_eq!((back.zoom, back.pos), (1.0, (0.875, 0.25)));
+    // On the main track it fits the frame, and only that piece is taken.
+    p.crop(main, Some([0.25, 0.25, 0.5, 0.5]));
+    let placed = p.place(p.any(main).unwrap(), shape);
+    assert!(near(placed.to, [0.0, 0.0, 1.0, 1.0]) && near(placed.from, [0.25, 0.25, 0.5, 0.5]), "{placed:?}");
+    p.crop(main, None);
+    let part = p.any(main).unwrap();
+    assert_eq!((part.zoom, part.pos, part.crop), (1.0, (0.5, 0.5), None));
+}
+
+#[test]
+fn an_area_is_hidden_in_the_finished_picture() {
+    let dir = crate::test_dir::TestDir::new("hidden");
+    let save = |name: &str, picture: image::RgbaImage| {
+        let path = dir.join(name);
+        picture.save(&path).unwrap();
+        Media::picture(path.to_string_lossy().into_owned(), name.into(), picture.width(), picture.height())
+    };
+    let stripes = image::RgbaImage::from_fn(320, 180, |x, _| image::Rgba(if x / 4 % 2 == 0 { [0, 0, 0, 255] } else { [255; 4] }));
+    let mut project = Project::new(save("stripes.png", stripes));
+    let id = project.add_layer(save("blur.png", image::RgbaImage::new(320, 180)), 0.0, 1);
+    let part = project.any_mut(id).unwrap();
+    (part.crop, part.hides) = (Some([0.25, 0.25, 0.5, 0.5]), Some(Hides { soft: true, much: 0.08 }));
+    part.reset_picture();
+    let shown = super::render::frame(&project, 1.0).unwrap();
+    let row = |y: u32, from: u32| (from..from + 16).map(|x| shown.get_pixel(x, y).0[0]).collect::<Vec<_>>();
+    assert!(row(90, 150).iter().all(|v| (70..190).contains(v)), "{:?}", row(90, 150));
+    assert!(row(10, 150).iter().any(|v| *v < 40) && row(10, 150).iter().any(|v| *v > 215));
 }
 
 #[test]

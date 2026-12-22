@@ -5,15 +5,17 @@ mod bars;
 mod canvas;
 mod colors;
 mod cut;
+mod erase;
 mod files;
 mod goal;
 mod held;
 mod layers;
 mod menu;
 mod sample;
+mod shown;
 mod side;
+mod zoom;
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -24,8 +26,11 @@ use rewarp::photo::{self, emoji, Cover, History, Ink, Kind, Letters, Mark, Photo
 use rewarp::ui_kit::theme::color;
 use rewarp::ui_kit::{ConfirmDialog, DialogOutcome};
 
-pub(crate) use files::DRAWING;
-pub(crate) use goal::Drawing;
+pub(super) use canvas::Map;
+pub(super) use cut::Cut;
+pub(crate) use files::{AREA, DRAWING};
+pub(crate) use goal::{hidden_areas, Before, Drawing};
+pub(super) use side::SHAPES;
 
 use crate::state::RewarpUiState;
 use crate::ui::tr_ui;
@@ -126,6 +131,13 @@ pub(crate) struct PhotoEditor {
     /// For a line of pen or marker: what of it is in the picture on screen, and
     /// its end that is not.
     ink: Option<Ink>,
+    /// The eraser while it is held.
+    rubber: Option<photo::Rubber>,
+    eraser: erase::Eraser,
+    /// The layers in small, and at which count of `drawings` that was.
+    small: Vec<(u32, u64, TextureHandle)>,
+    /// The layer that is drawn on, see [`PhotoEditor::sheet`].
+    sheet: u32,
     tail: Vec<Point>,
     sel: Option<u64>,
     /// Dragging a mark: where the pointer was, and everything before.
@@ -235,6 +247,10 @@ impl PhotoEditor {
             sharp: false,
             live: None,
             ink: None,
+            rubber: None,
+            eraser: Default::default(),
+            small: Vec::new(),
+            sheet: photo::FIRST,
             tail: Vec::new(),
             sel: None,
             grab: None,
@@ -264,9 +280,9 @@ impl PhotoEditor {
         Self { goal: goal::Goal::Video(folder), ..self }
     }
 
-    /// To draw over a video as it looks at that time. `old`: the picture of the
-    /// drawing that is changed, if its marks are not known any more.
-    pub(crate) fn over(ctx: &egui::Context, video: rewarp::editor::Project, drawing: Drawing, old: Option<PathBuf>) -> Self {
+    /// To draw over a video as it looks at that time. 
+    pub(crate) fn over(ctx: &egui::Context, video: rewarp::editor::Project, drawing: Drawing) -> Self {
+        let old = if let Before::Picture { file, piece, .. } = &drawing.before { Some((file.clone(), *piece)) } else { None };
         let files = files::Files::looking_at(ctx, video, drawing.at, old);
         let name = tr_ui("Drawing").to_owned();
         Self { name, goal: goal::Goal::Drawing(drawing), ..Self::with(PathBuf::new(), files) }
@@ -275,22 +291,27 @@ impl PhotoEditor {
     fn take_video(&mut self, below: RgbaImage, old: Option<RgbaImage>) {
         let size = below.dimensions();
         self.take_file(below);
-        let mut marks = match &mut self.goal {
-            goal::Goal::Drawing(d) => std::mem::take(&mut d.marks),
-            _ => Vec::new(),
+        let goal::Goal::Drawing(d) = &mut self.goal else { return };
+        let photo = match (std::mem::replace(&mut d.before, Before::Nothing), old) {
+            // The frame of the video may have another size by now.
+            (Before::Known(photo), _) => photo.scaled(size.0 as f32 / photo.size.0 as f32, size),
+            (Before::Picture { to: [x, y, w, h], .. }, Some(old)) => {
+                let middle = [(x + w / 2.0) * size.0 as f32, (y + h / 2.0) * size.1 as f32];
+                let mark = self.new_mark(Kind::Image, vec![middle]);
+                let mut photo = Photo::new(size);
+                photo.add(Mark { width: w * size.0 as f32, solid: 1.0, piece: Some(photo::Piece::new(old)), ..mark });
+                photo
+            }
+            _ => Photo::new(size),
         };
-        if let Some(old) = old {
-            let mark = self.new_mark(Kind::Image, vec![[size.0 as f32 / 2.0, size.1 as f32 / 2.0]]);
-            marks = vec![Mark { width: size.0 as f32, solid: 1.0, piece: Some(photo::Piece::new(old)), ..mark }];
-        }
-        self.next_id = marks.iter().map(|m| m.id).max().unwrap_or(0).max(self.next_id);
-        let photo = goal::with_marks(size, marks);
+        self.next_id = photo.marks.iter().map(|m| m.id).max().unwrap_or(0).max(self.next_id);
+        self.sheet = photo.sheets.last().map_or(photo::FIRST, |s| s.id);
         self.kept = photo.clone();
         self.h = History::new(photo);
     }
 
     pub(crate) fn is_changed(&self) -> bool {
-        self.file.is_some() && (self.restored || *self.h.now() != self.kept)
+        self.file.is_some() && (self.restored || !self.h.now().looks_like(&self.kept))
     }
 
     /// The window is to close: asks first.
@@ -314,7 +335,7 @@ impl PhotoEditor {
         let number = if kind == Kind::Number { self.h.now().next_number() } else { 0 };
         let text = if kind == Kind::Emoji { self.emoji.to_owned() } else { String::new() };
         let mark = Mark::new(self.next_id, kind, points, self.color_for(kind), width);
-        Mark { letters, cover, filled, dashed, round, both, solid, number, text, ..mark }
+        Mark { sheet: self.sheet(), letters, cover, filled, dashed, round, both, solid, number, text, ..mark }
     }
 
     fn style(&self, kind: Kind) -> Style {
@@ -373,6 +394,7 @@ impl PhotoEditor {
         if let Some((_, before)) = self.stretch.take() {
             self.h.keep(before);
         }
+        self.end_rubbing(false);
         self.picking = false;
         self.grab = None;
         self.live = None;
@@ -410,6 +432,16 @@ impl PhotoEditor {
         self.h.change(Photo::flip);
     }
 
+    /// The next line, or the eraser, a little larger or smaller.
+    fn thicker(&mut self, by: f32) {
+        let thick = match self.tool {
+            Tool::Erase => &mut self.eraser.thick,
+            Tool::Draw(kind) => &mut self.style_mut(kind).thick,
+            _ => return,
+        };
+        *thick = (*thick + by).clamp(0.0, 1.0);
+    }
+
     /// A slider is moved: one step from beginning to end.
     fn tune(&mut self, how: impl FnOnce(&mut Photo)) {
         if self.tuning.is_none() && self.typing.is_none() {
@@ -443,7 +475,7 @@ impl PhotoEditor {
         let by = self.long_side() / 80.0;
         mark.shift([by, by]);
         self.sel = Some(mark.id);
-        self.h.change(|p| p.marks.push(mark));
+        self.h.change(|p| p.add(mark));
     }
 
     fn nudge(&mut self, by: Point) {
@@ -462,102 +494,6 @@ impl PhotoEditor {
         self.h.change(|p| p.crop_to(area));
         self.view = canvas::View::default();
         self.tool = Tool::Move;
-    }
-
-    /// Brings the picture on screen up to date, only where it changed.
-    fn redraw(&mut self, ctx: &egui::Context) {
-        if self.file.is_none() || self.show_preview() {
-            return;
-        }
-        self.look_above(ctx);
-        let Some(file) = &self.file else { return };
-        // What is in hand and all above it is drawn over the picture.
-        let below = self.held().and_then(|held| self.h.now().marks.iter().position(|m| m.id == held.id));
-        let now = match below {
-            Some(at) => {
-                let mut below = self.h.now().clone();
-                below.marks.truncate(at);
-                Cow::Owned(below)
-            }
-            None => Cow::Borrowed(self.h.now()),
-        };
-        let now = now.as_ref();
-        if self.live.is_none() && self.ink.take().is_some() && self.drawn.as_ref().is_some_and(|d| d.marks == now.marks) {
-            // It was given up: away with what is there of it.
-            self.drawn = None;
-        }
-        let most = ctx.input(|i| i.max_texture_side) as u32;
-        let (w, h) = now.size;
-        let sharp = self.view.percent() >= 2.99;
-        let options = look_of(sharp);
-        let same_look = std::mem::replace(&mut self.sharp, sharp) == sharp;
-        if let (Some(drawn), Some(texture), true) = (&self.drawn, &mut self.texture, same_look) {
-            if drawn.same_base(now) {
-                if drawn.marks == now.marks {
-                    return;
-                }
-                // One more on top is all there is to draw, however many there are.
-                let added = now.marks.split_last().filter(|(_, rest)| *rest == drawn.marks);
-                let new = match added {
-                    Some((mark, _)) => photo::add_mark(&mut self.shown, mark),
-                    None => photo::difference(drawn, now).map(|part| {
-                        let new = photo::draw_part(now, &self.base, part);
-                        image::imageops::replace(&mut self.shown, &new, part[0].into(), part[1].into());
-                        (part, new)
-                    }),
-                };
-                self.drawings += 1;
-                if let Some((part, new)) = new {
-                    if w.max(h) <= most {
-                        texture.set_partial([part[0] as usize, part[1] as usize], pixels(&new), options);
-                    } else {
-                        texture.set(fitted(&self.shown, most), options);
-                    }
-                }
-                self.drawn = Some(now.clone());
-                return;
-            }
-        }
-        if self.drawn.as_ref().is_none_or(|d| !d.same_base(now)) {
-            self.base = Arc::new(photo::base(file, now));
-        }
-        self.shown = photo::draw_part(now, &self.base, [0, 0, w, h]);
-        let picture = fitted(&self.shown, most);
-        match &mut self.texture {
-            Some(texture) => texture.set(picture, options),
-            None => self.texture = Some(ctx.load_texture("photo", picture, options)),
-        }
-        self.drawings += 1;
-        self.drawn = Some(now.clone());
-    }
-
-    /// While a slider for the colours moves, only a small picture follows it.
-    fn show_preview(&mut self) -> bool {
-        let now = self.h.now();
-        let changing = self.sel.is_none() && self.tuning.as_ref().is_some_and(|b| b.look != now.look || self.preview.is_some());
-        let (true, Some(file)) = (changing, &self.file) else {
-            self.preview = None;
-            return false;
-        };
-        let small = (PREVIEW / self.long_side()).min(1.0);
-        let (w, h) = photo::in_scale(now.size, small);
-        let preview = self.preview.get_or_insert_with(|| {
-            let plain = photo::base(file, &Photo { look: Default::default(), ..now.clone() });
-            let plain = if small < 1.0 { image::imageops::thumbnail(&plain, w, h) } else { plain };
-            Preview { plain, look: None }
-        });
-        if preview.look != Some(now.look) {
-            preview.look = Some(now.look);
-            let mut shown = photo::base(&preview.plain, &Photo { look: now.look, ..Photo::new((w, h)) });
-            if !now.marks.is_empty() {
-                shown = photo::draw_part(&now.scaled(small, (w, h)), &shown, [0, 0, w, h]);
-            }
-            if let Some(texture) = &mut self.texture {
-                texture.set(pixels(&shown), look_of(false));
-            }
-            self.drawn = None;
-        }
-        true
     }
 
     fn keys(&mut self, ctx: &egui::Context) -> bool {
@@ -580,7 +516,9 @@ impl PhotoEditor {
         } else if self.tool == Tool::Crop && hit(Modifiers::NONE, Key::Enter) {
             self.apply_cut();
         } else if hit(Modifiers::NONE, Key::Escape) {
-            if self.live.take().is_some() || std::mem::take(&mut self.picking) {
+            if self.rubber.is_some() {
+                self.end_rubbing(false);
+            } else if self.live.take().is_some() || std::mem::take(&mut self.picking) {
             } else if self.tool == Tool::Crop {
                 self.choose(Tool::Move);
             } else if self.sel.take().is_none() {
@@ -590,6 +528,10 @@ impl PhotoEditor {
             self.nudge(by);
         } else if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy))) {
             self.copy();
+        } else if hit(Modifiers::NONE, Key::OpenBracket) {
+            self.thicker(-0.05);
+        } else if hit(Modifiers::NONE, Key::CloseBracket) {
+            self.thicker(0.05);
         } else if hit(Modifiers::NONE, Key::O) {
             self.choose(Tool::Draw(Kind::Oval));
         } else if let Some(tool) = bars::TOOLS.iter().find(|t| hit(Modifiers::NONE, t.key)) {
@@ -729,6 +671,10 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
     }
     let mut leave = !e.ask && e.menu.is_none() && !ctx.wants_keyboard_input() && e.keys(ctx);
     e.redraw(ctx);
+    // One goes on where the mark in hand is.
+    if let Some(sheet) = e.selected().map(|m| m.sheet) {
+        e.sheet = sheet;
+    }
 
     egui::CentralPanel::default().frame(egui::Frame::none().fill(color::SIDE)).show(ctx, |ui| {
         let all = ui.max_rect();
@@ -737,9 +683,10 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
             (leave, e.back) = (true, true);
         }
         let below = Rect::from_min_max(Pos2::new(all.left(), top.bottom()), all.max);
-        let places = bars::places(below, !e.h.now().marks.is_empty());
+        let places = bars::places(below);
         ui.painter().rect_filled(places.stage, rewarp::ui_kit::theme::radius::LG, color::BG);
         canvas::show(ui, &mut e, places.stage);
+        zoom::show(ui, &mut e, places.stage);
         bars::tools(ui, &mut e, &places);
         side::panel(ui, &mut e, &places);
         if let Some(r) = places.layers {

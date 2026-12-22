@@ -30,9 +30,9 @@ fn edit(ui: &mut Ui, e: &mut Editor) {
         e.h.redo();
     }
     parts::divider(ui);
-    let inside = e.can_split();
+    let inside = e.can_trim();
     let can_delete = e.can_delete();
-    if parts::tool(ui, icons::TRIM, "Split (S)", inside).clicked() {
+    if parts::tool(ui, icons::TRIM, if e.splits_picked() { "Split what is selected (S)" } else { "Split all tracks (S)" }, e.can_split()).clicked() {
         e.split();
     }
     if parts::tool(ui, icons::TRIM_START, "Start here (Q)", inside).clicked() {

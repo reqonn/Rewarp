@@ -8,7 +8,7 @@ mod sounds;
 mod stream;
 mod track;
 
-pub use devices::{enumerate_input_devices, enumerate_output_devices, full_name};
+pub use devices::{enumerate_input_devices, enumerate_output_devices, full_name, DEFAULT_INPUT, DEFAULT_OUTPUT};
 pub use sounds::{play, preview_sound, set_sounds, Chime};
 pub(crate) use stream::f32_48k;
 pub use stream::{skipped, SoundStream};

@@ -49,6 +49,7 @@ pub(super) fn tabs(ui: &mut Ui, e: &mut Editor, r: Rect) {
     const SOUND: (Side, &str, &str) = (Side::Sound, icons::AUDIO, "Sound");
     const COLOR: (Side, &str, &str) = (Side::Color, icons::COLORS, "Color");
     let list: &[(Side, &str, &str)] = match subject(e) {
+        Some(Of::Part(p, _, _)) if p.hides.is_some() => &[(Side::Video, icons::BLUR, "Blur")],
         Some(Of::Part(_, _, true)) => &[VIDEO, COLOR],
         Some(Of::Part(..)) => &[VIDEO, SOUND, COLOR],
         Some(Of::Title(_)) => &[(Side::Video, icons::TEXT, "Text")],
@@ -86,7 +87,7 @@ pub(super) fn render(ui: &mut Ui, e: &mut Editor, r: Rect) {
             name_row(ui, &name, part.len());
             match e.side {
                 Side::Sound if !still => sound_tab(ui, e, *part),
-                Side::Color => color_tab(ui, e, *part),
+                Side::Color if part.hides.is_none() => color_tab(ui, e, *part),
                 _ => video_tab(ui, e, *part, still),
             }
         }
@@ -160,6 +161,9 @@ fn put(e: &mut Editor, p: &Part) {
 
 fn video_tab(ui: &mut Ui, e: &mut Editor, mut p: Part, still: bool) {
     let id = p.id;
+    if e.cropped() == Some(id) {
+        return super::crop::panel(ui, e);
+    }
     let speed = |ui: &mut Ui, e: &mut Editor| {
         if let Some(s) = parts::pills(ui, "speed", &SPEEDS, Some(p.speed), 4) {
             set_speed(e, &p, s);
@@ -177,12 +181,17 @@ fn video_tab(ui: &mut Ui, e: &mut Editor, mut p: Part, still: bool) {
     if !still {
         parts::group(ui, "Speed", |ui| speed(ui, e));
     }
-    if still {
+    if let Some(how) = p.hides {
+        super::hidden::settings(ui, e, &p, how);
+    }
+    if still && p.hides.is_none() {
         let words = if e.h.now().media.get(p.media).is_some_and(super::pictures::is_drawing) { "Edit drawing" } else { "Edit picture" };
         if ui.add(Button::secondary(tr_ui(words)).icon(icons::EDIT).full_width()).clicked() {
             e.edit_still(&p);
         }
         ui.add_space(space::LG);
+    }
+    if still {
         parts::group(ui, "Shows for", |ui| shows_for(ui, e, &p));
     }
     parts::group(ui, "Picture", |ui| {
@@ -195,16 +204,24 @@ fn video_tab(ui: &mut Ui, e: &mut Editor, mut p: Part, still: bool) {
         if changed {
             put(e, &p);
         }
+        // A drawing is changed with its own tools.
+        if p.hides.is_some() || !e.is_drawn(&p) {
+            ui.add_space(space::SM);
+            if ui.add(Button::secondary(tr_ui(if p.hides.is_some() { "Change the area" } else { "Crop" })).icon(icons::FRAME).full_width()).clicked() {
+                e.begin_crop(&p);
+            }
+        }
     });
-    let fresh = p.speed == 1.0 && !p.picture_moved();
+    let drawn = e.is_drawn(&p);
+    let fresh = p.speed == 1.0 && !e.picture_moved(&p) && (drawn || p.crop.is_none());
     if reset(ui, fresh) {
         e.h.edit("reset", |x| {
             x.set_speed(id, 1.0);
-            if let Some(x) = x.any_mut(id) {
-                x.reset_picture();
+            if let Some(x) = x.any_mut(id).filter(|_| !drawn) {
+                x.crop = None;
             }
         });
-        e.h.settle();
+        e.reset_picture(id);
     }
 }
 
@@ -223,7 +240,7 @@ fn shows_for(ui: &mut Ui, e: &mut Editor, p: &Part) {
     let mut all = vec![(For::Secs(1.0), "1 s"), (For::Secs(3.0), "3 s"), (For::Secs(5.0), "5 s"), (For::Secs(10.0), "10 s")];
     if above {
         all.insert(0, (For::Frame, "1 frame"));
-        all.push((For::All, "Whole video"));
+        all.push((For::All, "Always"));
     }
     let on = all.iter().map(|o| o.0).find(|o| match o {
         For::Frame => same(frame),

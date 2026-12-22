@@ -34,7 +34,7 @@ pub(super) const TOOLS: [Entry; 14] = [
     entry(Tool::Draw(Kind::Arrow), icons::ARROW, "Arrow", Key::A),
     entry(Tool::Draw(Kind::Line), icons::LINE, "Line", Key::L),
     entry(Tool::Draw(Kind::Box), icons::SQUARE, "Shape", Key::R),
-    entry(Tool::Draw(Kind::Number), icons::NUMBER, "Number", Key::N),
+    entry(Tool::Draw(Kind::Number), icons::NUMBER, "Steps", Key::N),
     entry(Tool::Draw(Kind::Image), icons::IMAGE, "Image", Key::I),
     entry(Tool::Draw(Kind::Emoji), icons::EMOJI, "Emoji", Key::S),
 ];
@@ -44,23 +44,23 @@ const GROUPS: [usize; 3] = [4, 8, 12];
 const GAP: f32 = 8.0;
 const RAIL_W: f32 = 142.0;
 const PANEL_W: f32 = 248.0;
-const LAYERS_H: f32 = 206.0;
+const LAYERS_H: f32 = 224.0;
 
 pub(super) struct Places {
     rail: Rect,
     pub(super) panel: Rect,
-    /// Below the panel, once something is drawn and where there is room.
+    /// Below the panel, where there is room.
     pub(super) layers: Option<Rect>,
     pub(super) stage: Rect,
 }
 
-/// `all`: what is left below the top bar. `layers`: there are some to list.
-pub(super) fn places(all: Rect, layers: bool) -> Places {
+/// `all`: what is left below the top bar.
+pub(super) fn places(all: Rect) -> Places {
     let inner = Rect::from_min_max(Pos2::new(all.left() + GAP, all.top()), all.max - Vec2::splat(GAP));
     let rail = Rect::from_min_size(inner.min, Vec2::new(RAIL_W, inner.height()));
     let panel = Rect::from_min_max(Pos2::new(inner.right() - PANEL_W, inner.top()), inner.max);
     let split = panel.bottom() - LAYERS_H;
-    let (panel, layers) = if !layers || panel.height() < 560.0 {
+    let (panel, layers) = if panel.height() < 560.0 {
         (panel, None)
     } else {
         (panel.with_max_y(split - GAP), Some(panel.with_min_y(split)))
@@ -77,19 +77,14 @@ pub(super) fn tools(ui: &mut Ui, e: &mut PhotoEditor, places: &Places) {
     let rows = TOOLS.len().div_ceil(2);
     let tall = ((rail.height() - edge * 2.0 - APART * GROUPS.len() as f32) / rows as f32).min(58.0);
     let wide = (rail.width() - edge * 2.0) / 2.0;
-    for (n, tool) in TOOLS.iter().enumerate() {
+    let shown: Vec<_> = TOOLS.iter().enumerate().filter(|(_, t)| e.goal.allows(t.tool)).collect();
+    for (place, (n, tool)) in shown.into_iter().enumerate() {
         let above = GROUPS.iter().filter(|g| n >= **g).count() as f32;
-        let at = rail.min + Vec2::new(edge + (n % 2) as f32 * wide, edge + (n / 2) as f32 * tall + above * APART);
+        let at = rail.min + Vec2::new(edge + (place % 2) as f32 * wide, edge + (place / 2) as f32 * tall + above * APART);
         if GROUPS.contains(&n) {
             ui.painter().hline(rail.shrink(space::MD).x_range(), at.y - APART / 2.0 - 1.0, Stroke::new(1.0_f32, color::LINE));
         }
         let r = Rect::from_min_size(at + Vec2::splat(1.0), Vec2::new(wide - 2.0, tall - 4.0));
-        if !e.goal.allows(tool.tool) {
-            icons::paint(ui.painter(), Pos2::new(r.center().x, r.center().y - 8.0), tool.icon, 19.0, color::LINE);
-            ui.painter().text(Pos2::new(r.center().x, r.center().y + 14.0), Align2::CENTER_CENTER, tr_ui(tool.name), text::caption(), color::LINE);
-            ui.interact(r, Id::new(("photo_tool", n)), Sense::hover()).on_hover_text(tr_ui("Not when you draw on a video"));
-            continue;
-        }
         let resp = ui.interact(r, Id::new(("photo_tool", n)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         let on = e.tool == tool.tool || e.tool == Tool::Draw(Kind::Oval) && tool.tool == Tool::Draw(Kind::Box);
         let lit = ui.ctx().animate_bool_with_time(resp.id, on || resp.hovered(), 0.10);

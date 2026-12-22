@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rewarp::photo::{Kind, Mark, Photo};
+use rewarp::photo::{Cover, Kind, Mark, Photo};
 
 use super::Tool;
 
@@ -22,13 +22,32 @@ pub(crate) struct Drawing {
     pub(crate) at: f64,
     /// The one that is changed.
     pub(crate) part: Option<u64>,
-    pub(crate) marks: Vec<Mark>,
+    pub(crate) before: Before,
+}
+
+/// What there was already.
+pub(crate) enum Before {
+    Nothing,
+    /// All that was drawn, moved to where it is now.
+    Known(Photo),
+    /// Only its picture is left. The piece of that which shows, and where: left,
+    /// top, width and height as shares.
+    Picture { file: PathBuf, piece: [f32; 4], to: [f32; 4] },
+}
+
+/// The areas of a drawing that hide what moves below them, and all the rest.
+pub(crate) fn hidden_areas(photo: &Photo) -> (Photo, Vec<Mark>) {
+    let hides = |m: &Mark| m.kind == Kind::Blur && m.cover != Cover::Solid;
+    let areas = photo.marks.iter().filter(|m| hides(m) && photo.is_seen(m)).cloned().collect();
+    let mut rest = photo.clone();
+    rest.marks.retain(|m| !hides(m));
+    (rest, areas)
 }
 
 impl Goal {
-    /// A video goes on moving below: nothing can be done to its picture here.
+    /// The video itself is cut and coloured in its own editor.
     pub(super) fn allows(&self, tool: Tool) -> bool {
-        !matches!((self, tool), (Self::Drawing(_), Tool::Crop | Tool::Look | Tool::Draw(Kind::Blur)))
+        !matches!((self, tool), (Self::Drawing(_), Tool::Crop | Tool::Look))
     }
 
     pub(super) fn is_drawing(&self) -> bool {
@@ -46,6 +65,11 @@ impl Goal {
             Self::Video(_) => Some("Only changes it in this video"),
             Self::Drawing(_) => Some("Drawing on your video"),
         }
+    }
+
+    /// The lowest in the list of layers.
+    pub(super) fn ground(&self) -> &'static str {
+        if self.is_drawing() { "Video" } else { "Picture" }
     }
 
     pub(super) fn saved(&self) -> &'static str {
@@ -66,11 +90,6 @@ pub(super) fn copy_in(folder: &Path, file: &Path) -> PathBuf {
     let stem = file.file_stem().unwrap_or_default().to_string_lossy();
     let first = stem.split(" (edited").next().unwrap_or(&stem);
     folder.join(format!("{first}.png"))
-}
-
-/// What was drawn before, on a new picture of the video.
-pub(super) fn with_marks(size: (u32, u32), marks: Vec<Mark>) -> Photo {
-    Photo { marks, ..Photo::new(size) }
 }
 
 #[cfg(test)]

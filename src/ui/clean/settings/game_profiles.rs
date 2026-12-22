@@ -1,4 +1,4 @@
-//! Settings > Game settings: a game's own clip length, resolution, frame
+//! Settings > Games > Per game: a game's own clip length, resolution, frame
 //! rate and so on, used instead of the normal ones while it runs.
 
 use egui::{Align, Align2, Layout, Pos2, Rect, RichText, Sense, Ui, UiBuilder, Vec2};
@@ -7,6 +7,7 @@ use rewarp::ui_kit::theme::{color, space, text};
 use rewarp::ui_kit::{close_button};
 
 use super::commit;
+use super::recording::DD_W;
 use super::kit::{self, card, row};
 use crate::state::RewarpUiState;
 use crate::ui::clean::{library, widgets};
@@ -30,7 +31,7 @@ pub(super) fn profiles(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 /// "Add a game": games with clips or running right now, without a profile.
 fn add_game(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     let mut picked = None;
-    kit::dropdown(ui, "profile_add", tr_ui("Add a game"), 200.0, 260.0, |ui| {
+    kit::dropdown(ui, "profile_add", tr_ui("Add a game"), DD_W, 260.0, |ui| {
         let mut games = state.snapshot.capture.games.clone();
         games.extend(library::game_list(state).into_iter().map(|(g, _)| g));
         let mut seen: Vec<String> = state.snapshot.config.games.profiles.iter().map(|p| p.game.clone()).collect();
@@ -80,7 +81,7 @@ fn game(ui: &mut Ui, state: &mut RewarpUiState, i: usize, now: f64) -> bool {
         .chain(FrameRate::ALL.into_iter().filter(|f| !(h264 && *f == FrameRate::Fps120)).map(|f| (Some(f), f.label())))
         .collect();
     let tail: [(Option<u32>, &str); 5] =
-        [(None, "Normal"), (Some(0), "Instant"), (Some(5), "5 seconds"), (Some(10), "10 seconds"), (Some(15), "15 seconds")];
+        [(None, "Normal"), (Some(0), "Off"), (Some(5), "5 seconds"), (Some(10), "10 seconds"), (Some(15), "15 seconds")];
     let mut next = p.clone();
     let w = (ui.available_width() - space::MD * 3.0) / 4.0;
     ui.horizontal_top(|ui| {

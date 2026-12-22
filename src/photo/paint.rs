@@ -138,6 +138,22 @@ impl Mask {
         }
     }
 
+    /// Where the mask covers, `on` becomes what it was `before`. Both begin at
+    /// `from` in the mask.
+    pub(super) fn bring_back(&self, on: &mut RgbaImage, before: &RgbaImage, from: [u32; 2]) {
+        for ((x, y, now), was) in on.enumerate_pixels_mut().zip(before.pixels()) {
+            let cover = self.cover[((from[1] + y) * self.width + from[0] + x) as usize];
+            if cover == 255 {
+                *now = *was;
+            } else if cover > 0 {
+                let much = f32::from(cover) / 255.0;
+                for (n, w) in now.0.iter_mut().zip(was.0) {
+                    *n = (f32::from(*n) * (1.0 - much) + f32::from(w) * much).round() as u8;
+                }
+            }
+        }
+    }
+
     /// `None` when nothing of the area is in the picture.
     fn new(on: &RgbaImage, area: [f32; 4]) -> Option<Self> {
         let edge = |v: f32, most: u32| (v.max(0.0) as u32).min(most);
@@ -212,6 +228,21 @@ fn mix(under: &mut [u8; 4], color: [u8; 3], much: f32) {
 
 /// `size` is that of the whole picture; `on` may be a part of it.
 pub(super) fn draw(on: &mut RgbaImage, m: &Mark, size: (u32, u32)) {
+    if m.rubs.is_empty() {
+        return whole(on, m, size);
+    }
+    let Some(mut mask) = Mask::new(on, m.bounds(size)) else { return };
+    let before = image::imageops::crop_imm(on, mask.left, mask.top, mask.width, mask.height).to_image();
+    whole(on, m, size);
+    m.rubs.iter().for_each(|r| r.cover(&mut mask));
+    let (left, top) = (mask.left, mask.top);
+    let mut now = image::imageops::crop_imm(on, left, top, mask.width, mask.height).to_image();
+    mask.bring_back(&mut now, &before, [0, 0]);
+    image::imageops::replace(on, &now, left.into(), top.into());
+}
+
+/// As if nothing had been rubbed out of it.
+fn whole(on: &mut RgbaImage, m: &Mark, size: (u32, u32)) {
     match m.kind {
         Kind::Text => write(on, m, size),
         Kind::Blur => cover(on, m),

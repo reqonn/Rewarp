@@ -39,6 +39,8 @@ impl Project {
             pos: middle(),
             turn: 0.0,
             look: Look::default(),
+            crop: None,
+            hides: None,
             sounds: Vec::new(),
             focus: None,
         }
@@ -206,7 +208,35 @@ impl Project {
         self.split_one(self.parts[i].id, t)
     }
 
-    /// Cuts a part of any track, or a sound, in two at `t`.
+    /// Silences all of these, or lets them be heard again when none is.
+    pub fn mute_all(&mut self, ids: &[u64]) {
+        let parts = self.parts.iter_mut().chain(self.layers.iter_mut().map(|l| &mut l.part));
+        let parts = parts.filter(|q| ids.contains(&q.id)).map(|q| &mut q.volume);
+        let mut all: Vec<&mut f32> = parts.chain(self.music.iter_mut().filter(|m| ids.contains(&m.id)).map(|m| &mut m.volume)).collect();
+        let now = if all.iter().any(|v| **v > 0.0) { 0.0 } else { 1.0 };
+        all.iter_mut().for_each(|v| **v = now);
+    }
+
+    /// Whether something can be cut in two at `t`: not at its very edge.
+    pub fn is_cut_at(&self, id: u64, t: f64) -> bool {
+        let part = self.any(id).zip(self.begins(id)).map(|(q, at)| (at, q.len()));
+        let sound = || self.music.iter().find(|m| m.id == id).map(|m| (m.at, m.secs));
+        let title = || self.titles.iter().find(|x| x.id == id).map(|x| (x.at, x.secs));
+        part.or_else(sound).or_else(title).is_some_and(|(at, len)| t - at >= MIN_LEN && at + len - t >= MIN_LEN)
+    }
+
+    /// What the scissors cut at `t`: all of the `picked` that are there, and if
+    /// none is, everything on all tracks.
+    pub fn to_split(&self, picked: &[u64], t: f64) -> Vec<u64> {
+        let there = |ids: &mut dyn Iterator<Item = u64>| ids.filter(|id| self.is_cut_at(*id, t)).collect::<Vec<_>>();
+        let some = there(&mut picked.iter().copied());
+        if !some.is_empty() {
+            return some;
+        }
+        there(&mut self.all_parts().map(|q| q.id).chain(self.titles.iter().map(|x| x.id)).chain(self.music.iter().map(|m| m.id)))
+    }
+
+    /// Cuts a part of any track, a sound or a text in two at `t`.
     pub fn split_one(&mut self, id: u64, t: f64) -> Option<u64> {
         let new = self.id();
         if let Some(n) = self.music.iter().position(|m| m.id == id) {
@@ -219,6 +249,17 @@ impl Project {
             (b.id, b.at, b.start, b.secs, b.fade_in) = (new, t, a.source_at(cut), a.secs - cut, 0.0);
             (a.secs, a.fade_out) = (cut, 0.0);
             self.music.push(b);
+            return Some(new);
+        }
+        if let Some(a) = self.titles.iter_mut().find(|x| x.id == id) {
+            let cut = t - a.at;
+            if cut < MIN_LEN || a.secs - cut < MIN_LEN {
+                return None;
+            }
+            let mut b = a.clone();
+            (b.id, b.at, b.secs) = (new, t, a.secs - cut);
+            a.secs = cut;
+            self.titles.push(b);
             return Some(new);
         }
         let cut = t - self.begins(id)?;

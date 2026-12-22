@@ -12,20 +12,19 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use egui::{Align2, ColorImage, CursorIcon, Id, Pos2, Rect, Rounding, Sense, TextureHandle, TextureOptions, Ui, Vec2};
-use rewarp::ui_kit::theme::{color, radius, space, text};
+use egui::{ColorImage, CursorIcon, Id, Pos2, Rect, Rounding, Sense, TextureHandle, TextureOptions, Ui, Vec2};
+use rewarp::ui_kit::theme::{color, radius, space};
+use rewarp::ui_kit::icons;
 use rewarp::win_ffi::reveal_in_explorer;
 
 use work::{Done, Job, Work};
 
+use super::tile::{self, GAP, INFO_H};
 use super::widgets::{self, forget_menu, popup_menu};
 use crate::state::RewarpUiState;
-use crate::ui::editor;
 use crate::ui::viewer::still::{self, Still, Wish};
 use crate::ui::tr_ui;
 
-const GAP: f32 = 16.0;
-const INFO_H: f32 = 62.0;
 const MENU: &str = "screenshot_menu";
 /// The largest side the graphics card is given.
 const LARGE: u32 = 4096;
@@ -348,22 +347,18 @@ impl Screenshots {
 }
 
 /// Name, game and age, below the picture.
-fn caption(ui: &mut Ui, state: &mut RewarpUiState, shot: &Shot, r: Rect, pic_h: f32) {
-    let left = r.left() + space::MD;
-    let top = r.top() + pic_h;
-    let title = widgets::fit(ui, &shot.title(), text::title(), r.width() - space::MD * 2.0);
-    ui.painter().text(Pos2::new(left, top + 20.0), Align2::LEFT_CENTER, title, text::title(), color::TEXT);
+fn caption(ui: &mut Ui, state: &mut RewarpUiState, shot: &Shot, r: Rect, deleted: bool) {
+    let left = r.left() + tile::PAD;
     let ago = RewarpUiState::format_relative_unix(shot.unix());
     let ago = tr_ui(&ago);
     let (line, at) = if shot.game.is_empty() {
         (ago.to_owned(), left)
     } else {
-        let icon = Rect::from_min_size(Pos2::new(left, top + 34.0), Vec2::splat(16.0));
+        let icon = Rect::from_center_size(Pos2::new(left + 8.0, r.bottom() - INFO_H + tile::LINE_Y), Vec2::splat(16.0));
         crate::ui::paint_game_badge(ui, state, icon, &shot.game, color::TEXT_DIM);
         (format!("{}  ·  {ago}", tr_ui(super::game_label(&shot.game))), icon.right() + 7.0)
     };
-    let line = widgets::fit(ui, &line, text::body(), r.right() - space::MD - at);
-    ui.painter().text(Pos2::new(at, top + 42.0), Align2::LEFT_CENTER, line, text::body(), color::TEXT_DIM);
+    tile::words(ui, r, &shot.title(), at, &line, deleted);
 }
 
 fn folder_of(state: &RewarpUiState) -> PathBuf {
@@ -434,18 +429,10 @@ fn finish(ui: &Ui, state: &mut RewarpUiState, hit: bool, now_secs: f64) {
     }
 }
 
-/// How many beside each other, and how wide.
-/// The same as in the library.
-fn columns(ui: &Ui, compact: bool) -> (usize, f32) {
-    let (most, least) = if compact { (8.0, 120.0) } else { (4.0, 200.0) };
-    let cols = ((ui.available_width() + GAP) / (least + GAP)).floor().clamp(2.0, most) as usize;
-    (cols, (ui.available_width() - GAP * (cols - 1) as f32) / cols as f32)
-}
-
 /// True when one was clicked.
 fn grid(ui: &mut Ui, state: &mut RewarpUiState, shots: &[Shot]) -> bool {
-    let (cols, w) = columns(ui, state.clean.compact);
-    let pic_h = (w * 9.0 / 16.0).round();
+    let (cols, w) = tile::columns(ui.available_width(), state.clean.compact);
+    let pic_h = tile::picture_height(w);
     let row_h = pic_h + INFO_H + GAP;
     let rows = shots.len().div_ceil(cols);
     let (all, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), rows as f32 * row_h), Sense::hover());
@@ -467,14 +454,14 @@ fn grid(ui: &mut Ui, state: &mut RewarpUiState, shots: &[Shot]) -> bool {
 fn card(ui: &mut Ui, state: &mut RewarpUiState, shots: &[Shot], shot: &Shot, r: Rect, pic_h: f32) -> bool {
     let resp = ui.interact(r, Id::new(("screenshot", &shot.path)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     let over = ui.rect_contains_pointer(r);
-    ui.painter().rect_filled(r, Rounding::same(radius::MD), if over { color::HOVER } else { color::SURFACE });
+    tile::back(ui.painter(), r);
     let picture = state.clean.screenshots.small(&shot.path);
     let place = Rect::from_min_size(r.min, Vec2::new(r.width(), pic_h));
-    preview(ui, place, picture.as_ref(), shot.size);
+    preview(ui, place, picture.as_ref(), shot.size, false);
     let page = &mut state.clean.screenshots;
     let (on, any) = (page.picked.has(&shot.path), !page.picked.is_empty());
     let its_menu = page.menu.as_ref().is_some_and(|(path, _)| *path == shot.path);
-    caption(ui, state, shot, r, pic_h);
+    caption(ui, state, shot, r, false);
     if widgets::is_choosing(ui, any) && !on {
         // Those that are chosen stand out.
         let dim = widgets::unchosen_dim(ui, resp.id, over);
@@ -491,6 +478,8 @@ fn card(ui: &mut Ui, state: &mut RewarpUiState, shots: &[Shot], shot: &Shot, r: 
     }
     if on || its_menu {
         widgets::chosen_edge(ui.painter(), r);
+    } else if !widgets::is_choosing(ui, any) {
+        tile::edge(ui, resp.id, r, over);
     }
     let page = &mut state.clean.screenshots;
     let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
@@ -518,19 +507,18 @@ fn card(ui: &mut Ui, state: &mut RewarpUiState, shots: &[Shot], shot: &Shot, r: 
 
 /// Pictures of the usual shape fill the tile. Others are shown whole, and small
 /// ones as small as they are.
-fn preview(ui: &Ui, place: Rect, picture: Option<&TextureHandle>, size: (u32, u32)) {
+fn preview(ui: &Ui, place: Rect, picture: Option<&TextureHandle>, size: (u32, u32), deleted: bool) {
     let (w, h) = (size.0.max(1) as f32, size.1.max(1) as f32);
     let fills = ((w / h) / (place.width() / place.height()) - 1.0).abs() < 0.08 && w >= place.width();
     let Some(texture) = picture.filter(|_| !fills) else {
-        return editor::picture(ui, place, picture, None);
+        return tile::picture(ui.painter(), place, picture, icons::IMAGE, deleted);
     };
-    let round = Rounding { nw: radius::MD, ne: radius::MD, sw: 0.0, se: 0.0 };
-    ui.painter().rect_filled(place, round, color::INSET);
+    ui.painter().rect_filled(place, tile::TOP, color::INSET);
     let room = place.shrink(10.0);
     let scale = (room.width() / w).min(room.height() / h).min(1.0 / ui.ctx().pixels_per_point());
     let r = Rect::from_center_size(place.center(), Vec2::new(w, h) * scale);
     let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-    crate::art::paint_rounded_image(ui.painter(), texture.id(), r, Rounding::same(4.0), whole, egui::Color32::WHITE);
+    crate::art::paint_rounded_image(ui.painter(), texture.id(), r, Rounding::same(4.0), whole, tile::tint(deleted));
 }
 
 fn menu(ctx: &egui::Context, state: &mut RewarpUiState) {

@@ -105,7 +105,7 @@ pub(super) fn recorder_popout(ctx: &egui::Context, state: &mut RewarpUiState, an
         ui.painter().text(Pos2::new(bx.center().x, bx.top() + 42.0), Align2::CENTER_CENTER, title, text::label(), if game.is_some() || desktop { color::TEXT } else { color::TEXT_MUTED });
         ui.painter().text(Pos2::new(bx.center().x, bx.top() + 59.0), Align2::CENTER_CENTER, sub, text::caption(), color::TEXT_DIM);
         if box_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && game.is_none() && !desktop {
-            go_settings = Some(SettingsCategory::Detection);
+            go_settings = Some(SettingsCategory::Games);
         }
         ui.add_space(space::XS);
 

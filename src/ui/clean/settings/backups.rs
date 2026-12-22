@@ -1,22 +1,23 @@
 //! Settings > Storage > Backups: the automatic backups, making one by
-//! hand, and the list of both to restore from.
+//! hand, and going back to one of them.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use egui::{Align, Align2, Id, Layout, Pos2, RichText, Sense, Ui, Vec2};
+use egui::{Align, Id, Layout, RichText, ScrollArea, Ui};
 use rewarp::backup::{self, BackupFile, Kind};
 use rewarp::ipc::Request;
 use rewarp::ui_kit::theme::{color, space, text};
 use rewarp::ui_kit::{icon_button, icons, modal, Button, ConfirmDialog, DialogOutcome, Toggle};
-use rewarp::win_ffi::format_local_datetime;
+use rewarp::win_ffi::{format_local_datetime, local_datetime_parts, local_day, unix_now_secs};
 
 use super::commit;
 use super::kit::{self, card, divider, row};
 use crate::state::RewarpUiState;
 use crate::ui::tr_ui;
 
-const ROW_H: f32 = 52.0;
+/// The list of dates scrolls when it is longer.
+const LIST_H: f32 = 288.0;
 
 /// What this page remembers while the app runs.
 #[derive(Default)]
@@ -25,6 +26,8 @@ pub(crate) struct Backups {
     found: Option<(String, u32, Arc<OnceLock<Vec<BackupFile>>>)>,
     /// The last list read, shown until a newer one is there.
     shown: Option<Vec<BackupFile>>,
+    /// The one chosen in the list. The newest when none is.
+    chosen: Option<PathBuf>,
     /// A file picker that is open; holds the answer once there is one.
     picking: Option<Arc<Mutex<Option<Option<String>>>>>,
     /// Waiting for a yes: restore this one (and make real folders).
@@ -33,21 +36,20 @@ pub(crate) struct Backups {
 }
 
 pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    card(ui, "Automatic", |ui| {
+    card(ui, "Backup", |ui| {
         let last = state.snapshot.library.backed_up_at;
         let desc = if last > 0 {
             format!("{} {}", tr_ui("After every change. Last one:"), format_local_datetime(last))
         } else {
             tr_ui("After every change.").to_owned()
         };
-        row(ui, "Back up automatically", &desc, |ui| {
+        row(ui, "Automatic backups", &desc, |ui| {
             if ui.add(Toggle::new(&mut state.snapshot.config.library.backups, color::ACCENT_DEFAULT)).changed() {
                 commit(state, now);
             }
         });
-    });
-    card(ui, "Manual", |ui| {
-        row(ui, "Make a backup yourself", tr_ui("Stays until you delete it."), |ui| {
+        divider(ui);
+        row(ui, "Manual backup", tr_ui("Stays until you delete it."), |ui| {
             if ui.add(Button::secondary(tr_ui("Back up now"))).clicked() {
                 state.dispatch_ipc(Request::BackUp, now);
             }
@@ -55,15 +57,13 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     });
     let files = files(ui.ctx(), state);
     card(ui, "Restore", |ui| {
-        for f in files.iter().flatten() {
-            file_row(ui, state, f);
-            divider(ui);
+        match files.as_deref() {
+            Some([]) => kit::block(ui, |ui| kit::caption(ui, tr_ui("No backups yet."))),
+            Some(files) => choose_row(ui, state, files),
+            None => {}
         }
-        if files.as_ref().is_some_and(Vec::is_empty) {
-            kit::block(ui, |ui| kit::caption(ui, tr_ui("No backups yet.")));
-            divider(ui);
-        }
-        row(ui, "From a file", tr_ui("If your backup is somewhere else."), |ui| {
+        divider(ui);
+        row(ui, "Restore from a file", tr_ui("If your backup is somewhere else."), |ui| {
             if ui.add(Button::secondary(tr_ui("Choose file…"))).clicked() {
                 pick(ui.ctx(), state);
             }
@@ -91,24 +91,53 @@ fn files(ctx: &egui::Context, state: &mut RewarpUiState) -> Option<Vec<BackupFil
     b.shown.clone()
 }
 
-fn file_row(ui: &mut Ui, state: &mut RewarpUiState, f: &BackupFile) {
-    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::hover());
-    let p = ui.painter();
-    let when = p.text(Pos2::new(r.left(), r.center().y), Align2::LEFT_CENTER, format_local_datetime(f.created_unix), text::label(), color::TEXT);
-    let kind = tr_ui(if f.kind == Kind::Automatic { "Automatic" } else { "Manual" });
-    p.text(Pos2::new(when.right() + space::MD, r.center().y), Align2::LEFT_CENTER, kind, text::body(), color::TEXT_DIM);
-    let mut right = ui.new_child(egui::UiBuilder::new().id_salt(&f.path).max_rect(r).layout(Layout::right_to_left(Align::Center)));
-    right.spacing_mut().item_spacing.x = space::SM;
-    if right.add(Button::secondary(tr_ui("Restore"))).clicked() {
-        state.clean.backups.restore = Some((f.path.to_string_lossy().into_owned(), state.snapshot.config.library.real_files));
-    }
-    // Automatic ones go by themselves.
+/// When it was made, in words for the last two days.
+fn when(f: &BackupFile, now_unix: i64) -> String {
+    let day = match local_day(now_unix) - local_day(f.created_unix) {
+        0 => tr_ui("Today"),
+        1 => tr_ui("Yesterday"),
+        _ => "",
+    };
+    let mut words = match local_datetime_parts(f.created_unix) {
+        Some((_, _, _, h, m, _)) if !day.is_empty() => format!("{day}, {h:02}:{m:02}"),
+        _ => format_local_datetime(f.created_unix),
+    };
     if f.kind == Kind::Manual {
-        let bin = icon_button(&mut right, icons::TRASH, 32.0, 15.0, color::TEXT_MUTED);
-        if bin.on_hover_text(tr_ui("Delete")).clicked() {
-            state.clean.backups.delete = Some(f.path.clone());
-        }
+        words = format!("{words}  ·  {}", tr_ui("Manual"));
     }
+    words
+}
+
+/// The dates to choose from, and what to do with the chosen one.
+fn choose_row(ui: &mut Ui, state: &mut RewarpUiState, files: &[BackupFile]) {
+    let now = unix_now_secs();
+    let chosen = state.clean.backups.chosen.as_ref();
+    let Some(f) = files.iter().find(|f| Some(&f.path) == chosen).or(files.first()) else { return };
+    row(ui, "Restore a backup", tr_ui("Choose a day and time."), |ui| {
+        ui.spacing_mut().item_spacing.x = space::SM;
+        if ui.add(Button::secondary(tr_ui("Restore"))).clicked() {
+            state.clean.backups.restore = Some((f.path.to_string_lossy().into_owned(), state.snapshot.config.library.real_files));
+        }
+        kit::dropdown(ui, "backup", &when(f, now), 240.0, 240.0, |ui| {
+            let mut picked = false;
+            ScrollArea::vertical().max_height(LIST_H).show(ui, |ui| {
+                for one in files {
+                    if kit::option(ui, &when(one, now), one.path == f.path) {
+                        state.clean.backups.chosen = Some(one.path.clone());
+                        picked = true;
+                    }
+                }
+            });
+            picked
+        });
+        // Automatic ones go by themselves.
+        if f.kind == Kind::Manual {
+            let bin = icon_button(ui, icons::TRASH, 32.0, 15.0, color::TEXT_MUTED);
+            if bin.on_hover_text(tr_ui("Delete")).clicked() {
+                state.clean.backups.delete = Some(f.path.clone());
+            }
+        }
+    });
 }
 
 fn pick(ctx: &egui::Context, state: &mut RewarpUiState) {

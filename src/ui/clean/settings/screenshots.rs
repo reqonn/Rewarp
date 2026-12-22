@@ -7,7 +7,7 @@ use egui::Ui;
 use rewarp::config::{ScreenshotCard, ScreenshotSettings, SnipBar};
 use rewarp::read_text::{self, Stand};
 use rewarp::ui_kit::theme::color;
-use rewarp::ui_kit::{icons, Button, Toggle};
+use rewarp::ui_kit::{Button, Toggle};
 
 use super::commit;
 use super::kit::{self, card, divider, row};
@@ -28,28 +28,31 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             }
         });
         divider(ui);
-        switch(ui, state, now, "Include the mouse cursor", "Shows your cursor in the screenshot.", |s| &mut s.pointer);
+        switch(ui, state, now, "Show the mouse cursor", "Shows your cursor in the screenshot.", |s| &mut s.pointer);
     });
-    card(ui, "Copy text", |ui| more_languages(ui, now));
     card(ui, "After a screenshot", |ui| {
         copy_row(ui, state, now);
         divider(ui);
         save_row(ui, state, now);
+        divider(ui);
+        folder_row(ui, state);
         divider(ui);
         switch(ui, state, now, "Open the editor", "Go straight to editing after each screenshot.", |s| &mut s.edit);
         if !state.snapshot.config.screenshots.edit {
             divider(ui);
             preview(ui, state, now);
         }
-        divider(ui);
-        let folder = Path::new(&state.snapshot.config.library.folder).join("Screenshots");
-        let shown = folder.to_string_lossy().into_owned();
-        row(ui, "Screenshots folder", &shown, |ui| {
-            if ui.add(Button::secondary(tr_ui("Open folder")).icon(icons::FOLDER_OPEN)).clicked() {
-                let folder = shown.clone();
-                std::thread::spawn(move || rewarp::win_ffi::reveal_in_explorer(&folder));
-            }
-        });
+    });
+    card(ui, "Copy text", |ui| more_languages(ui, now));
+}
+
+fn folder_row(ui: &mut Ui, state: &RewarpUiState) {
+    let folder = Path::new(&state.snapshot.config.library.folder).join("Screenshots");
+    let folder = folder.to_string_lossy().into_owned();
+    row(ui, "Screenshots folder", &kit::path(&folder), |ui| {
+        if ui.add(Button::secondary(tr_ui("Open folder"))).clicked() {
+            std::thread::spawn(move || rewarp::win_ffi::reveal_in_explorer(&folder));
+        }
     });
 }
 

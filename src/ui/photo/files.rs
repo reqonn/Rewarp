@@ -6,11 +6,23 @@ use std::sync::Arc;
 
 use image::RgbaImage;
 use rewarp::photo::{self, Photo, Point};
+
+use super::goal::hidden_areas;
 use rewarp::shot_original;
 use rewarp::win_ffi::{copy_picture_to_clipboard, copy_text_to_clipboard, move_to_recycle_bin, picture_on_clipboard, PastedPicture};
 
 /// What the files of drawings begin with.
 pub(crate) const DRAWING: &str = "drawing-";
+
+/// The picture that stands for a hidden area on the timeline.
+pub(crate) const AREA: &str = "blur.png";
+
+fn squares() -> RgbaImage {
+    RgbaImage::from_fn(320, 180, |x, y| {
+        let light = 70 + ((x / 20 * 7 + y / 20 * 13) % 9 * 14) as u8;
+        image::Rgba([light, light, light, 255])
+    })
+}
 
 pub(super) enum Done {
     Read(Option<RgbaImage>),
@@ -50,11 +62,17 @@ impl Files {
         files
     }
 
-    pub(super) fn looking_at(ctx: &egui::Context, video: rewarp::editor::Project, at: f64, old: Option<PathBuf>) -> Self {
+    pub(super) fn looking_at(ctx: &egui::Context, video: rewarp::editor::Project, at: f64, old: Option<(PathBuf, [f32; 4])>) -> Self {
         let files = Self::new(ctx);
         files.run(move || {
             let below = rewarp::editor::render::frame(&video, at).map_err(|e| rewarp::log::warn("editor", &format!("nothing to draw on: {e}")));
-            Done::Video(below.ok(), old.and_then(|p| image::open(p).ok()).map(image::DynamicImage::into_rgba8))
+            let old = old.and_then(|(file, [x, y, w, h])| {
+                let whole = image::open(file).ok()?.into_rgba8();
+                let at = |v: f32, all: u32| (v * all as f32).round() as u32;
+                let (all_w, all_h) = whole.dimensions();
+                Some(image::imageops::crop_imm(&whole, at(x, all_w), at(y, all_h), at(w, all_w).max(1), at(h, all_h).max(1)).to_image())
+            });
+            Done::Video(below.ok(), old)
         });
         files
     }
@@ -64,7 +82,11 @@ impl Files {
         self.run(move || {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
             let file = folder.join(format!("{DRAWING}{now}.png"));
-            let saved = std::fs::create_dir_all(&folder).is_ok() && photo::drawing(&photo).save(&file).is_ok();
+            let (rest, areas) = hidden_areas(&photo);
+            let mut saved = std::fs::create_dir_all(&folder).is_ok() && photo::drawing(&rest).save(&file).is_ok();
+            if !areas.is_empty() {
+                saved &= squares().save(folder.join(AREA)).is_ok();
+            }
             Done::Saved(saved.then_some(file))
         });
     }

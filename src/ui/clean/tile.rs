@@ -1,0 +1,105 @@
+//! What the cards of clips, screenshots and projects share, so that they look
+//! alike on every page: measures, corners, hovering and how deleted ones look.
+
+use egui::{Align2, Color32, Id, Painter, Pos2, Rect, Rounding, Stroke, TextureHandle, Ui, Vec2};
+use rewarp::ui_kit::icons;
+use rewarp::ui_kit::theme::{color, radius, text};
+
+use super::widgets;
+
+pub(super) const GAP: f32 = 16.0;
+/// Height of the panel under the picture: a name and one line.
+pub(super) const INFO_H: f32 = 68.0;
+/// From the picture down to the middle of the name, and of the line.
+pub(super) const NAME_Y: f32 = 22.0;
+pub(super) const LINE_Y: f32 = 47.0;
+/// From the sides to the text.
+pub(super) const PAD: f32 = 12.0;
+/// The picture is rounded on top only, where it meets the edge of the card.
+pub(super) const TOP: Rounding = Rounding { nw: radius::MD, ne: radius::MD, sw: 0.0, se: 0.0 };
+
+/// How many beside each other, and how wide. Fewer in a narrow window.
+pub(super) fn columns(width: f32, compact: bool) -> (usize, f32) {
+    let (most, least) = if compact { (8.0, 120.0) } else { (4.0, 200.0) };
+    let cols = ((width + GAP) / (least + GAP)).floor().clamp(2.0, most);
+    (cols as usize, (width - GAP * (cols - 1.0)) / cols)
+}
+
+pub(super) fn picture_height(width: f32) -> f32 {
+    (width * 9.0 / 16.0).round()
+}
+
+/// Pictures of deleted ones are darker.
+pub(super) fn tint(deleted: bool) -> Color32 {
+    if deleted { Color32::from_gray(150) } else { Color32::WHITE }
+}
+
+/// So are their names.
+pub(super) fn name_color(deleted: bool) -> Color32 {
+    if deleted { color::TEXT_MUTED } else { color::TEXT }
+}
+
+pub(super) fn back(p: &Painter, card: Rect) {
+    p.rect_filled(card, Rounding::same(radius::MD), color::SURFACE);
+}
+
+/// A thin edge while the pointer is on it.
+pub(super) fn edge(ui: &Ui, id: Id, card: Rect, over: bool) {
+    let t = ui.ctx().animate_bool_with_time(id.with("edge"), over, 0.12);
+    if t > 0.0 {
+        let line = Stroke::new(1.0_f32, widgets::lerp(color::SURFACE, color::CARD_EDGE_HOVER, t));
+        ui.painter().rect_stroke(card.shrink(0.5), Rounding::same(radius::MD), line);
+    }
+}
+
+/// Fills its place, what is too much is cut off. An icon until it is loaded.
+pub(super) fn picture(p: &Painter, place: Rect, texture: Option<&TextureHandle>, icon: &str, deleted: bool) {
+    let Some(t) = texture else {
+        icons::paint(p, place.center(), icon, 24.0, color::TEXT_DIM);
+        return;
+    };
+    let (own, want) = (t.aspect_ratio(), place.width() / place.height());
+    let cut = if own > want { Vec2::new((1.0 - want / own) / 2.0, 0.0) } else { Vec2::new(0.0, (1.0 - own / want) / 2.0) };
+    let part = Rect::from_min_max(Pos2::ZERO + cut, Pos2::new(1.0, 1.0) - cut);
+    crate::art::paint_rounded_image(p, t.id(), place, TOP, part, tint(deleted));
+}
+
+/// How long it is, in the corner of the picture.
+pub(super) fn duration(p: &Painter, place: Rect, words: String) {
+    let g = p.layout_no_wrap(words, text::caption(), color::TEXT);
+    let chip = Rect::from_min_size(Pos2::new(place.right() - g.size().x - 14.0, place.bottom() - 26.0), Vec2::new(g.size().x + 8.0, 18.0));
+    p.rect_filled(chip, Rounding::same(4.0), Color32::from_black_alpha(180));
+    p.galley(chip.center() - g.size() / 2.0, g, color::TEXT);
+}
+
+/// Name and line under the picture, the line from `line_x`.
+pub(super) fn words(ui: &Ui, card: Rect, name: &str, line_x: f32, line: &str, deleted: bool) {
+    let top = card.bottom() - INFO_H;
+    let left = card.left() + PAD;
+    let name = widgets::fit(ui, name, text::title(), card.width() - PAD * 2.0);
+    ui.painter().text(Pos2::new(left, top + NAME_Y), Align2::LEFT_CENTER, name, text::title(), name_color(deleted));
+    let line = widgets::fit(ui, line, text::body(), card.right() - PAD - line_x);
+    ui.painter().text(Pos2::new(line_x, top + LINE_Y), Align2::LEFT_CENTER, line, text::body(), color::TEXT_DIM);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deleted_ones_are_darker() {
+        assert!(tint(true).r() < tint(false).r());
+        assert!(name_color(true).r() < name_color(false).r());
+    }
+
+    #[test]
+    fn a_row_is_filled() {
+        for (width, compact) in [(300.0, false), (900.0, false), (1000.0, true), (3000.0, false)] {
+            let (cols, w) = columns(width, compact);
+            assert!(cols >= 2);
+            assert!((cols as f32 * w + (cols - 1) as f32 * GAP - width).abs() < 0.01);
+        }
+        assert_eq!(columns(3000.0, false).0, 4);
+        assert_eq!(columns(3000.0, true).0, 8);
+    }
+}

@@ -51,7 +51,7 @@ fn in_small(mark: &Mark, [w, h]: [u32; 2], scale: f32) -> Mark {
         _ => 0.6,
     };
     let text = if mark.kind == Kind::Text { "Abc".to_owned() } else { mark.text.clone() };
-    Mark { id: 0, points, width: (mark.width * scale).clamp(1.0, most), text, number: mark.number.max(1), ..mark.clone() }
+    Mark { id: 0, points, width: (mark.width * scale).clamp(1.0, most), text, number: mark.number.max(1), sheet: photo::FIRST, rubs: Vec::new(), ..mark.clone() }
 }
 
 fn draw(mark: &Mark, [w, h]: [u32; 2]) -> RgbaImage {
