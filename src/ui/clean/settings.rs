@@ -79,7 +79,7 @@ fn meta(cat: SettingsCategory) -> PageMeta {
             icons::TRIM,
             "Clips",
             "How clips are saved and played.",
-            if IS_OUT { &["Saving", "Playback", "Automatic clipping"] } else { &["Saving", "Playback"] },
+            if IS_OUT { &["Saving", "Automatic clipping"] } else { &[] },
             "clipping what to record desktop screen monitor display length post tail replay buffer duration aspect stretch countdown bookmark player autoplay",
         ),
         C::Audio => (
@@ -340,8 +340,8 @@ fn page_body(ui: &mut Ui, state: &mut RewarpUiState, cat: SettingsCategory, tab:
         (C::Clipping, 0) => {
             recording::clips(ui, state, now);
             recording::full_recording(ui, state, now);
+            recording::player(ui, state, now);
         }
-        (C::Clipping, 1) => recording::player(ui, state, now),
         (C::Clipping, _) => auto_clips::auto_clips(ui, state, now),
         (C::Audio, 0) => audio::sources(ui, state, now),
         (C::Audio, 1) => audio::microphone(ui, state, now),

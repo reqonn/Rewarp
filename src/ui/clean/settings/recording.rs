@@ -389,7 +389,7 @@ pub(super) fn full_recording(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 }
 
 pub(super) fn player(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    card(ui, "", |ui| {
+    card(ui, "Playback", |ui| {
         row(ui, "Play clips when opened", tr_ui("When off, clips open paused."), |ui| {
             if ui.add(Toggle::new(&mut state.snapshot.config.app.autoplay, color::ACCENT_DEFAULT)).changed() {
                 commit(state, now);
