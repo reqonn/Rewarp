@@ -20,12 +20,12 @@ pub struct Layers {
 impl Layers {
     pub fn of(state: &RewarpUiState) -> Self {
         Self {
-            viewer: state.selected_clip_id.is_some(),
+            viewer: state.viewer.clip.is_some(),
             editor: state.editor.is_some(),
-            setup: state.daemon_connected && setup_wanted(state),
-            import: state.show_import_modal,
-            rename: state.rename_modal_clip.is_some(),
-            close_notice: state.show_close_recording_notice,
+            setup: state.link.up && setup_wanted(state),
+            import: state.import.open,
+            rename: state.rename.clip.is_some(),
+            close_notice: state.frame.close_notice,
             news: state.clean.whats_new.is_some(),
             logs: state.clean.send_logs.is_some(),
         }
@@ -53,13 +53,13 @@ impl Layers {
 }
 
 fn setup_wanted(state: &RewarpUiState) -> bool {
-    !state.snapshot.config.app.welcomed || state.force_onboarding_preview
+    !state.snapshot.config.app.welcomed || state.first_run.again
 }
 
 pub fn viewer_is_opaque(state: &RewarpUiState, now: f64) -> bool {
     let faded_in =
-        state.modal_blur_tex.is_some() && now - state.modal_opened_at >= VIEWER_FADE_SECS;
-    state.selected_clip_id.is_some() && (state.modal_fullscreen || faded_in)
+        state.viewer.backdrop.is_some() && now - state.viewer.opened_at >= VIEWER_FADE_SECS;
+    state.viewer.clip.is_some() && (state.viewer.fullscreen || faded_in)
 }
 
 #[cfg(test)]
@@ -88,10 +88,10 @@ mod tests {
     fn setup_needs_the_recorder_but_blocks_without_it() {
         let mut state = RewarpUiState::for_tests();
         state.snapshot.config.app.welcomed = false;
-        state.daemon_connected = false;
+        state.link.up = false;
         let open = Layers::of(&state);
         assert!(!open.setup && open.block_shell(&state));
-        state.daemon_connected = true;
+        state.link.up = true;
         assert!(Layers::of(&state).setup);
         state.snapshot.config.app.welcomed = true;
         let open = Layers::of(&state);
@@ -101,11 +101,11 @@ mod tests {
     #[test]
     fn viewer_hides_the_app_once_faded_in() {
         let mut state = RewarpUiState::for_tests();
-        state.modal_fullscreen = true;
+        state.viewer.fullscreen = true;
         assert!(!viewer_is_opaque(&state, 9.0));
-        state.selected_clip_id = Some(1);
+        state.viewer.clip = Some(1);
         assert!(viewer_is_opaque(&state, 9.0));
-        state.modal_fullscreen = false;
+        state.viewer.fullscreen = false;
         assert!(!viewer_is_opaque(&state, 9.0));
     }
 }

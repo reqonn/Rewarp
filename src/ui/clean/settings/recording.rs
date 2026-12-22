@@ -503,11 +503,11 @@ pub(super) fn hotkey_row(ui: &mut Ui, state: &mut RewarpUiState, target: RebindT
         RebindTarget::None => return,
     };
     let combo = combo.clone();
-    let rebinding = state.rebind_target == target;
+    let rebinding = state.settings.rebind == target;
     let desc = if state.hotkey_taken(&combo) { tr_ui("Another app uses this key too.") } else { tr_ui(desc) };
     row(ui, label, desc, |ui| {
         if kit::hotkey_field(ui, &combo, rebinding).clicked() {
-            state.rebind_target = if rebinding { RebindTarget::None } else { target };
+            state.settings.rebind = if rebinding { RebindTarget::None } else { target };
         }
     });
 }

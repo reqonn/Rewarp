@@ -112,7 +112,7 @@ pub(super) fn picker(ctx: &egui::Context, e: &mut Editor, state: &mut RewarpUiSt
         Picked::Closed => {}
         Picked::Take(chosen) => {
             if !e.bring_in(ctx, chosen) {
-                state.status_banner = Some(("Could not find this clip's file".to_owned(), now));
+                state.banner = Some(("Could not find this clip's file".to_owned(), now));
             }
         }
     }

@@ -138,11 +138,11 @@ impl DevOverrides {
             if msg.starts_with("Clip deleted") {
                 state.snapshot.library.undo = Some(-1);
             }
-            state.status_banner = Some((msg, now));
+            state.banner = Some((msg, now));
         }
         if let Some(v) = var("REWARP_DEV_UPDATE") {
             let info = rewarp::updater::ReleaseInfo { tag_name: format!("v{v}"), version: v, ..Default::default() };
-            state.update_status = crate::state::UpdateStatus::Available(info);
+            state.settings.update = crate::state::UpdateStatus::Available(info);
         }
         if var("REWARP_DEV_ZOOM").is_some() {
             crate::ui::hold_zoom_notice(ctx);
@@ -150,7 +150,7 @@ impl DevOverrides {
         if let Some(wait) = self.full_at {
             if now - self.applied_at >= wait {
                 self.full_at = None;
-                state.modal_fullscreen = true;
+                state.viewer.fullscreen = true;
             }
             ctx.request_repaint();
         }
@@ -162,7 +162,7 @@ impl DevOverrides {
             self.later(ctx, state, now_secs);
             return;
         }
-        if !state.snapshot_loaded {
+        if !state.link.answered {
             return;
         }
         self.applied = true;
@@ -188,12 +188,12 @@ impl DevOverrides {
             _ => {}
         }
         if let Some(step) = self.setup {
-            state.force_onboarding_preview = true;
-            state.onboarding_step = step;
+            state.first_run.again = true;
+            state.first_run.step = step;
         }
         if let Some(cat) = self.settings {
-            state.settings_category = cat;
-            state.settings_tab = var("REWARP_DEV_SETTINGS_TAB").and_then(|s| s.parse().ok()).unwrap_or(0);
+            state.settings.category = cat;
+            state.settings.tab = var("REWARP_DEV_SETTINGS_TAB").and_then(|s| s.parse().ok()).unwrap_or(0);
         }
         if let Some(view) = self.view.take() {
             state.clean.view = view;
@@ -208,9 +208,9 @@ impl DevOverrides {
                 }
                 state.open_clip_modal_with_ctx(ctx, &clip, now_secs);
                 if var("REWARP_DEV_TRIM").is_some() {
-                    state.trim_start_secs = clip.duration_secs * 0.2;
+                    state.viewer.trim.from = clip.duration_secs * 0.2;
                 }
-                state.compress_open = self.popout.as_deref() == Some("compress");
+                state.viewer.compress_open = self.popout.as_deref() == Some("compress");
             }
         }
     }

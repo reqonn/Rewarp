@@ -13,7 +13,7 @@ pub(super) enum RecState {
 
 pub(super) fn recorder_status(state: &RewarpUiState) -> (String, RecState) {
     let snap = &state.snapshot;
-    if !state.daemon_connected {
+    if !state.link.up {
         (tr_ui("Starting…").to_owned(), RecState::Connecting)
     } else if snap.recording.on {
         let s = snap.recording.secs;

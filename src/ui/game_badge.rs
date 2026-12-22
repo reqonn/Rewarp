@@ -22,7 +22,7 @@ pub fn paint_game_badge(
         paint_monitor(painter, Rect::from_center_size(rect.center(), vec2(side, side)));
         return;
     }
-    let logo = state.app_icon_texture.as_ref();
+    let logo = state.pictures.app_icon.as_ref();
     if let Some(logo) = logo.filter(|_| game_name.eq_ignore_ascii_case("Rewarp")) {
         let place = Rect::from_center_size(rect.center(), vec2(side, side));
         paint_picture(painter, logo.id(), place, 0.22);

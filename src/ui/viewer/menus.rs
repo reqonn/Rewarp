@@ -30,11 +30,11 @@ fn covered_slot() -> Id {
 
 pub(super) fn is_open(ctx: &egui::Context, state: &RewarpUiState, menu: ViewerMenu) -> bool {
     let open = ctx.data(|d| d.get_temp::<OpenMenu>(open_slot())).flatten();
-    open == Some((menu, state.clip_opened_at.to_bits()))
+    open == Some((menu, state.viewer.clip_since.to_bits()))
 }
 
 fn set_open(ctx: &egui::Context, state: &RewarpUiState, menu: Option<ViewerMenu>) {
-    let open: OpenMenu = menu.map(|m| (m, state.clip_opened_at.to_bits()));
+    let open: OpenMenu = menu.map(|m| (m, state.viewer.clip_since.to_bits()));
     ctx.data_mut(|d| d.insert_temp(open_slot(), open));
 }
 
@@ -43,9 +43,9 @@ pub(super) fn close(ctx: &egui::Context, state: &RewarpUiState) {
 }
 
 pub(super) fn any_open(ctx: &egui::Context, state: &RewarpUiState) -> bool {
-    state.compress_open
+    state.viewer.compress_open
         || is_open(ctx, state, ViewerMenu::Speed)
-        || (!state.modal_fullscreen && is_open(ctx, state, ViewerMenu::More))
+        || (!state.viewer.fullscreen && is_open(ctx, state, ViewerMenu::More))
 }
 
 /// Notes what is open before anything of this frame changes it.

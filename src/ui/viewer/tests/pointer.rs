@@ -113,7 +113,7 @@ fn dragging_the_line_seeks_and_holds_the_controls() {
 fn saving_sends_the_edit_and_closes() {
     let mut v = Viewer::new();
     v.trim();
-    v.state.edit_muted_tracks = vec![1, 5];
+    v.state.viewer.muted_tracks = vec![1, 5];
     for _ in 0..4 {
         v.frame(vec![]);
     }
@@ -129,28 +129,28 @@ fn saving_sends_the_edit_and_closes() {
 fn without_the_recorder_nothing_is_saved_or_lost() {
     let mut v = Viewer::new();
     v.trim();
-    v.state.daemon_connected = false;
+    v.state.link.up = false;
     for _ in 0..4 {
         v.frame(vec![]);
     }
     v.click(v.find("Save as new clip").expect("save button"));
     assert_eq!(v.open_id(), Some(2));
-    assert_eq!(v.state.trim_start_secs, 3.0);
+    assert_eq!(v.state.viewer.trim.from, 3.0);
     assert!(v.state.sent().is_empty());
-    assert!(v.state.status_banner.as_ref().unwrap().0.starts_with("Could not save"));
+    assert!(v.state.banner.as_ref().unwrap().0.starts_with("Could not save"));
 }
 
 #[test]
 fn reset_takes_the_edits_back() {
     let mut v = Viewer::new();
     v.trim();
-    v.state.edit_muted_tracks = vec![0];
+    v.state.viewer.muted_tracks = vec![0];
     for _ in 0..4 {
         v.frame(vec![]);
     }
     v.click(v.find("Reset").expect("reset button"));
-    assert_eq!((v.state.trim_start_secs, v.state.trim_end_secs), (0.0, 15.0));
-    assert!(v.state.edit_muted_tracks.is_empty());
+    assert_eq!((v.state.viewer.trim.from, v.state.viewer.trim.to), (0.0, 15.0));
+    assert!(v.state.viewer.muted_tracks.is_empty());
 }
 
 #[test]
@@ -179,7 +179,7 @@ fn the_backdrop_is_asked_for_once_and_waits_shortly() {
     assert!(v.find("Compress").is_none());
     let image = Arc::new(egui::ColorImage::new([128, 80], Color32::GRAY));
     v.frame(vec![Event::Screenshot { viewport_id: egui::ViewportId::ROOT, image }]);
-    assert!(v.state.modal_blur_tex.is_some());
+    assert!(v.state.viewer.backdrop.is_some());
     v.frame(vec![]);
     assert!(v.find("Compress").is_some());
     assert!(!commands(&v).contains(&ViewportCommand::Screenshot));
@@ -194,7 +194,7 @@ fn neighbours_keep_to_the_list_one_came_from() {
     assert_eq!(of(state, 2, false), (Some(1), Some(3)));
     assert_eq!(of(state, 1, false), (None, Some(2)));
     assert_eq!(of(state, 99, false), (None, None));
-    state.viewer_list = Some(vec![4, 2, 1]);
+    state.viewer.list = Some(vec![4, 2, 1]);
     assert_eq!(of(state, 2, false), (Some(4), Some(1)));
     // Not in the list: the whole library. Deleted ones are skipped.
     assert_eq!(of(state, 3, false), (Some(2), Some(4)));
@@ -217,11 +217,11 @@ fn a_broken_clip_says_so() {
 #[test]
 fn fullscreen_arrows_take_their_own_clicks() {
     let mut v = Viewer::new();
-    v.state.modal_fullscreen = true;
+    v.state.viewer.fullscreen = true;
     v.frame(vec![]);
     v.click(Pos2::new(1266.0, 400.0));
     assert_eq!(v.open_id(), Some(3));
-    assert!(v.state.modal_fullscreen);
+    assert!(v.state.viewer.fullscreen);
     assert_eq!(v.toggles, 0);
     v.click(ON_VIDEO);
     assert_eq!(v.toggles, 1);

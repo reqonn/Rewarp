@@ -24,16 +24,16 @@ enum Action {
 }
 
 pub fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
-    if !state.show_import_modal {
+    if !state.import.open {
         return;
     }
     let add_folder = AddFolder::of(ctx);
     // The answer of the search replaces the list, so a folder waits for it.
-    let added = state.external_scan_done.then(|| add_folder.take_result()).flatten();
+    let added = state.import.looked.then(|| add_folder.take_result()).flatten();
     match added {
         Some(Added::Source(source)) => add_source(state, source),
         // The toast translates it, and sorts messages by their English start.
-        Some(Added::NoClips) => state.status_banner = Some((NOTHING_IN_FOLDER.to_owned(), now)),
+        Some(Added::NoClips) => state.banner = Some((NOTHING_IN_FOLDER.to_owned(), now)),
         Some(Added::Cancelled) | None => {}
     }
 
@@ -44,33 +44,33 @@ pub fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
         Action::AddFolder => add_folder.start(ctx),
         Action::Import => {
             let folders = ticked(state).map(|s| s.folder.to_string_lossy().into_owned()).collect();
-            let move_files = state.external_move_files;
+            let move_files = state.import.move_files;
             state.send_async(Request::Import { folders, move_files });
-            state.show_import_modal = false;
+            state.import.open = false;
         }
-        Action::Cancel => state.show_import_modal = false,
+        Action::Cancel => state.import.open = false,
         Action::None => {}
     }
     if dismissed {
-        state.show_import_modal = false;
+        state.import.open = false;
     }
 }
 
 fn ticked(state: &RewarpUiState) -> impl Iterator<Item = &ExternalClipSource> {
-    let ticks = state.external_selected.iter().copied();
-    state.external_sources.iter().zip(ticks).filter_map(|(source, on)| on.then_some(source))
+    let ticks = state.import.ticked.iter().copied();
+    state.import.found.iter().zip(ticks).filter_map(|(source, on)| on.then_some(source))
 }
 
 fn add_source(state: &mut RewarpUiState, source: ExternalClipSource) {
     // Windows does not tell capital letters apart.
-    let known = state.external_sources.iter().any(|s| {
+    let known = state.import.found.iter().any(|s| {
         s.folder.as_os_str().eq_ignore_ascii_case(source.folder.as_os_str())
             || s.folder == source.folder
     });
     if !known {
-        state.external_selected.resize(state.external_sources.len(), false);
-        state.external_sources.push(source);
-        state.external_selected.push(true);
+        state.import.ticked.resize(state.import.found.len(), false);
+        state.import.found.push(source);
+        state.import.ticked.push(true);
     }
 }
 
@@ -81,9 +81,9 @@ fn content(ui: &mut Ui, state: &mut RewarpUiState, adding: bool) -> Action {
     let hint = RichText::new(tr_ui("Pick the folders to bring into your library."));
     ui.label(hint.font(text::body()).color(color::TEXT_MUTED));
     ui.add_space(space::LG);
-    if !state.external_scan_done {
+    if !state.import.looked {
         message_box(ui, tr_ui("Looking for clips…"), None);
-    } else if state.external_sources.is_empty() {
+    } else if state.import.found.is_empty() {
         let checked = tr_ui("Checked Medal, ShadowPlay, OBS, SteelSeries, Outplayed and Game Bar.");
         message_box(ui, tr_ui("No clips from other apps found"), Some(checked));
     } else {
@@ -111,7 +111,7 @@ fn message_box(ui: &mut Ui, title: &str, below: Option<&str>) {
 fn bottom_row(ui: &mut Ui, state: &mut RewarpUiState, adding: bool) -> Action {
     let count: usize = ticked(state).map(|s| s.clip_count).sum();
     ui.horizontal(|ui| {
-        ui.add(Toggle::new(&mut state.external_move_files, color::ACCENT_DEFAULT));
+        ui.add(Toggle::new(&mut state.import.move_files, color::ACCENT_DEFAULT));
         let label = RichText::new(tr_ui("Move instead of copy")).font(text::body());
         ui.label(label.color(color::TEXT_MUTED));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

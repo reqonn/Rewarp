@@ -48,12 +48,12 @@ pub(in crate::ui) fn render_shell(
         });
     }
     // Old tabs map onto the library with a view.
-    match state.active_tab {
+    match state.browsing.page {
         NavTab::Favorites => {
             state.clean.view = LibraryView::Favorites;
-            state.active_tab = NavTab::AllClips;
+            state.browsing.page = NavTab::AllClips;
         }
-        NavTab::Folders => state.active_tab = NavTab::AllClips,
+        NavTab::Folders => state.browsing.page = NavTab::AllClips,
         _ => {}
     }
 
@@ -92,7 +92,7 @@ pub(in crate::ui) fn render_shell(
             if modal_blocking {
                 c.disable();
             }
-            match state.active_tab {
+            match state.browsing.page {
                 NavTab::Home => super::home::render(&mut c, state, now_secs),
                 NavTab::Projects => super::projects::render(&mut c, state),
                 NavTab::Settings => super::settings::render(&mut c, state, now_secs),
@@ -107,7 +107,7 @@ pub(in crate::ui) fn render_shell(
         rewarp::player::prewarm_video(std::path::Path::new(&c.file_path));
     }
     // The viewer shows its own.
-    if state.selected_clip_id.is_none() {
+    if state.viewer.clip.is_none() {
         library::render_clip_menu(ctx, state, now_secs);
     }
     folders::render_dialogs(ctx, state, now_secs);
@@ -134,11 +134,11 @@ fn render_rail(ctx: &egui::Context, state: &mut RewarpUiState) {
         }))
         .show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = space::SM;
-            let tab = state.active_tab;
+            let tab = state.browsing.page;
             let on_lib = tab == NavTab::AllClips;
             let view = state.clean.view.clone();
             let storage_page =
-                tab == NavTab::Settings && state.settings_category == SettingsCategory::Storage;
+                tab == NavTab::Settings && state.settings.category == SettingsCategory::Storage;
 
             if widgets::rail_button(ui, icons::HOME, "Home", tab == NavTab::Home).clicked() {
                 state.navigate(NavTab::Home);
@@ -189,7 +189,7 @@ fn render_rail(ctx: &egui::Context, state: &mut RewarpUiState) {
 
 fn open(state: &mut RewarpUiState, view: LibraryView) {
     if state.clean.view != view {
-        state.clear_clip_selection();
+        state.marked.clear();
     }
     state.clean.view = view;
     state.navigate(NavTab::AllClips);

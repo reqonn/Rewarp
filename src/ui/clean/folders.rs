@@ -141,8 +141,7 @@ fn clean_name(name: &str) -> Option<String> {
 /// Folder names live in the config; skip the daemon's generic "Settings
 /// applied" reply and say what actually happened instead.
 fn announce(state: &mut RewarpUiState, msg: &str, now_secs: f64) {
-    state.quiet_config_toast_until = now_secs + 3.0;
-    state.status_banner = Some((tr_ui(msg).to_owned(), now_secs));
+    state.banner = Some((tr_ui(msg).to_owned(), now_secs));
 }
 
 /// The id of the folder-name text field (shared by every rename).
@@ -167,7 +166,6 @@ pub(super) fn create_now(ctx: &egui::Context, state: &mut RewarpUiState, now_sec
     state.snapshot.config.library.folders.push(path.clone());
     disk_folders(state, vec![path.clone()], Vec::new());
     state.push_config_update(now_secs);
-    state.quiet_config_toast_until = now_secs + 3.0;
     let pending = std::mem::take(&mut state.clean.pending_move);
     if !pending.is_empty() {
         move_clips(state, &pending, Some(&path), now_secs);
@@ -196,7 +194,6 @@ pub(super) fn reorder(state: &mut RewarpUiState, name: &str, target: &str, after
     }
     state.snapshot.config.library.folders = folders;
     state.push_config_update(now_secs);
-    state.quiet_config_toast_until = now_secs + 3.0;
 }
 
 /// Renames the folder at `old` to `new_leaf` (its last part), moving its
@@ -233,7 +230,6 @@ pub(super) fn rename(state: &mut RewarpUiState, old: &str, new_leaf: &str, now_s
     }
     // The new name shows on the tile; no toast (it would also fire when
     // naming a brand-new folder).
-    state.quiet_config_toast_until = now_secs + 3.0;
     if let LibraryView::Folder(v) = &state.clean.view {
         if is_within(v, old) {
             state.clean.view = LibraryView::Folder(swap(v));
@@ -280,7 +276,7 @@ pub(super) fn delete(state: &mut RewarpUiState, path: &str, with_clips: bool, no
             }
             state.dispatch_ipc(Request::Clip { id, change: ClipChange::ToTrash }, now_secs);
         }
-        state.selected_clips.retain(|id| !all_ids.contains(id));
+        state.marked.ids.retain(|id| !all_ids.contains(id));
     }
     announce(state, "Folder moved to Trash", now_secs);
     if let LibraryView::Folder(v) = &state.clean.view {
@@ -345,14 +341,13 @@ pub(super) fn restore(state: &mut RewarpUiState, name: &str, now_secs: f64) {
 pub(super) fn delete_forever(state: &mut RewarpUiState, name: &str, now_secs: f64) {
     state.snapshot.config.library.trashed.retain(|t| t.name != name);
     state.push_config_update(now_secs);
-    state.quiet_config_toast_until = now_secs + 3.0;
 }
 
 /// Like [`move_clips`] without the "Moved to" toast (renames, restores).
 fn move_clips_quiet(state: &mut RewarpUiState, ids: &[i64], folder: Option<&str>, now_secs: f64) {
-    let banner = state.status_banner.clone();
+    let banner = state.banner.clone();
     move_clips(state, ids, folder, now_secs);
-    state.status_banner = banner;
+    state.banner = banner;
 }
 
 pub(super) fn move_clips(state: &mut RewarpUiState, ids: &[i64], folder: Option<&str>, now_secs: f64) {
@@ -375,7 +370,7 @@ pub(super) fn move_clips(state: &mut RewarpUiState, ids: &[i64], folder: Option<
             } else {
                 format!("{} {} {}", ids.len(), tr_ui("clips moved to"), display(f))
             };
-            state.status_banner = Some((msg, now_secs));
+            state.banner = Some((msg, now_secs));
         }
     }
 }

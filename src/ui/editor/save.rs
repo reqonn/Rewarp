@@ -57,13 +57,13 @@ pub(super) fn poll(state: &mut RewarpUiState, now: f64) {
     };
     let Some(job) = state.editor_save.take() else { return };
     match done {
-        Ok(_) => state.status_banner = Some(("Your edit is in the library".to_owned(), now)),
+        Ok(_) => state.banner = Some(("Your edit is in the library".to_owned(), now)),
         Err(e) if e == NOT_ADDED => {
             let name = job.out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            state.status_banner = Some((format!("{} {name}", tr_ui(NOT_ADDED)), now + 4.0));
+            state.banner = Some((format!("{} {name}", tr_ui(NOT_ADDED)), now + 4.0));
         }
-        Err(e) if e == CANCELLED => state.status_banner = Some(("Stopped".to_owned(), now)),
-        Err(e) => state.status_banner = Some((format!("Could not save the edit: {e}"), now)),
+        Err(e) if e == CANCELLED => state.banner = Some(("Stopped".to_owned(), now)),
+        Err(e) => state.banner = Some((format!("Could not save the edit: {e}"), now)),
     }
 }
 
@@ -102,7 +102,7 @@ pub(in crate::ui) fn render_close_question(ctx: &egui::Context, state: &mut Rewa
     }
     if done || outcome != DialogOutcome::Open {
         ctx.data_mut(|d| d.remove::<bool>(ask));
-        state.allow_close_now &= !done && outcome == DialogOutcome::Confirmed;
+        state.frame.may_close &= !done && outcome == DialogOutcome::Confirmed;
     }
 }
 
@@ -183,5 +183,5 @@ pub(super) fn save(ctx: &egui::Context, e: &mut Editor, state: &mut RewarpUiStat
     }
     e.preview.pause();
     state.editor_save = Some(start(ctx, e));
-    state.status_banner = None;
+    state.banner = None;
 }

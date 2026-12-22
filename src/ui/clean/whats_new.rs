@@ -77,7 +77,7 @@ fn seen(data: &Path, before: &str) {
 
 pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState) {
     let Some(new) = &state.clean.whats_new else { return };
-    let logo = state.app_icon_texture.as_ref().map(egui::TextureHandle::id);
+    let logo = state.pictures.app_icon.as_ref().map(egui::TextureHandle::id);
     let (done, dismissed) = rewarp::ui_kit::modal(ctx, Id::new("whats_new"), 460.0, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let (head, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 48.0), Sense::hover());

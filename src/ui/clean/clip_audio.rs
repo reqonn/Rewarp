@@ -37,7 +37,7 @@ pub(in crate::ui) fn track_ticks(ui: &mut Ui, state: &mut RewarpUiState, tracks:
     ui.spacing_mut().item_spacing.x = space::XS;
     let mut changed = false;
     for tr in tracks {
-        let on = !state.edit_muted_tracks.contains(&tr.track_idx);
+        let on = !state.viewer.muted_tracks.contains(&tr.track_idx);
         let name = track_name(tr, game);
         let (rect, _) = ui.allocate_exact_size(Vec2::new(tick_w(ui, name), ROW_H), Sense::hover());
         let resp = ui.interact(rect, Id::new(("clean_audio_tick", tr.track_idx)), Sense::click());
@@ -51,9 +51,9 @@ pub(in crate::ui) fn track_ticks(ui: &mut Ui, state: &mut RewarpUiState, tracks:
         let tip = if on { "Included. Click to leave this track out" } else { "Left out. Click to include this track" };
         if resp.on_hover_text(tr_ui(tip)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
             if on {
-                state.edit_muted_tracks.push(tr.track_idx);
+                state.viewer.muted_tracks.push(tr.track_idx);
             } else {
-                state.edit_muted_tracks.retain(|&t| t != tr.track_idx);
+                state.viewer.muted_tracks.retain(|&t| t != tr.track_idx);
             }
             changed = true;
         }

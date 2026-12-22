@@ -471,14 +471,14 @@ impl Editor {
                     self.h.settle();
                     self.sel = Some(id);
                 }
-                Err(e) => state.status_banner = Some((format!("Could not add the file: {e}"), now)),
+                Err(e) => state.banner = Some((format!("Could not add the file: {e}"), now)),
             }
         }
     }
 
     /// Returns true when the editor should close.
     fn keys(&mut self, ctx: &egui::Context, state: &mut RewarpUiState) -> bool {
-        let asked = state.show_close_recording_notice || save::asks_to_close(ctx);
+        let asked = state.frame.close_notice || save::asks_to_close(ctx);
         if asked || ctx.wants_keyboard_input() || self.picker.is_some() || self.menu.is_some() {
             return false;
         }
@@ -557,7 +557,7 @@ pub(crate) fn open_project(ctx: &egui::Context, state: &mut RewarpUiState, id: &
     let now = ctx.input(|i| i.time);
     let path_of = |clip: i64| state.snapshot.library.clips.iter().find(|c| c.id == clip).map(|c| c.file_path.clone());
     let Some(f) = drafts::load(id, path_of) else {
-        state.status_banner = Some(("This project's files could not be found".to_owned(), now));
+        state.banner = Some(("This project's files could not be found".to_owned(), now));
         return;
     };
     let first = f.edit.media.first().map(|m| m.path.clone()).unwrap_or_default();
@@ -608,7 +608,7 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
     let Some(mut e) = state.editor.take() else { return false };
     state.clean.projects.forget();
     if let Some(note) = e.note.take() {
-        state.status_banner = Some((note.to_owned(), now));
+        state.banner = Some((note.to_owned(), now));
     }
     e.take_dropped(ctx);
     e.take_added(state, now);
@@ -733,7 +733,7 @@ fn drag_window(ui: &mut Ui, state: &mut RewarpUiState, r: Rect) {
     }
     if resp.double_clicked() {
         let max = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
-        state.want_maximized = Some(!max);
+        state.frame.want_maximized = Some(!max);
         ui.ctx().request_repaint();
     }
 }

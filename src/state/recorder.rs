@@ -221,7 +221,7 @@ impl RewarpUiState {
         // Waiting settings still hold the old clips folder. Sent afterwards
         // they would undo the new one, so they go first.
         if matches!(req, Request::MoveLibrary { .. }) {
-            if let Some(config) = self.pending_config_update.take() {
+            if let Some(config) = self.link.unsent.take() {
                 self.show_and_send(Request::Settings(config));
             }
         }
@@ -245,7 +245,7 @@ impl RewarpUiState {
                 self.snapshot.capture.source.clone_from(source);
             }
             Request::Settings(config) => {
-                self.pending_config_update = None;
+                self.link.unsent = None;
                 self.snapshot.config.clone_from(config);
             }
             Request::Clip { id, change: ClipChange::Star } => {
@@ -279,7 +279,7 @@ impl RewarpUiState {
             self.snapshot.capture.running = false;
         }
         // Settings that are about to be sent must not switch it back.
-        if let Some(waiting) = &mut self.pending_config_update {
+        if let Some(waiting) = &mut self.link.unsent {
             waiting.replay.on = on;
         }
     }
@@ -327,11 +327,11 @@ impl RewarpUiState {
                 self.clips_rev = self.clips_rev.wrapping_add(1);
             }
         }
-        if self.pending_config_update.is_some() {
+        if self.link.unsent.is_some() {
             std::mem::swap(&mut new.config, &mut held.config);
         }
         self.snapshot = new;
-        self.snapshot_loaded = true;
+        self.link.answered = true;
         self.notice_auto_close();
     }
 
@@ -342,8 +342,8 @@ impl RewarpUiState {
         // one means the recorder was restarted.
         let seen = self.recorder.last_auto_close.replace(counter);
         if seen.is_some_and(|seen| counter > seen) {
-            self.should_auto_close_now = true;
-            self.allow_close_now = true;
+            self.frame.close_now = true;
+            self.frame.may_close = true;
         }
     }
 
@@ -364,7 +364,7 @@ impl RewarpUiState {
     }
 
     fn take_bulk_export(&mut self, now_secs: f64) -> bool {
-        let Some(result) = self.bulk_export_rx.as_ref().map(Receiver::try_recv) else {
+        let Some(result) = self.waiting.export.as_ref().map(Receiver::try_recv) else {
             return false;
         };
         match result {
@@ -377,7 +377,7 @@ impl RewarpUiState {
                 self.show_banner(format!("Copied {copied} clips, {failed} failed"), now_secs);
             }
         }
-        self.bulk_export_rx = None;
+        self.waiting.export = None;
         true
     }
 
@@ -391,7 +391,7 @@ impl RewarpUiState {
     }
 
     fn take_answer(&mut self, answer: Answer, now_secs: f64) {
-        self.daemon_connected = answer.result.is_ok();
+        self.link.up = answer.result.is_ok();
         let Ok(response) = answer.result else {
             self.recorder.needs_full_lists = true;
             return;
@@ -416,10 +416,10 @@ impl RewarpUiState {
     }
 
     fn take_external_sources(&mut self, sources: Vec<ExternalClipSource>) {
-        self.external_selected = vec![true; sources.len()];
-        self.external_sources = sources;
-        self.external_scan_done = true;
-        self.external_preview_idx = None;
+        self.import.ticked = vec![true; sources.len()];
+        self.import.found = sources;
+        self.import.looked = true;
+        self.import.preview = None;
     }
 
     fn take_message(&mut self, message: String, now_secs: f64) {
@@ -435,7 +435,7 @@ impl RewarpUiState {
 
     fn restart_lost_recorder(&mut self, now_secs: f64) {
         let due = now_secs - self.recorder.last_start_at > RESTART_RECORDER_AFTER_SECS;
-        if due && !self.daemon_connected && !self.quit.load(Ordering::Relaxed) {
+        if due && !self.link.up && !self.frame.quit.load(Ordering::Relaxed) {
             self.recorder.last_start_at = now_secs;
             self.recorder.start_in_background();
         }
@@ -444,25 +444,25 @@ impl RewarpUiState {
     fn send_settled_settings(&mut self, ctx: &egui::Context, now_secs: f64) {
         // While the button is down a slider is still being dragged. Letting it
         // go draws a frame by itself.
-        if self.pending_config_update.is_none() || ctx.input(|i| i.pointer.primary_down()) {
+        if self.link.unsent.is_none() || ctx.input(|i| i.pointer.primary_down()) {
             return;
         }
-        if now_secs - self.pending_config_at < SETTINGS_SETTLE_SECS {
+        if now_secs - self.link.send_at < SETTINGS_SETTLE_SECS {
             ctx.request_repaint_after(Duration::from_millis(80));
-        } else if let Some(config) = self.pending_config_update.take() {
+        } else if let Some(config) = self.link.unsent.take() {
             self.dispatch_ipc(Request::Settings(config), now_secs);
         }
     }
 
     pub(super) fn pace(&self, in_background: bool) -> Pace {
         let snapshot = &self.snapshot;
-        let (ask_every_secs, repaint_ms) = if !self.daemon_connected {
+        let (ask_every_secs, repaint_ms) = if !self.link.up {
             (0.25, 120)
         } else if in_background {
             (1.5, 1500)
         } else if snapshot.recording.on {
             (0.25, 150)
-        } else if snapshot.recording.countdown > 0 || self.export_progress.is_some() {
+        } else if snapshot.recording.countdown > 0 || self.waiting.compress.is_some() {
             (0.25, 1000)
         } else {
             (1.0, 1000)

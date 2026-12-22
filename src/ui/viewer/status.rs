@@ -9,7 +9,7 @@ use std::time::Duration;
 const PATIENCE_SECS: f64 = 0.4;
 
 pub(super) fn paint_player_status(p: &egui::Painter, state: &RewarpUiState, rect: Rect, ready: bool) {
-    let rounding = video_rounding(if state.modal_fullscreen { 0.0 } else { VIDEO_RADIUS });
+    let rounding = video_rounding(if state.viewer.fullscreen { 0.0 } else { VIDEO_RADIUS });
     if state.player.decoder.as_ref().is_none_or(|d| d.open_failed()) {
         p.rect_filled(rect, rounding, color::SCRIM);
         let words = tr_ui("This clip could not be opened");
@@ -20,7 +20,7 @@ pub(super) fn paint_player_status(p: &egui::Painter, state: &RewarpUiState, rect
         return;
     }
     let now = p.ctx().input(|i| i.time);
-    let waited = now - state.clip_opened_at;
+    let waited = now - state.viewer.clip_since;
     if waited < PATIENCE_SECS {
         p.ctx().request_repaint_after(Duration::from_secs_f64((PATIENCE_SECS - waited).clamp(0.0, PATIENCE_SECS)));
         return;

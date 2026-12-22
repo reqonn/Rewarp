@@ -61,7 +61,7 @@ pub(in crate::ui) fn open_clip_menu(ctx: &egui::Context, state: &mut RewarpUiSta
 pub(in crate::ui) fn copy_clip(state: &mut RewarpUiState, clip: &ClipRecord, now_secs: f64) {
     let ok = rewarp::win_ffi::copy_file_to_clipboard(&clip.file_path);
     let msg = if ok { "Clip copied. Paste it anywhere with Ctrl+V" } else { "Couldn't copy the clip" };
-    state.status_banner = Some((tr_ui(msg).to_owned(), now_secs));
+    state.banner = Some((tr_ui(msg).to_owned(), now_secs));
 }
 
 pub(in crate::ui) fn render_clip_menu(ctx: &egui::Context, state: &mut RewarpUiState, now_secs: f64) {
@@ -77,12 +77,12 @@ pub(in crate::ui) fn render_clip_menu(ctx: &egui::Context, state: &mut RewarpUiS
         state.clean.clip_menu = None;
         return;
     };
-    let targets: Vec<i64> = if state.selected_clip_id.is_none() && state.clip_selected(clip_id) && state.selected_clips.len() > 1 {
-        state.selected_clips.clone()
+    let targets: Vec<i64> = if state.viewer.clip.is_none() && state.marked.has(clip_id) && state.marked.ids.len() > 1 {
+        state.marked.ids.clone()
     } else {
         vec![clip_id]
     };
-    let viewing = state.selected_clip_id.is_some();
+    let viewing = state.viewer.clip.is_some();
     let many = targets.len() > 1 && !viewing;
     let folder_names = folders::folder_list(state);
 
@@ -178,8 +178,8 @@ pub(in crate::ui) fn render_clip_menu(ctx: &egui::Context, state: &mut RewarpUiS
     if let Some(a) = act {
         match a {
             Act::Rename => {
-                state.rename_modal_clip = Some((clip.id, clip.title.clone()));
-                state.rename_modal_just_opened = true;
+                state.rename.clip = Some((clip.id, clip.title.clone()));
+                state.rename.just_opened = true;
             }
             Act::Copy => copy_clip(state, &clip, now_secs),
             Act::Edit => crate::ui::editor::open(ctx, state, &clip),
@@ -205,7 +205,7 @@ pub(in crate::ui) fn render_clip_menu(ctx: &egui::Context, state: &mut RewarpUiS
             }
             Act::Unfile => {
                 folders::move_clips(state, &targets, None, now_secs);
-                state.status_banner = Some((tr_ui("Moved back to your library").to_owned(), now_secs));
+                state.banner = Some((tr_ui("Moved back to your library").to_owned(), now_secs));
             }
             Act::Delete => {
                 if viewing {
@@ -218,7 +218,7 @@ pub(in crate::ui) fn render_clip_menu(ctx: &egui::Context, state: &mut RewarpUiS
                     }
                     state.dispatch_ipc(Request::Clip { id: *id, change: ClipChange::ToTrash }, now_secs);
                 }
-                state.clear_clip_selection();
+                state.marked.clear();
             }
         }
         state.clean.clip_menu = None;

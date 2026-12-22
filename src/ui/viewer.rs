@@ -66,11 +66,11 @@ impl ViewerFrame<'_> {
 }
 
 fn is_trimmed(state: &RewarpUiState, dur: f32) -> bool {
-    state.trim_start_secs > 0.05 || state.trim_end_secs < dur - 0.05
+    state.viewer.trim.from > 0.05 || state.viewer.trim.to < dur - 0.05
 }
 
 pub(in crate::ui) fn render_clip_modal(ctx: &egui::Context, state: &mut RewarpUiState, now_secs: f64) {
-    let Some(id) = state.selected_clip_id else { return };
+    let Some(id) = state.viewer.clip else { return };
     let Some(clip) = shared_clip(ctx, state, id) else {
         state.close_clip_modal();
         return;
@@ -86,12 +86,12 @@ pub(in crate::ui) fn render_clip_modal(ctx: &egui::Context, state: &mut RewarpUi
         now_secs,
         prev_clip_id: around.prev,
         next_clip_id: around.next,
-        has_unsaved_edits: is_trimmed(state, dur) || !state.edit_muted_tracks.is_empty(),
+        has_unsaved_edits: is_trimmed(state, dur) || !state.viewer.muted_tracks.is_empty(),
         trashed,
-        modal_blocked: state.edit_discard_prompt_open
-            || state.trim_replace_confirm.is_some()
+        modal_blocked: state.viewer.ask_discard
+            || state.viewer.trim.ask_replace.is_some()
             || state.clean.forever.is_some()
-            || state.show_close_recording_notice
+            || state.frame.close_notice
             || crate::ui::editor::asks_to_close(ctx),
         scrub_id: Id::new(("trim_scrub_drag", id)),
     };
@@ -106,13 +106,13 @@ pub(in crate::ui) fn render_clip_modal(ctx: &egui::Context, state: &mut RewarpUi
         return;
     }
     if !trashed {
-        let mut film = std::mem::take(&mut state.film);
+        let mut film = std::mem::take(&mut state.viewer.film);
         film.update(&f);
-        state.film = film;
+        state.viewer.film = film;
     }
 
     let layout = ModalLayout::new(state, &f, smooth_pos, ready, thumb);
-    if state.modal_fullscreen {
+    if state.viewer.fullscreen {
         fullscreen::render_fullscreen(state, &f, &layout);
         dialogs::render_discard_prompt(state, &f);
         return;
@@ -121,7 +121,7 @@ pub(in crate::ui) fn render_clip_modal(ctx: &egui::Context, state: &mut RewarpUi
     if let Some(action) = window::render(state, &f, &layout) {
         action.run(state, &f, &layout);
     }
-    if state.selected_clip_id == Some(id) {
+    if state.viewer.clip == Some(id) {
         dialogs::render_trim_replace_confirm(state, &f, &layout);
         dialogs::render_discard_prompt(state, &f);
     }

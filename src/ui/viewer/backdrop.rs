@@ -16,14 +16,14 @@ pub(super) enum Picture {
 }
 
 pub(super) fn prepare(state: &mut RewarpUiState, f: &ViewerFrame) -> Picture {
-    if state.modal_fullscreen || state.modal_blur_tex.is_some() || state.is_eco_active() {
+    if state.viewer.fullscreen || state.viewer.backdrop.is_some() || state.is_eco_active() {
         return Picture::Settled;
     }
-    let Some(asked_at) = state.modal_blur_requested_at else {
-        if f.now_secs - state.modal_opened_at > ASK_WITHIN_SECS {
+    let Some(asked_at) = state.viewer.backdrop_asked_at else {
+        if f.now_secs - state.viewer.opened_at > ASK_WITHIN_SECS {
             return Picture::Settled;
         }
-        state.modal_blur_requested_at = Some(f.now_secs);
+        state.viewer.backdrop_asked_at = Some(f.now_secs);
         f.ctx.send_viewport_cmd(ViewportCommand::Screenshot);
         f.ctx.request_repaint();
         return Picture::Awaited;
@@ -38,10 +38,10 @@ pub(super) fn prepare(state: &mut RewarpUiState, f: &ViewerFrame) -> Picture {
     });
     if let Some(shot) = shot {
         if let Some(soft) = soft_copy(&shot) {
-            state.modal_blur_tex = Some(f.ctx.load_texture("viewer_backdrop", soft, TextureOptions::LINEAR));
+            state.viewer.backdrop = Some(f.ctx.load_texture("viewer_backdrop", soft, TextureOptions::LINEAR));
             // A late picture must not start a running opening again.
             if waiting {
-                state.modal_opened_at = f.now_secs;
+                state.viewer.opened_at = f.now_secs;
             }
         }
         return Picture::Settled;
@@ -78,7 +78,7 @@ fn soft_copy(shot: &ColorImage) -> Option<ColorImage> {
 pub(super) fn paint_backdrop(ui: &mut Ui, state: &RewarpUiState, l: &ModalLayout) {
     let painter = ui.painter();
     let veil = |alpha: f32| Color32::from_rgba_unmultiplied(6, 8, 13, (alpha * l.opened) as u8);
-    let Some(tex) = &state.modal_blur_tex else {
+    let Some(tex) = &state.viewer.backdrop else {
         painter.rect_filled(l.screen, 0.0, veil(218.0));
         return;
     };

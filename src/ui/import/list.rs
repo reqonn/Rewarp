@@ -19,10 +19,10 @@ const FILE_HEIGHT: f32 = 20.0;
 const MOST_FILES: usize = 25;
 
 pub fn show(ui: &mut Ui, state: &mut RewarpUiState) {
-    let sources = &state.external_sources;
-    let ticks = &mut state.external_selected;
+    let sources = &state.import.found;
+    let ticks = &mut state.import.ticked;
     ticks.resize(sources.len(), false);
-    let open = &mut state.external_preview_idx;
+    let open = &mut state.import.preview;
     ScrollArea::vertical().max_height(LIST_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = ROW_GAP;
         for (n, (source, tick)) in sources.iter().zip(ticks).enumerate() {

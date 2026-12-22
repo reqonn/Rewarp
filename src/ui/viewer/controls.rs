@@ -34,14 +34,14 @@ pub(super) fn render_player_controls_overlay(
     let bar = Rect::from_min_size(Pos2::new(ctrl_bounds.left(), top), Vec2::new(ctrl_bounds.width(), BAR_H));
     let whole = ui.clip_rect();
     ui.set_clip_rect(whole.intersect(ctrl_bounds));
-    let radius = if state.modal_fullscreen { 0.0 } else { VIDEO_RADIUS };
+    let radius = if state.viewer.fullscreen { 0.0 } else { VIDEO_RADIUS };
     ui.painter().rect_filled(bar, video_rounding(radius), Color32::from_black_alpha(90));
     let hover = progress::line(ui, state, f, bar);
     buttons(ui, state, f, bar);
     ui.set_clip_rect(whole);
     if let Some(at) = hover {
         // Outside the clipping: the card stands above the line.
-        scrub::hover_card(ui, state, f, at.line, at.x, at.t, state.trim_start_secs);
+        scrub::hover_card(ui, state, f, at.line, at.x, at.t, state.viewer.trim.from);
     }
 }
 
@@ -63,7 +63,7 @@ fn press_on_video(
         f.ctx.set_cursor_icon(CursorIcon::PointingHand);
     }
     // In fullscreen the arrows lie on the picture and take their own clicks.
-    let arrows = state.modal_fullscreen.then(|| arrows::places(f.ctx.screen_rect()));
+    let arrows = state.viewer.fullscreen.then(|| arrows::places(f.ctx.screen_rect()));
     let on_arrow = |p: Pos2| arrows.is_some_and(|a| a.iter().any(|r| r.contains(p)));
     toggle_for_presses(ui, state, f, |p| area.contains(p) && !on_arrow(p));
 }
@@ -120,7 +120,7 @@ impl BarPlan {
 fn buttons(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, bar: Rect) {
     let len = progress::kept_len(state);
     let total = format_m_ss(len);
-    let at = (state.player.pos_secs - state.trim_start_secs).clamp(0.0, len);
+    let at = (state.player.pos_secs - state.viewer.trim.from).clamp(0.0, len);
     let time = ui.painter().layout_no_wrap(format!("{} / {total}", format_m_ss(at)), text::label(), Color32::WHITE);
     let speed_w = speed::button_width(ui, state.player.speed);
     // The room of the longest time, so nothing comes and goes while playing.
@@ -175,13 +175,13 @@ fn icon_at(ui: &mut Ui, name: &str, at: Rect, icon: &str) -> Response {
 }
 
 fn fullscreen_button(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, at: Rect) {
-    let (icon, tip) = if state.modal_fullscreen {
+    let (icon, tip) = if state.viewer.fullscreen {
         (icons::FULLSCREEN_EXIT, "Exit fullscreen (Esc)")
     } else {
         (icons::FULLSCREEN, "Fullscreen (F)")
     };
     if icon_at(ui, "fullscreen", at, icon).on_hover_text(tr_ui(tip)).clicked() {
-        state.modal_fullscreen = !state.modal_fullscreen;
+        state.viewer.fullscreen = !state.viewer.fullscreen;
         menus::close(f.ctx, state);
         f.ctx.request_repaint();
     }

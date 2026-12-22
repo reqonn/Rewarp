@@ -42,7 +42,7 @@ fn is_problem(msg: &str) -> bool {
 }
 
 fn current(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -> Option<Toast> {
-    if let Some(p) = &state.export_progress {
+    if let Some(p) = &state.waiting.compress {
         let pct = p.load(std::sync::atomic::Ordering::Acquire).min(100);
         ctx.request_repaint_after(std::time::Duration::from_millis(80));
         return Some(Toast { text: tr_ui("Compressing").to_owned(), kind: Kind::Working(pct), undo: None });
@@ -59,7 +59,7 @@ fn current(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -> Option<T
     }
     let hidden = ctx.data(|d| d.get_temp::<i64>(Id::new(HIDDEN_UNDO)));
     let undo = state.snapshot.library.undo.filter(|id| Some(*id) != hidden);
-    if let Some((msg, at)) = &state.status_banner {
+    if let Some((msg, at)) = &state.banner {
         let left = STAY_SECS - (now - at);
         if left > 0.0 {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(left.min(60.0)));
@@ -67,7 +67,7 @@ fn current(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -> Option<T
             let kind = if deleted { Kind::Deleted } else if is_problem(msg) { Kind::Problem } else { Kind::Done };
             return Some(Toast { text: tr_ui(msg).to_owned(), kind, undo: undo.filter(|_| deleted) });
         }
-        state.status_banner = None;
+        state.banner = None;
     }
     undo.map(|id| Toast { text: tr_ui("Clip deleted").to_owned(), kind: Kind::Deleted, undo: Some(id) })
 }
@@ -157,7 +157,7 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
         if close_w > 0.0 {
             let r = Rect::from_center_size(Pos2::new(right - BTN_H / 2.0, mid), Vec2::splat(BTN_H));
             if close_button_at(ui, r.center(), BTN_H).clicked() {
-                state.status_banner = None;
+                state.banner = None;
                 if let Some(id) = state.snapshot.library.undo {
                     ui.data_mut(|d| d.insert_temp(Id::new(HIDDEN_UNDO), id));
                 }
@@ -191,14 +191,14 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
 fn undo(state: &mut RewarpUiState, toast: &Toast, now: f64) {
     if let Some(id) = toast.undo {
         state.dispatch_ipc(Request::Clip { id, change: ClipChange::OutOfTrash }, now);
-        state.status_banner = None;
+        state.banner = None;
     }
 }
 
 /// Bottom edge of the card at rest: near the window's edge, above the
 /// selection bar, or clear of the viewer's buttons.
 fn rest_y(ctx: &egui::Context, state: &RewarpUiState, screen: Rect, modal_blocking: bool) -> f32 {
-    let target = if state.selected_clip_id.is_some() || state.editor.is_some() {
+    let target = if state.viewer.clip.is_some() || state.editor.is_some() {
         ctx.data(|d| d.get_temp::<f32>(Id::new(CLEAR_BOTTOM))).unwrap_or(screen.bottom() - space::XXL)
     } else if state.should_show_bulk_action_bar(modal_blocking) {
         screen.bottom() - space::XXL - 56.0 - space::MD

@@ -6,14 +6,14 @@ use eframe::egui::{self, text_edit::TextEditState, Event, Id, Key};
 
 pub fn fullscreen_keys(ctx: &egui::Context, state: &mut RewarpUiState) {
     if pressed(ctx, Key::F11) && !typing(ctx) {
-        state.app_fullscreen = !state.app_fullscreen;
-    } else if state.app_fullscreen
+        state.frame.fullscreen = !state.frame.fullscreen;
+    } else if state.frame.fullscreen
         && pressed(ctx, Key::Escape)
         && !typing(ctx)
         && !ctx.memory(|m| m.any_popup_open())
         && Layers::of(state).esc_is_free()
     {
-        state.app_fullscreen = false;
+        state.frame.fullscreen = false;
     }
 }
 

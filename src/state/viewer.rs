@@ -30,54 +30,54 @@ impl RewarpUiState {
 
     pub(super) fn reset_viewer_for(&mut self, clip: &ClipRecord, now_secs: f64) {
         // Between two clips the backdrop stays, or it would flash.
-        if self.selected_clip_id.is_none() {
+        if self.viewer.clip.is_none() {
             self.forget_backdrop();
-            self.modal_opened_at = now_secs;
+            self.viewer.opened_at = now_secs;
         }
-        self.selected_clip_id = Some(clip.id);
-        self.clip_opened_at = now_secs;
-        self.modal_fullscreen = false;
+        self.viewer.clip = Some(clip.id);
+        self.viewer.clip_since = now_secs;
+        self.viewer.fullscreen = false;
         self.clean.clip_menu = None;
         self.clean.hover = None;
 
-        self.trim_start_secs = 0.0;
-        self.trim_end_secs = clip.duration_secs.max(0.5);
-        self.edit_muted_tracks.clear();
+        self.viewer.trim.from = 0.0;
+        self.viewer.trim.to = clip.duration_secs.max(0.5);
+        self.viewer.muted_tracks.clear();
         self.audio_tracks = None;
-        self.scrub.clear();
+        self.viewer.scrub.clear();
 
-        self.rename_buf.clone_from(&clip.title);
-        self.rename_editing = false;
-        self.editor_rename_just_opened = false;
+        self.viewer.title.text.clone_from(&clip.title);
+        self.viewer.title.editing = false;
+        self.viewer.title.just_opened = false;
 
-        self.trim_replace_confirm = None;
-        self.edit_discard_prompt_open = false;
-        self.discard_then_open = None;
+        self.viewer.trim.ask_replace = None;
+        self.viewer.ask_discard = false;
+        self.viewer.open_next = None;
     }
 
     pub fn close_clip_modal(&mut self) {
         self.player.close();
-        self.scrub.clear();
-        self.film.clear();
-        self.selected_clip_id = None;
-        self.viewer_list = None;
+        self.viewer.scrub.clear();
+        self.viewer.film.clear();
+        self.viewer.clip = None;
+        self.viewer.list = None;
         self.audio_tracks = None;
         self.clean.clip_menu = None;
-        self.compress_open = false;
-        self.modal_fullscreen = false;
+        self.viewer.compress_open = false;
+        self.viewer.fullscreen = false;
         self.forget_backdrop();
         // Video frames took a lot of memory; hand it back to Windows.
         rewarp::win_ffi::trim_working_set();
     }
 
     fn forget_backdrop(&mut self) {
-        self.modal_blur_tex = None;
-        self.modal_blur_requested_at = None;
+        self.viewer.backdrop = None;
+        self.viewer.backdrop_asked_at = None;
     }
 
     /// The muted tracks this clip really has.
     pub fn effective_muted_tracks(&self, track_count: usize) -> Vec<usize> {
-        self.edit_muted_tracks
+        self.viewer.muted_tracks
             .iter()
             .copied()
             .filter(|&track| track < track_count)
@@ -113,7 +113,7 @@ impl RewarpUiState {
 
     /// In seconds.
     pub fn open_clip_bookmarks(&self) -> Vec<f32> {
-        let clip = self.selected_clip_id.and_then(|id| self.any_clip(id));
+        let clip = self.viewer.clip.and_then(|id| self.any_clip(id));
         clip.map_or_else(Vec::new, |clip| {
             clip.bookmarks_ms
                 .iter()

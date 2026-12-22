@@ -134,7 +134,7 @@ impl App {
 
         let mut state = RewarpUiState::connect_and_init();
         dev::boot_mark("recorder answered");
-        let (quit, repaint) = (state.quit.clone(), ctx.clone());
+        let (quit, repaint) = (state.frame.quit.clone(), ctx.clone());
         win_ffi::on_quit(move || {
             quit.store(true, Ordering::Relaxed);
             repaint.request_repaint();
@@ -145,8 +145,8 @@ impl App {
             state.clean.send_logs = SendLogs::after_crash();
         }
         if let Some(step) = setup_step {
-            state.force_onboarding_preview = true;
-            state.onboarding_step = step;
+            state.first_run.again = true;
+            state.first_run.step = step;
         }
 
         Self {
@@ -200,7 +200,7 @@ impl App {
 
     fn give_memory_back(&mut self, ctx: &egui::Context) {
         let (now, used) = ctx.input(|i| (i.time, !i.events.is_empty() || i.pointer.any_down()));
-        let clip_open = self.state.selected_clip_id.is_some() || self.state.editor.is_some();
+        let clip_open = self.state.viewer.clip.is_some() || self.state.editor.is_some();
         match self.idle.step(now, used, clip_open) {
             IdleStep::Nothing => {}
             IdleStep::LookAgainIn(secs) => {
@@ -211,9 +211,9 @@ impl App {
     }
 
     fn config_to_save(&mut self) -> AppConfig {
-        if let Some(waiting) = self.state.pending_config_update.take() {
+        if let Some(waiting) = self.state.link.unsent.take() {
             waiting
-        } else if self.state.snapshot_loaded {
+        } else if self.state.link.answered {
             self.state.snapshot.config.clone()
         } else {
             AppConfig::load_from_dir(&AppConfig::app_data_dir())
@@ -227,8 +227,8 @@ fn is_normal(ctx: &egui::Context, state: &RewarpUiState) -> bool {
         [window.fullscreen, window.maximized, window.minimized].contains(&Some(true))
     });
     // The window may be anywhere between two sizes while it changes.
-    let changing = state.app_fullscreen || state.modal_fullscreen || state.full_motion.is_some();
-    !special && !changing && !state.viewport_fullscreen_applied
+    let changing = state.frame.fullscreen || state.viewer.fullscreen || state.frame.motion.is_some();
+    !special && !changing && !state.frame.fullscreen_applied
 }
 
 impl eframe::App for App {
@@ -275,9 +275,9 @@ impl eframe::App for App {
         if let Some(place) = now.or(self.normal_place) {
             window_place::remember(&mut config, place);
         }
-        config.window.page = Some(self.state.active_tab.as_str().to_owned());
+        config.window.page = Some(self.state.browsing.page.as_str().to_owned());
         // The recorder has a copy of its own, and would save that over ours.
-        if self.state.snapshot_loaded && rewarp::ipc::hand_over_settings(config.clone()) {
+        if self.state.link.answered && rewarp::ipc::hand_over_settings(config.clone()) {
             return;
         }
         if let Err(error) = config.save_to_dir(&AppConfig::app_data_dir()) {

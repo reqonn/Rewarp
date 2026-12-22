@@ -15,7 +15,7 @@ pub(super) fn open_from_list(
 ) {
     let clips = clips_of(state, src);
     let ids = list.iter().filter_map(|&i| clips.get(i)).map(|c| c.id).collect();
-    state.viewer_list = (state.active_tab != crate::state::NavTab::Home).then_some(ids);
+    state.viewer.list = (state.browsing.page != crate::state::NavTab::Home).then_some(ids);
     state.open_clip_modal_with_ctx(ctx, clip, now_secs);
 }
 
@@ -41,7 +41,7 @@ pub(in crate::ui) fn clip_card(
     // select / star / sound buttons (they are widgets of their own).
     let hovered = ui.rect_contains_pointer(card) || resp.dragged();
     let hover_t = ui.ctx().animate_bool_with_time(resp.id, hovered, 0.12);
-    let selected = !trash && state.clip_selected(clip.id);
+    let selected = !trash && state.marked.has(clip.id);
     let thumb = Rect::from_min_size(card.min, Vec2::new(card_w, thumb_h));
     // One box: the thumbnail (rounded on top) joined to the info panel.
     let round = Rounding { nw: radius::MD, ne: radius::MD, sw: 0.0, se: 0.0 };
@@ -69,7 +69,7 @@ pub(in crate::ui) fn clip_card(
     // clips that are not selected are dimmed so the mode is obvious.
     // Ctrl/Shift only count while Rewarp is the focused window.
     let focused = ui.input(|i| i.focused);
-    let selection_mode = !trash && ((focused && (shift || ctrl)) || !state.selected_clips.is_empty());
+    let selection_mode = !trash && ((focused && (shift || ctrl)) || !state.marked.ids.is_empty());
     let can_preview = !trash
         && !resp.dragged()
         && !selection_mode
@@ -148,7 +148,7 @@ pub(in crate::ui) fn clip_card(
         let tick_hit = Rect::from_min_size(thumb.min + Vec2::splat(6.0), Vec2::splat(32.0));
         let tick = Rect::from_center_size(tick_hit.center(), Vec2::splat(22.0));
         let tick_resp = ui.interact(tick_hit, Id::new(("clean_tick", clip.id)), Sense::click());
-        if hovered || !state.selected_clips.is_empty() || tick_resp.hovered() {
+        if hovered || !state.marked.ids.is_empty() || tick_resp.hovered() {
             let r = Rounding::same(6.0);
             if selected {
                 p.rect_filled(tick, r, color::ACCENT_DEFAULT);
@@ -246,7 +246,7 @@ pub(in crate::ui) fn clip_card(
 
     // Drag onto a folder
     if !trash && resp.drag_started() {
-        let ids = if selected { state.selected_clips.clone() } else { vec![clip.id] };
+        let ids = if selected { state.marked.ids.clone() } else { vec![clip.id] };
         resp.dnd_set_drag_payload(DraggedClips(ids));
     }
     if resp.dragged() {
@@ -262,7 +262,7 @@ pub(in crate::ui) fn clip_card(
             if (ptr - pos).length() > 0.5 {
                 ui.ctx().request_repaint();
             }
-            let n = if selected { state.selected_clips.len() } else { 1 };
+            let n = if selected { state.marked.ids.len() } else { 1 };
             let layer = egui::LayerId::new(egui::Order::Tooltip, Id::new("clean_drag_ghost"));
             let gp = ui.ctx().layer_painter(layer);
             let size = Vec2::new(176.0, 99.0);
@@ -272,7 +272,7 @@ pub(in crate::ui) fn clip_card(
             // its own thumbnail, so a multi-drag looks like a stack of clips.
             let behind: Vec<String> = if n > 1 {
                 state
-                    .selected_clips
+                    .marked.ids
                     .iter()
                     .filter(|id| **id != clip.id)
                     .take(2)
@@ -339,7 +339,7 @@ pub(in crate::ui) fn clip_card(
         if resp.secondary_clicked() {
             clicked = true;
             if !selected {
-                state.clear_clip_selection();
+                state.marked.clear();
             }
             if let Some(p) = ui.ctx().pointer_interact_pos() {
                 widgets::forget_menu(ui.ctx(), Id::new("clean_clip_menu"));
@@ -350,7 +350,7 @@ pub(in crate::ui) fn clip_card(
             open_from_list(ui.ctx(), state, clip, src, list, now_secs);
         } else if resp.clicked() {
             clicked = true;
-            if ctrl || shift || !state.selected_clips.is_empty() {
+            if ctrl || shift || !state.marked.ids.is_empty() {
                 select_click(state, list, pos_in_list, ctrl || !shift, shift);
             } else {
                 state.clean.clip_menu = None;
@@ -368,18 +368,18 @@ pub(in crate::ui) fn clip_card(
 pub(in crate::ui) fn select_click(state: &mut RewarpUiState, list: &[usize], pos: usize, toggle: bool, shift: bool) {
     let id_at = |state: &RewarpUiState, i: usize| list.get(i).and_then(|&ci| state.snapshot.library.clips.get(ci)).map(|c| c.id);
     if shift {
-        let anchor = state.clip_select_anchor.unwrap_or(pos).min(list.len().saturating_sub(1));
+        let anchor = state.marked.anchor.unwrap_or(pos).min(list.len().saturating_sub(1));
         let (a, b) = if anchor <= pos { (anchor, pos) } else { (pos, anchor) };
         for i in a..=b {
             if let Some(id) = id_at(state, i) {
-                if !state.selected_clips.contains(&id) {
-                    state.selected_clips.push(id);
+                if !state.marked.ids.contains(&id) {
+                    state.marked.ids.push(id);
                 }
             }
         }
     } else if toggle {
         if let Some(id) = id_at(state, pos) {
-            state.toggle_clip_selection(id, pos);
+            state.marked.flip(id, pos);
         }
     }
 }

@@ -55,7 +55,7 @@ const STEPS: [Step; 5] = [
 const COLUMN: Vec2 = Vec2::new(760.0, 620.0);
 
 pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now_secs: f64) {
-    let step = state.onboarding_step.min(STEPS.len() - 1);
+    let step = state.first_run.step.min(STEPS.len() - 1);
     let screen = ctx.screen_rect();
 
     // One solid layer over the whole app. It sits below the menu layer, so
@@ -162,14 +162,14 @@ fn footer(ui: &mut Ui, state: &mut RewarpUiState, step: usize, now_secs: f64) {
 }
 
 fn go_to(state: &mut RewarpUiState, step: usize) {
-    state.rebind_target = RebindTarget::None;
+    state.settings.rebind = RebindTarget::None;
     state.clean.mic_test = None;
-    state.onboarding_step = step;
+    state.first_run.step = step;
 }
 
 fn finish(state: &mut RewarpUiState, now_secs: f64) {
     go_to(state, 0);
-    state.force_onboarding_preview = false;
+    state.first_run.again = false;
     state.snapshot.config.app.welcomed = true;
     state.push_config_update(now_secs);
 }

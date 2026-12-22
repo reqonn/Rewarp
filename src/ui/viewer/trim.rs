@@ -33,14 +33,14 @@ pub(super) fn render_quick_trim(ui: &mut Ui, state: &mut RewarpUiState, f: &View
 /// Audio tracks on the left, "0:04 to 0:19 · 15.2s · 21.9 MB" on the right.
 fn info_row(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLayout, rect: Rect) {
     let ViewerFrame { clip, dur, .. } = *f;
-    let span = (state.trim_end_secs - state.trim_start_secs).max(0.1);
+    let span = (state.viewer.trim.to - state.viewer.trim.from).max(0.1);
     let size = format_file_size((clip.size_bytes as f32 * (span / dur).clamp(0.0, 1.0)).round() as u64);
     let trimmed = f.is_trimmed(state);
     let line = if trimmed {
         format!(
             "{} \u{2013} {}  \u{b7}  {span:.1}s  \u{b7}  ~{size}",
-            format_m_ss(state.trim_start_secs),
-            format_m_ss(state.trim_end_secs)
+            format_m_ss(state.viewer.trim.from),
+            format_m_ss(state.viewer.trim.to)
         )
     } else {
         tr_ui("Drag the ends to trim").to_owned()
@@ -76,8 +76,8 @@ fn trim_strip(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &Modal
     let inner = rect.shrink2(Vec2::new(HANDLE_W, 0.0));
     let x_at = |t: f32| inner.left() + (t / dur).clamp(0.0, 1.0) * inner.width();
     // A handle sits just outside the part it keeps.
-    let start_c = |s: &RewarpUiState| x_at(s.trim_start_secs) - HANDLE_W / 2.0;
-    let end_c = |s: &RewarpUiState| x_at(s.trim_end_secs) + HANDLE_W / 2.0;
+    let start_c = |s: &RewarpUiState| x_at(s.viewer.trim.from) - HANDLE_W / 2.0;
+    let end_c = |s: &RewarpUiState| x_at(s.viewer.trim.to) + HANDLE_W / 2.0;
     let grab_at = |s: &RewarpUiState, x: f32| {
         let (ds, de) = ((x - start_c(s)).abs(), (x - end_c(s)).abs());
         if ds <= GRAB_PX && ds <= de {
@@ -96,8 +96,8 @@ fn trim_strip(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &Modal
         if let Some(p) = ui.input(|i| i.pointer.press_origin()) {
             let g = grab_at(state, p.x);
             let offset = match g {
-                Grab::Start => p.x - x_at(state.trim_start_secs),
-                Grab::End => p.x - x_at(state.trim_end_secs),
+                Grab::Start => p.x - x_at(state.viewer.trim.from),
+                Grab::End => p.x - x_at(state.viewer.trim.to),
                 Grab::Playhead => 0.0,
             };
             ui.data_mut(|d| d.insert_temp(grab_id, (g, offset, state.player.pos_secs)));
@@ -118,10 +118,10 @@ fn trim_strip(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &Modal
         }
     }
 
-    let (sx, ex) = (x_at(state.trim_start_secs), x_at(state.trim_end_secs));
+    let (sx, ex) = (x_at(state.viewer.trim.from), x_at(state.viewer.trim.to));
     let p = ui.painter();
     p.rect_filled(rect, Rounding::same(radius::MD), color::RAISED);
-    state.film.paint(p, inner, l.modal_thumb.as_ref(), f.now_secs);
+    state.viewer.film.paint(p, inner, l.modal_thumb.as_ref(), f.now_secs);
     // What gets cut is dark; what stays sits in a white frame.
     for cut in [Rect::from_min_max(rect.min, Pos2::new(sx, rect.bottom())), Rect::from_min_max(Pos2::new(ex, rect.top()), rect.max)] {
         p.rect_filled(cut, Rounding::same(radius::MD), CUT_SHADE);
@@ -151,7 +151,7 @@ fn trim_strip(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &Modal
     );
     p.circle_filled(Pos2::new(px, rect.top() - 3.0), 4.5, color::ACCENT_DEFAULT);
     if moving && grab != Grab::Playhead {
-        let (c, t) = if grab == Grab::Start { (start_c(state), state.trim_start_secs) } else { (end_c(state), state.trim_end_secs) };
+        let (c, t) = if grab == Grab::Start { (start_c(state), state.viewer.trim.from) } else { (end_c(state), state.viewer.trim.to) };
         time_bubble(ui, Pos2::new(c, rect.top() - 6.0), t);
     }
     // Hovering shows the frame under the pointer, with a thin line there.
@@ -176,14 +176,14 @@ fn drag_to(state: &mut RewarpUiState, f: &ViewerFrame, grab: Grab, t: f32) {
     let dur = f.dur;
     let to = match grab {
         Grab::Start => {
-            state.trim_start_secs = t.min((state.trim_end_secs - 0.2).max(0.0));
-            state.trim_start_secs
+            state.viewer.trim.from = t.min((state.viewer.trim.to - 0.2).max(0.0));
+            state.viewer.trim.from
         }
         Grab::End => {
-            state.trim_end_secs = t.max((state.trim_start_secs + 0.2).min(dur));
-            state.trim_end_secs
+            state.viewer.trim.to = t.max((state.viewer.trim.from + 0.2).min(dur));
+            state.viewer.trim.to
         }
-        Grab::Playhead => t.clamp(state.trim_start_secs, state.trim_end_secs),
+        Grab::Playhead => t.clamp(state.viewer.trim.from, state.viewer.trim.to),
     };
     scrub::drag(state, f, to);
 }

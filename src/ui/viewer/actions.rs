@@ -36,8 +36,8 @@ impl Action {
 /// Closes the viewer, or asks first when edits would be lost. True = closed.
 pub(super) fn request_close(state: &mut RewarpUiState, f: &ViewerFrame) -> bool {
     if f.has_unsaved_edits {
-        state.edit_discard_prompt_open = true;
-        state.discard_then_open = None;
+        state.viewer.ask_discard = true;
+        state.viewer.open_next = None;
         return false;
     }
     state.close_clip_modal();
@@ -51,8 +51,8 @@ pub(super) fn request_open(state: &mut RewarpUiState, f: &ViewerFrame, id: i64) 
         return false;
     }
     if f.has_unsaved_edits {
-        state.edit_discard_prompt_open = true;
-        state.discard_then_open = Some(id);
+        state.viewer.ask_discard = true;
+        state.viewer.open_next = Some(id);
         return false;
     }
     open_other_clip(f.ctx, state, id, f.now_secs)
@@ -67,9 +67,9 @@ pub(in crate::ui) fn open_other_clip(ctx: &egui::Context, state: &mut RewarpUiSt
 }
 
 fn open_keeping_fullscreen(ctx: &egui::Context, state: &mut RewarpUiState, clip: &ClipRecord, now_secs: f64) {
-    let fullscreen = state.modal_fullscreen;
+    let fullscreen = state.viewer.fullscreen;
     state.open_clip_modal_with_ctx(ctx, clip, now_secs);
-    state.modal_fullscreen = fullscreen;
+    state.viewer.fullscreen = fullscreen;
     ctx.request_repaint();
 }
 
@@ -77,7 +77,7 @@ fn open_keeping_fullscreen(ctx: &egui::Context, state: &mut RewarpUiState, clip:
 pub(super) fn delete_clip(state: &mut RewarpUiState, f: &ViewerFrame) {
     state.dispatch_ipc(Request::Clip { id: f.clip.id, change: ClipChange::ToTrash }, f.now_secs);
     let after = [f.next_clip_id, f.prev_clip_id].into_iter().flatten().find_map(|id| state.any_clip(id).cloned());
-    state.swap = None;
+    state.viewer.swap = None;
     match after {
         Some(clip) => open_keeping_fullscreen(f.ctx, state, &clip, f.now_secs),
         None => state.close_clip_modal(),

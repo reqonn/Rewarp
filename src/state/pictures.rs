@@ -265,7 +265,7 @@ impl RewarpUiState {
         if thumb_path.is_empty() {
             return None;
         }
-        match self.thumb_cache.get(thumb_path) {
+        match self.pictures.thumbs.get(thumb_path) {
             Some(Some(texture)) => {
                 self.thumbs.mark_used(thumb_path);
                 Some(texture.clone())
@@ -280,13 +280,13 @@ impl RewarpUiState {
 
     /// The file has changed: read it again, and ignore a read under way.
     pub fn invalidate_thumb_cache(&mut self, thumb_path: &str) {
-        self.thumb_cache.remove(thumb_path);
+        self.pictures.thumbs.remove(thumb_path);
         self.thumbs.last_used.remove(thumb_path);
         self.thumbs.pending.remove(thumb_path);
     }
 
     pub(super) fn forget_all_thumbnails(&mut self) {
-        self.thumb_cache.clear();
+        self.pictures.thumbs.clear();
         self.thumbs.last_used.clear();
         self.thumbs.pending.clear();
     }
@@ -300,7 +300,7 @@ impl RewarpUiState {
             if texture.is_some() {
                 self.thumbs.mark_used(&path);
             }
-            self.thumb_cache.insert(path, texture);
+            self.pictures.thumbs.insert(path, texture);
         }
         if any {
             self.drop_old_thumbnails();
@@ -313,7 +313,7 @@ impl RewarpUiState {
     /// So do those on the screen, or they would be read again and again.
     fn drop_old_thumbnails(&mut self) {
         let mut kept: Vec<(u64, String)> = self
-            .thumb_cache
+            .pictures.thumbs
             .iter()
             .filter(|(_, texture)| texture.is_some())
             .map(|(path, _)| {
@@ -327,7 +327,7 @@ impl RewarpUiState {
         let too_many = kept.len().saturating_sub(MAX_THUMBS);
         let since = self.thumbs.on_screen_since;
         for (_, path) in kept[..too_many].iter().filter(|(used, _)| *used <= since) {
-            self.thumb_cache.remove(path);
+            self.pictures.thumbs.remove(path);
             self.thumbs.last_used.remove(path);
         }
     }
@@ -365,10 +365,10 @@ impl RewarpUiState {
 
     pub fn ensure_app_icon(&mut self, ctx: &egui::Context) {
         const PX: usize = 128;
-        if self.app_icon_texture.is_none() {
+        if self.pictures.app_icon.is_none() {
             let rgba = rewarp::app_icon::render_icon_rgba(PX as u32);
             let picture = ColorImage::from_rgba_unmultiplied([PX, PX], &rgba);
-            self.app_icon_texture =
+            self.pictures.app_icon =
                 Some(ctx.load_texture("rewarp_app_icon", picture, TextureOptions::LINEAR));
         }
         self.window_icon.apply();
@@ -410,7 +410,7 @@ mod tests {
         assert_eq!(state.thumbs.last_ticket, 2);
         wait_until(|| {
             state.take_thumbnails(&ctx);
-            state.thumb_cache.len() == 2
+            state.pictures.thumbs.len() == 2
         });
         std::fs::remove_file(&path).unwrap();
         assert!(state.get_or_load_thumbnail(&ctx, &good).is_some());
@@ -432,7 +432,7 @@ mod tests {
         state.invalidate_thumb_cache("a");
         state.thumbs.reply.send(old).unwrap();
         assert!(!state.take_thumbnails(&egui::Context::default()));
-        assert!(state.thumb_cache.is_empty());
+        assert!(state.pictures.thumbs.is_empty());
     }
 
     #[test]
@@ -443,19 +443,19 @@ mod tests {
             let name = n.to_string();
             let picture = ColorImage::new([1, 1], egui::Color32::WHITE);
             let texture = ctx.load_texture(&name, picture, TextureOptions::LINEAR);
-            state.thumb_cache.insert(name.clone(), Some(texture));
+            state.pictures.thumbs.insert(name.clone(), Some(texture));
             state.thumbs.mark_used(&name);
         }
-        state.thumb_cache.insert("failed".into(), None);
+        state.pictures.thumbs.insert("failed".into(), None);
         state.drop_old_thumbnails();
-        assert_eq!(state.thumb_cache.len(), MAX_THUMBS + 2, "all of them are on the screen");
+        assert_eq!(state.pictures.thumbs.len(), MAX_THUMBS + 2, "all of them are on the screen");
         state.thumbs.on_screen_since = state.thumbs.uses;
         state.get_or_load_thumbnail(&ctx, "0");
         state.drop_old_thumbnails();
-        assert!(state.thumb_cache.contains_key("0"));
-        assert!(!state.thumb_cache.contains_key("1"));
-        assert!(state.thumb_cache.contains_key("failed"));
-        assert_eq!(state.thumb_cache.len(), MAX_THUMBS + 1);
+        assert!(state.pictures.thumbs.contains_key("0"));
+        assert!(!state.pictures.thumbs.contains_key("1"));
+        assert!(state.pictures.thumbs.contains_key("failed"));
+        assert_eq!(state.pictures.thumbs.len(), MAX_THUMBS + 1);
     }
 
     /// An icon loader whose thread is played by the test.

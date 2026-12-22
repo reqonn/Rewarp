@@ -92,7 +92,7 @@ fn setup_replaces_the_app() {
     let (ctx, mut state) = (context(), RewarpUiState::for_tests());
     let app = texts(&frame(&ctx, &mut state, vec![]));
     assert!(app.iter().any(|t| t == "Instant replay"), "{app:?}");
-    state.force_onboarding_preview = true;
+    state.first_run.again = true;
     let setup = texts(&frame(&ctx, &mut state, vec![]));
     assert!(!setup.is_empty() && !setup.iter().any(|t| t == "Instant replay"));
 }
@@ -101,18 +101,18 @@ fn setup_replaces_the_app() {
 fn f11_and_esc() {
     let (ctx, mut state) = (context(), RewarpUiState::for_tests());
     frame(&ctx, &mut state, key(Key::F11));
-    assert!(state.app_fullscreen);
-    state.show_import_modal = true;
+    assert!(state.frame.fullscreen);
+    state.import.open = true;
     frame(&ctx, &mut state, key(Key::Escape));
-    assert!(state.app_fullscreen && !state.show_import_modal);
+    assert!(state.frame.fullscreen && !state.import.open);
     frame(&ctx, &mut state, key(Key::Escape));
-    assert!(!state.app_fullscreen);
+    assert!(!state.frame.fullscreen);
 }
 
 #[test]
 fn esc_in_a_text_field_belongs_to_the_field() {
     let (ctx, mut state) = (context(), RewarpUiState::for_tests());
-    state.app_fullscreen = true;
+    state.frame.fullscreen = true;
     let mut text = String::new();
     let mut run = |events: Vec<Event>, focus: bool| {
         let _ = ctx.run(input(events), |ctx| {
@@ -125,7 +125,7 @@ fn esc_in_a_text_field_belongs_to_the_field() {
             });
             keys::remember_typing(ctx);
         });
-        state.app_fullscreen
+        state.frame.fullscreen
     };
     run(vec![], true);
     run(vec![], false);
@@ -137,12 +137,12 @@ fn esc_in_a_text_field_belongs_to_the_field() {
 #[test]
 fn hotkey_capture_takes_esc() {
     let (ctx, mut state) = (context(), RewarpUiState::for_tests());
-    state.app_fullscreen = true;
-    state.rebind_target = RebindTarget::SaveClip;
+    state.frame.fullscreen = true;
+    state.settings.rebind = RebindTarget::SaveClip;
     frame(&ctx, &mut state, key(Key::Escape));
-    assert_eq!(state.rebind_target, RebindTarget::None);
+    assert_eq!(state.settings.rebind, RebindTarget::None);
     assert_eq!(state.snapshot.config.keys.save_clip, "None");
-    assert!(state.app_fullscreen);
+    assert!(state.frame.fullscreen);
 }
 
 #[test]
@@ -155,17 +155,17 @@ fn closing_asks_and_remembers_the_switch() {
     assert!(shown.iter().any(|t| t == "Rewarp is still recording"));
 
     click(&ctx, &mut state, "Cancel");
-    assert!(!state.show_close_recording_notice && !state.allow_close_now);
+    assert!(!state.frame.close_notice && !state.frame.may_close);
     frame_with_close(&ctx, &mut state);
     click(&ctx, &mut state, "Close window");
-    assert!(state.allow_close_now && state.sent().is_empty());
+    assert!(state.frame.may_close && state.sent().is_empty());
     assert!(commands(&frame_with_close(&ctx, &mut state)).is_empty());
 }
 
 #[test]
 fn quit_waits_for_a_save() {
     let (ctx, mut state) = (context(), RewarpUiState::for_tests());
-    state.quit.store(true, std::sync::atomic::Ordering::Relaxed);
+    state.frame.quit.store(true, std::sync::atomic::Ordering::Relaxed);
     state.editor_save = Some(editor::SaveJob::for_tests());
     assert!(commands(&frame(&ctx, &mut state, vec![])).is_empty());
     state.editor_save = None;
@@ -179,16 +179,16 @@ fn rename_dialog() {
     let (ctx, mut state) = (context(), RewarpUiState::for_tests());
     state.snapshot.library.clips = vec![rewarp::library::ClipRecord { game: "Rust".into(), ..clip(7) }];
     let open = |state: &mut RewarpUiState| {
-        state.rename_modal_clip = Some((7, "Rust Clip 17".into()));
-        state.rename_modal_just_opened = true;
+        state.rename.clip = Some((7, "Rust Clip 17".into()));
+        state.rename.just_opened = true;
         frame(&ctx, state, vec![]);
         frame(&ctx, state, vec![]);
     };
     open(&mut state);
-    assert_eq!(state.rename_modal_clip, Some((7, String::new())));
+    assert_eq!(state.rename.clip, Some((7, String::new())));
     frame(&ctx, &mut state, vec![Event::Text("  An ace ".into())]);
     frame(&ctx, &mut state, key(Key::Enter));
-    assert!(state.rename_modal_clip.is_none());
+    assert!(state.rename.clip.is_none());
     let sent = state.sent();
     assert!(matches!(&sent[..], [Request::Clip { id: 7, change: ClipChange::Title(title) }] if title == "An ace"));
 
@@ -196,22 +196,22 @@ fn rename_dialog() {
         open(&mut state);
         frame(&ctx, &mut state, vec![Event::Text(typed.into())]);
         frame(&ctx, &mut state, key(end));
-        assert!(state.rename_modal_clip.is_none() && state.sent().is_empty());
+        assert!(state.rename.clip.is_none() && state.sent().is_empty());
     }
 }
 
 #[test]
 fn start_overlay_comes_and_goes() {
     let (ctx, mut state) = (context(), RewarpUiState::for_tests());
-    state.snapshot_loaded = false;
+    state.link.answered = false;
     frame(&ctx, &mut state, vec![]);
     let shown = texts(&frame(&ctx, &mut state, vec![]));
     assert!(shown.iter().any(|t| t == "Starting Rewarp"));
-    state.snapshot_loaded = true;
+    state.link.answered = true;
     for _ in 0..30 {
         frame(&ctx, &mut state, vec![]);
     }
-    assert_eq!(state.daemon_connecting_since, None);
+    assert_eq!(state.link.waiting_since, None);
     let shown = texts(&frame(&ctx, &mut state, vec![]));
     assert!(!shown.iter().any(|t| t == "Starting Rewarp"));
 }

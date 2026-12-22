@@ -81,24 +81,24 @@ impl ScrubView {
 pub(super) fn drag(state: &mut RewarpUiState, f: &ViewerFrame, t: f32) {
     f.ctx.data_mut(|d| d.insert_temp(f.scrub_id, true));
     state.player.pos_secs = t;
-    state.scrub.ask(f, t);
-    state.scrub.following = true;
+    state.viewer.scrub.ask(f, t);
+    state.viewer.scrub.following = true;
     // Covers the video as soon as there is a picture from around here.
-    if state.scrub.near(1.0).is_some() {
-        state.scrub.over_video = true;
+    if state.viewer.scrub.near(1.0).is_some() {
+        state.viewer.scrub.over_video = true;
     }
     f.ctx.request_repaint();
 }
 
 /// Upkeep once per frame. `dragging`: the pointer is still down on a bar.
 pub(super) fn update(state: &mut RewarpUiState, f: &ViewerFrame, dragging: bool) {
-    let view = &mut state.scrub;
+    let view = &mut state.viewer.scrub;
     if view.clip_id != Some(f.clip.id) {
         if view.clip_id.is_some() {
             view.clear();
         }
         // Ready before the first drag, but after the player has started.
-        let wait = OPEN_AFTER_SECS - (f.now_secs - state.clip_opened_at);
+        let wait = OPEN_AFTER_SECS - (f.now_secs - state.viewer.clip_since);
         if wait <= 0.0 && view.size.0 > 0 {
             view.open(f);
             view.asked_at = f.now_secs;
@@ -142,10 +142,10 @@ pub(super) fn update(state: &mut RewarpUiState, f: &ViewerFrame, dragging: bool)
 /// Small picture and time above `line` at the pointer, while hovering. The
 /// time shown counts from `zero`.
 pub(super) fn hover_card(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, line: Rect, x: f32, t: f32, zero: f32) {
-    if state.scrub.following {
+    if state.viewer.scrub.following {
         return;
     }
-    state.scrub.ask(f, t);
+    state.viewer.scrub.ask(f, t);
     let aspect = if f.clip.width > 0 && f.clip.height > 0 { f.clip.height as f32 / f.clip.width as f32 } else { 9.0 / 16.0 };
     let w = CARD_W.min(CARD_W / aspect.max(0.1) * 0.75);
     let size = Vec2::new(w, w * aspect);
@@ -158,7 +158,7 @@ pub(super) fn hover_card(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame
     let shadow = Shadow { offset: Vec2::new(0.0, 6.0), blur: 20.0, spread: 0.0, color: Color32::from_black_alpha(140) };
     p.add(shadow.as_shape(card, round));
     p.rect_filled(card, round, color::INSET);
-    if let Some(tex) = state.scrub.near(f32::INFINITY) {
+    if let Some(tex) = state.viewer.scrub.near(f32::INFINITY) {
         paint_rounded_image(&p, tex.id(), card, round, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
     }
     let g = p.layout_no_wrap(exact_time((t - zero).max(0.0)), text::caption(), color::TEXT);

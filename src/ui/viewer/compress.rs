@@ -48,7 +48,7 @@ fn plan(clip: &ClipRecord, secs: f32, o: CompressOptions) -> CompressPreview {
 
 /// Label of the button: "Compress", or how far it is.
 pub(super) fn label(state: &RewarpUiState) -> String {
-    match &state.export_progress {
+    match &state.waiting.compress {
         Some(p) => format!("{} {}%", tr_ui("Compressing"), p.load(std::sync::atomic::Ordering::Acquire).min(100)),
         None => tr_ui("Compress").to_owned(),
     }
@@ -56,7 +56,7 @@ pub(super) fn label(state: &RewarpUiState) -> String {
 
 /// The button. While it works a click stops it.
 pub(super) fn button(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, short: bool) {
-    let busy = state.export_progress.is_some();
+    let busy = state.waiting.compress.is_some();
     let name = label(state);
     let b = Button::secondary(if short && !busy { "" } else { &name }).icon(if busy { icons::CLOSE } else { icons::COMPRESS });
     let tip = tr_ui(if busy { "Click to stop" } else { "Make a smaller copy to share" });
@@ -66,18 +66,18 @@ pub(super) fn button(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, sh
         if busy {
             state.cancel_export(f.now_secs);
         } else {
-            state.compress_open = !state.compress_open;
+            state.viewer.compress_open = !state.viewer.compress_open;
             return;
         }
     }
-    if state.compress_open && !busy {
+    if state.viewer.compress_open && !busy {
         card(ui.ctx(), state, f, at);
     }
 }
 
 fn card(ctx: &egui::Context, state: &mut RewarpUiState, f: &ViewerFrame, anchor: Rect) {
     let clip = f.clip;
-    let secs = (state.trim_end_secs - state.trim_start_secs).max(0.1);
+    let secs = (state.viewer.trim.to - state.viewer.trim.from).max(0.1);
     let now_mb = size_now_mb(clip, secs);
     let saved = state.snapshot.config.sharing.mb;
     // The last size used, unless the clip is smaller: then the next one down
@@ -137,8 +137,8 @@ fn card(ctx: &egui::Context, state: &mut RewarpUiState, f: &ViewerFrame, anchor:
         state.push_config_update(f.now_secs);
     }
     if go {
-        let trim = f.is_trimmed(state).then_some((state.trim_start_secs, state.trim_end_secs));
-        state.compress_open = false;
+        let trim = f.is_trimmed(state).then_some((state.viewer.trim.from, state.viewer.trim.to));
+        state.viewer.compress_open = false;
         state.start_compress(clip, o, trim, f.now_secs);
         return;
     }
@@ -147,7 +147,7 @@ fn card(ctx: &egui::Context, state: &mut RewarpUiState, f: &ViewerFrame, anchor:
             && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p) && !anchor.contains(p))
     });
     if outside {
-        state.compress_open = false;
+        state.viewer.compress_open = false;
     }
 }
 

@@ -102,16 +102,16 @@ pub(in crate::ui) fn game_filter_button(ui: &mut Ui, state: &mut RewarpUiState) 
 }
 
 pub(in crate::ui) fn sort_button(ui: &mut Ui, state: &mut RewarpUiState) {
-    let resp = filter_button(ui, tr_ui(state.sort_order.label()), false);
+    let resp = filter_button(ui, tr_ui(state.browsing.sort.label()), false);
     if resp.clicked() {
         open_dropdown(ui, "clean_sort_menu");
     }
     let items: Vec<(SortOrder, String, bool)> = SortOrder::ALL
         .into_iter()
-        .map(|s| (s, tr_ui(s.label()).to_owned(), s == state.sort_order))
+        .map(|s| (s, tr_ui(s.label()).to_owned(), s == state.browsing.sort))
         .collect();
     if let Some(s) = dropdown(ui, "clean_sort_menu", resp.rect, 160.0, &items) {
-        state.sort_order = s;
+        state.browsing.sort = s;
     }
 }
 
@@ -188,9 +188,9 @@ pub(in crate::ui) fn breadcrumbs(ui: &mut Ui, state: &mut RewarpUiState, path: &
             if let Some(payload) = resp.dnd_release_payload::<DraggedClips>() {
                 folders::move_clips(state, &payload.0, target.as_deref(), now_secs);
                 if target.is_none() {
-                    state.status_banner = Some((tr_ui("Moved back to your library").to_owned(), now_secs));
+                    state.banner = Some((tr_ui("Moved back to your library").to_owned(), now_secs));
                 }
-                state.clear_clip_selection();
+                state.marked.clear();
             }
             let tip = if target.is_none() { "Open, or drop clips here to take them out of folders" } else { "Open, or drop clips here" };
             if resp.on_hover_text(tr_ui(tip)).on_hover_cursor(CursorIcon::PointingHand).clicked() {

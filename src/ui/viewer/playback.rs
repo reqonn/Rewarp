@@ -75,8 +75,8 @@ fn take_image(state: &mut RewarpUiState, f: &ViewerFrame) {
 /// the trim range.
 fn follow(state: &mut RewarpUiState, f: &ViewerFrame, scrubbing: bool) {
     let ViewerFrame { ctx, dur, now_secs, .. } = *f;
-    let start = state.trim_start_secs.clamp(0.0, dur);
-    let end = state.trim_end_secs.clamp((start + 0.1).min(dur), dur);
+    let start = state.viewer.trim.from.clamp(0.0, dur);
+    let end = state.viewer.trim.to.clamp((start + 0.1).min(dur), dur);
     let Some(decoder) = &state.player.decoder else { return };
     let at = decoder.current_pos_secs().clamp(0.0, dur);
 

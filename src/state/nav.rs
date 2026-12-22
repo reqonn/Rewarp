@@ -40,7 +40,7 @@ impl History {
 
 impl RewarpUiState {
     pub fn navigate(&mut self, tab: NavTab) {
-        if self.active_tab != tab {
+        if self.browsing.page != tab {
             self.history.visit(tab);
             self.enter(tab);
         }
@@ -49,8 +49,8 @@ impl RewarpUiState {
     /// The hotkey field that waited for keys is gone with its page; the next
     /// key typed anywhere would become the hotkey.
     fn enter(&mut self, page: NavTab) {
-        self.active_tab = page;
-        self.rebind_target = RebindTarget::None;
+        self.browsing.page = page;
+        self.settings.rebind = RebindTarget::None;
     }
 
     pub fn can_go_back(&self) -> bool {
@@ -74,9 +74,9 @@ impl RewarpUiState {
     }
 
     pub fn open_settings(&mut self, page: SettingsCategory, tab: usize) {
-        self.settings_category = page;
-        self.settings_tab = tab;
-        self.settings_search.clear();
+        self.settings.category = page;
+        self.settings.tab = tab;
+        self.settings.search.clear();
         self.navigate(NavTab::Settings);
     }
 }

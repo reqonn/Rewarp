@@ -113,7 +113,7 @@ fn clip_buttons(
     step: Step,
 ) -> Option<Action> {
     let word = |s| if step == Step::Icons { "" } else { tr_ui(s) };
-    let copy = Button::secondary(word("Copy")).icon(icons::COPY).enabled(state.copy_rx.is_none());
+    let copy = Button::secondary(word("Copy")).icon(icons::COPY).enabled(state.waiting.copy.is_none());
     if ui.add(copy).on_hover_text(tr_ui("Copy the video, ready to paste")).clicked() {
         save::copy(state, f, l);
     }
@@ -150,7 +150,7 @@ fn edit_buttons(
         chosen = Some(Action::Save { overwrite: false });
     }
     if ui.add(Button::secondary(tr_ui("Replace original"))).clicked() && live {
-        state.trim_replace_confirm = Some(f.clip.id);
+        state.viewer.trim.ask_replace = Some(f.clip.id);
     }
     let reset = match step {
         Step::Icons => Button::ghost("").icon(icons::RESTORE),

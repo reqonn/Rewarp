@@ -77,11 +77,11 @@ impl Viewer {
     }
 
     fn open_id(&self) -> Option<i64> {
-        self.state.selected_clip_id
+        self.state.viewer.clip
     }
 
     fn trim(&mut self) {
-        self.state.trim_start_secs = 3.0;
+        self.state.viewer.trim.from = 3.0;
         self.frame(vec![]);
     }
 

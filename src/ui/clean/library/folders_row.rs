@@ -77,13 +77,13 @@ pub(in crate::ui) fn folder_tile(ui: &mut Ui, state: &mut RewarpUiState, name: &
 
     if let Some(payload) = resp.dnd_release_payload::<DraggedClips>() {
         folders::move_clips(state, &payload.0, Some(name), now_secs);
-        state.clear_clip_selection();
+        state.marked.clear();
     }
     if resp.double_clicked() {
         state.clean.rename_folder = Some((name.to_owned(), folders::leaf(name).to_owned()));
     } else if resp.clicked() {
         state.clean.view = LibraryView::Folder(name.to_owned());
-        state.clear_clip_selection();
+        state.marked.clear();
     }
     if resp.secondary_clicked() {
         state.clean.panel_menu = None;

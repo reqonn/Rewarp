@@ -23,10 +23,10 @@ fn source(folder: &str, count: usize) -> ExternalClipSource {
 
 fn state_with(sources: Vec<ExternalClipSource>) -> RewarpUiState {
     let mut state = RewarpUiState::for_tests();
-    state.show_import_modal = true;
-    state.external_scan_done = true;
-    state.external_selected = vec![true; sources.len()];
-    state.external_sources = sources;
+    state.import.open = true;
+    state.import.looked = true;
+    state.import.ticked = vec![true; sources.len()];
+    state.import.found = sources;
     state
 }
 
@@ -55,12 +55,12 @@ fn counts() {
 #[test]
 fn only_ticked_folders_are_imported() {
     let mut state = state_with(vec![source("C:/a", 3), source("C:/b", 4), source("C:/c", 5)]);
-    state.external_selected[1] = false;
-    state.external_move_files = true;
+    state.import.ticked[1] = false;
+    state.import.move_files = true;
     let ctx = context();
     frame(&ctx, &mut state, vec![]);
     click(&ctx, &mut state, "Import (8)");
-    assert!(!state.show_import_modal);
+    assert!(!state.import.open);
     let sent = state.sent();
     let [Request::Import { folders, move_files: true }] = &sent[..] else {
         panic!("one import expected");
@@ -74,16 +74,16 @@ fn row_and_preview_clicks() {
     let ctx = context();
     frame(&ctx, &mut state, vec![]);
     click(&ctx, &mut state, "Preview");
-    assert_eq!((state.external_preview_idx, state.external_selected[0]), (Some(0), true));
+    assert_eq!((state.import.preview, state.import.ticked[0]), (Some(0), true));
     let shown = texts(&frame(&ctx, &mut state, vec![]));
     assert!(shown.iter().any(|t| t == "file 0.mp4") && shown.iter().any(|t| t == "Hide"));
     click(&ctx, &mut state, "Hide");
-    assert_eq!(state.external_preview_idx, None);
+    assert_eq!(state.import.preview, None);
     click(&ctx, &mut state, "C:/a");
-    assert!(!state.external_selected[0]);
+    assert!(!state.import.ticked[0]);
     // Nothing ticked: the button does nothing.
     click(&ctx, &mut state, "Import");
-    assert!(state.show_import_modal && state.sent().is_empty());
+    assert!(state.import.open && state.sent().is_empty());
 }
 
 #[test]
@@ -95,7 +95,7 @@ fn texts_while_empty() {
         texts(&frame(&ctx, state, vec![])).iter().any(|t| t == text)
     };
     assert!(has(&mut state, "No clips from other apps found"));
-    state.external_scan_done = false;
+    state.import.looked = false;
     assert!(has(&mut state, "Looking for clips…"));
 }
 
@@ -103,9 +103,9 @@ fn texts_while_empty() {
 fn folders_are_added_once() {
     let mut state = state_with(vec![source("C:/a", 3)]);
     add_source(&mut state, source("c:/A", 3));
-    assert_eq!(state.external_sources.len(), 1);
+    assert_eq!(state.import.found.len(), 1);
     add_source(&mut state, source("C:/b", 2));
-    assert_eq!(state.external_selected, [true, true]);
+    assert_eq!(state.import.ticked, [true, true]);
 }
 
 #[test]
@@ -113,17 +113,17 @@ fn picker_result_waits_for_the_dialog() {
     let ctx = context();
     let mut state = state_with(vec![]);
     AddFolder::of(&ctx).start_with(&ctx, || Added::Source(source("C:/new", 2)));
-    state.show_import_modal = false;
+    state.import.open = false;
     frame(&ctx, &mut state, vec![]);
-    assert!(state.external_sources.is_empty() && AddFolder::of(&ctx).is_open());
+    assert!(state.import.found.is_empty() && AddFolder::of(&ctx).is_open());
 
-    state.show_import_modal = true;
+    state.import.open = true;
     let started = Instant::now();
-    while state.external_sources.is_empty() && started.elapsed() < Duration::from_secs(5) {
+    while state.import.found.is_empty() && started.elapsed() < Duration::from_secs(5) {
         frame(&ctx, &mut state, vec![]);
         std::thread::sleep(Duration::from_millis(1));
     }
-    assert_eq!(state.external_selected, [true]);
+    assert_eq!(state.import.ticked, [true]);
     assert!(!AddFolder::of(&ctx).is_open());
 }
 

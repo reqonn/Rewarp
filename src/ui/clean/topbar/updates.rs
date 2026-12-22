@@ -3,7 +3,7 @@
 use super::*;
 
 pub(super) fn bell_button(ui: &mut Ui, state: &mut RewarpUiState) -> Rect {
-    let has_update = matches!(state.update_status, UpdateStatus::Available(_));
+    let has_update = matches!(state.settings.update, UpdateStatus::Available(_));
     let open = state.clean.updates_open;
     let (rect, resp) = icon_chip(ui, icons::NOTIFICATIONS, if open { color::TEXT } else { color::TEXT_MUTED }, open);
     if has_update {
@@ -28,7 +28,7 @@ pub(super) fn updates_popout(ctx: &egui::Context, state: &mut RewarpUiState, anc
     let close = widgets::popout(ctx, id, anchor, 360.0, |ui| {
         popout_heading(ui, "Updates");
         let current = rewarp::updater::CURRENT_VERSION;
-        let (title, sub) = match &state.update_status {
+        let (title, sub) = match &state.settings.update {
             UpdateStatus::Available(info) => (format!("{} {}", tr_ui("Rewarp"), info.version), tr_ui("A new version is ready to install.").to_owned()),
             UpdateStatus::Downloading(info) => (format!("{} {}", tr_ui("Installing"), info.version), tr_ui("Rewarp restarts when it's done.").to_owned()),
             UpdateStatus::Checking => (tr_ui("Checking for updates…").to_owned(), format!("{} {current}", tr_ui("You have"))),
@@ -45,7 +45,7 @@ pub(super) fn updates_popout(ctx: &egui::Context, state: &mut RewarpUiState, anc
                 ui.label(RichText::new(title).font(text::label()).color(color::TEXT));
                 ui.label(RichText::new(sub).font(text::caption()).color(color::TEXT_MUTED));
                 ui.add_space(space::XS);
-                match state.update_status.clone() {
+                match state.settings.update.clone() {
                     UpdateStatus::Available(info) | UpdateStatus::Error(info, _) => {
                         if ui.add(Button::accent(tr_ui("Install update")).small()).clicked() {
                             state.start_update_install(info);

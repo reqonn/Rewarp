@@ -14,8 +14,8 @@ enum Choice {
 }
 
 pub fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
-    let Some((id, mut title)) = state.rename_modal_clip.take() else { return };
-    let just_opened = std::mem::take(&mut state.rename_modal_just_opened);
+    let Some((id, mut title)) = state.rename.clip.take() else { return };
+    let just_opened = std::mem::take(&mut state.rename.just_opened);
     if just_opened {
         let game = state.any_clip(id).map_or("", |clip| clip.game.as_str());
         if rewarp::library::is_auto_title(&title, game) {
@@ -33,7 +33,7 @@ pub fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
                 state.dispatch_ipc(Request::Clip { id, change: ClipChange::Title(title) }, now);
             }
         }
-        Choice::KeepOpen if !dismissed => state.rename_modal_clip = Some((id, title)),
+        Choice::KeepOpen if !dismissed => state.rename.clip = Some((id, title)),
         Choice::KeepOpen | Choice::Cancel => {}
     }
 }

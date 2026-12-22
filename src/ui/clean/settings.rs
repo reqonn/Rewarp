@@ -148,13 +148,13 @@ pub(super) fn render(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
     // Opening another page or tab closes any dropdown left open and stops the
     // microphone test.
     let prev_id = Id::new("clean_settings_prev_cat");
-    let place = (state.settings_category, state.settings_tab);
+    let place = (state.settings.category, state.settings.tab);
     if ui.data(|d| d.get_temp::<(SettingsCategory, usize)>(prev_id)) != Some(place) {
         ui.data_mut(|d| d.insert_temp(prev_id, place));
         kit::close_dropdowns(ui.ctx());
         state.clean.mic_test = None;
         state.clean.drive = None;
-        state.rebind_target = RebindTarget::None;
+        state.settings.rebind = RebindTarget::None;
     }
 
     let full = ui.available_rect_before_wrap();
@@ -189,23 +189,23 @@ fn render_nav(ui: &mut Ui, state: &mut RewarpUiState) {
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
                 icons::paint(ui.painter(), r.center(), icons::SEARCH, 14.0, color::TEXT_DIM);
                 ui.add(
-                    TextEdit::singleline(&mut state.settings_search)
+                    TextEdit::singleline(&mut state.settings.search)
                         .frame(false)
                         .desired_width(ui.available_width() - 20.0)
                         .hint_text(RichText::new(tr_ui("Search settings")).color(color::TEXT_DIM))
                         .font(text::body())
                         .text_color(color::TEXT),
                 );
-                if !state.settings_search.is_empty() {
+                if !state.settings.search.is_empty() {
                     if rewarp::ui_kit::close_button(ui, 20.0).clicked() {
-                        state.settings_search.clear();
+                        state.settings.search.clear();
                     }
                 }
             });
         });
     ui.add_space(space::XL);
 
-    let query = state.settings_search.trim().to_lowercase();
+    let query = state.settings.search.trim().to_lowercase();
     let item_font = FontId::new(14.0, FontFamily::Proportional);
     // Scrolls in a window too low for all of it.
     let bar = egui::scroll_area::ScrollBarVisibility::AlwaysHidden;
@@ -226,7 +226,7 @@ fn render_nav(ui: &mut Ui, state: &mut RewarpUiState) {
             ui.add_space(space::XS);
             for cat in shown {
                 let m = meta(cat);
-                let active = query.is_empty() && state.settings_category == cat;
+                let active = query.is_empty() && state.settings.category == cat;
                 let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), NAV_ITEM_H), Sense::click());
                 let hover_t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.1);
                 if active {
@@ -281,9 +281,9 @@ fn render_nav(ui: &mut Ui, state: &mut RewarpUiState) {
 }
 
 fn render_page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
-    let query = state.settings_search.trim().to_lowercase();
-    let cat = state.settings_category;
-    let scroll_id = if query.is_empty() { Id::new(("clean_settings_scroll", cat as u8, state.settings_tab)) } else { Id::new("clean_settings_search_scroll") };
+    let query = state.settings.search.trim().to_lowercase();
+    let cat = state.settings.category;
+    let scroll_id = if query.is_empty() { Id::new(("clean_settings_scroll", cat as u8, state.settings.tab)) } else { Id::new("clean_settings_search_scroll") };
     super::widgets::page_scroll(ui, scroll_id, |ui| {
             let avail = ui.available_width();
             let col_w = PAGE_MAX_W.min(avail - space::LG).max(320.0);
@@ -301,12 +301,12 @@ fn render_page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
                 let m = meta(cat);
                 kit::page_header(&mut col, m.icon, m.title, m.desc);
                 if !m.tabs.is_empty() {
-                    if let Some(t) = kit::tabs(&mut col, m.tabs, state.settings_tab) {
-                        state.settings_tab = t;
+                    if let Some(t) = kit::tabs(&mut col, m.tabs, state.settings.tab) {
+                        state.settings.tab = t;
                         col.ctx().request_discard("settings tab");
                     }
                 }
-                page_body(&mut col, state, cat, state.settings_tab, now_secs);
+                page_body(&mut col, state, cat, state.settings.tab, now_secs);
             } else {
                 let hits: Vec<SettingsCategory> =
                     SettingsCategory::ALL.into_iter().filter(|c| matches(*c, &query)).collect();
@@ -381,7 +381,7 @@ fn commit(state: &mut RewarpUiState, now_secs: f64) {
 /// Queues the config to be sent once the user stops dragging or typing
 /// (sliders and text fields).
 fn commit_soon(ui: &Ui, state: &mut RewarpUiState, now_secs: f64) {
-    state.pending_config_update = Some(state.snapshot.config.clone());
-    state.pending_config_at = now_secs;
+    state.link.unsent = Some(state.snapshot.config.clone());
+    state.link.send_at = now_secs;
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(400));
 }

@@ -50,7 +50,7 @@ pub(super) fn render_page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64)
     widgets::above_scroll(ui, |ui| header(ui, state, &view, list.len()));
     ui.add_space(space::LG);
 
-    let show_folders = matches!(view, LibraryView::All | LibraryView::Folder(_)) && state.search_query.trim().is_empty();
+    let show_folders = matches!(view, LibraryView::All | LibraryView::Folder(_)) && state.browsing.search.trim().is_empty();
     let strip_parent = match &view {
         LibraryView::Folder(p) => Some(p.clone()),
         _ => None,
@@ -86,7 +86,7 @@ pub(super) fn render_page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64)
 }
 
 fn empty_state(ui: &mut Ui, state: &RewarpUiState, view: &LibraryView) {
-    let (title, body) = if !state.search_query.trim().is_empty() {
+    let (title, body) = if !state.browsing.search.trim().is_empty() {
         ("No clips match your search", "Try a different word, or clear the search.")
     } else if state.clean.game_filter.is_some() {
         ("No clips for this game here", "Pick All games to see everything.")
@@ -107,7 +107,7 @@ fn empty_state(ui: &mut Ui, state: &RewarpUiState, view: &LibraryView) {
         ui.label(RichText::new(tr_ui(title)).font(text::title()).color(color::TEXT));
         ui.add_space(space::XS);
         ui.label(RichText::new(tr_ui(body)).font(text::body()).color(color::TEXT_MUTED));
-        if matches!(view, LibraryView::All) && state.search_query.trim().is_empty() && state.clean.game_filter.is_none() {
+        if matches!(view, LibraryView::All) && state.browsing.search.trim().is_empty() && state.clean.game_filter.is_none() {
             ui.add_space(space::MD);
             let key = rewarp::win_ffi::hotkey_display_label(&state.snapshot.config.keys.save_clip);
             let w = widgets::keycap_width(ui, &key);
@@ -150,26 +150,26 @@ pub(super) fn clip_grid(
     // While a name is typed, Ctrl and Shift belong to the text.
     let typing = ui.ctx().wants_keyboard_input() || state.clean.title_edit.is_some();
     let (ctrl, shift) = ui.input(|i| (i.modifiers.command && !typing, i.modifiers.shift && !typing));
-    let selecting = !state.selected_clips.is_empty();
+    let selecting = !state.marked.ids.is_empty();
     let mut any_card_clicked = false;
 
-    if src == Source::Library && state.selected_clip_id.is_none() && !typing && one_row.is_none() {
+    if src == Source::Library && state.viewer.clip.is_none() && !typing && one_row.is_none() {
         if ui.input(|i| i.key_pressed(Key::Escape)) && selecting {
-            state.clear_clip_selection();
+            state.marked.clear();
         } else if ui.input(|i| i.modifiers.command && i.key_pressed(Key::A)) {
-            state.selected_clips = list.iter().map(|&i| state.snapshot.library.clips[i].id).collect();
+            state.marked.ids = list.iter().map(|&i| state.snapshot.library.clips[i].id).collect();
         } else if selecting && ui.input(|i| i.key_pressed(Key::Delete)) {
             // Delete: selected clips to the Trash.
-            for id in state.selected_clips.clone() {
+            for id in state.marked.ids.clone() {
                 if let Some(c) = state.snapshot.library.clips.iter().find(|c| c.id == id).cloned() {
                     state.snapshot.library.trash.insert(0, c);
                 }
                 state.dispatch_ipc(Request::Clip { id, change: ClipChange::ToTrash }, now_secs);
             }
-            state.clear_clip_selection();
+            state.marked.clear();
         } else if selecting && ui.input(|i| i.key_pressed(Key::F) && !i.modifiers.any()) {
             // F: favourite the selection (or unfavourite if all already are).
-            let ids = state.selected_clips.clone();
+            let ids = state.marked.ids.clone();
             let all_fav = ids.iter().all(|id| state.snapshot.library.clips.iter().any(|c| c.id == *id && c.favorite));
             for id in ids {
                 let fav = state.snapshot.library.clips.iter().any(|c| c.id == id && c.favorite);
@@ -177,11 +177,11 @@ pub(super) fn clip_grid(
                     state.dispatch_ipc(Request::Clip { id, change: ClipChange::Star }, now_secs);
                 }
             }
-        } else if state.selected_clips.len() == 1 && ui.input(|i| i.key_pressed(Key::Enter)) {
+        } else if state.marked.ids.len() == 1 && ui.input(|i| i.key_pressed(Key::Enter)) {
             // Enter: open the one selected clip.
-            let id = state.selected_clips[0];
+            let id = state.marked.ids[0];
             if let Some(c) = state.snapshot.library.clips.iter().find(|c| c.id == id).cloned() {
-                state.clear_clip_selection();
+                state.marked.clear();
                 open_from_list(ui.ctx(), state, &c, src, list, now_secs);
             }
         }
@@ -221,7 +221,7 @@ pub(super) fn clip_grid(
             .is_some_and(|(r, p)| r.contains(p));
         let inside = ui.ctx().pointer_interact_pos().is_some_and(|p| ui.clip_rect().contains(p));
         if inside && !over_bar {
-            state.clear_clip_selection();
+            state.marked.clear();
         }
     }
 }

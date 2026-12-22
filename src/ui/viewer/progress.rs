@@ -16,7 +16,7 @@ pub(super) struct Hover {
 
 /// Length of the part that is kept.
 pub(super) fn kept_len(state: &RewarpUiState) -> f32 {
-    (state.trim_end_secs - state.trim_start_secs).max(0.1)
+    (state.viewer.trim.to - state.viewer.trim.from).max(0.1)
 }
 
 /// The bookmark within reach of `x`, or the time under it.
@@ -32,7 +32,7 @@ fn time_at(x: f32, line: Rect, start: f32, len: f32) -> f32 {
 }
 
 pub(super) fn line(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, bar: Rect) -> Option<Hover> {
-    let start = state.trim_start_secs;
+    let start = state.viewer.trim.from;
     let len = kept_len(state);
     let line = Rect::from_min_max(bar.left_top(), bar.right_top());
     let id = Id::new(("viewer_progress", f.clip.id));

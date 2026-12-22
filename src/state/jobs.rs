@@ -47,7 +47,7 @@ impl Updates {
 impl RewarpUiState {
     pub fn trigger_update_check(&mut self, manual: bool) {
         // A look at the server must not hide a download that is running.
-        if matches!(self.update_status, UpdateStatus::Downloading(_)) {
+        if matches!(self.settings.update, UpdateStatus::Downloading(_)) {
             return;
         }
         if self.updates.check.is_some() {
@@ -65,7 +65,7 @@ impl RewarpUiState {
         self.updates.last_check = Instant::now();
         self.updates.manual = manual;
         self.updates.check = Some(rx);
-        self.update_status = UpdateStatus::Checking;
+        self.settings.update = UpdateStatus::Checking;
     }
 
     pub fn start_update_install(&mut self, info: ReleaseInfo) {
@@ -79,7 +79,7 @@ impl RewarpUiState {
             waker.wake();
         });
         self.updates.install = Some((info.clone(), rx));
-        self.update_status = UpdateStatus::Downloading(info);
+        self.settings.update = UpdateStatus::Downloading(info);
     }
 
     pub(super) fn poll_updates(&mut self) {
@@ -96,7 +96,7 @@ impl RewarpUiState {
 
     pub(super) fn update_check_due(&self) -> bool {
         use UpdateStatus::*;
-        matches!(self.update_status, Idle | UpToDate | CheckFailed(_))
+        matches!(self.settings.update, Idle | UpToDate | CheckFailed(_))
             && self.updates.last_check.elapsed() >= LOOK_FOR_UPDATES_EVERY
     }
 
@@ -106,10 +106,10 @@ impl RewarpUiState {
         };
         self.updates.check = None;
         // An install may have been started in the meantime; it goes first.
-        if self.update_status != UpdateStatus::Checking {
+        if self.settings.update != UpdateStatus::Checking {
             return;
         }
-        self.update_status = match result {
+        self.settings.update = match result {
             Ok(Some(info)) => UpdateStatus::Available(info),
             _ if !self.updates.manual => UpdateStatus::Idle,
             Ok(None) => UpdateStatus::UpToDate,
@@ -137,17 +137,17 @@ impl RewarpUiState {
         let Err(error) = result else {
             return true;
         };
-        if matches!(&self.update_status, UpdateStatus::Downloading(current) if *current == info) {
-            self.update_status = UpdateStatus::Error(info, error);
+        if matches!(&self.settings.update, UpdateStatus::Downloading(current) if *current == info) {
+            self.settings.update = UpdateStatus::Error(info, error);
         }
         false
     }
 
     pub(super) fn take_edited_copy(&mut self, now_secs: f64) {
-        let Some(result) = self.copy_rx.as_ref().and_then(finished) else {
+        let Some(result) = self.waiting.copy.as_ref().and_then(finished) else {
             return;
         };
-        self.copy_rx = None;
+        self.waiting.copy = None;
         match result {
             Ok(()) => self.show_banner("Edited clip copied", now_secs),
             Err(error) => self.show_banner(format!("Nothing was copied: {error}"), now_secs),
@@ -296,7 +296,7 @@ impl RewarpUiState {
             progress: Arc::default(),
             cancel: Arc::default(),
         };
-        self.export_progress = Some(job.progress.clone());
+        self.waiting.compress = Some(job.progress.clone());
         let cancel = job.cancel.clone();
         let (tx, result) = channel();
         let (waker, previous) = (self.waker.clone(), self.export.last_thread.take());
@@ -313,7 +313,7 @@ impl RewarpUiState {
 
     /// Muting is chosen in the viewer, so it only counts for the clip in there.
     fn muting_for(&mut self, clip_id: i64) -> Muting {
-        if self.selected_clip_id != Some(clip_id) {
+        if self.viewer.clip != Some(clip_id) {
             return Muting::Nothing;
         }
         let track_count = self.audio_tracks_cached(clip_id).len();
@@ -324,7 +324,7 @@ impl RewarpUiState {
     pub fn cancel_export(&mut self, now_secs: f64) {
         if let Some(job) = self.export.running.take() {
             job.cancel.store(true, Ordering::Relaxed);
-            self.export_progress = None;
+            self.waiting.compress = None;
             self.show_banner("Stopped", now_secs);
         }
     }
@@ -339,7 +339,7 @@ impl RewarpUiState {
             return;
         };
         self.export.running = None;
-        self.export_progress = None;
+        self.waiting.compress = None;
         let (text, extra_secs) = match result {
             Ok(done) => (compressed_text(&done), 2.5),
             Err(error) if error == "Cancelled" => ("Stopped".to_owned(), 2.0),

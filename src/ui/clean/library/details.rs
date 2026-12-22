@@ -99,7 +99,7 @@ pub(in crate::ui) fn render_details(ctx: &egui::Context, state: &mut RewarpUiSta
     });
     close |= dismissed;
     if copied {
-        state.status_banner = Some((tr_ui("Path copied").to_owned(), now_secs));
+        state.banner = Some((tr_ui("Path copied").to_owned(), now_secs));
     }
     if reveal {
         crate::ui::reveal_clip_with_toast(state, &clip.file_path, now_secs);

@@ -18,13 +18,13 @@ const GIVE_UP_AFTER: f64 = 30.0;
 
 pub fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
     let id = Id::new("start_overlay");
-    let waiting = !state.snapshot_loaded;
+    let waiting = !state.link.answered;
     let shown = ctx.animate_bool_with_time(id, waiting, FADE_SECS);
     if shown <= 0.0 {
-        state.daemon_connecting_since = None;
+        state.link.waiting_since = None;
         return;
     }
-    let since = *state.daemon_connecting_since.get_or_insert(now);
+    let since = *state.link.waiting_since.get_or_insert(now);
     let waited = (now - since).max(0.0);
     // The first animation value is the target itself, so the way in is ours.
     let alpha = shown * (waited as f32 / FADE_SECS).min(1.0);
@@ -35,7 +35,7 @@ pub fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
         ui.set_opacity(alpha);
         ui.painter().rect_filled(screen, 0.0, color::BG.gamma_multiply(0.85));
         let column = Rect::from_center_size(screen.center(), COLUMN);
-        paint_column(ui.painter(), column, state.app_icon_texture.as_ref(), waited);
+        paint_column(ui.painter(), column, state.pictures.app_icon.as_ref(), waited);
     });
     ctx.request_repaint_after(Duration::from_millis(16));
 }

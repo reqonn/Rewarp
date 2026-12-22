@@ -55,7 +55,7 @@ pub fn handle(ctx: &egui::Context, state: &mut RewarpUiState) -> Frame {
         }
         Step::ShowNotice => {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            state.show_close_recording_notice = true;
+            state.frame.close_notice = true;
         }
     }
     Frame::Draw
@@ -64,18 +64,18 @@ pub fn handle(ctx: &egui::Context, state: &mut RewarpUiState) -> Frame {
 fn facts(ctx: &egui::Context, state: &RewarpUiState) -> Facts {
     let snapshot = &state.snapshot;
     Facts {
-        told_to_close: state.quit.load(Ordering::Relaxed) || state.should_auto_close_now,
+        told_to_close: state.frame.quit.load(Ordering::Relaxed) || state.frame.close_now,
         close_clicked: ctx.input(|i| i.viewport().close_requested()),
         saving_edit: state.editor_save.is_some(),
-        allowed: state.allow_close_now,
-        worth_a_notice: state.daemon_connected
+        allowed: state.frame.may_close,
+        worth_a_notice: state.link.up
             && (snapshot.capture.wanted || snapshot.recording.on)
             && !snapshot.config.app.close_without_notice,
     }
 }
 
 pub fn close_window(ctx: &egui::Context, state: &mut RewarpUiState) {
-    state.allow_close_now = true;
+    state.frame.may_close = true;
     ctx.send_viewport_cmd(ViewportCommand::Close);
 }
 

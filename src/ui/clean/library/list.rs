@@ -31,13 +31,13 @@ pub(in crate::ui) struct ClipListCache {
 /// Indices into the clip list for the current view, game filter, search and
 /// sort. Rebuilt only when one of those changes, not every frame.
 pub(in crate::ui) fn visible_clips(state: &mut RewarpUiState) -> Rc<[usize]> {
-    let query = state.search_query.trim().to_lowercase();
+    let query = state.browsing.search.trim().to_lowercase();
     let key: ListKey = (
         state.clips_rev,
         state.clean.view.clone(),
         state.clean.game_filter.clone(),
         query,
-        state.sort_order,
+        state.browsing.sort,
     );
     if state.clean.list_cache.key.as_ref() == Some(&key) {
         return state.clean.list_cache.indices.clone();

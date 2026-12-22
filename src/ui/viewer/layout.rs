@@ -79,7 +79,7 @@ impl ModalLayout {
     ) -> Self {
         let screen = f.ctx.screen_rect();
         let ppp = f.ctx.pixels_per_point();
-        let progress = (f.now_secs - state.modal_opened_at) / OPEN_SECS;
+        let progress = (f.now_secs - state.viewer.opened_at) / OPEN_SECS;
         if progress < 1.0 {
             f.ctx.request_repaint();
         }

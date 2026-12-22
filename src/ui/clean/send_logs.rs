@@ -47,7 +47,7 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now:
         match rx.try_recv() {
             Ok(Ok(())) => {
                 state.clean.send_logs = None;
-                state.status_banner = Some((tr_ui("Sent. Thanks for helping!").to_owned(), now));
+                state.banner = Some((tr_ui("Sent. Thanks for helping!").to_owned(), now));
                 return;
             }
             Ok(Err(why)) => {

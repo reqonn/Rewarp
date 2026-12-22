@@ -12,7 +12,7 @@ enum Choice {
 }
 
 pub fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
-    if !state.show_close_recording_notice {
+    if !state.frame.close_notice {
         return;
     }
     let recording = state.snapshot.recording.on;
@@ -27,7 +27,7 @@ pub fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
         ctx.data_mut(|d| *d.get_temp_mut_or_default(switch_id) = never_again);
         return;
     }
-    state.show_close_recording_notice = false;
+    state.frame.close_notice = false;
     ctx.data_mut(|d| d.remove::<bool>(switch_id));
     if matches!(choice, Choice::Close) {
         if never_again {

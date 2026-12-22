@@ -7,7 +7,7 @@ use std::time::Duration;
 
 /// True while keys belong to the new hotkey, also in the frame that ends it.
 pub fn run(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -> bool {
-    if state.rebind_target == RebindTarget::None {
+    if state.settings.rebind == RebindTarget::None {
         return false;
     }
     let combo = rewarp::win_ffi::poll_pressed_hotkey_combo()

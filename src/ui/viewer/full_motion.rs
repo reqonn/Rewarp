@@ -37,15 +37,15 @@ pub(crate) struct Cover {
 /// Puts the OS window in or out of borderless fullscreen to match the viewer
 /// (or F11). Runs before the frame and corrects its size.
 pub(crate) fn sync_window(ctx: &egui::Context, state: &mut RewarpUiState, raw: &mut egui::RawInput) {
-    if let Some((_, since)) = &state.cover.curtain {
-        let sharp = !state.modal_fullscreen || state.player.is_sharp();
-        if state.cover.frames >= BEHIND_CURTAIN && (sharp || since.elapsed() >= WAIT) {
-            state.cover.curtain = None;
+    if let Some((_, since)) = &state.frame.cover.curtain {
+        let sharp = !state.viewer.fullscreen || state.player.is_sharp();
+        if state.frame.cover.frames >= BEHIND_CURTAIN && (sharp || since.elapsed() >= WAIT) {
+            state.frame.cover.curtain = None;
         }
-        state.cover.frames = state.cover.frames.saturating_add(1);
+        state.frame.cover.frames = state.frame.cover.frames.saturating_add(1);
         ctx.request_repaint();
     }
-    if let Some(on) = state.want_maximized.take().filter(|_| !state.viewport_fullscreen_applied) {
+    if let Some(on) = state.frame.want_maximized.take().filter(|_| !state.frame.fullscreen_applied) {
         rewarp::win_ffi::set_own_window_maximized(on);
         take_size(ctx, raw);
         if let Some(v) = raw.viewports.get_mut(&raw.viewport_id) {
@@ -53,23 +53,23 @@ pub(crate) fn sync_window(ctx: &egui::Context, state: &mut RewarpUiState, raw: &
         }
         ctx.request_repaint();
     }
-    let viewer = state.selected_clip_id.is_some() && state.modal_fullscreen;
-    let want = viewer || state.app_fullscreen;
-    if state.viewport_fullscreen_applied == want {
+    let viewer = state.viewer.clip.is_some() && state.viewer.fullscreen;
+    let want = viewer || state.frame.fullscreen;
+    if state.frame.fullscreen_applied == want {
         return;
     }
     let ppp = ctx.pixels_per_point().max(0.1);
     let before = rewarp::win_ffi::own_client_origin();
     let curtain = rewarp::win_ffi::Curtain::raise().map(|c| (c, std::time::Instant::now()));
-    state.cover = Cover { curtain, frames: 1, landed: false };
+    state.frame.cover = Cover { curtain, frames: 1, landed: false };
     rewarp::win_ffi::set_active_window_borderless_fullscreen(want);
-    state.viewport_fullscreen_applied = want;
+    state.frame.fullscreen_applied = want;
     let after = rewarp::win_ffi::own_client_origin();
     take_size(ctx, raw);
     let shown = ctx.data(|d| d.get_temp::<Rect>(Id::new(swap::VIDEO_RECT)));
-    if let (Some(a), Some(b), Some(r), true) = (before, after, shown, state.selected_clip_id.is_some()) {
+    if let (Some(a), Some(b), Some(r), true) = (before, after, shown, state.viewer.clip.is_some()) {
         let moved = Vec2::new((a.0 - b.0) as f32, (a.1 - b.1) as f32) / ppp;
-        state.full_motion = Some(FullMotion { from: r.translate(moved), done: 0.0, drawn: None, entering: want });
+        state.frame.motion = Some(FullMotion { from: r.translate(moved), done: 0.0, drawn: None, entering: want });
     }
     ctx.request_repaint();
 }
@@ -83,10 +83,10 @@ fn take_size(ctx: &egui::Context, raw: &mut egui::RawInput) {
 
 /// Where the video is now on its way to `to`, and how far along it is (0-1).
 pub(super) fn step(ctx: &egui::Context, state: &mut RewarpUiState, to: Rect, now: f64) -> (Rect, f32) {
-    let full = state.modal_fullscreen;
-    let covered = state.cover.curtain.is_some();
-    let Some(m) = state.full_motion.as_mut().filter(|m| m.entering == full) else {
-        state.full_motion = None;
+    let full = state.viewer.fullscreen;
+    let covered = state.frame.cover.curtain.is_some();
+    let Some(m) = state.frame.motion.as_mut().filter(|m| m.entering == full) else {
+        state.frame.motion = None;
         return (to, 1.0);
     };
     let since = m.drawn.replace(now).map_or(0.0, |at| (now - at) as f32);
@@ -96,9 +96,9 @@ pub(super) fn step(ctx: &egui::Context, state: &mut RewarpUiState, to: Rect, now
     }
     let t = crate::dev::motion_at().unwrap_or(m.done);
     if t >= 1.0 {
-        state.full_motion = None;
+        state.frame.motion = None;
         // Back in the window the picture is asked for in its small size now.
-        state.cover.landed = !full;
+        state.frame.cover.landed = !full;
         ctx.request_repaint();
         return (to, 1.0);
     }

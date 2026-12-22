@@ -100,7 +100,6 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
                 if !state.snapshot.config.library.trashed.is_empty() {
                     state.snapshot.config.library.trashed.clear();
                     state.push_config_update(now_secs);
-                    state.quiet_config_toast_until = now_secs + 3.0;
                 }
                 if total > 0 {
                     state.snapshot.library.trash.clear();
@@ -251,7 +250,7 @@ pub(in crate::ui) fn restore(ctx: &egui::Context, state: &mut RewarpUiState, id:
         state.snapshot.library.clips.push(clip);
     }
     state.dispatch_ipc(Request::Clip { id, change: ClipChange::OutOfTrash }, now_secs);
-    state.status_banner = Some((tr_ui("Clip restored").to_owned(), now_secs));
+    state.banner = Some((tr_ui("Clip restored").to_owned(), now_secs));
     move_on(ctx, state, id, next, now_secs);
 }
 
@@ -309,7 +308,7 @@ fn neighbour(state: &mut RewarpUiState, id: i64) -> Option<i64> {
 }
 
 fn move_on(ctx: &egui::Context, state: &mut RewarpUiState, gone: i64, next: Option<i64>, now_secs: f64) {
-    if state.selected_clip_id != Some(gone) {
+    if state.viewer.clip != Some(gone) {
         return;
     }
     if !next.is_some_and(|id| crate::ui::viewer::open_other_clip(ctx, state, id, now_secs)) {
@@ -339,6 +338,5 @@ fn trash_days_control(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
     if let Some(d) = widgets::stepper(ui, Id::new("clean_trash_days"), s, &label, next(false).is_some(), next(true).is_some()).and_then(next) {
         state.snapshot.config.library.trash_days = d;
         state.push_config_update(now_secs);
-        state.quiet_config_toast_until = now_secs + 3.0;
     }
 }

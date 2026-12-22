@@ -36,7 +36,7 @@ pub(super) fn paint_picture(ui: &Ui, state: &RewarpUiState, l: &ModalLayout, rec
     } else {
         paint_empty_thumb_surface(ui.painter(), rect, rounding);
     }
-    if let Some(texture) = state.scrub.overlay() {
+    if let Some(texture) = state.viewer.scrub.overlay() {
         image(texture);
     }
     paint_player_status(ui.painter(), state, rect, l.ready);
@@ -51,8 +51,8 @@ pub(super) fn prepare(ctx: &egui::Context, state: &mut RewarpUiState, rect: Rect
     // On the way to fullscreen `rect` is where it ends up: asked for at once, the
     // large picture is there in time. On the way back the large one stays until
     // the end.
-    let full = state.modal_fullscreen;
-    if full || state.full_motion.is_none() {
+    let full = state.viewer.fullscreen;
+    if full || state.frame.motion.is_none() {
         let most = if state.is_eco_active() { 1920 } else { 3840 };
         let px = |points: f32| ((points * ppp).round() as u32).clamp(64, most);
         let target = (px(rect.width()), px(rect.height()));
@@ -65,9 +65,9 @@ pub(super) fn prepare(ctx: &egui::Context, state: &mut RewarpUiState, rect: Rect
             now - last.1
         });
         let first = state.player.target == (0, 0);
-        let landed = std::mem::take(&mut state.cover.landed);
+        let landed = std::mem::take(&mut state.frame.cover.landed);
         if first || full || landed || since >= REST_SECS {
-            state.scrub.set_size(target);
+            state.viewer.scrub.set_size(target);
             let player = &mut state.player;
             if let Some(decoder) = player.decoder.as_ref().filter(|_| target != player.target) {
                 decoder.set_target_dims(target.0, target.1);

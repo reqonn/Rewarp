@@ -5,7 +5,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// The list the clip was opened from (a folder, a game), if it is known.
 fn came_from(state: &RewarpUiState) -> Option<&[i64]> {
-    state.viewer_list.as_deref()
+    state.viewer.list.as_deref()
 }
 
 /// The clip before and the clip after `clip_id`, as the user saw them listed.
@@ -40,8 +40,8 @@ pub(super) struct Around {
 /// changed: sorting the library in every frame is wasted work.
 pub(super) fn cached(ctx: &egui::Context, state: &mut RewarpUiState, clip_id: i64, trashed: bool) -> Around {
     let mut key = DefaultHasher::new();
-    (clip_id, trashed, state.clips_rev, state.clip_opened_at.to_bits()).hash(&mut key);
-    (came_from(state), &state.search_query, state.sort_order as u8, state.active_tab as u8).hash(&mut key);
+    (clip_id, trashed, state.clips_rev, state.viewer.clip_since.to_bits()).hash(&mut key);
+    (came_from(state), &state.browsing.search, state.browsing.sort as u8, state.browsing.page as u8).hash(&mut key);
     let key = key.finish();
 
     let slot = Id::new("viewer_neighbours");

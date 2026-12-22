@@ -81,7 +81,7 @@ fn draw_pages(ctx: &egui::Context, state: &mut RewarpUiState, now: f64, setup: b
         let blocked = Layers::of(state).block_shell(state);
         clean::render_shell(ctx, state, now, blocked);
     }
-    if state.selected_clip_id.is_some() {
+    if state.viewer.clip.is_some() {
         viewer::render_clip_modal(ctx, state, now);
     }
 }

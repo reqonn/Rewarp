@@ -37,8 +37,8 @@ pub(super) fn folder(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             tr_ui("Medal, ShadowPlay, OBS, Outplayed and more."),
             |ui| {
                 if ui.add(Button::secondary(tr_ui("Scan and import"))).clicked() {
-                    state.show_import_modal = true;
-                    state.external_scan_done = false;
+                    state.import.open = true;
+                    state.import.looked = false;
                     state.send_async(Request::FindOtherClips);
                 }
             },
@@ -238,8 +238,8 @@ fn game_list(ui: &mut Ui, state: &mut RewarpUiState, now: f64, list: GameList) {
         ui.add_space(space::MD);
 
         let mut input = std::mem::take(match list {
-            GameList::Recognized => &mut state.custom_game_input,
-            GameList::Ignored => &mut state.ignored_game_input,
+            GameList::Recognized => &mut state.settings.game_to_add,
+            GameList::Ignored => &mut state.settings.game_to_ignore,
         });
         let mut to_add: Option<String> = None;
         ui.horizontal(|ui| {
@@ -261,8 +261,8 @@ fn game_list(ui: &mut Ui, state: &mut RewarpUiState, now: f64, list: GameList) {
             });
         });
         match list {
-            GameList::Recognized => state.custom_game_input = input,
-            GameList::Ignored => state.ignored_game_input = input,
+            GameList::Recognized => state.settings.game_to_add = input,
+            GameList::Ignored => state.settings.game_to_ignore = input,
         }
         if let Some(raw) = to_add {
             add_entry(state, list, &raw, now);
@@ -328,18 +328,18 @@ fn running_apps_dropdown(ui: &mut Ui, state: &mut RewarpUiState, now: f64, list:
     let id = egui::Id::new(("clean_settings_dd", "running_apps", salt));
     let (resp, open) = kit::dropdown_button(ui, id, tr_ui("Running apps"), 150.0);
     if resp.clicked() && open {
-        state.running_window_apps = rewarp::game_detector::enumerate_running_window_apps();
+        state.settings.running_apps = rewarp::game_detector::enumerate_running_window_apps();
     }
     if !open {
         return;
     }
     kit::dropdown_menu(ui, id, resp.rect, 320.0, |ui| {
-        if state.running_window_apps.is_empty() {
+        if state.settings.running_apps.is_empty() {
             kit::option_disabled(ui, "No running apps found", "");
             return false;
         }
         let mut picked = false;
-        let apps = state.running_window_apps.clone();
+        let apps = state.settings.running_apps.clone();
         egui::ScrollArea::vertical().id_salt(("running_apps_scroll", salt)).max_height(280.0).show(ui, |ui| {
             for app in apps {
                 let entry = normalize_game_entry(&app.exe_name);
@@ -391,9 +391,9 @@ pub(super) fn help(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "Setup", |ui| {
         row(ui, "Set up Rewarp", tr_ui("Go through the first steps again."), |ui| {
             if ui.add(Button::secondary(tr_ui("Start setup"))).clicked() {
-                state.force_onboarding_preview = true;
-                state.onboarding_step = 0;
-                state.active_tab = NavTab::Home;
+                state.first_run.again = true;
+                state.first_run.step = 0;
+                state.browsing.page = NavTab::Home;
             }
         });
         divider(ui);

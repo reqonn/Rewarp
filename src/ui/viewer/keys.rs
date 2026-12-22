@@ -75,7 +75,7 @@ pub(super) fn handle(state: &mut RewarpUiState, f: &ViewerFrame) -> Next {
         return Next::Stop;
     }
     if p.fullscreen {
-        state.modal_fullscreen = !state.modal_fullscreen;
+        state.viewer.fullscreen = !state.viewer.fullscreen;
         menus::close(f.ctx, state);
     }
     if p.frames != 0 {
@@ -91,11 +91,11 @@ pub(super) fn handle(state: &mut RewarpUiState, f: &ViewerFrame) -> Next {
 /// Closes the innermost thing only.
 fn escape(state: &mut RewarpUiState, f: &ViewerFrame, typing: bool) -> Next {
     // They close on Esc by themselves.
-    if state.show_close_recording_notice || crate::ui::editor::asks_to_close(f.ctx) {
+    if state.frame.close_notice || crate::ui::editor::asks_to_close(f.ctx) {
         return Next::Draw;
     }
-    if state.compress_open {
-        state.compress_open = false;
+    if state.viewer.compress_open {
+        state.viewer.compress_open = false;
         consume(f.ctx, Key::Escape);
         return Next::Draw;
     }
@@ -105,11 +105,11 @@ fn escape(state: &mut RewarpUiState, f: &ViewerFrame, typing: bool) -> Next {
     }
     consume(f.ctx, Key::Escape);
     if f.modal_blocked {
-        state.edit_discard_prompt_open = false;
-        state.trim_replace_confirm = None;
+        state.viewer.ask_discard = false;
+        state.viewer.trim.ask_replace = None;
         state.clean.forever = None;
-    } else if state.modal_fullscreen {
-        state.modal_fullscreen = false;
+    } else if state.viewer.fullscreen {
+        state.viewer.fullscreen = false;
     } else if !request_close(state, f) {
         return Next::Draw;
     }
@@ -129,7 +129,7 @@ fn is_typing(state: &RewarpUiState, ctx: &egui::Context, esc: bool) -> bool {
     let slot = Id::new("viewer_was_typing");
     let before = ctx.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<bool>(slot), in_text));
     // egui takes the keyboard away from a field before anyone sees the Esc.
-    state.rename_editing || in_text || (esc && before)
+    state.viewer.title.editing || in_text || (esc && before)
 }
 
 fn step_frames(state: &mut RewarpUiState, f: &ViewerFrame, frames: i32) {
@@ -137,8 +137,8 @@ fn step_frames(state: &mut RewarpUiState, f: &ViewerFrame, frames: i32) {
         play::set_playing(state, false);
     }
     let fps = (f.clip.fps as f32).clamp(10.0, 240.0);
-    let start = state.trim_start_secs;
-    let end = state.trim_end_secs.max(start);
+    let start = state.viewer.trim.from;
+    let end = state.viewer.trim.to.max(start);
     let t = (state.player.pos_secs + frames as f32 / fps).clamp(start, end);
     state.player.pos_secs = t;
     scrub::drag(state, f, t);

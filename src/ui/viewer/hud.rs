@@ -29,14 +29,14 @@ pub(super) fn alpha(state: &RewarpUiState, f: &ViewerFrame, screen: Rect, video:
         let p = &i.pointer;
         (p.latest_pos(), p.delta() != Vec2::ZERO || p.any_pressed(), p.any_down())
     });
-    let full = state.modal_fullscreen;
+    let full = state.viewer.fullscreen;
     let over = pointer.is_some_and(|p| full || video.contains(p));
     if over && moved {
         touch(f);
     }
     let (active, line_flag) =
         ctx.data(|d| (d.get_temp::<f64>(active_slot(f)), d.get_temp::<bool>(line_drag_slot(f)).unwrap_or(false)));
-    let quiet = f.now_secs - active.unwrap_or(0.0).max(state.clip_opened_at);
+    let quiet = f.now_secs - active.unwrap_or(0.0).max(state.viewer.clip_since);
     let lingering = over && quiet < LINGER_SECS;
 
     let near_arrows = full

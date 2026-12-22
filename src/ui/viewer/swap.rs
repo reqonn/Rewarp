@@ -24,24 +24,24 @@ const NUDGE: &str = "viewer_arrow_nudge";
 pub(super) fn begin(ctx: &egui::Context, state: &mut RewarpUiState, to: i64, now: f64) {
     let clips = state.filtered_clips();
     let place = |id: Option<i64>| clips.iter().position(|c| Some(c.id) == id);
-    let dir = if place(Some(to)) < place(state.selected_clip_id) { -1.0 } else { 1.0 };
+    let dir = if place(Some(to)) < place(state.viewer.clip) { -1.0 } else { 1.0 };
     let old = state.player.texture.clone().or_else(|| {
-        let open = state.any_clip(state.selected_clip_id?)?;
-        state.thumb_cache.get(&open.thumb_path).cloned().flatten()
+        let open = state.any_clip(state.viewer.clip?)?;
+        state.pictures.thumbs.get(&open.thumb_path).cloned().flatten()
     });
     let old_rect = ctx.data(|d| d.get_temp::<Rect>(Id::new(VIDEO_RECT))).unwrap_or(Rect::NOTHING);
     ctx.data_mut(|d| d.insert_temp(Id::new(NUDGE), (dir, now)));
-    state.swap = Some(ClipSwap { dir, started: now, old, old_rect });
+    state.viewer.swap = Some(ClipSwap { dir, started: now, old, old_rect });
 }
 
 /// Paints the leaving picture. Returns how far the new one still is from its
 /// place and how visible it is.
 pub(super) fn step(ui: &mut Ui, state: &mut RewarpUiState, video: Rect, now: f64) -> (Vec2, f32) {
     ui.data_mut(|d| d.insert_temp(Id::new(VIDEO_RECT), video));
-    let Some(s) = &state.swap else { return (Vec2::ZERO, 1.0) };
+    let Some(s) = &state.viewer.swap else { return (Vec2::ZERO, 1.0) };
     let t = ((now - s.started) / SECS).clamp(0.0, 1.0) as f32;
     if t >= 1.0 {
-        state.swap = None;
+        state.viewer.swap = None;
         return (Vec2::ZERO, 1.0);
     }
     ui.ctx().request_repaint();

@@ -22,7 +22,7 @@ pub(super) fn render(state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLayout
     let chosen = area.show(f.ctx, |ui| contents(ui, state, f, l)).inner;
     clean::show_clip_menu(f.ctx, state, f.now_secs);
     // The clip menu may have taken the clip away already.
-    chosen.filter(|_| state.selected_clip_id == Some(f.clip.id))
+    chosen.filter(|_| state.viewer.clip == Some(f.clip.id))
 }
 
 fn contents(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLayout) -> Option<Action> {
@@ -45,7 +45,7 @@ fn contents(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLa
     tell_toast(f, l);
     open_menu_on_video(ui, state, f, video);
 
-    let free = !menus::click_is_taken(f.ctx) && f.now_secs - state.modal_opened_at >= layout::OPEN_SECS;
+    let free = !menus::click_is_taken(f.ctx) && f.now_secs - state.viewer.opened_at >= layout::OPEN_SECS;
     if chosen.is_none() && free && beside.clicked() {
         let taken = [card, dock].into_iter().chain(arrows::places(l.screen));
         let at = beside.interact_pointer_pos();
@@ -77,7 +77,7 @@ fn clip_on_card(
 ) -> Option<Action> {
     let card = l.places.card();
     let mut inside = part(ui, "clip", card, 1.0);
-    let (moved, visible) = if state.swap.is_some() {
+    let (moved, visible) = if state.viewer.swap.is_some() {
         if settled >= 1.0 {
             inside.set_clip_rect(ui.clip_rect().intersect(card));
         }

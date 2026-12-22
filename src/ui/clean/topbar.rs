@@ -39,7 +39,7 @@ pub(super) fn render(
 
     // Logo, centred over the rail. Also a drag handle.
     let (logo, logo_resp) = ui.allocate_exact_size(Vec2::new(rail_w, BAR_H), Sense::click_and_drag());
-    if let Some(tex) = &state.app_icon_texture {
+    if let Some(tex) = &state.pictures.app_icon {
         let r = Rect::from_center_size(logo.center(), Vec2::splat(30.0));
         ui.painter().image(tex.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
     }
@@ -73,7 +73,7 @@ pub(super) fn render(
         ctx.send_viewport_cmd(ViewportCommand::StartDrag);
     }
     if drag.double_clicked() {
-        state.want_maximized = Some(!is_maximized);
+        state.frame.want_maximized = Some(!is_maximized);
         ctx.request_repaint();
     }
 
@@ -202,18 +202,18 @@ pub(in crate::ui) fn window_controls(ui: &mut Ui, ctx: &egui::Context, state: &m
     ui.spacing_mut().item_spacing.x = 2.0;
     ui.add_space(space::SM);
     if window_ctrl_button(ui, WindowButton::Close).clicked() {
-        if state.daemon_connected
+        if state.link.up
             && (state.snapshot.capture.wanted || state.snapshot.recording.on)
             && !state.snapshot.config.app.close_without_notice
         {
-            state.show_close_recording_notice = true;
+            state.frame.close_notice = true;
         } else {
-            state.allow_close_now = true;
+            state.frame.may_close = true;
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
     }
     if window_ctrl_button(ui, if is_maximized { WindowButton::Restore } else { WindowButton::Maximize }).clicked() {
-        state.want_maximized = Some(!is_maximized);
+        state.frame.want_maximized = Some(!is_maximized);
         ctx.request_repaint();
     }
     if window_ctrl_button(ui, WindowButton::Minimize).clicked() {
@@ -230,7 +230,7 @@ fn search_box(ui: &mut Ui, state: &mut RewarpUiState, width: f32) {
         ui.painter().rect_stroke(rect, Rounding::same(radius::MD), Stroke::new(1.0_f32, color::LINE));
     }
     icons::paint(ui.painter(), Pos2::new(rect.left() + 16.0, rect.center().y), icons::SEARCH, 14.0, color::TEXT_DIM);
-    let has_text = !state.search_query.is_empty();
+    let has_text = !state.browsing.search.is_empty();
     // One text row, centred on the box's middle line (same as the icon).
     let row_h = ui.fonts(|f| f.row_height(&text::body()));
     let edit = Rect::from_min_max(
@@ -239,7 +239,7 @@ fn search_box(ui: &mut Ui, state: &mut RewarpUiState, width: f32) {
     );
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(edit));
     let resp = child.add(
-        TextEdit::singleline(&mut state.search_query)
+        TextEdit::singleline(&mut state.browsing.search)
             .id(id)
             .frame(false)
             .margin(egui::Margin::ZERO)
@@ -248,12 +248,12 @@ fn search_box(ui: &mut Ui, state: &mut RewarpUiState, width: f32) {
             .text_color(color::TEXT)
             .desired_width(edit.width()),
     );
-    if resp.changed() && state.active_tab != NavTab::AllClips {
+    if resp.changed() && state.browsing.page != NavTab::AllClips {
         state.navigate(NavTab::AllClips);
     }
     if has_text {
         if rewarp::ui_kit::close_button_at(ui, Pos2::new(rect.right() - 16.0, rect.center().y), 22.0).clicked() {
-            state.search_query.clear();
+            state.browsing.search.clear();
         }
     }
     if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
@@ -268,5 +268,5 @@ fn close_all(state: &mut RewarpUiState) {
     state.clean.updates_open = false;
     state.clean.quality_open = false;
     // The field that waited for keys is gone as well.
-    state.rebind_target = RebindTarget::None;
+    state.settings.rebind = RebindTarget::None;
 }

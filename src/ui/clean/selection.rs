@@ -22,7 +22,7 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now_
     }
     let ease = 1.0 - (1.0 - t) * (1.0 - t);
     let count = if active {
-        let c = state.selected_clips.len();
+        let c = state.marked.ids.len();
         ctx.data_mut(|d| d.insert_temp(Id::new("clean_sel_count"), c));
         c
     } else {
@@ -78,8 +78,8 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now_
             // "Unfavorite" for a frame when the selection is cleared.
             let fav_key = Id::new("clean_sel_all_fav");
             let all_fav = if active {
-                let v = !state.selected_clips.is_empty()
-                    && state.selected_clips.iter().all(|id| state.snapshot.library.clips.iter().any(|c| c.id == *id && c.favorite));
+                let v = !state.marked.ids.is_empty()
+                    && state.marked.ids.iter().all(|id| state.snapshot.library.clips.iter().any(|c| c.id == *id && c.favorite));
                 row.ctx().data_mut(|d| d.insert_temp(fav_key, v));
                 v
             } else {
@@ -89,7 +89,7 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now_
                 .on_hover_text(tr_ui("Shortcut: F"))
                 .clicked()
             {
-                for id in state.selected_clips.clone() {
+                for id in state.marked.ids.clone() {
                     let fav = state.snapshot.library.clips.iter().any(|c| c.id == id && c.favorite);
                     if fav == all_fav {
                         state.dispatch_ipc(Request::Clip { id, change: ClipChange::Star }, now_secs);
@@ -106,17 +106,17 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now_
                 .on_hover_text(tr_ui("Moves to the Trash. Shortcut: Delete"))
                 .clicked()
             {
-                for id in state.selected_clips.clone() {
+                for id in state.marked.ids.clone() {
                     if let Some(c) = state.snapshot.library.clips.iter().find(|c| c.id == id).cloned() {
                         state.snapshot.library.trash.insert(0, c);
                     }
                     state.dispatch_ipc(Request::Clip { id, change: ClipChange::ToTrash }, now_secs);
                 }
-                state.clear_clip_selection();
+                state.marked.clear();
             }
             row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if rewarp::ui_kit::close_button(ui, 32.0).on_hover_text(tr_ui("Clear selection (Esc)")).clicked() {
-                    state.clear_clip_selection();
+                    state.marked.clear();
                 }
             });
         });
@@ -146,18 +146,18 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now_
                 new_folder = true;
             }
         });
-        let ids = state.selected_clips.clone();
+        let ids = state.marked.ids.clone();
         if let Some(f) = &pick {
             folders::move_clips(state, &ids, f.as_deref(), now_secs);
             if f.is_none() {
-                state.status_banner = Some((tr_ui("Moved back to your library").to_owned(), now_secs));
+                state.banner = Some((tr_ui("Moved back to your library").to_owned(), now_secs));
             }
-            state.clear_clip_selection();
+            state.marked.clear();
         }
         if new_folder {
             state.clean.pending_move = ids;
             folders::create_now(ctx, state, now_secs);
-            state.clear_clip_selection();
+            state.marked.clear();
         }
         if pick.is_some() || new_folder || close {
             widgets::forget_menu(ctx, mid);
@@ -184,18 +184,18 @@ fn bar_button(ui: &mut Ui, icon: &str, label: &str, danger: bool) -> egui::Respo
 /// Copies the selected clip files into a folder the user picks.
 fn export_selected(state: &mut RewarpUiState) {
     let files: Vec<String> = state
-        .selected_clips
+        .marked.ids
         .iter()
         .filter_map(|id| state.snapshot.library.clips.iter().find(|c| c.id == *id).map(|c| c.file_path.clone()))
         .collect();
-    if files.is_empty() || state.bulk_export_rx.is_some() {
+    if files.is_empty() || state.waiting.export.is_some() {
         return;
     }
     let Some(dest) = rewarp::win_ffi::pick_export_folder_dialog() else {
         return;
     };
     let (tx, rx) = std::sync::mpsc::channel();
-    state.bulk_export_rx = Some(rx);
+    state.waiting.export = Some(rx);
     std::thread::spawn(move || {
         let dest = std::path::PathBuf::from(dest);
         let (mut ok, mut fail) = (0_usize, 0_usize);

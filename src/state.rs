@@ -7,6 +7,7 @@
 
 mod jobs;
 mod nav;
+mod parts;
 mod pictures;
 mod player;
 mod recorder;
@@ -15,21 +16,20 @@ mod tests;
 mod viewer;
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
 // `player.rs` takes `Path`, `thread`, `ColorImage` and `VideoDecoder` from here.
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU32};
+
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, OnceLock};
 use std::thread;
 
 use egui::{ColorImage, TextureHandle};
-use rewarp::config::AppConfig;
 use rewarp::ipc::{RecorderState, Request};
-use rewarp::library::{ClipRecord, ExternalClipSource};
+use rewarp::library::ClipRecord;
 use rewarp::player::VideoDecoder;
 use rewarp::updater::ReleaseInfo;
 
+pub use parts::*;
 pub use player::Player;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,101 +159,32 @@ impl Waker {
     }
 }
 
+/// Everything the window knows. `parts` says what is in the parts.
 pub struct RewarpUiState {
-    // The recorder.
+    /// The last word of the recorder, with what the user changed since.
     pub snapshot: RecorderState,
-    pub daemon_connected: bool,
-    pub snapshot_loaded: bool,
-    pub daemon_connecting_since: Option<f64>,
+    pub link: Link,
     /// Goes up when the clip or Trash list changes, so lists can be cached.
     pub clips_rev: u64,
-    pub pending_config_update: Option<AppConfig>,
-    pub pending_config_at: f64,
 
-    // Pages and lists.
-    pub active_tab: NavTab,
-    pub search_query: String,
-    pub sort_order: SortOrder,
-    pub selected_clips: Vec<i64>,
-    pub clip_select_anchor: Option<usize>,
-    pub thumb_cache: HashMap<String, Option<TextureHandle>>,
-    pub app_icon_texture: Option<TextureHandle>,
+    pub frame: Frame,
+    pub browsing: Browsing,
+    pub marked: Marked,
     pub clean: crate::ui::clean::CleanState,
-
-    // The window itself.
-    pub app_fullscreen: bool,
-    /// The window is to be maximized (or not) before the next frame.
-    pub want_maximized: Option<bool>,
-    pub viewport_fullscreen_applied: bool,
-    pub full_motion: Option<crate::ui::FullMotion>,
-    pub cover: crate::ui::Cover,
-    pub show_close_recording_notice: bool,
-    pub allow_close_now: bool,
-    pub should_auto_close_now: bool,
-    /// "Quit Rewarp" was chosen in the tray.
-    pub quit: Arc<AtomicBool>,
-    /// Text and the time it was set; shown for 3.5 s from that time.
-    pub status_banner: Option<(String, f64)>,
-
-    // The clip viewer.
-    pub selected_clip_id: Option<i64>,
-    pub modal_opened_at: f64,
-    pub modal_fullscreen: bool,
-    pub modal_blur_tex: Option<TextureHandle>,
-    pub modal_blur_requested_at: Option<f64>,
+    pub viewer: Viewer,
     pub player: Player,
-    pub clip_opened_at: f64,
-    pub trim_start_secs: f32,
-    pub trim_end_secs: f32,
-    pub trim_replace_confirm: Option<i64>,
-    pub rename_buf: String,
-    pub rename_editing: bool,
-    pub editor_rename_just_opened: bool,
-    pub rename_modal_clip: Option<(i64, String)>,
-    pub rename_modal_just_opened: bool,
-    pub film: crate::ui::FilmCache,
-    pub scrub: crate::ui::ScrubView,
-    pub swap: Option<crate::ui::ClipSwap>,
-    /// The clips of the page the open one was chosen on, in their order there.
-    pub viewer_list: Option<Vec<i64>>,
-
-    // The editor.
     pub editor: Option<Box<crate::ui::editor::Editor>>,
     pub editor_save: Option<crate::ui::editor::SaveJob>,
-    pub edit_muted_tracks: Vec<usize>,
-    pub edit_discard_prompt_open: bool,
-    pub discard_then_open: Option<i64>,
-
-    // Background work other files start.
+    pub rename: RenameDialog,
+    pub settings: SettingsPage,
+    pub first_run: FirstRun,
+    pub import: ImportDialog,
+    pub pictures: Pictures,
+    pub waiting: Waiting,
+    /// Text and the time it was set; shown for 3.5 s from that time.
+    pub banner: Option<(String, f64)>,
     /// Result of "show in Explorer".
     pub reveal_tx: Sender<bool>,
-    /// (copied, failed)
-    pub bulk_export_rx: Option<Receiver<(usize, usize)>>,
-    pub copy_rx: Option<Receiver<Result<(), String>>>,
-    /// Percent of a running compress job.
-    pub export_progress: Option<Arc<AtomicU32>>,
-    pub compress_open: bool,
-    pub update_status: UpdateStatus,
-
-    // Settings, first run and import.
-    pub rebind_target: RebindTarget,
-    pub custom_game_input: String,
-    pub ignored_game_input: String,
-    pub running_window_apps: Vec<rewarp::game_detector::RunningWindowApp>,
-    pub onboarding_step: usize,
-    pub force_onboarding_preview: bool,
-    pub settings_category: SettingsCategory,
-    pub settings_tab: usize,
-    pub settings_search: String,
-    pub external_sources: Vec<ExternalClipSource>,
-    /// One tick per entry of `external_sources`.
-    pub external_selected: Vec<bool>,
-    pub external_move_files: bool,
-    pub external_scan_done: bool,
-    pub show_import_modal: bool,
-    pub external_preview_idx: Option<usize>,
-    /// Only written, by the folder and Trash pages.
-    pub quiet_config_toast_until: f64,
 
     // Private helpers, each next to its code.
     waker: Waker,
@@ -282,82 +213,25 @@ impl RewarpUiState {
         let (reveal_tx, reveal_rx) = channel();
         Self {
             snapshot,
-            daemon_connected: answered,
-            snapshot_loaded: answered,
-            daemon_connecting_since: None,
+            link: Link { up: answered, answered, ..Default::default() },
             clips_rev: 1,
-            pending_config_update: None,
-            pending_config_at: 0.0,
 
-            active_tab: NavTab::Home,
-            search_query: String::new(),
-            sort_order: SortOrder::Newest,
-            selected_clips: Vec::new(),
-            clip_select_anchor: None,
-            thumb_cache: HashMap::new(),
-            app_icon_texture: None,
+            frame: Default::default(),
+            browsing: Default::default(),
+            marked: Default::default(),
             clean: Default::default(),
-
-            app_fullscreen: false,
-            want_maximized: None,
-            viewport_fullscreen_applied: false,
-            full_motion: None,
-            cover: Default::default(),
-            show_close_recording_notice: false,
-            allow_close_now: false,
-            should_auto_close_now: false,
-            quit: Arc::new(AtomicBool::new(false)),
-            status_banner: None,
-
-            selected_clip_id: None,
-            modal_opened_at: 0.0,
-            modal_fullscreen: false,
-            modal_blur_tex: None,
-            modal_blur_requested_at: None,
-            player: Player::default(),
-            clip_opened_at: 0.0,
-            trim_start_secs: 0.0,
-            trim_end_secs: 1.0,
-            trim_replace_confirm: None,
-            rename_buf: String::new(),
-            rename_editing: false,
-            editor_rename_just_opened: false,
-            rename_modal_clip: None,
-            rename_modal_just_opened: false,
-            film: Default::default(),
-            scrub: Default::default(),
-            swap: None,
-            viewer_list: None,
-
+            viewer: Default::default(),
+            player: Default::default(),
             editor: None,
             editor_save: None,
-            edit_muted_tracks: Vec::new(),
-            edit_discard_prompt_open: false,
-            discard_then_open: None,
-
+            rename: Default::default(),
+            settings: Default::default(),
+            first_run: Default::default(),
+            import: Default::default(),
+            pictures: Default::default(),
+            waiting: Default::default(),
+            banner: None,
             reveal_tx,
-            bulk_export_rx: None,
-            copy_rx: None,
-            export_progress: None,
-            compress_open: false,
-            update_status: UpdateStatus::Idle,
-
-            rebind_target: RebindTarget::None,
-            custom_game_input: String::new(),
-            ignored_game_input: String::new(),
-            running_window_apps: Vec::new(),
-            onboarding_step: 0,
-            force_onboarding_preview: false,
-            settings_category: SettingsCategory::Capture,
-            settings_tab: 0,
-            settings_search: String::new(),
-            external_sources: Vec::new(),
-            external_selected: Vec::new(),
-            external_move_files: false,
-            external_scan_done: false,
-            show_import_modal: false,
-            external_preview_idx: None,
-            quiet_config_toast_until: 0.0,
 
             thumbs: pictures::ThumbLoader::new(waker.clone()),
             icons: pictures::IconLoader::new(waker.clone()),
@@ -376,36 +250,17 @@ impl RewarpUiState {
 
     /// `at` may lie a little ahead of now to keep the text up for longer.
     fn show_banner(&mut self, text: impl Into<String>, at: f64) {
-        self.status_banner = Some((text.into(), at));
+        self.banner = Some((text.into(), at));
     }
 
     pub fn should_show_bulk_action_bar(&self, modal_blocking: bool) -> bool {
-        !modal_blocking && !self.selected_clips.is_empty()
-    }
-
-    pub fn clear_clip_selection(&mut self) {
-        self.selected_clips.clear();
-        self.clip_select_anchor = None;
-    }
-
-    pub fn clip_selected(&self, id: i64) -> bool {
-        self.selected_clips.contains(&id)
-    }
-
-    pub fn toggle_clip_selection(&mut self, id: i64, idx: usize) {
-        match self.selected_clips.iter().position(|&other| other == id) {
-            Some(at) => {
-                self.selected_clips.remove(at);
-            }
-            None => self.selected_clips.push(id),
-        }
-        self.clip_select_anchor = Some(idx);
+        !modal_blocking && !self.marked.ids.is_empty()
     }
 
     /// The clips that match the search, in the chosen order.
     pub fn filtered_clips(&self) -> Vec<&ClipRecord> {
-        let wanted = self.search_query.trim();
-        let only_favorites = self.active_tab == NavTab::Favorites;
+        let wanted = self.browsing.search.trim();
+        let only_favorites = self.browsing.page == NavTab::Favorites;
         let mut clips: Vec<&ClipRecord> = self
             .snapshot
             .library.clips
@@ -413,7 +268,7 @@ impl RewarpUiState {
             .filter(|clip| !only_favorites || clip.favorite)
             .filter(|clip| contains_text(&clip.title, wanted) || contains_text(&clip.game, wanted))
             .collect();
-        clips.sort_unstable_by(|a, b| self.sort_order.compare(a, b));
+        clips.sort_unstable_by(|a, b| self.browsing.sort.compare(a, b));
         clips
     }
 
@@ -442,7 +297,7 @@ impl RewarpUiState {
     /// Stores the pressed combination in the hotkey that waits for one.
     pub fn apply_rebind(&mut self, combo: String, now_secs: f64) {
         let config = &mut self.snapshot.config;
-        let hotkey = match self.rebind_target {
+        let hotkey = match self.settings.rebind {
             RebindTarget::None => return,
             RebindTarget::SaveClip => &mut config.keys.save_clip,
             RebindTarget::ToggleMic => &mut config.keys.mic,
@@ -453,7 +308,7 @@ impl RewarpUiState {
             RebindTarget::PushToTalk => &mut config.keys.talk,
         };
         *hotkey = combo;
-        self.rebind_target = RebindTarget::None;
+        self.settings.rebind = RebindTarget::None;
         self.push_config_update(now_secs);
     }
 
@@ -461,7 +316,7 @@ impl RewarpUiState {
     /// stays as it was, anywhere else it switches the hotkey off.
     pub fn escape_rebind(&mut self, now_secs: f64) {
         if self.clean.clips_open || self.clean.record_open {
-            self.rebind_target = RebindTarget::None;
+            self.settings.rebind = RebindTarget::None;
         } else {
             self.apply_rebind("None".to_owned(), now_secs);
         }

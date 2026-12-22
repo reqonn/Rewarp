@@ -13,7 +13,7 @@ const DISCORD: &str = "https://discord.gg/jTRsPrsqxh";
 
 pub(super) fn updates(ui: &mut Ui, state: &mut RewarpUiState) {
     card(ui, "Updates", |ui| {
-        let status = match &state.update_status {
+        let status = match &state.settings.update {
             UpdateStatus::Idle => tr_ui("See if a newer version is out.").to_owned(),
             UpdateStatus::Checking => tr_ui("Checking GitHub releases…").to_owned(),
             UpdateStatus::UpToDate => tr_ui("You're up to date.").to_owned(),
@@ -22,14 +22,14 @@ pub(super) fn updates(ui: &mut Ui, state: &mut RewarpUiState) {
             UpdateStatus::Error(_, err) => format!("{} {err}", tr_ui("Update failed:")),
             UpdateStatus::CheckFailed(err) => err.clone(),
         };
-        let busy = matches!(state.update_status, UpdateStatus::Checking | UpdateStatus::Downloading(_));
-        let offer = match &state.update_status {
+        let busy = matches!(state.settings.update, UpdateStatus::Checking | UpdateStatus::Downloading(_));
+        let offer = match &state.settings.update {
             UpdateStatus::Available(info) | UpdateStatus::Error(info, _) => Some(info.clone()),
             _ => None,
         };
         let title = format!("Rewarp v{CURRENT_VERSION}");
         row(ui, &title, &status, |ui| {
-            let label = if matches!(state.update_status, UpdateStatus::Checking) { "Checking…" } else { "Check now" };
+            let label = if matches!(state.settings.update, UpdateStatus::Checking) { "Checking…" } else { "Check now" };
             let btn = Button::secondary(tr_ui(label));
             if ui.add_enabled(!busy, btn).clicked() {
                 state.trigger_update_check(true);
