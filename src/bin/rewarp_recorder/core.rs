@@ -14,7 +14,7 @@ use rewarp::audio::{play, Chime};
 use rewarp::capture::HardwareInfo;
 use rewarp::config::{AppConfig, VideoCodec};
 use rewarp::game_detector::DetectedGame;
-use rewarp::ipc::DaemonEvent;
+use rewarp::ipc::Event;
 use rewarp::library::{ClipLibrary, ClipRecord};
 use rewarp::recorder::RecordingSpooler;
 use rewarp::ring_buffer::{CompressedRingBuffer, StreamFormat};
@@ -133,7 +133,7 @@ pub(super) struct DaemonCore {
     pub(super) desktop_for_recording: bool,
     pub(super) bookmarks: VecDeque<Bookmark>,
 
-    events: VecDeque<DaemonEvent>,
+    events: VecDeque<Event>,
     audio_outputs: Vec<String>,
     audio_inputs: Vec<String>,
     audio_apps: Vec<String>,
@@ -166,7 +166,7 @@ impl DaemonCore {
             ),
             format: None,
             recording_spooler: None,
-            keep_replay: config.replay_on,
+            keep_replay: config.replay.on,
             start_fresh: false,
             ring_buffer_bytes: ring_buffer_bytes.clone(),
             recording_active: recording_active.clone(),
@@ -223,7 +223,7 @@ impl DaemonCore {
     pub(super) fn push_event(&mut self, message: impl Into<String>) {
         let message = message.into();
         log::info("event", &message);
-        self.events.push_front(DaemonEvent { message, unix_secs: unix_now_secs() });
+        self.events.push_front(Event { message, unix_secs: unix_now_secs() });
         self.events.truncate(MAX_EVENTS);
     }
 
@@ -235,19 +235,19 @@ impl DaemonCore {
 
     /// Uses another clips folder from now on. Settings are not saved yet.
     pub(super) fn use_clips_folder(&mut self, folder: String) {
-        let old = std::mem::replace(&mut self.config.clips_folder, folder);
+        let old = std::mem::replace(&mut self.config.library.folder, folder);
         self.clips_folder_left(&old);
     }
 
     /// A recording may still be on its way in the folder used until now.
     pub(super) fn clips_folder_left(&self, old: &str) {
-        if old != self.config.clips_folder {
+        if old != self.config.library.folder {
             left_folder(&self.data_dir, Path::new(old));
         }
     }
 
     pub(super) fn unfinished_recordings(&self) -> Vec<PathBuf> {
-        unfinished(&self.data_dir, Path::new(&self.config.clips_folder))
+        unfinished(&self.data_dir, Path::new(&self.config.library.folder))
     }
 
     // What is recorded
@@ -301,8 +301,8 @@ impl DaemonCore {
         }
         let mut live = effective_config(&self.config, self.profile_game.as_deref(), &self.hardware);
         if self.records_desktop() {
-            live.voice_track_enabled = false;
-            live.music_track_enabled = false;
+            live.sound.voice.on = false;
+            live.sound.music.on = false;
         }
         live
     }
@@ -329,7 +329,7 @@ impl DaemonCore {
     // Small actions
 
     pub(super) fn set_replay(&mut self, on: bool) {
-        self.config.replay_on = on;
+        self.config.replay.on = on;
         {
             let mut sink = hold(&self.packet_sink);
             sink.keep_replay = on;
@@ -346,7 +346,7 @@ impl DaemonCore {
     }
 
     pub(super) fn set_microphone(&mut self, on: bool) {
-        self.config.mic_enabled = on;
+        self.config.sound.mic.on = on;
         mic_fx::set_mic_on(on);
         self.save_settings();
         play(if on { Chime::MicOn } else { Chime::MicOff });
@@ -354,7 +354,7 @@ impl DaemonCore {
 
     /// Marks the moment a key was pressed, given on the capture clock.
     pub(super) fn add_bookmark(&mut self, clock_100ns: i64) {
-        let lead = self.config.bookmark_lead_secs.min(MAX_BOOKMARK_LEAD_SECS);
+        let lead = self.config.replay.bookmark_lead_secs.min(MAX_BOOKMARK_LEAD_SECS);
         if self.bookmarks.len() == MAX_BOOKMARKS {
             self.bookmarks.pop_front();
         }
@@ -440,25 +440,25 @@ mod tests {
         let mut c = core.hold();
         let own = Some(Resolution::P720);
         let profile = GameProfile { game: "Profiled".into(), resolution: own, ..GameProfile::default() };
-        c.config.game_profiles.push(profile);
+        c.config.games.profiles.push(profile);
         c.track_game(&game(1, "Profiled"));
-        let own = c.live_config().resolution;
-        assert_ne!(own, c.config.resolution);
+        let own = c.live_config().video.resolution;
+        assert_ne!(own, c.config.video.resolution);
         c.recording_active.store(true, Ordering::Release);
         c.track_game(&game(2, "Quake"));
-        assert_eq!(c.live_config().resolution, own);
+        assert_eq!(c.live_config().video.resolution, own);
         c.recording_active.store(false, Ordering::Release);
-        assert_eq!(c.live_config().resolution, c.config.resolution);
+        assert_eq!(c.live_config().video.resolution, c.config.video.resolution);
     }
 
     #[test]
     fn the_desktop_has_no_separate_voice_and_music() {
         let core = TestCore::new();
         let mut c = core.hold();
-        assert!(c.live_config().voice_track_enabled);
+        assert!(c.live_config().sound.voice.on);
         c.manual_source = Some(DESKTOP.into());
         let live = c.live_config();
-        assert!(!live.voice_track_enabled && !live.music_track_enabled);
+        assert!(!live.sound.voice.on && !live.sound.music.on);
     }
 
     #[test]
@@ -469,7 +469,7 @@ mod tests {
         c.capture_active = true;
         assert!(c.has_recent_footage());
         c.set_replay(false);
-        assert!(!c.has_recent_footage() && !c.capture_active && !c.config.replay_on);
+        assert!(!c.has_recent_footage() && !c.capture_active && !c.config.replay.on);
         assert_eq!(c.ring_buffer_bytes.load(Ordering::Relaxed), 0);
         assert_eq!(c.events[0].message, "Instant Replay paused");
     }
@@ -478,7 +478,7 @@ mod tests {
     fn bookmarks_are_limited() {
         let core = TestCore::new();
         let mut c = core.hold();
-        c.config.bookmark_lead_secs = 500;
+        c.config.replay.bookmark_lead_secs = 500;
         for n in 0..=MAX_BOOKMARKS as i64 {
             c.add_bookmark(n);
         }

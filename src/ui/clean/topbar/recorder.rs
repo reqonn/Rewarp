@@ -15,14 +15,14 @@ pub(super) fn recorder_status(state: &RewarpUiState) -> (String, RecState) {
     let snap = &state.snapshot;
     if !state.daemon_connected {
         (tr_ui("Starting…").to_owned(), RecState::Connecting)
-    } else if snap.recording_active {
-        let s = snap.recording_elapsed_secs;
+    } else if snap.recording.on {
+        let s = snap.recording.secs;
         (format!("{} {:02}:{:02}", tr_ui("Recording"), s / 60, s % 60), RecState::Recording)
-    } else if !snap.replay_on {
+    } else if !snap.capture.wanted {
         (tr_ui("Replay is off").to_owned(), RecState::Off)
-    } else if let Some(g) = &snap.active_game {
+    } else if let Some(g) = &snap.capture.game {
         (g.clone(), RecState::Game)
-    } else if snap.manual_source.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("Desktop")) {
+    } else if snap.capture.source.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("Desktop")) {
         (tr_ui("Capturing desktop").to_owned(), RecState::Game)
     } else {
         (tr_ui("No game detected").to_owned(), RecState::Waiting)
@@ -44,7 +44,7 @@ pub(super) fn recorder_button(ui: &mut Ui, state: &mut RewarpUiState, room: Room
             ui.painter().circle_filled(mark, 5.0, color::DANGER);
         }
         RecState::Game => {
-            let name = state.snapshot.active_game.clone().unwrap_or_else(|| "Desktop".to_owned());
+            let name = state.snapshot.capture.game.clone().unwrap_or_else(|| "Desktop".to_owned());
             let r = Rect::from_center_size(mark, Vec2::splat(20.0));
             paint_game_badge(ui, state, r, &name, color::TEXT_DIM);
             ui.painter().circle_filled(r.right_bottom() - Vec2::splat(1.0), 3.5, color::ACCENT_DEFAULT);
@@ -72,9 +72,9 @@ pub(super) fn recorder_popout(ctx: &egui::Context, state: &mut RewarpUiState, an
         ui.horizontal(|ui| {
             popout_heading(ui, "Instant replay");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let mut on = state.snapshot.replay_on;
+                let mut on = state.snapshot.capture.wanted;
                 if ui.add(Toggle::new(&mut on, color::ACCENT_DEFAULT)).changed() {
-                    state.dispatch_ipc(IpcRequest::SetReplay(on), now_secs);
+                    state.dispatch_ipc(Request::Replay(on), now_secs);
                 }
                 let lbl = if on { "On" } else { "Off" };
                 ui.label(RichText::new(tr_ui(lbl)).font(text::caption()).color(color::TEXT_DIM));
@@ -85,8 +85,8 @@ pub(super) fn recorder_popout(ctx: &egui::Context, state: &mut RewarpUiState, an
         let (bx, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 72.0), Sense::hover());
         let box_resp = ui.interact(bx, id.with("status"), Sense::click());
         ui.painter().rect_filled(bx, Rounding::same(radius::SM), if box_resp.hovered() { color::SURFACE } else { color::INSET });
-        let game = state.snapshot.active_game.clone();
-        let desktop = state.snapshot.manual_source.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("Desktop"));
+        let game = state.snapshot.capture.game.clone();
+        let desktop = state.snapshot.capture.source.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("Desktop"));
         let (title, sub) = match &game {
             None if desktop => (tr_ui("Capturing desktop").to_owned(), tr_ui("Ready. Press your clip key any time.").to_owned()),
             Some(g) => (g.clone(), tr_ui("Ready. Press your clip key any time.").to_owned()),
@@ -117,20 +117,20 @@ pub(super) fn recorder_popout(ctx: &egui::Context, state: &mut RewarpUiState, an
             .clicked()
         {
             let next = if desktop { None } else { Some("Desktop".to_owned()) };
-            state.dispatch_ipc(IpcRequest::SetCaptureSource(next), now_secs);
+            state.dispatch_ipc(Request::Source(next), now_secs);
         }
         let quality = state.snapshot.config.top_bar_quality_label();
         if popout_row(ui, icons::QUALITY, "Quality", &quality, Some(icons::SETTINGS)).clicked() {
             go_settings = Some(SettingsCategory::Capture);
         }
-        let mic_on = state.snapshot.config.mic_enabled;
+        let mic_on = state.snapshot.config.sound.mic.on;
         let mic_val = if mic_on { tr_ui("On") } else { tr_ui("Muted") };
         if popout_row(ui, icons::MIC, "Microphone", mic_val, None)
             .on_hover_text(tr_ui("Click to mute or unmute"))
             .clicked()
         {
-            state.snapshot.config.mic_enabled = !mic_on;
-            state.dispatch_ipc(IpcRequest::SetMicEnabled(!mic_on), now_secs);
+            state.snapshot.config.sound.mic.on = !mic_on;
+            state.dispatch_ipc(Request::Microphone(!mic_on), now_secs);
         }
         if popout_row(ui, icons::AUDIO, "Audio sources", "", Some(icons::GO)).clicked() {
             go_settings = Some(SettingsCategory::Audio);
@@ -151,11 +151,11 @@ pub(super) fn recorder_popout(ctx: &egui::Context, state: &mut RewarpUiState, an
 /// "Game to record" choice in the recorder pop-out. Shown only when there is
 /// something to choose: two or more games running, or a game already pinned.
 pub(super) fn game_picker(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
-    let pinned = state.snapshot.preferred_game.clone();
-    if state.snapshot.running_games.len() < 2 && pinned.is_none() {
+    let pinned = state.snapshot.capture.preferred.clone();
+    if state.snapshot.capture.games.len() < 2 && pinned.is_none() {
         return;
     }
-    let mut games = state.snapshot.running_games.clone();
+    let mut games = state.snapshot.capture.games.clone();
     // Keep a pinned game listed until the daemon drops it, so it can be unpinned.
     if let Some(p) = &pinned {
         if !games.contains(p) {
@@ -179,8 +179,8 @@ pub(super) fn game_picker(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64)
     ui.spacing_mut().item_spacing.y = prev_spacing;
     ui.add_space(space::XS);
     if let Some(p) = pick {
-        state.snapshot.preferred_game = p.clone();
-        state.dispatch_ipc(IpcRequest::SetPreferredGame(p), now_secs);
+        state.snapshot.capture.preferred = p.clone();
+        state.dispatch_ipc(Request::PinGame(p), now_secs);
     }
 }
 

@@ -52,7 +52,7 @@ pub(super) fn trigger_save_clip(core: &Core) -> Result<String, String> {
     let claim = SaveInFlightGuard::claim().ok_or("Save already in progress")?;
     let extra_secs = {
         let mut c = hold(core);
-        if !c.config.replay_on {
+        if !c.config.replay.on {
             return Err("Replay is Off — turn Replay On to save clips.".into());
         }
         if !c.has_capture_source() && !c.has_recent_footage() {
@@ -61,7 +61,7 @@ pub(super) fn trigger_save_clip(core: &Core) -> Result<String, String> {
             );
         }
         c.clip_flash_counter += 1;
-        c.config.clip_post_buffer_secs.min(MAX_POST_CLIP_SECS)
+        c.config.replay.after_secs.min(MAX_POST_CLIP_SECS)
     };
     play(Chime::Clip);
     in_background(core, "collect clip", |e| format!("Save failed: {e}"), move |core| {
@@ -98,9 +98,9 @@ pub(super) fn save_clip_named(core: &Core, title: Option<String>) -> Result<(), 
             game,
             title,
             kind: Kind::Clip,
-            root: PathBuf::from(&c.config.clips_folder),
-            container: live.container,
-            separate_audio: live.separate_audio_tracks,
+            root: PathBuf::from(&c.config.library.folder),
+            container: live.video.container,
+            separate_audio: live.sound.separate_tracks,
             marks: c.bookmarks.iter().copied().collect(),
         };
         (job, c.packet_sink.clone(), live.total_replay_window_secs())
@@ -165,8 +165,8 @@ fn write_clip(core: &Core, job: &ClipJob, parts: &[FootagePart], now: i64) {
 pub(super) fn enforce_quota(core: &Core, keep: Option<i64>) {
     let (root, max_bytes, on) = {
         let c = hold(core);
-        let max_bytes = u64::from(c.config.max_storage_gb).saturating_mul(1 << 30);
-        (PathBuf::from(&c.config.clips_folder), max_bytes, c.config.auto_delete_oldest)
+        let max_bytes = u64::from(c.config.library.limit_gb).saturating_mul(1 << 30);
+        (PathBuf::from(&c.config.library.folder), max_bytes, c.config.library.delete_oldest)
     };
     match with_library(core, |library| library.enforce_quota(&root, max_bytes, on, keep)) {
         Ok(0) => {}
@@ -211,8 +211,8 @@ mod tests {
         core.wait_for_saves();
 
         let snapshot = core.hold().snapshot();
-        assert_eq!((snapshot.clips.len(), snapshot.clip_flash_counter), (1, 1));
-        let clip = &snapshot.clips[0];
+        assert_eq!((snapshot.library.clips.len(), snapshot.news.clips_saved), (1, 1));
+        let clip = &snapshot.library.clips[0];
         assert_eq!((clip.game.as_str(), clip.height, clip.duration_secs), ("Quake", 1080, 4.0));
         assert!(Path::new(&clip.file_path).starts_with(core.clips_folder().join("Quake")));
         assert!(core.events()[0].starts_with("Saved clip: Quake Clip "));
@@ -228,7 +228,7 @@ mod tests {
         core.hold().forget_game();
         trigger_save_clip(&core.arc()).unwrap();
         core.wait_for_saves();
-        assert_eq!(core.hold().snapshot().clips[0].game, "Quake");
+        assert_eq!(core.hold().snapshot().library.clips[0].game, "Quake");
     }
 
     #[test]
@@ -237,7 +237,7 @@ mod tests {
         core.fill_buffer_with(&[(format(1080), 5), (format(720), 3)]);
         save_clip_named(&core.arc(), Some("Goal".into())).unwrap();
         core.wait_for_saves();
-        let clips = core.hold().snapshot().clips;
+        let clips = core.hold().snapshot().library.clips;
         assert_eq!(clips.len(), 2);
         assert_eq!((clips[0].height, clips[1].height), (720, 1080));
         assert_eq!(clips[0].created_at_unix - clips[1].created_at_unix, 3);

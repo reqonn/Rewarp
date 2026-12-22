@@ -69,8 +69,8 @@ fn facts(ctx: &egui::Context, state: &RewarpUiState) -> Facts {
         saving_edit: state.editor_save.is_some(),
         allowed: state.allow_close_now,
         worth_a_notice: state.daemon_connected
-            && (snapshot.replay_on || snapshot.recording_active)
-            && !snapshot.config.suppress_recording_close_prompt,
+            && (snapshot.capture.wanted || snapshot.recording.on)
+            && !snapshot.config.app.close_without_notice,
     }
 }
 

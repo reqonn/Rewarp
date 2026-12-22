@@ -22,7 +22,7 @@ impl PcCheck {
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let clips = clips.unwrap_or_else(|| rewarp::config::AppConfig::default().clips_folder);
+            let clips = clips.unwrap_or_else(|| rewarp::config::AppConfig::default().library.folder);
             let mut report = compat::check_this_pc(std::path::Path::new(&clips));
             // For screenshots: `REWARP_DEV_PC=note` or `problem`.
             if let Some(kind) = rewarp::scripted::var("REWARP_DEV_PC") {

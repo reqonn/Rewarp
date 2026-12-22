@@ -16,20 +16,19 @@ const FORMER_DISCORD_APP_ID: &str = "1574498981218746409";
 /// Brings loaded settings into the ranges the app works with. Doing it twice
 /// changes nothing more.
 pub fn normalize_loaded_config(mut cfg: AppConfig) -> AppConfig {
-    reset_old_track_choice(&mut cfg);
-    cfg.discord_app_id = current_discord_id(&cfg.discord_app_id);
-    trim_or(&mut cfg.clips_folder, default_clips_folder);
-    trim_or(&mut cfg.voice_comms_app, || DEFAULT_VOICE_APP.to_owned());
-    trim_or(&mut cfg.music_app, || DEFAULT_MUSIC_APP.to_owned());
-    if cfg.max_storage_gb != 0 {
-        cfg.max_storage_gb = cfg.max_storage_gb.max(SMALLEST_STORAGE_GB);
+    cfg.app.discord_id = current_discord_id(&cfg.app.discord_id);
+    trim_or(&mut cfg.library.folder, default_clips_folder);
+    trim_or(&mut cfg.sound.voice.app, || DEFAULT_VOICE_APP.to_owned());
+    trim_or(&mut cfg.sound.music.app, || DEFAULT_MUSIC_APP.to_owned());
+    if cfg.library.limit_gb != 0 {
+        cfg.library.limit_gb = cfg.library.limit_gb.max(SMALLEST_STORAGE_GB);
     }
-    cfg.clip_post_buffer_secs = allowed_post_buffer(cfg.clip_post_buffer_secs);
-    cfg.voice_audio_volume = cfg.voice_audio_volume.min(100);
-    cfg.music_audio_volume = cfg.music_audio_volume.min(100);
-    cfg.cqp_qp = limit(cfg.cqp_qp, &QP_RANGE);
-    cfg.compress_mb = limit(cfg.compress_mb, &COMPRESS_MB_RANGE);
-    cfg.excluded_apps = tidy_names(&cfg.excluded_apps);
+    cfg.replay.after_secs = allowed_post_buffer(cfg.replay.after_secs);
+    cfg.sound.voice.volume = cfg.sound.voice.volume.min(100);
+    cfg.sound.music.volume = cfg.sound.music.volume.min(100);
+    cfg.video.quality = limit(cfg.video.quality, &QP_RANGE);
+    cfg.sharing.mb = limit(cfg.sharing.mb, &COMPRESS_MB_RANGE);
+    cfg.sound.left_out = tidy_names(&cfg.sound.left_out);
     cfg
 }
 
@@ -39,15 +38,6 @@ pub(super) fn allowed_post_buffer(secs: u32) -> u32 {
         secs
     } else {
         0
-    }
-}
-
-/// Separate tracks meant something else before the marker existed, so the old
-/// choice is dropped once.
-fn reset_old_track_choice(cfg: &mut AppConfig) {
-    if !cfg.audio_tracks_v2_migrated {
-        cfg.separate_audio_tracks = false;
-        cfg.audio_tracks_v2_migrated = true;
     }
 }
 
@@ -104,24 +94,24 @@ mod tests {
     #[test]
     fn numbers_are_limited() {
         for (from, to) in [(0, 0), (1, 10), (5, 10), (10, 10), (9000, 9000)] {
-            assert_eq!(normalized(|c| c.max_storage_gb = from).max_storage_gb, to);
+            assert_eq!(normalized(|c| c.library.limit_gb = from).library.limit_gb, to);
         }
         for (from, to) in [(5, 5), (7, 0), (10, 10), (15, 15), (20, 0)] {
-            let cfg = normalized(|c| c.clip_post_buffer_secs = from);
-            assert_eq!(cfg.clip_post_buffer_secs, to);
+            let cfg = normalized(|c| c.replay.after_secs = from);
+            assert_eq!(cfg.replay.after_secs, to);
         }
         for (from, to) in [(5, 12), (20, 20), (40, 32)] {
-            assert_eq!(normalized(|c| c.cqp_qp = from).cqp_qp, to);
+            assert_eq!(normalized(|c| c.video.quality = from).video.quality, to);
         }
         for (from, to) in [(2, 5), (9000, 1000)] {
-            assert_eq!(normalized(|c| c.compress_mb = from).compress_mb, to);
+            assert_eq!(normalized(|c| c.sharing.mb = from).sharing.mb, to);
         }
         let loud = normalized(|c| {
-            c.voice_audio_volume = 250;
-            c.music_audio_volume = 101;
+            c.sound.voice.volume = 250;
+            c.sound.music.volume = 101;
         });
         assert_eq!(
-            (loud.voice_audio_volume, loud.music_audio_volume),
+            (loud.sound.voice.volume, loud.sound.music.volume),
             (100, 100)
         );
     }
@@ -129,23 +119,23 @@ mod tests {
     #[test]
     fn blank_texts_become_the_default() {
         let cfg = normalized(|c| {
-            c.music_app = "  ".into();
-            c.voice_comms_app = " TeamSpeak.exe ".into();
-            c.clips_folder = "\t".into();
+            c.sound.music.app = "  ".into();
+            c.sound.voice.app = " TeamSpeak.exe ".into();
+            c.library.folder = "\t".into();
         });
-        assert_eq!(cfg.music_app, "Spotify.exe");
-        assert_eq!(cfg.voice_comms_app, "TeamSpeak.exe");
-        assert_eq!(cfg.clips_folder, default_clips_folder());
+        assert_eq!(cfg.sound.music.app, "Spotify.exe");
+        assert_eq!(cfg.sound.voice.app, "TeamSpeak.exe");
+        assert_eq!(cfg.library.folder, default_clips_folder());
     }
 
     #[test]
     fn only_the_former_discord_id_is_replaced() {
         for id in ["", "  ", " 1574498981218746409 "] {
-            let cfg = normalized(|c| c.discord_app_id = id.into());
-            assert_eq!(cfg.discord_app_id, DEFAULT_DISCORD_APP_ID);
+            let cfg = normalized(|c| c.app.discord_id = id.into());
+            assert_eq!(cfg.app.discord_id, DEFAULT_DISCORD_APP_ID);
         }
         assert_eq!(
-            normalized(|c| c.discord_app_id = " 42 ".into()).discord_app_id,
+            normalized(|c| c.app.discord_id = " 42 ".into()).app.discord_id,
             "42"
         );
     }
@@ -153,34 +143,13 @@ mod tests {
     #[test]
     fn excluded_apps_are_tidied() {
         let names = [" Chrome.exe ", "", "chrome.EXE", "obs64.exe"];
-        let cfg = normalized(|c| c.excluded_apps = names.map(String::from).to_vec());
-        assert_eq!(cfg.excluded_apps, ["Chrome.exe", "obs64.exe"]);
-    }
-
-    #[test]
-    fn the_track_choice_is_dropped_only_without_the_marker() {
-        let tracks = |marker| {
-            normalized(|c| {
-                c.separate_audio_tracks = true;
-                c.audio_tracks_v2_migrated = marker;
-            })
-            .separate_audio_tracks
-        };
-        assert!(tracks(true) && !tracks(false));
+        let cfg = normalized(|c| c.sound.left_out = names.map(String::from).to_vec());
+        assert_eq!(cfg.sound.left_out, ["Chrome.exe", "obs64.exe"]);
     }
 
     #[test]
     fn other_values_are_left_alone() {
-        let odd = AppConfig {
-            clip_length: ClipLength::Custom(99_999),
-            bitrate_mbps: 5000,
-            mic_volume: 300,
-            game_audio_volume: 300,
-            ui_sound_volume: 300,
-            trash_retention_days: 0,
-            record_countdown_secs: 99,
-            ..Default::default()
-        };
+        let odd = AppConfig { replay: crate::config::ReplaySettings { length: ClipLength::Custom(99_999), countdown_secs: 99, ..Default::default() }, video: crate::config::VideoSettings { mbps: 5000, ..Default::default() }, sound: crate::config::SoundSettings { mic: crate::config::MicSettings { volume: 300, ..Default::default() }, output_volume: 300, ..Default::default() }, app: crate::config::AppSettings { sound_volume: 300, ..Default::default() }, library: crate::config::LibrarySettings { trash_days: 0, ..Default::default() }, ..Default::default() };
         assert_eq!(normalize_loaded_config(odd.clone()), odd);
     }
 }

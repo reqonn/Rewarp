@@ -25,7 +25,7 @@ impl RewarpUiState {
     ) {
         self.reset_viewer_for(clip, now_secs);
         self.player
-            .open(clip, self.snapshot.config.autoplay_clips, ctx);
+            .open(clip, self.snapshot.config.app.autoplay, ctx);
     }
 
     pub(super) fn reset_viewer_for(&mut self, clip: &ClipRecord, now_secs: f64) {

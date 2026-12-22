@@ -105,7 +105,7 @@ impl Picker {
                 return list.clone();
             }
         }
-        let clips = &state.snapshot.clips;
+        let clips = &state.snapshot.library.clips;
         let has = |s: &str| s.to_lowercase().contains(&want.1);
         let mut v: Vec<usize> = (0..clips.len())
             .filter(|&i| {
@@ -124,7 +124,7 @@ impl Picker {
         let screen = ctx.screen_rect();
         let (w, h) = ((screen.width() - 80.0).min(900.0), (screen.height() - 300.0).clamp(160.0, 500.0));
         if self.kind == Kind::Screenshots {
-            self.shots.get_or_insert_with(|| Shots::open(ctx, &state.snapshot.config.clips_folder)).take(ctx);
+            self.shots.get_or_insert_with(|| Shots::open(ctx, &state.snapshot.config.library.folder)).take(ctx);
         }
         let (pressed, dismissed) = modal(ctx, Id::new("editor_picker"), w, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -182,7 +182,7 @@ impl Picker {
         }
         // The games with the most clips; as many as fit.
         let mut games: HashMap<&str, usize> = HashMap::new();
-        state.snapshot.clips.iter().for_each(|c| *games.entry(&c.game).or_default() += 1);
+        state.snapshot.library.clips.iter().for_each(|c| *games.entry(&c.game).or_default() += 1);
         let mut games: Vec<(&str, usize)> = games.into_iter().collect();
         games.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
         for (game, _) in games.into_iter().take(8) {
@@ -224,7 +224,7 @@ impl Picker {
                         let Some((path, tex)) = found.get(n).and_then(|&i| self.shots.as_ref()?.list.get(i)) else { break };
                         (Chosen::Screenshot(path.clone()), super::stem(path), path.to_string_lossy().into_owned(), Some(tex.clone()), None)
                     } else {
-                        let Some(c) = order.get(n).and_then(|i| state.snapshot.clips.get(*i)).cloned() else { break };
+                        let Some(c) = order.get(n).and_then(|i| state.snapshot.library.clips.get(*i)).cloned() else { break };
                         let tex = state.get_or_load_thumbnail(ui.ctx(), &c.thumb_path);
                         let (name, path, secs) = (clip_name(&c), c.file_path.clone(), f64::from(c.duration_secs));
                         (Chosen::Clip(Box::new(c)), name, path, tex, Some(secs))

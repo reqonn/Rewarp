@@ -2,7 +2,7 @@
 
 use std::sync::atomic::Ordering;
 
-use rewarp::ipc::DaemonSnapshot;
+use rewarp::ipc::{AboutRecorder, CaptureState, LibraryState, News, RecorderState, RecordingState, SoundState};
 use rewarp::log;
 use rewarp::win_ffi::{current_process_ram_mb, unix_now_secs};
 
@@ -10,54 +10,64 @@ use super::{DaemonCore, Phase};
 use crate::hotkeys::taken_hotkeys;
 
 impl DaemonCore {
-    pub(crate) fn snapshot(&mut self) -> DaemonSnapshot {
+    pub(crate) fn snapshot(&mut self) -> RecorderState {
         self.snapshot_since(0)
     }
 
     /// Like `snapshot`, but without the clip lists when the asker already has
     /// version `known` (0: it has none).
-    pub(crate) fn snapshot_since(&mut self, known: u64) -> DaemonSnapshot {
+    pub(crate) fn snapshot_since(&mut self, known: u64) -> RecorderState {
         self.refresh_clips();
         let omit = known != 0 && known == self.clips_rev;
         let list = |clips: &Vec<_>| if omit { Vec::new() } else { clips.clone() };
-        let recording = self.is_recording();
-        DaemonSnapshot {
-            clips_rev: self.clips_rev,
-            clips_omitted: omit,
-            config: self.config.clone(),
-            hardware: self.hardware.clone(),
-            replay_on: self.config.replay_on,
-            capture_active: self.capture_active,
-            active_game: self.recorded_game().map(str::to_owned),
-            manual_source: self.manual_source.clone(),
-            ring_buffer_bytes: self.ring_buffer_bytes.load(Ordering::Relaxed) as usize,
-            clips: list(&self.clips),
-            used_storage_bytes: self.disk_usage_bytes,
-            audio_outputs: self.audio_outputs.clone(),
-            audio_inputs: self.audio_inputs.clone(),
-            recent_events: self.events.iter().cloned().collect(),
-            pending_undo_clip_id: self.pending_undo.map(|(id, _)| id),
-            daemon_ram_mb: current_process_ram_mb(),
-            clip_flash_counter: self.clip_flash_counter,
-            auto_close_ui_counter: self.auto_close_ui_counter,
-            daemon_pid: std::process::id(),
-            daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
-            recording_active: recording,
-            recording_elapsed_secs: if recording { self.recording_secs() } else { 0 },
-            recording_countdown: match self.phase {
-                Phase::Countdown { left, .. } => left,
-                Phase::Idle | Phase::Starting => 0,
+        RecorderState {
+            recorder: AboutRecorder {
+                version: env!("CARGO_PKG_VERSION").to_owned(),
+                pid: std::process::id(),
+                ram_mb: current_process_ram_mb(),
+                taken_keys: taken_hotkeys(),
+                events: self.events.iter().cloned().collect(),
             },
-            recording_target_name: self.recording_target.clone(),
-            active_audio_apps: self.audio_apps.clone(),
-            trashed_clips: list(&self.trashed_clips),
-            taken_hotkeys: taken_hotkeys(),
-            last_screenshot_path: self.last_screenshot.as_ref().map(|p| p.display().to_string()),
-            running_games: self.running_games.clone(),
-            preferred_game: self.preferred_game.clone(),
-            last_backup_unix: self.last_backup_unix,
-            backups_rev: self.backups_rev,
+            capture: CaptureState {
+                wanted: self.config.replay.on,
+                running: self.capture_active,
+                game: self.recorded_game().map(str::to_owned),
+                source: self.manual_source.clone(),
+                preferred: self.preferred_game.clone(),
+                games: self.running_games.clone(),
+                held_bytes: self.ring_buffer_bytes.load(Ordering::Relaxed) as usize,
+            },
+            recording: self.recording_state(),
+            library: LibraryState {
+                rev: self.clips_rev,
+                omitted: omit,
+                clips: list(&self.clips),
+                trash: list(&self.trashed_clips),
+                used_bytes: self.disk_usage_bytes,
+                undo: self.pending_undo.map(|(id, _)| id),
+                backed_up_at: self.last_backup_unix,
+                backups_rev: self.backups_rev,
+            },
+            sound: SoundState {
+                outputs: self.audio_outputs.clone(),
+                inputs: self.audio_inputs.clone(),
+                playing: self.audio_apps.clone(),
+            },
+            news: News {
+                clips_saved: self.clip_flash_counter,
+                close_window: self.auto_close_ui_counter,
+                screenshot: self.last_screenshot.as_ref().map(|file| file.display().to_string()),
+            },
+            hardware: self.hardware.clone(),
+            config: self.config.clone(),
         }
+    }
+
+    fn recording_state(&self) -> RecordingState {
+        let on = self.is_recording();
+        let countdown = if let Phase::Countdown { left, .. } = self.phase { left } else { 0 };
+        let secs = if on { self.recording_secs() } else { 0 };
+        RecordingState { on, secs, countdown, target: self.recording_target.clone() }
     }
 
     fn recording_secs(&self) -> u64 {
@@ -98,18 +108,18 @@ mod tests {
         core.add_clip("a", 7);
         let mut c = core.hold();
         let first = c.snapshot();
-        assert!(first.clips_rev > 65_536 && !first.clips_omitted);
-        assert_eq!((first.clips.len(), first.used_storage_bytes), (1, 7));
+        assert!(first.library.rev > 65_536 && !first.library.omitted);
+        assert_eq!((first.library.clips.len(), first.library.used_bytes), (1, 7));
 
-        let same = c.snapshot_since(first.clips_rev);
-        assert!(same.clips_omitted && same.clips.is_empty());
-        assert_eq!(same.used_storage_bytes, 7);
-        assert_eq!(c.snapshot_since(first.clips_rev - 1).clips.len(), 1);
+        let same = c.snapshot_since(first.library.rev);
+        assert!(same.library.omitted && same.library.clips.is_empty());
+        assert_eq!(same.library.used_bytes, 7);
+        assert_eq!(c.snapshot_since(first.library.rev - 1).library.clips.len(), 1);
 
         c.clips_dirty = true;
-        let changed = c.snapshot_since(first.clips_rev);
-        assert_eq!(changed.clips_rev, first.clips_rev + 1);
-        assert!(!changed.clips_omitted);
+        let changed = c.snapshot_since(first.library.rev);
+        assert_eq!(changed.library.rev, first.library.rev + 1);
+        assert!(!changed.library.omitted);
     }
 
     #[test]
@@ -117,9 +127,9 @@ mod tests {
         let core = TestCore::new();
         let mut c = core.hold();
         c.track_game(&game(1, "Quake"));
-        assert_eq!(c.snapshot().active_game.as_deref(), Some("Quake"));
+        assert_eq!(c.snapshot().capture.game.as_deref(), Some("Quake"));
         c.manual_source = Some("Desktop".into());
-        assert_eq!(c.snapshot().active_game, None);
+        assert_eq!(c.snapshot().capture.game, None);
     }
 
     #[test]
@@ -127,10 +137,10 @@ mod tests {
         let core = TestCore::new();
         let mut c = core.hold();
         c.recording_started_at_secs.store(unix_now_secs() as u64 - 5, Ordering::Relaxed);
-        assert_eq!(c.snapshot().recording_elapsed_secs, 0);
+        assert_eq!(c.snapshot().recording.secs, 0);
         c.recording_active.store(true, Ordering::Relaxed);
-        assert!(c.snapshot().recording_elapsed_secs >= 5);
+        assert!(c.snapshot().recording.secs >= 5);
         c.phase = Phase::Countdown { id: 1, left: 3 };
-        assert_eq!(c.snapshot().recording_countdown, 3);
+        assert_eq!(c.snapshot().recording.countdown, 3);
     }
 }

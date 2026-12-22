@@ -5,7 +5,7 @@
 //! Trash, in the config, and leaves its clips in the library.
 
 use rewarp::config::{TrashedFolder, TrashedSubfolder};
-use rewarp::ipc::IpcRequest;
+use rewarp::ipc::{ClipChange, Request};
 use rewarp::ui_kit::{ConfirmDialog, DialogOutcome};
 
 use super::LibraryView;
@@ -55,13 +55,13 @@ thread_local! {
 fn with_index<R>(state: &RewarpUiState, f: impl FnOnce(&Index) -> R) -> R {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    state.snapshot.config.library_folders.hash(&mut h);
+    state.snapshot.config.library.folders.hash(&mut h);
     let key = (state.clips_rev, h.finish());
     INDEX.with(|cell| {
         let mut slot = cell.borrow_mut();
         if slot.as_ref().is_none_or(|i| i.key != key) {
             let mut counts = std::collections::HashMap::new();
-            for c in state.snapshot.clips.iter().filter_map(|c| c.collection.as_deref()) {
+            for c in state.snapshot.library.clips.iter().filter_map(|c| c.collection.as_deref()) {
                 *counts.entry(c.to_owned()).or_insert(0) += 1;
             }
             *slot = Some(Index { key, folders: build_folder_list(state), counts });
@@ -77,9 +77,9 @@ pub(super) fn folder_list(state: &RewarpUiState) -> Vec<String> {
 }
 
 fn build_folder_list(state: &RewarpUiState) -> Vec<String> {
-    let mut out = state.snapshot.config.library_folders.clone();
+    let mut out = state.snapshot.config.library.folders.clone();
     let mut extra: Vec<String> = Vec::new();
-    for c in state.snapshot.clips.iter().filter_map(|c| c.collection.as_deref()) {
+    for c in state.snapshot.library.clips.iter().filter_map(|c| c.collection.as_deref()) {
         let mut p = Some(c);
         while let Some(path) = p {
             if !out.iter().any(|f| f == path) && !extra.iter().any(|f| f == path) {
@@ -164,7 +164,7 @@ pub(super) fn create_now(ctx: &egui::Context, state: &mut RewarpUiState, now_sec
         state.clean.view = LibraryView::All;
     }
     let path = free_path(state, parent_path.as_deref(), tr_ui("New folder"), None);
-    state.snapshot.config.library_folders.push(path.clone());
+    state.snapshot.config.library.folders.push(path.clone());
     disk_folders(state, vec![path.clone()], Vec::new());
     state.push_config_update(now_secs);
     state.quiet_config_toast_until = now_secs + 3.0;
@@ -194,7 +194,7 @@ pub(super) fn reorder(state: &mut RewarpUiState, name: &str, target: &str, after
     if folders == before {
         return;
     }
-    state.snapshot.config.library_folders = folders;
+    state.snapshot.config.library.folders = folders;
     state.push_config_update(now_secs);
     state.quiet_config_toast_until = now_secs + 3.0;
 }
@@ -220,11 +220,11 @@ pub(super) fn rename(state: &mut RewarpUiState, old: &str, new_leaf: &str, now_s
     for f in folders.iter_mut().filter(|f| is_within(f, old)) {
         *f = swap(f);
     }
-    state.snapshot.config.library_folders = folders;
+    state.snapshot.config.library.folders = folders;
     state.push_config_update(now_secs);
     let moves: Vec<(i64, String)> = state
         .snapshot
-        .clips
+        .library.clips
         .iter()
         .filter_map(|c| c.collection.as_deref().filter(|p| is_within(p, old)).map(|p| (c.id, swap(p))))
         .collect();
@@ -246,7 +246,7 @@ pub(super) fn rename(state: &mut RewarpUiState, old: &str, new_leaf: &str, now_s
 /// either way they go back into it if it is restored. Returns the clips.
 pub(super) fn delete(state: &mut RewarpUiState, path: &str, with_clips: bool, now_secs: f64) -> Vec<i64> {
     let ids_in = |p: &str| -> Vec<i64> {
-        state.snapshot.clips.iter().filter(|c| c.collection.as_deref() == Some(p)).map(|c| c.id).collect()
+        state.snapshot.library.clips.iter().filter(|c| c.collection.as_deref() == Some(p)).map(|c| c.id).collect()
     };
     let inside: Vec<String> = folder_list(state).into_iter().filter(|f| f != path && is_within(f, path)).collect();
     let subfolders: Vec<TrashedSubfolder> = inside
@@ -265,9 +265,9 @@ pub(super) fn delete(state: &mut RewarpUiState, path: &str, with_clips: bool, no
     let mut folders = folder_list(state);
     folders.retain(|f| !is_within(f, path));
     let cfg = &mut state.snapshot.config;
-    cfg.library_folders = folders;
-    cfg.trashed_folders.retain(|t| t.name != path && now_unix - t.deleted_at_unix < keep);
-    cfg.trashed_folders.insert(
+    cfg.library.folders = folders;
+    cfg.library.trashed.retain(|t| t.name != path && now_unix - t.deleted_at_unix < keep);
+    cfg.library.trashed.insert(
         0,
         TrashedFolder { name: path.to_owned(), clip_ids: own, deleted_at_unix: now_unix, subfolders, with_clips },
     );
@@ -275,10 +275,10 @@ pub(super) fn delete(state: &mut RewarpUiState, path: &str, with_clips: bool, no
     move_clips_quiet(state, &all_ids, None, now_secs);
     if with_clips {
         for &id in &all_ids {
-            if let Some(c) = state.snapshot.clips.iter().find(|c| c.id == id).cloned() {
-                state.snapshot.trashed_clips.insert(0, c);
+            if let Some(c) = state.snapshot.library.clips.iter().find(|c| c.id == id).cloned() {
+                state.snapshot.library.trash.insert(0, c);
             }
-            state.dispatch_ipc(IpcRequest::DeleteClip { id }, now_secs);
+            state.dispatch_ipc(Request::Clip { id, change: ClipChange::ToTrash }, now_secs);
         }
         state.selected_clips.retain(|id| !all_ids.contains(id));
     }
@@ -299,10 +299,10 @@ pub(super) fn delete(state: &mut RewarpUiState, path: &str, with_clips: bool, no
 /// It returns to its old parent; if that parent is gone, to the top level.
 pub(super) fn restore(state: &mut RewarpUiState, name: &str, now_secs: f64) {
     let cfg = &mut state.snapshot.config;
-    let Some(pos) = cfg.trashed_folders.iter().position(|t| t.name == name) else {
+    let Some(pos) = cfg.library.trashed.iter().position(|t| t.name == name) else {
         return;
     };
-    let t = cfg.trashed_folders.remove(pos);
+    let t = cfg.library.trashed.remove(pos);
     let all = folder_list(state);
     let parent_ok = parent(&t.name).filter(|p| all.iter().any(|f| f == p));
     let target = free_path(state, parent_ok, leaf(&t.name), None);
@@ -322,12 +322,12 @@ pub(super) fn restore(state: &mut RewarpUiState, name: &str, now_secs: f64) {
         }
     }
     disk_folders(state, files.iter().map(|(p, _)| p.clone()).collect(), Vec::new());
-    state.snapshot.config.library_folders = folders;
+    state.snapshot.config.library.folders = folders;
     state.push_config_update(now_secs);
     for (path, ids) in files {
         let ids: Vec<i64> = state
             .snapshot
-            .clips
+            .library.clips
             .iter()
             .filter(|c| c.collection.is_none() && ids.contains(&c.id))
             .map(|c| c.id)
@@ -343,7 +343,7 @@ pub(super) fn restore(state: &mut RewarpUiState, name: &str, now_secs: f64) {
 
 /// Removes a folder from the Trash for good. Its clips are untouched.
 pub(super) fn delete_forever(state: &mut RewarpUiState, name: &str, now_secs: f64) {
-    state.snapshot.config.trashed_folders.retain(|t| t.name != name);
+    state.snapshot.config.library.trashed.retain(|t| t.name != name);
     state.push_config_update(now_secs);
     state.quiet_config_toast_until = now_secs + 3.0;
 }
@@ -358,13 +358,13 @@ fn move_clips_quiet(state: &mut RewarpUiState, ids: &[i64], folder: Option<&str>
 pub(super) fn move_clips(state: &mut RewarpUiState, ids: &[i64], folder: Option<&str>, now_secs: f64) {
     // Update our copy now so the UI (and a quick rename) see it at once; the
     // daemon's next snapshot confirms it.
-    for c in state.snapshot.clips.iter_mut().filter(|c| ids.contains(&c.id)) {
+    for c in state.snapshot.library.clips.iter_mut().filter(|c| ids.contains(&c.id)) {
         c.collection = folder.map(str::to_owned);
     }
     state.clips_rev = state.clips_rev.wrapping_add(1);
     for &id in ids {
         state.dispatch_ipc(
-            IpcRequest::SetCollection { id, collection: folder.map(str::to_owned) },
+            Request::Clip { id, change: ClipChange::Folder(folder.map(str::to_owned)) },
             now_secs,
         );
     }
@@ -446,10 +446,10 @@ mod path_tests {
 /// in step); this only creates new empty folders and removes ones left
 /// empty. `remove_dir` never deletes a folder that still has files.
 fn disk_folders(state: &RewarpUiState, create: Vec<String>, remove: Vec<String>) {
-    if !state.snapshot.config.real_files {
+    if !state.snapshot.config.library.real_files {
         return;
     }
-    let root = std::path::PathBuf::from(&state.snapshot.config.clips_folder);
+    let root = std::path::PathBuf::from(&state.snapshot.config.library.folder);
     std::thread::spawn(move || {
         for p in create {
             let _ = std::fs::create_dir_all(rewarp::library::folder_dir(&root, Some(&p), ""));

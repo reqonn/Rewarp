@@ -412,7 +412,7 @@ fn the_video_of_an_exclusive_game_is_not_black() {
     see_real_pixels();
     let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
     let hw = detect_hardware();
-    let cfg = AppConfig { show_cursor: true, ..AppConfig::default() };
+    let cfg = AppConfig { video: crate::config::VideoSettings { pointer: true, ..Default::default() }, ..AppConfig::default() };
     let (_game, window) = start_game(Mode::Exclusive, screen_to_test());
     let _timer = crate::win_ffi::TimerPeriodGuard::acquire_1ms();
     let source = Source { window: Some(window.0 as isize), ..Source::default() };

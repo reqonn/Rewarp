@@ -17,11 +17,11 @@ pub(super) fn shortcut_chip(ui: &mut Ui, room: Room, combo: &str, label: &str, o
 
 /// "[F8] Clip 30s": opens the clip pop-out.
 pub(super) fn clip_shortcut(ui: &mut Ui, state: &mut RewarpUiState, room: Room) -> Rect {
-    let combo = state.snapshot.config.hotkey_save_clip.clone();
+    let combo = state.snapshot.config.keys.save_clip.clone();
     // A game with its own clip length shows that one while it runs.
     let snap = &state.snapshot;
-    let own = snap.active_game.as_deref().and_then(|g| snap.config.profile(g)).and_then(|p| p.clip_length);
-    let label = tr_ui(own.unwrap_or(snap.config.clip_length).short_label()).to_owned();
+    let own = snap.capture.game.as_deref().and_then(|g| snap.config.profile(g)).and_then(|p| p.clip_length);
+    let label = tr_ui(own.unwrap_or(snap.config.replay.length).short_label()).to_owned();
     let (rect, resp) = shortcut_chip(ui, room, &combo, &label, state.clean.clips_open, color::TEXT);
     if resp.clicked() {
         let was = state.clean.clips_open;
@@ -35,13 +35,13 @@ pub(super) fn clip_shortcut(ui: &mut Ui, state: &mut RewarpUiState, room: Room) 
 
 /// "[F10] Record": starts / stops a full recording.
 pub(super) fn record_shortcut(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64, room: Room) -> Rect {
-    let combo = state.snapshot.config.hotkey_toggle_recording.clone();
-    let active = state.snapshot.recording_active;
+    let combo = state.snapshot.config.keys.record.clone();
+    let active = state.snapshot.recording.on;
     let (label, fg) = if active {
-        let s = state.snapshot.recording_elapsed_secs;
+        let s = state.snapshot.recording.secs;
         (format!("{} · {:02}:{:02}", tr_ui("Stop"), s / 60, s % 60), color::DANGER)
-    } else if state.snapshot.recording_countdown > 0 {
-        (format!("{} {}", tr_ui("Starting in"), state.snapshot.recording_countdown), color::TEXT)
+    } else if state.snapshot.recording.countdown > 0 {
+        (format!("{} {}", tr_ui("Starting in"), state.snapshot.recording.countdown), color::TEXT)
     } else {
         (tr_ui("Record").to_owned(), color::TEXT)
     };
@@ -81,7 +81,7 @@ pub(super) fn clips_popout(ctx: &egui::Context, state: &mut RewarpUiState, ancho
                 RichText::new(format!(
                     "{} {}.",
                     tr_ui("Saves the last"),
-                    tr_ui(state.snapshot.config.clip_length.settings_label()),
+                    tr_ui(state.snapshot.config.replay.length.settings_label()),
                 ))
                     .font(text::caption())
                     .color(color::TEXT_MUTED),
@@ -89,12 +89,12 @@ pub(super) fn clips_popout(ctx: &egui::Context, state: &mut RewarpUiState, ancho
         });
         ui.horizontal(|ui| {
             let total = ui.available_width();
-            let combo = state.snapshot.config.hotkey_save_clip.clone();
+            let combo = state.snapshot.config.keys.save_clip.clone();
             let rebinding = state.rebind_target == RebindTarget::SaveClip;
             if widgets::hotkey_box(ui, Id::new("clean_clip_hotkey"), &combo, rebinding, Vec2::new(total * 0.6, 44.0)).clicked() {
                 state.rebind_target = if rebinding { RebindTarget::None } else { RebindTarget::SaveClip };
             }
-            let cur = state.snapshot.config.clip_length;
+            let cur = state.snapshot.config.replay.length;
             let mut options: Vec<(&str, bool)> = ClipLength::ALL.iter().map(|l| (tr_ui(l.settings_label()), *l == cur)).collect();
             options.push((tr_ui("Custom"), cur.is_custom()));
             let size = Vec2::new(ui.available_width(), 44.0);
@@ -104,16 +104,16 @@ pub(super) fn clips_popout(ctx: &egui::Context, state: &mut RewarpUiState, ancho
                 // and shows the stepper below.
                 let l = ClipLength::ALL.get(i).copied().unwrap_or(ClipLength::Custom(cur.seconds()));
                 if l != cur && !(l.is_custom() && cur.is_custom()) {
-                    state.snapshot.config.clip_length = l;
+                    state.snapshot.config.replay.length = l;
                     state.push_config_update(now_secs);
                 }
             }
         });
-        let combo = state.snapshot.config.hotkey_save_clip.clone();
+        let combo = state.snapshot.config.keys.save_clip.clone();
         if state.hotkey_taken(&combo) {
             taken_note(ui);
         }
-        let cur = state.snapshot.config.clip_length;
+        let cur = state.snapshot.config.replay.length;
         if cur.is_custom() {
             // Same columns as the row above: label under the hotkey box, the
             // stepper exactly under the length dropdown, same height.
@@ -124,7 +124,7 @@ pub(super) fn clips_popout(ctx: &egui::Context, state: &mut RewarpUiState, ancho
                 ui.painter().text(Pos2::new(lab.left() + space::XS, lab.center().y), Align2::LEFT_CENTER, tr_ui("Custom length"), text::body(), color::TEXT_MUTED);
                 let w = total - total * 0.6 - gap;
                 if let Some(s) = widgets::length_stepper(ui, Id::new("clean_pop_len"), cur.seconds(), Vec2::new(w, 44.0)) {
-                    state.snapshot.config.clip_length = ClipLength::Custom(s);
+                    state.snapshot.config.replay.length = ClipLength::Custom(s);
                     state.push_config_update(now_secs);
                 }
             });
@@ -166,8 +166,8 @@ pub(super) fn record_popout(ctx: &egui::Context, state: &mut RewarpUiState, anch
                 .font(text::caption())
                 .color(color::TEXT_MUTED),
         );
-        let active = state.snapshot.recording_active;
-        let combo = state.snapshot.config.hotkey_toggle_recording.clone();
+        let active = state.snapshot.recording.on;
+        let combo = state.snapshot.config.keys.record.clone();
         let rebinding = state.rebind_target == RebindTarget::ToggleRecording;
         if widgets::hotkey_box(ui, Id::new("clean_record_hotkey"), &combo, rebinding, Vec2::new(ui.available_width(), 44.0)).clicked() {
             state.rebind_target = if rebinding { RebindTarget::None } else { RebindTarget::ToggleRecording };
@@ -176,19 +176,19 @@ pub(super) fn record_popout(ctx: &egui::Context, state: &mut RewarpUiState, anch
             taken_note(ui);
         }
         ui.add_space(space::XS);
-        let mic_on = state.snapshot.config.mic_enabled;
+        let mic_on = state.snapshot.config.sound.mic.on;
         if popout_row(ui, icons::MIC, "Record microphone", if mic_on { tr_ui("On") } else { tr_ui("Off") }, None).clicked() {
-            state.snapshot.config.mic_enabled = !mic_on;
-            state.dispatch_ipc(IpcRequest::SetMicEnabled(!mic_on), now_secs);
+            state.snapshot.config.sound.mic.on = !mic_on;
+            state.dispatch_ipc(Request::Microphone(!mic_on), now_secs);
         }
-        let desktop = state.snapshot.manual_source.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("Desktop"));
+        let desktop = state.snapshot.capture.source.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("Desktop"));
         let src = if desktop { tr_ui("Whole screen") } else { tr_ui("Game") };
         if popout_row(ui, icons::DESKTOP, "Record", src, Some(icons::SETTINGS))
             .on_hover_text(tr_ui("Switch between the game and the whole screen"))
             .clicked()
         {
             let next = if desktop { None } else { Some("Desktop".to_owned()) };
-            state.dispatch_ipc(IpcRequest::SetCaptureSource(next), now_secs);
+            state.dispatch_ipc(Request::Source(next), now_secs);
         }
         let quality = state.snapshot.config.top_bar_quality_label();
         if popout_row(ui, icons::QUALITY, "Quality", &quality, Some(icons::GO)).clicked() {
@@ -229,12 +229,12 @@ pub(super) fn quality_popout(ctx: &egui::Context, state: &mut RewarpUiState, anc
         // Two dark dropdowns, same widget as Settings.
         let field = Vec2::new(ui.available_width(), 36.0);
         popout_heading(ui, "Resolution");
-        let res_now = state.snapshot.config.resolution;
+        let res_now = state.snapshot.config.video.resolution;
         let res_all: Vec<Resolution> = Resolution::ALL.into_iter().rev().collect();
         let res_opts: Vec<(&str, bool)> = res_all.iter().map(|r| (tr_ui(r.label()), *r == res_now)).collect();
         if let Some(i) = widgets::dropdown(ui, Id::new("clean_q_res"), field, tr_ui(res_now.label()), &res_opts) {
             if res_all[i] != res_now {
-                state.snapshot.config.resolution = res_all[i];
+                state.snapshot.config.video.resolution = res_all[i];
                 state.push_config_update(now_secs);
             }
         }
@@ -245,7 +245,7 @@ pub(super) fn quality_popout(ctx: &egui::Context, state: &mut RewarpUiState, anc
             ui.spacing_mut().item_spacing.x = space::XS;
             let w = (ui.available_width() - space::XS * 2.0) / 3.0;
             for fps in FrameRate::ALL {
-                let sel = state.snapshot.config.fps == fps;
+                let sel = state.snapshot.config.video.fps == fps;
                 let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 36.0), Sense::click());
                 let hov = resp.hovered();
                 let fill = if sel { color::ACCENT_SOFT } else if hov { color::HOVER } else { color::INSET };
@@ -253,7 +253,7 @@ pub(super) fn quality_popout(ctx: &egui::Context, state: &mut RewarpUiState, anc
                 let fg = if sel { color::ACCENT_DEFAULT } else if hov { color::TEXT } else { color::TEXT_MUTED };
                 ui.painter().text(r.center(), Align2::CENTER_CENTER, fps.compact_label(), text::label(), fg);
                 if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && !sel {
-                    state.snapshot.config.fps = fps;
+                    state.snapshot.config.video.fps = fps;
                     state.push_config_update(now_secs);
                 }
             }
@@ -282,10 +282,10 @@ pub(super) fn record_button(ui: &mut Ui, state: &mut RewarpUiState, active: bool
     let p = ui.painter();
     p.rect_filled(r, Rounding::same(radius::SM), fill);
     let (label, fg) = if active {
-        let s = state.snapshot.recording_elapsed_secs;
+        let s = state.snapshot.recording.secs;
         (format!("{}  \u{b7}  {:02}:{:02}", tr_ui("Stop recording"), s / 60, s % 60), Color32::WHITE)
-    } else if state.snapshot.recording_countdown > 0 {
-        (format!("{} {}", tr_ui("Starting in"), state.snapshot.recording_countdown), color::TEXT)
+    } else if state.snapshot.recording.countdown > 0 {
+        (format!("{} {}", tr_ui("Starting in"), state.snapshot.recording.countdown), color::TEXT)
     } else {
         (tr_ui("Start recording").to_owned(), color::TEXT)
     };
@@ -301,7 +301,7 @@ pub(super) fn record_button(ui: &mut Ui, state: &mut RewarpUiState, active: bool
     }
     p.galley(Pos2::new(x0 + mark + gap, r.center().y - g.size().y / 2.0), g, fg);
     if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-        state.dispatch_ipc(IpcRequest::ToggleRecording, now_secs);
+        state.dispatch_ipc(Request::Record, now_secs);
     }
 }
 

@@ -8,7 +8,7 @@ use windows::core::w;
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED};
 use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
 
-use super::{send_request, DaemonSnapshot, IpcRequest};
+use super::{send_request, FormerState, Reply, Request};
 
 /// Whether a recorder runs, even if it does not answer yet.
 pub fn is_recorder_running() -> bool {
@@ -21,8 +21,9 @@ pub fn is_recorder_running() -> bool {
     }
 }
 
-fn snapshot() -> Option<DaemonSnapshot> {
-    send_request(&IpcRequest::GetSnapshot).ok()?.snapshot
+/// What the recorder says about itself, whichever version it is.
+fn about() -> Option<Reply> {
+    send_request(&Request::State).ok().filter(|reply| reply.state.is_some() || reply.former.is_some())
 }
 
 /// Starts the recorder if there is none, and one of another version anew,
@@ -30,17 +31,20 @@ fn snapshot() -> Option<DaemonSnapshot> {
 pub fn ensure_daemon_running() {
     let recorder = std::env::current_exe().ok().map(|me| me.with_file_name(super::RECORDER_EXE)).filter(|p| p.exists());
     let Some(recorder) = recorder else { return };
-    if let Some(running) = snapshot() {
-        let busy = running.recording_active || (running.config.replay_on && running.ring_buffer_bytes > 0);
-        if busy || running.daemon_version == env!("CARGO_PKG_VERSION") {
+    if let Some(running) = about() {
+        let stays = match (&running.state, &running.former) {
+            (Some(now), _) => now.recorder.version == env!("CARGO_PKG_VERSION") || now.is_busy(),
+            (None, former) => former.as_ref().is_some_and(FormerState::is_busy),
+        };
+        if stays {
             return;
         }
-        let _ = send_request(&IpcRequest::ShutdownDaemon);
+        let _ = send_request(&Request::Quit);
         wait_until(Duration::from_secs(3), || !is_recorder_running());
     }
     if is_recorder_running() {
         // It is only just starting.
-        wait_until(Duration::from_secs(15), || snapshot().is_some());
+        wait_until(Duration::from_secs(15), || about().is_some());
         return;
     }
     // The scheduled task starts it with admin rights and no question; started
@@ -49,10 +53,10 @@ pub fn ensure_daemon_running() {
     if !by_task {
         start(&recorder);
     }
-    if !wait_until(Duration::from_secs(6), || snapshot().is_some()) && by_task && !is_recorder_running() {
+    if !wait_until(Duration::from_secs(6), || about().is_some()) && by_task && !is_recorder_running() {
         // Accepted, but nothing happened (on battery, for one).
         start(&recorder);
-        wait_until(Duration::from_secs(9), || snapshot().is_some());
+        wait_until(Duration::from_secs(9), || about().is_some());
     }
 }
 

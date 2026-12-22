@@ -103,7 +103,7 @@ pub(in crate::ui) fn render_shell(
     super::hover_play::end_frame(state);
     // Warm the GPU video decoder once, so the first hover preview or clip
     // opened starts instantly (a no-op after the first call).
-    if let Some(c) = state.snapshot.clips.last() {
+    if let Some(c) = state.snapshot.library.clips.last() {
         rewarp::player::prewarm_video(std::path::Path::new(&c.file_path));
     }
     // The viewer shows its own.
@@ -169,7 +169,7 @@ fn render_rail(ctx: &egui::Context, state: &mut RewarpUiState) {
                     state.navigate(NavTab::Settings);
                 }
                 // With a limit set, a ring shows how full it is.
-                let cap = state.snapshot.config.max_storage_gb as f32;
+                let cap = state.snapshot.config.library.limit_gb as f32;
                 let storage = if cap > 0.0 {
                     widgets::rail_storage(ui, state.used_storage_gb(), cap, storage_page)
                 } else {

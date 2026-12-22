@@ -62,7 +62,7 @@ fn only_ticked_folders_are_imported() {
     click(&ctx, &mut state, "Import (8)");
     assert!(!state.show_import_modal);
     let sent = state.sent();
-    let [IpcRequest::ImportExternalClips { folders, move_files: true }] = &sent[..] else {
+    let [Request::Import { folders, move_files: true }] = &sent[..] else {
         panic!("one import expected");
     };
     assert_eq!(folders, &["C:/a", "C:/c"]);

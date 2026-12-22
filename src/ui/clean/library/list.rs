@@ -12,8 +12,8 @@ pub(in crate::ui) enum Source {
 
 pub(in crate::ui) fn clips_of(state: &RewarpUiState, src: Source) -> &[ClipRecord] {
     match src {
-        Source::Library => &state.snapshot.clips,
-        Source::Trash => &state.snapshot.trashed_clips,
+        Source::Library => &state.snapshot.library.clips,
+        Source::Trash => &state.snapshot.library.trash,
     }
 }
 
@@ -89,7 +89,7 @@ pub(in crate::ui) fn recent_clips(state: &mut RewarpUiState) -> Rc<[usize]> {
         return state.clean.home_cache.indices.clone();
     }
     // Home shows every clip, filed or not, newest first.
-    let clips = &state.snapshot.clips;
+    let clips = &state.snapshot.library.clips;
     let mut idx: Vec<usize> = (0..clips.len()).collect();
     idx.sort_by(|&a, &b| (clips[b].created_at_unix, clips[b].id).cmp(&(clips[a].created_at_unix, clips[a].id)));
     let indices: Rc<[usize]> = idx.into();
@@ -114,7 +114,7 @@ pub(in crate::ui) fn game_list(state: &RewarpUiState) -> Vec<(String, usize)> {
 
 pub(in crate::ui) fn build_game_list(state: &RewarpUiState) -> Vec<(String, usize)> {
     let mut map: std::collections::HashMap<&str, (usize, i64)> = Default::default();
-    for c in &state.snapshot.clips {
+    for c in &state.snapshot.library.clips {
         let e = map.entry(c.game.as_str()).or_insert((0, c.created_at_unix));
         e.0 += 1;
         e.1 = e.1.max(c.created_at_unix);

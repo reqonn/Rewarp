@@ -10,7 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use rewarp::config::AppConfig;
-use rewarp::ipc::{DaemonSnapshot, IpcRequest, IpcResponse};
+use rewarp::ipc::{ClipChange, RecorderState, Request, Reply};
 use rewarp::library::{ClipRecord, ExternalClipSource};
 
 use super::{RewarpUiState, Waker};
@@ -21,13 +21,13 @@ const SETTINGS_SETTLE_SECS: f64 = 0.35;
 
 /// A request on its way to the recorder.
 pub(super) struct Outgoing {
-    pub(super) request: IpcRequest,
+    pub(super) request: Request,
     question: bool,
     changes_before: u64,
 }
 
 impl Outgoing {
-    pub(super) fn answered(&self, result: Result<IpcResponse, String>) -> Answer {
+    pub(super) fn answered(&self, result: Result<Reply, String>) -> Answer {
         Answer {
             result,
             question: self.question,
@@ -37,7 +37,7 @@ impl Outgoing {
 }
 
 pub(super) struct Answer {
-    result: Result<IpcResponse, String>,
+    result: Result<Reply, String>,
     question: bool,
     /// How many changes were sent up to and including this request. Requests
     /// are handled in order, so a snapshot knows exactly those changes.
@@ -48,8 +48,8 @@ impl Answer {
     /// The regular answer to "anything new?" can wait for the next frame;
     /// waking the window for each one would only cost power.
     fn is_routine(&self) -> bool {
-        let snapshot = self.result.as_ref().ok().and_then(|r| r.snapshot.as_ref());
-        self.question && snapshot.is_some_and(|s| s.clips_omitted)
+        let snapshot = self.result.as_ref().ok().and_then(|r| r.state.as_ref());
+        self.question && snapshot.is_some_and(|s| s.library.omitted)
     }
 }
 
@@ -74,7 +74,7 @@ impl RecorderLink {
     pub(super) fn new(
         requests: Sender<Outgoing>,
         answers: Receiver<Answer>,
-        first_answer: Option<&DaemonSnapshot>,
+        first_answer: Option<&RecorderState>,
         start_recorder: fn(),
     ) -> Self {
         Self {
@@ -84,7 +84,7 @@ impl RecorderLink {
             questions_open: Cell::new(0),
             last_question_at: f64::NEG_INFINITY,
             needs_full_lists: first_answer.is_none(),
-            last_auto_close: first_answer.map(|s| s.auto_close_ui_counter),
+            last_auto_close: first_answer.map(|s| s.news.close_window),
             start_recorder,
             starting: Arc::default(),
             last_start_at: 0.0,
@@ -92,7 +92,7 @@ impl RecorderLink {
     }
 
     /// Starts the thread that does the talking. It ends when the link is dropped.
-    fn connect(first_answer: Option<&DaemonSnapshot>, waker: Waker) -> Self {
+    fn connect(first_answer: Option<&RecorderState>, waker: Waker) -> Self {
         let (request_tx, request_rx) = channel::<Outgoing>();
         let (answer_tx, answer_rx) = channel();
         thread::spawn(move || {
@@ -116,7 +116,7 @@ impl RecorderLink {
         )
     }
 
-    fn send(&self, request: IpcRequest) {
+    fn send(&self, request: Request) {
         let question = request.is_question();
         let changes_before = self.changes_sent.get() + u64::from(!question);
         // Only count what really left; the thread may be gone.
@@ -158,41 +158,13 @@ impl RecorderLink {
 }
 
 /// What the window shows until the recorder answers.
-pub(super) fn empty_snapshot(config: AppConfig) -> DaemonSnapshot {
-    DaemonSnapshot {
-        clips_rev: 0,
-        clips_omitted: false,
-        config,
-        hardware: Default::default(),
-        replay_on: false,
-        capture_active: false,
-        active_game: None,
-        manual_source: None,
-        ring_buffer_bytes: 0,
-        clips: Vec::new(),
-        used_storage_bytes: 0,
-        audio_outputs: vec!["Default System Output".to_owned()],
-        audio_inputs: vec!["Default Input Device".to_owned()],
-        recent_events: Vec::new(),
-        pending_undo_clip_id: None,
-        daemon_ram_mb: 0.0,
-        clip_flash_counter: 0,
-        auto_close_ui_counter: 0,
-        daemon_pid: 0,
-        daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
-        recording_active: false,
-        recording_elapsed_secs: 0,
-        recording_countdown: 0,
-        recording_target_name: None,
-        active_audio_apps: Vec::new(),
-        trashed_clips: Vec::new(),
-        taken_hotkeys: Vec::new(),
-        last_screenshot_path: None,
-        running_games: Vec::new(),
-        preferred_game: None,
-        last_backup_unix: 0,
-        backups_rev: 0,
-    }
+pub(super) fn empty_snapshot(config: AppConfig) -> RecorderState {
+    let mut state = RecorderState { config, ..Default::default() };
+    // So that no list starts out empty.
+    state.sound.outputs = vec![state.config.sound.output.clone()];
+    state.sound.inputs = vec![state.config.sound.mic.device.clone()];
+    state.recorder.version = env!("CARGO_PKG_VERSION").to_owned();
+    state
 }
 
 /// How often to ask the recorder, and when to draw again at the latest.
@@ -205,7 +177,7 @@ pub(super) struct Pace {
 impl RewarpUiState {
     pub fn connect_and_init() -> Self {
         let waker = Waker::default();
-        let first = rewarp::ipc::current_snapshot();
+        let first = rewarp::ipc::current_state();
         let answered = first.is_some();
         let recorder = RecorderLink::connect(first.as_ref(), waker.clone());
         if !answered {
@@ -240,46 +212,46 @@ impl RewarpUiState {
         self.ask_for_news(ctx, now_secs);
     }
 
-    pub fn send_async(&self, req: IpcRequest) {
+    pub fn send_async(&self, req: Request) {
         self.recorder.send(req);
     }
 
     /// Shows the change at once, then sends it. The time is not needed.
-    pub fn dispatch_ipc(&mut self, req: IpcRequest, _now_secs: f64) {
+    pub fn dispatch_ipc(&mut self, req: Request, _now_secs: f64) {
         // Waiting settings still hold the old clips folder. Sent afterwards
         // they would undo the new one, so they go first.
-        if matches!(req, IpcRequest::SetClipsFolder { .. }) {
+        if matches!(req, Request::MoveLibrary { .. }) {
             if let Some(config) = self.pending_config_update.take() {
-                self.show_and_send(IpcRequest::UpdateConfig(config));
+                self.show_and_send(Request::Settings(config));
             }
         }
         self.show_and_send(req);
     }
 
-    fn show_and_send(&mut self, req: IpcRequest) {
+    fn show_and_send(&mut self, req: Request) {
         self.show_change(&req);
         self.send_async(req);
     }
 
     pub fn push_config_update(&mut self, now_secs: f64) {
         let config = self.snapshot.config.clone();
-        self.dispatch_ipc(IpcRequest::UpdateConfig(config), now_secs);
+        self.dispatch_ipc(Request::Settings(config), now_secs);
     }
 
-    fn show_change(&mut self, req: &IpcRequest) {
+    fn show_change(&mut self, req: &Request) {
         match req {
-            IpcRequest::SetReplay(on) => self.show_replay(*on),
-            IpcRequest::SetCaptureSource(source) => {
-                self.snapshot.manual_source.clone_from(source);
+            Request::Replay(on) => self.show_replay(*on),
+            Request::Source(source) => {
+                self.snapshot.capture.source.clone_from(source);
             }
-            IpcRequest::UpdateConfig(config) => {
+            Request::Settings(config) => {
                 self.pending_config_update = None;
                 self.snapshot.config.clone_from(config);
             }
-            IpcRequest::ToggleFavorite { id } => {
+            Request::Clip { id, change: ClipChange::Star } => {
                 self.change_clip(*id, |clip| clip.favorite = !clip.favorite);
             }
-            IpcRequest::RenameClip { id, title } => {
+            Request::Clip { id, change: ClipChange::Title(title) } => {
                 let title = title.trim();
                 self.change_clip(*id, |clip| {
                     if !title.is_empty() {
@@ -287,48 +259,48 @@ impl RewarpUiState {
                     }
                 });
             }
-            IpcRequest::SetCollection { id, collection } => {
+            Request::Clip { id, change: ClipChange::Folder(collection) } => {
                 self.change_clip(*id, |clip| clip.collection.clone_from(collection));
             }
-            IpcRequest::DeleteClip { id } => {
-                self.snapshot.clips.retain(|clip| clip.id != *id);
-                self.snapshot.pending_undo_clip_id = Some(*id);
+            Request::Clip { id, change: ClipChange::ToTrash } => {
+                self.snapshot.library.clips.retain(|clip| clip.id != *id);
+                self.snapshot.library.undo = Some(*id);
                 self.bump_clips_rev();
             }
-            IpcRequest::ToggleRecording => self.show_recording_toggle(),
+            Request::Record => self.show_recording_toggle(),
             _ => {}
         }
     }
 
     fn show_replay(&mut self, on: bool) {
-        self.snapshot.replay_on = on;
-        self.snapshot.config.replay_on = on;
+        self.snapshot.capture.wanted = on;
+        self.snapshot.config.replay.on = on;
         if !on {
-            self.snapshot.capture_active = false;
+            self.snapshot.capture.running = false;
         }
         // Settings that are about to be sent must not switch it back.
         if let Some(waiting) = &mut self.pending_config_update {
-            waiting.replay_on = on;
+            waiting.replay.on = on;
         }
     }
 
     fn show_recording_toggle(&mut self) {
         let snapshot = &mut self.snapshot;
-        let countdown = snapshot.config.record_countdown_secs;
-        if snapshot.recording_countdown > 0 {
-            snapshot.recording_countdown = 0;
-        } else if !snapshot.recording_active && countdown > 0 {
-            snapshot.recording_countdown = countdown;
+        let countdown = snapshot.config.replay.countdown_secs;
+        if snapshot.recording.countdown > 0 {
+            snapshot.recording.countdown = 0;
+        } else if !snapshot.recording.on && countdown > 0 {
+            snapshot.recording.countdown = countdown;
         } else {
-            snapshot.recording_active = !snapshot.recording_active;
+            snapshot.recording.on = !snapshot.recording.on;
         }
-        if !snapshot.recording_active {
-            snapshot.recording_elapsed_secs = 0;
+        if !snapshot.recording.on {
+            snapshot.recording.secs = 0;
         }
     }
 
     fn change_clip(&mut self, id: i64, change: impl FnOnce(&mut ClipRecord)) {
-        if let Some(clip) = self.snapshot.clips.iter_mut().find(|clip| clip.id == id) {
+        if let Some(clip) = self.snapshot.library.clips.iter_mut().find(|clip| clip.id == id) {
             change(clip);
         }
         self.bump_clips_rev();
@@ -338,20 +310,20 @@ impl RewarpUiState {
         self.clips_rev = self.clips_rev.wrapping_add(1);
     }
 
-    pub(super) fn take_over_snapshot(&mut self, mut new: DaemonSnapshot) {
+    pub(super) fn take_over_snapshot(&mut self, mut new: RecorderState) {
         let held = &mut self.snapshot;
-        if new.clips_omitted {
+        if new.library.omitted {
             // A restarted recorder counts its revisions anew, so "nothing
             // changed" may be a coincidence. Ask it for the real lists.
-            if new.daemon_pid != held.daemon_pid {
+            if new.recorder.pid != held.recorder.pid {
                 self.recorder.needs_full_lists = true;
             }
-            new.clips = std::mem::take(&mut held.clips);
-            new.trashed_clips = std::mem::take(&mut held.trashed_clips);
-            new.clips_omitted = false;
+            new.library.clips = std::mem::take(&mut held.library.clips);
+            new.library.trash = std::mem::take(&mut held.library.trash);
+            new.library.omitted = false;
         } else {
             self.recorder.needs_full_lists = false;
-            if new.clips != held.clips || new.trashed_clips != held.trashed_clips {
+            if new.library.clips != held.library.clips || new.library.trash != held.library.trash {
                 self.clips_rev = self.clips_rev.wrapping_add(1);
             }
         }
@@ -365,7 +337,7 @@ impl RewarpUiState {
 
     /// The recorder counts up when it wants the window closed for a game.
     fn notice_auto_close(&mut self) {
-        let counter = self.snapshot.auto_close_ui_counter;
+        let counter = self.snapshot.news.close_window;
         // The first number we hear says nothing: it may be hours old. A lower
         // one means the recorder was restarted.
         let seen = self.recorder.last_auto_close.replace(counter);
@@ -381,7 +353,7 @@ impl RewarpUiState {
             any = true;
             if !opened {
                 let text = rewarp::i18n::tr_dyn(
-                    self.snapshot.config.language,
+                    self.snapshot.config.app.language,
                     "Couldn't open the folder — the file may have been moved",
                 )
                 .to_owned();
@@ -429,13 +401,13 @@ impl RewarpUiState {
             // sees no news in that, so ask for its lists explicitly.
             self.recorder.needs_full_lists = true;
         }
-        if let Some(snapshot) = response.snapshot {
+        if let Some(snapshot) = response.state {
             // An older snapshot would undo what is already shown.
             if answer.changes_before == self.recorder.changes_sent.get() {
                 self.take_over_snapshot(snapshot);
             }
         }
-        if let Some(sources) = response.external_sources {
+        if let Some(sources) = response.found {
             self.take_external_sources(sources);
         }
         if let Some(message) = response.message {
@@ -478,7 +450,7 @@ impl RewarpUiState {
         if now_secs - self.pending_config_at < SETTINGS_SETTLE_SECS {
             ctx.request_repaint_after(Duration::from_millis(80));
         } else if let Some(config) = self.pending_config_update.take() {
-            self.dispatch_ipc(IpcRequest::UpdateConfig(config), now_secs);
+            self.dispatch_ipc(Request::Settings(config), now_secs);
         }
     }
 
@@ -488,9 +460,9 @@ impl RewarpUiState {
             (0.25, 120)
         } else if in_background {
             (1.5, 1500)
-        } else if snapshot.recording_active {
+        } else if snapshot.recording.on {
             (0.25, 150)
-        } else if snapshot.recording_countdown > 0 || self.export_progress.is_some() {
+        } else if snapshot.recording.countdown > 0 || self.export_progress.is_some() {
             (0.25, 1000)
         } else {
             (1.0, 1000)
@@ -508,10 +480,10 @@ impl RewarpUiState {
         if due && self.recorder.questions_open.get() == 0 {
             self.recorder.last_question_at = now_secs;
             self.send_async(if self.recorder.needs_full_lists {
-                IpcRequest::GetSnapshot
+                Request::State
             } else {
                 // The recorder's own number, not the `clips_rev` of the window.
-                IpcRequest::GetSnapshotSince(self.snapshot.clips_rev)
+                Request::StateSince(self.snapshot.library.rev)
             });
         }
         ctx.request_repaint_after(Duration::from_millis(pace.repaint_ms));

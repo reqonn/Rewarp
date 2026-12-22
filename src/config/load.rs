@@ -1,8 +1,9 @@
-//! Finding usable settings, whatever state the two files are in.
+//! Finding usable settings, whatever state the files are in.
 //!
 //! A damaged file is set aside and replaced. One that merely cannot be read
 //! right now is left alone, since it most likely holds good settings.
 
+use super::former::{from_former_json, from_former_toml, FORMER_FILE, FORMER_SPARE};
 use super::parse::{from_json, from_toml, Parsed};
 use super::save::{mark_unread, MAIN_FILE, RETRIES, RETRY_PAUSE, SPARE_FILE};
 use super::AppConfig;
@@ -57,66 +58,99 @@ impl WarningSlot {
 enum Found {
     Settings(Box<AppConfig>),
     Nothing,
+    Unusable(Problem),
+}
+
+enum Problem {
     /// There, but not readable at the moment.
     Locked(String),
     Damaged(String),
 }
 
-fn load(dir: &Path, warning: &WarningSlot) -> AppConfig {
-    // Older versions left the spare copy visible.
-    crate::win_ffi::hide_path(&dir.join(SPARE_FILE));
+type Reader = fn(&str) -> Result<Parsed, String>;
 
-    let main = look_at(dir, MAIN_FILE, from_toml);
-    if let Found::Settings(cfg) = main {
+/// Where settings may be, best first. The former ones only count when there
+/// are none of today, not when those are merely locked.
+const TODAY: [(&str, Reader); 2] = [(MAIN_FILE, from_toml), (SPARE_FILE, from_json)];
+const FORMER: [(&str, Reader); 2] = [(FORMER_FILE, from_former_toml), (FORMER_SPARE, from_former_json)];
+
+fn load(dir: &Path, warning: &WarningSlot) -> AppConfig {
+    let mut problems = Vec::new();
+    if let Some((_, cfg)) = first_usable(dir, TODAY, &mut problems) {
         mark_unread(dir, false);
-        return *cfg;
+        return cfg;
     }
-    let spare = look_at(dir, SPARE_FILE, from_json);
-    if let Found::Settings(cfg) = spare {
-        log_use_of_spare(&main);
-        mark_unread(dir, false);
-        return *cfg;
+    if !any_locked(&problems) {
+        if let Some((name, cfg)) = first_usable(dir, FORMER, &mut problems) {
+            crate::log::info(LOG, &format!("settings taken over from {name}"));
+            mark_unread(dir, false);
+            set_damaged_aside(dir, &problems, warning);
+            // If this fails, the next start simply does it all again.
+            let _ = cfg.save_to_dir(dir);
+            return cfg;
+        }
     }
-    start_over(dir, [(MAIN_FILE, main), (SPARE_FILE, spare)], warning)
+    start_over(dir, &problems, warning)
 }
 
-/// Neither file helps, so the defaults it is. They are only saved when that
-/// cannot cost the user anything.
-fn start_over(dir: &Path, files: [(&str, Found); 2], warning: &WarningSlot) -> AppConfig {
+/// The first file that can be used, with its name. Notes what was wrong with
+/// the ones before it.
+fn first_usable(
+    dir: &Path,
+    files: [(&'static str, Reader); 2],
+    problems: &mut Vec<(&'static str, Problem)>,
+) -> Option<(&'static str, AppConfig)> {
+    let before = problems.len();
+    for (name, parse) in files {
+        match look_at(dir, name, parse) {
+            Found::Settings(cfg) => {
+                for (bad, problem) in &problems[before..] {
+                    let what = match problem {
+                        Problem::Damaged(reason) => format!("is damaged ({reason})"),
+                        Problem::Locked(reason) => format!("could not be read ({reason})"),
+                    };
+                    crate::log::warn(LOG, &format!("{bad} {what}; settings taken from {name}"));
+                }
+                return Some((name, *cfg));
+            }
+            Found::Nothing => {}
+            Found::Unusable(problem) => problems.push((name, problem)),
+        }
+    }
+    None
+}
+
+fn any_locked(problems: &[(&str, Problem)]) -> bool {
+    problems.iter().any(|(_, problem)| matches!(problem, Problem::Locked(_)))
+}
+
+/// No file helps, so the defaults it is. They are only saved when that cannot
+/// cost the user anything.
+fn start_over(dir: &Path, problems: &[(&str, Problem)], warning: &WarningSlot) -> AppConfig {
     let defaults = AppConfig::default();
-    let mut locked = false;
-    for (name, found) in &files {
-        if let Found::Locked(reason) = found {
-            locked = true;
+    for (name, problem) in problems {
+        if let Problem::Locked(reason) = problem {
             warning.report(format!(
                 "{name} could not be read ({reason}); it was left as it is and default settings are used for now."
             ));
         }
     }
+    let locked = any_locked(problems);
     mark_unread(dir, locked);
-    if locked {
-        return defaults;
+    if !locked {
+        set_damaged_aside(dir, problems, warning);
+        // Without a file the next start simply tries again.
+        let _ = defaults.save_to_dir(dir);
     }
-    for (name, found) in &files {
-        if let Found::Damaged(reason) = found {
-            warning.report(set_aside(dir, name, reason));
-        }
-    }
-    // Without a file the next start simply tries again.
-    let _ = defaults.save_to_dir(dir);
     defaults
 }
 
-fn log_use_of_spare(main: &Found) {
-    let problem = match main {
-        Found::Damaged(reason) => format!("is damaged ({reason})"),
-        Found::Locked(reason) => format!("could not be read ({reason})"),
-        Found::Settings(_) | Found::Nothing => return,
-    };
-    crate::log::warn(
-        LOG,
-        &format!("{MAIN_FILE} {problem}; settings taken from {SPARE_FILE}"),
-    );
+fn set_damaged_aside(dir: &Path, problems: &[(&str, Problem)], warning: &WarningSlot) {
+    for (name, problem) in problems {
+        if let Problem::Damaged(reason) = problem {
+            warning.report(set_aside(dir, name, reason));
+        }
+    }
 }
 
 /// Renames a damaged file so its content can still be rescued by hand.
@@ -135,11 +169,11 @@ fn set_aside(dir: &Path, name: &str, reason: &str) -> String {
     }
 }
 
-fn look_at(dir: &Path, name: &str, parse: fn(&str) -> Result<Parsed, String>) -> Found {
+fn look_at(dir: &Path, name: &str, parse: Reader) -> Found {
     let bytes = match read_patiently(&dir.join(name)) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Found::Nothing,
-        Err(err) => return Found::Locked(err.to_string()),
+        Err(err) => return Found::Unusable(Problem::Locked(err.to_string())),
     };
     let parsed = std::str::from_utf8(&bytes)
         .map_err(|err| err.to_string())
@@ -150,7 +184,7 @@ fn look_at(dir: &Path, name: &str, parse: fn(&str) -> Result<Parsed, String>) ->
             log_reset_keys(name, &parsed.reset_keys);
             Found::Settings(Box::new(parsed.config))
         }
-        Err(reason) => Found::Damaged(reason),
+        Err(reason) => Found::Unusable(Problem::Damaged(reason)),
     }
 }
 

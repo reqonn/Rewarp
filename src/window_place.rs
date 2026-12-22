@@ -92,8 +92,8 @@ impl StartPlace {
     pub const DEFAULT: Self = Self { size: DEFAULT_SIZE, exact: None };
 
     pub fn from_config(config: &AppConfig, monitors: &[Monitor]) -> Self {
-        let size = config.window_width.zip(config.window_height);
-        let corner = config.window_x.zip(config.window_y);
+        let size = config.window.width.zip(config.window.height);
+        let corner = config.window.x.zip(config.window.y);
         Self::restore(size, corner, monitors)
     }
 
@@ -180,10 +180,10 @@ pub fn current() -> Option<PxRect> {
 }
 
 pub fn remember(config: &mut AppConfig, place: PxRect) {
-    config.window_width = Some(place.width.max(MIN_SIZE[0] as i32));
-    config.window_height = Some(place.height.max(MIN_SIZE[1] as i32));
-    config.window_x = Some(place.left);
-    config.window_y = Some(place.top);
+    config.window.width = Some(place.width.max(MIN_SIZE[0] as i32));
+    config.window.height = Some(place.height.max(MIN_SIZE[1] as i32));
+    config.window.x = Some(place.left);
+    config.window.y = Some(place.top);
 }
 
 #[cfg(test)]

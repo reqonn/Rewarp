@@ -203,7 +203,7 @@ fn packets_by_track(part: &FootagePart) -> BTreeMap<&'static str, usize> {
 
 /// "My clip has no sound" is the most common report, so note what was there.
 fn log_sound(core: &Core, job: &ClipJob, part: &FootagePart) {
-    let device = hold(core).config.game_audio_device.clone();
+    let device = hold(core).config.sound.output.clone();
     let packets: Vec<String> =
         packets_by_track(part).iter().map(|(track, n)| format!("{track} {n}")).collect();
     log::info(
@@ -277,7 +277,7 @@ mod tests {
         let mark = Bookmark { clock_100ns: part.start_100ns + SEC / 10, lead_100ns: 0 };
         let written =
             write_part(&core.arc(), &job(&core, "Quake", vec![mark]), &part, 5).unwrap();
-        let clip = core.hold().snapshot().clips.remove(0);
+        let clip = core.hold().snapshot().library.clips.remove(0);
         assert_eq!(written.id, Some(clip.id));
         assert!((clip.duration_secs - 2.0).abs() < 0.05, "{}", clip.duration_secs);
         assert_eq!((clip.created_at_unix, clip.fps), (5, 60));

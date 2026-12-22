@@ -16,11 +16,11 @@ pub(super) fn profiles(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "", |ui| {
         row(ui, "Give a game its own settings", tr_ui("Everything else keeps your normal ones."), |ui| add_game(ui, state, now));
     });
-    for i in 0..state.snapshot.config.game_profiles.len() {
+    for i in 0..state.snapshot.config.games.profiles.len() {
         let mut gone = false;
         card(ui, "", |ui| gone = game(ui, state, i, now));
         if gone {
-            state.snapshot.config.game_profiles.remove(i);
+            state.snapshot.config.games.profiles.remove(i);
             commit(state, now);
             break;
         }
@@ -31,9 +31,9 @@ pub(super) fn profiles(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 fn add_game(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     let mut picked = None;
     kit::dropdown(ui, "profile_add", tr_ui("Add a game"), 200.0, 260.0, |ui| {
-        let mut games = state.snapshot.running_games.clone();
+        let mut games = state.snapshot.capture.games.clone();
         games.extend(library::game_list(state).into_iter().map(|(g, _)| g));
-        let mut seen: Vec<String> = state.snapshot.config.game_profiles.iter().map(|p| p.game.clone()).collect();
+        let mut seen: Vec<String> = state.snapshot.config.games.profiles.iter().map(|p| p.game.clone()).collect();
         for g in games {
             let known = seen.iter().any(|s| s.eq_ignore_ascii_case(&g));
             if known || !rewarp::local_game_icons::is_fetchable_game(&g) {
@@ -44,20 +44,20 @@ fn add_game(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             }
             seen.push(g);
         }
-        if seen.len() == state.snapshot.config.game_profiles.len() {
+        if seen.len() == state.snapshot.config.games.profiles.len() {
             kit::option_disabled(ui, "Play a game first, then it shows up here", "");
         }
         picked.is_some()
     });
     if let Some(game) = picked {
-        state.snapshot.config.game_profiles.push(GameProfile { game, ..Default::default() });
+        state.snapshot.config.games.profiles.push(GameProfile { game, ..Default::default() });
         commit(state, now);
     }
 }
 
 /// One game and its three choices. Returns true when it should be removed.
 fn game(ui: &mut Ui, state: &mut RewarpUiState, i: usize, now: f64) -> bool {
-    let p = state.snapshot.config.game_profiles[i].clone();
+    let p = state.snapshot.config.games.profiles[i].clone();
     ui.add_space(space::SM);
     let (head, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::hover());
     let icon = Rect::from_center_size(Pos2::new(head.left() + 12.0, head.center().y), Vec2::splat(22.0));
@@ -69,7 +69,7 @@ fn game(ui: &mut Ui, state: &mut RewarpUiState, i: usize, now: f64) -> bool {
     let remove = close_button(&mut right, 28.0).on_hover_text(tr_ui("Remove")).clicked();
     ui.add_space(space::MD);
 
-    let h264 = state.snapshot.config.codec == VideoCodec::H264;
+    let h264 = state.snapshot.config.video.codec == VideoCodec::H264;
     let len: Vec<(Option<ClipLength>, &str)> = std::iter::once((None, "Normal"))
         .chain(ClipLength::ALL.into_iter().map(|l| (Some(l), l.settings_label())))
         .collect();
@@ -92,7 +92,7 @@ fn game(ui: &mut Ui, state: &mut RewarpUiState, i: usize, now: f64) -> bool {
     });
     ui.add_space(space::MD);
     if next != p {
-        state.snapshot.config.game_profiles[i] = next;
+        state.snapshot.config.games.profiles[i] = next;
         commit(state, now);
     }
     remove

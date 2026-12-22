@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use egui::Id;
 use rewarp::editor::render::{render as render_video, Options, CANCELLED};
-use rewarp::ipc::IpcRequest;
+use rewarp::ipc::Request;
 use rewarp::config::VideoCodec;
 use rewarp::ui_kit::{ConfirmDialog, DialogOutcome};
 
@@ -122,7 +122,7 @@ const NOT_ADDED: &str = "Saved, but not in the library yet:";
 
 /// Tells the recorder about the finished file. It may be restarting: tries for
 /// a while.
-fn add_to_library(req: &IpcRequest) -> Result<(), String> {
+fn add_to_library(req: &Request) -> Result<(), String> {
     for _ in 0..15 {
         match rewarp::ipc::send_request(req) {
             Ok(r) if r.ok => return Ok(()),
@@ -150,7 +150,7 @@ fn start(ctx: &egui::Context, e: &Editor) -> SaveJob {
     // Empty means: named by its game, shown as "Untitled".
     let title = e.name.trim().to_owned();
     let job = SaveJob { progress: progress.clone(), cancel: cancel.clone(), rx, out: out.clone() };
-    let add = IpcRequest::AddEdited { path: out.to_string_lossy().into_owned(), source_id: e.clip.id, title };
+    let add = Request::AddEdited { path: out.to_string_lossy().into_owned(), source_id: e.clip.id, title };
     let (project, ctx) = (e.h.now().clone(), ctx.clone());
     // The same format as the clip, so it plays wherever that does. Very wide
     // pictures do not fit into H.264.

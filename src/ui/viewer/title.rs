@@ -1,5 +1,6 @@
 //! The clip's name, edited where it stands.
 
+use rewarp::ipc::ClipChange;
 use super::*;
 use crate::ui::clean::widgets;
 use rewarp::library::is_auto_title;
@@ -45,7 +46,7 @@ fn edit(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, line: Rect) {
     } else if enter || (!first && (field.lost_focus() || field.clicked_elsewhere())) {
         state.rename_editing = false;
         if let Some(title) = new_title(f.clip, &state.rename_buf) {
-            state.dispatch_ipc(IpcRequest::RenameClip { id: f.clip.id, title }, f.now_secs);
+            state.dispatch_ipc(Request::Clip { id: f.clip.id, change: ClipChange::Title(title) }, f.now_secs);
         }
     }
 }

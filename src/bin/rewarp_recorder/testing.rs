@@ -101,7 +101,7 @@ impl TestCore {
     }
 
     pub(crate) fn events(&self) -> Vec<String> {
-        self.hold().snapshot().recent_events.into_iter().map(|e| e.message).collect()
+        self.hold().snapshot().recorder.events.into_iter().map(|e| e.message).collect()
     }
 
     pub(crate) fn wait_for_saves(&self) {

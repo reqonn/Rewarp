@@ -5,6 +5,7 @@
 mod choices;
 mod clip_length;
 mod encoder_load;
+mod former;
 mod load;
 mod normalize;
 mod parse;
@@ -20,7 +21,9 @@ pub use clip_length::ClipLength;
 pub use encoder_load::fits_encode_budget;
 pub use normalize::normalize_loaded_config;
 pub use settings::{
-    AppConfig, GameProfile, TrashedFolder, TrashedSubfolder, DEFAULT_DISCORD_APP_ID,
+    AppConfig, AppSettings, AutoClipSettings, EncoderSpeed, GameProfile, GameSettings, Hotkeys, LibrarySettings,
+    MicSettings, ProgramSound, ReplaySettings, SharingSettings, SoundSettings, TrashedFolder, TrashedSubfolder,
+    VideoSettings, WindowSettings, DEFAULT_DISCORD_APP_ID,
 };
 pub use video::{
     ContainerFormat, EncoderPreference, FrameRate, RateControl, Resolution, SharpenLevel,

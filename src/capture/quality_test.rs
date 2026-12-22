@@ -66,7 +66,7 @@ fn encoder_listens() {
             ("av1 now", VideoCodec::Av1, 20),
         ];
         for (name, codec, qp) in runs {
-            let cfg = AppConfig { codec: *codec, cqp_qp: *qp, rate_control: RateControl::Cqp, fps: crate::config::FrameRate::Fps60, ..AppConfig::default() };
+            let cfg = AppConfig { video: crate::config::VideoSettings { codec: *codec, quality: *qp, rate_control: RateControl::Cqp, fps: crate::config::FrameRate::Fps60, ..Default::default() }, ..AppConfig::default() };
             let wanted = Wanted { width: 1920, height: 1080, cfg: &cfg, vendor_id: gpu::vendor_of(&device), eco: false };
             let Some(enc) = HardwareEncoder::open(&wanted, &hw, &manager) else { continue };
             let api: ICodecAPI = enc.mft.cast().unwrap();

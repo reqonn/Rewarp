@@ -58,7 +58,7 @@ fn shoot(core: &Core) -> Result<String, String> {
         let c = hold(core);
         let game = c.recorded_game();
         let hwnd = c.active_hwnd.filter(|_| game.is_some());
-        let dir = Path::new(&c.config.clips_folder).join("Screenshots");
+        let dir = Path::new(&c.config.library.folder).join("Screenshots");
         (game.unwrap_or(DESKTOP).to_owned(), hwnd, dir, c.capture_active)
     };
     let frame = match capturing.then(ask_capture).flatten() {
@@ -120,7 +120,7 @@ mod tests {
         assert!(name.starts_with("Quake 20") && name.ends_with(".png"));
         assert!(core.clips_folder().join("Screenshots").join(&name).exists());
         assert_eq!(core.events()[0], format!("Screenshot saved: {name}"));
-        let shown = core.hold().snapshot().last_screenshot_path.unwrap();
+        let shown = core.hold().snapshot().news.screenshot.unwrap();
         assert!(shown.ends_with(&name));
         assert!(hold(&SCREENSHOT_PENDING).is_none());
     }

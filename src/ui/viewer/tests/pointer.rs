@@ -120,7 +120,7 @@ fn saving_sends_the_edit_and_closes() {
     v.click(v.find("Save as new clip").expect("save button"));
     assert_eq!(v.open_id(), None);
     let sent = v.state.sent();
-    let [IpcRequest::TrimClip(edit)] = sent.as_slice() else { panic!("{sent:?}") };
+    let [Request::SaveEdit(edit)] = sent.as_slice() else { panic!("{sent:?}") };
     assert_eq!((edit.id, edit.start_secs, edit.end_secs, edit.overwrite), (2, 3.0, 15.0, false));
     assert_eq!((&edit.muted_audio_tracks, &edit.track_volumes), (&vec![1, 5], &vec![(1, 0.0), (5, 0.0)]));
 }
@@ -171,7 +171,7 @@ fn the_controls_hide_with_the_cursor_and_the_viewer_rests() {
 fn the_backdrop_is_asked_for_once_and_waits_shortly() {
     let mut v = Viewer::new();
     v.state.close_clip_modal();
-    v.state.snapshot.config.eco_mode = rewarp::config::EcoMode::Off;
+    v.state.snapshot.config.video.eco = rewarp::config::EcoMode::Off;
     v.state.open_clip_modal_with_ctx(&v.ctx, &clip(1), v.now);
     v.frame(vec![]);
     let commands = |v: &Viewer| v.out.viewport_output.values().next().unwrap().commands.clone();
@@ -189,7 +189,7 @@ fn the_backdrop_is_asked_for_once_and_waits_shortly() {
 fn neighbours_keep_to_the_list_one_came_from() {
     let mut v = Viewer::new();
     let state = &mut v.state;
-    state.snapshot.clips.push(clip(4));
+    state.snapshot.library.clips.push(clip(4));
     let of = |s: &mut RewarpUiState, id, trashed| neighbours::neighbours(s, id, trashed);
     assert_eq!(of(state, 2, false), (Some(1), Some(3)));
     assert_eq!(of(state, 1, false), (None, Some(2)));
@@ -198,9 +198,9 @@ fn neighbours_keep_to_the_list_one_came_from() {
     assert_eq!(of(state, 2, false), (Some(4), Some(1)));
     // Not in the list: the whole library. Deleted ones are skipped.
     assert_eq!(of(state, 3, false), (Some(2), Some(4)));
-    state.snapshot.clips.retain(|c| c.id != 1);
+    state.snapshot.library.clips.retain(|c| c.id != 1);
     assert_eq!(of(state, 2, false), (Some(4), None));
-    state.snapshot.trashed_clips = vec![clip(8), clip(9)];
+    state.snapshot.library.trash = vec![clip(8), clip(9)];
     state.clean.view = crate::ui::clean::LibraryView::Trash;
     state.clips_rev += 1;
     assert_eq!(of(state, 9, true), (Some(8), None));
@@ -231,7 +231,7 @@ fn fullscreen_arrows_take_their_own_clicks() {
 fn an_upright_clip_keeps_its_controls_inside_the_picture() {
     let mut v = Viewer::new();
     let tall = ClipRecord { width: 1080, height: 1920, ..clip(3) };
-    v.state.snapshot.clips[2] = tall;
+    v.state.snapshot.library.clips[2] = tall;
     v.state.clips_rev += 1;
     v.key(Key::ArrowRight);
     v.key(Key::Space);

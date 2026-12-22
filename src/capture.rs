@@ -120,13 +120,13 @@ impl GpuCapturePipeline {
         let monitor = chosen_monitor(cfg, source.window);
         let hdr = surface::is_hdr(&device, monitor);
         // SAFETY: `device` was made just above.
-        let sources = unsafe { Sources::open(&device, source.window, monitor, cfg.show_cursor, hdr) };
+        let sources = unsafe { Sources::open(&device, source.window, monitor, cfg.video.pointer, hdr) };
 
-        let native = cfg.resolution.is_native();
-        let preset = cfg.resolution.resolved_dimensions((1920, 1080));
+        let native = cfg.video.resolution.is_native();
+        let preset = cfg.video.resolution.resolved_dimensions((1920, 1080));
         let from = source_size(native, &source, sources.size(), preset);
         let (width, height) = video_size(native, source.upscale, preset, even(from));
-        let fps = cfg.fps.as_u32().max(1);
+        let fps = cfg.video.fps.as_u32().max(1);
         let name = sources.name();
         let (window, (in_w, in_h)) = (source.window, even(from));
         crate::log::info(
@@ -139,7 +139,7 @@ impl GpuCapturePipeline {
         // SAFETY: `manager` belongs to the device the pictures are on.
         let encoder = unsafe { HardwareEncoder::open(&wanted, hw, &manager) };
         let active_codec =
-            encoder.as_ref().map_or_else(|| choose_supported_codec(cfg.codec, hw), |e| e.codec);
+            encoder.as_ref().map_or_else(|| choose_supported_codec(cfg.video.codec, hw), |e| e.codec);
 
         let scaling = Scaling {
             from,
@@ -148,13 +148,13 @@ impl GpuCapturePipeline {
             nv12: encoder.as_ref().is_some_and(|e| e.nv12),
             full_range: encoder.as_ref().is_some_and(|e| e.full_range),
         };
-        let sharpen = if eco { 0.0 } else { cfg.capture_sharpen.strength() };
+        let sharpen = if eco { 0.0 } else { cfg.video.sharpen.strength() };
         let mut stage = Stage::new(device, context, scaling, sharpen);
         let encoder = encoder.filter(|_| stage.open_pool());
         let quality = Quality {
-            constant: cfg.rate_control == RateControl::Cqp,
+            constant: cfg.video.rate_control == RateControl::Cqp,
             qp: base_qp(cfg),
-            cap_bps: scaled_cqp_cap_bps(width, height, fps, cfg.bitrate_mbps),
+            cap_bps: scaled_cqp_cap_bps(width, height, fps, cfg.video.mbps),
             fps,
         };
         Some(Self {
@@ -250,7 +250,7 @@ impl GpuCapturePipeline {
 fn chosen_monitor(cfg: &AppConfig, window: Option<isize>) -> Option<HMONITOR> {
     match window {
         Some(hwnd) => monitor_for_hwnd(hwnd),
-        None => crate::win_ffi::find_monitor(&cfg.desktop_monitor).map(|m| HMONITOR(m.handle as *mut _)),
+        None => crate::win_ffi::find_monitor(&cfg.video.screen).map(|m| HMONITOR(m.handle as *mut _)),
     }
 }
 

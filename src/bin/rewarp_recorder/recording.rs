@@ -63,7 +63,7 @@ pub(super) fn toggle_recording(core: &Core) -> Result<String, String> {
     if c.shutting_down {
         return Err(CLOSING.into());
     }
-    let secs = c.config.record_countdown_secs.min(MAX_COUNTDOWN_SECS);
+    let secs = c.config.replay.countdown_secs.min(MAX_COUNTDOWN_SECS);
     if secs == 0 {
         c.phase = Phase::Starting;
         drop(c);
@@ -174,21 +174,21 @@ impl DaemonCore {
     fn plan_recording(&mut self) -> Plan {
         let live = self.live_config();
         let (width, height) = match self.capture_dims {
-            (0, _) | (_, 0) => live.resolution.dimensions().unwrap_or((1920, 1080)),
+            (0, _) | (_, 0) => live.video.resolution.dimensions().unwrap_or((1920, 1080)),
             captured => captured,
         };
         Plan {
             target: self.source_name().unwrap_or(DESKTOP).to_owned(),
             desktop_for_recording: !self.has_capture_source(),
-            clips_folder: PathBuf::from(&self.config.clips_folder),
+            clips_folder: PathBuf::from(&self.config.library.folder),
             format: StreamFormat {
                 width,
                 height,
-                fps: live.fps.as_u32(),
-                codec: self.capture_codec.unwrap_or(live.codec),
+                fps: live.video.fps.as_u32(),
+                codec: self.capture_codec.unwrap_or(live.video.codec),
             },
-            container: live.container,
-            separate_audio: live.separate_audio_tracks,
+            container: live.video.container,
+            separate_audio: live.sound.separate_tracks,
         }
     }
 
@@ -328,23 +328,23 @@ mod tests {
         assert!(FORCE_IDR_REQUEST.swap(false, Ordering::AcqRel));
         assert_eq!(core.hold().phase, Phase::Idle);
         let snapshot = core.hold().snapshot();
-        assert!(snapshot.recording_active);
-        assert_eq!(snapshot.recording_target_name.as_deref(), Some("Quake"));
+        assert!(snapshot.recording.on);
+        assert_eq!(snapshot.recording.target.as_deref(), Some("Quake"));
 
         // The user may change the format and the folder meanwhile.
         record_secs(&core, 1080, 0, 5);
         record_secs(&core, 720, 5, 3);
         let folder = core.clips_folder();
-        core.hold().config.clips_folder =
+        core.hold().config.library.folder =
             folder.with_file_name("elsewhere").to_string_lossy().into_owned();
 
         assert_eq!(toggle_recording(&core.arc()).unwrap(), "Stopping recording...");
         core.wait_for_saves();
         let snapshot = core.hold().snapshot();
-        assert!(!snapshot.recording_active && snapshot.recording_target_name.is_none());
-        assert_eq!(snapshot.clips.len(), 2);
-        assert!(snapshot.clips.iter().all(|c| Path::new(&c.file_path).starts_with(folder.join("Quake"))));
-        assert!(snapshot.clips[0].title.starts_with("Quake Recording "));
+        assert!(!snapshot.recording.on && snapshot.recording.target.is_none());
+        assert_eq!(snapshot.library.clips.len(), 2);
+        assert!(snapshot.library.clips.iter().all(|c| Path::new(&c.file_path).starts_with(folder.join("Quake"))));
+        assert!(snapshot.library.clips[0].title.starts_with("Quake Recording "));
         assert_eq!(fs::read_dir(spool_dir(&folder)).unwrap().count(), 0);
         assert!(core.events()[0].starts_with("Recording saved: Quake Recording "));
     }
@@ -372,7 +372,7 @@ mod tests {
     fn a_countdown_can_be_cancelled() {
         let _turn = one_at_a_time();
         let core = TestCore::new();
-        core.hold().config.record_countdown_secs = 99;
+        core.hold().config.replay.countdown_secs = 99;
         assert_eq!(toggle_recording(&core.arc()).unwrap(), "Recording starts in 10s");
         assert!(core.hold().recording_wanted() && !core.hold().is_recording());
         assert_eq!(toggle_recording(&core.arc()).unwrap(), "Countdown cancelled");
@@ -384,7 +384,7 @@ mod tests {
     fn a_countdown_ends_in_one_recording() {
         let _turn = one_at_a_time();
         let core = TestCore::new();
-        core.hold().config.record_countdown_secs = 2;
+        core.hold().config.replay.countdown_secs = 2;
         toggle_recording(&core.arc()).unwrap();
         for _ in 0..500 {
             if core.hold().is_recording() {
@@ -433,7 +433,7 @@ mod tests {
         assert!(core.hold().is_recording());
         toggle_recording(&core.arc()).unwrap();
         core.wait_for_saves();
-        assert_eq!(core.hold().snapshot().clips.len(), 1);
+        assert_eq!(core.hold().snapshot().library.clips.len(), 1);
     }
 
     #[test]

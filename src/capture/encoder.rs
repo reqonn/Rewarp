@@ -27,11 +27,11 @@ pub(super) struct Wanted<'a> {
 
 impl Wanted<'_> {
     fn fps(&self) -> u32 {
-        self.cfg.fps.as_u32()
+        self.cfg.video.fps.as_u32()
     }
 
     fn by_quality(&self) -> bool {
-        self.cfg.rate_control == RateControl::Cqp
+        self.cfg.video.rate_control == RateControl::Cqp
     }
 
     fn vendor(&self) -> GpuVendor {
@@ -41,9 +41,9 @@ impl Wanted<'_> {
     /// The most bits per second it may use, or with a fixed rate, what it uses.
     fn bits_per_sec(&self) -> u32 {
         if self.by_quality() {
-            scaled_cqp_cap_bps(self.width, self.height, self.fps(), self.cfg.bitrate_mbps)
+            scaled_cqp_cap_bps(self.width, self.height, self.fps(), self.cfg.video.mbps)
         } else {
-            self.cfg.bitrate_mbps.clamp(5, 150) * 1_000_000
+            self.cfg.video.mbps.clamp(5, 150) * 1_000_000
         }
     }
 }
@@ -51,7 +51,7 @@ impl Wanted<'_> {
 impl HardwareEncoder {
     /// Opens the chosen format, or H.264 if that does not work.
     pub(super) unsafe fn open(wanted: &Wanted, hw: &HardwareInfo, gpu: &IMFDXGIDeviceManager) -> Option<Self> {
-        let first = choose_supported_codec(wanted.cfg.codec, hw);
+        let first = choose_supported_codec(wanted.cfg.video.codec, hw);
         let codecs = [first, VideoCodec::H264];
         let found = codecs[..if first == VideoCodec::H264 { 1 } else { 2 }].iter().find_map(|codec| {
             let opened = open_encoder(*codec, wanted, gpu);
@@ -85,7 +85,7 @@ pub(super) fn choose_supported_codec(requested: VideoCodec, hw: &HardwareInfo) -
 /// The encoder of the graphics card's maker (or the chosen one), else any
 /// other on the same card. With its name.
 unsafe fn find_encoder(format: GUID, wanted: &Wanted) -> Option<(IMFTransform, String)> {
-    let maker = match wanted.cfg.encoder_preference {
+    let maker = match wanted.cfg.video.encoder {
         EncoderPreference::Auto => wanted.vendor(),
         EncoderPreference::Nvenc => GpuVendor::Nvidia,
         EncoderPreference::Amf => GpuVendor::Amd,
@@ -272,7 +272,7 @@ pub(super) unsafe fn set_qp(api: &ICodecAPI, qp: u32) {
 /// The encoder's quality setting. Two better than chosen: hardware encoders
 /// look worse than the number suggests.
 pub(super) fn base_qp(cfg: &AppConfig) -> u32 {
-    cfg.cqp_qp.saturating_sub(2).clamp(12, 32)
+    cfg.video.quality.saturating_sub(2).clamp(12, 32)
 }
 
 /// 100 is the best picture, 0 the least work. At high frame rates the work

@@ -170,6 +170,6 @@ fn go_to(state: &mut RewarpUiState, step: usize) {
 fn finish(state: &mut RewarpUiState, now_secs: f64) {
     go_to(state, 0);
     state.force_onboarding_preview = false;
-    state.snapshot.config.onboarding_completed = true;
+    state.snapshot.config.app.welcomed = true;
     state.push_config_update(now_secs);
 }

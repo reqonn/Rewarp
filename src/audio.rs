@@ -173,7 +173,7 @@ impl AudioCaptureManager {
         self.update_game(cfg, &scans, plan.game);
         self.voice.update(&plan.voice);
         self.music.update(&plan.music);
-        self.microphone.update(&cfg.mic_device, cfg.mic_enabled);
+        self.microphone.update(&cfg.sound.mic.device, cfg.sound.mic.on);
         self.last_scan = Some(Instant::now());
         lost
     }
@@ -197,12 +197,12 @@ impl AudioCaptureManager {
 
     /// All sound since the last call, at most one packet for each track.
     pub fn read(&mut self, cfg: &AppConfig, now: i64) -> Vec<EncodedPacket> {
-        let game = self.game.read(cfg.game_audio_volume.min(100), now);
+        let game = self.game.read(cfg.sound.output_volume.min(100), now);
         if !self.heard {
             self.heard = game.as_ref().is_some_and(|packet| packet.data.read().is_ok_and(|pcm| has_sound(&pcm)));
         }
-        let voice = self.voice.track.read(cfg.voice_audio_volume.min(100), now);
-        let music = self.music.track.read(cfg.music_audio_volume.min(100), now);
+        let voice = self.voice.track.read(cfg.sound.voice.volume.min(100), now);
+        let music = self.music.track.read(cfg.sound.music.volume.min(100), now);
         let microphone = self.microphone.read(cfg, now);
         [game, voice, music, microphone]
             .into_iter()
@@ -275,7 +275,7 @@ impl AudioCaptureManager {
     /// program cannot be left out; a missing device is simply tried again.
     fn record_mix(&mut self, route: &GameRoute, cfg: &AppConfig, reopen: bool) -> bool {
         let device = match route {
-            GameRoute::Everything => devices::wanted(Way::Out, &cfg.game_audio_device),
+            GameRoute::Everything => devices::wanted(Way::Out, &cfg.sound.output),
             _ => None,
         };
         if self.game.lost() {
@@ -309,7 +309,7 @@ impl AudioCaptureManager {
         let Some(route) = &self.bound_route else {
             return Fix::None;
         };
-        if self.game.streams.is_empty() || self.game.lost() || cfg.game_audio_volume == 0 {
+        if self.game.streams.is_empty() || self.game.lost() || cfg.sound.output_volume == 0 {
             self.listening_since = None;
             self.heard = false;
             return Fix::None;
@@ -481,11 +481,11 @@ impl Microphone {
     }
 
     fn read(&mut self, cfg: &AppConfig, now: i64) -> Option<EncodedPacket> {
-        let gain = cfg.mic_volume.min(100) as f32 / 100.0;
+        let gain = cfg.sound.mic.volume.min(100) as f32 / 100.0;
         let raw = self.stream.as_mut()?.read(gain);
         let pcm = self
             .effects
-            .process(raw, cfg.mic_noise_reduction, cfg.mic_push_to_talk);
+            .process(raw, cfg.sound.mic.noise_reduction, cfg.sound.mic.push_to_talk);
         if self.effects.is_off() {
             // The time while it is off must not be filled in later.
             self.clock.restart();
@@ -511,31 +511,31 @@ struct Settings {
 impl Settings {
     fn of(cfg: &AppConfig) -> Self {
         Self {
-            game_device: cfg.game_audio_device.clone(),
-            mic_device: cfg.mic_device.clone(),
-            mic_on: cfg.mic_enabled,
-            voice_app: cfg.voice_comms_app.clone(),
-            music_app: cfg.music_app.clone(),
-            excluded_apps: cfg.excluded_apps.clone(),
+            game_device: cfg.sound.output.clone(),
+            mic_device: cfg.sound.mic.device.clone(),
+            mic_on: cfg.sound.mic.on,
+            voice_app: cfg.sound.voice.app.clone(),
+            music_app: cfg.sound.music.app.clone(),
+            excluded_apps: cfg.sound.left_out.clone(),
             tracks: Self::tracks(cfg),
         }
     }
 
     fn matches(&self, cfg: &AppConfig) -> bool {
-        self.game_device == cfg.game_audio_device
-            && self.mic_device == cfg.mic_device
-            && self.mic_on == cfg.mic_enabled
-            && self.voice_app == cfg.voice_comms_app
-            && self.music_app == cfg.music_app
-            && self.excluded_apps == cfg.excluded_apps
+        self.game_device == cfg.sound.output
+            && self.mic_device == cfg.sound.mic.device
+            && self.mic_on == cfg.sound.mic.on
+            && self.voice_app == cfg.sound.voice.app
+            && self.music_app == cfg.sound.music.app
+            && self.excluded_apps == cfg.sound.left_out
             && self.tracks == Self::tracks(cfg)
     }
 
     fn tracks(cfg: &AppConfig) -> [bool; 3] {
         [
-            cfg.separate_audio_tracks,
-            cfg.voice_track_enabled,
-            cfg.music_track_enabled,
+            cfg.sound.separate_tracks,
+            cfg.sound.voice.on,
+            cfg.sound.music.on,
         ]
     }
 }

@@ -21,7 +21,7 @@ pub(super) fn render_video(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFra
 
 /// Where a picture of this size goes.
 pub(super) fn fit(state: &RewarpUiState, area: Rect, [w, h]: [usize; 2], ppp: f32) -> Rect {
-    fit_picture(area, w, h, ppp, state.snapshot.config.stretch_clips_16_9)
+    fit_picture(area, w, h, ppp, state.snapshot.config.video.fill_wide)
 }
 
 /// Draws what there is to show: the newest picture, the thumbnail until then,

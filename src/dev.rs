@@ -136,7 +136,7 @@ impl DevOverrides {
     fn later(&mut self, ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
         if let Some(msg) = var("REWARP_DEV_TOAST") {
             if msg.starts_with("Clip deleted") {
-                state.snapshot.pending_undo_clip_id = Some(-1);
+                state.snapshot.library.undo = Some(-1);
             }
             state.status_banner = Some((msg, now));
         }
@@ -199,7 +199,7 @@ impl DevOverrides {
             state.clean.view = view;
         }
         if let Some(n) = self.clip {
-            let mut clips: Vec<_> = state.snapshot.clips.iter().collect();
+            let mut clips: Vec<_> = state.snapshot.library.clips.iter().collect();
             clips.sort_by_key(|c| std::cmp::Reverse(c.created_at_unix));
             if let Some(clip) = clips.get(n).map(|c| (*c).clone()) {
                 if self.editor {

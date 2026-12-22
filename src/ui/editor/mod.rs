@@ -555,13 +555,13 @@ fn show(state: &mut RewarpUiState, e: Editor) {
 /// Goes on with a project.
 pub(crate) fn open_project(ctx: &egui::Context, state: &mut RewarpUiState, id: &str) {
     let now = ctx.input(|i| i.time);
-    let path_of = |clip: i64| state.snapshot.clips.iter().find(|c| c.id == clip).map(|c| c.file_path.clone());
+    let path_of = |clip: i64| state.snapshot.library.clips.iter().find(|c| c.id == clip).map(|c| c.file_path.clone());
     let Some(f) = drafts::load(id, path_of) else {
         state.status_banner = Some(("This project's files could not be found".to_owned(), now));
         return;
     };
     let first = f.edit.media.first().map(|m| m.path.clone()).unwrap_or_default();
-    let clip = state.snapshot.clips.iter().find(|c| c.file_path == first).cloned().or(f.clip);
+    let clip = state.snapshot.library.clips.iter().find(|c| c.file_path == first).cloned().or(f.clip);
     let clip = clip.unwrap_or_else(|| stand_in(&f.edit.media[0]));
     // With parts missing it goes on as another project. The one on disk stays
     // whole, for when the files are back.

@@ -42,19 +42,7 @@ fn names_with(dir: &Path, part: &str) -> Vec<String> {
 }
 
 fn full_settings(dir: &Path) -> AppConfig {
-    AppConfig {
-        clips_folder: dir.join("clips").to_string_lossy().into_owned(),
-        clip_length: ClipLength::Custom(90),
-        window_x: Some(-8),
-        last_tab: Some("Library".into()),
-        game_profiles: vec![GameProfile {
-            game: "Ελλάδα \"2\"".into(),
-            clip_length: Some(ClipLength::Custom(45)),
-            resolution: Some(Resolution::Native),
-            fps: None,
-            post_buffer: Some(5),
-        }],
-        trashed_folders: vec![TrashedFolder {
+    AppConfig { library: crate::config::LibrarySettings { folder: dir.join("clips").to_string_lossy().into_owned(), trashed: vec![TrashedFolder {
             name: "Old".into(),
             clip_ids: vec![1, 2],
             deleted_at_unix: 1_766_400_000,
@@ -63,9 +51,13 @@ fn full_settings(dir: &Path) -> AppConfig {
                 clip_ids: vec![3],
             }],
             with_clips: true,
-        }],
-        ..Default::default()
-    }
+        }], ..Default::default() }, replay: crate::config::ReplaySettings { length: ClipLength::Custom(90), ..Default::default() }, window: crate::config::WindowSettings { x: Some(-8), page: Some("Library".into()), ..Default::default() }, games: crate::config::GameSettings { profiles: vec![GameProfile {
+            game: "Ελλάδα \"2\"".into(),
+            clip_length: Some(ClipLength::Custom(45)),
+            resolution: Some(Resolution::Native),
+            fps: None,
+            post_buffer: Some(5),
+        }], ..Default::default() }, ..Default::default() }
 }
 
 #[test]
@@ -82,11 +74,11 @@ fn everything_comes_back_from_either_file() {
 #[test]
 fn the_main_file_wins() {
     let dir = TestDir::new("cfg-main");
-    put(&dir, MAIN_FILE, "\u{feff}mic_volume = 1");
-    for spare in [r#"{"mic_volume":2}"#, BROKEN] {
+    put(&dir, MAIN_FILE, "\u{feff}sound.mic.volume = 1");
+    for spare in [r#"{"sound":{"mic":{"volume":2}}}"#, BROKEN] {
         put(&dir, SPARE_FILE, spare);
         let (cfg, warning) = load_quietly(&dir);
-        assert_eq!((cfg.mic_volume, warning), (1, None));
+        assert_eq!((cfg.sound.mic.volume, warning), (1, None));
         fs::remove_file(dir.join(SPARE_FILE)).unwrap();
     }
 }
@@ -95,9 +87,9 @@ fn the_main_file_wins() {
 fn a_damaged_main_file_is_covered_by_the_spare() {
     let dir = TestDir::new("cfg-spare");
     put(&dir, MAIN_FILE, BROKEN);
-    put(&dir, SPARE_FILE, r#"{"mic_volume":2}"#);
+    put(&dir, SPARE_FILE, r#"{"sound":{"mic":{"volume":2}}}"#);
     let (cfg, warning) = load_quietly(&dir);
-    assert_eq!((cfg.mic_volume, warning), (2, None));
+    assert_eq!((cfg.sound.mic.volume, warning), (2, None));
     assert_eq!(text_of(&dir, MAIN_FILE), BROKEN);
 }
 
@@ -144,11 +136,11 @@ fn with_two_damaged_files_the_user_hears_about_the_main_one() {
 #[test]
 fn one_bad_value_does_not_touch_the_file() {
     let dir = TestDir::new("cfg-value");
-    let text = "fps = \"Fps240\"\nresolution = \"K4\"";
+    let text = "[video]\nfps = \"Fps240\"\nresolution = \"K4\"";
     put(&dir, MAIN_FILE, text);
     let (cfg, warning) = load_quietly(&dir);
     assert_eq!(
-        (cfg.fps, cfg.resolution),
+        (cfg.video.fps, cfg.video.resolution),
         (FrameRate::Fps60, Resolution::K4)
     );
     assert_eq!(warning, None);
@@ -159,20 +151,20 @@ fn one_bad_value_does_not_touch_the_file() {
 #[test]
 fn a_locked_main_file_is_covered_by_the_spare() {
     let dir = TestDir::new("cfg-lockspare");
-    put(&dir, MAIN_FILE, "mic_volume = 1");
-    put(&dir, SPARE_FILE, r#"{"mic_volume":2}"#);
+    put(&dir, MAIN_FILE, "sound.mic.volume = 1");
+    put(&dir, SPARE_FILE, r#"{"sound":{"mic":{"volume":2}}}"#);
     let held = lock(&dir, MAIN_FILE);
     let (cfg, warning) = load_quietly(&dir);
     drop(held);
-    assert_eq!((cfg.mic_volume, warning), (2, None));
-    assert_eq!(load_quietly(&dir).0.mic_volume, 1);
+    assert_eq!((cfg.sound.mic.volume, warning), (2, None));
+    assert_eq!(load_quietly(&dir).0.sound.mic.volume, 1);
 }
 
 #[test]
 fn locked_files_are_never_lost() {
     for (name, text) in [
-        (MAIN_FILE, "mic_volume = 1"),
-        (SPARE_FILE, r#"{"mic_volume":1}"#),
+        (MAIN_FILE, "sound.mic.volume = 1"),
+        (SPARE_FILE, r#"{"sound":{"mic":{"volume":1}}}"#),
     ] {
         let dir = TestDir::new("cfg-locked");
         put(&dir, name, text);
@@ -200,12 +192,12 @@ fn locked_files_are_never_lost() {
 fn a_locked_spare_also_protects_a_damaged_main_file() {
     let dir = TestDir::new("cfg-lockbad");
     put(&dir, MAIN_FILE, BROKEN);
-    put(&dir, SPARE_FILE, r#"{"mic_volume":1}"#);
+    put(&dir, SPARE_FILE, r#"{"sound":{"mic":{"volume":1}}}"#);
     let held = lock(&dir, SPARE_FILE);
     load_quietly(&dir);
     drop(held);
     assert_eq!(text_of(&dir, MAIN_FILE), BROKEN);
-    assert_eq!(load_quietly(&dir).0.mic_volume, 1);
+    assert_eq!(load_quietly(&dir).0.sound.mic.volume, 1);
 }
 
 /// The only test that uses the warning shared by the whole process.
@@ -234,4 +226,31 @@ fn the_first_warning_stays_even_after_a_panic() {
     assert!(panicked);
     slot.report("second".into());
     assert_eq!(slot.get().take().as_deref(), Some("first"));
+}
+
+#[test]
+fn settings_of_an_older_version_are_taken_over_once() {
+    let dir = TestDir::new("cfg-former");
+    let old = "mic_volume = 1\nfps = \"Fps30\"";
+    put(&dir, FORMER_FILE, old);
+    put(&dir, MAIN_FILE, BROKEN);
+    let (cfg, warning) = load_quietly(&dir);
+    assert_eq!((cfg.sound.mic.volume, cfg.video.fps), (1, FrameRate::Fps30));
+    assert!(warning.is_some() && names_with(&dir, ".bad.").len() == 1);
+    // From now on the new file counts, and the old one stays as it was.
+    put(&dir, MAIN_FILE, "sound.mic.volume = 2");
+    assert_eq!(load_quietly(&dir).0.sound.mic.volume, 2);
+    assert_eq!(text_of(&dir, FORMER_FILE), old);
+}
+
+#[test]
+fn old_settings_do_not_stand_in_for_locked_ones() {
+    let dir = TestDir::new("cfg-formerlock");
+    put(&dir, FORMER_FILE, "mic_volume = 1");
+    put(&dir, MAIN_FILE, "sound.mic.volume = 2");
+    let held = lock(&dir, MAIN_FILE);
+    let (cfg, warning) = load_quietly(&dir);
+    drop(held);
+    assert_eq!((cfg, warning.is_some()), (AppConfig::default(), true));
+    assert_eq!(load_quietly(&dir).0.sound.mic.volume, 2);
 }

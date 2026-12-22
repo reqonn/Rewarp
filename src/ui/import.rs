@@ -9,7 +9,7 @@ use super::tr_ui;
 use crate::state::RewarpUiState;
 use add_folder::{AddFolder, Added};
 use eframe::egui::{self, pos2, vec2, Align, Align2, Id, Layout, RichText, Sense, Ui};
-use rewarp::ipc::IpcRequest;
+use rewarp::ipc::Request;
 use rewarp::library::ExternalClipSource;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{modal, Button, Toggle};
@@ -45,7 +45,7 @@ pub fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
         Action::Import => {
             let folders = ticked(state).map(|s| s.folder.to_string_lossy().into_owned()).collect();
             let move_files = state.external_move_files;
-            state.send_async(IpcRequest::ImportExternalClips { folders, move_files });
+            state.send_async(Request::Import { folders, move_files });
             state.show_import_modal = false;
         }
         Action::Cancel => state.show_import_modal = false,

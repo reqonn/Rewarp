@@ -30,12 +30,12 @@ const ACTIONS: [Action; 6] =
 impl Action {
     fn combo(self, cfg: &AppConfig) -> &str {
         match self {
-            Self::SaveClip => &cfg.hotkey_save_clip,
-            Self::Microphone => &cfg.hotkey_toggle_mic,
-            Self::Bookmark => &cfg.hotkey_add_bookmark,
-            Self::Record => &cfg.hotkey_toggle_recording,
-            Self::Replay => &cfg.hotkey_toggle_replay,
-            Self::Screenshot => &cfg.hotkey_screenshot,
+            Self::SaveClip => &cfg.keys.save_clip,
+            Self::Microphone => &cfg.keys.mic,
+            Self::Bookmark => &cfg.keys.bookmark,
+            Self::Record => &cfg.keys.record,
+            Self::Replay => &cfg.keys.replay,
+            Self::Screenshot => &cfg.keys.screenshot,
         }
     }
 
@@ -86,7 +86,7 @@ pub(super) unsafe fn unregister_all_hotkeys(hwnd: HWND) {
 
 pub(super) unsafe fn register_all_hotkeys(hwnd: HWND, cfg: &AppConfig) {
     unregister_all_hotkeys(hwnd);
-    let talk = parse_hotkey_combo(&cfg.hotkey_push_to_talk).filter(|_| cfg.mic_push_to_talk);
+    let talk = parse_hotkey_combo(&cfg.keys.talk).filter(|_| cfg.sound.mic.push_to_talk);
     PTT_VK.store(talk.map_or(0, |(_, vk)| vk), Ordering::Relaxed);
     PTT_MODS.store(talk.map_or(0, |(mods, _)| mods), Ordering::Relaxed);
     // Without a key the microphone stays open rather than silent for good.
@@ -199,7 +199,7 @@ fn run(action: Action, core: &'static Arc<Mutex<DaemonCore>>, at: i64) {
             }
         }
         Action::Microphone => with_core(&|g| {
-            let on = !g.config.mic_enabled;
+            let on = !g.config.sound.mic.on;
             g.set_microphone(on);
             g.push_event(if on { "Microphone unmuted" } else { "Microphone muted" });
         }),
@@ -211,7 +211,7 @@ fn run(action: Action, core: &'static Arc<Mutex<DaemonCore>>, at: i64) {
         // Runs on its own worker; the result lands in recent_events.
         Action::Screenshot => drop(take_screenshot(core)),
         Action::Replay => {
-            with_core(&|g| g.set_replay(!g.config.replay_on));
+            with_core(&|g| g.set_replay(!g.config.replay.on));
             play(Chime::Clip);
         }
     }
@@ -330,17 +330,17 @@ mod tests {
 
     #[test]
     fn a_key_another_program_holds_is_reported_until_it_is_free() {
-        let mut cfg = AppConfig { hotkey_save_clip: "Ctrl+Alt+Shift+F23".to_owned(), ..Default::default() };
+        let mut cfg = AppConfig { keys: rewarp::config::Hotkeys { save_clip: "Ctrl+Alt+Shift+F23".to_owned(), ..Default::default() }, ..Default::default() };
         for other in [
-            &mut cfg.hotkey_toggle_mic,
-            &mut cfg.hotkey_add_bookmark,
-            &mut cfg.hotkey_toggle_recording,
-            &mut cfg.hotkey_toggle_replay,
-            &mut cfg.hotkey_screenshot,
+            &mut cfg.keys.mic,
+            &mut cfg.keys.bookmark,
+            &mut cfg.keys.record,
+            &mut cfg.keys.replay,
+            &mut cfg.keys.screenshot,
         ] {
             *other = "None".to_owned();
         }
-        let (mods, vk) = parse_hotkey_combo(&cfg.hotkey_save_clip).unwrap();
+        let (mods, vk) = parse_hotkey_combo(&cfg.keys.save_clip).unwrap();
         let (release, wait) = std::sync::mpsc::channel::<()>();
         let (ready, held) = std::sync::mpsc::channel();
         let other = thread::spawn(move || unsafe {
@@ -352,7 +352,7 @@ mod tests {
         held.recv().unwrap();
         unsafe {
             register_all_hotkeys(HWND::default(), &cfg);
-            assert_eq!(taken_hotkeys(), [cfg.hotkey_save_clip.clone()]);
+            assert_eq!(taken_hotkeys(), [cfg.keys.save_clip.clone()]);
             retry_taken_hotkeys(HWND::default(), &cfg);
             assert_eq!(taken_hotkeys().len(), 1, "still held");
             release.send(()).unwrap();

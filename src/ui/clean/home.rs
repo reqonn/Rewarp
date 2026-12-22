@@ -4,7 +4,7 @@
 //! scrolls.
 
 use egui::{Align, Align2, Color32, CursorIcon, FontId, Id, Layout, Pos2, Rect, RichText, Rounding, Sense, Ui, Vec2};
-use rewarp::ipc::IpcRequest;
+use rewarp::ipc::Request;
 use rewarp::library::ClipRecord;
 use rewarp::ui_kit::theme::{color, radius, semibold, space, text};
 use rewarp::ui_kit::{icons, Button, Toggle};
@@ -55,7 +55,7 @@ fn content(ui: &mut Ui, state: &mut RewarpUiState, page: Rect, (left, right): (f
     status_cards(ui, state, cards, now_secs);
 
     let recent = library::recent_clips(state);
-    let clips: Vec<ClipRecord> = recent.iter().take(1 + ROW).filter_map(|&i| state.snapshot.clips.get(i)).cloned().collect();
+    let clips: Vec<ClipRecord> = recent.iter().take(1 + ROW).filter_map(|&i| state.snapshot.library.clips.get(i)).cloned().collect();
     let Some((first, rest)) = clips.split_first() else {
         empty_hero(ui, state, Rect::from_min_max(Pos2::new(left, page.top()), Pos2::new(right, cards.top())));
         return;
@@ -145,9 +145,9 @@ fn card_control(ui: &mut Ui, cell: Rect, width: f32) -> Ui {
 }
 
 fn replay_card(ui: &mut Ui, state: &mut RewarpUiState, cell: Rect, now_secs: f64) {
-    let on = state.snapshot.replay_on;
+    let on = state.snapshot.capture.wanted;
     let line = if on {
-        format!("{} {}", tr_ui("Keeping the last"), tr_ui(state.snapshot.config.clip_length.settings_label()))
+        format!("{} {}", tr_ui("Keeping the last"), tr_ui(state.snapshot.config.replay.length.settings_label()))
     } else {
         tr_ui("Off").to_owned()
     };
@@ -155,7 +155,7 @@ fn replay_card(ui: &mut Ui, state: &mut RewarpUiState, cell: Rect, now_secs: f64
     let mut c = card_control(ui, cell, 48.0);
     let mut v = on;
     if c.add(Toggle::new(&mut v, color::ACCENT_DEFAULT)).changed() {
-        state.dispatch_ipc(IpcRequest::SetReplay(v), now_secs);
+        state.dispatch_ipc(Request::Replay(v), now_secs);
     }
 }
 
@@ -188,7 +188,7 @@ fn most_played_card(ui: &mut Ui, state: &mut RewarpUiState, cell: Rect) {
 
 fn storage_card(ui: &mut Ui, state: &mut RewarpUiState, cell: Rect) {
     let used = state.used_storage_gb();
-    let cap = state.snapshot.config.max_storage_gb as f32;
+    let cap = state.snapshot.config.library.limit_gb as f32;
     let line = if cap > 0.0 {
         format!("{used:.1} GB {} {cap:.0} GB", tr_ui("of"))
     } else {
@@ -214,7 +214,7 @@ fn storage_card(ui: &mut Ui, state: &mut RewarpUiState, cell: Rect) {
 /// Total clips, with this week's count and time recorded underneath.
 fn clips_card(ui: &mut Ui, state: &RewarpUiState, cell: Rect) {
     let now = rewarp::win_ffi::unix_now_secs();
-    let clips = &state.snapshot.clips;
+    let clips = &state.snapshot.library.clips;
     let week = clips.iter().filter(|c| now - c.created_at_unix < 7 * 86_400).count();
     let mins = (clips.iter().map(|c| c.duration_secs).sum::<f32>() / 60.0).round() as u32;
     let time = if mins >= 60 { format!("{}h {}m", mins / 60, mins % 60) } else { format!("{mins}m") };
@@ -353,7 +353,7 @@ fn empty_hero(ui: &mut Ui, state: &mut RewarpUiState, rect: Rect) {
     icons::paint(p, rect.center() - Vec2::new(0.0, 44.0), icons::CLIPS, 36.0, color::TEXT_DIM);
     p.text(rect.center(), Align2::CENTER_CENTER, tr_ui("Your clips will show up here"), text::title(), color::TEXT);
     p.text(rect.center() + Vec2::new(0.0, 24.0), Align2::CENTER_CENTER, tr_ui("Play a game and press your clip key"), text::body(), color::TEXT_MUTED);
-    let combo = state.snapshot.config.hotkey_save_clip.clone();
+    let combo = state.snapshot.config.keys.save_clip.clone();
     let kw = widgets::keycap_width(ui, &combo);
     widgets::keycap(ui, Pos2::new(rect.center().x - kw / 2.0, rect.center().y + 60.0), &combo);
 }

@@ -65,16 +65,7 @@ impl Speed {
 
 /// Records the main screen for `time`; `None` if that gave nothing.
 fn measure(hw: &HardwareInfo, codec: VideoCodec, size: Resolution, time: i64) -> Option<Speed> {
-    let cfg = AppConfig {
-        codec,
-        resolution: size,
-        fps: FrameRate::Fps120,
-        encoder_preference: hw.native_encoder(),
-        rate_control: RateControl::Cqp,
-        cqp_qp: 22,
-        capture_sharpen: SharpenLevel::Off,
-        ..AppConfig::default()
-    };
+    let cfg = AppConfig { video: crate::config::VideoSettings { codec, resolution: size, fps: FrameRate::Fps120, encoder: hw.native_encoder(), rate_control: RateControl::Cqp, quality: 22, sharpen: SharpenLevel::Off, ..Default::default() }, ..AppConfig::default() };
     let source = Source { upscale: true, ..Source::default() };
     let mut pipeline = GpuCapturePipeline::open(&cfg, hw, source)?;
     let mut pacer = Pacer::new(pipeline.fps);

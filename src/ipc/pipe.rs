@@ -27,7 +27,7 @@ use windows::Win32::System::Pipes::{
 use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
-use super::{IpcRequest, IpcResponse};
+use super::{Request, Reply};
 use access::{is_trusted_program, own_folder, Access};
 
 const MAX_LINE: usize = 64 * 1024 * 1024;
@@ -50,7 +50,7 @@ const OPEN_PAUSE: Duration = Duration::from_millis(30);
 pub fn run_pipe_server(
     name: &str,
     stop: &AtomicBool,
-    answer: impl Fn(IpcRequest) -> IpcResponse + Sync,
+    answer: impl Fn(Request) -> Reply + Sync,
 ) {
     let own_folder = own_folder();
     let is_trusted = |pipe: &Pipe| {
@@ -63,9 +63,9 @@ pub fn run_pipe_server(
 /// Sends one request and waits for its answer.
 pub(super) fn ask(
     pipe_name: &str,
-    request: &IpcRequest,
+    request: &Request,
     at_most: Duration,
-) -> Result<IpcResponse, String> {
+) -> Result<Reply, String> {
     let pipe = Pipe::open(pipe_name).ok_or("The recorder is not running")?;
     let mut line = serde_json::to_vec(request).map_err(|_| "write ipc request failed")?;
     line.push(b'\n');
@@ -83,7 +83,7 @@ fn serve(
     name: &str,
     stop: &AtomicBool,
     is_trusted: impl Fn(&Pipe) -> bool + Sync,
-    answer: impl Fn(IpcRequest) -> IpcResponse + Sync,
+    answer: impl Fn(Request) -> Reply + Sync,
 ) {
     let Some(access) = Access::this_user_only() else {
         return;
@@ -128,12 +128,12 @@ fn serve(
     });
 }
 
-fn talk(pipe: &Pipe, stop: &AtomicBool, answer: &impl Fn(IpcRequest) -> IpcResponse) {
+fn talk(pipe: &Pipe, stop: &AtomicBool, answer: &impl Fn(Request) -> Reply) {
     let mut lines = LineReader::default();
     while let Some(line) = lines.next(pipe, REQUEST_WITHIN, Some(stop)) {
-        let response = match serde_json::from_slice::<IpcRequest>(&line) {
+        let response = match serde_json::from_slice::<Request>(&line) {
             Ok(request) => answer(request),
-            Err(e) => IpcResponse::err(format!("Invalid IPC JSON: {e}")),
+            Err(e) => Reply::err(format!("Invalid IPC JSON: {e}")),
         };
         drop(line);
         let Ok(mut bytes) = serde_json::to_vec(&response) else {
@@ -162,7 +162,7 @@ impl Connection<'_> {
         &self,
         is_trusted: &impl Fn(&Pipe) -> bool,
         stop: &AtomicBool,
-        answer: &impl Fn(IpcRequest) -> IpcResponse,
+        answer: &impl Fn(Request) -> Reply,
     ) {
         if is_trusted(&self.pipe) {
             talk(&self.pipe, stop, answer);
@@ -470,7 +470,7 @@ mod tests {
     /// Runs `client` against a server that trusts everyone, then stops it.
     fn with_server<T>(
         name: &str,
-        answer: impl Fn(IpcRequest) -> IpcResponse + Send + Sync,
+        answer: impl Fn(Request) -> Reply + Send + Sync,
         client: impl FnOnce(&str) -> T,
     ) -> T {
         struct StopAtEnd<'a>(&'a AtomicBool);
@@ -582,11 +582,11 @@ mod tests {
             scope.spawn(|| {
                 run_pipe_server(&name, &stop, |_| {
                     answered.store(true, Ordering::Relaxed);
-                    IpcResponse::err("answered".to_owned())
+                    Reply::err("answered".to_owned())
                 })
             });
             drop(open_soon(&name));
-            let result = ask(&name, &IpcRequest::GetSnapshot, Duration::from_secs(2));
+            let result = ask(&name, &Request::State, Duration::from_secs(2));
             stop.store(true, Ordering::Relaxed);
             assert!(result.is_err());
         });
@@ -595,11 +595,11 @@ mod tests {
 
     #[test]
     fn asks_and_answers() {
-        let answer = |_| IpcResponse::err("hello".to_owned());
+        let answer = |_| Reply::err("hello".to_owned());
         with_server("ask", answer, |name| {
             drop(open_soon(name));
             for _ in 0..20 {
-                let response = ask(name, &IpcRequest::GetSnapshot, SOON).unwrap();
+                let response = ask(name, &Request::State, SOON).unwrap();
                 let text = serde_json::to_string(&response).unwrap();
                 assert!(text.contains("hello"), "{text}");
             }
@@ -608,14 +608,14 @@ mod tests {
 
     #[test]
     fn broken_json_is_answered_and_the_connection_stays() {
-        let answer = |_| IpcResponse::err("fine".to_owned());
+        let answer = |_| Reply::err("fine".to_owned());
         with_server("broken", answer, |name| {
             let pipe = open_soon(name);
             let mut lines = LineReader::default();
             pipe.write_all(b"{nonsense\n", SOON).unwrap();
             let first = lines.next(&pipe, SOON, None).unwrap();
             assert!(String::from_utf8_lossy(&first).contains("Invalid IPC JSON: "));
-            let mut request = serde_json::to_vec(&IpcRequest::GetSnapshot).unwrap();
+            let mut request = serde_json::to_vec(&Request::State).unwrap();
             request.push(b'\n');
             pipe.write_all(&request, SOON).unwrap();
             let second = lines.next(&pipe, SOON, None).unwrap();
@@ -631,7 +631,7 @@ mod tests {
             |name| {
                 drop(open_soon(name));
                 for _ in 0..MAX_CONNECTIONS + 2 {
-                    assert!(ask(name, &IpcRequest::GetSnapshot, SOON).is_err());
+                    assert!(ask(name, &Request::State, SOON).is_err());
                 }
                 // Broken JSON never reaches the panicking part.
                 let pipe = open_soon(name);
@@ -643,7 +643,7 @@ mod tests {
 
     #[test]
     fn too_many_connections_are_closed() {
-        let answer = |_| IpcResponse::err("fine".to_owned());
+        let answer = |_| Reply::err("fine".to_owned());
         with_server("many", answer, |name| {
             let mut held = Vec::new();
             for _ in 0..MAX_CONNECTIONS {

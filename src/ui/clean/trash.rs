@@ -2,7 +2,7 @@
 //! deleting them for good (from a card, a menu or the open viewer).
 
 use egui::{Align, Align2, Color32, CursorIcon, Id, Layout, Pos2, Rect, RichText, Rounding, Sense, Ui, Vec2};
-use rewarp::ipc::IpcRequest;
+use rewarp::ipc::{ClipChange, Request};
 use rewarp::library::ClipRecord;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{icons, Button, ConfirmDialog, DialogOutcome};
@@ -22,12 +22,12 @@ pub enum Forever {
 
 pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
     let list = library::visible_clips(state);
-    let total = state.snapshot.trashed_clips.len();
+    let total = state.snapshot.library.trash.len();
     let now_unix = rewarp::win_ffi::unix_now_secs();
     let trashed_folders: Vec<rewarp::config::TrashedFolder> = state
         .snapshot
         .config
-        .trashed_folders
+        .library.trashed
         .iter()
         .filter(|t| now_unix - t.deleted_at_unix < state.snapshot.config.trash_retention_secs())
         .cloned()
@@ -97,15 +97,15 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
         {
             DialogOutcome::Confirmed => {
                 state.clean.confirm_empty_trash = false;
-                if !state.snapshot.config.trashed_folders.is_empty() {
-                    state.snapshot.config.trashed_folders.clear();
+                if !state.snapshot.config.library.trashed.is_empty() {
+                    state.snapshot.config.library.trashed.clear();
                     state.push_config_update(now_secs);
                     state.quiet_config_toast_until = now_secs + 3.0;
                 }
                 if total > 0 {
-                    state.snapshot.trashed_clips.clear();
+                    state.snapshot.library.trash.clear();
                     state.clips_rev = state.clips_rev.wrapping_add(1);
-                    state.dispatch_ipc(IpcRequest::EmptyTrash, now_secs);
+                    state.dispatch_ipc(Request::EmptyTrash, now_secs);
                 }
             }
             DialogOutcome::Cancelled => state.clean.confirm_empty_trash = false,
@@ -240,7 +240,7 @@ pub(in crate::ui) fn order(state: &mut RewarpUiState) -> Vec<i64> {
         return Vec::new();
     }
     let list = library::visible_clips(state);
-    list.iter().filter_map(|&i| state.snapshot.trashed_clips.get(i)).map(|c| c.id).collect()
+    list.iter().filter_map(|&i| state.snapshot.library.trash.get(i)).map(|c| c.id).collect()
 }
 
 /// Puts a deleted clip back in the library. The open viewer goes on to the
@@ -248,9 +248,9 @@ pub(in crate::ui) fn order(state: &mut RewarpUiState) -> Vec<i64> {
 pub(in crate::ui) fn restore(ctx: &egui::Context, state: &mut RewarpUiState, id: i64, now_secs: f64) {
     let next = neighbour(state, id);
     if let Some(clip) = take(state, id) {
-        state.snapshot.clips.push(clip);
+        state.snapshot.library.clips.push(clip);
     }
-    state.dispatch_ipc(IpcRequest::UndoDelete { id }, now_secs);
+    state.dispatch_ipc(Request::Clip { id, change: ClipChange::OutOfTrash }, now_secs);
     state.status_banner = Some((tr_ui("Clip restored").to_owned(), now_secs));
     move_on(ctx, state, id, next, now_secs);
 }
@@ -258,7 +258,7 @@ pub(in crate::ui) fn restore(ctx: &egui::Context, state: &mut RewarpUiState, id:
 /// Asks before something goes for good.
 pub(super) fn confirm(ctx: &egui::Context, state: &mut RewarpUiState, now_secs: f64) {
     let Some(what) = state.clean.forever.clone() else { return };
-    let with_clips = |name: &str| state.snapshot.config.trashed_folders.iter().any(|t| t.name == name && t.with_clips);
+    let with_clips = |name: &str| state.snapshot.config.library.trashed.iter().any(|t| t.name == name && t.with_clips);
     let (title, text) = match &what {
         Forever::Clip(_) => ("Delete this clip forever?", "It is removed from your PC. This can't be undone."),
         Forever::Folder(name) if with_clips(name) => ("Delete this folder forever?", "Its clips stay in the Trash."),
@@ -280,7 +280,7 @@ pub(super) fn confirm(ctx: &egui::Context, state: &mut RewarpUiState, now_secs: 
         Forever::Clip(id) => {
             let next = neighbour(state, id);
             take(state, id);
-            state.dispatch_ipc(IpcRequest::DeleteForever { id }, now_secs);
+            state.dispatch_ipc(Request::Clip { id, change: ClipChange::DeleteForever }, now_secs);
             move_on(ctx, state, id, next, now_secs);
         }
     }
@@ -290,16 +290,16 @@ pub(super) fn confirm(ctx: &egui::Context, state: &mut RewarpUiState, now_secs: 
 pub(super) fn restore_clips(state: &mut RewarpUiState, ids: &[i64], now_secs: f64) {
     for &id in ids {
         if let Some(clip) = take(state, id) {
-            state.snapshot.clips.push(clip);
-            state.dispatch_ipc(IpcRequest::UndoDelete { id }, now_secs);
+            state.snapshot.library.clips.push(clip);
+            state.dispatch_ipc(Request::Clip { id, change: ClipChange::OutOfTrash }, now_secs);
         }
     }
 }
 
 fn take(state: &mut RewarpUiState, id: i64) -> Option<ClipRecord> {
-    let pos = state.snapshot.trashed_clips.iter().position(|c| c.id == id)?;
+    let pos = state.snapshot.library.trash.iter().position(|c| c.id == id)?;
     state.clips_rev = state.clips_rev.wrapping_add(1);
-    Some(state.snapshot.trashed_clips.remove(pos))
+    Some(state.snapshot.library.trash.remove(pos))
 }
 
 fn neighbour(state: &mut RewarpUiState, id: i64) -> Option<i64> {
@@ -320,7 +320,7 @@ fn move_on(ctx: &egui::Context, state: &mut RewarpUiState, gone: i64, next: Opti
 /// Compact "Auto-delete after  [ - 5 days + ]" pill in the Trash header.
 fn trash_days_control(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
     const STEPS: [u32; 11] = [1, 2, 3, 4, 5, 6, 7, 10, 14, 21, 30];
-    let days = state.snapshot.config.trash_retention_days.clamp(1, 90);
+    let days = state.snapshot.config.library.trash_days.clamp(1, 90);
     let lbl = ui.painter().layout_no_wrap(tr_ui("Auto-delete after").to_owned(), text::body(), color::TEXT_MUTED);
     let w = 12.0 + lbl.size().x + 10.0 + 128.0 + 3.0;
     let (pill, _) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::hover());
@@ -337,7 +337,7 @@ fn trash_days_control(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
         }
     };
     if let Some(d) = widgets::stepper(ui, Id::new("clean_trash_days"), s, &label, next(false).is_some(), next(true).is_some()).and_then(next) {
-        state.snapshot.config.trash_retention_days = d;
+        state.snapshot.config.library.trash_days = d;
         state.push_config_update(now_secs);
         state.quiet_config_toast_until = now_secs + 3.0;
     }

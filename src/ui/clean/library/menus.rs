@@ -1,5 +1,6 @@
 //! The right-click menus.
 
+use rewarp::ipc::ClipChange;
 use super::*;
 
 pub(in crate::ui) fn page_menus(ctx: &egui::Context, state: &mut RewarpUiState, now_secs: f64) {
@@ -68,11 +69,11 @@ pub(in crate::ui) fn render_clip_menu(ctx: &egui::Context, state: &mut RewarpUiS
     let Some((clip_id, pos)) = state.clean.clip_menu else {
         return;
     };
-    if let Some(clip) = state.snapshot.trashed_clips.iter().find(|c| c.id == clip_id).cloned() {
+    if let Some(clip) = state.snapshot.library.trash.iter().find(|c| c.id == clip_id).cloned() {
         crate::ui::clean::trash::clip_menu(ctx, state, &clip, pos, now_secs);
         return;
     }
-    let Some(clip) = state.snapshot.clips.iter().find(|c| c.id == clip_id).cloned() else {
+    let Some(clip) = state.snapshot.library.clips.iter().find(|c| c.id == clip_id).cloned() else {
         state.clean.clip_menu = None;
         return;
     };
@@ -191,9 +192,9 @@ pub(in crate::ui) fn render_clip_menu(ctx: &egui::Context, state: &mut RewarpUiS
             Act::Favorite => {
                 let make_fav = many || !clip.favorite;
                 for id in &targets {
-                    let is_fav = state.snapshot.clips.iter().any(|c| c.id == *id && c.favorite);
+                    let is_fav = state.snapshot.library.clips.iter().any(|c| c.id == *id && c.favorite);
                     if is_fav != make_fav {
-                        state.dispatch_ipc(IpcRequest::ToggleFavorite { id: *id }, now_secs);
+                        state.dispatch_ipc(Request::Clip { id: *id, change: ClipChange::Star }, now_secs);
                     }
                 }
             }
@@ -212,10 +213,10 @@ pub(in crate::ui) fn render_clip_menu(ctx: &egui::Context, state: &mut RewarpUiS
                     state.close_clip_modal();
                 }
                 for id in &targets {
-                    if let Some(c) = state.snapshot.clips.iter().find(|c| c.id == *id).cloned() {
-                        state.snapshot.trashed_clips.insert(0, c);
+                    if let Some(c) = state.snapshot.library.clips.iter().find(|c| c.id == *id).cloned() {
+                        state.snapshot.library.trash.insert(0, c);
                     }
-                    state.dispatch_ipc(IpcRequest::DeleteClip { id: *id }, now_secs);
+                    state.dispatch_ipc(Request::Clip { id: *id, change: ClipChange::ToTrash }, now_secs);
                 }
                 state.clear_clip_selection();
             }

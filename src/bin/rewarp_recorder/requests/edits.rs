@@ -9,7 +9,7 @@ use super::*;
 
 fn source_of(core: &Core, id: i64) -> Result<(Option<ClipRecord>, PathBuf), String> {
     let g = lock(core)?;
-    Ok((g.library.get_by_id(id).ok().flatten(), PathBuf::from(&g.config.clips_folder)))
+    Ok((g.library.get_by_id(id).ok().flatten(), PathBuf::from(&g.config.library.folder)))
 }
 
 pub(super) fn trim(core: &Core, edit: &TrimEdit) -> Answer {

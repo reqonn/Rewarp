@@ -82,7 +82,7 @@ fn save_spool(
 /// Saves the recordings an earlier run could not finish. `spools` must have
 /// been listed before this run could record anything itself.
 pub(crate) fn recover_recordings(core: &Core, spools: Vec<PathBuf>, stop: &AtomicBool) {
-    let folder = PathBuf::from(&hold(core).config.clips_folder);
+    let folder = PathBuf::from(&hold(core).config.library.folder);
     remove_unfinished_files(&folder);
     for spool in spools {
         if stopped(stop) {
@@ -147,7 +147,7 @@ mod tests {
         let core = TestCore::new();
         let spool = make_spool(&core, "Quake", &[60, 30]);
         recover(&core);
-        let clips = core.hold().snapshot().clips;
+        let clips = core.hold().snapshot().library.clips;
         assert_eq!(clips.iter().map(|c| c.created_at_unix).collect::<Vec<_>>(), [1060, 1000]);
         assert!(clips.iter().all(|c| c.title == RECOVERED_TITLE));
         assert!(Path::new(&clips[0].file_path).starts_with(core.clips_folder().join("Quake")));
@@ -163,7 +163,7 @@ mod tests {
         details.parts_saved = 1;
         update_spool_meta(&spool, &details);
         recover(&core);
-        let clips = core.hold().snapshot().clips;
+        let clips = core.hold().snapshot().library.clips;
         assert_eq!((clips.len(), clips[0].created_at_unix), (1, 1060));
     }
 

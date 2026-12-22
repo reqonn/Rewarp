@@ -17,8 +17,9 @@ use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::UI::Shell::{IShellLinkW, ShellExecuteW, ShellLink};
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, SW_HIDE, WM_CLOSE};
 
+use rewarp::config::AppConfig;
 use rewarp::game_detector::is_program_running as running;
-use rewarp::ipc::{send_request, send_request_to_old, IpcRequest, RECORDER_EXE};
+use rewarp::ipc::{send_request, send_request_to_old, Request, RECORDER_EXE};
 use rewarp::old_name;
 use rewarp::win_ffi::{
     is_hwnd_process_exe, reg_delete_key, reg_delete_value, reg_set_number, reg_set_string, reg_string, start_task_for,
@@ -195,10 +196,10 @@ pub fn install(to: &Target, progress: &AtomicU32, open: bool) -> Result<(), Stri
 /// (Rewarp was installed and removed with "keep settings") stay as they were.
 fn first_settings(to: &Target) {
     let data = data_dir(to);
-    if data.join("config.toml").exists() || data.join("config.json").exists() {
+    if AppConfig::exists_in(&data) {
         return;
     }
-    let cfg = rewarp::config::AppConfig { start_with_windows: to.start_with_windows, ..Default::default() };
+    let cfg = AppConfig { app: rewarp::config::AppSettings { start_with_windows: to.start_with_windows, ..Default::default() }, ..Default::default() };
     if let Err(e) = cfg.save_to_dir(&data) {
         rewarp::log::warn("installer", &format!("first settings not written: {e}"));
     }
@@ -214,14 +215,14 @@ fn take_along(old: &Path, portable: bool) -> Result<PathBuf, String> {
     }
     let app_data = env_dir("APPDATA").unwrap_or_default();
     let (from, to) = (app_data.join(old_name::NAME), app_data.join("Rewarp"));
-    let used = |d: &Path| d.join("config.toml").exists() || d.join("config.json").exists();
+    let used = AppConfig::exists_in;
     let mut clips = None;
     if used(&from) && !used(&to) {
         // This program may be running from in there.
         old_name::move_all(&from, &to, &["updates"]).map_err(|e| format!("The settings could not be moved: {e}"))?;
     }
     if used(&to) {
-        clips = Some(PathBuf::from(rewarp::config::AppConfig::load_from_dir(&to).clips_folder));
+        clips = Some(PathBuf::from(AppConfig::load_from_dir(&to).library.folder));
     }
     let new = old_name::renamed(old);
     // Clips in there, against all advice, would not be found again.
@@ -331,17 +332,16 @@ fn data_dir(of: &Target) -> PathBuf {
 /// The folder with the clips of the installed Rewarp, if it has been used.
 pub fn clips_folder() -> Option<PathBuf> {
     let data = data_dir(&installed()?);
-    let used = data.join("config.toml").exists() || data.join("config.json").exists();
-    used.then(|| PathBuf::from(rewarp::config::AppConfig::load_from_dir(&data).clips_folder))
+    AppConfig::exists_in(&data).then(|| PathBuf::from(AppConfig::load_from_dir(&data).library.folder))
 }
 
 /// Settings, projects and the list of clips, and the backups beside the clips.
 fn forget_everything(data: &Path) {
     // Only a folder that is certainly Rewarp's.
-    if !data.join("config.toml").exists() && !data.join("config.json").exists() {
+    if !AppConfig::exists_in(data) {
         return;
     }
-    let clips = PathBuf::from(rewarp::config::AppConfig::load_from_dir(data).clips_folder);
+    let clips = PathBuf::from(AppConfig::load_from_dir(data).library.folder);
     if clips.is_absolute() {
         rewarp::backup::delete_all(&clips);
     }
@@ -485,7 +485,7 @@ fn close_old() -> Result<(), String> {
 
 const RECORDING: &str = "A recording is running. Stop it first, then try again.";
 
-type Ask = fn(&IpcRequest) -> Result<rewarp::ipc::IpcResponse, String>;
+type Ask = fn(&Request) -> Result<rewarp::ipc::Reply, String>;
 
 fn close(title: &str, app_exe: &str, ask: Ask, runs: fn() -> bool) -> Result<(), String> {
     end_recorder(ask, runs, Duration::from_millis(100))?;
@@ -512,7 +512,7 @@ fn end_recorder(ask: Ask, runs: fn() -> bool, step: Duration) -> Result<(), Stri
     /// Until one that crashed answers again.
     const COMES_BACK: u32 = 25;
     for _ in 0..ROUNDS {
-        match ask(&IpcRequest::ShutdownDaemon) {
+        match ask(&Request::Quit) {
             Ok(answer) if !answer.ok => return Err(RECORDING.to_owned()),
             Ok(_) => {}
             // Not running.
@@ -525,7 +525,7 @@ fn end_recorder(ask: Ask, runs: fn() -> bool, step: Duration) -> Result<(), Stri
             }
             sleep(step);
         }
-        let answers = || ask(&IpcRequest::GetSnapshot).is_ok();
+        let answers = || ask(&Request::State).is_ok();
         let back = (0..COMES_BACK).any(|_| {
             sleep(step);
             answers()
@@ -585,16 +585,16 @@ mod tests {
         use std::sync::atomic::{AtomicI32, AtomicU32, Ordering::SeqCst};
         static ASKED_TO_CLOSE: AtomicU32 = AtomicU32::new(0);
         static GONE_FOR: AtomicI32 = AtomicI32::new(0);
-        fn ask(request: &IpcRequest) -> Result<rewarp::ipc::IpcResponse, String> {
-            if matches!(request, IpcRequest::ShutdownDaemon) {
+        fn ask(request: &Request) -> Result<rewarp::ipc::Reply, String> {
+            if matches!(request, Request::Quit) {
                 let first = ASKED_TO_CLOSE.fetch_add(1, SeqCst) == 0;
                 GONE_FOR.store(if first { 5 } else { i32::MAX }, SeqCst);
-                return Ok(rewarp::ipc::IpcResponse::ok("closing"));
+                return Ok(rewarp::ipc::Reply::ok("closing"));
             }
             if GONE_FOR.fetch_sub(1, SeqCst) > 0 {
                 return Err("not there".to_owned());
             }
-            Ok(rewarp::ipc::IpcResponse::ok("here"))
+            Ok(rewarp::ipc::Reply::ok("here"))
         }
         assert!(end_recorder(ask, || false, Duration::ZERO).is_ok());
         assert_eq!(ASKED_TO_CLOSE.load(SeqCst), 2);
@@ -606,9 +606,9 @@ mod tests {
     fn a_recorder_that_saves_is_waited_for() {
         use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
         static SAVES_FOR: AtomicU32 = AtomicU32::new(400);
-        fn ask(request: &IpcRequest) -> Result<rewarp::ipc::IpcResponse, String> {
+        fn ask(request: &Request) -> Result<rewarp::ipc::Reply, String> {
             match request {
-                IpcRequest::ShutdownDaemon => Ok(rewarp::ipc::IpcResponse::ok("closing")),
+                Request::Quit => Ok(rewarp::ipc::Reply::ok("closing")),
                 _ => Err("not there".to_owned()),
             }
         }
@@ -619,8 +619,8 @@ mod tests {
 
     #[test]
     fn a_recorder_that_records_is_left_alone() {
-        fn ask(_: &IpcRequest) -> Result<rewarp::ipc::IpcResponse, String> {
-            Ok(rewarp::ipc::IpcResponse::err("Cannot shut down while a recording is in progress".to_owned()))
+        fn ask(_: &Request) -> Result<rewarp::ipc::Reply, String> {
+            Ok(rewarp::ipc::Reply::err("Cannot shut down while a recording is in progress".to_owned()))
         }
         assert_eq!(end_recorder(ask, || true, Duration::ZERO), Err(RECORDING.to_owned()));
     }
@@ -675,7 +675,7 @@ mod tests {
         // Not a folder of Rewarp yet: nothing happens.
         forget_everything(&data);
         assert!(data.exists());
-        let cfg = rewarp::config::AppConfig { clips_folder: clips.to_string_lossy().into_owned(), ..Default::default() };
+        let cfg = AppConfig { library: rewarp::config::LibrarySettings { folder: clips.to_string_lossy().into_owned(), ..Default::default() }, ..Default::default() };
         cfg.save_to_dir(&data).unwrap();
         forget_everything(&data);
         assert!(!data.exists() && !backups.exists() && clips.join("a.mp4").exists());

@@ -32,13 +32,13 @@ impl Plan {
         let mut roots: Vec<(u32, &str)> = playing.iter().map(|s| (s.root_pid, s.exe_name.as_str())).collect();
         roots.sort_unstable();
         roots.dedup();
-        let left_out = |exe: &str| cfg.excluded_apps.iter().any(|e| is_app(exe, e));
+        let left_out = |exe: &str| cfg.sound.left_out.iter().any(|e| is_app(exe, e));
         let on_track = |wanted: bool, app: &str| -> Vec<u32> {
-            let wanted = wanted && cfg.separate_audio_tracks && !app.trim().eq_ignore_ascii_case("None");
+            let wanted = wanted && cfg.sound.separate_tracks && !app.trim().eq_ignore_ascii_case("None");
             roots.iter().filter(|(_, exe)| wanted && is_app(exe, app) && !left_out(exe)).map(|r| r.0).collect()
         };
-        let voice = on_track(cfg.voice_track_enabled, &cfg.voice_comms_app);
-        let mut music = on_track(cfg.music_track_enabled, &cfg.music_app);
+        let voice = on_track(cfg.sound.voice.on, &cfg.sound.voice.app);
+        let mut music = on_track(cfg.sound.music.on, &cfg.sound.music.app);
         music.retain(|p| !voice.contains(p));
 
         let elsewhere = |(pid, exe): &(u32, &str)| left_out(exe) || voice.contains(pid) || music.contains(pid);
@@ -63,15 +63,7 @@ mod tests {
         let app = |pid, exe: &str| SessionScan::of(pid, exe);
         let all = [app(1, "game.exe"), app(2, "Discord.exe"), app(3, "spotify.exe"), app(2, "Discord.exe")];
         let plan = |out: &[&str], music: &str, only| {
-            let cfg = AppConfig {
-                excluded_apps: out.iter().map(|s| (*s).to_owned()).collect(),
-                separate_audio_tracks: true,
-                voice_track_enabled: true,
-                voice_comms_app: "Discord.exe".into(),
-                music_track_enabled: true,
-                music_app: music.into(),
-                ..AppConfig::default()
-            };
+            let cfg = AppConfig { sound: crate::config::SoundSettings { left_out: out.iter().map(|s| (*s).to_owned()).collect(), separate_tracks: true, voice: crate::config::ProgramSound { on: true, app: "Discord.exe".into(), ..Default::default() }, music: crate::config::ProgramSound { on: true, app: music.into(), ..Default::default() }, ..Default::default() }, ..AppConfig::default() };
             Plan::new(&all, &cfg, only)
         };
         // Chat has its own track, the rest is the game track.

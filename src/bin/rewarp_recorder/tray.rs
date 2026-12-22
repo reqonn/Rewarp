@@ -278,7 +278,7 @@ fn on_thread(core: &Core, action: impl FnOnce(&Core) + Send + 'static) {
 }
 
 fn open_clips_folder(core: &Core) {
-    let folder = hold(core).config.clips_folder.clone();
+    let folder = hold(core).config.library.folder.clone();
     // Explorer opens Documents when the folder does not exist.
     let _ = std::fs::create_dir_all(&folder);
     let folder = to_wide_null(&folder);

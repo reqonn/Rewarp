@@ -2,7 +2,7 @@
 //! Same card style as the pop-outs: dark fill, faint edge, 8 px corners.
 
 use egui::{Align2, Color32, CursorIcon, Id, Order, Pos2, Rect, Rounding, Sense, Stroke, Ui, Vec2};
-use rewarp::ipc::IpcRequest;
+use rewarp::ipc::{ClipChange, Request};
 use rewarp::ui_kit::icons;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 
@@ -79,7 +79,7 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now_
             let fav_key = Id::new("clean_sel_all_fav");
             let all_fav = if active {
                 let v = !state.selected_clips.is_empty()
-                    && state.selected_clips.iter().all(|id| state.snapshot.clips.iter().any(|c| c.id == *id && c.favorite));
+                    && state.selected_clips.iter().all(|id| state.snapshot.library.clips.iter().any(|c| c.id == *id && c.favorite));
                 row.ctx().data_mut(|d| d.insert_temp(fav_key, v));
                 v
             } else {
@@ -90,9 +90,9 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now_
                 .clicked()
             {
                 for id in state.selected_clips.clone() {
-                    let fav = state.snapshot.clips.iter().any(|c| c.id == id && c.favorite);
+                    let fav = state.snapshot.library.clips.iter().any(|c| c.id == id && c.favorite);
                     if fav == all_fav {
-                        state.dispatch_ipc(IpcRequest::ToggleFavorite { id }, now_secs);
+                        state.dispatch_ipc(Request::Clip { id, change: ClipChange::Star }, now_secs);
                     }
                 }
             }
@@ -107,10 +107,10 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now_
                 .clicked()
             {
                 for id in state.selected_clips.clone() {
-                    if let Some(c) = state.snapshot.clips.iter().find(|c| c.id == id).cloned() {
-                        state.snapshot.trashed_clips.insert(0, c);
+                    if let Some(c) = state.snapshot.library.clips.iter().find(|c| c.id == id).cloned() {
+                        state.snapshot.library.trash.insert(0, c);
                     }
-                    state.dispatch_ipc(IpcRequest::DeleteClip { id }, now_secs);
+                    state.dispatch_ipc(Request::Clip { id, change: ClipChange::ToTrash }, now_secs);
                 }
                 state.clear_clip_selection();
             }
@@ -186,7 +186,7 @@ fn export_selected(state: &mut RewarpUiState) {
     let files: Vec<String> = state
         .selected_clips
         .iter()
-        .filter_map(|id| state.snapshot.clips.iter().find(|c| c.id == *id).map(|c| c.file_path.clone()))
+        .filter_map(|id| state.snapshot.library.clips.iter().find(|c| c.id == *id).map(|c| c.file_path.clone()))
         .collect();
     if files.is_empty() || state.bulk_export_rx.is_some() {
         return;

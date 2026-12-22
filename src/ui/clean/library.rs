@@ -8,7 +8,7 @@ use egui::{
     Align, Align2, Color32, CursorIcon, Id, Key, Layout, Pos2, Rect, RichText, Rounding, Sense,
     Stroke, Ui, Vec2,
 };
-use rewarp::ipc::IpcRequest;
+use rewarp::ipc::{ClipChange, Request};
 use rewarp::library::ClipRecord;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{icons, Button};
@@ -109,7 +109,7 @@ fn empty_state(ui: &mut Ui, state: &RewarpUiState, view: &LibraryView) {
         ui.label(RichText::new(tr_ui(body)).font(text::body()).color(color::TEXT_MUTED));
         if matches!(view, LibraryView::All) && state.search_query.trim().is_empty() && state.clean.game_filter.is_none() {
             ui.add_space(space::MD);
-            let key = rewarp::win_ffi::hotkey_display_label(&state.snapshot.config.hotkey_save_clip);
+            let key = rewarp::win_ffi::hotkey_display_label(&state.snapshot.config.keys.save_clip);
             let w = widgets::keycap_width(ui, &key);
             let (r, _) = ui.allocate_exact_size(Vec2::new(w, 24.0), Sense::hover());
             widgets::keycap(ui, Pos2::new(r.left(), r.center().y), &key);
@@ -157,30 +157,30 @@ pub(super) fn clip_grid(
         if ui.input(|i| i.key_pressed(Key::Escape)) && selecting {
             state.clear_clip_selection();
         } else if ui.input(|i| i.modifiers.command && i.key_pressed(Key::A)) {
-            state.selected_clips = list.iter().map(|&i| state.snapshot.clips[i].id).collect();
+            state.selected_clips = list.iter().map(|&i| state.snapshot.library.clips[i].id).collect();
         } else if selecting && ui.input(|i| i.key_pressed(Key::Delete)) {
             // Delete: selected clips to the Trash.
             for id in state.selected_clips.clone() {
-                if let Some(c) = state.snapshot.clips.iter().find(|c| c.id == id).cloned() {
-                    state.snapshot.trashed_clips.insert(0, c);
+                if let Some(c) = state.snapshot.library.clips.iter().find(|c| c.id == id).cloned() {
+                    state.snapshot.library.trash.insert(0, c);
                 }
-                state.dispatch_ipc(IpcRequest::DeleteClip { id }, now_secs);
+                state.dispatch_ipc(Request::Clip { id, change: ClipChange::ToTrash }, now_secs);
             }
             state.clear_clip_selection();
         } else if selecting && ui.input(|i| i.key_pressed(Key::F) && !i.modifiers.any()) {
             // F: favourite the selection (or unfavourite if all already are).
             let ids = state.selected_clips.clone();
-            let all_fav = ids.iter().all(|id| state.snapshot.clips.iter().any(|c| c.id == *id && c.favorite));
+            let all_fav = ids.iter().all(|id| state.snapshot.library.clips.iter().any(|c| c.id == *id && c.favorite));
             for id in ids {
-                let fav = state.snapshot.clips.iter().any(|c| c.id == id && c.favorite);
+                let fav = state.snapshot.library.clips.iter().any(|c| c.id == id && c.favorite);
                 if fav == all_fav {
-                    state.dispatch_ipc(IpcRequest::ToggleFavorite { id }, now_secs);
+                    state.dispatch_ipc(Request::Clip { id, change: ClipChange::Star }, now_secs);
                 }
             }
         } else if state.selected_clips.len() == 1 && ui.input(|i| i.key_pressed(Key::Enter)) {
             // Enter: open the one selected clip.
             let id = state.selected_clips[0];
-            if let Some(c) = state.snapshot.clips.iter().find(|c| c.id == id).cloned() {
+            if let Some(c) = state.snapshot.library.clips.iter().find(|c| c.id == id).cloned() {
                 state.clear_clip_selection();
                 open_from_list(ui.ctx(), state, &c, src, list, now_secs);
             }
@@ -208,7 +208,7 @@ pub(super) fn clip_grid(
     // and the keys belong to the library again.
     if let (Some((id, _)), Source::Library, None) = (&state.clean.title_edit, src, one_row) {
         let drawn = &list[(first * cols).min(list.len())..(last * cols).min(list.len())];
-        if !drawn.iter().any(|&i| state.snapshot.clips.get(i).is_some_and(|c| c.id == *id)) {
+        if !drawn.iter().any(|&i| state.snapshot.library.clips.get(i).is_some_and(|c| c.id == *id)) {
             card::finish_title(ui.ctx(), state, true, now_secs);
         }
     }

@@ -15,7 +15,7 @@ pub fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
     if !state.show_close_recording_notice {
         return;
     }
-    let recording = state.snapshot.recording_active;
+    let recording = state.snapshot.recording.on;
     // The switch only counts once "Close window" is pressed, so until then it
     // is kept here and not in the settings.
     let switch_id = Id::new("close_notice_never_again");
@@ -31,7 +31,7 @@ pub fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
     ctx.data_mut(|d| d.remove::<bool>(switch_id));
     if matches!(choice, Choice::Close) {
         if never_again {
-            state.snapshot.config.suppress_recording_close_prompt = true;
+            state.snapshot.config.app.close_without_notice = true;
             state.push_config_update(now);
         }
         closing::close_window(ctx, state);

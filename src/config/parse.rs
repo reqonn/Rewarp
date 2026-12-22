@@ -7,25 +7,39 @@ use super::normalize::normalize_loaded_config;
 use super::AppConfig;
 use serde_json::{Map, Value};
 
-type Tree = Map<String, Value>;
+pub(super) type Tree = Map<String, Value>;
 
 /// Settings read from a file, ready for use.
 #[derive(Debug)]
 pub(super) struct Parsed {
     pub config: AppConfig,
-    /// Keys whose value could not be used and went back to the default.
+    /// Settings whose value could not be used and went back to the default,
+    /// like `sound.mic.volume`.
     pub reset_keys: Vec<String>,
 }
 
 pub(super) fn from_toml(text: &str) -> Result<Parsed, String> {
-    let table: toml::Table = toml::from_str(text).map_err(|err| toml_reason(text, &err))?;
-    let tree = serde_json::to_value(table).map_err(|err| err.to_string())?;
-    from_tree(tree)
+    toml_tree(text).and_then(from_tree)
 }
 
 pub(super) fn from_json(text: &str) -> Result<Parsed, String> {
-    let tree = serde_json::from_str(text).map_err(|err| err.to_string())?;
-    from_tree(tree)
+    json_tree(text).and_then(from_tree)
+}
+
+pub(super) fn toml_tree(text: &str) -> Result<Tree, String> {
+    let table: toml::Table = toml::from_str(text).map_err(|err| toml_reason(text, &err))?;
+    as_tree(serde_json::to_value(table).map_err(|err| err.to_string())?)
+}
+
+pub(super) fn json_tree(text: &str) -> Result<Tree, String> {
+    as_tree(serde_json::from_str(text).map_err(|err| err.to_string())?)
+}
+
+fn as_tree(value: Value) -> Result<Tree, String> {
+    match value {
+        Value::Object(tree) => Ok(tree),
+        _ => Err("it does not hold settings".to_owned()),
+    }
 }
 
 /// The library's own text spans several lines, too much for one message.
@@ -42,53 +56,46 @@ fn toml_reason(text: &str, err: &toml::de::Error) -> String {
     }
 }
 
-fn from_tree(tree: Value) -> Result<Parsed, String> {
-    let Value::Object(mut tree) = tree else {
-        return Err("it does not hold settings".to_owned());
-    };
-    drop_outdated_twin(&mut tree);
-    let (config, reset_keys) = match read(tree.clone()) {
-        Ok(config) => (config, Vec::new()),
+pub(super) fn from_tree(mut tree: Tree) -> Result<Parsed, String> {
+    let mut reset_keys = Vec::new();
+    let config = match read(tree.clone()) {
+        Ok(config) => config,
         Err(_) => {
-            let reset_keys = replace_bad_values(&mut tree)?;
-            (read(tree).map_err(|err| err.to_string())?, reset_keys)
+            let defaults = serde_json::to_value(AppConfig::default()).map_err(|err| err.to_string())?;
+            repair(&mut tree, &defaults, &mut Vec::new(), &mut reset_keys);
+            read(tree).map_err(|err| err.to_string())?
         }
     };
-    Ok(Parsed {
-        config: normalize_loaded_config(config),
-        reset_keys,
-    })
+    Ok(Parsed { config: normalize_loaded_config(config), reset_keys })
 }
 
 fn read(tree: Tree) -> serde_json::Result<AppConfig> {
     serde_json::from_value(Value::Object(tree))
 }
 
-/// A setting under both its old and its present name counts as given twice,
-/// which would be an error; the present name wins.
-fn drop_outdated_twin(tree: &mut Tree) {
-    if tree.contains_key("separate_audio_tracks") {
-        tree.remove("multi_track_audio");
-    }
+/// Whether `value` can be read as the setting at this place.
+fn is_good(place: &[String], value: &Value) -> bool {
+    let wrap = |inner, key: &String| Value::Object(Tree::from_iter([(key.clone(), inner)]));
+    serde_json::from_value::<AppConfig>(place.iter().rev().fold(value.clone(), wrap)).is_ok()
 }
 
-/// Puts the default in place of every value that cannot be read on its own.
-/// Removing it would not do: for the audio track marker, missing is not the
-/// default and would change a second setting.
-fn replace_bad_values(tree: &mut Tree) -> Result<Vec<String>, String> {
-    let defaults = serde_json::to_value(AppConfig::default()).map_err(|err| err.to_string())?;
-    let bad: Vec<String> = tree
-        .iter()
-        .filter(|(key, value)| read(Tree::from_iter([((*key).clone(), (*value).clone())])).is_err())
-        .map(|(key, _)| key.clone())
-        .collect();
-    for key in &bad {
-        match defaults.get(key) {
-            Some(default) => tree.insert(key.clone(), default.clone()),
-            None => tree.remove(key),
-        };
+/// Puts the default in place of every value that cannot be read. Goes into
+/// the groups first, so that one bad value does not cost its neighbours.
+fn repair(tree: &mut Tree, defaults: &Value, place: &mut Vec<String>, reset: &mut Vec<String>) {
+    for (key, value) in tree.iter_mut() {
+        place.push(key.clone());
+        if !is_good(place, value) {
+            let default = defaults.get(key).cloned().unwrap_or_default();
+            match value {
+                Value::Object(inner) if default.is_object() => repair(inner, &default, place, reset),
+                _ => {
+                    reset.push(place.join("."));
+                    *value = default;
+                }
+            }
+        }
+        place.pop();
     }
-    Ok(bad)
 }
 
 #[cfg(test)]
@@ -111,16 +118,14 @@ mod tests {
 
     #[test]
     fn missing_and_unknown_keys_are_fine() {
-        let cfg = toml("fps = \"Fps120\"\ngop_secs = 2\nui_style = \"x\"\n[accent_color]\nr = 1");
-        let expected = AppConfig {
-            fps: FrameRate::Fps120,
-            ..Default::default()
-        };
+        let cfg = toml("colour = 3\n[video]\nfps = \"Fps120\"\nlater = 2\n[cloud]\nr = 1");
+        let mut expected = AppConfig::default();
+        expected.video.fps = FrameRate::Fps120;
         assert_eq!(cfg, expected);
     }
 
     #[test]
-    fn former_names_are_still_read() {
+    fn resolutions_can_be_written_by_hand() {
         let names = [
             ("720p", Resolution::P720),
             ("1080p", Resolution::P1080),
@@ -132,94 +137,52 @@ mod tests {
             ("native", Resolution::Native),
         ];
         for (name, resolution) in names {
-            let cfg = toml(&format!("resolution = \"{name}\""));
-            assert_eq!(cfg.resolution, resolution, "{name}");
+            assert_eq!(toml(&format!("video.resolution = \"{name}\"")).video.resolution, resolution, "{name}");
         }
-        let marked = "audio_tracks_v2_migrated = true\nmulti_track_audio = true\n";
-        assert!(toml(marked).separate_audio_tracks);
-        let both = format!("{marked}separate_audio_tracks = false");
-        assert!(!toml(&both).separate_audio_tracks);
-    }
-
-    #[test]
-    fn a_file_without_the_marker_loses_the_old_track_choice() {
-        let cfg = toml("separate_audio_tracks = true");
-        assert!(!cfg.separate_audio_tracks && cfg.audio_tracks_v2_migrated);
-    }
-
-    #[test]
-    fn the_former_countdown_is_forgotten() {
-        assert_eq!(toml("record_countdown_secs = 9").record_countdown_secs, 3);
-        assert_eq!(toml("record_countdown = 9").record_countdown_secs, 9);
     }
 
     #[test]
     fn own_lengths_are_read_in_both_spellings() {
-        for text in [
-            "clip_length = { Custom = 90 }",
-            "[clip_length]\nCustom = 90",
-        ] {
-            assert_eq!(toml(text).clip_length, ClipLength::Custom(90));
+        for text in ["replay.length = { Custom = 90 }", "[replay.length]\nCustom = 90"] {
+            assert_eq!(toml(text).replay.length, ClipLength::Custom(90));
         }
-        let json = from_json(r#"{"clip_length":{"Custom":90}}"#).unwrap();
-        assert_eq!(json.config.clip_length, ClipLength::Custom(90));
     }
 
     #[test]
     fn one_bad_value_costs_only_that_setting() {
-        let good = "mic_volume = 40\nseparate_audio_tracks = true\n";
         let cases = [
-            ("resolution", "\"8K\""),
-            ("clip_length", "{ Custom = -1 }"),
-            ("cqp_qp", "\"high\""),
-            ("bitrate_mbps", "1.5"),
-            ("max_storage_gb", "1979-05-27"),
-            ("mic_enabled", "nan"),
-            ("sounds_off", "[\"Clip\", \"Trumpet\"]"),
-            ("game_profiles", "[{ fps = \"Fps60\" }]"),
-            ("trashed_folders", "[{ name = \"x\" }]"),
-            ("audio_tracks_v2_migrated", "\"yes\""),
+            ("video.resolution", "\"8K\""),
+            ("replay.length", "{ Custom = -1 }"),
+            ("video.quality", "\"high\""),
+            ("video.mbps", "1.5"),
+            ("library.limit_gb", "1979-05-27"),
+            ("sound.mic.on", "nan"),
+            ("app.sounds_off", "[\"Clip\", \"Trumpet\"]"),
+            ("games.profiles", "[{ fps = \"Fps60\" }]"),
+            ("library.trashed", "[{ name = \"x\" }]"),
+            ("sound.voice", "3"),
+            ("keys", "\"F8\""),
         ];
         for (key, value) in cases {
-            let marker = if key == "audio_tracks_v2_migrated" {
-                ""
-            } else {
-                "audio_tracks_v2_migrated = true\n"
-            };
-            let parsed = from_toml(&format!("{good}{marker}{key} = {value}")).unwrap();
+            let parsed = from_toml(&format!("sound.mic.volume = 40\n{key} = {value}")).unwrap();
             assert_eq!(parsed.reset_keys, [key]);
-            let expected = AppConfig {
-                mic_volume: 40,
-                separate_audio_tracks: true,
-                ..Default::default()
-            };
+            let mut expected = AppConfig::default();
+            expected.sound.mic.volume = 40;
             assert_eq!(parsed.config, expected, "{key}");
         }
     }
 
     #[test]
     fn several_bad_values_in_json() {
-        let text = r#"{"fps":null,"codec":"VP9","multi_track_audio":3,"sounds_off":["Clip"]}"#;
-        let mut parsed = from_json(text).unwrap();
-        parsed.reset_keys.sort();
-        assert_eq!(parsed.reset_keys, ["codec", "fps", "multi_track_audio"]);
-        assert_eq!(parsed.config.sounds_off, [UiSound::Clip]);
-    }
-
-    #[test]
-    fn small_parts_may_leave_out_what_is_optional() {
-        let cfg = toml(
-            "[[game_profiles]]\ngame = \"CS2\"\n[[trashed_folders]]\nname = \"a\"\n\
-             clip_ids = [1]\ndeleted_at_unix = 5\nsubfolders = []",
-        );
-        assert_eq!(cfg.game_profiles[0].game, "CS2");
-        assert_eq!(cfg.game_profiles[0].fps, None);
-        assert!(!cfg.trashed_folders[0].with_clips);
+        let text = r#"{"video":{"fps":null,"codec":"VP9"},"sound":{"mic":7},"app":{"sounds_off":["Clip"]}}"#;
+        let parsed = from_json(text).unwrap();
+        assert_eq!(parsed.reset_keys, ["sound.mic", "video.codec", "video.fps"]);
+        assert_eq!(parsed.config.app.sounds_off, [UiSound::Clip]);
     }
 
     #[test]
     fn broken_text_is_an_error_with_a_short_reason() {
-        let reason = from_toml("fps = \"Fps60\"\nmic_volume = = 3").unwrap_err();
+        let reason = from_toml("a = \"Fps60\"\nb = = 3").unwrap_err();
         assert!(reason.starts_with("line 2: "), "{reason}");
         assert!(!reason.contains('\n'), "{reason}");
         for text in ["", "{", "[]", "null", "\0\0"] {
@@ -229,6 +192,6 @@ mod tests {
 
     #[test]
     fn loaded_values_are_normalised() {
-        assert_eq!(toml("cqp_qp = 99").cqp_qp, 32);
+        assert_eq!(toml("video.quality = 99").video.quality, 32);
     }
 }

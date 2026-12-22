@@ -148,7 +148,7 @@ pub fn write_backup(lib: &ClipLibrary, cfg: &AppConfig, kind: Kind, now_unix: i6
 
 /// What a backup made now has in it.
 pub fn contents(lib: &ClipLibrary, cfg: &AppConfig, now_unix: i64) -> Result<LibraryBackup, String> {
-    let root = PathBuf::from(&cfg.clips_folder);
+    let root = PathBuf::from(&cfg.library.folder);
     let clips = lib
         .list_active_clips()?
         .into_iter()
@@ -165,11 +165,11 @@ pub fn contents(lib: &ClipLibrary, cfg: &AppConfig, now_unix: i64) -> Result<Lib
     Ok(LibraryBackup {
         version: VERSION,
         created_unix: now_unix,
-        clips_folder: cfg.clips_folder.clone(),
-        folders: cfg.library_folders.clone(),
-        trashed_folders: cfg.trashed_folders.clone(),
-        real_files: cfg.real_files,
-        trash_retention_days: cfg.trash_retention_days,
+        clips_folder: cfg.library.folder.clone(),
+        folders: cfg.library.folders.clone(),
+        trashed_folders: cfg.library.trashed.clone(),
+        real_files: cfg.library.real_files,
+        trash_retention_days: cfg.library.trash_days,
         clips,
     })
 }
@@ -344,18 +344,18 @@ pub fn preview_newest(clips_root: &Path, clips: &[crate::library::ClipRecord]) -
 /// replaced, so nothing made since is lost).
 pub fn merge_config(cfg: &mut AppConfig, b: &LibraryBackup) {
     for f in &b.folders {
-        if !cfg.library_folders.iter().any(|x| x == f) {
-            cfg.library_folders.push(f.clone());
+        if !cfg.library.folders.iter().any(|x| x == f) {
+            cfg.library.folders.push(f.clone());
         }
     }
     for t in &b.trashed_folders {
-        if !cfg.trashed_folders.iter().any(|x| x.name == t.name) {
-            cfg.trashed_folders.push(t.clone());
+        if !cfg.library.trashed.iter().any(|x| x.name == t.name) {
+            cfg.library.trashed.push(t.clone());
         }
     }
-    cfg.real_files = b.real_files;
+    cfg.library.real_files = b.real_files;
     if b.trash_retention_days > 0 {
-        cfg.trash_retention_days = b.trash_retention_days;
+        cfg.library.trash_days = b.trash_retention_days;
     }
 }
 
@@ -418,9 +418,9 @@ mod tests {
         assert_eq!(back.clips[0].collection.as_deref(), Some("Aces"));
         assert_eq!(rel(Path::new("D:\\Clips"), "D:\\Clips\\Valorant\\a.mp4"), "Valorant/a.mp4");
         let mut cfg = AppConfig::default();
-        cfg.library_folders = vec!["Mine".into()];
+        cfg.library.folders = vec!["Mine".into()];
         merge_config(&mut cfg, &back);
-        assert_eq!(cfg.library_folders, vec!["Mine", "Aces", "Aces/Best"]);
+        assert_eq!(cfg.library.folders, vec!["Mine", "Aces", "Aces/Best"]);
     }
 
     #[test]

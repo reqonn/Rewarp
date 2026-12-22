@@ -15,7 +15,7 @@ pub(super) fn neighbours(state: &mut RewarpUiState, clip_id: i64, trashed: bool)
     }
     if let Some(list) = came_from(state).filter(|list| list.contains(&clip_id)) {
         // The list is from when the clip was opened: skip what was deleted since.
-        return beside(list, clip_id, |id| state.snapshot.clips.iter().any(|c| c.id == id));
+        return beside(list, clip_id, |id| state.snapshot.library.clips.iter().any(|c| c.id == id));
     }
     let ids: Vec<i64> = state.filtered_clips().iter().map(|c| c.id).collect();
     beside(&ids, clip_id, |_| true)

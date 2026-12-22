@@ -1,5 +1,6 @@
 //! The strip above the video: title, details, star, menu, close.
 
+use rewarp::ipc::ClipChange;
 use super::*;
 use crate::ui::clean::{self, widgets};
 use rewarp::ui_kit::{self, icons, theme::text};
@@ -43,7 +44,7 @@ fn star(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, at: Rect) {
     };
     let button = ui_kit::icon_button(&mut window::part(ui, "star", at, 1.0), icon, BUTTON, 18.0, tint);
     if button.on_hover_text(tr_ui(tip)).clicked() {
-        state.dispatch_ipc(IpcRequest::ToggleFavorite { id: f.clip.id }, f.now_secs);
+        state.dispatch_ipc(Request::Clip { id: f.clip.id, change: ClipChange::Star }, f.now_secs);
     }
 }
 

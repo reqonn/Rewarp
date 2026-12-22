@@ -25,7 +25,7 @@ use std::thread;
 
 use egui::{ColorImage, TextureHandle};
 use rewarp::config::AppConfig;
-use rewarp::ipc::{DaemonSnapshot, IpcRequest};
+use rewarp::ipc::{RecorderState, Request};
 use rewarp::library::{ClipRecord, ExternalClipSource};
 use rewarp::player::VideoDecoder;
 use rewarp::updater::ReleaseInfo;
@@ -161,7 +161,7 @@ impl Waker {
 
 pub struct RewarpUiState {
     // The recorder.
-    pub snapshot: DaemonSnapshot,
+    pub snapshot: RecorderState,
     pub daemon_connected: bool,
     pub snapshot_loaded: bool,
     pub daemon_connecting_since: Option<f64>,
@@ -274,7 +274,7 @@ impl RewarpUiState {
     /// The state around a first snapshot. `answered` tells whether it came
     /// from the recorder or is only the empty one.
     fn new(
-        snapshot: DaemonSnapshot,
+        snapshot: RecorderState,
         answered: bool,
         recorder: recorder::RecorderLink,
         waker: Waker,
@@ -408,7 +408,7 @@ impl RewarpUiState {
         let only_favorites = self.active_tab == NavTab::Favorites;
         let mut clips: Vec<&ClipRecord> = self
             .snapshot
-            .clips
+            .library.clips
             .iter()
             .filter(|clip| !only_favorites || clip.favorite)
             .filter(|clip| contains_text(&clip.title, wanted) || contains_text(&clip.game, wanted))
@@ -420,12 +420,12 @@ impl RewarpUiState {
     /// Looks in the library first, then in the Trash.
     pub fn any_clip(&self, id: i64) -> Option<&ClipRecord> {
         let snapshot = &self.snapshot;
-        let mut all = snapshot.clips.iter().chain(&snapshot.trashed_clips);
+        let mut all = snapshot.library.clips.iter().chain(&snapshot.library.trash);
         all.find(|clip| clip.id == id)
     }
 
     pub fn used_storage_gb(&self) -> f32 {
-        (self.snapshot.used_storage_bytes as f64 / (1u64 << 30) as f64) as f32
+        (self.snapshot.library.used_bytes as f64 / (1u64 << 30) as f64) as f32
     }
 
     pub fn is_eco_active(&self) -> bool {
@@ -434,7 +434,7 @@ impl RewarpUiState {
 
     pub fn hotkey_taken(&self, combo: &str) -> bool {
         self.snapshot
-            .taken_hotkeys
+            .recorder.taken_keys
             .iter()
             .any(|taken| taken == combo)
     }
@@ -444,13 +444,13 @@ impl RewarpUiState {
         let config = &mut self.snapshot.config;
         let hotkey = match self.rebind_target {
             RebindTarget::None => return,
-            RebindTarget::SaveClip => &mut config.hotkey_save_clip,
-            RebindTarget::ToggleMic => &mut config.hotkey_toggle_mic,
-            RebindTarget::AddBookmark => &mut config.hotkey_add_bookmark,
-            RebindTarget::ToggleRecording => &mut config.hotkey_toggle_recording,
-            RebindTarget::ToggleReplay => &mut config.hotkey_toggle_replay,
-            RebindTarget::Screenshot => &mut config.hotkey_screenshot,
-            RebindTarget::PushToTalk => &mut config.hotkey_push_to_talk,
+            RebindTarget::SaveClip => &mut config.keys.save_clip,
+            RebindTarget::ToggleMic => &mut config.keys.mic,
+            RebindTarget::AddBookmark => &mut config.keys.bookmark,
+            RebindTarget::ToggleRecording => &mut config.keys.record,
+            RebindTarget::ToggleReplay => &mut config.keys.replay,
+            RebindTarget::Screenshot => &mut config.keys.screenshot,
+            RebindTarget::PushToTalk => &mut config.keys.talk,
         };
         *hotkey = combo;
         self.rebind_target = RebindTarget::None;
@@ -469,9 +469,9 @@ impl RewarpUiState {
 
     /// The folder picker blocks this window on purpose, like any file dialog.
     pub fn pick_clips_folder(&mut self, now_secs: f64) {
-        let current = &self.snapshot.config.clips_folder;
+        let current = &self.snapshot.config.library.folder;
         if let Some(path) = rewarp::win_ffi::pick_folder_dialog(current) {
-            self.dispatch_ipc(IpcRequest::SetClipsFolder { path }, now_secs);
+            self.dispatch_ipc(Request::MoveLibrary { to: path }, now_secs);
         }
     }
 

@@ -140,7 +140,7 @@ impl App {
             repaint.request_repaint();
         });
         if !scripted {
-            let new_here = !state.snapshot.config.onboarding_completed;
+            let new_here = !state.snapshot.config.app.welcomed;
             state.clean.whats_new = WhatsNew::after_update(&AppConfig::app_data_dir(), new_here);
             state.clean.send_logs = SendLogs::after_crash();
         }
@@ -275,7 +275,7 @@ impl eframe::App for App {
         if let Some(place) = now.or(self.normal_place) {
             window_place::remember(&mut config, place);
         }
-        config.last_tab = Some(self.state.active_tab.as_str().to_owned());
+        config.window.page = Some(self.state.active_tab.as_str().to_owned());
         // The recorder has a copy of its own, and would save that over ours.
         if self.state.snapshot_loaded && rewarp::ipc::hand_over_settings(config.clone()) {
             return;

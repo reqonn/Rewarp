@@ -71,8 +71,8 @@ impl Known {
         Self {
             hwnd: core.active_hwnd,
             pinned: core.preferred_game.clone(),
-            custom: core.config.custom_games.clone(),
-            ignored: core.config.ignored_games.clone(),
+            custom: core.config.games.added.clone(),
+            ignored: core.config.games.ignored.clone(),
         }
     }
 }
@@ -157,7 +157,7 @@ impl GameWatch {
         // remembered as what is recorded.
         if !same_game
             && core.records_desktop()
-            && core.config.auto_switch_to_game
+            && core.config.replay.follow_games
             && !core.desktop_for_recording
         {
             core.manual_source = None;
@@ -170,7 +170,7 @@ impl GameWatch {
             && self.looked_before
             && !just_pinned
             && self.closed_at.is_none_or(|t| t.elapsed() >= REOPENS_WITHIN);
-        if launched && window_open && core.config.close_ui_on_game_launch {
+        if launched && window_open && core.config.app.close_for_games {
             core.auto_close_ui_counter += 1;
             self.closed_window = true;
         }
@@ -216,7 +216,7 @@ mod tests {
         assert!(c.records_desktop());
         assert_eq!(c.active_hwnd, Some(2));
 
-        c.config.auto_switch_to_game = false;
+        c.config.replay.follow_games = false;
         watch.game_found(&mut c, &game(3, "Doom"), false, false);
         assert!(c.records_desktop());
     }
@@ -225,7 +225,7 @@ mod tests {
     fn a_launch_closes_the_window_once() {
         let core = TestCore::new();
         let mut c = core.hold();
-        c.config.close_ui_on_game_launch = true;
+        c.config.app.close_for_games = true;
         let mut watch = watching();
         watch.game_found(&mut c, &game(1, "Quake"), false, true);
         watch.game_found(&mut c, &game(2, "Quake"), false, true);
@@ -242,7 +242,7 @@ mod tests {
     fn the_window_stays_open_without_a_launch() {
         let core = TestCore::new();
         let mut c = core.hold();
-        c.config.close_ui_on_game_launch = true;
+        c.config.app.close_for_games = true;
         watching().game_found(&mut c, &game(1, "Quake"), true, true);
         watching().game_found(&mut c, &game(2, "Doom"), false, false);
         GameWatch::default().game_found(&mut c, &game(3, "Hexen"), false, true);

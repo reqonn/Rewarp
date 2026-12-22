@@ -330,19 +330,13 @@ fn settings_lock() -> MutexGuard<'static, ()> {
 
 #[test]
 fn impossible_settings_are_repaired() {
-    assert_eq!(AppConfig::default().max_storage_gb, 50);
-    let settings = AppConfig {
-        max_storage_gb: 2,
-        clip_post_buffer_secs: 7,
-        voice_audio_volume: 250,
-        music_audio_volume: 999,
-        ..AppConfig::default()
-    };
+    assert_eq!(AppConfig::default().library.limit_gb, 50);
+    let settings = AppConfig { library: rewarp::config::LibrarySettings { limit_gb: 2, ..Default::default() }, replay: rewarp::config::ReplaySettings { after_secs: 7, ..Default::default() }, sound: rewarp::config::SoundSettings { voice: rewarp::config::ProgramSound { volume: 250, ..Default::default() }, music: rewarp::config::ProgramSound { volume: 999, ..Default::default() }, ..Default::default() }, ..AppConfig::default() };
     let settings = normalize_loaded_config(settings);
-    assert_eq!(settings.max_storage_gb, 10);
-    assert_eq!(settings.clip_post_buffer_secs, 0);
-    assert_eq!(settings.voice_audio_volume, 100);
-    assert_eq!(settings.music_audio_volume, 100);
+    assert_eq!(settings.library.limit_gb, 10);
+    assert_eq!(settings.replay.after_secs, 0);
+    assert_eq!(settings.sound.voice.volume, 100);
+    assert_eq!(settings.sound.music.volume, 100);
     assert!(settings.ring_buffer_budget_bytes() > 0);
 }
 
@@ -350,15 +344,15 @@ fn impossible_settings_are_repaired() {
 fn damaged_settings_become_defaults_with_a_warning() {
     let _lock = settings_lock();
     let folder = TestDir::new("damaged");
-    std::fs::write(folder.join("config.toml"), "volume = = [broken").unwrap();
+    std::fs::write(folder.join("settings.toml"), "volume = = [broken").unwrap();
     let _ = AppConfig::take_last_load_warning();
     let settings = AppConfig::load_from_dir(&folder);
-    assert_eq!(settings.max_storage_gb, 50);
+    assert_eq!(settings.library.limit_gb, 50);
     assert!(AppConfig::take_last_load_warning().is_some());
     let names = file_names(&folder);
     let kept = names
         .iter()
-        .any(|name| name.starts_with("config.toml.bad."));
+        .any(|name| name.starts_with("settings.toml.bad."));
     assert!(kept, "{names:?}");
 }
 
@@ -366,28 +360,21 @@ fn damaged_settings_become_defaults_with_a_warning() {
 fn compress_size_is_kept() {
     let _lock = settings_lock();
     let folder = TestDir::new("compress");
-    let settings = AppConfig {
-        compress_mb: 50,
-        ..AppConfig::default()
-    };
+    let settings = AppConfig { sharing: rewarp::config::SharingSettings { mb: 50, ..Default::default() }, ..AppConfig::default() };
     settings.save_to_dir(&folder).unwrap();
-    assert_eq!(AppConfig::load_from_dir(&folder).compress_mb, 50);
+    assert_eq!(AppConfig::load_from_dir(&folder).sharing.mb, 50);
 }
 
 #[test]
 fn damaged_settings_come_back_from_the_second_copy() {
     let _lock = settings_lock();
     let folder = TestDir::new("copy");
-    let settings = AppConfig {
-        compress_mb: 50,
-        max_storage_gb: 77,
-        ..AppConfig::default()
-    };
+    let settings = AppConfig { sharing: rewarp::config::SharingSettings { mb: 50, ..Default::default() }, library: rewarp::config::LibrarySettings { limit_gb: 77, ..Default::default() }, ..AppConfig::default() };
     settings.save_to_dir(&folder).unwrap();
-    std::fs::write(folder.join("config.toml"), [0u8; 200]).unwrap();
+    std::fs::write(folder.join("settings.toml"), [0u8; 200]).unwrap();
     let loaded = AppConfig::load_from_dir(&folder);
-    assert_eq!(loaded.compress_mb, 50);
-    assert_eq!(loaded.max_storage_gb, 77);
+    assert_eq!(loaded.sharing.mb, 50);
+    assert_eq!(loaded.library.limit_gb, 77);
 }
 
 #[test]
@@ -395,11 +382,11 @@ fn the_second_copy_is_hidden_and_can_be_written_again() {
     const HIDDEN: u32 = 2;
     let _lock = settings_lock();
     let folder = TestDir::new("hidden");
-    let copy = folder.join("config.json");
+    let copy = folder.join("settings.json");
     let mut settings = AppConfig::default();
     let mut texts = Vec::new();
     for size in [50, 25] {
-        settings.compress_mb = size;
+        settings.sharing.mb = size;
         settings.save_to_dir(&folder).unwrap();
         assert_ne!(copy.metadata().unwrap().file_attributes() & HIDDEN, 0);
         texts.push(std::fs::read(&copy).unwrap());

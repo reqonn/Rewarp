@@ -60,7 +60,7 @@ use rewarp::capture::{GpuCapturePipeline, HardwareInfo, Source};
 use rewarp::config::{AppConfig, EncoderPreference, VideoCodec};
 use rewarp::discord_rpc::DiscordRpcClient;
 use rewarp::game_detector::is_window_alive;
-use rewarp::ipc::IpcResponse;
+use rewarp::ipc::Reply;
 use rewarp::library::{import_external_clips, total_disk_usage_bytes, ClipLibrary};
 use rewarp::pace::Pacer;
 use rewarp::recorder::RecordingSpooler;

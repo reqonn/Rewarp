@@ -53,7 +53,7 @@ impl Layers {
 }
 
 fn setup_wanted(state: &RewarpUiState) -> bool {
-    !state.snapshot.config.onboarding_completed || state.force_onboarding_preview
+    !state.snapshot.config.app.welcomed || state.force_onboarding_preview
 }
 
 pub fn viewer_is_opaque(state: &RewarpUiState, now: f64) -> bool {
@@ -87,13 +87,13 @@ mod tests {
     #[test]
     fn setup_needs_the_recorder_but_blocks_without_it() {
         let mut state = RewarpUiState::for_tests();
-        state.snapshot.config.onboarding_completed = false;
+        state.snapshot.config.app.welcomed = false;
         state.daemon_connected = false;
         let open = Layers::of(&state);
         assert!(!open.setup && open.block_shell(&state));
         state.daemon_connected = true;
         assert!(Layers::of(&state).setup);
-        state.snapshot.config.onboarding_completed = true;
+        state.snapshot.config.app.welcomed = true;
         let open = Layers::of(&state);
         assert!(!open.setup && !open.block_shell(&state));
     }

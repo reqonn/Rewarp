@@ -11,7 +11,7 @@ use super::*;
 use std::sync::MutexGuard;
 
 use rewarp::backup;
-use rewarp::ipc::IpcRequest;
+use rewarp::ipc::{ClipChange, Request};
 use rewarp::library::scan_external_clip_sources;
 use windows::Win32::UI::WindowsAndMessaging::WM_CLOSE;
 
@@ -20,7 +20,7 @@ use super::games::PREFERRED_GAME_CHANGED;
 
 pub(super) use clips::sync_library;
 
-pub(super) type Answer = Result<IpcResponse, String>;
+pub(super) type Answer = Result<Reply, String>;
 
 const STOP_RECORDING_FIRST: &str =
     "Cannot check the encoder while a recording is on. Stop the recording first.";
@@ -33,7 +33,7 @@ pub(super) fn lock(core: &Core) -> Result<MutexGuard<'_, DaemonCore>, String> {
 
 /// The usual answer: it worked, and this is how things are now.
 pub(super) fn done(core: &mut DaemonCore, message: impl Into<Option<String>>) -> Answer {
-    Ok(IpcResponse::ok_snapshot(core.snapshot(), message.into()))
+    Ok(Reply::with_state(core.snapshot(), message.into()))
 }
 
 fn plain(core: &mut DaemonCore) -> Answer {
@@ -53,16 +53,16 @@ pub(super) fn finish_recording(core: &Core, spooler: Option<RecordingSpooler>) {
 }
 
 pub(super) fn handle_ipc_request(
-    request: IpcRequest,
+    request: Request,
     core: &Core,
     stop: &Arc<AtomicBool>,
-) -> IpcResponse {
-    answer(request, core, stop).unwrap_or_else(IpcResponse::err)
+) -> Reply {
+    answer(request, core, stop).unwrap_or_else(Reply::err)
 }
 
-fn answer(request: IpcRequest, core: &Core, stop: &AtomicBool) -> Answer {
+fn answer(request: Request, core: &Core, stop: &AtomicBool) -> Answer {
     match request {
-        IpcRequest::GetSnapshot => {
+        Request::State => {
             let shared = core.clone();
             // If no thread can be had, the next question tries again.
             let _ = thread::Builder::new()
@@ -70,53 +70,53 @@ fn answer(request: IpcRequest, core: &Core, stop: &AtomicBool) -> Answer {
                 .spawn(move || sync_library(&shared));
             plain(&mut hold(core))
         }
-        IpcRequest::GetSnapshotSince(known) => {
-            Ok(IpcResponse::ok_snapshot(hold(core).snapshot_since(known), None))
+        Request::StateSince(known) => {
+            Ok(Reply::with_state(hold(core).snapshot_since(known), None))
         }
-        IpcRequest::SetReplay(on) => {
+        Request::Replay(on) => {
             let mut c = hold(core);
             c.set_replay(on);
             plain(&mut c)
         }
-        IpcRequest::SetMicEnabled(on) => {
+        Request::Microphone(on) => {
             let mut c = hold(core);
             c.set_microphone(on);
             plain(&mut c)
         }
-        IpcRequest::SetCaptureSource(source) => settings::set_source(core, source),
-        IpcRequest::SetPreferredGame(game) => pin_game(core, game),
-        IpcRequest::ToggleRecording => {
+        Request::Source(source) => settings::set_source(core, source),
+        Request::PinGame(game) => pin_game(core, game),
+        Request::Record => {
             let message = toggle_recording(core)?;
             say(&mut hold(core), &message)
         }
-        IpcRequest::UpdateConfig(config) => settings::update(core, config),
-        IpcRequest::ReprobeEncoder => {
+        Request::Settings(config) => settings::update(core, config),
+        Request::MeasureEncoder => {
             if hold(core).recording_wanted() {
                 return Err(STOP_RECORDING_FIRST.into());
             }
             settings::measure_encoder(core)
         }
 
-        IpcRequest::ToggleFavorite { id } => {
+        Request::Clip { id, change: ClipChange::Star } => {
             change_clip(core, id, |c| c.library.toggle_favorite(id).map(drop))?;
             plain(&mut hold(core))
         }
-        IpcRequest::SetCollection { id, collection } => {
+        Request::Clip { id, change: ClipChange::Folder(collection) } => {
             change_clip(core, id, |c| {
-                let (root, real) = (&c.config.clips_folder, c.config.real_files);
+                let (root, real) = (&c.config.library.folder, c.config.library.real_files);
                 c.library.move_clip(id, collection.as_deref(), Path::new(root), real)
             })?;
             plain(&mut hold(core))
         }
-        IpcRequest::RenameClip { id, title } => {
+        Request::Clip { id, change: ClipChange::Title(title) } => {
             change_clip(core, id, |c| {
-                let clip = c.library.rename_clip(id, title.trim(), c.config.real_files)?;
+                let clip = c.library.rename_clip(id, title.trim(), c.config.library.real_files)?;
                 c.push_event(format!("Renamed clip to {}", clip.title));
                 Ok(())
             })?;
             say(&mut hold(core), "Clip renamed")
         }
-        IpcRequest::DeleteClip { id } => {
+        Request::Clip { id, change: ClipChange::ToTrash } => {
             let mut c = hold(core);
             let now = unix_now_secs();
             c.library.soft_delete_clip(id, now)?;
@@ -124,21 +124,21 @@ fn answer(request: IpcRequest, core: &Core, stop: &AtomicBool) -> Answer {
             c.clips_dirty = true;
             say(&mut c, "Clip deleted")
         }
-        IpcRequest::UndoDelete { id } => {
+        Request::Clip { id, change: ClipChange::OutOfTrash } => {
             let mut c = hold(core);
             c.library.undo_delete_clip(id)?;
             c.forget_undo(|deleted| deleted == id);
             c.clips_dirty = true;
             say(&mut c, "Clip restored")
         }
-        IpcRequest::DeleteForever { id } => {
+        Request::Clip { id, change: ClipChange::DeleteForever } => {
             with_library(core, |library| library.delete_forever(id))?;
             let mut c = hold(core);
             c.forget_undo(|deleted| deleted == id);
             c.clips_dirty = true;
             say(&mut c, "Deleted permanently")
         }
-        IpcRequest::EmptyTrash => {
+        Request::EmptyTrash => {
             let result = with_library(core, |library| library.empty_trash());
             let mut c = hold(core);
             // Some may be gone even if it failed.
@@ -147,27 +147,27 @@ fn answer(request: IpcRequest, core: &Core, stop: &AtomicBool) -> Answer {
             c.forget_undo(|_| true);
             say(&mut c, "Trash emptied")
         }
-        IpcRequest::TrimClip(edit) => edits::trim(core, &edit),
-        IpcRequest::AddEdited { path, source_id, title } => {
+        Request::SaveEdit(edit) => edits::trim(core, &edit),
+        Request::AddEdited { path, source_id, title } => {
             edits::add_edited(core, Path::new(&path), source_id, title.trim())
         }
 
-        IpcRequest::SetClipsFolder { path } => clips::set_folder(core, path),
-        IpcRequest::ImportExternalClips { folders, move_files } => {
+        Request::MoveLibrary { to: path } => clips::set_folder(core, path),
+        Request::Import { folders, move_files } => {
             clips::import(core, folders, move_files)
         }
-        IpcRequest::RestoreBackup { path, real_folders } => {
+        Request::Restore { path, real_folders } => {
             clips::restore(core, Path::new(&path), real_folders)
         }
-        IpcRequest::ScanExternalClips => {
-            let root = hold(core).config.clips_folder.clone();
+        Request::FindOtherClips => {
+            let root = hold(core).config.library.folder.clone();
             let sources = scan_external_clip_sources(Path::new(&root));
             let mut response = plain(&mut hold(core))?;
-            response.external_sources = Some(sources);
+            response.found = Some(sources);
             Ok(response)
         }
-        IpcRequest::BackupNow => back_up(core),
-        IpcRequest::ShutdownDaemon => shut_down(core, stop),
+        Request::BackUp => back_up(core),
+        Request::Quit => shut_down(core, stop),
     }
 }
 
@@ -228,7 +228,7 @@ fn shut_down(core: &Core, stop: &AtomicBool) -> Answer {
     }
     stop.store(true, Ordering::Release);
     post_to_tray(WM_CLOSE);
-    Ok(IpcResponse::ok("The recorder is closing"))
+    Ok(Reply::ok("The recorder is closing"))
 }
 
 impl DaemonCore {
@@ -266,11 +266,11 @@ mod tests {
     use super::super::testing::{one_at_a_time, TestCore};
     use super::*;
 
-    fn ask(core: &TestCore, request: IpcRequest) -> IpcResponse {
+    fn ask(core: &TestCore, request: Request) -> Reply {
         handle_ipc_request(request, &core.arc(), &Arc::default())
     }
 
-    fn message(response: &IpcResponse) -> &str {
+    fn message(response: &Reply) -> &str {
         response.message.as_deref().unwrap_or_default()
     }
 
@@ -278,46 +278,46 @@ mod tests {
     fn a_clip_can_be_deleted_and_restored() {
         let core = TestCore::new();
         let id = core.add_clip("a", 1);
-        let deleted = ask(&core, IpcRequest::DeleteClip { id });
+        let deleted = ask(&core, Request::Clip { id, change: ClipChange::ToTrash });
         assert_eq!(message(&deleted), "Clip deleted");
-        let snapshot = deleted.snapshot.unwrap();
-        assert_eq!((snapshot.clips.len(), snapshot.trashed_clips.len()), (0, 1));
-        assert_eq!(snapshot.pending_undo_clip_id, Some(id));
+        let snapshot = deleted.state.unwrap();
+        assert_eq!((snapshot.library.clips.len(), snapshot.library.trash.len()), (0, 1));
+        assert_eq!(snapshot.library.undo, Some(id));
 
-        let restored = ask(&core, IpcRequest::UndoDelete { id });
+        let restored = ask(&core, Request::Clip { id, change: ClipChange::OutOfTrash });
         assert_eq!(message(&restored), "Clip restored");
-        let snapshot = restored.snapshot.unwrap();
-        assert_eq!((snapshot.clips.len(), snapshot.pending_undo_clip_id), (1, None));
+        let snapshot = restored.state.unwrap();
+        assert_eq!((snapshot.library.clips.len(), snapshot.library.undo), (1, None));
     }
 
     #[test]
     fn deleting_for_good_ends_the_undo() {
         let core = TestCore::new();
         let (a, b) = (core.add_clip("a", 1), core.add_clip("b", 1));
-        ask(&core, IpcRequest::DeleteClip { id: a });
-        ask(&core, IpcRequest::DeleteClip { id: b });
-        let response = ask(&core, IpcRequest::DeleteForever { id: a });
-        assert_eq!(response.snapshot.unwrap().pending_undo_clip_id, Some(b));
-        let response = ask(&core, IpcRequest::EmptyTrash);
+        ask(&core, Request::Clip { id: a, change: ClipChange::ToTrash });
+        ask(&core, Request::Clip { id: b, change: ClipChange::ToTrash });
+        let response = ask(&core, Request::Clip { id: a, change: ClipChange::DeleteForever });
+        assert_eq!(response.state.unwrap().library.undo, Some(b));
+        let response = ask(&core, Request::EmptyTrash);
         assert_eq!(message(&response), "Trash emptied");
-        let snapshot = response.snapshot.unwrap();
-        assert!(snapshot.trashed_clips.is_empty() && snapshot.pending_undo_clip_id.is_none());
+        let snapshot = response.state.unwrap();
+        assert!(snapshot.library.trash.is_empty() && snapshot.library.undo.is_none());
     }
 
     #[test]
     fn clips_can_be_changed() {
         let core = TestCore::new();
         let id = core.add_clip("a", 1);
-        let favorite = ask(&core, IpcRequest::ToggleFavorite { id }).snapshot.unwrap();
-        assert!(favorite.clips[0].favorite);
-        let renamed = ask(&core, IpcRequest::RenameClip { id, title: " b ".into() });
+        let favorite = ask(&core, Request::Clip { id, change: ClipChange::Star }).state.unwrap();
+        assert!(favorite.library.clips[0].favorite);
+        let renamed = ask(&core, Request::Clip { id, change: ClipChange::Title(" b ".into()) });
         assert_eq!(message(&renamed), "Clip renamed");
-        let snapshot = renamed.snapshot.unwrap();
-        assert_eq!(snapshot.clips[0].title, "b");
-        assert_eq!(snapshot.recent_events[0].message, "Renamed clip to b");
+        let snapshot = renamed.state.unwrap();
+        assert_eq!(snapshot.library.clips[0].title, "b");
+        assert_eq!(snapshot.recorder.events[0].message, "Renamed clip to b");
 
-        let missing = ask(&core, IpcRequest::ToggleFavorite { id: 99 });
-        assert!(!missing.ok && missing.snapshot.is_none());
+        let missing = ask(&core, Request::Clip { id: 99, change: ClipChange::Star });
+        assert!(!missing.ok && missing.state.is_none());
     }
 
     #[test]
@@ -329,7 +329,7 @@ mod tests {
         for folder in [None, Some("Best"), Some("Broken")] {
             let id = core.add_clip(folder.unwrap_or("none"), 1);
             let collection = folder.map(str::to_owned);
-            assert!(ask(&core, IpcRequest::SetCollection { id, collection }).ok);
+            assert!(ask(&core, Request::Clip { id, change: ClipChange::Folder(collection) }).ok);
         }
         assert_eq!(file_into_real_folders(&core.arc(), &core.clips_folder()), 1);
     }
@@ -337,14 +337,14 @@ mod tests {
     #[test]
     fn a_pin_is_trimmed_and_wakes_the_watch() {
         let core = TestCore::new();
-        let pinned = ask(&core, IpcRequest::SetPreferredGame(Some(" Quake ".into())));
-        assert_eq!(pinned.snapshot.unwrap().preferred_game.as_deref(), Some("Quake"));
+        let pinned = ask(&core, Request::PinGame(Some(" Quake ".into())));
+        assert_eq!(pinned.state.unwrap().capture.preferred.as_deref(), Some("Quake"));
         assert!(PREFERRED_GAME_CHANGED.swap(false, Ordering::AcqRel));
         core.hold().manual_source = Some("Desktop".into());
-        ask(&core, IpcRequest::SetPreferredGame(Some("  ".into())));
+        ask(&core, Request::PinGame(Some("  ".into())));
         assert!(core.hold().preferred_game.is_none());
         assert!(core.hold().records_desktop());
-        ask(&core, IpcRequest::SetPreferredGame(Some("Quake".into())));
+        ask(&core, Request::PinGame(Some("Quake".into())));
         assert!(!core.hold().records_desktop());
     }
 
@@ -352,11 +352,11 @@ mod tests {
     fn a_recording_is_not_interrupted() {
         let _turn = one_at_a_time();
         let core = TestCore::new();
-        assert!(ask(&core, IpcRequest::ToggleRecording).ok);
-        let refused = ask(&core, IpcRequest::ShutdownDaemon);
+        assert!(ask(&core, Request::Record).ok);
+        let refused = ask(&core, Request::Quit);
         assert_eq!(message(&refused), "Cannot shut down while a recording is in progress");
-        assert_eq!(message(&ask(&core, IpcRequest::ReprobeEncoder)), STOP_RECORDING_FIRST);
-        assert!(ask(&core, IpcRequest::ToggleRecording).ok);
+        assert_eq!(message(&ask(&core, Request::MeasureEncoder)), STOP_RECORDING_FIRST);
+        assert!(ask(&core, Request::Record).ok);
         core.wait_for_saves();
     }
 
@@ -364,21 +364,21 @@ mod tests {
     fn a_shutdown_sets_the_stop() {
         let core = TestCore::new();
         let stop = Arc::new(AtomicBool::new(false));
-        let response = handle_ipc_request(IpcRequest::ShutdownDaemon, &core.arc(), &stop);
-        assert!(response.ok && response.snapshot.is_none());
+        let response = handle_ipc_request(Request::Quit, &core.arc(), &stop);
+        assert!(response.ok && response.state.is_none());
         assert!(stop.load(Ordering::Acquire) && core.hold().shutting_down);
     }
 
     #[test]
     fn other_answers() {
         let core = TestCore::new();
-        let backup = ask(&core, IpcRequest::BackupNow);
+        let backup = ask(&core, Request::BackUp);
         assert_eq!(message(&backup), "Backup saved");
-        let snapshot = backup.snapshot.unwrap();
-        assert!(snapshot.backups_rev == 1 && snapshot.last_backup_unix > 0);
+        let snapshot = backup.state.unwrap();
+        assert!(snapshot.library.backups_rev == 1 && snapshot.library.backed_up_at > 0);
 
-        let first = ask(&core, IpcRequest::GetSnapshot).snapshot.unwrap();
-        let again = ask(&core, IpcRequest::GetSnapshotSince(first.clips_rev));
-        assert!(again.snapshot.unwrap().clips_omitted && again.message.is_none());
+        let first = ask(&core, Request::State).state.unwrap();
+        let again = ask(&core, Request::StateSince(first.library.rev));
+        assert!(again.state.unwrap().library.omitted && again.message.is_none());
     }
 }

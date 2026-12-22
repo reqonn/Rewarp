@@ -1,5 +1,6 @@
 //! One clip as a card.
 
+use rewarp::ipc::ClipChange;
 use super::*;
 
 /// Opens a clip of the page. Going on in the viewer keeps to the clips there,
@@ -175,7 +176,7 @@ pub(in crate::ui) fn clip_card(
             select_click(state, list, pos_in_list, true, shift);
         } else if star_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             clicked = true;
-            state.dispatch_ipc(IpcRequest::ToggleFavorite { id: clip.id }, now_secs);
+            state.dispatch_ipc(Request::Clip { id: clip.id, change: ClipChange::Star }, now_secs);
         }
 
         // On hover: preview sound on/off in the bottom-left corner, in line
@@ -275,7 +276,7 @@ pub(in crate::ui) fn clip_card(
                     .iter()
                     .filter(|id| **id != clip.id)
                     .take(2)
-                    .filter_map(|id| state.snapshot.clips.iter().find(|c| c.id == *id).map(|c| c.thumb_path.clone()))
+                    .filter_map(|id| state.snapshot.library.clips.iter().find(|c| c.id == *id).map(|c| c.thumb_path.clone()))
                     .collect()
             } else {
                 Vec::new()
@@ -365,7 +366,7 @@ pub(in crate::ui) fn clip_card(
 
 /// Ctrl/tick toggles one clip; Shift selects a range from the last anchor.
 pub(in crate::ui) fn select_click(state: &mut RewarpUiState, list: &[usize], pos: usize, toggle: bool, shift: bool) {
-    let id_at = |state: &RewarpUiState, i: usize| list.get(i).and_then(|&ci| state.snapshot.clips.get(ci)).map(|c| c.id);
+    let id_at = |state: &RewarpUiState, i: usize| list.get(i).and_then(|&ci| state.snapshot.library.clips.get(ci)).map(|c| c.id);
     if shift {
         let anchor = state.clip_select_anchor.unwrap_or(pos).min(list.len().saturating_sub(1));
         let (a, b) = if anchor <= pos { (anchor, pos) } else { (pos, anchor) };
@@ -422,11 +423,11 @@ pub(super) fn finish_title(ctx: &egui::Context, state: &mut RewarpUiState, keep:
     if !keep || new.is_empty() {
         return;
     }
-    let Some(clip) = state.snapshot.clips.iter_mut().find(|c| c.id == id) else { return };
+    let Some(clip) = state.snapshot.library.clips.iter_mut().find(|c| c.id == id) else { return };
     if clip.title.trim() == new {
         return;
     }
     clip.title = new.to_owned();
     state.clips_rev = state.clips_rev.wrapping_add(1);
-    state.dispatch_ipc(IpcRequest::RenameClip { id, title: new.to_owned() }, now_secs);
+    state.dispatch_ipc(Request::Clip { id, change: ClipChange::Title(new.to_owned()) }, now_secs);
 }

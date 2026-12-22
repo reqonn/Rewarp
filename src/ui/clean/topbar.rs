@@ -8,7 +8,7 @@ use egui::{
     TextEdit, Ui, Vec2, ViewportCommand,
 };
 use rewarp::config::{ClipLength, FrameRate, Resolution};
-use rewarp::ipc::IpcRequest;
+use rewarp::ipc::Request;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{icons, Button, Toggle};
 
@@ -122,7 +122,7 @@ impl Room {
     fn of(ui: &Ui, state: &RewarpUiState) -> Self {
         let cfg = &state.snapshot.config;
         let text_w = |s: &str| ui.painter().layout_no_wrap(s.to_owned(), text::nav(), color::TEXT).size().x;
-        let keys: f32 = [&cfg.hotkey_save_clip, &cfg.hotkey_toggle_recording].iter().map(|k| widgets::keycap_width(ui, k) + space::SM).sum();
+        let keys: f32 = [&cfg.keys.save_clip, &cfg.keys.record].iter().map(|k| widgets::keycap_width(ui, k) + space::SM).sum();
         let game = text_w(&recorder_status(state).0).min(GAME_W) + 46.0;
         // Labels that change while recording, at their widest.
         let names = text_w("Clip 30m") + text_w(&format!("{} \u{b7} 00:00", tr_ui("Stop"))) + 44.0;
@@ -174,7 +174,7 @@ fn icon_chip(ui: &mut Ui, icon: &str, fg: Color32, open: bool) -> (Rect, egui::R
 }
 
 fn mic_button(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
-    let on = state.snapshot.config.mic_enabled;
+    let on = state.snapshot.config.sound.mic.on;
     let fg = if on { color::TEXT } else { color::DANGER };
     let (rect, resp) = icon_chip(ui, icons::MIC, fg, false);
     if !on {
@@ -186,8 +186,8 @@ fn mic_button(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
     }
     let tip = if on { "Microphone is recorded. Click to mute" } else { "Microphone is muted. Click to record it" };
     if resp.on_hover_text(tr_ui(tip)).clicked() {
-        state.snapshot.config.mic_enabled = !on;
-        state.dispatch_ipc(IpcRequest::SetMicEnabled(!on), now_secs);
+        state.snapshot.config.sound.mic.on = !on;
+        state.dispatch_ipc(Request::Microphone(!on), now_secs);
     }
 }
 
@@ -203,8 +203,8 @@ pub(in crate::ui) fn window_controls(ui: &mut Ui, ctx: &egui::Context, state: &m
     ui.add_space(space::SM);
     if window_ctrl_button(ui, WindowButton::Close).clicked() {
         if state.daemon_connected
-            && (state.snapshot.replay_on || state.snapshot.recording_active)
-            && !state.snapshot.config.suppress_recording_close_prompt
+            && (state.snapshot.capture.wanted || state.snapshot.recording.on)
+            && !state.snapshot.config.app.close_without_notice
         {
             state.show_close_recording_notice = true;
         } else {

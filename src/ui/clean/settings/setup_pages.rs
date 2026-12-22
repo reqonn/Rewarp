@@ -42,7 +42,7 @@ pub(in crate::ui::clean) fn quality(ui: &mut Ui, state: &mut RewarpUiState, now:
         &format!(
             "{} {} {} {} MB",
             tr_ui("A clip of"),
-            tr_ui(cfg.clip_length.settings_label()),
+            tr_ui(cfg.replay.length.settings_label()),
             tr_ui("is about"),
             cfg.estimated_clip_mb()
         ),
@@ -53,7 +53,7 @@ pub(in crate::ui::clean) fn clips(ui: &mut Ui, state: &mut RewarpUiState, now: f
     length_tiles(ui, state, now);
     ui.add_space(space::MD);
     panel(ui, |ui| {
-        if state.snapshot.config.clip_length.is_custom() {
+        if state.snapshot.config.replay.length.is_custom() {
             recording::custom_length_row(ui, state, now);
             divider(ui);
         }
@@ -89,8 +89,8 @@ pub(in crate::ui::clean) fn storage(ui: &mut Ui, state: &mut RewarpUiState, now:
 
 pub(in crate::ui::clean) fn finish(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     let cfg = &state.snapshot.config;
-    let key = rewarp::win_ffi::hotkey_display_label(&cfg.hotkey_save_clip);
-    let len = tr_ui(cfg.clip_length.settings_label()).to_owned();
+    let key = rewarp::win_ffi::hotkey_display_label(&cfg.keys.save_clip);
+    let len = tr_ui(cfg.replay.length.settings_label()).to_owned();
     // The one thing to remember: press this key.
     let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 92.0), Sense::hover());
     ui.painter().rect_filled(r, Rounding::same(radius::LG), color::SURFACE);
@@ -113,9 +113,9 @@ pub(in crate::ui::clean) fn finish(ui: &mut Ui, state: &mut RewarpUiState, now: 
     });
     ui.add_space(space::MD);
     let cfg = &state.snapshot.config;
-    let mic = if cfg.mic_enabled { tr_ui("Microphone on") } else { tr_ui("Microphone off") };
-    let folder = widgets::fit(ui, &cfg.clips_folder, text::body(), 320.0);
-    let summary = [tr_ui(cfg.resolution.label()), tr_ui(cfg.fps.label()), mic, folder.as_str()].join("  \u{b7}  ");
+    let mic = if cfg.sound.mic.on { tr_ui("Microphone on") } else { tr_ui("Microphone off") };
+    let folder = widgets::fit(ui, &cfg.library.folder, text::body(), 320.0);
+    let summary = [tr_ui(cfg.video.resolution.label()), tr_ui(cfg.video.fps.label()), mic, folder.as_str()].join("  \u{b7}  ");
     note(ui, &summary);
 }
 
@@ -126,7 +126,7 @@ fn note(ui: &mut Ui, s: &str) {
 
 /// One tile per clip length, plus "Custom".
 fn length_tiles(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    let len = state.snapshot.config.clip_length;
+    let len = state.snapshot.config.replay.length;
     let n = ClipLength::ALL.len() as f32 + 1.0;
     let gap = space::SM;
     let size = Vec2::new((ui.available_width() - gap * (n - 1.0)) / n, 52.0);
@@ -143,7 +143,7 @@ fn length_tiles(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         }
     });
     if let Some(l) = pick.filter(|l| *l != len) {
-        state.snapshot.config.clip_length = l;
+        state.snapshot.config.replay.length = l;
         commit(state, now);
     }
 }
@@ -154,7 +154,7 @@ type BackupSlot = std::sync::Arc<std::sync::OnceLock<Option<rewarp::backup::Prev
 /// After a reinstall the clips folder may hold a library backup. Offered here,
 /// under the folder it was found in, and only when it would change something.
 fn restore_offer(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    let folder = state.snapshot.config.clips_folder.clone();
+    let folder = state.snapshot.config.library.folder.clone();
     let key = egui::Id::new(("clean_setup_backup", folder.as_str()));
     let done_key = key.with("done");
     if ui.ctx().data(|d| d.get_temp::<bool>(done_key)).unwrap_or(false) {
@@ -173,7 +173,7 @@ fn restore_offer(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         None => {
             let slot = BackupSlot::default();
             ui.ctx().data_mut(|d| d.insert_temp(key, slot.clone()));
-            let (out, ctx, clips) = (slot.clone(), ui.ctx().clone(), state.snapshot.clips.clone());
+            let (out, ctx, clips) = (slot.clone(), ui.ctx().clone(), state.snapshot.library.clips.clone());
             std::thread::spawn(move || {
                 let _ = out.set(rewarp::backup::preview_newest(std::path::Path::new(&folder), &clips));
                 ctx.request_repaint();
@@ -195,7 +195,7 @@ fn restore_offer(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     panel(ui, |ui| {
         row(ui, "Rewarp was used here before", &desc, |ui| {
             if ui.add(Button::secondary(tr_ui("Bring it back"))).clicked() {
-                let req = rewarp::ipc::IpcRequest::RestoreBackup {
+                let req = rewarp::ipc::Request::Restore {
                     path: b.path.to_string_lossy().into_owned(),
                     real_folders: b.real_files,
                 };

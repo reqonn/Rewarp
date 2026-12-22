@@ -184,7 +184,7 @@ pub(super) fn keep_startup_task(core: &Core, stop: &AtomicBool) {
     let mut retry = STARTUP_FIRST_RETRY;
     let mut enforce_off = true;
     while !stopped(stop) {
-        let on = hold(core).config.start_with_windows;
+        let on = hold(core).config.app.start_with_windows;
         let mut wait = STARTUP_CHECK;
         if on || enforce_off {
             match set_start_with_windows(on, &program) {

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use egui::{Align, Align2, Id, Layout, Pos2, RichText, Sense, Ui, Vec2};
 use rewarp::backup::{self, BackupFile, Kind};
-use rewarp::ipc::IpcRequest;
+use rewarp::ipc::Request;
 use rewarp::ui_kit::theme::{color, space, text};
 use rewarp::ui_kit::{icon_button, icons, modal, Button, ConfirmDialog, DialogOutcome, Toggle};
 use rewarp::win_ffi::format_local_datetime;
@@ -34,14 +34,14 @@ pub(crate) struct Backups {
 
 pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "Automatic", |ui| {
-        let last = state.snapshot.last_backup_unix;
+        let last = state.snapshot.library.backed_up_at;
         let desc = if last > 0 {
             format!("{} {}", tr_ui("After every change. Last one:"), format_local_datetime(last))
         } else {
             tr_ui("After every change.").to_owned()
         };
         row(ui, "Back up automatically", &desc, |ui| {
-            if ui.add(Toggle::new(&mut state.snapshot.config.auto_backup, color::ACCENT_DEFAULT)).changed() {
+            if ui.add(Toggle::new(&mut state.snapshot.config.library.backups, color::ACCENT_DEFAULT)).changed() {
                 commit(state, now);
             }
         });
@@ -49,7 +49,7 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "Manual", |ui| {
         row(ui, "Make a backup yourself", tr_ui("Stays until you delete it."), |ui| {
             if ui.add(Button::secondary(tr_ui("Back up now"))).clicked() {
-                state.dispatch_ipc(IpcRequest::BackupNow, now);
+                state.dispatch_ipc(Request::BackUp, now);
             }
         });
     });
@@ -74,7 +74,7 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 
 /// The backups in the clips folder, looked up on a background thread.
 fn files(ctx: &egui::Context, state: &mut RewarpUiState) -> Option<Vec<BackupFile>> {
-    let (folder, rev) = (state.snapshot.config.clips_folder.clone(), state.snapshot.backups_rev);
+    let (folder, rev) = (state.snapshot.config.library.folder.clone(), state.snapshot.library.backups_rev);
     let b = &mut state.clean.backups;
     if !b.found.as_ref().is_some_and(|(f, r, _)| *f == folder && *r == rev) {
         let slot = Arc::new(OnceLock::new());
@@ -100,7 +100,7 @@ fn file_row(ui: &mut Ui, state: &mut RewarpUiState, f: &BackupFile) {
     let mut right = ui.new_child(egui::UiBuilder::new().id_salt(&f.path).max_rect(r).layout(Layout::right_to_left(Align::Center)));
     right.spacing_mut().item_spacing.x = space::SM;
     if right.add(Button::secondary(tr_ui("Restore"))).clicked() {
-        state.clean.backups.restore = Some((f.path.to_string_lossy().into_owned(), state.snapshot.config.real_files));
+        state.clean.backups.restore = Some((f.path.to_string_lossy().into_owned(), state.snapshot.config.library.real_files));
     }
     // Automatic ones go by themselves.
     if f.kind == Kind::Manual {
@@ -112,7 +112,7 @@ fn file_row(ui: &mut Ui, state: &mut RewarpUiState, f: &BackupFile) {
 }
 
 fn pick(ctx: &egui::Context, state: &mut RewarpUiState) {
-    let start = backup::backup_dir(Path::new(&state.snapshot.config.clips_folder));
+    let start = backup::backup_dir(Path::new(&state.snapshot.config.library.folder));
     let slot: Arc<Mutex<Option<Option<String>>>> = Arc::default();
     state.clean.backups.picking = Some(slot.clone());
     let ctx = ctx.clone();
@@ -129,7 +129,7 @@ fn dialogs(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
     let answer = state.clean.backups.picking.as_ref().and_then(|s| s.lock().ok()?.take());
     if let Some(choice) = answer {
         state.clean.backups.picking = None;
-        state.clean.backups.restore = choice.map(|p| (p, state.snapshot.config.real_files));
+        state.clean.backups.restore = choice.map(|p| (p, state.snapshot.config.library.real_files));
     }
     if let Some(path) = state.clean.backups.delete.clone() {
         let ask = ConfirmDialog::new("delete_backup", tr_ui("Delete this backup?"), tr_ui("Your clips are not touched."))
@@ -172,7 +172,7 @@ fn restore_dialog(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
         });
     });
     if go {
-        state.dispatch_ipc(IpcRequest::RestoreBackup { path, real_folders: real }, now);
+        state.dispatch_ipc(Request::Restore { path, real_folders: real }, now);
     } else if !close && !dismissed {
         state.clean.backups.restore = Some((path, real));
     }

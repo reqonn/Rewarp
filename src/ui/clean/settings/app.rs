@@ -3,7 +3,7 @@
 use egui::{Align, Layout, Ui, Vec2};
 use rewarp::config::AppLanguage;
 use rewarp::game_detector::normalize_game_entry;
-use rewarp::ipc::IpcRequest;
+use rewarp::ipc::Request;
 use rewarp::ui_kit::theme::{color, space};
 use rewarp::ui_kit::{Button, ButtonKind, ConfirmDialog, DialogOutcome, Toggle};
 
@@ -25,7 +25,7 @@ pub(super) fn folder(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             "Keep files in sync",
             tr_ui("Names and folders in Rewarp also change on your disk."),
             |ui| {
-                if ui.add(Toggle::new(&mut state.snapshot.config.real_files, color::ACCENT_DEFAULT)).changed() {
+                if ui.add(Toggle::new(&mut state.snapshot.config.library.real_files, color::ACCENT_DEFAULT)).changed() {
                     commit(state, now);
                 }
             },
@@ -39,7 +39,7 @@ pub(super) fn folder(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
                 if ui.add(Button::secondary(tr_ui("Scan and import"))).clicked() {
                     state.show_import_modal = true;
                     state.external_scan_done = false;
-                    state.send_async(IpcRequest::ScanExternalClips);
+                    state.send_async(Request::FindOtherClips);
                 }
             },
         );
@@ -53,14 +53,14 @@ pub(super) fn space(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         divider(ui);
         auto_delete_row(ui, state, now);
         divider(ui);
-        let days = state.snapshot.config.trash_retention_days.clamp(1, 90);
+        let days = state.snapshot.config.library.trash_days.clamp(1, 90);
         let label = |d: u32| if d == 1 { tr_ui("1 day").to_owned() } else { format!("{d} {}", tr_ui("days")) };
         row(ui, "Empty the Trash after", tr_ui("After that, they are gone for good."), |ui| {
             kit::dropdown(ui, "trash_days", &label(days), 160.0, 160.0, |ui| {
                 let mut picked = false;
                 for d in [1_u32, 3, 5, 7, 14, 30] {
                     if kit::option(ui, &label(d), d == days) {
-                        state.snapshot.config.trash_retention_days = d;
+                        state.snapshot.config.library.trash_days = d;
                         commit(state, now);
                         picked = true;
                     }
@@ -72,7 +72,7 @@ pub(super) fn space(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 }
 
 pub(super) fn clips_folder_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    let dir = state.snapshot.config.clips_folder.clone();
+    let dir = state.snapshot.config.library.folder.clone();
     row(ui, "Save clips to", &dir, |ui| {
         if ui.add(Button::secondary(tr_ui("Change folder"))).clicked() {
             state.pick_clips_folder(now);
@@ -81,7 +81,7 @@ pub(super) fn clips_folder_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64)
 }
 
 pub(super) fn storage_limit_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    let limit = state.snapshot.config.max_storage_gb;
+    let limit = state.snapshot.config.library.limit_gb;
     let used = state.used_storage_gb();
     let desc = if limit == 0 {
         format!("{used:.1} GB {}", tr_ui("used. No limit."))
@@ -94,7 +94,7 @@ pub(super) fn storage_limit_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64
         kit::value_label(ui, &value, 72.0);
         if kit::slider(ui, "storage_limit", &mut v, 10.0..=510.0, 220.0) {
             let snapped = ((v / 10.0).round() as u32) * 10;
-            state.snapshot.config.max_storage_gb = if snapped >= 510 { 0 } else { snapped.clamp(10, 500) };
+            state.snapshot.config.library.limit_gb = if snapped >= 510 { 0 } else { snapped.clamp(10, 500) };
             commit_soon(ui, state, now);
         }
     });
@@ -106,7 +106,7 @@ pub(super) fn auto_delete_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) 
         "Delete oldest clips automatically",
         tr_ui("When the limit is reached. Favorites stay."),
         |ui| {
-            if ui.add(Toggle::new(&mut state.snapshot.config.auto_delete_oldest, color::ACCENT_DEFAULT)).changed() {
+            if ui.add(Toggle::new(&mut state.snapshot.config.library.delete_oldest, color::ACCENT_DEFAULT)).changed() {
                 commit(state, now);
             }
         },
@@ -115,7 +115,7 @@ pub(super) fn auto_delete_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) 
 
 pub(super) fn start_with_windows_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     row(ui, "Start with Windows", tr_ui("Ready to clip as soon as you sign in."), |ui| {
-        if ui.add(Toggle::new(&mut state.snapshot.config.start_with_windows, color::ACCENT_DEFAULT)).changed() {
+        if ui.add(Toggle::new(&mut state.snapshot.config.app.start_with_windows, color::ACCENT_DEFAULT)).changed() {
             commit(state, now);
         }
     });
@@ -123,12 +123,12 @@ pub(super) fn start_with_windows_row(ui: &mut Ui, state: &mut RewarpUiState, now
 
 /// Language picker, used in Settings and in setup.
 pub(in crate::ui::clean) fn language_dropdown(ui: &mut Ui, id: &str, width: f32, state: &mut RewarpUiState, now: f64) {
-    let lang = state.snapshot.config.language;
+    let lang = state.snapshot.config.app.language;
     kit::dropdown(ui, id, lang.label(), width, width, |ui| {
         let mut picked = false;
         for l in AppLanguage::ALL {
             if kit::option(ui, l.label(), lang == l) {
-                state.snapshot.config.language = l;
+                state.snapshot.config.app.language = l;
                 commit(state, now);
                 picked = true;
             }
@@ -139,7 +139,7 @@ pub(in crate::ui::clean) fn language_dropdown(ui: &mut Ui, id: &str, width: f32,
 
 pub(super) fn discord_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     row(ui, "Show activity on Discord", tr_ui("Shows the game you're playing."), |ui| {
-        if ui.add(Toggle::new(&mut state.snapshot.config.discord_rich_presence, color::ACCENT_DEFAULT)).changed() {
+        if ui.add(Toggle::new(&mut state.snapshot.config.app.discord, color::ACCENT_DEFAULT)).changed() {
             commit(state, now);
         }
     });
@@ -147,7 +147,7 @@ pub(super) fn discord_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 
 /// How full the drive with the clips is, and how much of that is Rewarp's.
 fn drive(ui: &mut Ui, state: &mut RewarpUiState) {
-    let folder = state.snapshot.config.clips_folder.clone();
+    let folder = state.snapshot.config.library.folder.clone();
     let slot = state.clean.drive.get_or_insert_with(|| {
         let slot = std::sync::Arc::new(std::sync::OnceLock::new());
         let (out, ctx, path) = (slot.clone(), ui.ctx().clone(), folder.clone());
@@ -159,7 +159,7 @@ fn drive(ui: &mut Ui, state: &mut RewarpUiState) {
     });
     let found = slot.get().copied().flatten();
     let (free, total) = found.unwrap_or((0, 0));
-    let mine = state.snapshot.used_storage_bytes;
+    let mine = state.snapshot.library.used_bytes;
     let others = total.saturating_sub(free).saturating_sub(mine);
     let gb = |b: u64| {
         let g = b as f64 / 1_073_741_824.0;
@@ -270,8 +270,8 @@ fn game_list(ui: &mut Ui, state: &mut RewarpUiState, now: f64, list: GameList) {
 
         ui.add_space(space::MD);
         let entries = match list {
-            GameList::Recognized => state.snapshot.config.custom_games.clone(),
-            GameList::Ignored => state.snapshot.config.ignored_games.clone(),
+            GameList::Recognized => state.snapshot.config.games.added.clone(),
+            GameList::Ignored => state.snapshot.config.games.ignored.clone(),
         };
         if entries.is_empty() {
             kit::caption(ui, tr_ui("Nothing added yet."));
@@ -287,8 +287,8 @@ fn game_list(ui: &mut Ui, state: &mut RewarpUiState, now: f64, list: GameList) {
             });
             if let Some(i) = remove {
                 let v = match list {
-                    GameList::Recognized => &mut state.snapshot.config.custom_games,
-                    GameList::Ignored => &mut state.snapshot.config.ignored_games,
+                    GameList::Recognized => &mut state.snapshot.config.games.added,
+                    GameList::Ignored => &mut state.snapshot.config.games.ignored,
                 };
                 if i < v.len() {
                     v.remove(i);
@@ -303,8 +303,8 @@ fn game_list(ui: &mut Ui, state: &mut RewarpUiState, now: f64, list: GameList) {
 fn lists(state: &mut RewarpUiState, list: GameList) -> (&mut Vec<String>, &mut Vec<String>) {
     let c = &mut state.snapshot.config;
     match list {
-        GameList::Recognized => (&mut c.custom_games, &mut c.ignored_games),
-        GameList::Ignored => (&mut c.ignored_games, &mut c.custom_games),
+        GameList::Recognized => (&mut c.games.added, &mut c.games.ignored),
+        GameList::Ignored => (&mut c.games.ignored, &mut c.games.added),
     }
 }
 
@@ -377,7 +377,7 @@ pub(super) fn general(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             "Close window while gaming",
             tr_ui("It comes back when you quit the game."),
             |ui| {
-                if ui.add(Toggle::new(&mut state.snapshot.config.close_ui_on_game_launch, color::ACCENT_DEFAULT)).changed() {
+                if ui.add(Toggle::new(&mut state.snapshot.config.app.close_for_games, color::ACCENT_DEFAULT)).changed() {
                     commit(state, now);
                 }
             },

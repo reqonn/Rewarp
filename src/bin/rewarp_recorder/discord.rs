@@ -16,10 +16,10 @@ pub(super) fn run_discord_rpc_loop(core: &Arc<Mutex<DaemonCore>>, stop: &AtomicB
 
     while !stop.load(Ordering::Acquire) {
         let wanted = core.lock().ok().map(|g| {
-            let own_id = g.config.discord_app_id.trim();
+            let own_id = g.config.app.discord_id.trim();
             let app_id = if own_id.is_empty() { rewarp::config::DEFAULT_DISCORD_APP_ID } else { own_id };
             let now = g.source_name().map(str::to_owned);
-            (g.config.discord_rich_presence, app_id.to_owned(), now, g.config.replay_on)
+            (g.config.app.discord, app_id.to_owned(), now, g.config.replay.on)
         });
         let on = matches!(wanted, Some((true, ..)));
         if let Some((true, app_id, now, replay_on)) = wanted {

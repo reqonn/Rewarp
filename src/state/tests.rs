@@ -4,7 +4,7 @@
 use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant};
 
-use rewarp::ipc::IpcResponse;
+use rewarp::ipc::{ClipChange, Reply};
 
 use super::jobs::{Compressed, Muting, RunningExport};
 use super::recorder::{empty_snapshot, Answer, Outgoing, Pace, RecorderLink};
@@ -20,7 +20,7 @@ impl FakeRecorder {
         self.requests.try_recv().expect("a request")
     }
 
-    fn answer(&self, to: &Outgoing, response: IpcResponse) {
+    fn answer(&self, to: &Outgoing, response: Reply) {
         self.answers.send(to.answered(Ok(response))).unwrap();
     }
 
@@ -49,17 +49,17 @@ impl RewarpUiState {
     /// to the recorder is read with `sent`.
     pub fn for_tests() -> Self {
         let (mut state, recorder) = test_state();
-        state.snapshot.config.onboarding_completed = true;
+        state.snapshot.config.app.welcomed = true;
         state.outbox = Some(recorder);
         state
     }
 
     /// The requests since the last call, without the regular questions.
-    pub fn sent(&self) -> Vec<IpcRequest> {
+    pub fn sent(&self) -> Vec<Request> {
         let outbox = self.outbox.as_ref().expect("a state made by for_tests");
         let requests = outbox.requests.try_iter().map(|out| out.request);
         requests
-            .filter(|r| !matches!(r, IpcRequest::GetSnapshot | IpcRequest::GetSnapshotSince(_)))
+            .filter(|r| !matches!(r, Request::State | Request::StateSince(_)))
             .collect()
     }
 }
@@ -92,17 +92,12 @@ fn clip(id: i64, created_at_unix: i64, duration_secs: f32) -> ClipRecord {
     }
 }
 
-fn response(snapshot: Option<DaemonSnapshot>) -> IpcResponse {
-    IpcResponse {
-        ok: true,
-        message: None,
-        snapshot,
-        external_sources: None,
-    }
+fn response(snapshot: Option<RecorderState>) -> Reply {
+    Reply { ok: true, state: snapshot, ..Reply::default() }
 }
 
-fn message(text: &str) -> IpcResponse {
-    IpcResponse {
+fn message(text: &str) -> Reply {
+    Reply {
         message: Some(text.into()),
         ..response(None)
     }
@@ -174,7 +169,7 @@ fn relative_times_round_down() {
 #[test]
 fn clips_are_sorted_with_a_fixed_order_for_equal_dates() {
     let (mut state, _recorder) = test_state();
-    state.snapshot.clips = vec![clip(1, 10, 5.0), clip(3, 20, 5.0), clip(2, 20, 9.0)];
+    state.snapshot.library.clips = vec![clip(1, 10, 5.0), clip(3, 20, 5.0), clip(2, 20, 9.0)];
     assert_eq!(ids(&state), [3, 2, 1]);
     state.sort_order = SortOrder::Oldest;
     assert_eq!(ids(&state), [1, 2, 3]);
@@ -188,7 +183,7 @@ fn search_and_favorites_narrow_the_list() {
     let mut favorite = clip(2, 2, 1.0);
     favorite.favorite = true;
     favorite.game = "Käse Quest".into();
-    state.snapshot.clips = vec![clip(1, 1, 1.0), favorite];
+    state.snapshot.library.clips = vec![clip(1, 1, 1.0), favorite];
     state.search_query = "  QUEST ".into();
     assert_eq!(ids(&state), [2]);
     state.search_query = "clip 1".into();
@@ -218,20 +213,20 @@ fn selection_and_anchor() {
 #[test]
 fn recording_toggle_with_and_without_countdown() {
     let (mut state, _recorder) = test_state();
-    state.snapshot.config.record_countdown_secs = 3;
+    state.snapshot.config.replay.countdown_secs = 3;
     let press = |state: &mut RewarpUiState| {
-        state.snapshot.recording_elapsed_secs = 9;
-        state.dispatch_ipc(IpcRequest::ToggleRecording, 0.0);
+        state.snapshot.recording.secs = 9;
+        state.dispatch_ipc(Request::Record, 0.0);
         let now = &state.snapshot;
         (
-            now.recording_countdown,
-            now.recording_active,
-            now.recording_elapsed_secs,
+            now.recording.countdown,
+            now.recording.on,
+            now.recording.secs,
         )
     };
     assert_eq!(press(&mut state), (3, false, 0));
     assert_eq!(press(&mut state), (0, false, 0));
-    state.snapshot.config.record_countdown_secs = 0;
+    state.snapshot.config.replay.countdown_secs = 0;
     assert_eq!(press(&mut state), (0, true, 9));
     assert_eq!(press(&mut state), (0, false, 0));
 }
@@ -239,27 +234,21 @@ fn recording_toggle_with_and_without_countdown() {
 #[test]
 fn clip_changes_show_at_once() {
     let (mut state, recorder) = test_state();
-    state.snapshot.clips = vec![clip(1, 1, 1.0), clip(2, 2, 1.0)];
-    let rename = |title: &str| IpcRequest::RenameClip {
-        id: 1,
-        title: title.into(),
-    };
+    state.snapshot.library.clips = vec![clip(1, 1, 1.0), clip(2, 2, 1.0)];
+    let rename = |title: &str| Request::Clip { id: 1, change: ClipChange::Title(title.into()) };
     state.dispatch_ipc(rename("  "), 0.0);
-    assert_eq!(state.snapshot.clips[0].title, "Clip 1");
+    assert_eq!(state.snapshot.library.clips[0].title, "Clip 1");
     state.dispatch_ipc(rename(" Ace "), 0.0);
-    assert_eq!(state.snapshot.clips[0].title, "Ace");
-    state.dispatch_ipc(IpcRequest::ToggleFavorite { id: 1 }, 0.0);
-    assert!(state.snapshot.clips[0].favorite);
+    assert_eq!(state.snapshot.library.clips[0].title, "Ace");
+    state.dispatch_ipc(Request::Clip { id: 1, change: ClipChange::Star }, 0.0);
+    assert!(state.snapshot.library.clips[0].favorite);
     state.dispatch_ipc(
-        IpcRequest::SetCollection {
-            id: 99,
-            collection: None,
-        },
+        Request::Clip { id: 99, change: ClipChange::Folder(None) },
         0.0,
     );
-    state.dispatch_ipc(IpcRequest::DeleteClip { id: 1 }, 0.0);
+    state.dispatch_ipc(Request::Clip { id: 1, change: ClipChange::ToTrash }, 0.0);
     assert_eq!(ids(&state), [2]);
-    assert_eq!(state.snapshot.pending_undo_clip_id, Some(1));
+    assert_eq!(state.snapshot.library.undo, Some(1));
     assert_eq!(state.clips_rev, 6);
     assert_eq!(recorder.requests.try_iter().count(), 5);
 }
@@ -268,31 +257,31 @@ fn clip_changes_show_at_once() {
 fn omitted_lists_keep_the_clips_and_the_revision() {
     let (mut state, _recorder) = test_state();
     let mut full = empty_snapshot(AppConfig::default());
-    full.clips = vec![clip(1, 1, 1.0)];
+    full.library.clips = vec![clip(1, 1, 1.0)];
     state.take_over_snapshot(full.clone());
     assert_eq!(state.clips_rev, 2);
     state.take_over_snapshot(full);
     assert_eq!(state.clips_rev, 2);
 
     let mut omitted = empty_snapshot(AppConfig::default());
-    omitted.clips_omitted = true;
-    omitted.used_storage_bytes = 1 << 30;
+    omitted.library.omitted = true;
+    omitted.library.used_bytes = 1 << 30;
     state.take_over_snapshot(omitted);
-    assert_eq!((state.clips_rev, state.snapshot.clips.len()), (2, 1));
-    assert!(!state.snapshot.clips_omitted);
+    assert_eq!((state.clips_rev, state.snapshot.library.clips.len()), (2, 1));
+    assert!(!state.snapshot.library.omitted);
     assert_eq!(state.used_storage_gb(), 1.0);
 }
 
 #[test]
 fn waiting_settings_survive_a_snapshot() {
     let (mut state, _recorder) = test_state();
-    state.snapshot.config.clips_folder = "mine".into();
+    state.snapshot.config.library.folder = "mine".into();
     state.pending_config_update = Some(state.snapshot.config.clone());
     let mut news = empty_snapshot(AppConfig::default());
-    news.replay_on = true;
+    news.capture.wanted = true;
     state.take_over_snapshot(news.clone());
-    assert_eq!(state.snapshot.config.clips_folder, "mine");
-    assert!(state.snapshot.replay_on);
+    assert_eq!(state.snapshot.config.library.folder, "mine");
+    assert!(state.snapshot.capture.wanted);
     state.pending_config_update = None;
     state.take_over_snapshot(news);
     assert_eq!(state.snapshot.config, AppConfig::default());
@@ -302,10 +291,7 @@ fn waiting_settings_survive_a_snapshot() {
 fn settings_are_sent_once_they_settle() {
     let (mut state, recorder) = test_state();
     let ctx = egui::Context::default();
-    state.pending_config_update = Some(AppConfig {
-        autoplay_clips: true,
-        ..Default::default()
-    });
+    state.pending_config_update = Some(AppConfig { app: rewarp::config::AppSettings { autoplay: true, ..Default::default() }, ..Default::default() });
     state.pending_config_at = 1.0;
     state.poll_background_ipc(&ctx, 1.2);
     assert!(recorder
@@ -313,31 +299,27 @@ fn settings_are_sent_once_they_settle() {
         .try_iter()
         .all(|sent| sent.request.is_question()));
     state.poll_background_ipc(&ctx, 1.4);
-    assert!(matches!(recorder.next().request, IpcRequest::UpdateConfig(c) if c.autoplay_clips));
+    assert!(matches!(recorder.next().request, Request::Settings(c) if c.app.autoplay));
     assert!(state.pending_config_update.is_none());
-    assert!(state.snapshot.config.autoplay_clips);
+    assert!(state.snapshot.config.app.autoplay);
 }
 
 #[test]
 fn waiting_settings_do_not_undo_replay_or_the_folder() {
     let (mut state, recorder) = test_state();
-    state.pending_config_update = Some(AppConfig {
-        replay_on: false,
-        ..Default::default()
-    });
-    state.dispatch_ipc(IpcRequest::SetReplay(true), 0.0);
-    assert!(state.pending_config_update.as_ref().unwrap().replay_on);
+    state.pending_config_update = Some(AppConfig { replay: rewarp::config::ReplaySettings { on: false, ..Default::default() }, ..Default::default() });
+    state.dispatch_ipc(Request::Replay(true), 0.0);
+    assert!(state.pending_config_update.as_ref().unwrap().replay.on);
     recorder.next();
     state.dispatch_ipc(
-        IpcRequest::SetClipsFolder {
-            path: "D:/clips".into(),
+        Request::MoveLibrary { to: "D:/clips".into(),
         },
         0.0,
     );
-    assert!(matches!(recorder.next().request, IpcRequest::UpdateConfig(c) if c.replay_on));
+    assert!(matches!(recorder.next().request, Request::Settings(c) if c.replay.on));
     assert!(matches!(
         recorder.next().request,
-        IpcRequest::SetClipsFolder { .. }
+        Request::MoveLibrary { .. }
     ));
     assert!(state.pending_config_update.is_none());
 }
@@ -347,7 +329,7 @@ fn auto_close_only_on_a_higher_number() {
     let (mut state, _recorder) = state_with(false, || {});
     let mut see = |counter| {
         let mut news = empty_snapshot(AppConfig::default());
-        news.auto_close_ui_counter = counter;
+        news.news.close_window = counter;
         state.should_auto_close_now = false;
         state.take_over_snapshot(news);
         state.should_auto_close_now
@@ -363,7 +345,7 @@ fn a_snapshot_older_than_a_change_is_ignored() {
     let ctx = egui::Context::default();
     state.poll_background_ipc(&ctx, 1.0);
     let question = recorder.next();
-    state.dispatch_ipc(IpcRequest::SetReplay(true), 1.0);
+    state.dispatch_ipc(Request::Replay(true), 1.0);
     let change = recorder.next();
     // Both answers arrive before the window looks: the change is answered, but
     // the snapshot is still from before it.
@@ -373,7 +355,7 @@ fn a_snapshot_older_than_a_change_is_ignored() {
     );
     recorder.answer(&change, response(None));
     state.poll_background_ipc(&ctx, 1.1);
-    assert!(state.snapshot.replay_on);
+    assert!(state.snapshot.capture.wanted);
 
     state.poll_background_ipc(&ctx, 3.0);
     recorder.answer(
@@ -381,18 +363,18 @@ fn a_snapshot_older_than_a_change_is_ignored() {
         response(Some(empty_snapshot(AppConfig::default()))),
     );
     state.poll_background_ipc(&ctx, 3.1);
-    assert!(!state.snapshot.replay_on);
+    assert!(!state.snapshot.capture.wanted);
 }
 
 #[test]
 fn asks_one_question_at_a_time_by_the_recorders_revision() {
     let (mut state, recorder) = test_state();
     let ctx = egui::Context::default();
-    state.snapshot.clips_rev = 42;
+    state.snapshot.library.rev = 42;
     state.poll_background_ipc(&ctx, 1.0);
     state.poll_background_ipc(&ctx, 5.0);
     let question = recorder.next();
-    assert!(matches!(question.request, IpcRequest::GetSnapshotSince(42)));
+    assert!(matches!(question.request, Request::StateSince(42)));
     assert!(recorder.requests.try_recv().is_err());
     recorder.answer(&question, response(None));
     state.poll_background_ipc(&ctx, 5.1);
@@ -402,27 +384,27 @@ fn asks_one_question_at_a_time_by_the_recorders_revision() {
 #[test]
 fn a_refused_change_asks_for_the_full_lists() {
     let (mut state, recorder) = test_state();
-    state.snapshot.clips = vec![clip(1, 1, 1.0)];
-    state.dispatch_ipc(IpcRequest::DeleteClip { id: 1 }, 0.0);
-    let refused = IpcResponse {
+    state.snapshot.library.clips = vec![clip(1, 1, 1.0)];
+    state.dispatch_ipc(Request::Clip { id: 1, change: ClipChange::ToTrash }, 0.0);
+    let refused = Reply {
         ok: false,
         ..message("Could not delete")
     };
     recorder.answer(&recorder.next(), refused);
     state.poll_background_ipc(&egui::Context::default(), 1.0);
     assert_eq!(banner(&state), "Could not delete");
-    assert!(matches!(recorder.next().request, IpcRequest::GetSnapshot));
+    assert!(matches!(recorder.next().request, Request::State));
 }
 
 #[test]
 fn a_restarted_recorder_is_asked_for_the_full_lists() {
     let (mut state, _recorder) = test_state();
     let mut news = empty_snapshot(AppConfig::default());
-    news.clips_omitted = true;
-    news.daemon_pid = 77;
+    news.library.omitted = true;
+    news.recorder.pid = 77;
     state.take_over_snapshot(news.clone());
     assert!(state.recorder.needs_full_lists);
-    news.clips_omitted = false;
+    news.library.omitted = false;
     state.take_over_snapshot(news);
     assert!(!state.recorder.needs_full_lists);
 }
@@ -455,7 +437,7 @@ fn messages_become_banners_and_renew_pictures() {
     let ctx = egui::Context::default();
     state.thumb_cache.insert("a".into(), None);
     let mut hear = |text: &str| {
-        state.send_async(IpcRequest::SetMicEnabled(true));
+        state.send_async(Request::Microphone(true));
         let sent = recorder
             .requests
             .try_iter()
@@ -473,11 +455,8 @@ fn messages_become_banners_and_renew_pictures() {
 fn a_finished_scan_closes_the_preview() {
     let (mut state, recorder) = test_state();
     state.external_preview_idx = Some(3);
-    state.send_async(IpcRequest::ScanExternalClips);
-    let found = IpcResponse {
-        external_sources: Some(Vec::new()),
-        ..response(None)
-    };
+    state.send_async(Request::FindOtherClips);
+    let found = Reply { found: Some(Vec::new()), ..response(None) };
     recorder.answer(&recorder.next(), found);
     state.poll_background_ipc(&egui::Context::default(), 0.0);
     assert!(state.external_scan_done);
@@ -495,7 +474,7 @@ fn the_pace_follows_the_table() {
     assert_eq!(state.pace(false), pace(1.0, 1000));
     state.export_progress = Some(Arc::default());
     assert_eq!(state.pace(false), pace(0.25, 1000));
-    state.snapshot.recording_active = true;
+    state.snapshot.recording.on = true;
     assert_eq!(state.pace(false), pace(0.25, 150));
     assert_eq!(state.pace(true), pace(1.5, 1500));
     state.daemon_connected = false;
@@ -511,15 +490,15 @@ fn rebinding_stores_and_sends_the_hotkey() {
     state.apply_rebind("F9".into(), 0.0);
     assert_eq!(state.rebind_target, RebindTarget::None);
     let sent = recorder.next().request;
-    assert!(matches!(sent, IpcRequest::UpdateConfig(c) if c.hotkey_screenshot == "F9"));
-    state.snapshot.taken_hotkeys = vec!["F9".into()];
+    assert!(matches!(sent, Request::Settings(c) if c.keys.screenshot == "F9"));
+    state.snapshot.recorder.taken_keys = vec!["F9".into()];
     assert!(state.hotkey_taken("F9") && !state.hotkey_taken("f9"));
 }
 
 #[test]
 fn opening_a_clip_starts_fresh() {
     let (mut state, _recorder) = test_state();
-    state.snapshot.trashed_clips = vec![clip(1, 1, 0.2)];
+    state.snapshot.library.trash = vec![clip(1, 1, 0.2)];
     let (first, second) = (clip(1, 1, 0.2), clip(2, 1, 8.0));
     state.reset_viewer_for(&first, 5.0);
     assert_eq!(state.trim_end_secs, 0.5);
@@ -687,13 +666,13 @@ fn a_page_change_ends_waiting_for_a_hotkey() {
 #[test]
 fn esc_leaves_a_hotkey_alone_in_a_pop_out() {
     let (mut state, _recorder) = test_state();
-    let key = state.snapshot.config.hotkey_save_clip.clone();
+    let key = state.snapshot.config.keys.save_clip.clone();
     state.clean.clips_open = true;
     state.rebind_target = RebindTarget::SaveClip;
     state.escape_rebind(0.0);
-    assert_eq!((state.rebind_target, &state.snapshot.config.hotkey_save_clip), (RebindTarget::None, &key));
+    assert_eq!((state.rebind_target, &state.snapshot.config.keys.save_clip), (RebindTarget::None, &key));
     state.clean.clips_open = false;
     state.rebind_target = RebindTarget::SaveClip;
     state.escape_rebind(0.0);
-    assert_eq!(state.snapshot.config.hotkey_save_clip, "None");
+    assert_eq!(state.snapshot.config.keys.save_clip, "None");
 }

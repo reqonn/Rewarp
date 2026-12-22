@@ -68,7 +68,7 @@ pub(super) fn updates_popout(ctx: &egui::Context, state: &mut RewarpUiState, anc
         ui.add_space(space::XS);
         popout_heading(ui, "Recent activity");
         let now = rewarp::win_ffi::unix_now_secs();
-        let events: Vec<_> = state.snapshot.recent_events.iter().take(5).cloned().collect();
+        let events: Vec<_> = state.snapshot.recorder.events.iter().take(5).cloned().collect();
         if events.is_empty() {
             ui.label(RichText::new(tr_ui("Nothing yet. Saved clips and exports show up here.")).font(text::caption()).color(color::TEXT_DIM));
         }

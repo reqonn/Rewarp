@@ -1,5 +1,6 @@
 //! Closing, deleting and going to another clip.
 
+use rewarp::ipc::ClipChange;
 use super::*;
 
 /// What was chosen in the window view. It happens after the frame is drawn, so
@@ -74,7 +75,7 @@ fn open_keeping_fullscreen(ctx: &egui::Context, state: &mut RewarpUiState, clip:
 
 /// Deletes at once (the message offers Undo) and goes on with a neighbour.
 pub(super) fn delete_clip(state: &mut RewarpUiState, f: &ViewerFrame) {
-    state.dispatch_ipc(IpcRequest::DeleteClip { id: f.clip.id }, f.now_secs);
+    state.dispatch_ipc(Request::Clip { id: f.clip.id, change: ClipChange::ToTrash }, f.now_secs);
     let after = [f.next_clip_id, f.prev_clip_id].into_iter().flatten().find_map(|id| state.any_clip(id).cloned());
     state.swap = None;
     match after {

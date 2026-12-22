@@ -1,5 +1,6 @@
 //! Keys: Esc order, going on, deleting, renaming.
 
+use rewarp::ipc::ClipChange;
 use super::*;
 
 #[test]
@@ -51,7 +52,7 @@ fn enter_saves_the_new_title_once() {
     v.key(Key::Enter);
     v.frame(vec![]);
     let sent = v.state.sent();
-    assert!(matches!(&sent[..], [IpcRequest::RenameClip { id: 2, title }] if title == "Clutch"), "{sent:?}");
+    assert!(matches!(&sent[..], [Request::Clip { id: 2, change: ClipChange::Title(title) }] if title == "Clutch"), "{sent:?}");
 }
 
 #[test]
@@ -87,7 +88,7 @@ fn delete_goes_on_with_a_neighbour_and_ignores_a_held_key() {
 #[test]
 fn delete_in_the_trash_asks() {
     let mut v = Viewer::new();
-    v.state.snapshot.trashed_clips = v.state.snapshot.clips.split_off(1);
+    v.state.snapshot.library.trash = v.state.snapshot.library.clips.split_off(1);
     v.state.clips_rev += 1;
     v.frame(vec![]);
     v.key(Key::Delete);

@@ -12,7 +12,7 @@ pub(in super::super) fn sync_library(core: &Core) {
             return;
         }
         g.library_synced_at = Some(Instant::now());
-        PathBuf::from(&g.config.clips_folder)
+        PathBuf::from(&g.config.library.folder)
     };
     match sync(&folder) {
         Ok(()) => {
@@ -43,7 +43,7 @@ pub(super) fn set_folder(core: &Core, path: String) -> Answer {
 }
 
 pub(super) fn import(core: &Core, folders: Vec<String>, move_files: bool) -> Answer {
-    let root = PathBuf::from(&lock(core)?.config.clips_folder);
+    let root = PathBuf::from(&lock(core)?.config.library.folder);
     let folders: Vec<PathBuf> = folders.into_iter().map(PathBuf::from).collect();
     let (imported, skipped) = import_external_clips(&folders, &root, move_files)?;
     let synced = sync(&root);
@@ -66,7 +66,7 @@ pub(super) fn restore(core: &Core, file: &Path, real_folders: bool) -> Answer {
     // one is different, as after a new installation.
     let root = match rewarp::backup::clips_root_of(file) {
         Some(root) => root,
-        None => PathBuf::from(&lock(core)?.config.clips_folder),
+        None => PathBuf::from(&lock(core)?.config.library.folder),
     };
     let _ = sync(&root);
     // With many clips this takes a while, so the recorder's state is free.
@@ -80,7 +80,7 @@ pub(super) fn restore(core: &Core, file: &Path, real_folders: bool) -> Answer {
     let mut g = lock(core)?;
     g.use_clips_folder(root.to_string_lossy().into_owned());
     rewarp::backup::merge_config(&mut g.config, &backup);
-    g.config.real_files = real_folders;
+    g.config.library.real_files = real_folders;
     for clip in clips {
         g.tag_later(clip.id);
     }

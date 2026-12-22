@@ -43,7 +43,7 @@ use helpers::{
     ease_out_cubic, fit_text_width, format_m_ss, friendly_clip_title, reveal_clip_with_toast,
     tr_ui, white_a,
 };
-use rewarp::ipc::IpcRequest;
+use rewarp::ipc::Request;
 use rewarp::library::ClipRecord;
 use rewarp::ui_kit::theme::color;
 use viewer::format_file_size;
@@ -52,7 +52,7 @@ use window_buttons::{window_ctrl_button, WindowButton};
 use layers::Layers;
 
 pub fn render_app(ctx: &egui::Context, state: &mut RewarpUiState) {
-    helpers::set_language(state.snapshot.config.language);
+    helpers::set_language(state.snapshot.config.app.language);
     let now = ctx.input(|i| i.time);
     state.poll_background_ipc(ctx, now);
 

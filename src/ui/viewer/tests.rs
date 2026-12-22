@@ -45,9 +45,9 @@ impl Viewer {
     fn new() -> Self {
         let mut state = RewarpUiState::for_tests();
         // Without the blurred picture behind the viewer.
-        state.snapshot.config.eco_mode = rewarp::config::EcoMode::On;
-        state.snapshot.config.autoplay_clips = true;
-        state.snapshot.clips = vec![clip(1), clip(2), clip(3)];
+        state.snapshot.config.video.eco = rewarp::config::EcoMode::On;
+        state.snapshot.config.app.autoplay = true;
+        state.snapshot.library.clips = vec![clip(1), clip(2), clip(3)];
         let mut v = Self { ctx: crate::ui::tests::context(), state, now: 10.0, toggles: 0, out: Default::default() };
         v.state.open_clip_modal_with_ctx(&v.ctx, &clip(2), v.now);
         for _ in 0..4 {

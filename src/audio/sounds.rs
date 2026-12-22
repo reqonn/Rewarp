@@ -65,9 +65,9 @@ static VOLUME: AtomicU32 = AtomicU32::new(100);
 
 /// Takes over Settings > Sounds.
 pub fn set_sounds(cfg: &crate::config::AppConfig) {
-    ENABLED.store(cfg.ui_sounds, Relaxed);
-    OFF.store(cfg.sounds_off.iter().fold(0, |b, s| b | 1 << *s as u32), Relaxed);
-    VOLUME.store(cfg.ui_sound_volume.min(100), Relaxed);
+    ENABLED.store(cfg.app.sounds, Relaxed);
+    OFF.store(cfg.app.sounds_off.iter().fold(0, |b, s| b | 1 << *s as u32), Relaxed);
+    VOLUME.store(cfg.app.sound_volume.min(100), Relaxed);
 }
 
 pub fn play(chime: Chime) {

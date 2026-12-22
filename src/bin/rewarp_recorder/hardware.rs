@@ -51,23 +51,23 @@ pub(super) fn sanitize_config_for_hardware(config: &mut AppConfig, hardware: &Ha
 }
 
 fn limit(config: &mut AppConfig, hardware: &HardwareInfo) {
-    let maker = match config.encoder_preference {
+    let maker = match config.video.encoder {
         EncoderPreference::Auto => None,
         EncoderPreference::Nvenc => Some(NVIDIA),
         EncoderPreference::Amf => Some(AMD),
         EncoderPreference::Qsv => Some(INTEL),
     };
     if maker.is_some_and(|maker| maker != hardware.vendor_id) {
-        config.encoder_preference = EncoderPreference::Auto;
+        config.video.encoder = EncoderPreference::Auto;
     }
 
-    let can_encode = match config.codec {
+    let can_encode = match config.video.codec {
         VideoCodec::H264 => hardware.supports_h264,
         VideoCodec::Hevc => hardware.supports_hevc,
         VideoCodec::Av1 => hardware.supports_av1,
     };
     if !can_encode {
-        config.codec = if hardware.supports_hevc { VideoCodec::Hevc } else { VideoCodec::H264 };
+        config.video.codec = if hardware.supports_hevc { VideoCodec::Hevc } else { VideoCodec::H264 };
     }
 
     let budget = hardware.encode_budget_pixels_per_sec;
@@ -81,25 +81,25 @@ fn limit(config: &mut AppConfig, hardware: &HardwareInfo) {
 /// no more than 1080p at 60 fps.
 fn limit_for_processor(config: &mut AppConfig, budget: u64) {
     if budget == 0 {
-        if !matches!(config.resolution, Resolution::P720 | Resolution::P1080) {
-            config.resolution = Resolution::P1080;
+        if !matches!(config.video.resolution, Resolution::P720 | Resolution::P1080) {
+            config.video.resolution = Resolution::P1080;
         }
-        if config.fps == FrameRate::Fps120 {
-            config.fps = FrameRate::Fps60;
+        if config.video.fps == FrameRate::Fps120 {
+            config.video.fps = FrameRate::Fps60;
         }
-    } else if config.resolution == Resolution::Native {
+    } else if config.video.resolution == Resolution::Native {
         // The screen may be 4K. If that is too much, 1440p is still the same
         // picture on every screen up to that size.
-        let largest = AppConfig { resolution: Resolution::K4, ..config.clone() };
+        let largest = AppConfig { video: rewarp::config::VideoSettings { resolution: Resolution::K4, ..config.video.clone() }, ..config.clone() };
         if !largest.fits_encode_budget(budget) {
-            config.resolution = Resolution::P1440;
+            config.video.resolution = Resolution::P1440;
         }
     }
 }
 
 /// Whether both settings give the same video.
 pub(super) fn same_stream(a: &AppConfig, b: &AppConfig) -> bool {
-    (a.resolution, a.fps, a.codec) == (b.resolution, b.fps, b.codec)
+    (a.video.resolution, a.video.fps, a.video.codec) == (b.video.resolution, b.video.fps, b.video.codec)
 }
 
 /// Memory for the replay buffer at the size of the video, (0, 0) while that
@@ -133,9 +133,9 @@ fn measure(_paused: &Claim, hardware: &mut HardwareInfo, config: &mut AppConfig)
 }
 
 fn note_budget(config: &mut AppConfig, hardware: &HardwareInfo, h264_120fps: bool) {
-    config.encode_budget_pixels_per_sec = hardware.encode_budget_pixels_per_sec;
-    config.encode_budget_gpu = hardware.measured_as();
-    config.h264_120fps_ok = h264_120fps;
+    config.speed.pixels_per_sec = hardware.encode_budget_pixels_per_sec;
+    config.speed.measured_on = hardware.measured_as();
+    config.speed.h264_at_120 = h264_120fps;
 }
 
 /// Puts a measurement to use. A running recording goes on in the new format,
@@ -145,7 +145,7 @@ pub(super) fn apply_encode_budget(
     hardware: HardwareInfo,
 ) -> Option<RecordingSpooler> {
     let before = core.config.clone();
-    let h264_120fps = hold(&MEASURED_H264_120FPS).take().unwrap_or(before.h264_120fps_ok);
+    let h264_120fps = hold(&MEASURED_H264_120FPS).take().unwrap_or(before.speed.h264_at_120);
     note_budget(&mut core.config, &hardware, h264_120fps);
     core.hardware = hardware;
     sanitize_config_for_hardware(&mut core.config, &core.hardware);
@@ -154,7 +154,7 @@ pub(super) fn apply_encode_budget(
 
     let mut event = format!("Encoder capacity: ~{} Mpix/s", core.hardware.encode_budget_pixels_per_sec / 1_000_000);
     if !same_stream(&before, &core.config) {
-        let (size, fps) = (core.config.resolution.label(), core.config.fps.compact_label());
+        let (size, fps) = (core.config.video.resolution.label(), core.config.video.fps.compact_label());
         event += &format!(" — switched to {size} {fps}");
     }
     core.push_event(event);
@@ -212,8 +212,8 @@ fn wait_for_the_driver(core: &Core, stop: &AtomicBool) {
         if found.has_encoder() {
             log::info("hardware", &format!("{} is ready now", found.gpu_name));
             let mut c = hold(core);
-            if c.config.encode_budget_gpu == found.measured_as() {
-                found.encode_budget_pixels_per_sec = c.config.encode_budget_pixels_per_sec;
+            if c.config.speed.measured_on == found.measured_as() {
+                found.encode_budget_pixels_per_sec = c.config.speed.pixels_per_sec;
             }
             c.hardware = found;
             c.fit_buffer();
@@ -238,26 +238,26 @@ mod tests {
     }
 
     fn config(resolution: Resolution, fps: FrameRate, codec: VideoCodec) -> AppConfig {
-        AppConfig { resolution, fps, codec, ..AppConfig::default() }
+        AppConfig { video: rewarp::config::VideoSettings { resolution, fps, codec, ..Default::default() }, ..AppConfig::default() }
     }
 
     #[test]
     fn an_encoder_of_another_maker_becomes_auto() {
-        let mut mine = AppConfig { encoder_preference: EncoderPreference::Nvenc, ..AppConfig::default() };
+        let mut mine = AppConfig { video: rewarp::config::VideoSettings { encoder: EncoderPreference::Nvenc, ..Default::default() }, ..AppConfig::default() };
         sanitize_config_for_hardware(&mut mine, &card());
-        assert_eq!(mine.encoder_preference, EncoderPreference::Nvenc);
-        mine.encoder_preference = EncoderPreference::Amf;
+        assert_eq!(mine.video.encoder, EncoderPreference::Nvenc);
+        mine.video.encoder = EncoderPreference::Amf;
         sanitize_config_for_hardware(&mut mine, &card());
-        assert_eq!(mine.encoder_preference, EncoderPreference::Auto);
+        assert_eq!(mine.video.encoder, EncoderPreference::Auto);
     }
 
     #[test]
     fn a_format_the_card_lacks_is_replaced() {
         let mut av1 = config(Resolution::P1080, FrameRate::Fps60, VideoCodec::Av1);
         sanitize_config_for_hardware(&mut av1, &card());
-        assert_eq!(av1.codec, VideoCodec::Hevc);
+        assert_eq!(av1.video.codec, VideoCodec::Hevc);
         sanitize_config_for_hardware(&mut av1, &HardwareInfo { supports_hevc: false, ..card() });
-        assert_eq!(av1.codec, VideoCodec::H264);
+        assert_eq!(av1.video.codec, VideoCodec::H264);
     }
 
     #[test]
@@ -285,9 +285,9 @@ mod tests {
             ..card()
         };
         let live = |size, fps, ok| {
-            let chosen = AppConfig { h264_120fps_ok: ok, ..config(size, fps, VideoCodec::H264) };
+            let chosen = AppConfig { speed: rewarp::config::EncoderSpeed { h264_at_120: ok, ..config(size, fps, VideoCodec::H264).speed.clone() }, ..config(size, fps, VideoCodec::H264) };
             let live = effective_config(&chosen, None, &pc);
-            (live.resolution, live.fps)
+            (live.video.resolution, live.video.fps)
         };
         assert_eq!(live(P1440, Fps60, false), (P1440, Fps60));
         assert_eq!(live(K4, Fps30, false), (K4, Fps30));
@@ -309,12 +309,7 @@ mod tests {
     fn the_buffer_follows_the_real_size() {
         // Only constant quality depends on the size, and a short clip stays
         // below the ceiling on every PC.
-        let config = AppConfig {
-            resolution: Resolution::Native,
-            rate_control: RateControl::Cqp,
-            clip_length: ClipLength::Sec30,
-            ..AppConfig::default()
-        };
+        let config = AppConfig { video: rewarp::config::VideoSettings { resolution: Resolution::Native, rate_control: RateControl::Cqp, ..Default::default() }, replay: rewarp::config::ReplaySettings { length: ClipLength::Sec30, ..Default::default() }, ..AppConfig::default() };
         assert_eq!(replay_budget(&config, (0, 0)), replay_budget(&config, (1920, 1080)));
         assert!(replay_budget(&config, (3840, 2160)) > replay_budget(&config, (0, 0)));
     }
@@ -329,9 +324,9 @@ mod tests {
 
         assert!(apply_encode_budget(&mut core.hold(), hardware).is_none());
         let c = core.hold();
-        assert_eq!(c.config.encode_budget_pixels_per_sec, 500_000_000);
-        assert_eq!(c.config.encode_budget_gpu, c.hardware.gpu_name);
-        assert!(c.config.h264_120fps_ok);
+        assert_eq!(c.config.speed.pixels_per_sec, 500_000_000);
+        assert_eq!(c.config.speed.measured_on, c.hardware.gpu_name);
+        assert!(c.config.speed.h264_at_120);
         drop(c);
         assert_eq!(core.events()[0], "Encoder capacity: ~500 Mpix/s");
     }
@@ -341,7 +336,7 @@ mod tests {
         let _turn = one_at_a_time();
         let core = TestCore::new();
         let weak = HardwareInfo { encode_budget_pixels_per_sec: 130_000_000, ..core.hold().hardware.clone() };
-        core.hold().config.resolution = Resolution::P1440;
+        core.hold().config.video.resolution = Resolution::P1440;
         core.hold().recording_active.store(true, Ordering::Release);
         assert!(apply_encode_budget(&mut core.hold(), weak).is_none());
         assert!(core.hold().is_recording());

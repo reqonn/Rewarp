@@ -64,7 +64,7 @@ pub(super) struct Status {
 impl Status {
     pub(super) fn of(g: &DaemonCore) -> Self {
         let cfg = &g.config;
-        let language = cfg.language;
+        let language = cfg.app.language;
         let tr = |t| rewarp::i18n::tr(language, t);
         let recording = g.recording_active.load(Ordering::Relaxed);
         let desktop = g.records_desktop();
@@ -72,7 +72,7 @@ impl Status {
             let start = g.recording_started_at_secs.load(Ordering::Relaxed) as i64;
             let secs = (unix_now_secs() - start).max(0);
             (format!("{} {:02}:{:02}", tr("Recording"), secs / 60, secs % 60), color::RECORD)
-        } else if !cfg.replay_on {
+        } else if !cfg.replay.on {
             (tr("Replay is off").to_owned(), color::WARNING)
         } else if let Some(game) = g.recorded_game() {
             (game.to_owned(), color::ACCENT_DEFAULT)
@@ -86,9 +86,9 @@ impl Status {
             text,
             light,
             recording,
-            replay: cfg.replay_on,
-            save_key: key(&cfg.hotkey_save_clip),
-            record_key: key(&cfg.hotkey_toggle_recording),
+            replay: cfg.replay.on,
+            save_key: key(&cfg.keys.save_clip),
+            record_key: key(&cfg.keys.record),
             language,
         }
     }

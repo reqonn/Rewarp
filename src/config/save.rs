@@ -1,5 +1,6 @@
 //! Writing the settings so that no crash or reader ever meets half a file.
 
+use super::former::{FORMER_FILE, FORMER_SPARE};
 use super::AppConfig;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -9,9 +10,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// The file people may edit.
-pub(super) const MAIN_FILE: &str = "config.toml";
+pub(super) const MAIN_FILE: &str = "settings.toml";
 /// The hidden copy for when the main file is damaged.
-pub(super) const SPARE_FILE: &str = "config.json";
+pub(super) const SPARE_FILE: &str = "settings.json";
 
 /// Virus scanners hold on to a new file for a moment, so a refused access is
 /// tried again a few times.
@@ -24,7 +25,7 @@ impl AppConfig {
         fs::create_dir_all(dir)?;
         // The drive with the clips may be unplugged; that is no reason to lose
         // the settings.
-        let _ = fs::create_dir_all(&self.clips_folder);
+        let _ = fs::create_dir_all(&self.library.folder);
 
         let main = toml::to_string_pretty(self).map_err(io::Error::other)?;
         let spare = serde_json::to_string_pretty(self)?;
@@ -61,7 +62,7 @@ fn keep_unread_files(dir: &Path) -> io::Result<()> {
         return Ok(());
     }
     let now = crate::win_ffi::unix_now_secs();
-    for name in [MAIN_FILE, SPARE_FILE] {
+    for name in [MAIN_FILE, SPARE_FILE, FORMER_FILE, FORMER_SPARE] {
         match fs::copy(dir.join(name), dir.join(format!("{name}.kept.{now}"))) {
             Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
             _ => {}
@@ -120,10 +121,7 @@ mod tests {
     }
 
     fn settings_in(dir: &Path) -> AppConfig {
-        AppConfig {
-            clips_folder: dir.join("clips").to_string_lossy().into_owned(),
-            ..Default::default()
-        }
+        AppConfig { library: crate::config::LibrarySettings { folder: dir.join("clips").to_string_lossy().into_owned(), ..Default::default() }, ..Default::default() }
     }
 
     #[test]
@@ -172,12 +170,12 @@ mod tests {
         let home = dir.join("new").join("folder");
         let mut cfg = settings_in(&dir);
         for qp in [20, 21] {
-            cfg.cqp_qp = qp;
+            cfg.video.quality = qp;
             cfg.save_to_dir(&home).unwrap();
             let spare = home.join(SPARE_FILE);
             assert_ne!(fs::metadata(&spare).unwrap().file_attributes() & HIDDEN, 0);
             let text = fs::read_to_string(&spare).unwrap();
-            assert!(text.contains(&format!("\"cqp_qp\": {qp}")));
+            assert!(text.contains(&format!("\"quality\": {qp}")));
         }
         assert_eq!(file_count(&home), 2);
         assert!(dir.join("clips").is_dir());

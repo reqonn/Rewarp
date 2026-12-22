@@ -4,7 +4,7 @@ use super::*;
 use crate::ui::viewer::tests::clip;
 use crate::state::RebindTarget;
 use eframe::egui::{Event, FullOutput, Modifiers, PointerButton, RawInput, Shape};
-use rewarp::ipc::IpcRequest;
+use rewarp::ipc::{ClipChange, Request};
 
 pub fn context() -> egui::Context {
     let ctx = egui::Context::default();
@@ -141,14 +141,14 @@ fn hotkey_capture_takes_esc() {
     state.rebind_target = RebindTarget::SaveClip;
     frame(&ctx, &mut state, key(Key::Escape));
     assert_eq!(state.rebind_target, RebindTarget::None);
-    assert_eq!(state.snapshot.config.hotkey_save_clip, "None");
+    assert_eq!(state.snapshot.config.keys.save_clip, "None");
     assert!(state.app_fullscreen);
 }
 
 #[test]
 fn closing_asks_and_remembers_the_switch() {
     let (ctx, mut state) = (context(), RewarpUiState::for_tests());
-    state.snapshot.recording_active = true;
+    state.snapshot.recording.on = true;
     let output = frame_with_close(&ctx, &mut state);
     assert_eq!(commands(&output), [ViewportCommand::CancelClose]);
     let shown = texts(&frame(&ctx, &mut state, vec![]));
@@ -177,7 +177,7 @@ fn quit_waits_for_a_save() {
 #[test]
 fn rename_dialog() {
     let (ctx, mut state) = (context(), RewarpUiState::for_tests());
-    state.snapshot.clips = vec![rewarp::library::ClipRecord { game: "Rust".into(), ..clip(7) }];
+    state.snapshot.library.clips = vec![rewarp::library::ClipRecord { game: "Rust".into(), ..clip(7) }];
     let open = |state: &mut RewarpUiState| {
         state.rename_modal_clip = Some((7, "Rust Clip 17".into()));
         state.rename_modal_just_opened = true;
@@ -190,7 +190,7 @@ fn rename_dialog() {
     frame(&ctx, &mut state, key(Key::Enter));
     assert!(state.rename_modal_clip.is_none());
     let sent = state.sent();
-    assert!(matches!(&sent[..], [IpcRequest::RenameClip { id: 7, title }] if title == "An ace"));
+    assert!(matches!(&sent[..], [Request::Clip { id: 7, change: ClipChange::Title(title) }] if title == "An ace"));
 
     for (typed, end) in [("   ", Key::Enter), ("x", Key::Escape)] {
         open(&mut state);

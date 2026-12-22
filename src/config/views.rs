@@ -7,7 +7,7 @@ const SECS_PER_DAY: i64 = 86_400;
 impl AppConfig {
     /// The user's own settings for a game, if there are any.
     pub fn profile(&self, game: &str) -> Option<&GameProfile> {
-        self.game_profiles
+        self.games.profiles
             .iter()
             .find(|profile| profile.game.eq_ignore_ascii_case(game))
     }
@@ -16,10 +16,10 @@ impl AppConfig {
     pub fn for_game(&self, game: Option<&str>) -> Self {
         let mut cfg = self.clone();
         if let Some(own) = game.and_then(|name| self.profile(name)) {
-            cfg.clip_length = own.clip_length.unwrap_or(cfg.clip_length);
-            cfg.resolution = own.resolution.unwrap_or(cfg.resolution);
-            cfg.fps = own.fps.unwrap_or(cfg.fps);
-            cfg.clip_post_buffer_secs = own.post_buffer.unwrap_or(cfg.clip_post_buffer_secs);
+            cfg.replay.length = own.clip_length.unwrap_or(cfg.replay.length);
+            cfg.video.resolution = own.resolution.unwrap_or(cfg.video.resolution);
+            cfg.video.fps = own.fps.unwrap_or(cfg.video.fps);
+            cfg.replay.after_secs = own.post_buffer.unwrap_or(cfg.replay.after_secs);
         }
         cfg
     }
@@ -29,36 +29,26 @@ impl AppConfig {
     /// PC, the window, and what Windows itself has been told.
     pub fn reset(&self) -> Self {
         let kept = self.clone();
-        Self {
-            clips_folder: kept.clips_folder,
-            library_folders: kept.library_folders,
-            trashed_folders: kept.trashed_folders,
-            real_files: kept.real_files,
-            onboarding_completed: kept.onboarding_completed,
-            language: kept.language,
-            window_width: kept.window_width,
-            window_height: kept.window_height,
-            window_x: kept.window_x,
-            window_y: kept.window_y,
-            last_tab: kept.last_tab,
-            encode_budget_pixels_per_sec: kept.encode_budget_pixels_per_sec,
-            encode_budget_gpu: kept.encode_budget_gpu,
-            h264_120fps_ok: kept.h264_120fps_ok,
-            start_with_windows: kept.start_with_windows,
-            audio_tracks_v2_migrated: kept.audio_tracks_v2_migrated,
-            replay_on: kept.replay_on,
-            ..Self::default()
-        }
+        let mut fresh = Self { window: kept.window, speed: kept.speed, ..Self::default() };
+        fresh.library.folder = kept.library.folder;
+        fresh.library.folders = kept.library.folders;
+        fresh.library.trashed = kept.library.trashed;
+        fresh.library.real_files = kept.library.real_files;
+        fresh.app.welcomed = kept.app.welcomed;
+        fresh.app.language = kept.app.language;
+        fresh.app.start_with_windows = kept.app.start_with_windows;
+        fresh.replay.on = kept.replay.on;
+        fresh
     }
 
     /// How long deleted clips stay in the trash. At least a day, so a typo in
     /// the file cannot empty it at once.
     pub fn trash_retention_secs(&self) -> i64 {
-        i64::from(self.trash_retention_days.clamp(1, 90)) * SECS_PER_DAY
+        i64::from(self.library.trash_days.clamp(1, 90)) * SECS_PER_DAY
     }
 
     pub fn top_bar_quality_label(&self) -> String {
-        format!("{} {}", self.resolution.label(), self.fps.compact_label())
+        format!("{} {}", self.video.resolution.label(), self.video.fps.compact_label())
     }
 }
 
@@ -69,61 +59,31 @@ mod tests {
 
     #[test]
     fn a_profile_replaces_only_what_it_sets() {
-        let cfg = AppConfig {
-            game_profiles: vec![GameProfile {
+        let cfg = AppConfig { games: crate::config::GameSettings { profiles: vec![GameProfile {
                 game: "Valorant".into(),
                 clip_length: Some(ClipLength::Min2),
                 post_buffer: Some(10),
                 ..Default::default()
-            }],
-            ..Default::default()
-        };
+            }], ..Default::default() }, ..Default::default() };
         let own = cfg.for_game(Some("valorant"));
-        assert_eq!(own.clip_length, ClipLength::Min2);
-        assert_eq!(own.clip_post_buffer_secs, 10);
-        assert_eq!((own.resolution, own.fps), (cfg.resolution, cfg.fps));
+        assert_eq!(own.replay.length, ClipLength::Min2);
+        assert_eq!(own.replay.after_secs, 10);
+        assert_eq!((own.video.resolution, own.video.fps), (cfg.video.resolution, cfg.video.fps));
         assert_eq!(cfg.for_game(None), cfg);
         assert_eq!(cfg.for_game(Some("Dota 2")), cfg);
     }
 
     #[test]
     fn reset_keeps_the_library_and_the_pc() {
-        let kept = AppConfig {
-            clips_folder: r"D:\Clips".into(),
-            library_folders: vec!["Best".into()],
-            real_files: true,
-            onboarding_completed: true,
-            language: AppLanguage::Greek,
-            window_width: Some(900),
-            window_height: Some(600),
-            window_x: Some(-5),
-            window_y: Some(7),
-            last_tab: Some("Library".into()),
-            encode_budget_pixels_per_sec: 5,
-            encode_budget_gpu: "GPU".into(),
-            h264_120fps_ok: true,
-            start_with_windows: true,
-            audio_tracks_v2_migrated: false,
-            replay_on: false,
-            ..Default::default()
-        };
-        let changed = AppConfig {
-            game_profiles: vec![GameProfile::default()],
-            custom_games: vec!["x.exe".into()],
-            hotkey_save_clip: "F1".into(),
-            max_storage_gb: 0,
-            ..kept.clone()
-        };
+        let kept = AppConfig { library: crate::config::LibrarySettings { folder: r"D:\Clips".into(), folders: vec!["Best".into()], real_files: true, ..Default::default() }, app: crate::config::AppSettings { welcomed: true, language: AppLanguage::Greek, start_with_windows: true, ..Default::default() }, window: crate::config::WindowSettings { width: Some(900), height: Some(600), x: Some(-5), y: Some(7), page: Some("Library".into()) }, speed: crate::config::EncoderSpeed { pixels_per_sec: 5, measured_on: "GPU".into(), h264_at_120: true }, replay: crate::config::ReplaySettings { on: false, ..Default::default() }, ..Default::default() };
+        let changed = AppConfig { games: crate::config::GameSettings { profiles: vec![GameProfile::default()], added: vec!["x.exe".into()], ..kept.games.clone() }, keys: crate::config::Hotkeys { save_clip: "F1".into(), ..kept.keys.clone() }, library: crate::config::LibrarySettings { limit_gb: 0, ..kept.library.clone() }, ..kept.clone() };
         assert_eq!(changed.reset(), kept);
     }
 
     #[test]
     fn trash_is_kept_between_one_and_ninety_days() {
         for (days, secs) in [(5, 432_000), (0, 86_400), (400, 7_776_000)] {
-            let cfg = AppConfig {
-                trash_retention_days: days,
-                ..Default::default()
-            };
+            let cfg = AppConfig { library: crate::config::LibrarySettings { trash_days: days, ..Default::default() }, ..Default::default() };
             assert_eq!(cfg.trash_retention_secs(), secs);
         }
     }
@@ -132,8 +92,8 @@ mod tests {
     fn the_top_bar_names_size_and_frame_rate() {
         let mut cfg = AppConfig::default();
         assert_eq!(cfg.top_bar_quality_label(), "1080p 60fps");
-        cfg.resolution = Resolution::Native;
-        cfg.fps = FrameRate::Fps120;
+        cfg.video.resolution = Resolution::Native;
+        cfg.video.fps = FrameRate::Fps120;
         assert_eq!(cfg.top_bar_quality_label(), "Native 120fps");
     }
 }

@@ -6,7 +6,7 @@ use eframe::egui::{
     Sense,
 };
 use rewarp::config::AppConfig;
-use rewarp::ipc::DaemonSnapshot;
+use rewarp::ipc::RecorderState;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use std::time::Duration;
 
@@ -46,10 +46,10 @@ impl Warning {
 fn combination_that_is_too_much(config: &AppConfig, budget: u64) -> Option<Combination> {
     let fits = budget == 0 || config.fits_encode_budget(budget);
     (!fits)
-        .then(|| [config.resolution.label(), config.fps.compact_label(), config.codec.short_name()])
+        .then(|| [config.video.resolution.label(), config.video.fps.compact_label(), config.video.codec.short_name()])
 }
 
-pub fn render(ctx: &egui::Context, snapshot: &DaemonSnapshot, now: f64) {
+pub fn render(ctx: &egui::Context, snapshot: &RecorderState, now: f64) {
     let config = &snapshot.config;
     let budget = snapshot.hardware.encode_budget_pixels_per_sec;
     let too_much = combination_that_is_too_much(config, budget);

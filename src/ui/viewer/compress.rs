@@ -30,7 +30,7 @@ pub(crate) fn size_now_mb(clip: &ClipRecord, secs: f32) -> f64 {
 /// The choices saved from last time, for a limit of `mb`.
 pub(crate) fn saved_options(state: &RewarpUiState, mb: u32) -> CompressOptions {
     let c = &state.snapshot.config;
-    CompressOptions { max_mb: mb, height: c.compress_height, fps: c.compress_fps, codec: CompressCodec::Auto }
+    CompressOptions { max_mb: mb, height: c.sharing.height, fps: c.sharing.fps, codec: CompressCodec::Auto }
 }
 
 /// How the result will look.
@@ -79,7 +79,7 @@ fn card(ctx: &egui::Context, state: &mut RewarpUiState, f: &ViewerFrame, anchor:
     let clip = f.clip;
     let secs = (state.trim_end_secs - state.trim_start_secs).max(0.1);
     let now_mb = size_now_mb(clip, secs);
-    let saved = state.snapshot.config.compress_mb;
+    let saved = state.snapshot.config.sharing.mb;
     // The last size used, unless the clip is smaller: then the next one down
     // that does something.
     let useful = SIZES.iter().rev().map(|s| s.0).find(|s| f64::from(*s) < now_mb);
@@ -131,9 +131,9 @@ fn card(ctx: &egui::Context, state: &mut RewarpUiState, f: &ViewerFrame, anchor:
     if o != before {
         ctx.data_mut(|d| d.insert_temp(picked, o.max_mb));
         let c = &mut state.snapshot.config;
-        c.compress_mb = o.max_mb;
-        c.compress_height = o.height;
-        c.compress_fps = o.fps;
+        c.sharing.mb = o.max_mb;
+        c.sharing.height = o.height;
+        c.sharing.fps = o.fps;
         state.push_config_update(f.now_secs);
     }
     if go {

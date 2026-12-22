@@ -9,16 +9,16 @@ fn secs(n: u64) {
     std::thread::sleep(Duration::from_secs(n));
 }
 
-fn ask(request: &IpcRequest) -> DaemonSnapshot {
+fn ask(request: &Request) -> RecorderState {
     let answer = send_request(request).unwrap();
     assert!(answer.ok, "{:?}", answer.message);
-    answer.snapshot.unwrap_or_else(|| current_snapshot().unwrap())
+    answer.state.unwrap_or_else(|| current_state().unwrap())
 }
 
-fn wait_for(what: &str, done: impl Fn(&DaemonSnapshot) -> bool) -> DaemonSnapshot {
+fn wait_for(what: &str, done: impl Fn(&RecorderState) -> bool) -> RecorderState {
     let start = Instant::now();
     loop {
-        if let Some(now) = current_snapshot().filter(&done) {
+        if let Some(now) = current_state().filter(&done) {
             return now;
         }
         assert!(start.elapsed() < Duration::from_secs(30), "waited too long for {what}");
@@ -31,36 +31,36 @@ fn wait_for(what: &str, done: impl Fn(&DaemonSnapshot) -> bool) -> DaemonSnapsho
 #[ignore = "needs a recorder made for it"]
 fn records_and_saves() {
     assert!(crate::scripted::alone(), "this would drive the installed recorder");
-    let ready = wait_for("the capture", |s| s.capture_active);
-    assert!(ready.clips.is_empty(), "not an empty library");
+    let ready = wait_for("the capture", |s| s.capture.running);
+    assert!(ready.library.clips.is_empty(), "not an empty library");
     // The first start measures the graphics card, which pauses the capture.
-    wait_for("the measurement", |s| s.hardware.encode_budget_pixels_per_sec > 0 && s.capture_active);
+    wait_for("the measurement", |s| s.hardware.encode_budget_pixels_per_sec > 0 && s.capture.running);
     secs(1);
 
-    ask(&IpcRequest::ToggleRecording);
-    wait_for("the recording", |s| s.recording_active);
+    ask(&Request::Record);
+    wait_for("the recording", |s| s.recording.on);
     secs(8);
-    ask(&IpcRequest::ToggleRecording);
-    let one = wait_for("the first clip", |s| s.clips.len() == 1);
-    assert!((6.5..9.5).contains(&one.clips[0].duration_secs), "{}", one.clips[0].duration_secs);
+    ask(&Request::Record);
+    let one = wait_for("the first clip", |s| s.library.clips.len() == 1);
+    assert!((6.5..9.5).contains(&one.library.clips[0].duration_secs), "{}", one.library.clips[0].duration_secs);
 
-    ask(&IpcRequest::ToggleRecording);
-    wait_for("the recording", |s| s.recording_active);
+    ask(&Request::Record);
+    wait_for("the recording", |s| s.recording.on);
     let mut settings = one.config;
     for (size, fps) in [(Resolution::P720, FrameRate::Fps60), (Resolution::P1080, FrameRate::Fps120), (Resolution::P1080, FrameRate::Fps60)] {
         secs(4);
-        (settings.resolution, settings.fps) = (size, fps);
-        ask(&IpcRequest::UpdateConfig(settings.clone()));
+        (settings.video.resolution, settings.video.fps) = (size, fps);
+        ask(&Request::Settings(settings.clone()));
     }
     secs(4);
-    ask(&IpcRequest::ToggleRecording);
-    let all = wait_for("the clips of every size", |s| !s.recording_active && s.clips.len() >= 5);
-    for clip in &all.clips {
+    ask(&Request::Record);
+    let all = wait_for("the clips of every size", |s| !s.recording.on && s.library.clips.len() >= 5);
+    for clip in &all.library.clips {
         println!("{:.2} s {}x{} {} fps {}", clip.duration_secs, clip.width, clip.height, clip.fps, clip.file_path);
     }
-    for event in &all.recent_events {
+    for event in &all.recorder.events {
         println!("event: {}", event.message);
     }
-    println!("memory: {:.0} MB", all.daemon_ram_mb);
-    let _ = send_request(&IpcRequest::ShutdownDaemon);
+    println!("memory: {:.0} MB", all.recorder.ram_mb);
+    let _ = send_request(&Request::Quit);
 }

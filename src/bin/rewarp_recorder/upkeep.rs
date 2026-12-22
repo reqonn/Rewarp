@@ -46,7 +46,7 @@ pub(super) fn run_upkeep(core: &Arc<Mutex<DaemonCore>>, stop: &AtomicBool) {
     let mut to_check: Vec<i64> = Vec::new();
     while !stop.load(Ordering::Acquire) {
         if let (Ok(lib), Ok(cfg)) = (ClipLibrary::open_own(), core.lock().map(|g| g.config.clone())) {
-            let root = PathBuf::from(&cfg.clips_folder);
+            let root = PathBuf::from(&cfg.library.folder);
             if missing.is_due() {
                 remove_missing(core, &lib, &root, &mut seen_missing);
             }
@@ -111,7 +111,7 @@ fn update_tags(core: &Arc<Mutex<DaemonCore>>, lib: &ClipLibrary, mut ids: Vec<i6
 /// and favorites come back from the newest backup, before a new one is made.
 fn restore_lost_library(core: &Arc<Mutex<DaemonCore>>) {
     let Some(root) = core.lock().ok().and_then(|mut g| {
-        std::mem::take(&mut g.library_was_lost).then(|| PathBuf::from(&g.config.clips_folder))
+        std::mem::take(&mut g.library_was_lost).then(|| PathBuf::from(&g.config.library.folder))
     }) else {
         return;
     };
@@ -145,14 +145,14 @@ impl Backups {
     const AT_MOST: Duration = Duration::from_secs(120);
 
     fn follow(&mut self, core: &Arc<Mutex<DaemonCore>>, lib: &ClipLibrary, cfg: &AppConfig) {
-        let root = Path::new(&cfg.clips_folder);
+        let root = Path::new(&cfg.library.folder);
         let newest = || backup::list_backups(root).into_iter().find(|b| b.kind == Kind::Automatic);
-        if self.saved.as_ref().is_none_or(|s| s.clips_folder != cfg.clips_folder) {
+        if self.saved.as_ref().is_none_or(|s| s.clips_folder != cfg.library.folder) {
             self.saved = newest().and_then(|b| backup::read_backup(&b.path).ok());
         }
         let last = newest().map_or(0, |b| b.created_unix);
         let mut written = None;
-        if cfg.auto_backup && root.is_dir() {
+        if cfg.library.backups && root.is_dir() {
             if let Some(changed) = backup::contents(lib, cfg, unix_now_secs()).ok().and_then(|now| self.is_due(now)) {
                 match backup::write(&changed, Kind::Automatic) {
                     Ok(_) => {

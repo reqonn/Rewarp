@@ -8,7 +8,7 @@ use super::*;
 /// "Details" window for a clip: what it is, how big, where it lives.
 pub(in crate::ui) fn render_details(ctx: &egui::Context, state: &mut RewarpUiState, now_secs: f64) {
     let Some(id) = state.clean.details else { return };
-    let Some(clip) = state.snapshot.clips.iter().chain(state.snapshot.trashed_clips.iter()).find(|c| c.id == id).cloned() else {
+    let Some(clip) = state.snapshot.library.clips.iter().chain(state.snapshot.library.trash.iter()).find(|c| c.id == id).cloned() else {
         state.clean.details = None;
         return;
     };

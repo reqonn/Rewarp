@@ -22,33 +22,33 @@ impl AppConfig {
     /// Whether the card keeps up with the chosen picture. Native counts as
     /// Full HD because the source is not known here.
     pub fn fits_encode_budget(&self, budget_pixels_per_sec: u64) -> bool {
-        fits_encode_budget(pixel_rate(self.resolution, self.fps), budget_pixels_per_sec)
+        fits_encode_budget(pixel_rate(self.video.resolution, self.video.fps), budget_pixels_per_sec)
     }
 
     /// Lowers resolution and frame rate until the card keeps up. Returns
     /// whether anything changed.
     pub fn downgrade_to_encode_budget(&mut self, budget_pixels_per_sec: u64) -> bool {
-        let before = (self.resolution, self.fps);
+        let before = (self.video.resolution, self.video.fps);
         if budget_pixels_per_sec != 0 {
             self.avoid_untested_h264_at_120();
         }
         if !self.fits_encode_budget(budget_pixels_per_sec) {
-            (self.resolution, self.fps) =
-                best_fit(self.resolution, self.fps, budget_pixels_per_sec);
+            (self.video.resolution, self.video.fps) =
+                best_fit(self.video.resolution, self.video.fps, budget_pixels_per_sec);
         }
-        before != (self.resolution, self.fps)
+        before != (self.video.resolution, self.video.fps)
     }
 
     /// Whether 120 fps can be chosen with the current codec.
     pub fn can_use_120fps(&self) -> bool {
-        self.codec != VideoCodec::H264 || self.h264_120fps_ok
+        self.video.codec != VideoCodec::H264 || self.speed.h264_at_120
     }
 
     /// Many cards fall behind with H.264 at 120 fps whatever the pixel budget
     /// says, so it needs its own passed test.
     fn avoid_untested_h264_at_120(&mut self) {
-        if self.fps == Fps120 && !self.can_use_120fps() {
-            self.fps = Fps60;
+        if self.video.fps == Fps120 && !self.can_use_120fps() {
+            self.video.fps = Fps60;
         }
     }
 }
@@ -94,16 +94,10 @@ mod tests {
         from: (Resolution, FrameRate),
         budget: u64,
     ) -> ((Resolution, FrameRate), bool) {
-        let mut cfg = AppConfig {
-            codec,
-            h264_120fps_ok: ok,
-            resolution: from.0,
-            fps: from.1,
-            ..Default::default()
-        };
+        let mut cfg = AppConfig { video: crate::config::VideoSettings { codec, resolution: from.0, fps: from.1, ..Default::default() }, speed: crate::config::EncoderSpeed { h264_at_120: ok, ..Default::default() }, ..Default::default() };
         let changed = cfg.downgrade_to_encode_budget(budget);
-        assert_eq!(cfg.codec, codec);
-        ((cfg.resolution, cfg.fps), changed)
+        assert_eq!(cfg.video.codec, codec);
+        ((cfg.video.resolution, cfg.video.fps), changed)
     }
 
     #[test]

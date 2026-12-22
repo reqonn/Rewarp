@@ -66,7 +66,7 @@ impl Live {
         };
         let Some(mut g) = guard else { return false };
         let desktop = g.records_desktop();
-        let wanted = g.config.replay_on || g.recording_active.load(Ordering::Relaxed);
+        let wanted = g.config.replay.on || g.recording_active.load(Ordering::Relaxed);
         let capturing = wanted && (g.active_game.is_some() || desktop);
         g.capture_active = capturing;
         if capturing && g.last_recorded.as_deref() != g.source_name() {
@@ -105,17 +105,17 @@ impl OpenedFor {
     fn new(live: &Live, screen: Option<isize>) -> Self {
         let cfg = &live.cfg;
         Self {
-            resolution: cfg.resolution,
-            fps: cfg.fps,
-            codec: cfg.codec,
-            rate: (cfg.rate_control, cfg.cqp_qp, cfg.bitrate_mbps),
-            encoder: cfg.encoder_preference,
-            sharpen: cfg.capture_sharpen,
+            resolution: cfg.video.resolution,
+            fps: cfg.video.fps,
+            codec: cfg.video.codec,
+            rate: (cfg.video.rate_control, cfg.video.quality, cfg.video.mbps),
+            encoder: cfg.video.encoder,
+            sharpen: cfg.video.sharpen,
             window: live.window,
             window_is_there: live.window.is_some_and(is_window_alive),
-            monitor: cfg.desktop_monitor.clone(),
+            monitor: cfg.video.screen.clone(),
             screen,
-            cursor: cfg.show_cursor,
+            cursor: cfg.video.pointer,
         }
     }
 }
@@ -233,7 +233,7 @@ impl Capture {
         if stopped {
             self.pace.restart();
         }
-        let replay_off = stopped && !live.cfg.replay_on;
+        let replay_off = stopped && !live.cfg.replay.on;
         if replay_off {
             self.opened_for = None;
         }
@@ -274,7 +274,7 @@ impl Capture {
         self.encode_frame();
         self.follow_size(live);
         self.restart_if_stalled();
-        self.pace.set_fps(live.cfg.fps.as_u32());
+        self.pace.set_fps(live.cfg.video.fps.as_u32());
         self.pace.wait();
     }
 
@@ -284,7 +284,7 @@ impl Capture {
         if live.window.is_some() {
             return None;
         }
-        let name = &live.cfg.desktop_monitor;
+        let name = &live.cfg.video.screen;
         match &self.screen {
             Some((at, of, screen)) if of == name && at.elapsed() < LOOK_FOR_SCREEN => *screen,
             _ => {
@@ -361,7 +361,7 @@ impl Capture {
         let (width, height, codec) = (pipeline.width, pipeline.height, pipeline.active_codec);
         // The footage so far stays in the buffer; this only marks where the
         // new stream begins.
-        let format = StreamFormat { width, height, fps: cfg.fps.as_u32(), codec };
+        let format = StreamFormat { width, height, fps: cfg.video.fps.as_u32(), codec };
         let _ = self.packets.send(SinkMsg::Stream(format));
         let mut news: Vec<String> = Vec::new();
         if !pipeline.has_hardware_encoder() {
@@ -370,8 +370,8 @@ impl Capture {
         if pipeline.hdr_active {
             news.push("HDR display detected — GPU HDR-to-SDR tone mapping active.".to_owned());
         }
-        if !cfg.resolution.is_native() && cfg.resolution.dimensions() != Some((width, height)) {
-            let chosen = cfg.resolution.label();
+        if !cfg.video.resolution.is_native() && cfg.video.resolution.dimensions() != Some((width, height)) {
+            let chosen = cfg.video.resolution.label();
             news.push(format!("Recording at {width}x{height} — the capture source is smaller than {chosen}"));
         }
         self.dims = (width, height);

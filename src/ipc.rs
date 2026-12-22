@@ -2,24 +2,25 @@
 //! named pipe: one line of JSON each way.
 //!
 //! The installer may be older or newer than the recorder it talks to, so
-//! `GetSnapshot` and `ShutdownDaemon` must keep their exact wire form.
+//! `State` and `Quit` must keep their exact wire form.
 
 mod pipe;
 mod start;
+mod state;
 
 #[cfg(test)]
 mod live;
 
 pub use pipe::run_pipe_server;
 pub use start::{ensure_daemon_running, is_recorder_running};
+pub use state::*;
 
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::capture::HardwareInfo;
 use crate::config::AppConfig;
-use crate::library::{ClipRecord, ExternalClipSource};
+use crate::library::ExternalClipSource;
 
 pub const RECORDER_EXE: &str = "rewarp-recorder.exe";
 
@@ -34,70 +35,6 @@ pub fn pipe_name() -> &'static str {
     } else {
         LIVE_PIPE
     }
-}
-
-/// A line in the window's event list.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DaemonEvent {
-    pub message: String,
-    pub unix_secs: i64,
-}
-
-/// Everything the window shows about the recorder.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DaemonSnapshot {
-    /// Goes up whenever the clip lists change.
-    #[serde(default)]
-    pub clips_rev: u64,
-    /// The lists were left out because the asker already has this version.
-    #[serde(default)]
-    pub clips_omitted: bool,
-    pub config: AppConfig,
-    pub hardware: HardwareInfo,
-    pub replay_on: bool,
-    pub capture_active: bool,
-    pub active_game: Option<String>,
-    pub manual_source: Option<String>,
-    pub ring_buffer_bytes: usize,
-    pub clips: Vec<ClipRecord>,
-    pub used_storage_bytes: u64,
-    pub audio_outputs: Vec<String>,
-    pub audio_inputs: Vec<String>,
-    pub recent_events: Vec<DaemonEvent>,
-    pub pending_undo_clip_id: Option<i64>,
-    pub daemon_ram_mb: f32,
-    #[serde(default)]
-    pub clip_flash_counter: u64,
-    #[serde(default)]
-    pub auto_close_ui_counter: u64,
-    #[serde(default)]
-    pub daemon_pid: u32,
-    #[serde(default)]
-    pub daemon_version: String,
-    #[serde(default)]
-    pub recording_active: bool,
-    #[serde(default)]
-    pub recording_elapsed_secs: u64,
-    #[serde(default)]
-    pub recording_countdown: u32,
-    #[serde(default)]
-    pub recording_target_name: Option<String>,
-    #[serde(default)]
-    pub active_audio_apps: Vec<String>,
-    #[serde(default)]
-    pub trashed_clips: Vec<ClipRecord>,
-    #[serde(default)]
-    pub taken_hotkeys: Vec<String>,
-    #[serde(default)]
-    pub last_screenshot_path: Option<String>,
-    #[serde(default)]
-    pub running_games: Vec<String>,
-    #[serde(default)]
-    pub preferred_game: Option<String>,
-    #[serde(default)]
-    pub last_backup_unix: i64,
-    #[serde(default)]
-    pub backups_rev: u32,
 }
 
 /// The changes the clip editor wants made to a clip. Times are in seconds,
@@ -116,73 +53,96 @@ pub struct TrimEdit {
     pub track_volumes: Vec<(usize, f32)>,
 }
 
-// `UpdateConfig` is far bigger than the rest, but a request lives only for the
+/// Something the window or the installer wants from the recorder.
+// `Settings` is far bigger than the rest, but a request lives only for the
 // moment between reading and answering it.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", content = "payload")]
-pub enum IpcRequest {
-    GetSnapshot,
-    /// The clip version the asker already has.
-    GetSnapshotSince(u64),
-    SetReplay(bool),
-    SetMicEnabled(bool),
-    SetCaptureSource(Option<String>),
-    ToggleRecording,
-    UpdateConfig(AppConfig),
-    ToggleFavorite { id: i64 },
-    RenameClip { id: i64, title: String },
-    SetCollection { id: i64, collection: Option<String> },
-    DeleteClip { id: i64 },
-    UndoDelete { id: i64 },
-    DeleteForever { id: i64 },
-    EmptyTrash,
-    TrimClip(TrimEdit),
+pub enum Request {
+    // These two are also said to, and by, other versions.
+    #[serde(rename = "GetSnapshot")]
+    State,
+    #[serde(rename = "ShutdownDaemon")]
+    Quit,
+    /// The state without the clip lists if they are still at this version.
+    StateSince(u64),
+
+    Settings(AppConfig),
+    MeasureEncoder,
+    Replay(bool),
+    Microphone(bool),
+    /// Starts or stops a recording.
+    Record,
+    /// What to capture instead of a game; `None` goes back to games.
+    Source(Option<String>),
+    /// The game to prefer while several run.
+    PinGame(Option<String>),
+
+    Clip { id: i64, change: ClipChange },
+    SaveEdit(TrimEdit),
     AddEdited { path: String, source_id: i64, title: String },
-    SetClipsFolder { path: String },
-    ScanExternalClips,
-    ReprobeEncoder,
-    ImportExternalClips { folders: Vec<String>, move_files: bool },
-    SetPreferredGame(Option<String>),
-    BackupNow,
-    RestoreBackup { path: String, real_folders: bool },
-    ShutdownDaemon,
+    EmptyTrash,
+
+    MoveLibrary { to: String },
+    FindOtherClips,
+    Import { folders: Vec<String>, move_files: bool },
+    BackUp,
+    Restore { path: String, real_folders: bool },
 }
 
-impl IpcRequest {
+/// What can happen to a single clip.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClipChange {
+    /// Makes it a favorite, or no longer one.
+    Star,
+    Title(String),
+    Folder(Option<String>),
+    ToTrash,
+    OutOfTrash,
+    DeleteForever,
+}
+
+impl Request {
     /// True for requests that change nothing, so they may be asked again.
     pub fn is_question(&self) -> bool {
-        matches!(self, Self::GetSnapshot | Self::GetSnapshotSince(_))
+        matches!(self, Self::State | Self::StateSince(_))
     }
 
     /// How long the asker waits before giving up.
     fn patience(&self) -> Duration {
+        const EDIT: u64 = 180;
+        const MANY_FILES: u64 = 60;
+        const SOME_WORK: u64 = 15;
+        const AT_ONCE: u64 = 3;
         Duration::from_secs(match self {
-            Self::TrimClip(_) => 180,
-            Self::ImportExternalClips { .. }
-            | Self::ScanExternalClips
-            | Self::SetClipsFolder { .. }
-            | Self::RestoreBackup { .. }
-            | Self::AddEdited { .. }
-            | Self::EmptyTrash => 60,
-            Self::ReprobeEncoder | Self::UpdateConfig(_) | Self::BackupNow => 15,
-            _ => 3,
+            Self::SaveEdit(_) => EDIT,
+            Self::Import { .. } | Self::FindOtherClips | Self::MoveLibrary { .. } => MANY_FILES,
+            Self::Restore { .. } | Self::AddEdited { .. } | Self::EmptyTrash => MANY_FILES,
+            Self::MeasureEncoder | Self::Settings(_) | Self::BackUp => SOME_WORK,
+            _ => AT_ONCE,
         })
     }
 }
 
+/// What the recorder says to a request. Other versions rely on `ok` and
+/// `message`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct IpcResponse {
+#[serde(default)]
+pub struct Reply {
     pub ok: bool,
     pub message: Option<String>,
-    pub snapshot: Option<DaemonSnapshot>,
-    #[serde(default)]
-    pub external_sources: Option<Vec<ExternalClipSource>>,
+    pub state: Option<RecorderState>,
+    /// Clips of other programs, when asked for.
+    pub found: Option<Vec<ExternalClipSource>>,
+    /// Only read: how a recorder from before 2.2 describes itself.
+    #[serde(rename = "snapshot", skip_serializing)]
+    pub former: Option<FormerState>,
 }
 
-impl IpcResponse {
-    pub fn ok_snapshot(snapshot: DaemonSnapshot, message: Option<String>) -> Self {
-        Self { ok: true, message, snapshot: Some(snapshot), external_sources: None }
+impl Reply {
+    pub fn with_state(state: RecorderState, message: Option<String>) -> Self {
+        Self { ok: true, message, state: Some(state), ..Self::default() }
     }
 
     pub fn ok(message: &str) -> Self {
@@ -194,76 +154,80 @@ impl IpcResponse {
     }
 }
 
-pub fn send_request(request: &IpcRequest) -> Result<IpcResponse, String> {
+pub fn send_request(request: &Request) -> Result<Reply, String> {
     pipe::ask(pipe_name(), request, request.patience())
 }
 
 /// Talks to a recorder from before the app was renamed.
-pub fn send_request_to_old(request: &IpcRequest) -> Result<IpcResponse, String> {
+pub fn send_request_to_old(request: &Request) -> Result<Reply, String> {
     pipe::ask(crate::old_name::PIPE_NAME, request, request.patience())
 }
 
 /// Gives the recorder the settings while the window closes. It saves them.
 pub fn hand_over_settings(settings: AppConfig) -> bool {
-    let request = IpcRequest::UpdateConfig(settings);
+    let request = Request::Settings(settings);
     pipe::ask(pipe_name(), &request, Duration::from_secs(2)).is_ok_and(|answer| answer.ok)
 }
 
 /// The recorder's state, or `None` if it does not answer within a second.
-pub fn current_snapshot() -> Option<DaemonSnapshot> {
-    let answer = pipe::ask(pipe_name(), &IpcRequest::GetSnapshot, Duration::from_secs(1)).ok()?;
-    answer.snapshot.filter(|_| answer.ok)
+pub fn current_state() -> Option<RecorderState> {
+    let answer = pipe::ask(pipe_name(), &Request::State, Duration::from_secs(1)).ok()?;
+    answer.state.filter(|_| answer.ok)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn json(request: &IpcRequest) -> String {
+    fn json(request: &Request) -> String {
         serde_json::to_string(request).unwrap()
     }
 
     #[test]
-    fn requests_keep_their_wire_form() {
-        assert_eq!(json(&IpcRequest::SetReplay(true)), r#"{"cmd":"SetReplay","payload":true}"#);
-        assert_eq!(json(&IpcRequest::GetSnapshot), r#"{"cmd":"GetSnapshot"}"#);
-        assert_eq!(json(&IpcRequest::ShutdownDaemon), r#"{"cmd":"ShutdownDaemon"}"#);
-        assert_eq!(
-            json(&IpcRequest::RenameClip { id: 4, title: "a".into() }),
-            r#"{"cmd":"RenameClip","payload":{"id":4,"title":"a"}}"#
-        );
-        let read: IpcRequest = serde_json::from_str(r#"{"cmd":"ToggleRecording"}"#).unwrap();
-        assert!(matches!(read, IpcRequest::ToggleRecording));
-        assert!(serde_json::from_str::<IpcRequest>(r#"{"cmd":"NotYetInvented"}"#).is_err());
+    fn what_other_versions_say_keeps_its_wire_form() {
+        assert_eq!(json(&Request::State), r#"{"cmd":"GetSnapshot"}"#);
+        assert_eq!(json(&Request::Quit), r#"{"cmd":"ShutdownDaemon"}"#);
+        assert!(serde_json::from_str::<Request>(r#"{"cmd":"NotYetInvented"}"#).is_err());
+        let there_and_back = json(&Request::Clip { id: 4, change: ClipChange::Title("a".into()) });
+        assert_eq!(json(&serde_json::from_str(&there_and_back).unwrap()), there_and_back);
     }
 
     #[test]
-    fn an_answer_without_external_sources_can_be_read() {
-        let read: IpcResponse =
-            serde_json::from_str(r#"{"ok":true,"message":"hi","snapshot":null}"#).unwrap();
-        assert!(read.ok && read.external_sources.is_none());
+    fn the_answer_of_an_older_recorder_can_be_read() {
+        let read: Reply = serde_json::from_str(r#"{"ok":true,"message":"hi","snapshot":null}"#).unwrap();
+        assert!(read.ok && read.state.is_none() && read.former.is_none());
         assert_eq!(read.message.as_deref(), Some("hi"));
+        let old = |recording| {
+            format!(r#"{{"ok":true,"message":null,"snapshot":{{"daemon_version":"2.1.2","clips":[1],"replay_on":true,"ring_buffer_bytes":0,"recording_active":{recording}}}}}"#)
+        };
+        for recording in [true, false] {
+            let read: Reply = serde_json::from_str(&old(recording)).unwrap();
+            assert_eq!(read.former.unwrap().is_busy(), recording);
+        }
+        // And it finds nothing strange in ours.
+        let ours = serde_json::to_value(Reply::with_state(RecorderState::default(), None)).unwrap();
+        assert!(ours["ok"] == true && ours.get("snapshot").is_none());
     }
 
     #[test]
     fn answers_say_whether_it_worked() {
-        assert!(IpcResponse::ok("done").ok);
-        let failed = IpcResponse::err("no");
-        assert!(!failed.ok && failed.snapshot.is_none());
+        assert!(Reply::ok("done").ok);
+        let failed = Reply::err("no");
+        assert!(!failed.ok && failed.state.is_none());
         assert_eq!(failed.message.as_deref(), Some("no"));
     }
 
     #[test]
     fn only_snapshots_are_questions() {
-        assert!(IpcRequest::GetSnapshot.is_question());
-        assert!(IpcRequest::GetSnapshotSince(3).is_question());
-        assert!(!IpcRequest::ToggleRecording.is_question());
+        assert!(Request::State.is_question());
+        assert!(Request::StateSince(3).is_question());
+        assert!(!Request::Record.is_question());
     }
 
     #[test]
     fn slow_requests_get_more_time() {
-        assert_eq!(IpcRequest::EmptyTrash.patience().as_secs(), 60);
-        assert_eq!(IpcRequest::BackupNow.patience().as_secs(), 15);
-        assert_eq!(IpcRequest::GetSnapshot.patience().as_secs(), 3);
+        assert_eq!(Request::EmptyTrash.patience().as_secs(), 60);
+        assert_eq!(Request::BackUp.patience().as_secs(), 15);
+        assert_eq!(Request::State.patience().as_secs(), 3);
     }
 }

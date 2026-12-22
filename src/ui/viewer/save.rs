@@ -44,7 +44,7 @@ pub(super) fn save_edits(state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLa
     if overwrite {
         release_file(state, f.clip);
     }
-    state.dispatch_ipc(IpcRequest::TrimClip(edit), f.now_secs);
+    state.dispatch_ipc(Request::SaveEdit(edit), f.now_secs);
     state.close_clip_modal();
 }
 

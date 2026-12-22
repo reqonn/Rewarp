@@ -38,14 +38,14 @@ fn wanted(core: &Arc<Mutex<DaemonCore>>) -> Option<Wanted> {
     let g = core.lock().ok()?;
     let c = &g.config;
     let game = g.recorded_game();
-    let tail = game.and_then(|n| c.profile(n)).and_then(|p| p.post_buffer).unwrap_or(c.clip_post_buffer_secs);
+    let tail = game.and_then(|n| c.profile(n)).and_then(|p| p.post_buffer).unwrap_or(c.replay.after_secs);
     Some(Wanted {
-        on: c.auto_clips,
-        league: c.auto_clips_league,
-        cs2: c.auto_clips_cs2,
-        dota2: c.auto_clips_dota2,
-        moments: c.auto_clip_moments,
-        deaths: c.auto_clip_deaths,
+        on: c.games.auto.on,
+        league: c.games.auto.league,
+        cs2: c.games.auto.cs2,
+        dota2: c.games.auto.dota2,
+        moments: c.games.auto.moments,
+        deaths: c.games.auto.deaths,
         tail_ms: u64::from(tail.min(15)) * 1000,
         game: game.and_then(AutoGame::of),
     })
@@ -97,11 +97,11 @@ pub(super) fn run_auto_clips_loop(core: &Arc<Mutex<DaemonCore>>, stop: &AtomicBo
 /// Saves the replay buffer like the clip key does, named after `h`.
 fn save_auto_clip(core: &Arc<Mutex<DaemonCore>>, h: Highlight) {
     let ready = core.lock().ok().and_then(|mut g| {
-        let ok = g.config.replay_on && (g.has_capture_source() || g.has_recent_footage());
+        let ok = g.config.replay.on && (g.has_capture_source() || g.has_recent_footage());
         if ok {
             g.clip_flash_counter += 1;
         }
-        ok.then_some(g.config.language)
+        ok.then_some(g.config.app.language)
     });
     let Some(lang) = ready else { return };
     if SAVE_IN_FLIGHT.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {

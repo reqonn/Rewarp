@@ -21,13 +21,13 @@ impl DaemonCore {
     pub(crate) fn new() -> Self {
         let data_dir = AppConfig::app_data_dir();
         let mut config = load_settings(&data_dir);
-        mic_fx::set_mic_on(config.mic_enabled);
+        mic_fx::set_mic_on(config.sound.mic.on);
         set_sounds(&config);
 
         let mut hardware = detect_hardware();
         // A measurement is only worth something for the card it was made on.
-        if config.encode_budget_pixels_per_sec > 0 && config.encode_budget_gpu == hardware.measured_as() {
-            hardware.encode_budget_pixels_per_sec = config.encode_budget_pixels_per_sec;
+        if config.speed.pixels_per_sec > 0 && config.speed.measured_on == hardware.measured_as() {
+            hardware.encode_budget_pixels_per_sec = config.speed.pixels_per_sec;
         }
         sanitize_config_for_hardware(&mut config, &hardware);
         log::info("hardware", &describe(&hardware, &config));
@@ -36,11 +36,11 @@ impl DaemonCore {
         let opened = open_library(&data_dir);
 
         let (outputs, inputs) = (enumerate_output_devices(), enumerate_input_devices());
-        complete_name(&mut config.game_audio_device, &outputs);
-        complete_name(&mut config.mic_device, &inputs);
+        complete_name(&mut config.sound.output, &outputs);
+        complete_name(&mut config.sound.mic.device, &inputs);
 
-        let on_desktop = config.auto_start_capture || env::args().any(|arg| arg == DESKTOP_ARG);
-        config.replay_on |= config.auto_start_capture;
+        let on_desktop = config.replay.desktop || env::args().any(|arg| arg == DESKTOP_ARG);
+        config.replay.on |= config.replay.desktop;
 
         let mut core = Self::assemble(data_dir, config, hardware, opened.library);
         core.manual_source = on_desktop.then(|| DESKTOP.to_owned());
@@ -56,13 +56,7 @@ impl DaemonCore {
     /// A state for tests, with everything in `dir`.
     #[cfg(test)]
     pub(crate) fn for_tests(dir: &Path) -> Self {
-        let config = AppConfig {
-            clips_folder: dir.join("clips").to_string_lossy().into_owned(),
-            ui_sounds: false,
-            auto_switch_to_game: true,
-            record_countdown_secs: 0,
-            ..AppConfig::default()
-        };
+        let config = AppConfig { library: rewarp::config::LibrarySettings { folder: dir.join("clips").to_string_lossy().into_owned(), ..Default::default() }, app: rewarp::config::AppSettings { sounds: false, ..Default::default() }, replay: rewarp::config::ReplaySettings { follow_games: true, countdown_secs: 0, ..Default::default() }, ..AppConfig::default() };
         // Tests make no noise.
         set_sounds(&config);
         let hardware = HardwareInfo {
@@ -80,12 +74,12 @@ impl DaemonCore {
 }
 
 fn load_settings(data_dir: &Path) -> AppConfig {
-    let known = data_dir.join("config.toml").exists();
+    let known = AppConfig::exists_in(data_dir);
     let mut config = AppConfig::load_from_dir(data_dir);
     // Without settings of our own, what Windows does today is what the user
     // chose, in the installer or before the settings were lost.
     if !known || AppConfig::last_load_failed() {
-        config.start_with_windows = is_start_with_windows_enabled();
+        config.app.start_with_windows = is_start_with_windows_enabled();
     }
     config
 }
@@ -99,9 +93,9 @@ fn describe(hardware: &HardwareInfo, config: &AppConfig) -> String {
         yes_no(hardware.supports_h264),
         yes_no(hardware.supports_hevc),
         yes_no(hardware.supports_av1),
-        config.resolution.label(),
-        config.fps.as_u32(),
-        config.codec.short_name(),
+        config.video.resolution.label(),
+        config.video.fps.as_u32(),
+        config.video.codec.short_name(),
     )
 }
 

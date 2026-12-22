@@ -76,7 +76,7 @@ pub(in crate::ui) fn render_clip_modal(ctx: &egui::Context, state: &mut RewarpUi
         return;
     };
     let smooth_pos = state.player.pos_secs;
-    let trashed = state.snapshot.trashed_clips.iter().any(|c| c.id == id);
+    let trashed = state.snapshot.library.trash.iter().any(|c| c.id == id);
     let around = neighbours::cached(ctx, state, id, trashed);
     let dur = clip.duration_secs.max(0.5);
     let f = ViewerFrame {

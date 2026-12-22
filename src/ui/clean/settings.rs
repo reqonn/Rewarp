@@ -271,7 +271,7 @@ fn render_nav(ui: &mut Ui, state: &mut RewarpUiState) {
                 RichText::new(format!(
                     "Rewarp v{}  ·  {:.0} MB",
                     rewarp::updater::CURRENT_VERSION,
-                    state.snapshot.daemon_ram_mb
+                    state.snapshot.recorder.ram_mb
                 ))
                 .font(text::caption())
                 .color(color::TEXT_DIM),

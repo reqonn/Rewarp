@@ -141,7 +141,7 @@ pub fn detect_hardware() -> HardwareInfo {
 
 /// Whether to go easy on this PC: lighter encoder settings, no sharpening.
 pub fn is_eco_active(cfg: &AppConfig, hw: &HardwareInfo) -> bool {
-    match cfg.eco_mode {
+    match cfg.video.eco {
         EcoMode::On => true,
         EcoMode::Off => false,
         EcoMode::Auto => is_on_battery_or_power_saver() || is_weak_pc(logical_cpu_count(), hw),
@@ -489,7 +489,7 @@ mod tests {
     #[test]
     fn eco_rules() {
         let mut hw = HardwareInfo { vram_mb: 8192, ..Default::default() };
-        let mut cfg = AppConfig { eco_mode: EcoMode::On, ..Default::default() };
+        let mut cfg = AppConfig { video: crate::config::VideoSettings { eco: EcoMode::On, ..Default::default() }, ..Default::default() };
         assert!(is_eco_active(&cfg, &hw));
         assert!(!is_weak_pc(8, &hw));
         assert!(is_weak_pc(4, &hw));
@@ -499,7 +499,7 @@ mod tests {
         assert!(!is_weak_pc(8, &hw));
         hw.encode_budget_pixels_per_sec = 139_999_999;
         assert!(is_weak_pc(8, &hw));
-        cfg.eco_mode = EcoMode::Off;
+        cfg.video.eco = EcoMode::Off;
         assert!(!is_eco_active(&cfg, &hw));
         hw.encode_budget_pixels_per_sec = 140_000_000;
         assert!(!is_weak_pc(8, &hw));

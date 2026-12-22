@@ -2,6 +2,7 @@
 //! after a delete, or how far compressing is. One card, one line, everything
 //! on its middle line.
 
+use rewarp::ipc::ClipChange;
 use super::*;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{close_button_at, icons};
@@ -51,13 +52,13 @@ fn current(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -> Option<T
         ctx.request_repaint_after(std::time::Duration::from_millis(80));
         return Some(Toast { text: tr_ui("Saving your edit").to_owned(), kind: Kind::Saving(pct), undo: None });
     }
-    let left = state.snapshot.recording_countdown;
-    if left > 0 && !state.snapshot.recording_active {
+    let left = state.snapshot.recording.countdown;
+    if left > 0 && !state.snapshot.recording.on {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
         return Some(Toast { text: format!("{} {left}", tr_ui("Recording starts in")), kind: Kind::Counting, undo: None });
     }
     let hidden = ctx.data(|d| d.get_temp::<i64>(Id::new(HIDDEN_UNDO)));
-    let undo = state.snapshot.pending_undo_clip_id.filter(|id| Some(*id) != hidden);
+    let undo = state.snapshot.library.undo.filter(|id| Some(*id) != hidden);
     if let Some((msg, at)) = &state.status_banner {
         let left = STAY_SECS - (now - at);
         if left > 0.0 {
@@ -157,7 +158,7 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
             let r = Rect::from_center_size(Pos2::new(right - BTN_H / 2.0, mid), Vec2::splat(BTN_H));
             if close_button_at(ui, r.center(), BTN_H).clicked() {
                 state.status_banner = None;
-                if let Some(id) = state.snapshot.pending_undo_clip_id {
+                if let Some(id) = state.snapshot.library.undo {
                     ui.data_mut(|d| d.insert_temp(Id::new(HIDDEN_UNDO), id));
                 }
             }
@@ -179,7 +180,7 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
                             job.stop();
                         }
                     }
-                    Kind::Counting => state.dispatch_ipc(IpcRequest::ToggleRecording, now),
+                    Kind::Counting => state.dispatch_ipc(Request::Record, now),
                     _ => undo(state, &toast, now),
                 }
             }
@@ -189,7 +190,7 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
 
 fn undo(state: &mut RewarpUiState, toast: &Toast, now: f64) {
     if let Some(id) = toast.undo {
-        state.dispatch_ipc(IpcRequest::UndoDelete { id }, now);
+        state.dispatch_ipc(Request::Clip { id, change: ClipChange::OutOfTrash }, now);
         state.status_banner = None;
     }
 }

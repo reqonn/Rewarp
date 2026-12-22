@@ -115,7 +115,7 @@ pub fn clean_up() {
         }
     }
     let data = crate::config::AppConfig::app_data_dir().with_file_name(NAME);
-    if !data.join("config.toml").exists() && !data.join("config.json").exists() {
+    if !crate::config::AppConfig::exists_in(&data) {
         remove_downloads(&data.join("updates"));
         let _ = fs::remove_dir(&data);
     }

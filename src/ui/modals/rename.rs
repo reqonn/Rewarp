@@ -2,7 +2,7 @@ use super::button_row;
 use crate::state::RewarpUiState;
 use crate::ui::tr_ui;
 use eframe::egui::{self, Frame, Id, Key, Margin, RichText, Rounding, TextEdit, Ui};
-use rewarp::ipc::IpcRequest;
+use rewarp::ipc::{ClipChange, Request};
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{modal, Button};
 
@@ -30,7 +30,7 @@ pub fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
             let title = title.trim();
             if !title.is_empty() {
                 let title = title.to_owned();
-                state.dispatch_ipc(IpcRequest::RenameClip { id, title }, now);
+                state.dispatch_ipc(Request::Clip { id, change: ClipChange::Title(title) }, now);
             }
         }
         Choice::KeepOpen if !dismissed => state.rename_modal_clip = Some((id, title)),

@@ -64,9 +64,9 @@ fn graphics_in(log: &str) -> String {
 /// days the log covers.
 fn summary(windows: &str, graphics: &str, log: &str) -> String {
     let config = crate::config::AppConfig::load_from_dir(&crate::config::AppConfig::app_data_dir());
-    let clips = Path::new(&config.clips_folder);
+    let clips = Path::new(&config.library.folder);
     let free = crate::library::free_disk_space_bytes(clips).map_or("unknown".to_owned(), |b| format!("{:.0} GB", b as f64 / 1e9));
-    let drive = config.clips_folder.chars().take(2).collect::<String>();
+    let drive = config.library.folder.chars().take(2).collect::<String>();
     let days = |mut lines: Box<dyn Iterator<Item = &str> + '_>| lines.find(|l| l.len() > 10 && l.as_bytes()[4] == b'-').map(|l| l[..10].to_owned());
     let first = days(Box::new(log.lines())).unwrap_or_default();
     let last = days(Box::new(log.lines().rev())).unwrap_or_default();
@@ -87,29 +87,42 @@ fn summary(windows: &str, graphics: &str, log: &str) -> String {
 /// The settings as one line, without folders, device names and other things
 /// that say who somebody is.
 pub fn settings(config: &crate::config::AppConfig) -> String {
-    let Ok(serde_json::Value::Object(mut all)) = serde_json::to_value(config) else { return String::new() };
-    let private = ["clips_folder", "library_folders", "trashed_folders", "game_audio_device", "mic_device", "desktop_monitor", "discord_app_id"];
-    for key in private {
-        if let Some(value) = all.get_mut(key) {
+    let Ok(mut all) = serde_json::to_value(config) else { return String::new() };
+    // Named one by one, so say here when a new setting is private.
+    let private = [
+        "/library/folder", "/library/folders", "/library/trashed", "/sound/output", "/sound/mic/device",
+        "/video/screen", "/app/discord_id",
+    ];
+    for place in private {
+        if let Some(value) = all.pointer_mut(place) {
             let set = !(value.is_null() || value.as_str() == Some("") || value.as_array().is_some_and(Vec::is_empty));
             *value = serde_json::Value::from(if set { "set" } else { "default" });
         }
     }
-    for key in ["window_width", "window_height", "window_x", "window_y", "last_tab"] {
-        all.remove(key);
+    if let Some(all) = all.as_object_mut() {
+        all.remove("window");
     }
-    serde_json::Value::Object(all).to_string()
+    all.to_string()
 }
 
-/// What changed between two settings, like `fps: 60 -> 120`.
+/// What changed between two settings, like `video.fps: 60 -> 120`.
 pub fn settings_changes(old: &crate::config::AppConfig, new: &crate::config::AppConfig) -> String {
-    let parse = |c| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&settings(c)).unwrap_or_default();
-    let (old, new) = (parse(old), parse(new));
-    new.iter()
-        .filter(|(key, value)| old.get(*key) != Some(*value))
-        .map(|(key, value)| format!("{key}: {} -> {value}", old.get(key).map_or("none".to_owned(), ToString::to_string)))
-        .collect::<Vec<_>>()
-        .join(", ")
+    fn compare(place: &str, old: &serde_json::Value, new: &serde_json::Value, found: &mut Vec<String>) {
+        match new {
+            _ if old == new => {}
+            serde_json::Value::Object(group) if old.is_object() => {
+                for (key, value) in group {
+                    let inner = if place.is_empty() { key.clone() } else { format!("{place}.{key}") };
+                    compare(&inner, &old[key], value, found);
+                }
+            }
+            _ => found.push(format!("{place}: {old} -> {new}")),
+        }
+    }
+    let parse = |c| serde_json::from_str(&settings(c)).unwrap_or_default();
+    let mut found = Vec::new();
+    compare("", &parse(old), &parse(new), &mut found);
+    found.join(", ")
 }
 
 /// The last `most` bytes, from the start of a line.
