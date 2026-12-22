@@ -1,86 +1,139 @@
-//! Screenshots: the next captured picture, saved as a file.
+//! Screenshots: from the running capture if possible, else from the screen.
 
-use super::*;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::Mutex;
+use std::thread;
+use std::time::Duration;
 
-/// A screenshot waiting for the capture loop to read back its next frame.
-pub(super) static SCREENSHOT_PENDING: Mutex<Option<rewarp::screenshot::FrameSender>> = Mutex::new(None);
+use rewarp::audio::{play, Chime};
+use rewarp::screenshot::{
+    capture_gdi, local_time_now, save_png, screenshot_file_name, unique_screenshot_path,
+    FrameSender, RawFrame,
+};
+
+use super::core::{hold, Core, DESKTOP};
+use super::lifecycle::{catching, Claim};
+
+/// Where the capture loop sends the next picture.
+pub(super) static SCREENSHOT_PENDING: Mutex<Option<FrameSender>> = Mutex::new(None);
+/// Tells the capture loop to look there.
 pub(super) static SCREENSHOT_REQUESTED: AtomicBool = AtomicBool::new(false);
-pub(super) static SCREENSHOT_BUSY: AtomicBool = AtomicBool::new(false);
 
-/// Saves a PNG of what capture is looking at (or the primary desktop) on a
-/// worker thread. The receiver gets the saved file name or an error.
-pub(super) fn take_screenshot(core: &Arc<Mutex<DaemonCore>>) -> std::sync::mpsc::Receiver<Result<String, String>> {
-    let (done_tx, done_rx) = std::sync::mpsc::channel();
-    if SCREENSHOT_BUSY
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        let _ = done_tx.send(Err("Screenshot already in progress".to_owned()));
-        return done_rx;
-    }
-    let core = core.clone();
-    thread::spawn(move || {
-        struct BusyGuard;
-        impl Drop for BusyGuard {
-            fn drop(&mut self) {
-                SCREENSHOT_BUSY.store(false, Ordering::Release);
-            }
-        }
-        let _busy = BusyGuard;
-        let Some((game, hwnd, clips_folder, capturing)) = core.lock().ok().map(|g| {
-            let game = g.recorded_game().unwrap_or("Desktop").to_owned();
-            let hwnd = g.active_hwnd.filter(|_| !g.records_desktop());
-            (game, hwnd, g.config.clips_folder.clone(), g.capture_active)
-        }) else {
-            let _ = done_tx.send(Err("The recorder had a problem".to_owned()));
-            return;
-        };
+const CAPTURE_ANSWERS_WITHIN: Duration = Duration::from_secs(1);
 
-        let mut frame = None;
-        if capturing {
-            let (tx, rx) = std::sync::mpsc::channel();
-            if let Ok(mut slot) = SCREENSHOT_PENDING.lock() {
-                *slot = Some(tx);
-                SCREENSHOT_REQUESTED.store(true, Ordering::Release);
-            }
-            frame = rx.recv_timeout(Duration::from_millis(1000)).ok();
-            if let Ok(mut slot) = SCREENSHOT_PENDING.lock() {
-                slot.take();
-            }
+/// Takes a screenshot on another thread. The receiver gets its file name.
+pub(super) fn take_screenshot(core: &Core) -> Receiver<Result<String, String>> {
+    static TAKING: AtomicBool = AtomicBool::new(false);
+    let (tx, rx) = channel();
+    let Some(claim) = Claim::take(&TAKING) else {
+        let _ = tx.send(Err("Screenshot already in progress".into()));
+        return rx;
+    };
+    let shared = core.clone();
+    let answer = tx.clone();
+    let spawned = thread::Builder::new().name("screenshot".into()).spawn(move || {
+        let _claim = claim;
+        let result = catching(|| shoot(&shared));
+        if let Err(e) = &result {
+            tell_failure(&shared, e);
         }
-        let res = frame
-            .map(Ok)
-            .unwrap_or_else(|| rewarp::screenshot::capture_gdi(hwnd))
-            .and_then(|frame| {
-                let dir = PathBuf::from(&clips_folder).join("Screenshots");
-                let name =
-                    rewarp::screenshot::screenshot_file_name(&game, rewarp::screenshot::local_time_now());
-                let path = rewarp::screenshot::unique_screenshot_path(&dir, &name);
-                rewarp::screenshot::save_png(&path, frame)?;
-                Ok(path)
-            });
-        let reply = match res {
-            Ok(path) => {
-                let file_name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                if let Ok(mut g) = core.lock() {
-                    g.last_screenshot_path = Some(path.to_string_lossy().into_owned());
-                    g.push_event(format!("Screenshot saved: {file_name}"));
-                }
-                play(Chime::Screenshot);
-                Ok(file_name)
-            }
-            Err(e) => {
-                rewarp::log::warn("screenshot", &e);
-                if let Ok(mut g) = core.lock() {
-                    g.push_event(format!("Screenshot failed: {e}"));
-                }
-                Err(e)
-            }
-        };
-        let _ = done_tx.send(reply);
+        // Nobody may be waiting for the answer.
+        let _ = tx.send(result);
     });
-    done_rx
+    if let Err(e) = spawned {
+        tell_failure(core, &e.to_string());
+        let _ = answer.send(Err(e.to_string()));
+    }
+    rx
+}
+
+fn tell_failure(core: &Core, error: &str) {
+    hold(core).push_event(format!("Screenshot failed: {error}"));
+}
+
+fn shoot(core: &Core) -> Result<String, String> {
+    let (game, hwnd, dir, capturing) = {
+        let c = hold(core);
+        let game = c.recorded_game();
+        let hwnd = c.active_hwnd.filter(|_| game.is_some());
+        let dir = Path::new(&c.config.clips_folder).join("Screenshots");
+        (game.unwrap_or(DESKTOP).to_owned(), hwnd, dir, c.capture_active)
+    };
+    let frame = match capturing.then(ask_capture).flatten() {
+        Some(frame) => frame,
+        None => capture_gdi(hwnd)?,
+    };
+    let path = unique_screenshot_path(&dir, &screenshot_file_name(&game, local_time_now()));
+    save_png(&path, frame)?;
+
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let mut c = hold(core);
+    c.last_screenshot = Some(path);
+    c.push_event(format!("Screenshot saved: {name}"));
+    drop(c);
+    play(Chime::Screenshot);
+    Ok(name)
+}
+
+/// The next captured picture. `None` when the capture cannot give one, as
+/// with HDR, or stands still.
+fn ask_capture() -> Option<RawFrame> {
+    let (tx, rx) = channel();
+    *hold(&SCREENSHOT_PENDING) = Some(tx);
+    SCREENSHOT_REQUESTED.store(true, Ordering::Release);
+    let frame = rx.recv_timeout(CAPTURE_ANSWERS_WITHIN).ok();
+    SCREENSHOT_REQUESTED.store(false, Ordering::Release);
+    *hold(&SCREENSHOT_PENDING) = None;
+    frame
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::{game, one_at_a_time, TestCore};
+    use super::*;
+
+    /// Plays the capture loop: answers one request with a tiny picture.
+    fn answer_one() -> thread::JoinHandle<()> {
+        thread::spawn(|| {
+            while !SCREENSHOT_REQUESTED.swap(false, Ordering::AcqRel) {
+                thread::sleep(Duration::from_millis(1));
+            }
+            let tx = hold(&SCREENSHOT_PENDING).take().unwrap();
+            let _ = tx.send(RawFrame { width: 1, height: 1, bgra: vec![0; 4] });
+        })
+    }
+
+    #[test]
+    fn the_capture_gives_the_picture() {
+        let _turn = one_at_a_time();
+        let core = TestCore::new();
+        {
+            let mut c = core.hold();
+            c.track_game(&game(1, "Quake"));
+            c.capture_active = true;
+        }
+        let capture = answer_one();
+        let name = take_screenshot(&core.arc()).recv().unwrap().unwrap();
+        capture.join().unwrap();
+        assert!(name.starts_with("Quake 20") && name.ends_with(".png"));
+        assert!(core.clips_folder().join("Screenshots").join(&name).exists());
+        assert_eq!(core.events()[0], format!("Screenshot saved: {name}"));
+        let shown = core.hold().snapshot().last_screenshot_path.unwrap();
+        assert!(shown.ends_with(&name));
+        assert!(hold(&SCREENSHOT_PENDING).is_none());
+    }
+
+    #[test]
+    fn a_failure_is_told() {
+        let _turn = one_at_a_time();
+        let core = TestCore::new();
+        core.hold().capture_active = true;
+        std::fs::write(core.clips_folder(), "a file is in the way").unwrap();
+        let capture = answer_one();
+        let error = take_screenshot(&core.arc()).recv().unwrap().unwrap_err();
+        capture.join().unwrap();
+        assert_eq!(core.events()[0], format!("Screenshot failed: {error}"));
+    }
 }

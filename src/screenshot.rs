@@ -1,16 +1,14 @@
-//! Full-resolution screenshots.
-//!
-//! The preferred source is the frame the capture pipeline is already reading
-//! (WGC or desktop duplication). The pipeline copies that texture into a CPU
-//! staging texture and maps it on a later tick without waiting, so recording
-//! never stalls on the readback. When no pipeline is running (or it never
-//! delivers a frame), [`capture_gdi`] grabs the game window or the primary
-//! desktop instead. PNG encoding and the disk write always run on a worker
-//! thread, never on the capture thread.
+//! Still pictures: read back from the graphics card without waiting for it,
+//! or copied from the screen with GDI, and saved as PNG.
 
+use std::ffi::c_void;
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::mpsc::Sender;
 
+use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+use image::{ExtendedColorType, ImageEncoder};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_CPU_ACCESS_READ,
@@ -22,34 +20,38 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 use windows::Win32::Graphics::Dxgi::DXGI_ERROR_WAS_STILL_DRAWING;
 use windows::Win32::Graphics::Gdi::{
-    BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
-    GetDC, GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT,
-    DIB_RGB_COLORS, SRCCOPY,
+    BitBlt, ClientToScreen, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush,
+    GetDC, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT,
+    DIB_RGB_COLORS, HBITMAP, HDC, SRCCOPY,
 };
+use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetSystemMetrics, IsIconic, IsWindow, SM_CXSCREEN, SM_CYSCREEN,
 };
 
-/// A captured frame: tightly packed BGRA rows, top-down.
+/// Give up on a picture the card has not finished after this many looks.
+const MAX_POLLS: u32 = 120;
+
+const BYTES_PER_PIXEL: usize = 4;
+
+/// A picture as blue, green, red, unused. Rows have no padding, top row first.
 pub struct RawFrame {
     pub width: u32,
     pub height: u32,
     pub bgra: Vec<u8>,
 }
 
-pub type FrameSender = mpsc::Sender<RawFrame>;
+/// Where a finished picture goes. When it is dropped without a picture the
+/// receiver falls back to GDI.
+pub type FrameSender = Sender<RawFrame>;
 
-/// Ticks a readback may stay pending before it is abandoned (the worker then
-/// falls back to GDI).
-const MAX_PENDING_TICKS: u32 = 120;
-
-/// An in-flight GPU -> CPU copy of one captured frame.
+/// A copy the graphics card is still working on.
 pub struct GpuReadback {
     staging: ID3D11Texture2D,
     width: u32,
     height: u32,
+    polls: u32,
     tx: FrameSender,
-    ticks: u32,
 }
 
 pub enum ReadbackPoll {
@@ -57,12 +59,12 @@ pub enum ReadbackPoll {
     Done,
 }
 
-/// Copies `src` into a new staging texture. Returns `None` (and drops `tx`,
-/// which tells the waiting worker to use its fallback) when the frame is not
-/// 8-bit BGRA, e.g. an HDR float surface.
+/// Starts copying `src` to memory the processor can read. `None` when the
+/// picture is not plain 8-bit BGRA (HDR) or the copy cannot be made.
 ///
 /// # Safety
-/// `src` must belong to `device`, and `context` must be its immediate context.
+/// `context` must be the immediate context of `device`, `src` must belong to
+/// it, and the caller must be the thread that uses the context.
 pub unsafe fn begin_readback(
     device: &ID3D11Device,
     context: &ID3D11DeviceContext,
@@ -70,124 +72,186 @@ pub unsafe fn begin_readback(
     tx: FrameSender,
 ) -> Option<GpuReadback> {
     let mut desc = D3D11_TEXTURE2D_DESC::default();
-    src.GetDesc(&mut desc);
-    if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM && desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM_SRGB {
+    // SAFETY: `desc` outlives the call.
+    unsafe { src.GetDesc(&mut desc) };
+    let readable = matches!(desc.Format, DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB)
+        && desc.SampleDesc.Count == 1
+        && desc.Width > 0
+        && desc.Height > 0;
+    if !readable {
         return None;
     }
-    if desc.Width == 0 || desc.Height == 0 || desc.SampleDesc.Count != 1 {
-        return None;
-    }
-    let staging_desc = D3D11_TEXTURE2D_DESC {
+    let copy = D3D11_TEXTURE2D_DESC {
         Width: desc.Width,
         Height: desc.Height,
         MipLevels: 1,
         ArraySize: 1,
         Format: desc.Format,
-        SampleDesc: DXGI_SAMPLE_DESC {
-            Count: 1,
-            Quality: 0,
-        },
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
         Usage: D3D11_USAGE_STAGING,
         BindFlags: 0,
         CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
         MiscFlags: 0,
     };
-    let mut staging: Option<ID3D11Texture2D> = None;
-    device
-        .CreateTexture2D(&staging_desc, None, Some(&mut staging))
-        .ok()?;
-    let staging = staging?;
-    if desc.MipLevels == 1 && desc.ArraySize == 1 {
-        context.CopyResource(&staging, src);
-    } else {
+    let mut staging = None;
+    // SAFETY: the caller vouches for device, context and source; both textures
+    // have the same size and format, which the copy requires.
+    unsafe {
+        device.CreateTexture2D(&copy, None, Some(&mut staging)).ok()?;
+        let staging = staging?;
         context.CopySubresourceRegion(&staging, 0, 0, 0, 0, src, 0, None);
+        // Without this the copy may sit in the queue while the screen is still.
+        context.Flush();
+        Some(GpuReadback { staging, width: desc.Width, height: desc.Height, polls: 0, tx })
     }
-    Some(GpuReadback {
-        staging,
-        width: desc.Width,
-        height: desc.Height,
-        tx,
-        ticks: 0,
-    })
 }
 
 impl GpuReadback {
-    /// Tries to map the staging texture without blocking. On success the
-    /// pixels go to the worker and the readback is finished.
+    /// Looks whether the copy is ready, without waiting, and sends it if so.
     ///
     /// # Safety
-    /// `context` must be the immediate context the copy was issued on.
+    /// `context` must be the one given to [`begin_readback`], on its thread.
     pub unsafe fn poll(mut self, context: &ID3D11DeviceContext) -> ReadbackPoll {
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        match context.Map(
-            &self.staging,
-            0,
-            D3D11_MAP_READ,
-            D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32,
-            Some(&mut mapped),
-        ) {
-            Ok(()) => {}
-            Err(e) if e.code() == DXGI_ERROR_WAS_STILL_DRAWING => {
-                self.ticks += 1;
-                if self.ticks >= MAX_PENDING_TICKS {
-                    return ReadbackPoll::Done;
+        // SAFETY: the staging texture was made readable and is not mapped yet.
+        let result = unsafe {
+            context.Map(
+                &self.staging,
+                0,
+                D3D11_MAP_READ,
+                D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32,
+                Some(&mut mapped),
+            )
+        };
+        match result {
+            Ok(()) => {
+                let pitch = mapped.RowPitch as usize;
+                let row = self.width as usize * BYTES_PER_PIXEL;
+                let rows = self.height as usize;
+                let bgra = (!mapped.pData.is_null() && pitch >= row).then(|| {
+                    // SAFETY: a mapped texture has `rows` rows `pitch` bytes
+                    // apart, and the last one holds at least `row` bytes.
+                    let bytes = unsafe {
+                        std::slice::from_raw_parts(
+                            mapped.pData.cast::<u8>().cast_const(),
+                            pitch * (rows - 1) + row,
+                        )
+                    };
+                    pack_rows(bytes, pitch, row)
+                });
+                // SAFETY: mapped just above, and `bgra` is its own memory.
+                unsafe { context.Unmap(&self.staging, 0) };
+                if let Some(bgra) = bgra {
+                    // The receiver may have stopped waiting.
+                    let _ = self.tx.send(RawFrame { width: self.width, height: self.height, bgra });
                 }
-                return ReadbackPoll::Pending(self);
+                ReadbackPoll::Done
             }
-            Err(_) => return ReadbackPoll::Done,
-        }
-        let row_bytes = self.width as usize * 4;
-        let pitch = mapped.RowPitch as usize;
-        let mut bgra = Vec::with_capacity(row_bytes * self.height as usize);
-        if !mapped.pData.is_null() && pitch >= row_bytes {
-            let base = mapped.pData as *const u8;
-            for y in 0..self.height as usize {
-                let row = std::slice::from_raw_parts(base.add(y * pitch), row_bytes);
-                bgra.extend_from_slice(row);
+            Err(e) if e.code() == DXGI_ERROR_WAS_STILL_DRAWING => {
+                self.polls += 1;
+                if self.polls < MAX_POLLS {
+                    ReadbackPoll::Pending(self)
+                } else {
+                    ReadbackPoll::Done
+                }
             }
+            Err(_) => ReadbackPoll::Done,
         }
-        context.Unmap(&self.staging, 0);
-        if bgra.len() == row_bytes * self.height as usize {
-            let _ = self.tx.send(RawFrame {
-                width: self.width,
-                height: self.height,
-                bgra,
-            });
-        }
-        ReadbackPoll::Done
     }
 }
 
-/// Grabs the client area of `hwnd` (when it is a live, visible window) or the
-/// primary monitor with GDI.
+/// Drops the padding the graphics card puts after each row.
+fn pack_rows(bytes: &[u8], pitch: usize, row: usize) -> Vec<u8> {
+    if pitch == row {
+        return bytes.to_vec();
+    }
+    let mut packed = Vec::with_capacity(bytes.len().div_ceil(pitch) * row);
+    for line in bytes.chunks(pitch) {
+        packed.extend_from_slice(&line[..row]);
+    }
+    packed
+}
+
+/// Copies what is on the screen: the inside of `hwnd`, or the main screen when
+/// there is no such window or it is minimised.
 pub fn capture_gdi(hwnd: Option<isize>) -> Result<RawFrame, String> {
+    let (origin, width, height) = area_to_copy(hwnd)?;
+    if width <= 0 || height <= 0 {
+        return Err("Nothing to capture (zero-size area)".into());
+    }
+    let screen = ScreenDc::get()?;
+    let canvas = Canvas::new(&screen, width, height)?;
+    // SAFETY: both contexts are alive until the end of this function.
     unsafe {
-        let (x, y, w, h) = match hwnd.map(|h| HWND(h as *mut _)) {
-            Some(win) if IsWindow(win).as_bool() && !IsIconic(win).as_bool() => {
-                let mut rc = RECT::default();
-                GetClientRect(win, &mut rc).map_err(|e| format!("GetClientRect: {e}"))?;
-                let mut origin = POINT { x: 0, y: 0 };
-                let _ = ClientToScreen(win, &mut origin);
-                (origin.x, origin.y, rc.right - rc.left, rc.bottom - rc.top)
+        BitBlt(canvas.dc, 0, 0, width, height, screen.0, origin.x, origin.y, SRCCOPY | CAPTUREBLT)
+            .map_err(|_| CAPTURE_FAILED)?;
+        // GDI may still be drawing; the pixels are read directly below.
+        let _ = GdiFlush();
+    }
+    let size = width as usize * height as usize * BYTES_PER_PIXEL;
+    // SAFETY: a 32-bit bitmap has no row padding, so it is exactly `size`
+    // bytes, and it lives as long as `canvas`.
+    let bgra = unsafe { std::slice::from_raw_parts(canvas.pixels, size) }.to_vec();
+    Ok(RawFrame { width: width as u32, height: height as u32, bgra })
+}
+
+const CAPTURE_FAILED: &str = "Screen capture failed";
+
+fn area_to_copy(hwnd: Option<isize>) -> Result<(POINT, i32, i32), String> {
+    let mut origin = POINT::default();
+    let window = hwnd.map(|h| HWND(h as *mut c_void));
+    // SAFETY: these calls accept any handle value, also of a closed window,
+    // and the out parameters outlive them.
+    unsafe {
+        match window.filter(|&w| IsWindow(w).as_bool() && !IsIconic(w).as_bool()) {
+            Some(window) => {
+                let mut area = RECT::default();
+                GetClientRect(window, &mut area).map_err(|e| format!("GetClientRect: {e}"))?;
+                if !ClientToScreen(window, &mut origin).as_bool() {
+                    return Err(CAPTURE_FAILED.into());
+                }
+                Ok((origin, area.right - area.left, area.bottom - area.top))
             }
-            _ => (0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)),
-        };
-        if w <= 0 || h <= 0 {
-            return Err("Nothing to capture (zero-size area)".to_owned());
+            None => Ok((origin, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN))),
         }
-        let screen = GetDC(HWND::default());
-        if screen.is_invalid() {
-            return Err("GetDC failed".to_owned());
+    }
+}
+
+/// The screen's drawing context, given back when dropped.
+struct ScreenDc(HDC);
+
+impl ScreenDc {
+    fn get() -> Result<Self, String> {
+        // SAFETY: no window means the whole screen.
+        let dc = unsafe { GetDC(HWND::default()) };
+        if dc.is_invalid() {
+            return Err("GetDC failed".into());
         }
-        let mem = CreateCompatibleDC(screen);
-        let bmp = CreateCompatibleBitmap(screen, w, h);
-        let old = SelectObject(mem, bmp);
-        let blt = BitBlt(mem, 0, 0, w, h, screen, x, y, SRCCOPY | CAPTUREBLT);
-        let mut info = BITMAPINFO {
+        Ok(Self(dc))
+    }
+}
+
+impl Drop for ScreenDc {
+    fn drop(&mut self) {
+        // SAFETY: the context came from `GetDC` with the same window.
+        unsafe { ReleaseDC(HWND::default(), self.0) };
+    }
+}
+
+/// A bitmap in our memory with a context to draw into it.
+struct Canvas {
+    dc: HDC,
+    bitmap: HBITMAP,
+    pixels: *const u8,
+}
+
+impl Canvas {
+    fn new(screen: &ScreenDc, width: i32, height: i32) -> Result<Self, String> {
+        let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w,
-                biHeight: -h,
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height, // negative: top row first
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB.0,
@@ -195,98 +259,37 @@ pub fn capture_gdi(hwnd: Option<isize>) -> Result<RawFrame, String> {
             },
             ..Default::default()
         };
-        let mut bgra = vec![0_u8; w as usize * h as usize * 4];
-        let lines = if blt.is_ok() {
-            GetDIBits(
-                mem,
-                bmp,
-                0,
-                h as u32,
-                Some(bgra.as_mut_ptr().cast()),
-                &mut info,
-                DIB_RGB_COLORS,
-            )
-        } else {
-            0
-        };
-        SelectObject(mem, old);
-        let _ = DeleteObject(bmp);
-        let _ = DeleteDC(mem);
-        ReleaseDC(HWND::default(), screen);
-        if lines != h {
-            return Err("Screen capture failed".to_owned());
-        }
-        Ok(RawFrame {
-            width: w as u32,
-            height: h as u32,
-            bgra,
-        })
-    }
-}
-
-/// Swaps BGRA to RGBA and forces alpha opaque (GDI and some capture surfaces
-/// leave it at zero, which would make the PNG transparent).
-pub fn bgra_to_opaque_rgba(buf: &mut [u8]) {
-    for px in buf.chunks_exact_mut(4) {
-        px.swap(0, 2);
-        px[3] = 255;
-    }
-}
-
-/// `"<Game> <YYYY-MM-DD HH-MM-SS>.png"`, with the game name made file-safe.
-pub fn screenshot_file_name(game: &str, t: LocalTime) -> String {
-    let safe = crate::library::sanitize_filename(game);
-    format!(
-        "{safe} {:04}-{:02}-{:02} {:02}-{:02}-{:02}.png",
-        t.year, t.month, t.day, t.hour, t.minute, t.second
-    )
-}
-
-/// Picks a path in `dir` that does not exist yet, adding " (2)", " (3)", ...
-/// when two screenshots land in the same second.
-pub fn unique_screenshot_path(dir: &Path, file_name: &str) -> PathBuf {
-    let first = dir.join(file_name);
-    if !first.exists() {
-        return first;
-    }
-    let stem = file_name.strip_suffix(".png").unwrap_or(file_name);
-    for n in 2..1000 {
-        let p = dir.join(format!("{stem} ({n}).png"));
-        if !p.exists() {
-            return p;
+        // SAFETY: the screen context is valid. `canvas` owns what was made so
+        // far, so an early return frees it.
+        unsafe {
+            let dc = CreateCompatibleDC(screen.0);
+            if dc.is_invalid() {
+                return Err(CAPTURE_FAILED.into());
+            }
+            let mut canvas = Self { dc, bitmap: HBITMAP::default(), pixels: std::ptr::null() };
+            let mut pixels = std::ptr::null_mut();
+            canvas.bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut pixels, None, 0)
+                .map_err(|_| CAPTURE_FAILED)?;
+            if pixels.is_null() || SelectObject(dc, canvas.bitmap).is_invalid() {
+                return Err(CAPTURE_FAILED.into());
+            }
+            canvas.pixels = pixels.cast::<u8>();
+            Ok(canvas)
         }
     }
-    first
 }
 
-/// Encodes `frame` as PNG at `path`, via a temporary file so a failed write
-/// never leaves a truncated PNG behind.
-pub fn save_png(path: &Path, mut frame: RawFrame) -> Result<(), String> {
-    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
-    use image::ImageEncoder;
-
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("create folder: {e}"))?;
+impl Drop for Canvas {
+    fn drop(&mut self) {
+        // SAFETY: both were made by `new`. Deleting the context first lets go
+        // of the bitmap, which can then be deleted.
+        unsafe {
+            let _ = DeleteDC(self.dc);
+            if !self.bitmap.is_invalid() {
+                let _ = DeleteObject(self.bitmap);
+            }
+        }
     }
-    bgra_to_opaque_rgba(&mut frame.bgra);
-    let tmp = path.with_extension("png.tmp");
-    let res = (|| {
-        let file = std::fs::File::create(&tmp).map_err(|e| format!("create file: {e}"))?;
-        let w = std::io::BufWriter::with_capacity(1 << 20, file);
-        PngEncoder::new_with_quality(w, CompressionType::Fast, FilterType::Adaptive)
-            .write_image(
-                &frame.bgra,
-                frame.width,
-                frame.height,
-                image::ExtendedColorType::Rgba8,
-            )
-            .map_err(|e| format!("encode png: {e}"))?;
-        std::fs::rename(&tmp, path).map_err(|e| format!("rename png: {e}"))
-    })();
-    if res.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    res
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -300,93 +303,168 @@ pub struct LocalTime {
 }
 
 pub fn local_time_now() -> LocalTime {
-    #[repr(C)]
-    #[derive(Default)]
-    struct SystemTime {
-        year: u16,
-        month: u16,
-        day_of_week: u16,
-        day: u16,
-        hour: u16,
-        minute: u16,
-        second: u16,
-        milliseconds: u16,
-    }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetLocalTime(st: *mut SystemTime);
-    }
-    let mut st = SystemTime::default();
-    unsafe { GetLocalTime(&mut st) };
+    // SAFETY: takes nothing and cannot fail.
+    let now = unsafe { GetLocalTime() };
     LocalTime {
-        year: st.year,
-        month: st.month,
-        day: st.day,
-        hour: st.hour,
-        minute: st.minute,
-        second: st.second,
+        year: now.wYear,
+        month: now.wMonth,
+        day: now.wDay,
+        hour: now.wHour,
+        minute: now.wMinute,
+        second: now.wSecond,
     }
+}
+
+pub fn screenshot_file_name(game: &str, t: LocalTime) -> String {
+    format!(
+        "{} {:04}-{:02}-{:02} {:02}-{:02}-{:02}.png",
+        crate::library::sanitize_filename(game),
+        t.year,
+        t.month,
+        t.day,
+        t.hour,
+        t.minute,
+        t.second
+    )
+}
+
+/// `file_name` in `dir`, with a number before the ending if it is taken.
+pub fn unique_screenshot_path(dir: &Path, file_name: &str) -> PathBuf {
+    let first = dir.join(file_name);
+    if !first.exists() {
+        return first;
+    }
+    let stem = file_name.strip_suffix(".png").unwrap_or(file_name);
+    (2..=999)
+        .map(|n| dir.join(format!("{stem} ({n}).png")))
+        .find(|path| !path.exists())
+        .unwrap_or(first)
+}
+
+/// Writes the picture under a temporary name first, so a half-written file
+/// never carries the real name.
+pub fn save_png(path: &Path, frame: RawFrame) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("create folder: {e}"))?;
+    }
+    let mut unfinished = path.as_os_str().to_owned();
+    unfinished.push(".tmp");
+    let unfinished = PathBuf::from(unfinished);
+
+    let result = write_png(&unfinished, frame)
+        .and_then(|()| fs::rename(&unfinished, path).map_err(|e| format!("rename png: {e}")));
+    if result.is_err() {
+        let _ = fs::remove_file(&unfinished);
+    }
+    result
+}
+
+fn write_png(path: &Path, frame: RawFrame) -> Result<(), String> {
+    let RawFrame { width, height, bgra } = frame;
+    // The encoder panics on a wrong length.
+    if bgra.len() as u64 != u64::from(width) * u64::from(height) * BYTES_PER_PIXEL as u64 {
+        return Err("encode png: the picture is incomplete".into());
+    }
+    let encode_error = |e: &dyn std::fmt::Display| format!("encode png: {e}");
+    let mut out = BufWriter::new(File::create(path).map_err(|e| format!("create file: {e}"))?);
+    PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::Adaptive)
+        .write_image(&into_rgba(bgra), width, height, ExtendedColorType::Rgba8)
+        .map_err(|e| encode_error(&e))?;
+    out.flush().map_err(|e| encode_error(&e))
+}
+
+/// Swaps blue and red in place and makes every pixel opaque: the sources
+/// leave the fourth byte at 0.
+fn into_rgba(mut pixels: Vec<u8>) -> Vec<u8> {
+    for pixel in pixels.as_chunks_mut::<BYTES_PER_PIXEL>().0 {
+        pixel.swap(0, 2);
+        pixel[3] = 255;
+    }
+    pixels
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A folder of its own for each test, removed afterwards.
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("rewarp-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const TIME: LocalTime =
+        LocalTime { year: 2026, month: 3, day: 7, hour: 9, minute: 5, second: 2 };
+
     #[test]
-    fn file_name_format() {
-        let t = LocalTime {
-            year: 2026,
-            month: 3,
-            day: 7,
-            hour: 9,
-            minute: 5,
-            second: 2,
-        };
-        assert_eq!(
-            screenshot_file_name("Elden Ring", t),
-            "Elden Ring 2026-03-07 09-05-02.png"
-        );
-        assert_eq!(
-            screenshot_file_name("A:B/C", t),
-            "A_B_C 2026-03-07 09-05-02.png"
-        );
+    fn pixels_become_opaque_rgba() {
+        assert_eq!(into_rgba(vec![1, 2, 3, 0]), [3, 2, 1, 255]);
     }
 
     #[test]
-    fn bgra_swaps_and_sets_alpha() {
-        let mut px = vec![1, 2, 3, 0, 10, 20, 30, 40];
-        bgra_to_opaque_rgba(&mut px);
-        assert_eq!(px, vec![3, 2, 1, 255, 30, 20, 10, 255]);
+    fn row_padding_is_dropped() {
+        // Two rows of 4 bytes, 6 apart; the last one has no padding.
+        assert_eq!(pack_rows(&[1, 2, 3, 4, 0, 0, 5, 6, 7, 8], 6, 4), [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(pack_rows(&[1, 2, 3, 4], 2, 2), [1, 2, 3, 4]);
     }
 
     #[test]
-    fn unique_path_adds_suffix() {
-        let dir = std::env::temp_dir().join(format!("rewarp_ss_test_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let name = "Game 2026-01-01 00-00-00.png";
-        assert_eq!(unique_screenshot_path(&dir, name), dir.join(name));
-        std::fs::write(dir.join(name), b"x").unwrap();
-        assert_eq!(
-            unique_screenshot_path(&dir, name),
-            dir.join("Game 2026-01-01 00-00-00 (2).png")
-        );
-        let _ = std::fs::remove_dir_all(&dir);
+    fn names_carry_game_and_time() {
+        assert_eq!(screenshot_file_name("Elden Ring", TIME), "Elden Ring 2026-03-07 09-05-02.png");
+        assert!(screenshot_file_name("A:B/C", TIME).starts_with("A_B_C "));
     }
 
     #[test]
-    fn save_png_round_trip() {
-        let dir = std::env::temp_dir().join(format!("rewarp_ss_png_{}", std::process::id()));
-        let path = dir.join("shot.png");
-        let frame = RawFrame {
-            width: 2,
-            height: 1,
-            bgra: vec![255, 0, 0, 0, 0, 0, 255, 0],
-        };
-        save_png(&path, frame).unwrap();
-        let img = image::open(&path).unwrap().to_rgba8();
-        assert_eq!(img.get_pixel(0, 0).0, [0, 0, 255, 255]);
-        assert_eq!(img.get_pixel(1, 0).0, [255, 0, 0, 255]);
-        assert!(!dir.join("shot.png.tmp").exists());
-        let _ = std::fs::remove_dir_all(&dir);
+    fn the_second_file_of_a_second_gets_a_number() {
+        let dir = TestDir::new("shot-names");
+        assert_eq!(unique_screenshot_path(dir.path(), "a.png"), dir.path().join("a.png"));
+        fs::write(dir.path().join("a.png"), "x").unwrap();
+        assert_eq!(unique_screenshot_path(dir.path(), "a.png"), dir.path().join("a (2).png"));
+        fs::write(dir.path().join("a (2).png"), "x").unwrap();
+        assert_eq!(unique_screenshot_path(dir.path(), "a.png"), dir.path().join("a (3).png"));
+    }
+
+    #[test]
+    fn a_picture_survives_being_saved() {
+        let dir = TestDir::new("shot-save");
+        let path = dir.path().join("new folder").join("p.png");
+        let bgra = vec![255, 0, 0, 0, 0, 0, 255, 0]; // blue, red
+        save_png(&path, RawFrame { width: 2, height: 1, bgra }).unwrap();
+
+        let read = image::open(&path).unwrap().to_rgba8();
+        assert_eq!(read.dimensions(), (2, 1));
+        assert_eq!(read.into_raw(), [0, 0, 255, 255, 255, 0, 0, 255]);
+        assert!(!dir.path().join("new folder").join("p.png.tmp").exists());
+    }
+
+    #[test]
+    fn a_failed_save_leaves_nothing_behind() {
+        let dir = TestDir::new("shot-fail");
+        let path = dir.path().join("p.png");
+        let short = RawFrame { width: 2, height: 2, bgra: vec![0; 4] };
+        assert!(save_png(&path, short).unwrap_err().starts_with("encode png: "));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+
+        // A folder is in the way of the final name.
+        fs::create_dir(&path).unwrap();
+        let fine = RawFrame { width: 1, height: 1, bgra: vec![0; 4] };
+        assert!(save_png(&path, fine).unwrap_err().starts_with("rename png: "));
+        assert!(!dir.path().join("p.png.tmp").exists());
     }
 }

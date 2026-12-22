@@ -1,46 +1,19 @@
-//! Which windows are games, and what they are called.
+//! The rules that tell a game from other windows, by title, class and program
+//! name. Nothing here asks Windows, so all of it can be tested.
 
-use super::*;
+const MAX_NAME_CHARS: usize = 36;
 
-/// What Unreal adds to the names of its programs, longest first.
-const BUILD_SUFFIXES: [&str; 6] = ["-win64-shipping", "_win64_shipping", "-shipping", "_shipping", "-win64", "_win64"];
-
-/// Longest name shown for a game.
-const NAME_MOST: usize = 36;
-
-/// Windows of Windows itself; never a game, whatever the user's lists say.
-const SHELL: [&str; 4] = ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"];
-
-/// Windows of other programs that can fill the screen: Explorer, consoles,
-/// store apps, browsers and what is built like one.
-const NOT_GAMES: [&str; 10] = [
-    "XamlExplorerHostIslandWindow",
-    "TopLevelWindowForOverflowXamlIsland",
-    "CabinetWClass",
-    "ConsoleWindowClass",
-    "CASCADIA_HOSTING_WINDOW_CLASS",
-    "ApplicationFrameWindow",
-    "Windows.UI.Core.CoreWindow",
-    "Chrome_WidgetWin_1",
-    "MozillaWindowClass",
-    "TaskManagerWindow",
+const SHELL_CLASSES: &[&str] = &[
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "#32770", // dialogs
 ];
 
-/// The dialogs of Windows, which any program can open.
-const DIALOG: &str = "#32770";
+const APP_TITLES: &[&str] = &["rewarp", "rewarp setup", "rewind", "rewind setup", "steam"];
 
-/// Browsers. Their windows carry the titles of pages, also pages about games.
-const BROWSERS: [&str; 11] = [
-    "brave", "chrome", "msedge", "firefox", "opera", "opera_gx", "vivaldi", "arc", "zen", "librewolf", "waterfox",
-];
-
-pub(super) fn is_browser(exe: &str) -> bool {
-    BROWSERS.iter().any(|b| b.eq_ignore_ascii_case(bare_name(exe)))
-}
-
-/// Pop-ups of Windows that come to the front for a moment (taskbar, Snipping
-/// Tool), and programs that are often next to games.
-const NOT_GAME_TITLES: [&str; 14] = [
+const APP_TITLE_PARTS: &[&str] = &[
     "taskbarextendeduiflyout",
     "snipping tool",
     "xaml explorer",
@@ -57,8 +30,21 @@ const NOT_GAME_TITLES: [&str; 14] = [
     "fishstrap",
 ];
 
-/// Games known by the title of their window.
-const KNOWN: [(&str, &str); 14] = [
+const APP_CLASSES: &[&str] = &[
+    "XamlExplorerHostIslandWindow",
+    "TopLevelWindowForOverflowXamlIsland",
+    "CabinetWClass",
+    "ConsoleWindowClass",
+    "CASCADIA_HOSTING_WINDOW_CLASS",
+    "ApplicationFrameWindow",
+    "Windows.UI.Core.CoreWindow",
+    "Chrome_WidgetWin_1",
+    "MozillaWindowClass",
+    "TaskManagerWindow",
+];
+
+/// (in the title, shown as). The first match wins.
+const KNOWN_GAMES: &[(&str, &str)] = &[
     ("valorant", "Valorant"),
     ("fortnite", "Fortnite"),
     ("counter-strike 2", "CS2"),
@@ -75,8 +61,7 @@ const KNOWN: [(&str, &str); 14] = [
     ("roblox", "Roblox"),
 ];
 
-/// The windows game engines make.
-const ENGINES: [&str; 9] = [
+const ENGINE_CLASSES: &[&str] = &[
     "UnrealWindow",
     "UnityWndClass",
     "RiotWindowClass",
@@ -88,118 +73,303 @@ const ENGINES: [&str; 9] = [
     "WINDOWSCLIENT",
 ];
 
-/// An entry of the user's lists: a path becomes the file name.
-pub fn normalize_game_entry(raw: &str) -> String {
-    raw.trim().rsplit(['\\', '/']).next().unwrap_or_default().trim().to_owned()
+const ROBLOX_PROGRAMS: &[&str] = &["RobloxPlayerBeta.exe", "RobloxPlayer.exe"];
+
+const BROWSERS: &[&str] = &[
+    "arc",
+    "brave",
+    "chrome",
+    "chromium",
+    "duckduckgo",
+    "firefox",
+    "floorp",
+    "iexplore",
+    "librewolf",
+    "maxthon",
+    "msedge",
+    "opera",
+    "opera_gx",
+    "palemoon",
+    "thorium",
+    "vivaldi",
+    "waterfox",
+    "zen",
+];
+
+/// Endings Unreal Engine gives its programs, longest first.
+const UNREAL_ENDINGS: &[&str] =
+    &["-win64-shipping", "_win64_shipping", "-shipping", "_shipping", "-win64", "_win64"];
+
+/// Endings that say what a program is rather than which game it belongs to.
+const ROLE_ENDINGS: &[&str] = &["client", "application", "launcher", "game"];
+
+/// How a found game is called.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Look {
+    pub(super) exe_name: String,
+    pub(super) display_name: String,
 }
 
-/// `name` without ".exe" and without what Unreal adds.
-fn bare_name(name: &str) -> &str {
-    let without = |s: &str, end: &str| {
-        let cut = s.len().checked_sub(end.len())?;
-        s.get(cut..)?.eq_ignore_ascii_case(end).then_some(cut)
-    };
-    let name = without(name, ".exe").map_or(name, |cut| &name[..cut]);
-    BUILD_SUFFIXES.iter().find_map(|end| without(name, end)).map_or(name, |cut| &name[..cut])
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Verdict {
+    /// Whatever program it belongs to.
+    Never,
+    /// Not by its look; the program may still say otherwise.
+    No,
+    Game(Look),
 }
 
-/// "My_Game-Win64-Shipping.exe" as "My Game".
-pub(super) fn clean_display_name(entry: &str) -> String {
-    let name = normalize_game_entry(entry);
-    let words = bare_name(&name).replace(['-', '_'], " ");
-    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
-    let shown = if words.is_empty() { name } else { words };
-    shown.chars().take(NAME_MOST).collect()
-}
-
-/// Only the letters and digits that tell one name from another.
-fn token(raw: &str) -> String {
-    let name = normalize_game_entry(raw).to_ascii_lowercase();
-    bare_name(&name).chars().filter(char::is_ascii_alphanumeric).collect()
-}
-
-/// Whether an entry of the user's lists means a program or window with this
-/// name. "GameClient.exe" also means "Game".
-pub(super) fn entry_matches(entry: &str, name: &str) -> bool {
-    let (entry, name) = (token(entry), token(name));
-    let stem = ["client", "application", "launcher", "game"].iter().find_map(|end| entry.strip_suffix(end));
-    entry.len() >= 2 && (name.contains(&entry) || stem.is_some_and(|s| s.len() >= 4 && name.contains(s)))
-}
-
-/// The game in a window, going by its title, its kind and the user's lists.
-pub(super) fn classify_game_window(window: &Window, custom: &[String], ignored: &[String]) -> Option<DetectedGame> {
-    let Window { title, class, fullscreen, .. } = window;
-    let class = class.as_str();
-    if title.is_empty() || SHELL.contains(&class) {
-        return None;
+/// Judges a window by what can be seen of it.
+pub(super) fn judge_look(
+    title: &str,
+    class: &str,
+    fullscreen: bool,
+    custom: &[String],
+    ignored: &[String],
+) -> Verdict {
+    let title = title.trim();
+    if title.is_empty() || is_one_of(class, SHELL_CLASSES) {
+        return Verdict::Never;
     }
-    let found = |exe_name: String, display_name: String| {
-        Some(DetectedGame { hwnd: window.hwnd.0 as isize, exe_name, display_name })
-    };
-    let means_this = |entry: &&String| entry_matches(entry, title) || entry_matches(entry, class);
-    if ignored.iter().any(|e| means_this(&e)) {
-        return None;
+    let listed = |entry: &&String| entry_matches(entry, title) || entry_matches(entry, class);
+    if ignored.iter().any(|entry| listed(&entry)) {
+        return Verdict::Never;
     }
-    if let Some(entry) = custom.iter().find(means_this) {
-        return found(normalize_game_entry(entry), clean_display_name(entry));
+    if let Some(entry) = custom.iter().find(listed) {
+        return Verdict::Game(Look {
+            exe_name: normalize_game_entry(entry),
+            display_name: readable_name(entry),
+        });
     }
 
     let lower = title.to_ascii_lowercase();
-    let other_program = ["rewarp", "rewarp setup", "rewind", "rewind setup", "steam"].contains(&lower.as_str())
-        || NOT_GAME_TITLES.iter().any(|t| lower.contains(t))
-        || class == DIALOG
-        || (NOT_GAMES.contains(&class) && lower != "roblox");
-    if other_program {
+    let app_class = is_one_of(class, APP_CLASSES) && lower != "roblox";
+    if app_class
+        || APP_TITLES.contains(&lower.as_str())
+        || APP_TITLE_PARTS.iter().any(|part| lower.contains(part))
+    {
+        return Verdict::No;
+    }
+
+    let known = KNOWN_GAMES.iter().find(|(part, _)| lower.contains(part));
+    let display_name = match known {
+        Some((_, name)) => (*name).to_owned(),
+        None if fullscreen || is_one_of(class, ENGINE_CLASSES) => shortened(title),
+        None => return Verdict::No,
+    };
+    Verdict::Game(Look { exe_name: class.to_owned(), display_name })
+}
+
+/// Settles a verdict with the program's file name, when it could be found.
+pub(super) fn judge_program(
+    look: Verdict,
+    exe: Option<&str>,
+    custom: &[String],
+    ignored: &[String],
+) -> Option<Look> {
+    let by_look = match look {
+        Verdict::Never => return None,
+        Verdict::No => None,
+        Verdict::Game(look) => Some(look),
+    };
+    let Some(exe) = exe else { return by_look };
+    if is_browser(exe) || ignored.iter().any(|entry| entry_matches(entry, exe)) {
         return None;
     }
-    if let Some((_, name)) = KNOWN.iter().find(|(words, _)| lower.contains(words)) {
-        return found(class.to_owned(), (*name).to_owned());
+    let program = |display_name| Look { exe_name: normalize_game_entry(exe), display_name };
+    if custom.iter().any(|entry| entry_matches(entry, exe)) {
+        return Some(program(readable_name(exe)));
     }
-    let engine = ENGINES.iter().any(|e| e.eq_ignore_ascii_case(class));
-    if engine || *fullscreen { found(class.to_owned(), title.chars().take(NAME_MOST).collect()) } else { None }
+    let roblox = is_one_of(&normalize_game_entry(exe), ROBLOX_PROGRAMS)
+        && !ignored.iter().any(|entry| entry.to_ascii_lowercase().contains("roblox"));
+    by_look.or_else(|| roblox.then(|| program("Roblox".to_owned())))
+}
+
+/// Browsers go full screen for videos and show game names in their titles,
+/// but are never a game.
+pub(super) fn is_browser(exe: &str) -> bool {
+    let name = normalize_game_entry(exe);
+    is_one_of(without_ending(&name, &[".exe"]), BROWSERS)
+}
+
+/// The file name of a path, or the entry itself.
+pub fn normalize_game_entry(raw: &str) -> String {
+    let raw = raw.trim();
+    raw.rsplit(['\\', '/']).next().unwrap_or(raw).trim().to_owned()
+}
+
+/// Makes a program's file name fit to show.
+fn readable_name(entry: &str) -> String {
+    let entry = normalize_game_entry(entry);
+    let words = bare_name(&entry).replace(['-', '_'], " ");
+    let name = shortened(&words.split_whitespace().collect::<Vec<_>>().join(" "));
+    if name.is_empty() {
+        entry
+    } else {
+        name
+    }
+}
+
+/// Whether an entry of the user's list means the thing called `name`.
+fn entry_matches(entry: &str, name: &str) -> bool {
+    let (entry, name) = (match_key(entry), match_key(name));
+    if entry.len() >= 2 && name.contains(&entry) {
+        return true;
+    }
+    ROLE_ENDINGS
+        .iter()
+        .find_map(|ending| entry.strip_suffix(ending))
+        .is_some_and(|rest| rest.len() >= 4 && name.contains(rest))
+}
+
+/// Lower case letters and digits of the bare name.
+fn match_key(text: &str) -> String {
+    let text = normalize_game_entry(text);
+    bare_name(&text)
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn bare_name(file_name: &str) -> &str {
+    without_ending(without_ending(file_name, &[".exe"]), UNREAL_ENDINGS)
+}
+
+/// Removes the first ending that fits, ignoring case.
+fn without_ending<'a>(text: &'a str, endings: &[&str]) -> &'a str {
+    endings
+        .iter()
+        .find_map(|ending| {
+            let (start, end) = text.split_at_checked(text.len().checked_sub(ending.len())?)?;
+            end.eq_ignore_ascii_case(ending).then_some(start)
+        })
+        .unwrap_or(text)
+}
+
+fn shortened(name: &str) -> String {
+    let short: String = name.chars().take(MAX_NAME_CHARS).collect();
+    short.trim().to_owned()
+}
+
+fn is_one_of(text: &str, list: &[&str]) -> bool {
+    list.iter().any(|item| item.eq_ignore_ascii_case(text))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn name_of(title: &str, class: &str, fullscreen: bool, custom: &[&str], ignored: &[&str]) -> Option<String> {
-        let list = |l: &[&str]| l.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-        let window = Window { hwnd: HWND(8 as *mut _), title: title.into(), class: class.into(), fullscreen };
-        classify_game_window(&window, &list(custom), &list(ignored)).map(|g| g.display_name)
+    fn list(entries: &[&str]) -> Vec<String> {
+        entries.iter().map(|e| (*e).to_owned()).collect()
+    }
+
+    /// The shown name, judged by look alone and without user lists.
+    fn shown(title: &str, class: &str, fullscreen: bool) -> Option<String> {
+        name_of(judge_look(title, class, fullscreen, &[], &[]))
+    }
+
+    fn name_of(verdict: Verdict) -> Option<String> {
+        judge_program(verdict, None, &[], &[]).map(|look| look.display_name)
     }
 
     #[test]
-    fn games_are_told_from_programs() {
-        let plain = |title, class, fullscreen| name_of(title, class, fullscreen, &[], &[]);
-        assert_eq!(plain("VALORANT  ", "UnrealWindow", true).as_deref(), Some("Valorant"));
-        assert_eq!(plain("Some Indie Game", "UnityWndClass", false).as_deref(), Some("Some Indie Game"));
-        assert_eq!(plain("Old Game", "Whatever", true).as_deref(), Some("Old Game"));
-        assert_eq!(plain("Notes", "Notepad", false), None);
-        // Was once a dialog of a browser.
-        assert_eq!(plain("Roblox", "#32770", false), None);
-        assert!(is_browser("Brave.exe") && !is_browser("RobloxPlayerBeta.exe"));
-        // A browser in full screen, showing a page about a game.
-        assert_eq!(plain("Minecraft Wiki - Brave", "Chrome_WidgetWin_1", true), None);
-        assert_eq!(plain("Roblox", "ApplicationFrameWindow", false).as_deref(), Some("Roblox"));
-        assert_eq!(plain("Rewarp", "Window Class", true), None);
-        assert_eq!(plain("Steam", "SDL_app", false), None);
+    fn windows_are_judged_by_their_look() {
+        assert_eq!(shown("VALORANT  ", "UnrealWindow", true).as_deref(), Some("Valorant"));
+        assert_eq!(shown("Old Game", "SomethingElse", true).as_deref(), Some("Old Game"));
+        assert_eq!(shown("Small Game", "sdl_APP", false).as_deref(), Some("Small Game"));
+        assert_eq!(shown("Roblox", "ApplicationFrameWindow", false).as_deref(), Some("Roblox"));
+        assert_eq!(shown("Notes", "Notepad", false), None);
+        assert_eq!(shown("Minecraft Wiki - Brave", "Chrome_WidgetWin_1", true), None);
+        assert_eq!(shown("Rewarp", "x", true), None);
+        assert_eq!(shown("Steam", "SDL_app", false), None);
+        assert_eq!(shown("OBS Studio 31", "x", true), None);
     }
 
     #[test]
-    fn the_users_lists_come_first() {
-        assert_eq!(name_of("Notes", "Notepad", false, &["notes.exe"], &[]).as_deref(), Some("notes"));
-        assert_eq!(name_of("VALORANT", "UnrealWindow", true, &[], &[r"C:\Riot\VALORANT.exe"]), None);
-        assert!(!entry_matches("OsuGame.exe", "osu"), "three letters are too few to go by");
-        assert!(entry_matches("MinecraftLauncher.exe", "Minecraft 1.21"));
-        assert!(!entry_matches("x", "xbox"), "one letter says nothing");
+    fn the_shell_and_dialogs_are_never_games() {
+        let custom = list(&["setup.exe"]);
+        for (title, class) in [("", "UnrealWindow"), ("Setup", "Progman"), ("Setup", "#32770")] {
+            let look = judge_look(title, class, true, &custom, &[]);
+            assert_eq!(look, Verdict::Never);
+            assert_eq!(judge_program(look, Some("setup.exe"), &custom, &[]), None);
+        }
     }
 
     #[test]
-    fn program_names_become_readable() {
-        assert_eq!(clean_display_name(r"D:\Games\My_Game-Win64-Shipping.exe"), "My Game");
-        assert_eq!(clean_display_name("VALORANT-Win64-Shipping.EXE"), "VALORANT");
-        assert_eq!(clean_display_name("-.exe"), "-.exe");
+    fn long_titles_are_shortened() {
+        let name = shown(&"ab ".repeat(30), "x", true).unwrap();
+        assert!(name.chars().count() <= MAX_NAME_CHARS);
+        assert_eq!(shown(&"é".repeat(50), "x", true).unwrap().chars().count(), MAX_NAME_CHARS);
+    }
+
+    #[test]
+    fn the_users_lists_win_over_the_look() {
+        let look = judge_look("Notes", "Notepad", false, &list(&["notes.exe"]), &[]);
+        let expected = Look { exe_name: "notes.exe".into(), display_name: "notes".into() };
+        assert_eq!(look, Verdict::Game(expected));
+
+        let ignored = list(&[r"C:\Riot\VALORANT.exe"]);
+        assert_eq!(judge_look("VALORANT", "UnrealWindow", true, &[], &ignored), Verdict::Never);
+    }
+
+    #[test]
+    fn the_program_decides_in_the_end() {
+        let game = judge_look("Old Game", "SomeClass", true, &[], &[]);
+        let decide = |look: &Verdict, exe, custom: &[&str], ignored: &[&str]| {
+            judge_program(look.clone(), exe, &list(custom), &list(ignored))
+        };
+        // The class stays when the look was enough.
+        assert_eq!(decide(&game, Some("old.exe"), &[], &[]).unwrap().exe_name, "SomeClass");
+        assert_eq!(decide(&game, None, &[], &[]).unwrap().display_name, "Old Game");
+        assert_eq!(decide(&game, Some("old.exe"), &[], &["old.exe"]), None);
+
+        let custom = decide(&Verdict::No, Some("My_Tool-Win64.exe"), &["my_tool"], &[]).unwrap();
+        assert_eq!(custom.display_name, "My Tool");
+        assert_eq!(custom.exe_name, "My_Tool-Win64.exe");
+        assert_eq!(decide(&Verdict::No, Some("other.exe"), &["my_tool"], &[]), None);
+    }
+
+    #[test]
+    fn roblox_is_known_by_its_program() {
+        let decide = |ignored: &[&str]| {
+            judge_program(Verdict::No, Some("robloxplayerbeta.exe"), &[], &list(ignored))
+        };
+        assert_eq!(decide(&[]).unwrap().display_name, "Roblox");
+        assert_eq!(decide(&["Roblox Studio"]), None);
+    }
+
+    #[test]
+    fn browsers_are_never_games() {
+        assert!(is_browser(r"C:\Program Files\Google\Chrome.EXE"));
+        assert!(is_browser("opera_gx"));
+        assert!(!is_browser("archeage.exe"));
+        let video = judge_look("Elden Ring trailer", "SomeClass", true, &[], &[]);
+        assert_eq!(judge_program(video, Some("firefox.exe"), &list(&["firefox.exe"]), &[]), None);
+    }
+
+    #[test]
+    fn entries_are_reduced_to_a_file_name() {
         assert_eq!(normalize_game_entry(" C:/a/b.exe "), "b.exe");
+        assert_eq!(normalize_game_entry(r"D:\x/y\z.exe"), "z.exe");
+        assert_eq!(normalize_game_entry("plain"), "plain");
+    }
+
+    #[test]
+    fn file_names_become_readable() {
+        assert_eq!(readable_name(r"D:\Games\My_Game-Win64-Shipping.exe"), "My Game");
+        assert_eq!(readable_name("VALORANT-Win64-Shipping.EXE"), "VALORANT");
+        assert_eq!(readable_name("a--b__c.exe"), "a b c");
+        assert_eq!(readable_name("-.exe"), "-.exe");
+        assert_eq!(readable_name("é.exe"), "é");
+    }
+
+    #[test]
+    fn entries_match_loosely() {
+        assert!(entry_matches("MinecraftLauncher.exe", "Minecraft 1.21"));
+        assert!(entry_matches("my-game", "MyGame-Win64-Shipping.exe"));
+        assert!(!entry_matches("OsuGame.exe", "osu"));
+        assert!(!entry_matches("x", "xbox"));
+        assert!(!entry_matches("", "anything"));
     }
 }

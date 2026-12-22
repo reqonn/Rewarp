@@ -1,65 +1,7 @@
-//! The recorder: runs without a window, captures, saves clips and answers the
-//! window over a pipe. `main` starts one thread per job; each has its module.
+//! The recorder: runs without a window next to games, keeps the last moments
+//! in memory and saves them when asked.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-
-use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::thread;
-use std::time::{Duration, Instant};
-
-use rewarp::discord_rpc::DiscordRpcClient;
-
-use windows::core::PCWSTR;
-use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM,
-};
-use windows::Win32::Security::{
-    GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
-};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess, OpenProcessToken};
-use windows::Win32::UI::Input::{
-    GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE,
-    RAWINPUTHEADER, RIDEV_INPUTSINK, RID_INPUT, RIM_TYPEKEYBOARD,
-};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_SHIFT,
-    MOD_WIN, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL,
-    VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
-};
-use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, ShellExecuteW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
-    NOTIFYICONDATAW,
-};
-use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessagePos, GetMessageW, LoadIconW, PostMessageW, PostQuitMessage,
-    RegisterClassW, RegisterWindowMessageW, TranslateMessage,
-    IDI_APPLICATION, MSG, RI_KEY_BREAK, SW_SHOWNORMAL, WM_APP,
-    WM_CLOSE, WM_DESTROY, WM_DRAWITEM, WM_MEASUREITEM, WM_HOTKEY, WM_INPUT, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WNDCLASSW,
-    WS_OVERLAPPEDWINDOW,
-};
-
-use rewarp::app_icon::render_icon_rgba;
-use rewarp::audio::{
-    enumerate_active_audio_apps, enumerate_input_devices, enumerate_output_devices, play, AudioCaptureManager, Chime,
-};
-use rewarp::capture::{detect_hardware, GpuCapturePipeline, HardwareInfo, Source};
-use rewarp::pace::Pacer;
-use rewarp::config::{AppConfig, EncoderPreference, VideoCodec};
-use rewarp::game_detector::{
-    choose_capture_game, detect_foreground_game, enumerate_running_games, install_foreground_hook,
-    is_window_alive, take_foreground_changed,
-};
-use rewarp::ipc::{
-    run_pipe_server, DaemonEvent, DaemonSnapshot, IpcRequest, IpcResponse, pipe_name,
-};
-use rewarp::library::{
-    import_external_clips, scan_external_clip_sources, total_disk_usage_bytes, ClipLibrary,
-};
-use rewarp::recorder::RecordingSpooler;
 
 mod audio_loop;
 mod auto_clips;
@@ -71,294 +13,270 @@ mod elevate;
 mod games;
 mod hardware;
 mod hotkeys;
+mod lifecycle;
 mod menu;
 mod recording;
 mod requests;
 mod saving;
 mod screenshot;
+#[cfg(test)]
+mod testing;
 mod tray;
 mod upkeep;
 mod window;
 
-use audio_loop::*;
-use capture_loop::*;
-use core::*;
-use discord::*;
-use elevate::*;
-use games::*;
-use hardware::*;
-use hotkeys::*;
-use recording::*;
-use requests::*;
-use saving::*;
-use screenshot::*;
-use tray::*;
-use upkeep::run_upkeep;
+// Many modules begin with `use super::*`, so what they share is imported here.
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
 
-use rewarp::ring_buffer::{CompressedRingBuffer, EncodedPacket, PacketTrack, StreamFormat};
-use rewarp::win_ffi::{
-    create_hicon_from_rgba, current_process_ram_mb, destroy_hicon, is_rewarp_ui_open,
-    is_start_with_windows_enabled, parse_hotkey_combo, qpc_now_100ns,
-    set_start_with_windows, to_wide_null, unix_now_secs,
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT};
+use windows::Win32::Security::{
+    GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
 };
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN,
+    VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU,
+    VK_RSHIFT, VK_RWIN, VK_SHIFT,
+};
+use windows::Win32::UI::Input::{
+    GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER,
+    RIDEV_INPUTSINK, RID_INPUT, RIM_TYPEKEYBOARD,
+};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetMessagePos, RI_KEY_BREAK, SW_SHOWNORMAL, WM_APP,
+};
+
+use rewarp::audio::{
+    enumerate_active_audio_apps, enumerate_input_devices, enumerate_output_devices, play,
+    AudioCaptureManager, Chime,
+};
+use rewarp::capture::{GpuCapturePipeline, HardwareInfo, Source};
+use rewarp::config::{AppConfig, EncoderPreference, VideoCodec};
+use rewarp::discord_rpc::DiscordRpcClient;
+use rewarp::game_detector::is_window_alive;
+use rewarp::ipc::IpcResponse;
+use rewarp::library::{import_external_clips, total_disk_usage_bytes, ClipLibrary};
+use rewarp::pace::Pacer;
+use rewarp::recorder::RecordingSpooler;
+use rewarp::ring_buffer::{EncodedPacket, StreamFormat};
+use rewarp::win_ffi::{
+    parse_hotkey_combo, qpc_now_100ns, set_start_with_windows, to_wide_null, unix_now_secs,
+};
+
+use self::audio_loop::*;
+use self::capture_loop::*;
+use self::core::*;
+use self::discord::*;
+use self::elevate::*;
+use self::games::*;
+use self::hardware::*;
+use self::hotkeys::*;
+use self::lifecycle::*;
+use self::recording::*;
+use self::requests::*;
+use self::saving::*;
+use self::screenshot::*;
+use self::tray::*;
+
+const UNELEVATED: &str =
+    "running unelevated: hotkeys will not fire while an elevated game has focus";
+/// The one thread whose failures the user is told about.
+const CAPTURE: &str = "capture";
+/// Until the capture lets go of the recording. A driver may never return.
+const CAPTURE_ENDS_WITHIN: Duration = Duration::from_secs(10);
+const THREADS_END_WITHIN: Duration = Duration::from_secs(5);
+const SAVES_END_WITHIN: Duration = Duration::from_secs(120);
 
 fn main() {
     rewarp::win_ffi::harden_dll_search_order();
     rewarp::win_ffi::enable_per_monitor_dpi_awareness();
-    // Tests: nothing here may touch what the installed recorder uses.
-    let alone = rewarp::scripted::alone();
-    if !alone && rewarp::old_name::hand_over(is_process_elevated()) {
-        return;
-    }
-    let is_restart = std::env::args().any(|a| a == "--restart");
 
-    // Windows UIPI drops keyboard input for a medium-integrity process while an
-    // elevated window (VALORANT, most anti-cheat protected games) has focus, which
-    // makes RegisterHotKey and the raw-input fallback silently never fire. The
-    // daemon has to run at the game's integrity level for clip hotkeys to work.
-    //
-    // Only prompt when nothing is serving the singleton yet: a redundant launch
-    // must not pop UAC for the instance that is already running (and elevated).
-    let mut elevation_declined = false;
-    if !alone && !is_process_elevated() && !rewarp::ipc::is_recorder_running() {
-        if relaunch_elevated() {
+    // A scripted run stays beside the installed recorder and changes nothing
+    // on the PC.
+    let scripted = rewarp::scripted::alone();
+    let restarted = std::env::args().any(|arg| arg == "--restart");
+    let elevated = is_process_elevated();
+    if !scripted {
+        if rewarp::old_name::hand_over(elevated) {
             return;
         }
-        elevation_declined = true;
+        // Windows gives no keys to a normal program while an admin window is
+        // in front. After a crash nobody expects a question.
+        let ask = !elevated && !restarted && !rewarp::ipc::is_recorder_running();
+        if ask && relaunch_elevated() {
+            return;
+        }
     }
-
-    let Some(_only_one) = OnlyOne::get(if is_restart { 100 } else { 1 }) else { return };
+    let Some(_only_one) = OnlyOne::claim(scripted, restarted) else { return };
 
     rewarp::log::install_panic_hook("rewarp-recorder");
     rewarp::log::starting();
-    crash::restart_after_crash();
-    if elevation_declined {
-        rewarp::log::warn(
-            "daemon",
-            "running unelevated: hotkeys will not fire while an elevated game has focus",
-        );
+    if !elevated {
+        rewarp::log::warn("daemon", UNELEVATED);
     }
+    crash::restart_after_crash();
 
     let core = Arc::new(Mutex::new(DaemonCore::new()));
     let stop = Arc::new(AtomicBool::new(false));
-
-    let _ = TRAY_CORE.set(core.clone());
-    let _ = TRAY_STOP.set(stop.clone());
-
-    let _fg_hook = install_foreground_hook();
-
-    // Recordings from before this run; taken now, so one started in a moment
-    // is not among them.
-    let leftover = core
-        .lock()
-        .map(|g| rewarp::recorder::leftover_spools(Path::new(&g.config.clips_folder)))
-        .unwrap_or_default();
-
-    if !alone {
-        let core = core.clone();
-        let stop = stop.clone();
-        thread::spawn(move || keep_startup_task(&core, &stop));
-        thread::spawn(window::have_it_scanned);
-        thread::spawn(rewarp::old_name::clean_up);
+    // On this thread, because the hook needs a message loop.
+    let hook = rewarp::game_detector::install_foreground_hook();
+    if hook.is_none() {
+        rewarp::log::warn("daemon", "no foreground hook; games are found a little later");
     }
 
-    let games = supervised("foreground_poll", &core, &stop, |core, stop| run_foreground_poll_loop(core, stop));
-    let capture = supervised("capture_encode", &core, &stop, run_capture_loop);
-    let others = [
-        supervised("upkeep", &core, &stop, |core, stop| run_upkeep(core, stop)),
-        supervised("hotkeys", &core, &stop, |_, stop| watch_hotkeys(stop)),
-        supervised("discord_rpc", &core, &stop, |core, stop| run_discord_rpc_loop(core, stop)),
-        supervised("auto_clips", &core, &stop, |core, stop| auto_clips::run_auto_clips_loop(core, stop)),
-        supervised("ipc_pipe", &core, &stop, |core, stop| {
-            run_pipe_server(pipe_name(), stop, |request| handle_ipc_request(request, core, stop));
-        }),
-    ];
-
-    thread::spawn({
-        let (core, stop) = (core.clone(), stop.clone());
-        move || measure_encoder_once(&core, &stop)
-    });
-    thread::spawn({
-        let core = core.clone();
-        move || recover_interrupted_recordings(&core, leftover)
-    });
-
-    unsafe {
-        let hinst = GetModuleHandleW(None).unwrap_or_default();
-        let cls_name = to_wide_null("RewarpTrayHostWnd");
-        let wc = WNDCLASSW {
-            lpfnWndProc: Some(tray_wnd_proc),
-            hInstance: hinst.into(),
-            lpszClassName: PCWSTR(cls_name.as_ptr()),
-            ..Default::default()
-        };
-        let _ = RegisterClassW(&wc);
-        let title_w = to_wide_null("Rewarp Recorder");
-        let hwnd = CreateWindowExW(
-            Default::default(),
-            PCWSTR(cls_name.as_ptr()),
-            PCWSTR(title_w.as_ptr()),
-            WS_OVERLAPPEDWINDOW,
-            0,
-            0,
-            0,
-            0,
-            None,
-            None,
-            hinst,
-            None,
-        )
-        .unwrap_or_default();
-        TRAY_HWND.store(hwnd.0 as isize, Ordering::Release);
-        if stop.load(Ordering::Acquire) {
-            PostQuitMessage(0);
-        }
-
-        let init_cfg = core.lock().ok().map(|g| g.config.clone());
-        if let Some(cfg) = &init_cfg {
-            register_all_hotkeys(hwnd, cfg);
-        }
-        register_raw_keyboard_input(hwnd);
-        let init_hicon = match create_hicon_from_rgba(&render_icon_rgba(64), 64, 64) {
-            Some(h) => {
-                TRAY_HICON.store(h.0 as isize, Ordering::Release);
-                h
-            }
-            None => LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
-        };
-
-        let tb_w = to_wide_null("TaskbarCreated");
-        let tb_msg = RegisterWindowMessageW(PCWSTR(tb_w.as_ptr()));
-        TASKBAR_CREATED_MSG.store(tb_msg, Ordering::Release);
-
-        let nid = build_tray_nid(hwnd, init_hicon);
-        let _ = Shell_NotifyIconW(NIM_ADD, &nid);
-
-        let mut msg = MSG::default();
-        while !stop.load(Ordering::Acquire) && GetMessageW(&mut msg, None, 0, 0).0 > 0 {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-
-        unregister_all_hotkeys(hwnd);
-        let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
-        let prev_icon = TRAY_HICON.swap(0, Ordering::AcqRel);
-        if prev_icon != 0 {
-            destroy_hicon(windows::Win32::UI::WindowsAndMessaging::HICON(
-                prev_icon as *mut _,
-            ));
-        }
+    let threads = Threads::start(&core, &stop, scripted);
+    if let Err(e) = tray::run(&core) {
+        rewarp::log::error("daemon", &format!("exit: {e}"));
     }
-
-    stop.store(true, Ordering::Release);
-    let _ = capture.join();
-    let _ = games.join();
-    if let Ok(mut g) = core.lock() {
-        if let Some(spooler) = stop_recording_locked(&mut g) {
-            drop(g);
-            spawn_finalize_recording(&core, spooler);
-        }
-    }
-    for thread in others {
-        let _ = thread.join();
-    }
-    let pending: Vec<thread::JoinHandle<()>> = core
-        .lock()
-        .map(|mut g| std::mem::take(&mut g.pending_finalizers))
-        .unwrap_or_default();
-    let deadline = Instant::now() + Duration::from_secs(120);
-    for h in pending {
-        while !h.is_finished() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(25));
-        }
-        if h.is_finished() {
-            let _ = h.join();
-        } else {
-            rewarp::log::warn("daemon", "Finalizer timed out during shutdown");
-        }
-    }
+    drop(hook);
+    shut_down(&core, &stop, threads);
     rewarp::log::info("daemon", "rewarp-recorder exited cleanly");
 }
 
-/// Held for as long as this recorder runs; there may only be one.
+/// The named mutex that keeps a second recorder away. The installer and the
+/// window look for its name.
 struct OnlyOne(HANDLE);
 
 impl OnlyOne {
-    /// `tries`: a restarted recorder waits for the old one to end.
-    fn get(tries: u32) -> Option<Self> {
-        let name = if rewarp::scripted::alone() {
-            windows::core::w!("Local\\RewarpTestRecorder")
+    /// `None` if another recorder has it. After a crash the old one gets ten
+    /// seconds to go.
+    fn claim(scripted: bool, restarted: bool) -> Option<Self> {
+        let name = if scripted {
+            r"Local\RewarpCaptureDaemonSingleton-Dev"
         } else {
-            windows::core::w!("Local\\RewarpCaptureDaemonSingleton")
+            r"Local\RewarpCaptureDaemonSingleton"
         };
+        let tries = if restarted { 100 } else { 1 };
         for n in 0..tries {
             if n > 0 {
                 thread::sleep(Duration::from_millis(100));
             }
-            // SAFETY: plain calls; the last error belongs to the first one.
-            unsafe {
-                let held = CreateMutexW(None, false, name);
-                if GetLastError() != ERROR_ALREADY_EXISTS {
-                    return held.ok().map(Self);
-                }
-                if let Ok(other) = held {
-                    let _ = CloseHandle(other);
-                }
+            if let Some(claimed) = Self::try_claim(name) {
+                return Some(claimed);
             }
         }
         None
+    }
+
+    fn try_claim(name: &str) -> Option<Self> {
+        use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+        let name = to_wide_null(name);
+        // SAFETY: the name ends with 0 and outlives the call. The error is
+        // read before anything else can change it. Access denied means that a
+        // recorder running as admin has the mutex.
+        unsafe {
+            let mutex = windows::Win32::System::Threading::CreateMutexW(
+                None,
+                true,
+                PCWSTR(name.as_ptr()),
+            );
+            let existed = GetLastError() == ERROR_ALREADY_EXISTS;
+            let claimed = Self(mutex.ok()?);
+            (!existed).then_some(claimed)
+        }
     }
 }
 
 impl Drop for OnlyOne {
     fn drop(&mut self) {
+        // SAFETY: the handle is ours and used nowhere else.
         let _ = unsafe { CloseHandle(self.0) };
     }
 }
 
-type Job = fn(&Arc<Mutex<DaemonCore>>, &Arc<AtomicBool>);
-
-/// Runs a job on a thread of its own and starts it again should it end or
-/// crash before its time.
-fn supervised(name: &'static str, core: &Arc<Mutex<DaemonCore>>, stop: &Arc<AtomicBool>, job: Job) -> thread::JoinHandle<()> {
-    let (core, stop) = (core.clone(), stop.clone());
-    thread::spawn(move || {
-        let mut pause = Duration::from_millis(250);
-        loop {
-            let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&core, &stop)));
-            if stop.load(Ordering::Acquire) {
-                return;
-            }
-            // What went wrong in a crash is in the log already.
-            let how = if ended.is_ok() { "ended" } else { "crashed" };
-            rewarp::log::error("supervisor", &format!("'{name}' {how}; starting it again in {} ms", pause.as_millis()));
-            thread::sleep(pause);
-            pause = (pause * 2).min(Duration::from_secs(5));
-        }
-    })
+struct Threads {
+    /// They can put something into a recording, so they end first.
+    recording: Vec<thread::JoinHandle<()>>,
+    others: Vec<thread::JoinHandle<()>>,
 }
 
-/// Finds out what the graphics card can encode, if that is not known yet.
-fn measure_encoder_once(core: &Arc<Mutex<DaemonCore>>, stop: &AtomicBool) {
-    // After everything else has started, and never during a recording, which
-    // would miss its picture meanwhile.
-    loop {
-        thread::sleep(Duration::from_secs(2));
-        let busy = core.lock().is_ok_and(|g| g.recording_active.load(Ordering::Relaxed) || COUNTDOWN_LEFT.load(Ordering::Relaxed) > 0);
-        if !busy || stop.load(Ordering::Acquire) {
-            break;
+impl Threads {
+    fn start(core: &Core, stop: &Arc<AtomicBool>, scripted: bool) -> Self {
+        // Listed before anything can record, or a new recording would be
+        // taken for an interrupted one.
+        let folder = hold(core).config.clips_folder.clone();
+        let interrupted = rewarp::recorder::leftover_spools(Path::new(&folder));
+
+        let once = |name: &'static str, work: fn(&Core, &AtomicBool)| {
+            let (core, stop) = (core.clone(), stop.clone());
+            spawn(name, move || work(&core, &stop))
+        };
+        let always = |name: &'static str, work: fn(&Core, &Arc<AtomicBool>)| {
+            let (core, stop) = (core.clone(), stop.clone());
+            spawn(name, move || {
+                let tell = || {
+                    if name == CAPTURE {
+                        hold(&core).push_event("The capture failed and is started again");
+                    }
+                };
+                supervise(name, &stop, || work(&core, &stop), tell);
+            })
+        };
+
+        let recording = [
+            always(CAPTURE, run_capture_loop),
+            always("game watch", |core, stop| run_foreground_poll_loop(core, stop)),
+        ];
+        let mut others = vec![
+            always("upkeep", |core, stop| upkeep::run_upkeep(core, stop)),
+            always("hotkeys", |_, stop| watch_hotkeys(stop)),
+            always("discord", |core, stop| run_discord_rpc_loop(core, stop)),
+            always("auto clips", |core, stop| auto_clips::run_auto_clips_loop(core, stop)),
+            always("pipe", serve_pipe),
+            once("measure encoder", measure_on_first_start),
+        ];
+        if !scripted {
+            others.push(once("startup task", keep_startup_task));
+            // Not waited for: neither knows about the stop.
+            spawn("scan", window::have_it_scanned);
+            spawn("old name", rewarp::old_name::clean_up);
+        }
+        let (shared, stopping) = (core.clone(), stop.clone());
+        others.push(spawn("recovery", move || {
+            recover_recordings(&shared, interrupted, &stopping);
+        }));
+        Self {
+            recording: recording.into_iter().flatten().collect(),
+            others: others.into_iter().flatten().collect(),
         }
     }
-    let known = core.lock().map(|g| (g.hardware.clone(), g.config.clone()));
-    let Ok((mut hardware, mut config)) = known else { return };
-    if hardware.encode_budget_pixels_per_sec > 0 || stop.load(Ordering::Acquire) {
-        return;
+}
+
+fn serve_pipe(core: &Core, stop: &Arc<AtomicBool>) {
+    let name = rewarp::ipc::pipe_name();
+    rewarp::ipc::run_pipe_server(name, stop, |request| handle_ipc_request(request, core, stop));
+}
+
+/// One missing thread is no reason to end the recorder.
+fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> Option<thread::JoinHandle<()>> {
+    thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(work)
+        .inspect_err(|e| rewarp::log::error("daemon", &format!("no thread for '{name}': {e}")))
+        .ok()
+}
+
+/// Ends everything without losing a recording or a clip.
+fn shut_down(core: &Core, stop: &AtomicBool, threads: Threads) {
+    crash::ENDING.store(true, Ordering::Release);
+    hold(core).shutting_down = true;
+    stop.store(true, Ordering::Release);
+    if !join_all(threads.recording, CAPTURE_ENDS_WITHIN) {
+        rewarp::log::warn("daemon", "the capture does not end; going on without it");
     }
-    if pause_capture_and_probe(&mut hardware, &mut config) {
-        let stopped = core.lock().ok().and_then(|mut g| apply_encode_budget(&mut g, hardware));
-        if let Some(recording) = stopped {
-            play(Chime::RecordStop);
-            spawn_finalize_recording(core, recording);
-        }
+    let spooler = stop_recording_locked(&mut hold(core));
+    if let Some(spooler) = spooler {
+        finish_in_background(core, spooler);
+    }
+    join_all(threads.others, THREADS_END_WITHIN);
+    let background = hold(core).background.clone();
+    if !background.wait_idle(SAVES_END_WITHIN) {
+        rewarp::log::warn("daemon", "Finalizer timed out during shutdown");
     }
 }

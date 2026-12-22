@@ -1,373 +1,501 @@
-//! `DaemonCore`: everything the threads share, and the snapshot the window gets.
+//! The recorder's shared state. Work under its lock must be short: anything
+//! that touches big files, windows or devices happens outside.
 
-use super::*;
+mod snapshot;
+mod startup;
 
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
+
+use rewarp::audio::{play, Chime};
+use rewarp::capture::HardwareInfo;
+use rewarp::config::{AppConfig, VideoCodec};
+use rewarp::game_detector::DetectedGame;
+use rewarp::ipc::DaemonEvent;
+use rewarp::library::{ClipLibrary, ClipRecord};
+use rewarp::recorder::RecordingSpooler;
+use rewarp::ring_buffer::{CompressedRingBuffer, StreamFormat};
+use rewarp::win_ffi::{qpc_now_100ns, unix_now_secs};
+use rewarp::{log, mic_fx};
+
+use super::hardware::{effective_config, replay_budget};
+use super::lifecycle::Background;
+use super::saving::KEEP_FOOTAGE_SECS;
+
+pub(super) type Core = Arc<Mutex<DaemonCore>>;
+
+/// The manual source that means the whole screen.
+pub(super) const DESKTOP: &str = "Desktop";
+
+pub(super) const TICKS_PER_SEC: i64 = 10_000_000;
+
+const MAX_EVENTS: usize = 12;
+const MAX_BOOKMARKS: usize = 500;
+const MAX_BOOKMARK_LEAD_SECS: u32 = 60;
+
+/// Locks, also after a thread panicked while holding the lock. The state is a
+/// set of independent values, so going on is better than a dead recorder.
+pub(super) fn hold<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| {
+        log::error("daemon", "a thread crashed while it held a lock; going on");
+        mutex.clear_poison();
+        poisoned.into_inner()
+    })
+}
+
+/// Where the capture threads put every packet. It has its own lock; whoever
+/// needs both takes the core's first.
 pub(super) struct PacketSink {
     pub(super) ring_buffer: CompressedRingBuffer,
-    /// What the video coming in is encoded as.
+    /// Of the video coming in.
     pub(super) format: Option<StreamFormat>,
     pub(super) recording_spooler: Option<RecordingSpooler>,
     pub(super) keep_replay: bool,
-    /// The user chose another source: the next video replaces the footage so far
-    /// instead of following it.
+    /// The user chose another source: the next video replaces the footage.
     pub(super) start_fresh: bool,
     pub(super) ring_buffer_bytes: Arc<AtomicU64>,
     pub(super) recording_active: Arc<AtomicBool>,
-    pub(super) recording_started_at_secs: Arc<AtomicU64>,
 }
 
 impl PacketSink {
+    /// Copies the numbers the status shows, so that it needs no second lock.
     pub(super) fn sync_stats(&self) {
-        self.ring_buffer_bytes
-            .store(self.ring_buffer.total_bytes() as u64, Ordering::Relaxed);
-        self.recording_active
-            .store(self.recording_spooler.is_some(), Ordering::Relaxed);
+        self.ring_buffer_bytes.store(self.ring_buffer.total_bytes() as u64, Ordering::Relaxed);
+        self.recording_active.store(self.recording_spooler.is_some(), Ordering::Release);
     }
 }
 
+/// What happens before a recording runs. Whether one does run is
+/// [`DaemonCore::is_recording`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Phase {
+    Idle,
+    /// `id` tells the thread of a cancelled countdown from that of a new one.
+    Countdown { id: u64, left: u32 },
+    /// Files are being made, without the lock.
+    Starting,
+}
+
+/// A key press worth finding again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Bookmark {
+    pub(super) clock_100ns: i64,
+    /// How far before the press the mark goes.
+    pub(super) lead_100ns: i64,
+}
+
 pub(super) struct DaemonCore {
+    /// Where the settings are saved.
+    data_dir: PathBuf,
     pub(super) config: AppConfig,
     pub(super) hardware: HardwareInfo,
+
     pub(super) library: ClipLibrary,
+    pub(super) library_synced_at: Option<Instant>,
+    pub(super) library_was_lost: bool,
+    /// No file could be opened, so other connections would not see the clips.
+    pub(super) library_in_memory: bool,
+    pub(super) clips_dirty: bool,
+    clips: Vec<ClipRecord>,
+    trashed_clips: Vec<ClipRecord>,
+    clips_rev: u64,
+    pub(super) disk_usage_bytes: u64,
+    pub(super) pending_tags: Vec<i64>,
+    /// (clip, when it was deleted)
+    pub(super) pending_undo: Option<(i64, i64)>,
+    pub(super) last_backup_unix: i64,
+    pub(super) backups_rev: u32,
+
     pub(super) packet_sink: Arc<Mutex<PacketSink>>,
     pub(super) ring_buffer_bytes: Arc<AtomicU64>,
-    pub(super) recording_active: Arc<AtomicBool>,
-    pub(super) recording_started_at_secs: Arc<AtomicU64>,
-    pub(super) active_game: Option<String>,
-    pub(super) active_hwnd: Option<isize>,
-    /// Game whose profile is in use. Held while recording, so a recording
-    /// never changes its format halfway.
-    pub(super) profile_game: Option<String>,
-    /// Bookmarks, newest last: when the key was pressed and how far before
-    /// that the mark goes (capture clock, 100 ns).
-    pub(super) bookmarks: VecDeque<(i64, i64)>,
-    /// What was recorded last, also after it was closed: a game or "Desktop".
-    pub(super) last_recorded: Option<String>,
-    pub(super) manual_source: Option<String>,
-    /// Game pinned by the user for capture (session only).
-    pub(super) preferred_game: Option<String>,
-    /// Display names of running games, refreshed by the foreground poll loop.
-    pub(super) running_games: Vec<String>,
     pub(super) capture_active: bool,
     pub(super) capture_dims: (u32, u32),
     pub(super) capture_codec: Option<VideoCodec>,
-    pub(super) audio_outputs: Vec<String>,
-    pub(super) audio_inputs: Vec<String>,
-    pub(super) active_audio_apps: Vec<String>,
-    pub(super) recent_events: Vec<DaemonEvent>,
-    pub(super) pending_undo: Option<(i64, i64)>,
+
+    pub(super) active_game: Option<String>,
+    pub(super) active_hwnd: Option<isize>,
+    /// The game whose own settings are in use.
+    pub(super) profile_game: Option<String>,
+    pub(super) last_recorded: Option<String>,
+    pub(super) manual_source: Option<String>,
+    pub(super) preferred_game: Option<String>,
+    pub(super) running_games: Vec<String>,
+
+    pub(super) phase: Phase,
+    pub(super) recording_active: Arc<AtomicBool>,
+    pub(super) recording_started_at_secs: Arc<AtomicU64>,
+    pub(super) recording_target: Option<String>,
+    /// Desktop was chosen only because there was nothing else to record.
+    pub(super) desktop_for_recording: bool,
+    pub(super) bookmarks: VecDeque<Bookmark>,
+
+    events: VecDeque<DaemonEvent>,
+    audio_outputs: Vec<String>,
+    audio_inputs: Vec<String>,
+    audio_apps: Vec<String>,
     pub(super) clip_flash_counter: u64,
     pub(super) auto_close_ui_counter: u64,
-    pub(super) recording_target_name: Option<String>,
-    pub(super) recording_forced_desktop: bool,
-    pub(super) pending_finalizers: Vec<thread::JoinHandle<()>>,
-    pub(super) disk_usage_bytes: u64,
-    pub(super) cached_clips: Vec<rewarp::library::ClipRecord>,
-    /// Bumps whenever cached_clips or cached_trash are rebuilt.
-    pub(super) clips_version: u64,
-    pub(super) cached_trash: Vec<rewarp::library::ClipRecord>,
-    pub(super) clips_dirty: bool,
-    pub(super) library_synced_at: Option<Instant>,
-    /// Clips whose Rewarp info could not be written into the file yet
-    /// (file busy, e.g. playing); `upkeep` tries again.
-    pub(super) pending_tags: Vec<i64>,
-    /// When the last automatic backup was written (unix seconds).
-    pub(super) last_backup_unix: i64,
-    pub(super) backups_rev: u32,
-    pub(super) last_screenshot_path: Option<String>,
-    /// The list of clips was damaged; `upkeep` brings back the newest backup.
-    pub(super) library_was_lost: bool,
+    pub(super) last_screenshot: Option<PathBuf>,
+
+    pub(super) background: Arc<Background>,
+    /// Nothing new may start any more.
+    pub(super) shutting_down: bool,
 }
 
 impl DaemonCore {
-    pub(super) fn new() -> Self {
-        let app_dir = AppConfig::app_data_dir();
-        let had_cfg = app_dir.join("config.toml").exists();
-        let mut config = AppConfig::load_from_dir(&app_dir);
-        rewarp::mic_fx::set_mic_on(config.mic_enabled);
-        rewarp::audio::set_sounds(&config);
-        if !had_cfg || AppConfig::last_load_failed() {
-            config.start_with_windows = is_start_with_windows_enabled();
-        }
-        let mut hardware = detect_hardware();
-        let yes_no = |b: bool| if b { "yes" } else { "no" };
-        rewarp::log::info("hardware", &format!(
-            "{} ({} MB), video encoders: H.264 {}, HEVC {}, AV1 {}; capture {} at {} fps, {}",
-            hardware.gpu_name,
-            hardware.vram_mb,
-            yes_no(hardware.supports_h264),
-            yes_no(hardware.supports_hevc),
-            yes_no(hardware.supports_av1),
-            config.resolution.label(),
-            config.fps.as_u32(),
-            config.codec.short_name(),
-        ));
-        apply_cached_encode_budget(&mut hardware, &mut config);
-        sanitize_config_for_hardware(&mut config, &hardware);
-        rewarp::log::info("settings", &rewarp::report::settings(&config));
-        let (library, library_notice) = open_library(&app_dir);
-        // Spools left by a recording that never finished: ones with their
-        // details file are recovered into clips right after start-up
-        // (`recover_interrupted_recordings`); older ones can't be, so go.
-        for p in rewarp::recorder::leftover_spools(Path::new(&config.clips_folder)) {
-            if rewarp::recorder::read_spool_meta(&p).is_none() {
-                rewarp::recorder::remove_spool(&p);
-            }
-        }
-
-        let ring_cap_bytes = config.ring_buffer_budget_bytes();
-        let ring_buffer = CompressedRingBuffer::new(config.total_replay_window_secs(), ring_cap_bytes);
-        let audio_outputs = enumerate_output_devices();
-        let audio_inputs = enumerate_input_devices();
-        if let Some(n) = rewarp::audio::full_name(&audio_outputs, &config.game_audio_device) {
-            config.game_audio_device = n;
-        }
-        if let Some(n) = rewarp::audio::full_name(&audio_inputs, &config.mic_device) {
-            config.mic_device = n;
-        }
-        let active_audio_apps = enumerate_active_audio_apps();
-        let initial_game =
-            detect_foreground_game(&config.custom_games, &config.ignored_games);
-        let force_desktop = std::env::args().any(|a| a == "--source=Desktop");
-        let initial_manual = if config.auto_start_capture || force_desktop {
-            if config.auto_start_capture {
-                config.replay_on = true;
-            }
-            Some("Desktop".to_owned())
-        } else {
-            None
-        };
-
+    /// The state around loaded settings and an open library. Does no disk or
+    /// device work itself.
+    fn assemble(
+        data_dir: PathBuf,
+        config: AppConfig,
+        hardware: HardwareInfo,
+        library: ClipLibrary,
+    ) -> Self {
         let ring_buffer_bytes = Arc::new(AtomicU64::new(0));
         let recording_active = Arc::new(AtomicBool::new(false));
         let recording_started_at_secs = Arc::new(AtomicU64::new(0));
-        let packet_sink = Arc::new(Mutex::new(PacketSink {
-            ring_buffer,
+        let live = effective_config(&config, None, &hardware);
+        let sink = PacketSink {
+            ring_buffer: CompressedRingBuffer::new(
+                live.total_replay_window_secs(),
+                replay_budget(&live, (0, 0)),
+            ),
             format: None,
             recording_spooler: None,
             keep_replay: config.replay_on,
             start_fresh: false,
             ring_buffer_bytes: ring_buffer_bytes.clone(),
             recording_active: recording_active.clone(),
-            recording_started_at_secs: recording_started_at_secs.clone(),
-        }));
-
-        let now = unix_now_secs();
-        let library_was_lost = library_notice.is_some();
-        let notices = AppConfig::take_last_load_warning().into_iter().chain(library_notice);
+        };
         Self {
+            data_dir,
             config,
             hardware,
             library,
-            packet_sink,
+            library_synced_at: None,
+            library_was_lost: false,
+            library_in_memory: false,
+            clips_dirty: true,
+            clips: Vec::new(),
+            trashed_clips: Vec::new(),
+            // Far above any version a recorder before this one gave out.
+            clips_rev: unix_now_secs().max(1) as u64 * 65_536,
+            disk_usage_bytes: 0,
+            pending_tags: Vec::new(),
+            pending_undo: None,
+            last_backup_unix: 0,
+            backups_rev: 0,
+            packet_sink: Arc::new(Mutex::new(sink)),
             ring_buffer_bytes,
-            recording_active,
-            recording_started_at_secs,
-            active_game: initial_game.as_ref().map(|g| g.display_name.clone()),
-            active_hwnd: initial_game.as_ref().map(|g| g.hwnd),
-            profile_game: None,
-            bookmarks: VecDeque::new(),
-            last_recorded: None,
-            manual_source: initial_manual,
-            preferred_game: None,
-            running_games: Vec::new(),
             capture_active: false,
             capture_dims: (0, 0),
             capture_codec: None,
-            audio_outputs,
-            audio_inputs,
-            active_audio_apps,
-            recent_events: notices.map(|message| DaemonEvent { message, unix_secs: now }).collect(),
-            pending_undo: None,
+            active_game: None,
+            active_hwnd: None,
+            profile_game: None,
+            last_recorded: None,
+            manual_source: None,
+            preferred_game: None,
+            running_games: Vec::new(),
+            phase: Phase::Idle,
+            recording_active,
+            recording_started_at_secs,
+            recording_target: None,
+            desktop_for_recording: false,
+            bookmarks: VecDeque::new(),
+            events: VecDeque::new(),
+            audio_outputs: Vec::new(),
+            audio_inputs: Vec::new(),
+            audio_apps: Vec::new(),
             clip_flash_counter: 0,
             auto_close_ui_counter: 0,
-            recording_target_name: None,
-            recording_forced_desktop: false,
-            pending_finalizers: Vec::new(),
-            disk_usage_bytes: 0,
-            cached_clips: Vec::new(),
-            // Unique per run, so a restarted daemon never matches a stale version.
-            clips_version: (unix_now_secs().max(1) as u64) << 16,
-            cached_trash: Vec::new(),
-            clips_dirty: true,
-            library_synced_at: None,
-            pending_tags: Vec::new(),
-            last_backup_unix: 0,
-            backups_rev: 0,
-            last_screenshot_path: None,
-            library_was_lost,
+            last_screenshot: None,
+            background: Arc::default(),
+            shutting_down: false,
         }
     }
 
-    pub(super) fn set_replay(&mut self, on: bool) {
-        self.config.replay_on = on;
-        let _ = self.config.save_to_dir(&AppConfig::app_data_dir());
-        if let Ok(mut sink) = self.packet_sink.lock() {
-            sink.keep_replay = on;
-            if !on {
-                sink.ring_buffer.clear();
-                sink.sync_stats();
-            }
-        }
-        if !on {
-            self.capture_active = false;
-        }
-        self.push_event(if on { "Instant Replay enabled" } else { "Instant Replay paused" });
+    /// Shows a line in the window and writes it to the log.
+    pub(super) fn push_event(&mut self, message: impl Into<String>) {
+        let message = message.into();
+        log::info("event", &message);
+        self.events.push_front(DaemonEvent { message, unix_secs: unix_now_secs() });
+        self.events.truncate(MAX_EVENTS);
     }
 
-    pub(super) fn push_event(&mut self, msg: impl Into<String>) {
-        let message = msg.into();
-        // One short line: what people saw is what a bug report needs.
-        rewarp::log::info("event", &message);
-        self.recent_events.insert(
-            0,
-            DaemonEvent {
-                message,
-                unix_secs: unix_now_secs(),
-            },
-        );
-        self.recent_events.truncate(12);
+    pub(super) fn save_settings(&mut self) {
+        if let Err(e) = self.config.save_to_dir(&self.data_dir) {
+            self.push_event(format!("Settings failed to save: {e}"));
+        }
     }
+
+    // What is recorded
 
     pub(super) fn records_desktop(&self) -> bool {
-        self.manual_source.as_deref() == Some("Desktop")
+        self.manual_source.as_deref() == Some(DESKTOP)
     }
 
-    /// The game that is recorded. None while the desktop is, also when a game
-    /// runs there.
     pub(super) fn recorded_game(&self) -> Option<&str> {
         self.active_game.as_deref().filter(|_| !self.records_desktop())
     }
 
-    /// Name of what is recorded: the game or "Desktop".
     pub(super) fn source_name(&self) -> Option<&str> {
         self.recorded_game().or(self.manual_source.as_deref())
     }
 
-    /// The settings to capture with right now: the config with the running
-    /// game's own settings on top.
-    pub(super) fn live_config(&mut self) -> AppConfig {
-        if !self.recording_active.load(Ordering::Relaxed) {
-            self.profile_game = self.recorded_game().map(str::to_owned);
-        }
-        let mut cfg = effective_config(&self.config, self.profile_game.as_deref(), &self.hardware);
-        // Of the desktop you want to hear everything: no tracks split off for
-        // chat or music, only the microphone apart.
-        if self.records_desktop() {
-            cfg.voice_track_enabled = false;
-            cfg.music_track_enabled = false;
-        }
-        cfg
+    pub(super) fn has_capture_source(&self) -> bool {
+        self.records_desktop() || self.active_game.is_some()
     }
 
-    /// `pressed`: capture clock when the key went down.
-    pub(super) fn add_bookmark(&mut self, pressed: i64) {
-        let lead = i64::from(self.config.bookmark_lead_secs.min(60)) * 10_000_000;
-        self.bookmarks.push_back((pressed, lead));
-        while self.bookmarks.len() > 500 {
-            self.bookmarks.pop_front();
+    pub(super) fn has_recent_footage(&self) -> bool {
+        let newest = hold(&self.packet_sink).ring_buffer.video_end_100ns();
+        newest.is_some_and(|t| qpc_now_100ns() - t <= KEEP_FOOTAGE_SECS * TICKS_PER_SEC)
+    }
+
+    pub(super) fn track_game(&mut self, game: &DetectedGame) {
+        self.active_game = Some(game.display_name.clone());
+        self.active_hwnd = Some(game.hwnd);
+        self.remember_source();
+    }
+
+    pub(super) fn forget_game(&mut self) {
+        self.remember_source();
+        self.active_game = None;
+        self.active_hwnd = None;
+    }
+
+    /// A clip saved just after the source is gone is named after it.
+    fn remember_source(&mut self) {
+        if let Some(source) = self.source_name() {
+            self.last_recorded = Some(source.to_owned());
         }
-        self.push_event("Bookmark added");
+    }
+
+    /// The settings to capture with: the game's own on top of the general
+    /// ones, limited to what the card can do.
+    pub(super) fn live_config(&mut self) -> AppConfig {
+        // A running recording keeps the settings it began with.
+        if !self.is_recording() {
+            self.profile_game = self.recorded_game().map(str::to_owned);
+        }
+        let mut live = effective_config(&self.config, self.profile_game.as_deref(), &self.hardware);
+        if self.records_desktop() {
+            live.voice_track_enabled = false;
+            live.music_track_enabled = false;
+        }
+        live
+    }
+
+    /// Fits the replay buffer to the current settings.
+    pub(super) fn fit_buffer(&mut self) {
+        let dims = self.capture_dims;
+        let live = self.live_config();
+        let budget = replay_budget(&live, dims);
+        hold(&self.packet_sink).ring_buffer.set_budget(live.total_replay_window_secs(), budget);
+    }
+
+    // Recording
+
+    pub(super) fn is_recording(&self) -> bool {
+        self.recording_active.load(Ordering::Acquire)
+    }
+
+    /// A recording runs or is about to.
+    pub(super) fn recording_wanted(&self) -> bool {
+        self.is_recording() || self.phase != Phase::Idle
+    }
+
+    // Small actions
+
+    pub(super) fn set_replay(&mut self, on: bool) {
+        self.config.replay_on = on;
+        {
+            let mut sink = hold(&self.packet_sink);
+            sink.keep_replay = on;
+            if !on {
+                sink.ring_buffer.clear();
+            }
+            sink.sync_stats();
+        }
+        if !on {
+            self.capture_active = false;
+        }
+        self.save_settings();
+        self.push_event(if on { "Instant Replay enabled" } else { "Instant Replay paused" });
     }
 
     pub(super) fn set_microphone(&mut self, on: bool) {
         self.config.mic_enabled = on;
-        rewarp::mic_fx::set_mic_on(on);
-        let _ = self.config.save_to_dir(&AppConfig::app_data_dir());
+        mic_fx::set_mic_on(on);
+        self.save_settings();
         play(if on { Chime::MicOn } else { Chime::MicOff });
     }
 
-    /// Sound devices come and go, and programs start to play.
-    pub(super) fn set_sounds(&mut self, outputs: Vec<String>, inputs: Vec<String>, apps: Vec<String>) {
-        (self.audio_outputs, self.audio_inputs, self.active_audio_apps) = (outputs, inputs, apps);
+    /// Marks the moment a key was pressed, given on the capture clock.
+    pub(super) fn add_bookmark(&mut self, clock_100ns: i64) {
+        let lead = self.config.bookmark_lead_secs.min(MAX_BOOKMARK_LEAD_SECS);
+        if self.bookmarks.len() == MAX_BOOKMARKS {
+            self.bookmarks.pop_front();
+        }
+        let lead_100ns = i64::from(lead) * TICKS_PER_SEC;
+        self.bookmarks.push_back(Bookmark { clock_100ns, lead_100ns });
+        self.push_event("Bookmark added");
     }
 
-    /// Writes a clip's details into its file; if that is busy, `upkeep` tries
-    /// again.
+    pub(super) fn set_sounds(
+        &mut self,
+        outputs: Vec<String>,
+        inputs: Vec<String>,
+        apps: Vec<String>,
+    ) {
+        self.audio_outputs = outputs;
+        self.audio_inputs = inputs;
+        self.audio_apps = apps;
+    }
+
+    /// Writes a clip's details into its file, now or later.
     pub(super) fn tag(&mut self, id: i64) {
-        if self.library.write_tag(id).is_err() && !self.pending_tags.contains(&id) {
+        if self.library.write_tag(id).is_err() {
+            self.tag_later(id);
+        }
+    }
+
+    /// Leaves the tag to the upkeep, for a file that is in use.
+    pub(super) fn tag_later(&mut self, id: i64) {
+        if !self.pending_tags.contains(&id) {
             self.pending_tags.push(id);
-        }
-    }
-
-    pub(super) fn snapshot(&mut self) -> DaemonSnapshot {
-        self.snapshot_since(0)
-    }
-
-    /// A snapshot; the clip lists are left out (not even copied) when the
-    /// caller already has version `known_clips`.
-    pub(super) fn snapshot_since(&mut self, known_clips: u64) -> DaemonSnapshot {
-        if self.clips_dirty {
-            self.cached_clips = self.library.list_active_clips().unwrap_or_default();
-            self.cached_trash = self.library.list_deleted_clips().unwrap_or_default();
-            self.clips_version = self.clips_version.wrapping_add(1);
-            let sum: u64 = self.cached_clips.iter().map(|c| c.size_bytes).sum();
-            self.disk_usage_bytes = sum;
-            self.clips_dirty = false;
-        }
-        let omit = known_clips != 0 && known_clips == self.clips_version;
-        let clips = if omit { Vec::new() } else { self.cached_clips.clone() };
-        let recording = self.recording_active.load(Ordering::Relaxed);
-        let started = self.recording_started_at_secs.load(Ordering::Relaxed);
-        let elapsed = if recording && started > 0 { (unix_now_secs().max(0) as u64).saturating_sub(started) } else { 0 };
-        DaemonSnapshot {
-            clips_rev: self.clips_version,
-            clips_omitted: omit,
-            trashed_clips: if omit { Vec::new() } else { self.cached_trash.clone() },
-            config: self.config.clone(),
-            hardware: self.hardware.clone(),
-            replay_on: self.config.replay_on,
-            capture_active: self.capture_active,
-            active_game: self.recorded_game().map(str::to_owned),
-            manual_source: self.manual_source.clone(),
-            running_games: self.running_games.clone(),
-            preferred_game: self.preferred_game.clone(),
-            last_backup_unix: self.last_backup_unix,
-            backups_rev: self.backups_rev,
-            ring_buffer_bytes: self.ring_buffer_bytes.load(Ordering::Relaxed) as usize,
-            clips,
-            used_storage_bytes: self.disk_usage_bytes,
-            audio_outputs: self.audio_outputs.clone(),
-            audio_inputs: self.audio_inputs.clone(),
-            recent_events: self.recent_events.clone(),
-            pending_undo_clip_id: self.pending_undo.map(|(id, _)| id),
-            daemon_ram_mb: current_process_ram_mb(),
-            clip_flash_counter: self.clip_flash_counter,
-            auto_close_ui_counter: self.auto_close_ui_counter,
-            daemon_pid: std::process::id(),
-            daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
-            recording_active: recording,
-            recording_elapsed_secs: elapsed,
-            recording_countdown: COUNTDOWN_LEFT.load(Ordering::Relaxed),
-            recording_target_name: self.recording_target_name.clone(),
-            active_audio_apps: self.active_audio_apps.clone(),
-            last_screenshot_path: self.last_screenshot_path.clone(),
-            taken_hotkeys: taken_hotkeys(),
         }
     }
 }
 
-/// Opens the list of clips. A damaged one is put aside and made anew from the
-/// files; with that comes a text for the user.
-fn open_library(app_dir: &Path) -> (ClipLibrary, Option<String>) {
-    let file = app_dir.join("clips.db");
-    let error = match ClipLibrary::open(&file) {
-        Ok(library) => return (library, None),
-        Err(e) => e,
-    };
-    let kept = app_dir.join("clips.db.corrupt");
-    let _ = std::fs::remove_file(&kept);
-    let _ = std::fs::rename(&file, &kept);
-    rewarp::log::error("daemon", &format!("clips.db corrupt ({error}); backed up to {}", kept.display()));
-    match ClipLibrary::open(&file) {
-        Ok(library) => {
-            let kept = kept.display();
-            (library, Some(format!("clips.db was corrupt (backed up to {kept}); rebuilt index from clips folder.")))
+/// Runs library work that may take long on a connection of its own, so that
+/// the core stays free.
+pub(super) fn with_library<T>(
+    core: &Core,
+    work: impl FnOnce(&ClipLibrary) -> Result<T, String>,
+) -> Result<T, String> {
+    let shared_only = hold(core).library_in_memory;
+    match (!shared_only).then(ClipLibrary::open_own) {
+        Some(Ok(own)) => work(&own),
+        _ => work(&hold(core).library),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::{game, TestCore};
+    use super::*;
+    use rewarp::config::{GameProfile, Resolution};
+
+    #[test]
+    fn desktop_hides_the_game() {
+        let core = TestCore::new();
+        let mut c = core.hold();
+        assert!(!c.has_capture_source() && c.source_name().is_none());
+        c.track_game(&game(1, "Quake"));
+        assert_eq!((c.recorded_game(), c.source_name()), (Some("Quake"), Some("Quake")));
+        c.manual_source = Some(DESKTOP.into());
+        assert_eq!((c.recorded_game(), c.source_name()), (None, Some(DESKTOP)));
+        assert!(c.has_capture_source());
+    }
+
+    #[test]
+    fn the_last_source_is_remembered() {
+        let core = TestCore::new();
+        let mut c = core.hold();
+        c.track_game(&game(1, "Quake"));
+        c.forget_game();
+        assert_eq!(c.active_game, None);
+        assert_eq!(c.last_recorded.as_deref(), Some("Quake"));
+    }
+
+    #[test]
+    fn events_are_newest_first_and_few() {
+        let core = TestCore::new();
+        let mut c = core.hold();
+        for n in 0..20 {
+            c.push_event(format!("{n}"));
         }
-        Err(e) => {
-            rewarp::log::error("daemon", &format!("failed to recreate clips.db: {e}"));
-            let library = ClipLibrary::open(Path::new(":memory:")).expect("SQLite works in memory");
-            (library, Some(format!("clips.db could not be opened on disk ({e}); using temporary in-memory library.")))
+        assert_eq!(c.events.len(), MAX_EVENTS);
+        assert_eq!(c.events[0].message, "19");
+    }
+
+    #[test]
+    fn a_running_recording_keeps_its_game_settings() {
+        let core = TestCore::new();
+        let mut c = core.hold();
+        let own = Some(Resolution::P720);
+        let profile = GameProfile { game: "Profiled".into(), resolution: own, ..GameProfile::default() };
+        c.config.game_profiles.push(profile);
+        c.track_game(&game(1, "Profiled"));
+        let own = c.live_config().resolution;
+        assert_ne!(own, c.config.resolution);
+        c.recording_active.store(true, Ordering::Release);
+        c.track_game(&game(2, "Quake"));
+        assert_eq!(c.live_config().resolution, own);
+        c.recording_active.store(false, Ordering::Release);
+        assert_eq!(c.live_config().resolution, c.config.resolution);
+    }
+
+    #[test]
+    fn the_desktop_has_no_separate_voice_and_music() {
+        let core = TestCore::new();
+        let mut c = core.hold();
+        assert!(c.live_config().voice_track_enabled);
+        c.manual_source = Some(DESKTOP.into());
+        let live = c.live_config();
+        assert!(!live.voice_track_enabled && !live.music_track_enabled);
+    }
+
+    #[test]
+    fn turning_replay_off_empties_the_buffer() {
+        let core = TestCore::new();
+        core.fill_buffer(3);
+        let mut c = core.hold();
+        c.capture_active = true;
+        assert!(c.has_recent_footage());
+        c.set_replay(false);
+        assert!(!c.has_recent_footage() && !c.capture_active && !c.config.replay_on);
+        assert_eq!(c.ring_buffer_bytes.load(Ordering::Relaxed), 0);
+        assert_eq!(c.events[0].message, "Instant Replay paused");
+    }
+
+    #[test]
+    fn bookmarks_are_limited() {
+        let core = TestCore::new();
+        let mut c = core.hold();
+        c.config.bookmark_lead_secs = 500;
+        for n in 0..=MAX_BOOKMARKS as i64 {
+            c.add_bookmark(n);
         }
+        assert_eq!(c.bookmarks.len(), MAX_BOOKMARKS);
+        assert_eq!(c.bookmarks[0].clock_100ns, 1);
+        assert_eq!(c.bookmarks[0].lead_100ns, 60 * TICKS_PER_SEC);
+    }
+
+    #[test]
+    fn a_failed_tag_is_remembered_once() {
+        let core = TestCore::new();
+        let mut c = core.hold();
+        c.tag(99);
+        c.tag(99);
+        assert_eq!(c.pending_tags, [99]);
+    }
+
+    #[test]
+    fn a_crash_under_the_lock_does_not_lock_everyone_out() {
+        let core = TestCore::new();
+        let shared = core.arc();
+        let crashed = std::thread::spawn(move || {
+            let _held = shared.lock();
+            // Quieter than a panic: no message in the test output.
+            std::panic::resume_unwind(Box::new(()));
+        });
+        assert!(crashed.join().is_err());
+        core.hold().push_event("still here");
+        assert!(core.arc().lock().is_ok());
     }
 }

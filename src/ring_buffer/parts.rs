@@ -89,6 +89,16 @@ impl FootagePart {
         self.end_100ns.saturating_sub(self.start_100ns)
     }
 
+    /// Where a moment of the capture clock is in this part. Outside of it the
+    /// result is negative or beyond the end.
+    pub fn position_of(&self, capture_time: i64) -> i64 {
+        self.gaps.squeeze(capture_time) - self.start_100ns
+    }
+
+    pub fn video_bytes(&self) -> u64 {
+        self.packets.iter().filter(|p| p.is_video()).map(|p| p.data.len() as u64).sum()
+    }
+
     /// A moment of the capture clock as time from the start of this part.
     #[cfg(test)]
     pub fn offset_of(&self, capture_time: i64) -> Option<i64> {

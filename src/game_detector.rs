@@ -1,11 +1,22 @@
-//! Which game is running, and which one is recorded.
+//! Finds out which window is a game: the one in front, or all that are open.
+
+mod apps;
+mod names;
+mod processes;
+
+pub use apps::*;
+pub use names::normalize_game_entry;
+pub use processes::*;
 
 use std::collections::HashMap;
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::core::PWSTR;
-use windows::Win32::Foundation::{BOOL, CloseHandle, HWND, LPARAM, RECT, TRUE};
-use windows::Win32::Graphics::Gdi::{MonitorFromWindow, HMONITOR, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::Foundation::{CloseHandle, BOOL, HMODULE, HWND, LPARAM, RECT};
+use windows::Win32::Graphics::Gdi::{
+    MonitorFromWindow, HMONITOR, MONITOR_DEFAULTTONEAREST,
+};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
@@ -14,50 +25,64 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, IsIconic, IsWindow, IsWindowVisible, EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WS_EX_TOOLWINDOW,
+    EnumChildWindows, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW,
+    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsIconic, IsWindow, IsWindowVisible,
+    EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    WS_EX_TOOLWINDOW,
 };
 
 use crate::win_ffi::{monitor_rect, window_pid};
-
-mod apps;
-mod names;
-mod processes;
-
-pub use apps::*;
-pub use names::*;
-pub use processes::*;
+use names::{Look, Verdict};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DetectedGame {
     pub hwnd: isize,
-    /// Its program, or the kind of window when that says enough.
+    /// The program's file name, or the window class when only that is known.
     pub exe_name: String,
     pub display_name: String,
 }
 
+/// Starts as true so that the first look happens at once.
 static FOREGROUND_CHANGED: AtomicBool = AtomicBool::new(true);
 
-/// Windows tells us about another window in front as long as this lives.
+/// Keeps the notifications about the window in front coming.
 pub struct ForegroundHookGuard(HWINEVENTHOOK);
 
 impl Drop for ForegroundHookGuard {
     fn drop(&mut self) {
-        unsafe {
-            let _ = UnhookWinEvent(self.0);
-        }
+        // SAFETY: the hook was installed by `install_foreground_hook`.
+        let _ = unsafe { UnhookWinEvent(self.0) };
     }
 }
 
+/// Asks Windows to tell us when another window comes to the front. The calling
+/// thread must run a message loop, or nothing arrives.
 pub fn install_foreground_hook() -> Option<ForegroundHookGuard> {
-    unsafe extern "system" fn changed(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
-        FOREGROUND_CHANGED.store(true, Ordering::Release);
-    }
-    const FRONT: u32 = EVENT_SYSTEM_FOREGROUND;
-    let hook =
-        unsafe { SetWinEventHook(FRONT, FRONT, None, Some(changed), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) };
+    // SAFETY: the callback is a plain function that only sets a flag.
+    let hook = unsafe {
+        SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            HMODULE::default(),
+            Some(on_foreground_change),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        )
+    };
     (!hook.is_invalid()).then_some(ForegroundHookGuard(hook))
+}
+
+unsafe extern "system" fn on_foreground_change(
+    _: HWINEVENTHOOK,
+    _: u32,
+    _: HWND,
+    _: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    FOREGROUND_CHANGED.store(true, Ordering::Release);
 }
 
 /// Whether another window came to the front since the last call.
@@ -65,127 +90,164 @@ pub fn take_foreground_changed() -> bool {
     FOREGROUND_CHANGED.swap(false, Ordering::AcqRel)
 }
 
-/// What a window says about itself.
-struct Window {
-    hwnd: HWND,
-    title: String,
-    class: String,
-    fullscreen: bool,
+/// What the rules need to know about a window.
+pub(crate) struct Window {
+    pub(crate) hwnd: HWND,
+    pub(crate) title: String,
+    pub(crate) class: String,
+    pub(crate) fullscreen: bool,
 }
 
 impl Window {
-    fn read(hwnd: HWND) -> Self {
-        let (mut title, mut class) = ([0_u16; 256], [0_u16; 256]);
-        let (t, c) = unsafe { (GetWindowTextW(hwnd, &mut title), GetClassNameW(hwnd, &mut class)) };
-        let text = |buf: &[u16], len: i32| String::from_utf16_lossy(&buf[..len.max(0) as usize]).trim().to_owned();
-        Self { hwnd, title: text(&title, t), class: text(&class, c), fullscreen: fills_screen(hwnd) }
+    pub(crate) fn read(hwnd: HWND) -> Self {
+        let mut title = [0u16; 256];
+        let mut class = [0u16; 256];
+        // SAFETY: the buffers outlive the calls, which write at most their
+        // length and return 0 for a window that is gone.
+        let (title_len, class_len) =
+            unsafe { (GetWindowTextW(hwnd, &mut title), GetClassNameW(hwnd, &mut class)) };
+        Self {
+            hwnd,
+            title: text(&title, title_len),
+            class: text(&class, class_len),
+            fullscreen: fills_its_screen(hwnd),
+        }
+    }
+
+    fn game(&self, found: Look) -> DetectedGame {
+        DetectedGame {
+            hwnd: self.hwnd.0 as isize,
+            exe_name: found.exe_name,
+            display_name: found.display_name,
+        }
+    }
+
+    /// The final word on this window, with its program looked up only when it
+    /// can matter.
+    fn as_game(&self, custom: &[String], ignored: &[String], thorough: bool) -> Option<DetectedGame> {
+        let look = names::judge_look(&self.title, &self.class, self.fullscreen, custom, ignored);
+        let settled = match look {
+            Verdict::Never => true,
+            Verdict::No => !thorough,
+            Verdict::Game(_) => false,
+        };
+        if settled {
+            return None;
+        }
+        let exe = window_pid(self.hwnd.0 as isize).and_then(resolve_pid_exe_name);
+        names::judge_program(look, exe.as_deref(), custom, ignored).map(|found| self.game(found))
     }
 }
 
-fn fills_screen(hwnd: HWND) -> bool {
+fn text(buffer: &[u16], len: i32) -> String {
+    let len = usize::try_from(len).unwrap_or(0).min(buffer.len());
+    String::from_utf16_lossy(&buffer[..len]).trim().to_owned()
+}
+
+/// Visible and at least as big as its screen. Where it sits does not matter:
+/// some games are a few pixels off.
+fn fills_its_screen(hwnd: HWND) -> bool {
     let mut window = RECT::default();
-    unsafe {
-        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() || GetWindowRect(hwnd, &mut window).is_err() {
-            return false;
-        }
-        monitor_rect(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)).is_some_and(|screen| {
-            window.right - window.left >= screen.right - screen.left
-                && window.bottom - window.top >= screen.bottom - screen.top
-        })
+    // SAFETY: these calls accept any handle value; `window` outlives them.
+    let shown = unsafe {
+        IsWindowVisible(hwnd).as_bool()
+            && !IsIconic(hwnd).as_bool()
+            && GetWindowRect(hwnd, &mut window).is_ok()
+    };
+    if !shown {
+        return false;
     }
+    monitor_size_of(hwnd.0 as isize).is_some_and(|(width, height)| {
+        window.right - window.left >= width as i32 && window.bottom - window.top >= height as i32
+    })
 }
 
-/// Every window somebody could switch to.
-fn each_app_window(mut visit: &mut dyn FnMut(HWND)) {
-    unsafe extern "system" fn next(hwnd: HWND, visit: LPARAM) -> BOOL {
-        let tool = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0;
-        if IsWindowVisible(hwnd).as_bool() && GetWindowTextLengthW(hwnd) > 0 && !tool {
-            (*(visit.0 as *mut &mut dyn FnMut(HWND)))(hwnd);
+/// Calls `visit` for every window a user would call an app window: visible,
+/// with a title, and not a tool window.
+pub(crate) fn each_app_window(visit: &mut dyn FnMut(HWND)) {
+    unsafe extern "system" fn on_window(hwnd: HWND, data: LPARAM) -> BOOL {
+        // SAFETY: `data` is the pointer passed to `EnumWindows` below, which
+        // returns only after the last call; the window calls take any handle.
+        unsafe {
+            let visit = &mut *(data.0 as *mut &mut dyn FnMut(HWND));
+            let tool_window =
+                GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0;
+            if IsWindowVisible(hwnd).as_bool() && !tool_window && GetWindowTextLengthW(hwnd) > 0 {
+                visit(hwnd);
+            }
         }
-        TRUE
+        true.into()
     }
-    // SAFETY: `visit` outlives the call, which is over when every window was seen.
-    unsafe {
-        let _ = EnumWindows(Some(next), LPARAM(std::ptr::from_mut(&mut visit) as isize));
-    }
+    let mut visit = visit;
+    let data = LPARAM(std::ptr::from_mut(&mut visit) as isize);
+    // SAFETY: `visit` outlives the call, and is used only during it.
+    let _ = unsafe { EnumWindows(Some(on_window), data) };
 }
 
-/// The game in a window, if it is one. `only_likely` leaves it at the window's
-/// looks when those say nothing, without opening its program.
-fn game_in(window: &Window, custom: &[String], ignored: &[String], only_likely: bool) -> Option<DetectedGame> {
-    let by_look = classify_game_window(window, custom, ignored);
-    if only_likely && by_look.is_none() && custom.is_empty() {
+/// The window in front, if it is a game.
+pub fn detect_foreground_game(custom: &[String], ignored: &[String]) -> Option<DetectedGame> {
+    // SAFETY: takes nothing; may return no window.
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.is_invalid() {
         return None;
     }
-    let exe = window_pid(window.hwnd.0 as isize).and_then(resolve_pid_exe_name);
-    let Some(exe) = exe else { return by_look };
-    let listed = |list: &[String]| list.iter().any(|entry| entry_matches(entry, &exe));
-    let game = |name: String| DetectedGame { hwnd: window.hwnd.0 as isize, exe_name: exe.clone(), display_name: name };
-    if listed(ignored) {
-        None
-    } else if listed(custom) {
-        Some(game(clean_display_name(&exe)))
-    } else if is_browser(&exe) {
-        None
-    } else if by_look.is_none() && is_roblox(&exe) && !ignored.iter().any(|e| e.to_ascii_lowercase().contains("roblox")) {
-        // Launchers such as Bloxstrap give its window other names.
-        Some(game("Roblox".to_owned()))
-    } else {
-        by_look
-    }
+    Window::read(hwnd).as_game(custom, ignored, true)
 }
 
-fn is_roblox(exe: &str) -> bool {
-    ["RobloxPlayerBeta.exe", "RobloxPlayer.exe"].iter().any(|r| r.eq_ignore_ascii_case(exe))
-}
-
-/// The game in front, if there is one.
-pub fn detect_foreground_game(custom: &[String], ignored: &[String]) -> Option<DetectedGame> {
-    let front = unsafe { GetForegroundWindow() };
-    (!front.is_invalid()).then(|| game_in(&Window::read(front), custom, ignored, false))?
-}
-
-/// Every game with a window, one entry per name.
+/// All open games, each name once.
 pub fn enumerate_running_games(custom: &[String], ignored: &[String]) -> Vec<DetectedGame> {
-    let mut found: Vec<DetectedGame> = Vec::new();
+    let mut games: Vec<DetectedGame> = Vec::new();
+    // Looking up the program of every window is slow, and without games of the
+    // user's own it hardly ever changes a "no".
+    let thorough = !custom.is_empty();
     each_app_window(&mut |hwnd| {
-        if let Some(game) = game_in(&Window::read(hwnd), custom, ignored, true) {
-            if !found.iter().any(|g| g.display_name == game.display_name) {
-                found.push(game);
+        if let Some(game) = Window::read(hwnd).as_game(custom, ignored, thorough) {
+            if !games.iter().any(|g| same_name(&g.display_name, &game.display_name)) {
+                games.push(game);
             }
         }
     });
-    found
+    games
 }
 
-/// Picks the game to capture. A pinned (`preferred`) game wins while one of
-/// its windows is open; otherwise it is the one in front.
+fn same_name(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+}
+
+/// The game to record: the pinned one while it runs, else the one in front.
 pub fn choose_capture_game(
     preferred: Option<&str>,
     foreground: Option<DetectedGame>,
     running: &[DetectedGame],
 ) -> Option<DetectedGame> {
-    let pinned = |g: &&DetectedGame| Some(g.display_name.as_str()) == preferred;
-    if preferred.is_none() || foreground.as_ref().is_some_and(|g| pinned(&g)) {
+    let Some(pinned) = preferred else { return foreground };
+    if foreground.as_ref().is_some_and(|game| same_name(&game.display_name, pinned)) {
         return foreground;
     }
-    running.iter().find(pinned).cloned().or(foreground)
+    running.iter().find(|game| same_name(&game.display_name, pinned)).cloned().or(foreground)
 }
 
 pub fn is_window_alive(hwnd: isize) -> bool {
-    unsafe { IsWindow(HWND(hwnd as *mut _)).as_bool() }
+    // SAFETY: made for handles that may be gone.
+    unsafe { IsWindow(HWND(hwnd as *mut c_void)) }.as_bool()
 }
 
-/// The screen a window is on.
+/// The screen a window is mostly on, or the nearest one.
 pub fn monitor_for_hwnd(hwnd: isize) -> Option<HMONITOR> {
-    let screen = unsafe { MonitorFromWindow(HWND(hwnd as *mut _), MONITOR_DEFAULTTONEAREST) };
-    (is_window_alive(hwnd) && !screen.is_invalid()).then_some(screen)
+    if !is_window_alive(hwnd) {
+        return None;
+    }
+    // SAFETY: a window that closed since gives no screen or the nearest one.
+    let monitor =
+        unsafe { MonitorFromWindow(HWND(hwnd as *mut c_void), MONITOR_DEFAULTTONEAREST) };
+    (!monitor.is_invalid()).then_some(monitor)
 }
 
-/// The size of the screen a window is on.
 pub fn monitor_size_of(hwnd: isize) -> Option<(u32, u32)> {
-    let r = monitor_rect(monitor_for_hwnd(hwnd)?)?;
-    Some(((r.right - r.left) as u32, (r.bottom - r.top) as u32))
+    let screen = monitor_rect(monitor_for_hwnd(hwnd)?)?;
+    let width = u32::try_from(screen.right - screen.left).ok()?;
+    let height = u32::try_from(screen.bottom - screen.top).ok()?;
+    Some((width, height))
 }
 
 #[cfg(test)]
@@ -193,46 +255,42 @@ mod tests {
     use super::*;
 
     fn game(hwnd: isize, name: &str) -> DetectedGame {
-        DetectedGame {
-            hwnd,
-            exe_name: format!("{name}.exe"),
-            display_name: name.to_owned(),
-        }
+        DetectedGame { hwnd, exe_name: format!("{name}.exe"), display_name: name.into() }
+    }
+
+    fn chosen(pinned: Option<&str>, front: Option<&DetectedGame>, running: &[DetectedGame]) -> Option<isize> {
+        choose_capture_game(pinned, front.cloned(), running).map(|g| g.hwnd)
     }
 
     #[test]
-    fn automatic_follows_foreground() {
-        let running = [game(1, "Valorant"), game(2, "Minecraft")];
-        let fg = Some(game(2, "Minecraft"));
-        assert_eq!(choose_capture_game(None, fg.clone(), &running), fg);
-        assert_eq!(choose_capture_game(None, None, &running), None);
+    fn without_a_pin_the_game_in_front_is_recorded() {
+        let (a, b) = (game(1, "A"), game(2, "B"));
+        assert_eq!(chosen(None, Some(&b), &[a.clone(), b.clone()]), Some(2));
+        assert_eq!(chosen(None, None, &[a, b]), None);
     }
 
     #[test]
-    fn pinned_game_wins_over_foreground() {
-        let running = [game(1, "Valorant"), game(2, "Minecraft")];
-        let fg = Some(game(2, "Minecraft"));
-        assert_eq!(
-            choose_capture_game(Some("Valorant"), fg, &running),
-            Some(game(1, "Valorant"))
-        );
-        assert_eq!(
-            choose_capture_game(Some("Valorant"), None, &running),
-            Some(game(1, "Valorant"))
-        );
+    fn a_pinned_game_wins_while_it_runs() {
+        let running = [game(1, "A"), game(2, "B"), game(3, "B")];
+        // Its window in front beats its first window.
+        assert_eq!(chosen(Some("b"), Some(&running[2]), &running), Some(3));
+        assert_eq!(chosen(Some("B"), Some(&running[0]), &running), Some(2));
+        assert_eq!(chosen(Some("B"), None, &running), Some(2));
+        assert_eq!(chosen(Some("Gone"), Some(&running[0]), &running), Some(1));
+        assert_eq!(chosen(Some("Gone"), None, &running), None);
     }
 
     #[test]
-    fn pinned_foreground_uses_foreground_window() {
-        let running = [game(1, "Valorant")];
-        let fg = Some(game(7, "Valorant"));
-        assert_eq!(choose_capture_game(Some("Valorant"), fg.clone(), &running), fg);
+    fn a_window_that_does_not_exist_is_nowhere() {
+        assert!(!is_window_alive(0));
+        assert!(monitor_for_hwnd(0).is_none());
+        assert_eq!(monitor_size_of(0), None);
     }
 
     #[test]
-    fn closed_pinned_game_falls_back_to_foreground() {
-        let running = [game(2, "Minecraft")];
-        let fg = Some(game(2, "Minecraft"));
-        assert_eq!(choose_capture_game(Some("Valorant"), fg.clone(), &running), fg);
+    fn window_text_is_trimmed() {
+        let buffer: Vec<u16> = "  hi \0\0".encode_utf16().collect();
+        assert_eq!(text(&buffer, 5), "hi");
+        assert_eq!(text(&buffer, -1), "");
     }
 }

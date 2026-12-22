@@ -1,126 +1,311 @@
-//! What this PC can encode, measured once and remembered.
+//! What the graphics card can do, and keeping the settings within it.
 
-use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::thread;
+use std::time::{Duration, Instant};
 
-/// What is really captured: `cfg` with the game's own settings on top, lowered
-/// to what this GPU can do. Compare these, never the plain settings.
-pub(super) fn effective_config(cfg: &AppConfig, game: Option<&str>, hw: &HardwareInfo) -> AppConfig {
-    let mut live = cfg.for_game(game);
-    sanitize_config_for_hardware(&mut live, hw);
+use rewarp::capture::{detect_hardware, probe_encode_budget, HardwareInfo};
+use rewarp::config::{AppConfig, EncoderPreference, FrameRate, Resolution, VideoCodec};
+use rewarp::log;
+use rewarp::recorder::RecordingSpooler;
+
+use super::core::{hold, Core, DaemonCore};
+use super::lifecycle::{catching, sleep_unless_stopped, Claim};
+
+const NVIDIA: u32 = 0x10DE;
+const AMD: u32 = 0x1002;
+const INTEL: u32 = 0x8086;
+
+/// Asks the capture loop to let go of the encoder.
+pub(super) static PROBE_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// The capture loop's answer that it has.
+pub(super) static PROBE_CAPTURE_IDLE: AtomicBool = AtomicBool::new(false);
+
+const CAPTURE_LETS_GO_WITHIN: Duration = Duration::from_millis(1500);
+
+/// Whether the last measurement found H.264 good for 120 fps, until it is
+/// applied. The measured settings themselves do not reach
+/// `apply_encode_budget`, so this carries the answer over.
+static MEASURED_H264_120FPS: Mutex<Option<bool>> = Mutex::new(None);
+
+/// The settings to capture `game` with, limited to the hardware.
+pub(super) fn effective_config(
+    config: &AppConfig,
+    game: Option<&str>,
+    hardware: &HardwareInfo,
+) -> AppConfig {
+    let mut live = config.for_game(game);
+    limit(&mut live, hardware);
     live
 }
 
+/// Limits the user's own settings, which are then saved. A card without any
+/// encoder is left out: more likely its driver was not ready yet, and the
+/// user's choice must survive that. `effective_config` still limits what is
+/// really captured.
+pub(super) fn sanitize_config_for_hardware(config: &mut AppConfig, hardware: &HardwareInfo) {
+    if has_encoder(hardware) {
+        limit(config, hardware);
+    }
+}
+
+fn has_encoder(hardware: &HardwareInfo) -> bool {
+    hardware.supports_h264 || hardware.supports_hevc || hardware.supports_av1
+}
+
+fn limit(config: &mut AppConfig, hardware: &HardwareInfo) {
+    let maker = match config.encoder_preference {
+        EncoderPreference::Auto => None,
+        EncoderPreference::Nvenc => Some(NVIDIA),
+        EncoderPreference::Amf => Some(AMD),
+        EncoderPreference::Qsv => Some(INTEL),
+    };
+    if maker.is_some_and(|maker| maker != hardware.vendor_id) {
+        config.encoder_preference = EncoderPreference::Auto;
+    }
+
+    let can_encode = match config.codec {
+        VideoCodec::H264 => hardware.supports_h264,
+        VideoCodec::Hevc => hardware.supports_hevc,
+        VideoCodec::Av1 => hardware.supports_av1,
+    };
+    if !can_encode {
+        config.codec = if hardware.supports_hevc { VideoCodec::Hevc } else { VideoCodec::H264 };
+    }
+
+    if !has_encoder(hardware) {
+        // The processor has to do it, next to a game.
+        if !matches!(config.resolution, Resolution::P720 | Resolution::P1080) {
+            config.resolution = Resolution::P1080;
+        }
+        if config.fps == FrameRate::Fps120 {
+            config.fps = FrameRate::Fps60;
+        }
+    }
+    config.downgrade_to_encode_budget(hardware.encode_budget_pixels_per_sec);
+}
+
+/// Whether both settings give the same video.
 pub(super) fn same_stream(a: &AppConfig, b: &AppConfig) -> bool {
-    a.resolution == b.resolution && a.fps == b.fps && a.codec == b.codec
+    (a.resolution, a.fps, a.codec) == (b.resolution, b.fps, b.codec)
 }
 
-/// How much memory the replay buffer may take for what is really captured.
-pub(super) fn replay_budget(cfg: &AppConfig, dims: (u32, u32)) -> usize {
-    let source = if dims.0 > 0 && dims.1 > 0 { dims } else { (1920, 1080) };
-    cfg.ring_buffer_budget_bytes_for(source)
+/// Memory for the replay buffer at the size of the video, (0, 0) while that
+/// is unknown.
+pub(super) fn replay_budget(config: &AppConfig, dims: (u32, u32)) -> usize {
+    let known = dims.0 > 0 && dims.1 > 0;
+    config.ring_buffer_budget_bytes_for(if known { dims } else { (1920, 1080) })
 }
 
-pub(super) fn sanitize_config_for_hardware(cfg: &mut AppConfig, hw: &HardwareInfo) {
-    if !hw.is_encoder_supported(cfg.encoder_preference) {
-        cfg.encoder_preference = EncoderPreference::Auto;
-    }
-    if !hw.is_codec_supported(cfg.codec) {
-        cfg.codec = if hw.supports_hevc {
-            VideoCodec::Hevc
-        } else {
-            VideoCodec::H264
-        };
-    }
-    if !hw.supports_h264 && !hw.supports_hevc && !hw.supports_av1 {
-        // No video encoder on the card: the processor encodes, next to the
-        // game. More than 1080p at 60 fps would cost the game frames.
-        if !matches!(cfg.resolution, rewarp::config::Resolution::P720 | rewarp::config::Resolution::P1080) {
-            cfg.resolution = rewarp::config::Resolution::P1080;
-        }
-        if cfg.fps == rewarp::config::FrameRate::Fps120 {
-            cfg.fps = rewarp::config::FrameRate::Fps60;
-        }
-    }
-    cfg.downgrade_to_encode_budget(hw.encode_budget_pixels_per_sec);
-}
-
-pub(super) static PROBE_ACTIVE: AtomicBool = AtomicBool::new(false);
-pub(super) static PROBE_CAPTURE_IDLE: AtomicBool = AtomicBool::new(false);
-
-pub(super) struct ProbePauseGuard;
-
-impl Drop for ProbePauseGuard {
-    fn drop(&mut self) {
-        PROBE_ACTIVE.store(false, Ordering::Release);
-    }
-}
-
+/// Measures how much the encoder can take and notes it in copies of the
+/// hardware and settings. Capture pauses for some seconds, so never call this
+/// under a lock. False when nothing could be measured.
 pub(super) fn pause_capture_and_probe(hardware: &mut HardwareInfo, config: &mut AppConfig) -> bool {
-    PROBE_ACTIVE.store(true, Ordering::Release);
-    let _guard = ProbePauseGuard;
-    let deadline = Instant::now() + Duration::from_millis(1500);
-    while !PROBE_CAPTURE_IDLE.load(Ordering::Acquire) && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(20));
-    }
-    measure_encode_budget(hardware, config)
+    Claim::take(&PROBE_ACTIVE).is_some_and(|claim| measure(&claim, hardware, config))
 }
 
-pub(super) fn apply_cached_encode_budget(hardware: &mut HardwareInfo, config: &mut AppConfig) {
-    if config.encode_budget_pixels_per_sec > 0 && config.encode_budget_gpu == hardware.gpu_name {
-        hardware.encode_budget_pixels_per_sec = config.encode_budget_pixels_per_sec;
+/// The capture stays paused for as long as the claim lives.
+fn measure(_paused: &Claim, hardware: &mut HardwareInfo, config: &mut AppConfig) -> bool {
+    let give_up = Instant::now() + CAPTURE_LETS_GO_WITHIN;
+    while !PROBE_CAPTURE_IDLE.load(Ordering::Acquire) && Instant::now() < give_up {
+        thread::sleep(Duration::from_millis(10));
     }
-}
-
-pub(super) fn measure_encode_budget(hardware: &mut HardwareInfo, config: &mut AppConfig) -> bool {
-    let prev_budget = hardware.encode_budget_pixels_per_sec;
-    hardware.encode_budget_pixels_per_sec = 0;
-    let (measured, h264_120_ok) = rewarp::capture::probe_encode_budget(hardware);
-    if measured == 0 {
-        hardware.encode_budget_pixels_per_sec = prev_budget;
+    let (budget, h264_120fps) = probe_encode_budget(hardware);
+    if budget == 0 {
         return false;
     }
-    hardware.encode_budget_pixels_per_sec = measured;
-    config.encode_budget_pixels_per_sec = measured;
-    config.encode_budget_gpu = hardware.gpu_name.clone();
-    config.h264_120fps_ok = h264_120_ok;
+    hardware.encode_budget_pixels_per_sec = budget;
+    note_budget(config, hardware, h264_120fps);
+    *hold(&MEASURED_H264_120FPS) = Some(h264_120fps);
     true
 }
 
+fn note_budget(config: &mut AppConfig, hardware: &HardwareInfo, h264_120fps: bool) {
+    config.encode_budget_pixels_per_sec = hardware.encode_budget_pixels_per_sec;
+    config.encode_budget_gpu = hardware.gpu_name.clone();
+    config.h264_120fps_ok = h264_120fps;
+}
+
+/// Puts a measurement to use. A running recording goes on in the new format,
+/// so there is never one to hand back; the kept callers expect the type.
 pub(super) fn apply_encode_budget(
-    g: &mut DaemonCore,
+    core: &mut DaemonCore,
     hardware: HardwareInfo,
 ) -> Option<RecordingSpooler> {
-    let old_live = g.live_config();
-    g.hardware = hardware;
-    let mut new_cfg = g.config.clone();
-    new_cfg.encode_budget_pixels_per_sec = g.hardware.encode_budget_pixels_per_sec;
-    new_cfg.encode_budget_gpu = g.hardware.gpu_name.clone();
-    let hw = g.hardware.clone();
-    sanitize_config_for_hardware(&mut new_cfg, &hw);
-    let stream_changed = !same_stream(&old_live, &effective_config(&new_cfg, g.profile_game.as_deref(), &hw));
-    let stop_rec = if stream_changed && g.recording_active.load(Ordering::Relaxed) {
-        stop_recording_locked(g)
-    } else {
-        None
-    };
-    if let Ok(mut sink) = g.packet_sink.lock() {
-        sink.keep_replay = new_cfg.replay_on;
-        let live = effective_config(&new_cfg, g.profile_game.as_deref(), &hw);
-        sink.ring_buffer.set_budget(live.total_replay_window_secs(), replay_budget(&live, g.capture_dims));
-        sink.sync_stats();
+    let before = core.config.clone();
+    let h264_120fps = hold(&MEASURED_H264_120FPS).take().unwrap_or(before.h264_120fps_ok);
+    note_budget(&mut core.config, &hardware, h264_120fps);
+    core.hardware = hardware;
+    sanitize_config_for_hardware(&mut core.config, &core.hardware);
+    core.fit_buffer();
+    core.save_settings();
+
+    let mut event = format!("Encoder capacity: ~{} Mpix/s", core.hardware.encode_budget_pixels_per_sec / 1_000_000);
+    if !same_stream(&before, &core.config) {
+        let (size, fps) = (core.config.resolution.label(), core.config.fps.compact_label());
+        event += &format!(" — switched to {size} {fps}");
     }
-    rewarp::audio::set_sounds(&new_cfg);
-    g.config = new_cfg;
-    let _ = g.config.save_to_dir(&AppConfig::app_data_dir());
-    let budget = g.hardware.encode_budget_pixels_per_sec as f64 / 1_000_000.0;
-    g.push_event(if stream_changed {
-        format!(
-            "Encoder capacity: ~{budget:.0} Mpix/s — switched to {} {}",
-            g.config.resolution.label(),
-            g.config.fps.compact_label()
-        )
-    } else {
-        format!("Encoder capacity: ~{budget:.0} Mpix/s")
-    });
-    stop_rec
+    core.push_event(event);
+    None
+}
+
+const FIRST_LOOK_AFTER: Duration = Duration::from_secs(2);
+const DRIVER_RETRIES_SECS: [u64; 4] = [5, 10, 20, 40];
+
+/// Measures the encoder once if that was never done for this card. Waits for
+/// a running or starting recording, since measuring pauses the capture.
+pub(super) fn measure_on_first_start(core: &Core, stop: &AtomicBool) {
+    if !sleep_unless_stopped(stop, FIRST_LOOK_AFTER) {
+        return;
+    }
+    wait_for_the_driver(core, stop);
+    let (claim, mut hardware, mut config) = loop {
+        {
+            let c = hold(core);
+            if c.hardware.encode_budget_pixels_per_sec > 0 {
+                return;
+            }
+            // Claimed under the lock, so that no recording starts between the
+            // check and the claim. One that starts later gets its first
+            // picture when the measurement is over.
+            let claim = if c.recording_wanted() { None } else { Claim::take(&PROBE_ACTIVE) };
+            if let Some(claim) = claim {
+                break (claim, c.hardware.clone(), c.config.clone());
+            }
+        }
+        if !sleep_unless_stopped(stop, Duration::from_millis(500)) {
+            return;
+        }
+    };
+    let measured = catching(|| Ok(measure(&claim, &mut hardware, &mut config)));
+    drop(claim);
+    match measured {
+        Ok(true) => {
+            apply_encode_budget(&mut hold(core), hardware);
+        }
+        Ok(false) => log::info("hardware", "the encoder could not be measured now"),
+        Err(e) => log::error("hardware", &format!("measuring the encoder: {e}")),
+    }
+}
+
+/// At sign-in the recorder can be faster than the graphics driver. Looks
+/// again a few times when no encoder was found.
+fn wait_for_the_driver(core: &Core, stop: &AtomicBool) {
+    for secs in DRIVER_RETRIES_SECS {
+        let ready = has_encoder(&hold(core).hardware);
+        if ready || !sleep_unless_stopped(stop, Duration::from_secs(secs)) {
+            return;
+        }
+        let mut found = detect_hardware();
+        if has_encoder(&found) {
+            log::info("hardware", &format!("{} is ready now", found.gpu_name));
+            let mut c = hold(core);
+            if c.config.encode_budget_gpu == found.gpu_name {
+                found.encode_budget_pixels_per_sec = c.config.encode_budget_pixels_per_sec;
+            }
+            c.hardware = found;
+            c.fit_buffer();
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::{one_at_a_time, TestCore};
+    use super::*;
+    use rewarp::config::{ClipLength, RateControl};
+
+    fn card() -> HardwareInfo {
+        HardwareInfo {
+            supports_h264: true,
+            supports_hevc: true,
+            vendor_id: NVIDIA,
+            ..Default::default()
+        }
+    }
+
+    fn config(resolution: Resolution, fps: FrameRate, codec: VideoCodec) -> AppConfig {
+        AppConfig { resolution, fps, codec, ..AppConfig::default() }
+    }
+
+    #[test]
+    fn an_encoder_of_another_maker_becomes_auto() {
+        let mut mine = AppConfig { encoder_preference: EncoderPreference::Nvenc, ..AppConfig::default() };
+        sanitize_config_for_hardware(&mut mine, &card());
+        assert_eq!(mine.encoder_preference, EncoderPreference::Nvenc);
+        mine.encoder_preference = EncoderPreference::Amf;
+        sanitize_config_for_hardware(&mut mine, &card());
+        assert_eq!(mine.encoder_preference, EncoderPreference::Auto);
+    }
+
+    #[test]
+    fn a_format_the_card_lacks_is_replaced() {
+        let mut av1 = config(Resolution::P1080, FrameRate::Fps60, VideoCodec::Av1);
+        sanitize_config_for_hardware(&mut av1, &card());
+        assert_eq!(av1.codec, VideoCodec::Hevc);
+        sanitize_config_for_hardware(&mut av1, &HardwareInfo { supports_hevc: false, ..card() });
+        assert_eq!(av1.codec, VideoCodec::H264);
+    }
+
+    #[test]
+    fn without_an_encoder_only_the_capture_is_limited() {
+        let none = HardwareInfo { supports_h264: false, supports_hevc: false, ..card() };
+        let chosen = config(Resolution::K4, FrameRate::Fps120, VideoCodec::Hevc);
+        let live = effective_config(&chosen, None, &none);
+        assert!(same_stream(&live, &config(Resolution::P1080, FrameRate::Fps60, VideoCodec::H264)));
+        let small = config(Resolution::P720, FrameRate::Fps30, VideoCodec::H264);
+        assert!(same_stream(&effective_config(&small, None, &none), &small));
+
+        let mut saved = chosen.clone();
+        sanitize_config_for_hardware(&mut saved, &none);
+        assert_eq!(saved, chosen);
+    }
+
+    #[test]
+    fn the_buffer_follows_the_real_size() {
+        // Only constant quality depends on the size, and a short clip stays
+        // below the ceiling on every PC.
+        let config = AppConfig {
+            resolution: Resolution::Native,
+            rate_control: RateControl::Cqp,
+            clip_length: ClipLength::Sec30,
+            ..AppConfig::default()
+        };
+        assert_eq!(replay_budget(&config, (0, 0)), replay_budget(&config, (1920, 1080)));
+        assert!(replay_budget(&config, (3840, 2160)) > replay_budget(&config, (0, 0)));
+    }
+
+    #[test]
+    fn a_measurement_reaches_the_settings() {
+        let _turn = one_at_a_time();
+        let core = TestCore::new();
+        let mut hardware = core.hold().hardware.clone();
+        hardware.encode_budget_pixels_per_sec = 500_000_000;
+        *hold(&MEASURED_H264_120FPS) = Some(true);
+
+        assert!(apply_encode_budget(&mut core.hold(), hardware).is_none());
+        let c = core.hold();
+        assert_eq!(c.config.encode_budget_pixels_per_sec, 500_000_000);
+        assert_eq!(c.config.encode_budget_gpu, c.hardware.gpu_name);
+        assert!(c.config.h264_120fps_ok);
+        drop(c);
+        assert_eq!(core.events()[0], "Encoder capacity: ~500 Mpix/s");
+    }
+
+    #[test]
+    fn a_weak_card_lowers_the_settings_and_says_so() {
+        let _turn = one_at_a_time();
+        let core = TestCore::new();
+        let weak = HardwareInfo { encode_budget_pixels_per_sec: 130_000_000, ..core.hold().hardware.clone() };
+        core.hold().config.resolution = Resolution::P1440;
+        core.hold().recording_active.store(true, Ordering::Release);
+        assert!(apply_encode_budget(&mut core.hold(), weak).is_none());
+        assert!(core.hold().is_recording());
+        assert_eq!(
+            core.events()[0],
+            "Encoder capacity: ~130 Mpix/s — switched to 1080p 60fps"
+        );
+    }
 }

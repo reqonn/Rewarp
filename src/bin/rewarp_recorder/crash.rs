@@ -10,6 +10,10 @@ use super::*;
 /// One that crashes sooner would most likely do so again and again.
 const RAN_LONG_ENOUGH: Duration = Duration::from_secs(60);
 
+/// Set once the recorder ends anyway: a crash on the way out is no reason to
+/// start again.
+pub(super) static ENDING: AtomicBool = AtomicBool::new(false);
+
 static PROGRAM: OnceLock<(PathBuf, Instant)> = OnceLock::new();
 
 #[link(name = "kernel32")]
@@ -34,7 +38,8 @@ unsafe extern "system" fn crashed(what: *const *const u32) -> i32 {
         return END;
     }
     if let Some((exe, started)) = PROGRAM.get() {
-        let again = started.elapsed() >= RAN_LONG_ENOUGH;
+        let ending = ENDING.load(Ordering::Acquire);
+        let again = !ending && started.elapsed() >= RAN_LONG_ENOUGH;
         if again {
             // Waits for this one to be gone.
             const NO_WINDOW: u32 = 0x0800_0000;
@@ -43,7 +48,11 @@ unsafe extern "system" fn crashed(what: *const *const u32) -> i32 {
         let code = if what.is_null() || (*what).is_null() { 0 } else { **what };
         // Last, and on another thread: the log may be in use by the one that crashed.
         let note = thread::spawn(move || {
-            let then = if again { "starting again" } else { "too soon after starting to try again" };
+            let then = match (again, ending) {
+                (true, _) => "starting again",
+                (_, true) => "it was closing",
+                _ => "too soon after starting to try again",
+            };
             rewarp::log::error("daemon", &format!("CRASH {code:#010x}; {then}"));
         });
         let end = Instant::now() + Duration::from_millis(300);

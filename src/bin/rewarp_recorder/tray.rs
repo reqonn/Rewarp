@@ -1,130 +1,314 @@
-//! The tray icon and its menu, and the hidden window that Windows sends the
-//! hotkeys and tray clicks to.
+//! The hidden window with the tray icon. It also receives the hotkeys, so
+//! nothing here may wait: slow actions get a thread.
 
-use super::*;
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread;
 
-pub(super) const WM_TRAY_ICON: u32 = WM_APP + 1;
+use rewarp::app_icon::render_icon_rgba;
+use rewarp::log;
+use rewarp::win_ffi::{create_hicon_from_rgba, destroy_hicon, to_wide_null};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Shell::{
+    ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
+    NOTIFYICONDATAW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    GetMessageW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
+    TranslateMessage, HICON, IDI_APPLICATION, MSG, MSGFLT_ALLOW, SW_SHOWNORMAL, WINDOW_EX_STYLE,
+    WM_APP, WM_CLOSE, WM_DESTROY, WM_DRAWITEM, WM_HOTKEY, WM_INPUT, WM_LBUTTONUP, WM_MEASUREITEM,
+    WM_MOUSEMOVE, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
+};
+
+use super::core::{hold, Core, DaemonCore};
+use super::hotkeys::{self, WM_REBIND_HOTKEYS, WM_RETRY_HOTKEYS};
+use super::menu::{self, Action};
+use super::recording::toggle_recording;
+use super::saving::trigger_save_clip;
+use super::window;
+
+const WM_TRAY_ICON: u32 = WM_APP + 1;
 pub(super) const TRAY_ICON_ID: u32 = 1;
-pub(super) static TASKBAR_CREATED_MSG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+const ICON_SIZE: u32 = 64;
 
-pub(super) unsafe fn build_tray_nid(
-    hwnd: HWND,
-    hicon: windows::Win32::UI::WindowsAndMessaging::HICON,
-) -> NOTIFYICONDATAW {
-    let mut nid = NOTIFYICONDATAW {
-        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+/// For the window procedure, which gets no data of ours.
+pub(super) static TRAY_CORE: OnceLock<Arc<Mutex<DaemonCore>>> = OnceLock::new();
+
+/// The tray window, 0 while there is none.
+static WINDOW: AtomicIsize = AtomicIsize::new(0);
+/// The drawn icon, 0 when Windows' own is used.
+static ICON: AtomicIsize = AtomicIsize::new(0);
+/// What Explorer broadcasts after it was started again.
+static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+
+fn tray_window() -> Option<HWND> {
+    match WINDOW.load(Ordering::Acquire) {
+        0 => None,
+        hwnd => Some(HWND(hwnd as *mut _)),
+    }
+}
+
+pub(super) fn post(message: u32) {
+    if let Some(hwnd) = tray_window() {
+        // SAFETY: posting to a window that is gone only gives an error.
+        if let Err(e) = unsafe { PostMessageW(hwnd, message, WPARAM(0), LPARAM(0)) } {
+            log::warn("tray", &format!("message {message} not posted: {e}"));
+        }
+    }
+}
+
+/// Shows the tray icon and handles messages until something ends the
+/// recorder.
+pub(super) fn run(core: &Core) -> Result<(), String> {
+    let _ = TRAY_CORE.set(core.clone());
+    let hwnd = create_window().map_err(|e| format!("the tray window: {e}"))?;
+    WINDOW.store(hwnd.0 as isize, Ordering::Release);
+    let config = hold(core).config.clone();
+    // SAFETY: the window is ours and belongs to this thread, as do its
+    // hotkeys and messages.
+    unsafe {
+        hotkeys::register_all_hotkeys(hwnd, &config);
+        hotkeys::register_raw_keyboard_input(hwnd);
+    }
+    if let Some(icon) = create_hicon_from_rgba(&render_icon_rgba(ICON_SIZE), ICON_SIZE, ICON_SIZE) {
+        ICON.store(icon.0 as isize, Ordering::Release);
+    }
+    add_icon(hwnd);
+    // A shutdown asked for before the window was there could not be posted.
+    if !hold(core).shutting_down {
+        run_messages();
+    }
+
+    // The window must not take what follows for a request to end.
+    WINDOW.store(0, Ordering::Release);
+    // SAFETY: as above.
+    unsafe {
+        hotkeys::unregister_all_hotkeys(hwnd);
+        let _ = Shell_NotifyIconW(NIM_DELETE, &icon_data(hwnd));
+        let _ = DestroyWindow(hwnd);
+    }
+    let icon = ICON.swap(0, Ordering::AcqRel);
+    if icon != 0 {
+        destroy_hicon(HICON(icon as *mut _));
+    }
+    Ok(())
+}
+
+fn create_window() -> windows::core::Result<HWND> {
+    let class = w!("RewarpTrayHostWnd");
+    // SAFETY: the strings are constant, the window procedure lives as long as
+    // the program, and the window is used on this thread.
+    unsafe {
+        let instance = HINSTANCE::from(GetModuleHandleW(None)?);
+        let description = WNDCLASSW {
+            lpfnWndProc: Some(on_message),
+            hInstance: instance,
+            lpszClassName: class,
+            ..Default::default()
+        };
+        // Fails if the class is there already, which is fine.
+        RegisterClassW(&description);
+        let title = w!("Rewarp Recorder");
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            class,
+            title,
+            WS_OVERLAPPED,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            instance,
+            None,
+        )?;
+        let restarted = RegisterWindowMessageW(w!("TaskbarCreated"));
+        TASKBAR_CREATED.store(restarted, Ordering::Release);
+        // Explorer does not run as admin, so its message would not get through.
+        let _ = ChangeWindowMessageFilterEx(hwnd, restarted, MSGFLT_ALLOW, None);
+        Ok(hwnd)
+    }
+}
+
+fn run_messages() {
+    let mut message = MSG::default();
+    // SAFETY: `message` outlives the calls. The result is -1 on an error,
+    // which would repeat for ever.
+    unsafe {
+        while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+}
+
+fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
+    let icon = match ICON.load(Ordering::Acquire) {
+        // SAFETY: loads an icon that is part of Windows.
+        0 => unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap_or_default(),
+        icon => HICON(icon as *mut _),
+    };
+    let mut data = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,
         uID: TRAY_ICON_ID,
         uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
         uCallbackMessage: WM_TRAY_ICON,
-        hIcon: hicon,
+        hIcon: icon,
         ..Default::default()
     };
-    let tip = "Rewarp";
-    for (i, ch) in tip.encode_utf16().take(127).enumerate() {
-        nid.szTip[i] = ch;
-    }
-    nid
+    let tip = to_wide_null("Rewarp");
+    data.szTip[..tip.len()].copy_from_slice(&tip);
+    data
 }
 
-pub(super) static TRAY_CORE: OnceLock<Arc<Mutex<DaemonCore>>> = OnceLock::new();
-pub(super) static TRAY_STOP: OnceLock<Arc<AtomicBool>> = OnceLock::new();
-pub(super) static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
-pub(super) static TRAY_HICON: AtomicIsize = AtomicIsize::new(0);
+fn add_icon(hwnd: HWND) {
+    // SAFETY: the data is complete and says its size.
+    if !unsafe { Shell_NotifyIconW(NIM_ADD, &icon_data(hwnd)) }.as_bool() {
+        // Explorer is not up yet; it says so when it is.
+        log::warn("tray", "the tray icon could not be added");
+    }
+}
 
-pub(super) unsafe extern "system" fn tray_wnd_proc(
+unsafe extern "system" fn on_message(
     hwnd: HWND,
-    msg: u32,
+    message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if msg == WM_TRAY_ICON {
-        let mouse_msg = lparam.0 as u32;
-        if mouse_msg == WM_LBUTTONUP {
-            window::open();
-            return LRESULT(0);
-        } else if mouse_msg == WM_MOUSEMOVE {
-            window::get_ready();
-            return LRESULT(0);
-        } else if mouse_msg == WM_RBUTTONUP {
-            open_menu(hwnd);
-            return LRESULT(0);
-        }
-    }
-    if msg == WM_MEASUREITEM {
-        menu::measure(lparam);
-        return LRESULT(1);
-    } else if msg == WM_DRAWITEM {
-        menu::draw(lparam);
-        return LRESULT(1);
-    }
-    let taskbar_msg = TASKBAR_CREATED_MSG.load(Ordering::Acquire);
-    if taskbar_msg != 0 && msg == taskbar_msg {
-        let raw = TRAY_HICON.load(Ordering::Acquire);
-        let hicon = if raw != 0 {
-            windows::Win32::UI::WindowsAndMessaging::HICON(raw as *mut _)
-        } else {
-            LoadIconW(None, IDI_APPLICATION).unwrap_or_default()
-        };
-        let nid = build_tray_nid(hwnd, hicon);
-        let _ = Shell_NotifyIconW(NIM_ADD, &nid);
-        return LRESULT(0);
-    } else if msg == WM_HOTKEY {
-        hotkey_message(wparam.0 as i32);
-        return LRESULT(0);
-    } else if msg == WM_INPUT {
-        handle_raw_input(lparam);
-        return DefWindowProcW(hwnd, msg, wparam, lparam);
-    } else if msg == WM_REBIND_HOTKEYS || msg == WM_RETRY_HOTKEYS {
-        if let Some(core) = TRAY_CORE.get() {
-            let cfg = core.lock().ok().map(|g| g.config.clone());
-            if let Some(cfg) = cfg {
-                if msg == WM_RETRY_HOTKEYS {
-                    retry_taken_hotkeys(hwnd, &cfg);
-                } else {
-                    register_all_hotkeys(hwnd, &cfg);
+    let core = TRAY_CORE.get();
+    // SAFETY: Windows calls this on the window's own thread with the
+    // parameters that belong to each message; they are passed on unchanged.
+    unsafe {
+        match message {
+            WM_TRAY_ICON => match lparam.0 as u32 {
+                WM_LBUTTONUP => window::open(),
+                WM_MOUSEMOVE => window::get_ready(),
+                WM_RBUTTONUP => {
+                    if let Some(core) = core {
+                        show_menu(hwnd, core);
+                    }
+                }
+                _ => {}
+            },
+            WM_MEASUREITEM => {
+                menu::measure(lparam);
+                return LRESULT(1);
+            }
+            WM_DRAWITEM => {
+                menu::draw(lparam);
+                return LRESULT(1);
+            }
+            WM_HOTKEY => hotkeys::hotkey_message(wparam.0 as i32),
+            WM_INPUT => {
+                hotkeys::handle_raw_input(lparam);
+                return DefWindowProcW(hwnd, message, wparam, lparam);
+            }
+            WM_REBIND_HOTKEYS | WM_RETRY_HOTKEYS => {
+                if let Some(core) = core {
+                    let config = hold(core).config.clone();
+                    if message == WM_REBIND_HOTKEYS {
+                        hotkeys::register_all_hotkeys(hwnd, &config);
+                    } else {
+                        hotkeys::retry_taken_hotkeys(hwnd, &config);
+                    }
                 }
             }
+            WM_CLOSE | WM_DESTROY => {
+                // Not when the recorder destroys the window itself at the end.
+                if tray_window().is_some() {
+                    let name = if message == WM_CLOSE { "WM_CLOSE" } else { "WM_DESTROY" };
+                    log::info("daemon", &format!("exit: tray window got {name}"));
+                    PostQuitMessage(0);
+                }
+            }
+            _ if message != 0 && message == TASKBAR_CREATED.load(Ordering::Acquire) => {
+                add_icon(hwnd);
+            }
+            _ => return DefWindowProcW(hwnd, message, wparam, lparam),
         }
-        return LRESULT(0);
-    } else if msg == WM_CLOSE || msg == WM_DESTROY {
-        rewarp::log::info("daemon", &format!("exit: tray window got {}", if msg == WM_CLOSE { "WM_CLOSE" } else { "WM_DESTROY" }));
-        PostQuitMessage(0);
-        return LRESULT(0);
     }
-    DefWindowProcW(hwnd, msg, wparam, lparam)
+    LRESULT(0)
 }
 
-unsafe fn open_menu(hwnd: HWND) {
-    let Some(core) = TRAY_CORE.get() else { return };
-    let Some(status) = core.lock().ok().map(|g| menu::Status::of(&g)) else { return };
-    let Some(chosen) = menu::show(hwnd, &status) else { return };
-    match chosen {
-        menu::Action::Open => window::open(),
-        menu::Action::Folder => {
-            if let Some(folder) = core.lock().ok().map(|g| g.config.clips_folder.clone()) {
-                let _ = std::process::Command::new("explorer.exe").arg(folder).spawn();
-            }
-        }
-        // These take a moment, and hotkeys come in on this thread.
-        menu::Action::SaveClip => drop(thread::spawn(move || {
+/// # Safety
+/// Must run on the thread of `hwnd`.
+unsafe fn show_menu(hwnd: HWND, core: &Core) {
+    let status = menu::Status::of(&hold(core));
+    // SAFETY: promised by the caller.
+    let Some(action) = (unsafe { menu::show(hwnd, &status) }) else { return };
+    match action {
+        Action::Open => window::open(),
+        Action::Folder => on_thread(core, open_clips_folder),
+        Action::SaveClip => on_thread(core, |core| {
             if let Err(e) = trigger_save_clip(core) {
-                let _ = core.lock().map(|mut g| g.push_event(format!("Clip not saved: {e}")));
+                hold(core).push_event(format!("Clip not saved: {e}"));
             }
-        })),
-        menu::Action::Record => drop(thread::spawn(move || toggle_recording(core))),
-        menu::Action::Replay => {
-            if let Ok(mut g) = core.lock() {
-                g.set_replay(!status.replay);
+        }),
+        Action::Record => on_thread(core, |core| {
+            // A failed start is an event already.
+            if let Err(e) = toggle_recording(core) {
+                log::warn("tray", &format!("recording not toggled: {e}"));
             }
+        }),
+        Action::Replay => {
+            let on = !status.replay;
+            on_thread(core, move |core| hold(core).set_replay(on));
         }
-        menu::Action::Quit => {
-            rewarp::log::info("daemon", "exit: Quit chosen from the tray menu");
+        Action::Quit => {
+            log::info("daemon", "exit: Quit chosen from the tray menu");
             window::quit();
-            if let Some(stop) = TRAY_STOP.get() {
-                stop.store(true, Ordering::Release);
-            }
-            PostQuitMessage(0);
+            // SAFETY: ends the message loop of this thread.
+            unsafe { PostQuitMessage(0) };
         }
+    }
+}
+
+fn on_thread(core: &Core, action: impl FnOnce(&Core) + Send + 'static) {
+    let shared = core.clone();
+    let spawned =
+        thread::Builder::new().name("tray action".into()).spawn(move || action(&shared));
+    if let Err(e) = spawned {
+        log::error("tray", &format!("no thread for the menu: {e}"));
+    }
+}
+
+fn open_clips_folder(core: &Core) {
+    let folder = hold(core).config.clips_folder.clone();
+    // Explorer opens Documents when the folder does not exist.
+    let _ = std::fs::create_dir_all(&folder);
+    let folder = to_wide_null(&folder);
+    // SAFETY: the strings end with 0 and outlive the call.
+    unsafe {
+        ShellExecuteW(
+            None,
+            w!("explore"),
+            PCWSTR(folder.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn posting_without_a_window_does_nothing() {
+        assert!(tray_window().is_none());
+        post(WM_CLOSE);
+    }
+
+    #[test]
+    fn the_icon_has_its_tooltip() {
+        let data = icon_data(HWND::default());
+        assert_eq!(String::from_utf16_lossy(&data.szTip[..7]), "Rewarp\0");
+        assert_eq!((data.uID, data.uCallbackMessage), (TRAY_ICON_ID, WM_APP + 1));
     }
 }

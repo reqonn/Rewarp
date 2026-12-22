@@ -1,5 +1,17 @@
-//! What the window (`rewarp.exe`) and the recorder (`rewarp-recorder.exe`) say
-//! to each other. The pipe itself is in `pipe`.
+//! What the window, the installer and the recorder say to each other over the
+//! named pipe: one line of JSON each way.
+//!
+//! The installer may be older or newer than the recorder it talks to, so
+//! `GetSnapshot` and `ShutdownDaemon` must keep their exact wire form.
+
+mod pipe;
+mod start;
+
+#[cfg(test)]
+mod live;
+
+pub use pipe::run_pipe_server;
+pub use start::{ensure_daemon_running, is_recorder_running};
 
 use std::time::Duration;
 
@@ -9,39 +21,35 @@ use crate::capture::HardwareInfo;
 use crate::config::AppConfig;
 use crate::library::{ClipRecord, ExternalClipSource};
 
-#[cfg(test)]
-mod live;
-mod pipe;
-mod start;
-
-pub use pipe::run_pipe_server;
-pub use start::{ensure_daemon_running, is_recorder_running};
-
-/// The program that records, without a window.
 pub const RECORDER_EXE: &str = "rewarp-recorder.exe";
 
-/// The pipe the recorder listens on.
+const LIVE_PIPE: &str = r"\\.\pipe\RewarpCaptureDaemonPipe";
+const DEV_PIPE: &str = r"\\.\pipe\RewarpCaptureDaemonPipe-Dev";
+
+/// The pipe of the installed recorder, or a separate one for a scripted run
+/// so that it never talks to the user's own recorder.
 pub fn pipe_name() -> &'static str {
     if crate::scripted::alone() {
-        r"\\.\pipe\RewarpTestRecorder"
+        DEV_PIPE
     } else {
-        r"\\.\pipe\RewarpCaptureDaemonPipe"
+        LIVE_PIPE
     }
 }
 
+/// A line in the window's event list.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DaemonEvent {
     pub message: String,
     pub unix_secs: i64,
 }
 
+/// Everything the window shows about the recorder.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DaemonSnapshot {
-    /// Version of the clip and Trash lists; bumps whenever either changes.
+    /// Goes up whenever the clip lists change.
     #[serde(default)]
     pub clips_rev: u64,
-    /// True when `clips` and `trashed_clips` were left out (unchanged since
-    /// the version the UI asked about).
+    /// The lists were left out because the asker already has this version.
     #[serde(default)]
     pub clips_omitted: bool,
     pub config: AppConfig,
@@ -70,44 +78,52 @@ pub struct DaemonSnapshot {
     pub recording_active: bool,
     #[serde(default)]
     pub recording_elapsed_secs: u64,
-    /// Seconds left before a recording starts (0: no countdown running).
     #[serde(default)]
     pub recording_countdown: u32,
     #[serde(default)]
     pub recording_target_name: Option<String>,
     #[serde(default)]
     pub active_audio_apps: Vec<String>,
-    /// Clips in the Trash (deleted, kept for 30 days), newest deletion first.
     #[serde(default)]
     pub trashed_clips: Vec<ClipRecord>,
-    /// Hotkeys that another program already holds.
     #[serde(default)]
     pub taken_hotkeys: Vec<String>,
-    /// Full path of the most recent screenshot saved this session.
     #[serde(default)]
     pub last_screenshot_path: Option<String>,
-    /// Games that have a window open right now (display names, refreshed
-    /// every ~2 s by the daemon).
     #[serde(default)]
     pub running_games: Vec<String>,
-    /// Game pinned for capture; `None` follows the game in the foreground.
     #[serde(default)]
     pub preferred_game: Option<String>,
-    /// When the last automatic backup was written (unix seconds, 0 = never).
     #[serde(default)]
     pub last_backup_unix: i64,
-    /// Goes up with every backup, so the list in the settings is read again.
     #[serde(default)]
     pub backups_rev: u32,
 }
 
+/// The changes the clip editor wants made to a clip. Times are in seconds,
+/// audio tracks are counted from 0.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrimEdit {
+    pub id: i64,
+    pub start_secs: f32,
+    pub end_secs: f32,
+    pub overwrite: bool,
+    pub muted_audio_tracks: Vec<usize>,
+    pub cut_ranges: Vec<(f32, f32)>,
+    /// (track, from, to)
+    pub audio_mute_ranges: Vec<(usize, f32, f32)>,
+    /// (track, volume)
+    pub track_volumes: Vec<(usize, f32)>,
+}
+
+// `UpdateConfig` is far bigger than the rest, but a request lives only for the
+// moment between reading and answering it.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", content = "payload")]
 pub enum IpcRequest {
     GetSnapshot,
-    /// Like GetSnapshot, but the clip and Trash lists are left out when they
-    /// have not changed since `clips_rev` (the UI already has them).
+    /// The clip version the asker already has.
     GetSnapshotSince(u64),
     SetReplay(bool),
     SetMicEnabled(bool),
@@ -119,45 +135,43 @@ pub enum IpcRequest {
     SetCollection { id: i64, collection: Option<String> },
     DeleteClip { id: i64 },
     UndoDelete { id: i64 },
-    /// Permanently delete one clip that is in the Trash.
     DeleteForever { id: i64 },
-    /// Permanently delete everything in the Trash.
     EmptyTrash,
     TrimClip(TrimEdit),
-    /// A video the editor made from a clip: it joins the library. An empty
-    /// title means the clip is named after its source.
     AddEdited { path: String, source_id: i64, title: String },
-    /// Clips folder chosen by the UI (the picker runs in the UI so it is owned by its window).
     SetClipsFolder { path: String },
     ScanExternalClips,
     ReprobeEncoder,
     ImportExternalClips { folders: Vec<String>, move_files: bool },
-    /// Pin a game for capture even when another game is in front; `None`
-    /// goes back to following the foreground game.
     SetPreferredGame(Option<String>),
-    /// Write a library backup now (into the clips folder).
     BackupNow,
-    /// Restore names, folders and favourites from a backup file. With
-    /// `real_folders`, clips are also moved back into real folders.
     RestoreBackup { path: String, real_folders: bool },
     ShutdownDaemon,
 }
 
-/// The quick edit of the viewer.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TrimEdit {
-    pub id: i64,
-    pub start_secs: f32,
-    pub end_secs: f32,
-    /// Replace the clip instead of making a new one.
-    pub overwrite: bool,
-    pub muted_audio_tracks: Vec<usize>,
-    pub cut_ranges: Vec<(f32, f32)>,
-    pub audio_mute_ranges: Vec<(usize, f32, f32)>,
-    pub track_volumes: Vec<(usize, f32)>,
+impl IpcRequest {
+    /// True for requests that change nothing, so they may be asked again.
+    pub fn is_question(&self) -> bool {
+        matches!(self, Self::GetSnapshot | Self::GetSnapshotSince(_))
+    }
+
+    /// How long the asker waits before giving up.
+    fn patience(&self) -> Duration {
+        Duration::from_secs(match self {
+            Self::TrimClip(_) => 180,
+            Self::ImportExternalClips { .. }
+            | Self::ScanExternalClips
+            | Self::SetClipsFolder { .. }
+            | Self::RestoreBackup { .. }
+            | Self::AddEdited { .. }
+            | Self::EmptyTrash => 60,
+            Self::ReprobeEncoder | Self::UpdateConfig(_) | Self::BackupNow => 15,
+            _ => 3,
+        })
+    }
 }
 
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct IpcResponse {
     pub ok: bool,
     pub message: Option<String>,
@@ -180,43 +194,70 @@ impl IpcResponse {
     }
 }
 
-impl IpcRequest {
-    /// Asks for the state, and changes nothing.
-    pub fn is_question(&self) -> bool {
-        matches!(self, Self::GetSnapshot | Self::GetSnapshotSince(_))
-    }
-
-    /// How long the answer may take. Longer than it ever should: giving up
-    /// means the recorder counts as gone.
-    fn patience(&self) -> Duration {
-        Duration::from_secs(match self {
-            Self::TrimClip(_) => 180,
-            // These look through folders that can be large, or copy files.
-            Self::ImportExternalClips { .. }
-            | Self::ScanExternalClips
-            | Self::SetClipsFolder { .. }
-            | Self::RestoreBackup { .. }
-            | Self::AddEdited { .. }
-            | Self::EmptyTrash => 60,
-            Self::ReprobeEncoder | Self::UpdateConfig(_) | Self::BackupNow => 15,
-            _ => 3,
-        })
-    }
-}
-
-/// Asks the recorder something and waits for the answer.
 pub fn send_request(request: &IpcRequest) -> Result<IpcResponse, String> {
     pipe::ask(pipe_name(), request, request.patience())
 }
 
-/// The same, for the recorder of when this app was called Rewind.
+/// Talks to a recorder from before the app was renamed.
 pub fn send_request_to_old(request: &IpcRequest) -> Result<IpcResponse, String> {
     pipe::ask(crate::old_name::PIPE_NAME, request, request.patience())
 }
 
-/// The state right now, for a window that opens. `None` when the recorder does
-/// not answer at once.
+/// The recorder's state, or `None` if it does not answer within a second.
 pub fn current_snapshot() -> Option<DaemonSnapshot> {
     let answer = pipe::ask(pipe_name(), &IpcRequest::GetSnapshot, Duration::from_secs(1)).ok()?;
     answer.snapshot.filter(|_| answer.ok)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn json(request: &IpcRequest) -> String {
+        serde_json::to_string(request).unwrap()
+    }
+
+    #[test]
+    fn requests_keep_their_wire_form() {
+        assert_eq!(json(&IpcRequest::SetReplay(true)), r#"{"cmd":"SetReplay","payload":true}"#);
+        assert_eq!(json(&IpcRequest::GetSnapshot), r#"{"cmd":"GetSnapshot"}"#);
+        assert_eq!(json(&IpcRequest::ShutdownDaemon), r#"{"cmd":"ShutdownDaemon"}"#);
+        assert_eq!(
+            json(&IpcRequest::RenameClip { id: 4, title: "a".into() }),
+            r#"{"cmd":"RenameClip","payload":{"id":4,"title":"a"}}"#
+        );
+        let read: IpcRequest = serde_json::from_str(r#"{"cmd":"ToggleRecording"}"#).unwrap();
+        assert!(matches!(read, IpcRequest::ToggleRecording));
+        assert!(serde_json::from_str::<IpcRequest>(r#"{"cmd":"NotYetInvented"}"#).is_err());
+    }
+
+    #[test]
+    fn an_answer_without_external_sources_can_be_read() {
+        let read: IpcResponse =
+            serde_json::from_str(r#"{"ok":true,"message":"hi","snapshot":null}"#).unwrap();
+        assert!(read.ok && read.external_sources.is_none());
+        assert_eq!(read.message.as_deref(), Some("hi"));
+    }
+
+    #[test]
+    fn answers_say_whether_it_worked() {
+        assert!(IpcResponse::ok("done").ok);
+        let failed = IpcResponse::err("no");
+        assert!(!failed.ok && failed.snapshot.is_none());
+        assert_eq!(failed.message.as_deref(), Some("no"));
+    }
+
+    #[test]
+    fn only_snapshots_are_questions() {
+        assert!(IpcRequest::GetSnapshot.is_question());
+        assert!(IpcRequest::GetSnapshotSince(3).is_question());
+        assert!(!IpcRequest::ToggleRecording.is_question());
+    }
+
+    #[test]
+    fn slow_requests_get_more_time() {
+        assert_eq!(IpcRequest::EmptyTrash.patience().as_secs(), 60);
+        assert_eq!(IpcRequest::BackupNow.patience().as_secs(), 15);
+        assert_eq!(IpcRequest::GetSnapshot.patience().as_secs(), 3);
+    }
 }

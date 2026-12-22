@@ -276,7 +276,7 @@ impl Look {
             signs: font("Segoe MDL2 Assets", 14.0, 400),
         };
         let logo_size = (30.0 * scale).round() as i32;
-        let logo = render_icon_rgba(logo_size as u32);
+        let logo = rewarp::app_icon::render_icon_rgba(logo_size as u32);
         let mut look = Self { rows, scale, width: 0, fonts, logo, logo_size };
         let dc = CreateCompatibleDC(None);
         let widest = look.rows.iter().map(|r| look.needed(dc, r)).max().unwrap_or(0);

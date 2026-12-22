@@ -120,6 +120,16 @@ pub fn clips_root_of(spool: &Path) -> PathBuf {
         .to_path_buf()
 }
 
+/// Without their details spools cannot be turned into clips.
+pub fn remove_spools_without_details(clips_root: &Path) {
+    for spool in leftover_spools(clips_root) {
+        if read_spool_meta(&spool).is_none() {
+            log::warn(LOG, &format!("{} has no details and is removed", spool.display()));
+            remove_spool(&spool);
+        }
+    }
+}
+
 /// Spools of recordings that were never finished, by name and so by age.
 pub fn leftover_spools(clips_root: &Path) -> Vec<PathBuf> {
     // Older versions put them right into the clips folder.
