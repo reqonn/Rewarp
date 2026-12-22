@@ -22,6 +22,11 @@
 //! | `REWARP_DEV_BOOT`    | `C:/x/boot.txt`    | Write how long each step of opening the window took. |
 //! | `REWARP_DEV_INPUT`    | `w 500;m 90 40;d;u;k S` | Pointer and keys for this window only, see [`Script`]. |
 //! | `REWARP_DEV_POPOUT`   | `recorder`         | Open a top-bar pop-out: `recorder`, `clips`, `record`, `news` or `compress` (with a clip). |
+//! | `REWARP_DEV_DEMO`     | `C:/x/demo.json`   | A made-up library instead of the real one, see [`demo`]. |
+//! | `REWARP_DEV_SCALE`    | `2`                | Draw the window with this many pixels per point (with a size twice as big, the same layout, sharper). |
+//! | `REWARP_DEV_FILM`     | `C:/x/film`        | Save every frame while `REWARP_DEV_INPUT` runs, see [`Script`]. |
+
+pub mod demo;
 
 pub use rewarp::scripted::{window_pos, Script};
 use rewarp::scripted::var;
@@ -152,6 +157,10 @@ impl DevOverrides {
         }
         self.applied = true;
         self.applied_at = now_secs;
+        // Sharper pictures and films: the same layout drawn with more pixels.
+        if let Some(scale) = var("REWARP_DEV_SCALE").and_then(|s| s.parse::<f32>().ok()) {
+            ctx.set_zoom_factor(scale);
+        }
         self.full_at = var("REWARP_DEV_FULL").and_then(|s| s.parse().ok());
         if let Some([x, y]) = window_pos() {
             let _ = rewarp::win_ffi::FULLSCREEN_AT.set((x as i32, y as i32));
