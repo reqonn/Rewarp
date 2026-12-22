@@ -1,339 +1,725 @@
-//! Unit tests for MP4 writing and parsing.
+//! Whole files: saved, read, edited and damaged. The pictures are made up; the sound is real.
 
-use crate::config::VideoCodec;
-use crate::ring_buffer::{EncodedPacket, PacketTrack};
+use std::f64::consts::TAU;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
-use super::mp4_boxes::{build_video_stsd, ensure_video_stsd_pasp};
-use super::video_nals::ParamSets;
-use super::mp4_mux::mux_packets_to_mp4;
-use super::mp4_parse::{be_u32, probe_mp4_metadata};
+use super::mp4_boxes::{box_bytes, build_pcm_sowt_stsd, with_pasp};
+use super::mp4_parse::{boxes, read_movie, seconds, start_times, Movie, ParsedTrack};
+use super::*;
+use crate::player::decode_audio_tracks_for_export;
+use crate::ring_buffer::{PacketData, PacketTrack};
+use crate::test_dir::TestDir;
 
-#[test]
-fn ensure_video_stsd_pasp_injects_only_when_missing() {
-    let with_pasp = build_video_stsd(VideoCodec::Av1, 1920, 1080, &ParamSets::default());
-    assert_eq!(ensure_video_stsd_pasp(&with_pasp), with_pasp);
+const SEC: i64 = 10_000_000;
+const CODECS: [VideoCodec; 3] = [VideoCodec::H264, VideoCodec::Hevc, VideoCodec::Av1];
 
-    // Build an stsd without the trailing 16-byte pasp box.
-    let mut without_pasp = with_pasp[..with_pasp.len() - 16].to_vec();
-    let stsd_sz = (be_u32(&without_pasp, 0) - 16).to_be_bytes();
-    let entry_sz = (be_u32(&without_pasp, 16) - 16).to_be_bytes();
-    without_pasp[0..4].copy_from_slice(&stsd_sz);
-    without_pasp[16..20].copy_from_slice(&entry_sz);
+// ---- made-up recordings ----
 
-    let fixed = ensure_video_stsd_pasp(&without_pasp);
-    assert_eq!(fixed, with_pasp);
+fn packet(track: PacketTrack, pts: i64, duration: i64, key: bool, data: Vec<u8>) -> EncodedPacket {
+    EncodedPacket {
+        track,
+        pts_100ns: pts,
+        dts_100ns: pts,
+        duration_100ns: duration,
+        is_idr_keyframe: key,
+        data: PacketData::from(data),
+    }
 }
 
-#[test]
-fn remux_120fps_cfr_timestamps_produce_exact_750_tick_stts() {
-    let mut pkts = Vec::with_capacity(120);
-    for i in 0..120_i64 {
-        let pts = ((i as i128 * 10_000_000) / 120) as i64;
-        pkts.push(EncodedPacket {
-            track: PacketTrack::Video,
-            pts_100ns: pts,
-            dts_100ns: pts,
-            duration_100ns: 83_333,
-            is_idr_keyframe: i == 0,
-            data: vec![0, 0, 0, 1, 0x65, 0x88].into(),
-        });
-    }
-    let dir = std::env::temp_dir().join(format!(
-        "rewarp_remux_120_test_{}",
-        std::process::id()
-    ));
-    let _ = std::fs::create_dir_all(&dir);
-    let out = dir.join("cfr120.mp4");
-    mux_packets_to_mp4(&out, &pkts, 1920, 1080, 120, VideoCodec::H264, false)
-        .expect("mux_packets_to_mp4");
-    let meta = probe_mp4_metadata(&out).expect("probe_mp4_metadata");
-    let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(meta.fps, 120);
-    assert!((meta.duration_secs - 1.0).abs() < 0.002, "dur={}", meta.duration_secs);
-}
-
-/// A clip with one audio track must keep a volume change when it is saved.
-#[test]
-fn volume_change_reaches_single_track_clips() {
-    let mut pkts = Vec::new();
-    for i in 0..60_i64 {
-        let pts = i * 10_000_000 / 30;
-        pkts.push(EncodedPacket {
-            track: PacketTrack::Video,
-            pts_100ns: pts,
-            dts_100ns: pts,
-            duration_100ns: 333_333,
-            is_idr_keyframe: i % 15 == 0,
-            data: vec![0, 0, 0, 1, 0x65, 0x88].into(),
-        });
-    }
-    // Two seconds of a 440 Hz tone in 10 ms packets.
-    for i in 0..200_i64 {
-        let mut pcm = Vec::with_capacity(1920);
-        for n in 0..480 {
-            let t = (i * 480 + n) as f32 / 48_000.0;
-            let s = ((t * 440.0 * std::f32::consts::TAU).sin() * 12_000.0) as i16;
-            pcm.extend_from_slice(&s.to_le_bytes());
-            pcm.extend_from_slice(&s.to_le_bytes());
+/// Parameter sets (on key frames) and one picture, as the encoders deliver them.
+fn frame_data(codec: VideoCodec, key: bool, index: usize) -> Vec<u8> {
+    let content = [0x80 | index as u8, 0x55, (index >> 7) as u8 | 0x10];
+    let units: &[&[u8]] = match (codec, key) {
+        (VideoCodec::H264, true) => {
+            &[&[0x67, 0x64, 0, 0x2A, 0xAC, 0xD9], &[0x68, 0xEB, 0xE3], &[0x65]]
         }
-        pkts.push(EncodedPacket {
-            track: PacketTrack::GameAudio,
-            pts_100ns: i * 100_000,
-            dts_100ns: i * 100_000,
-            duration_100ns: 100_000,
-            is_idr_keyframe: true,
-            data: pcm.into(),
-        });
-    }
-    let dir = std::env::temp_dir().join(format!("rewarp_volume_test_{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&dir);
-    let (src, dst) = (dir.join("in.mp4"), dir.join("out.mp4"));
-    mux_packets_to_mp4(&src, &pkts, 1280, 720, 30, VideoCodec::H264, false).expect("mux");
-    let loudness = |p: &std::path::Path| {
-        let tracks = crate::player::decode_audio_tracks_for_export(p, 2.0);
-        assert_eq!(tracks.len(), 1);
-        let sum: f64 = tracks[0].1.as_chunks::<2>().0.iter().map(|b| f64::from(i16::from_le_bytes(*b)).powi(2)).sum();
-        (sum / (tracks[0].1.len() as f64 / 2.0)).sqrt()
+        (VideoCodec::H264, false) => &[&[0x41]],
+        (VideoCodec::Hevc, true) => &[
+            &[0x40, 1, 0x0C],
+            &[0x42, 1, 1, 1, 0x60, 0, 0, 3, 0, 0x90, 0, 0, 3, 0, 0, 3, 0, 0x99, 0xA0],
+            &[0x44, 1, 0xC1],
+            &[0x26, 1],
+        ],
+        (VideoCodec::Hevc, false) => &[&[0x02, 1]],
+        (VideoCodec::Av1, _) => {
+            let mut data = vec![0x12, 0];
+            if key {
+                data.extend([0x0A, 5, 0, 0, 0, 0x48, 0x10]);
+            }
+            data.extend([0x32, 3]);
+            data.extend(content);
+            return data;
+        }
     };
-    let before = loudness(&src);
-    let spec = super::ClipEditSpec {
-        start_secs: 0.0,
-        end_secs: 2.0,
-        cut_ranges: &[],
-        muted_audio_tracks: &[],
-        audio_mute_ranges: &[],
-        track_volumes: &[(0, 0.5)],
-        cancel: None,
+    let mut data = Vec::new();
+    for unit in units {
+        data.extend([0, 0, 0, 1]);
+        data.extend(*unit);
+    }
+    data.extend(content);
+    data
+}
+
+fn video(codec: VideoCodec, count: usize, fps: i64, key_every: usize) -> Vec<EncodedPacket> {
+    let start = 7 * SEC;
+    (0..count)
+        .map(|i| {
+            let time = |i: usize| start + i as i64 * SEC / fps;
+            let key = i % key_every == 0;
+            let data = frame_data(codec, key, i);
+            packet(PacketTrack::Video, time(i), time(i + 1) - time(i), key, data)
+        })
+        .collect()
+}
+
+fn tone(track: PacketTrack, hertz: f64, secs: usize) -> Vec<EncodedPacket> {
+    let sample = |i: usize| ((i as f64 * hertz * TAU / 48_000.0).sin() * 8000.0) as i16;
+    (0..secs * 100)
+        .map(|part| {
+            let samples = part * 480..(part + 1) * 480;
+            let pcm = samples.flat_map(|i| [sample(i).to_le_bytes(); 2].concat()).collect();
+            packet(track, 7 * SEC + part as i64 * SEC / 100, SEC / 100, true, pcm)
+        })
+        .collect()
+}
+
+/// Six seconds with a key frame every half second, a 440 Hz game and a 1000 Hz microphone.
+fn recording(codec: VideoCodec) -> Vec<EncodedPacket> {
+    let mut packets = video(codec, 180, 30, 15);
+    packets.extend(tone(PacketTrack::GameAudio, 440.0, 6));
+    packets.extend(tone(PacketTrack::MicAudio, 1000.0, 6));
+    packets
+}
+
+fn save(path: &Path, packets: &[EncodedPacket], codec: VideoCodec, separate: bool) {
+    let mkv = path.extension().is_some_and(|e| e == "mkv");
+    let container = if mkv { ContainerFormat::Mkv } else { ContainerFormat::Mp4 };
+    mux_packets_to_file(path, packets, 640, 360, 30, codec, container, separate).unwrap();
+}
+
+fn saved_clip(dir: &TestDir, name: &str) -> PathBuf {
+    let path = dir.join(name);
+    save(&path, &recording(VideoCodec::H264), VideoCodec::H264, true);
+    path
+}
+
+// ---- looking at results ----
+
+fn movie(path: &Path) -> Movie {
+    read_movie(&mut File::open(path).unwrap()).unwrap()
+}
+
+fn track_secs(track: &ParsedTrack) -> f64 {
+    seconds(*start_times(&track.samples).last().unwrap(), track.timescale)
+}
+
+fn sample_data<'a>(file: &'a [u8], sample: &MuxedSample) -> &'a [u8] {
+    &file[sample.offset as usize..][..sample.size as usize]
+}
+
+/// How loud one tone is within a stretch of sound, 1 being as recorded.
+fn loudness(pcm: &[u8], hertz: f64, from: f64, to: f64) -> f64 {
+    let at = |secs: f64| (secs * 48_000.0) as usize * 4;
+    let part = &pcm[at(from)..at(to).min(pcm.len())];
+    let (mut a, mut b) = (0.0, 0.0);
+    for (i, frame) in part.as_chunks::<4>().0.iter().enumerate() {
+        let value = f64::from(i16::from_le_bytes([frame[0], frame[1]]));
+        let (sin, cos) = (i as f64 * hertz * TAU / 48_000.0).sin_cos();
+        a += value * sin;
+        b += value * cos;
+    }
+    a.hypot(b) * 2.0 / (part.len() / 4) as f64 / 8000.0
+}
+
+/// The sound of the mix alone: a copy in which the mix no longer has its special name.
+fn decoded_mix(path: &Path) -> Vec<u8> {
+    let mut bytes = fs::read(path).unwrap();
+    let name = MIX_TRACK_NAME.as_bytes();
+    let at = bytes.windows(name.len()).rposition(|w| w == name).unwrap();
+    bytes[at] = b'X';
+    let copy = path.with_extension("copy.mp4");
+    fs::write(&copy, bytes).unwrap();
+    decode_audio_tracks_for_export(&copy, 100.0).remove(0).1
+}
+
+fn files_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn trim(start_secs: f32, end_secs: f32) -> ClipEditSpec<'static> {
+    ClipEditSpec { start_secs, end_secs, ..Default::default() }
+}
+
+// ---- saving ----
+
+#[test]
+fn a_second_at_120_fps() {
+    let dir = TestDir::new("120fps");
+    let path = dir.join("deep/er/clip.mp4");
+    save(&path, &video(VideoCodec::H264, 120, 120, 60), VideoCodec::H264, true);
+    let movie = movie(&path);
+    let samples = &movie.tracks[0].samples;
+    assert_eq!(samples.len(), 120);
+    assert!(samples.iter().all(|s| s.duration_ticks == 750));
+    let meta = probe_mp4_metadata(&path).unwrap();
+    assert_eq!((meta.fps, meta.duration_secs, meta.track_count), (120, 1.0, 1));
+    assert_eq!((meta.width, meta.height, meta.codec.as_str()), (640, 360, "H.264"));
+    assert_eq!(probe_mp4_keyframe_times(&path), [0.0, 0.5]);
+    assert_eq!(files_in(path.parent().unwrap()), ["clip.mp4"]);
+}
+
+#[test]
+fn the_file_is_laid_out_as_described() {
+    let dir = TestDir::new("layout");
+    let file = fs::read(saved_clip(&dir, "clip.mp4")).unwrap();
+    let top: Vec<_> = boxes(&file).collect();
+    let tags: Vec<_> = top.iter().map(|(tag, _)| tag).collect();
+    assert_eq!(tags, [b"ftyp", b"free", b"mdat", b"moov"]);
+    let traks: Vec<_> = boxes(top[3].1).filter(|(tag, _)| tag == b"trak").collect();
+    // Flags, alternate group: video and mix are on, the rest is off and an alternative.
+    let heads: Vec<_> = traks
+        .iter()
+        .map(|(_, trak)| boxes(trak).next().unwrap().1)
+        .map(|tkhd| (tkhd[3], tkhd[35]))
+        .collect();
+    assert_eq!(heads, [(3, 0), (3, 0), (2, 1), (2, 1)]);
+}
+
+#[test]
+fn rounding_never_adds_up() {
+    let dir = TestDir::new("rounding");
+    let path = dir.join("clip.mp4");
+    // 144 fps is not a whole number of anything.
+    save(&path, &video(VideoCodec::H264, 1440, 144, 144), VideoCodec::H264, false);
+    assert_eq!(track_secs(&movie(&path).tracks[0]), 10.0);
+}
+
+#[test]
+fn saving_never_overwrites_and_cleans_up() {
+    let dir = TestDir::new("refuse");
+    let path = dir.join("clip.mp4");
+    fs::write(&path, b"precious").unwrap();
+    let packets = video(VideoCodec::H264, 3, 30, 1);
+    let put = |path: &Path, packets: &[EncodedPacket], container| {
+        mux_packets_to_file(path, packets, 64, 64, 0, VideoCodec::H264, container, true)
     };
-    super::edit_mp4_lossless(&src, &dst, &spec).expect("edit");
-    let after = loudness(&dst);
-    let _ = std::fs::remove_dir_all(&dir);
-    assert!(before > 1000.0, "source is silent: {before}");
-    assert!((after / before - 0.5).abs() < 0.08, "before {before}, after {after}");
-}
+    let error = put(&path, &packets, ContainerFormat::Mp4).unwrap_err();
+    assert!(error.starts_with("Output file already exists: "), "{error}");
+    assert_eq!(fs::read(&path).unwrap(), b"precious");
 
-/// Rewrites a real clip as MKV and plays it back through Media Foundation:
-/// `REWARP_TEST_CLIP=<mp4> cargo test --lib mkv_round_trip -- --ignored --nocapture`
-#[test]
-#[ignore]
-fn mkv_round_trip() {
-    use super::mp4_boxes::video_config_box;
-    use super::mp4_parse::{iter_boxes, read_movie};
-    let Ok(path) = std::env::var("REWARP_TEST_CLIP") else { return };
-    let path = std::path::Path::new(&path);
-    let tracks = read_movie(path).expect("parse").tracks;
-    let vid = tracks.iter().find(|t| t.is_video).expect("video");
-    let meta = probe_mp4_metadata(path).expect("probe");
-    // stsd: box header, version/flags and count, then the sample entry.
-    let entry = iter_boxes(&vid.stsd_box)[0].1;
-    let (tag, body) = iter_boxes(&entry[8..])[0];
-    assert_eq!(&tag, b"hvc1", "use an HEVC clip");
-    let hvcc = iter_boxes(&body[78..]).into_iter().find(|(t, _)| t == b"hvcC").expect("hvcC").1;
-    let mut head = Vec::new();
-    let mut at = 23;
-    for _ in 0..hvcc[22] {
-        let len = usize::from(u16::from_be_bytes([hvcc[at + 3], hvcc[at + 4]]));
-        head.extend_from_slice(&[0, 0, 0, 1]);
-        head.extend_from_slice(&hvcc[at + 5..at + 5 + len]);
-        at += 5 + len;
+    let sets_only = [packet(PacketTrack::Video, 0, 1, true, vec![0, 0, 1, 0x67, 1])];
+    let empty = [packet(PacketTrack::Video, 0, 1, true, vec![])];
+    for (container, name) in [(ContainerFormat::Mp4, "a.mp4"), (ContainerFormat::Mkv, "a.mkv")] {
+        let new = dir.join(name);
+        let error = put(&new, &sets_only, container).unwrap_err();
+        assert_eq!(error, "Video packets produced zero MP4 samples");
+        assert_eq!(put(&new, &empty, container).unwrap_err(), "No video packets in snapshot");
+        assert_eq!(files_in(&dir), ["clip.mp4"]);
     }
-    let file = std::fs::read(path).expect("read");
-    let mut ticks = 0_i64;
-    let mut pkts = Vec::new();
-    for (i, s) in vid.samples.iter().enumerate() {
-        let mut data = if i == 0 { head.clone() } else { Vec::new() };
-        let sample = &file[s.offset as usize..s.offset as usize + s.size as usize];
-        let mut p = 0;
-        while p + 4 <= sample.len() {
-            let len = be_u32(sample, p) as usize;
-            data.extend_from_slice(&[0, 0, 0, 1]);
-            data.extend_from_slice(&sample[p + 4..p + 4 + len]);
-            p += 4 + len;
-        }
-        let pts = ticks * 10_000_000 / i64::from(vid.timescale);
-        ticks += i64::from(s.duration_ticks);
-        pkts.push(EncodedPacket {
-            track: PacketTrack::Video,
-            pts_100ns: pts,
-            dts_100ns: pts,
-            duration_100ns: 166_667,
-            is_idr_keyframe: s.is_sync,
-            data: data.into(),
-        });
-    }
-    let mut params = ParamSets::default();
-    params.convert(VideoCodec::Hevc, &pkts[0].data.read().unwrap());
-    assert_eq!(&video_config_box(VideoCodec::Hevc, &params)[8 + 22..], &hvcc[22..]);
-    let dir = std::env::temp_dir().join(format!("rewarp_mkv_test_{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&dir);
-    let out = dir.join("t.mkv");
-    super::mux_packets_to_file(&out, &pkts, meta.width, meta.height, meta.fps, VideoCodec::Hevc, crate::config::ContainerFormat::Mkv, false).expect("mkv");
-    let frames = crate::player::count_frames_for_test(&out);
-    let _ = std::fs::remove_dir_all(&dir);
-    println!("{} of {} frames decoded", frames, pkts.len());
-    assert!(frames + 3 >= pkts.len());
+    put(&dir.join("fps0.mkv"), &packets, ContainerFormat::Mkv).unwrap();
+
+    let too_long = dir.join("x".repeat(300)).join("clip.mp4");
+    assert_eq!(put(&too_long, &packets, ContainerFormat::Mp4).unwrap_err(), TOO_LONG);
 }
 
 #[test]
-fn bookmarks_follow_cuts() {
-    // The file keeps 2 to 10 s and 14 to 20 s of the source.
-    let marks = [1_000, 5_000, 12_000, 15_000, 29_000];
-    assert_eq!(super::kept_bookmarks(&[(2.0, 10.0), (14.0, 20.0)], &marks), vec![3_000, 9_000]);
+fn a_panic_leaves_no_temporary_file() {
+    let dir = TestDir::new("panic");
+    let target = dir.join("clip.mp4");
+    let result = std::panic::catch_unwind(|| {
+        save_new_file(&target, "mp4.tmp", |temp| {
+            fs::write(temp, b"half").unwrap();
+            panic!("on purpose");
+        })
+    });
+    assert!(result.is_err());
+    assert!(files_in(&dir).is_empty());
 }
 
-/// `secs` of 30 fps video with a keyframe every half second and tones in the
-/// game (440 Hz) and microphone (1 kHz) tracks.
-fn clip_packets(secs: i64, codec: VideoCodec) -> Vec<EncodedPacket> {
-    let mut pkts = Vec::new();
-    for i in 0..secs * 30 {
-        let key = i % 15 == 0;
-        let data = match (codec, key) {
-            (VideoCodec::H264, true) => {
-                vec![0, 0, 0, 1, 0x67, 0x42, 0, 0x1E, 0x9A, 0x74, 5, 1, 0, 0, 0, 1, 0x68, 0xCE, 0x3C, 0x80, 0, 0, 0, 1, 0x65, 0x88, i as u8 + 1]
-            }
-            (VideoCodec::H264, false) => vec![0, 0, 0, 1, 0x41, 0x9A, i as u8 + 1],
-            (VideoCodec::Hevc, true) => {
-                let mut d = vec![0, 0, 0, 1, 0x40, 1, 12, 1, 0, 0, 0, 1, 0x42, 1, 1, 1, 0x60];
-                d.extend_from_slice(&[0x11; 14]);
-                d.extend_from_slice(&[0, 0, 0, 1, 0x44, 1, 0xC1, 0x72, 0, 0, 0, 1, 0x26, 1, 0xAF, i as u8 + 1]);
-                d
-            }
-            (VideoCodec::Hevc, false) => vec![0, 0, 0, 1, 2, 1, 0xD0, i as u8 + 1],
-            // Temporal delimiter, sequence header on keyframes, frame.
-            (VideoCodec::Av1, true) => vec![0x12, 0, 0x0A, 6, 0, 0, 0, 0x42, 0xA7, 0xBF, 0x32, 2, 0x10, i as u8],
-            (VideoCodec::Av1, false) => vec![0x12, 0, 0x32, 2, 0x30, i as u8],
-        };
-        let pts = i * 10_000_000 / 30;
-        pkts.push(EncodedPacket { track: PacketTrack::Video, pts_100ns: pts, dts_100ns: pts, duration_100ns: 333_333, is_idr_keyframe: key, data: data.into() });
-    }
-    for (track, hz) in [(PacketTrack::GameAudio, 440.0_f32), (PacketTrack::MicAudio, 1000.0)] {
-        for i in 0..secs * 100 {
-            let mut pcm = Vec::with_capacity(1920);
-            for n in 0..480 {
-                let t = (i * 480 + n) as f32 / 48_000.0;
-                let s = ((t * hz * std::f32::consts::TAU).sin() * 9_000.0) as i16;
-                pcm.extend_from_slice(&s.to_le_bytes());
-                pcm.extend_from_slice(&s.to_le_bytes());
-            }
-            pkts.push(EncodedPacket { track, pts_100ns: i * 100_000, dts_100ns: i * 100_000, duration_100ns: 100_000, is_idr_keyframe: false, data: pcm.into() });
-        }
-    }
-    pkts
-}
-
-/// Zero crossings per second say which tone a track holds.
-fn pitch(pcm: &[u8]) -> f32 {
-    let s: Vec<i16> = pcm.as_chunks::<4>().0.iter().map(|f| i16::from_le_bytes([f[0], f[1]])).collect();
-    let mid = &s[s.len() / 4..s.len() * 3 / 4];
-    let crossings = mid.windows(2).filter(|w| (w[0] < 0) != (w[1] < 0)).count();
-    crossings as f32 / 2.0 / (mid.len() as f32 / 48_000.0)
-}
-
-/// GitHub issue #9: an MKV is cut like an MP4, into an MP4 with every track.
 #[test]
-fn mkv_clips_can_be_edited() {
-    use crate::config::ContainerFormat;
-    use super::mp4_parse::read_movie;
-    let dir = std::env::temp_dir().join(format!("rewarp_mkv_edit_{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&dir);
-    for codec in [VideoCodec::H264, VideoCodec::Hevc, VideoCodec::Av1] {
-        let pkts = clip_packets(6, codec);
-        let (mkv, mp4, cut) = (dir.join("a.mkv"), dir.join("a.mp4"), dir.join("cut.mp4"));
-        for (path, container) in [(&mkv, ContainerFormat::Mkv), (&mp4, ContainerFormat::Mp4)] {
-            let _ = std::fs::remove_file(path);
-            super::mux_packets_to_file(path, &pkts, 640, 360, 30, codec, container, true).expect("mux");
-        }
-        let meta = probe_mp4_metadata(&mkv).expect("probe mkv");
-        assert_eq!((meta.width, meta.height, meta.fps, meta.track_count), (640, 360, 30, 4));
-        assert_eq!(meta.codec, codec.short_name());
-        assert!((meta.duration_secs - 6.0).abs() < 0.05, "{}", meta.duration_secs);
-        let names = super::probe_mp4_audio_track_names(&mkv);
-        assert_eq!(names, super::probe_mp4_audio_track_names(&mp4));
-        assert_eq!(names, ["Rewarp Mix", "Game Audio", "Microphone"]);
+fn names_of_the_mix() {
+    for name in ["Master Mix", "rewind mix", "REWARP MIX", MIX_TRACK_NAME] {
+        assert!(is_mix_track_name(name));
+    }
+    for name in ["Rewind Audio", "Rewarp Audio", "Mix", ""] {
+        assert!(!is_mix_track_name(name));
+    }
+}
 
-        // Both files hold the same frames at the same times, and the same header.
-        let (a, b) = (read_movie(&mkv).unwrap().tracks, read_movie(&mp4).unwrap().tracks);
-        assert_eq!(a[0].stsd_box, b[0].stsd_box);
-        let (fa, fb) = (std::fs::read(&mkv).unwrap(), std::fs::read(&mp4).unwrap());
-        assert_eq!(a[0].samples.len(), 180);
-        for (x, y) in a[0].samples.iter().zip(&b[0].samples) {
-            let bytes = |f: &[u8], s: &super::MuxedSample| f[s.offset as usize..][..s.size as usize].to_vec();
-            assert_eq!(bytes(&fa, x), bytes(&fb, y));
+// ---- both containers ----
+
+#[test]
+fn mkv_holds_the_same_as_mp4_for_every_codec() {
+    let dir = TestDir::new("codecs");
+    for codec in CODECS {
+        let name = codec.short_name();
+        let (mp4, mkv) = (dir.join(format!("{name}.mp4")), dir.join(format!("{name}.mkv")));
+        let packets = recording(codec);
+        save(&mp4, &packets, codec, true);
+        save(&mkv, &packets, codec, true);
+        assert!(is_mkv(&mkv) && !is_mkv(&mp4) && !is_mkv(&dir.join("none")));
+        assert_same_contents(&mp4, &mkv);
+        for path in [&mp4, &mkv] {
+            let meta = probe_mp4_metadata(path).unwrap();
+            assert_eq!((meta.codec.as_str(), meta.fps, meta.track_count), (name, 30, 4));
+            assert!((meta.duration_secs - 6.0).abs() < 0.001);
+            let names = probe_mp4_audio_track_names(path);
+            assert_eq!(names, ["Rewarp Mix", "Game Audio", "Microphone"]);
+            assert_eq!(probe_mp4_keyframe_times(path).len(), 12);
+        }
+        edit_with_a_cut(&mkv, &dir.join(format!("{name}-edit.mp4")));
+    }
+}
+
+fn assert_same_contents(mp4: &Path, mkv: &Path) {
+    let (a_file, b_file) = (fs::read(mp4).unwrap(), fs::read(mkv).unwrap());
+    let (a, b) = (movie(mp4), movie(mkv));
+    assert_eq!((a.tracks.len(), a.tracks[0].samples.len()), (4, 180));
+    for (a, b) in a.tracks.iter().zip(&b.tracks) {
+        assert_eq!((&a.stsd_box, a.samples.len()), (&b.stsd_box, b.samples.len()));
+        for (x, y) in a.samples.iter().zip(&b.samples) {
+            assert_eq!(sample_data(&a_file, x), sample_data(&b_file, y));
             assert_eq!(x.is_sync, y.is_sync);
-            assert!(x.duration_ticks.abs_diff(y.duration_ticks) <= 1);
+            let secs = |s: &MuxedSample, t: &ParsedTrack| {
+                seconds(u64::from(s.duration_ticks), t.timescale)
+            };
+            assert!((secs(x, a) - secs(y, b)).abs() < 0.000_15);
         }
-
-        let spec = super::ClipEditSpec { start_secs: 2.0, end_secs: 5.0, cut_ranges: &[(3.0, 4.0)], ..Default::default() };
-        let (meta, kept) = super::edit_mp4_with_segments(&mkv, &cut, &spec).expect("edit mkv");
-        assert!((meta.duration_secs - 2.0).abs() < 0.6, "{}", meta.duration_secs);
-        assert_eq!(meta.track_count, 4);
-        assert_eq!(super::probe_mp4_audio_track_names(&cut), names);
-        assert_eq!(super::kept_bookmarks(&kept, &[2_500]), [500]);
-        let sound = crate::player::decode_audio_tracks_for_export(&cut, 2.0);
-        let labels: Vec<&str> = sound.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(labels, ["Game Audio", "Microphone"]);
-        assert!((pitch(&sound[0].1) - 440.0).abs() < 25.0);
-        assert!((pitch(&sound[1].1) - 1000.0).abs() < 50.0);
-        assert!(super::edit_mp4_lossless(&mkv, &dir.join("b.mkv"), &spec).is_err());
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Muting one track of an MKV takes out that one, and leaves it out of the mix.
-#[test]
-fn muting_a_track_works_on_mkv() {
-    let dir = std::env::temp_dir().join(format!("rewarp_mkv_mute_{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&dir);
-    let (mkv, out) = (dir.join("a.mkv"), dir.join("out.mp4"));
-    super::mux_packets_to_file(&mkv, &clip_packets(3, VideoCodec::H264), 640, 360, 30, VideoCodec::H264, crate::config::ContainerFormat::Mkv, true).unwrap();
-    let source = crate::player::decode_audio_tracks_for_export(&mkv, 3.0);
-    let spec = super::ClipEditSpec { start_secs: 0.0, end_secs: 3.0, muted_audio_tracks: &[1], ..Default::default() };
-    super::edit_mp4_lossless(&mkv, &out, &spec).expect("edit");
-    let sound = crate::player::decode_audio_tracks_for_export(&out, 3.0);
-    let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(source.iter().map(|(n, p)| (n.as_str(), (pitch(p) / 100.0).round() as i32)).collect::<Vec<_>>(), [("Game Audio", 4), ("Microphone", 10)]);
-    assert_eq!(sound.len(), 1);
-    assert!((pitch(&sound[0].1) - 440.0).abs() < 25.0, "{}", pitch(&sound[0].1));
+fn edit_with_a_cut(source: &Path, target: &Path) {
+    let spec = ClipEditSpec { cut_ranges: &[(3.0, 4.0)], ..trim(2.0, 5.0) };
+    let (meta, kept) = edit_mp4_with_segments(source, target, &spec).unwrap();
+    assert!((meta.duration_secs - 2.0).abs() < 0.6);
+    assert_eq!(kept, [(2.0, 3.0), (4.0, 5.0)]);
+    assert_eq!(kept_bookmarks(&kept, &[2500]), [500]);
+    let sound = decode_audio_tracks_for_export(target, 10.0);
+    assert_eq!(sound.len(), 2);
+    // Before and after the cut, where the tones may jump.
+    for (from, to) in [(0.2, 0.9), (1.1, 1.8)] {
+        assert!(loudness(&sound[0].1, 440.0, from, to) > 0.8);
+        assert!(loudness(&sound[1].1, 1000.0, from, to) > 0.8);
+    }
+    let error = edit_mp4_lossless(source, &target.with_extension("MKV"), &spec).unwrap_err();
+    assert_eq!(error, "Edited clips are saved as MP4");
 }
 
-/// MKVs from other programs: 1 ms times, block groups, laced sound, unknown
-/// sizes, B-frames, and an end that was cut off.
 #[test]
-fn foreign_mkv_files_are_read() {
-    use super::mp4_parse::read_movie;
-    let el = |id: &[u8], body: &[u8]| {
-        let mut v = id.to_vec();
-        v.extend_from_slice(&(0x1000_0000_u32 | body.len() as u32).to_be_bytes());
-        v.extend_from_slice(body);
-        v
+fn mkv_from_other_programs() {
+    let element = |id: &[u8], data: &[u8]| {
+        [id, &(0x1000_0000 | data.len() as u32).to_be_bytes(), data].concat()
     };
-    let video = [el(&[0xD7], &[1]), el(&[0x83], &[1]), el(&[0x86], b"V_MPEG4/ISO/AVC"), el(&[0x63, 0xA2], &[1, 0x64, 0, 40, 0xFF, 0xE0, 0]), el(&[0xE0], &[el(&[0xB0], &[2, 0x80]), el(&[0xBA], &[1, 0x68])].concat())].concat();
-    let audio = [el(&[0xD7], &[2]), el(&[0x83], &[2]), el(&[0x86], b"A_AAC"), el(&[0x63, 0xA2], &[0x12, 0x10]), el(&[0x53, 0x6E], b"Desktop")].concat();
-    let mut f = el(&[0x1A, 0x45, 0xDF, 0xA3], &[]);
-    f.extend_from_slice(&[0x18, 0x53, 0x80, 0x67, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
-    f.extend(el(&[0xEC], &[0; 30]));
-    f.extend(el(&[0x16, 0x54, 0xAE, 0x6B], &[el(&[0xAE], &video), el(&[0xAE], &audio)].concat()));
-    f.extend_from_slice(&[0x1F, 0x43, 0xB6, 0x75, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
-    f.extend(el(&[0xE7], &[0x03, 0xE8])); // 1000 ms
-    f.extend(el(&[0xA3], &[0x81, 0, 0, 0x80, 1, 1, 1]));
-    // Decoded second, shown fourth; then two B-frames, the last in a group.
-    f.extend(el(&[0xA3], &[0x81, 0, 100, 0, 2, 2]));
-    f.extend(el(&[0xA3], &[0x81, 0, 33, 0, 3]));
-    f.extend(el(&[0xA0], &[el(&[0xA1], &[0x81, 0, 67, 0, 4]), el(&[0xFB], &[0x80])].concat()));
-    // Three AAC packets of 2, 3 and 1 bytes in one block (EBML lacing).
-    f.extend(el(&[0xA3], &[0x82, 0, 0, 0x86, 2, 0x82, 0xC0, 7, 7, 8, 8, 8, 9]));
-    f.extend_from_slice(&[0xA3, 0x90, 0x81, 0, 120]);
-    let path = std::env::temp_dir().join(format!("rewarp_foreign_{}.mkv", std::process::id()));
-    std::fs::write(&path, &f).unwrap();
-    let tracks = read_movie(&path).map(|m| m.tracks);
-    let frames = super::probe_mp4_frame_times(&path);
-    let _ = std::fs::remove_file(&path);
-    let tracks = tracks.unwrap();
-    let v: Vec<_> = tracks[0].samples.iter().map(|s| (s.size, s.is_sync)).collect();
-    assert_eq!(v, [(3, true), (2, false), (1, false), (1, false)]);
-    assert_eq!(frames.iter().map(|t| (t * 1000.0).round() as i32).collect::<Vec<_>>(), [0, 33, 67, 100]);
-    assert_eq!((tracks[0].width, tracks[0].height), (640, 360));
-    let bytes: Vec<&[u8]> = tracks[1].samples.iter().map(|s| &f[s.offset as usize..][..s.size as usize]).collect();
-    assert_eq!(bytes, [&[7_u8, 7][..], &[8, 8, 8], &[9]]);
-    assert_eq!((tracks[1].timescale, tracks[1].handler_name.as_str()), (44_100, "Desktop"));
+    let video = [
+        element(&[0xD7], &[1]),
+        element(&[0x83], &[1]),
+        element(&[0x86], b"V_MPEG4/ISO/AVC"),
+        element(&[0x63, 0xA2], &[1, 0x64, 0, 0x2A, 0xFF, 0xE0, 0]),
+        element(&[0x23, 0xE3, 0x83], &33_333_333u32.to_be_bytes()),
+        element(&[0xE0], &[element(&[0xB0], &[64]), element(&[0xBA], &[48])].concat()),
+    ];
+    let sound = [
+        element(&[0xD7], &[2]),
+        element(&[0x83], &[2]),
+        element(&[0x86], b"A_AAC"),
+        element(&[0x63, 0xA2], &[0x12, 0x10]),
+        element(&[0x53, 0x6E], b"Desktop"),
+        element(&[0xE1], &element(&[0xB5], &44_100f32.to_be_bytes())),
+    ];
+    let entries = [element(&[0xAE], &video.concat()), element(&[0xAE], &sound.concat())].concat();
+    let picture = |time: u8, flags: u8, size: usize| {
+        element(&[0xA3], &[&[0x81, 0, time, flags], vec![7; size].as_slice()].concat())
+    };
+    // Three packets of 3, 5 and 2 bytes: the first size, the difference (+2), the rest.
+    let lace = [&[0x82, 0, 0, 0x86, 2, 0x83, 0xBF + 2][..], &[1; 3], &[2; 5], &[3; 2]].concat();
+    let cluster = [
+        element(&[0xE7], &[0]),
+        element(&[0xA3], &lace),
+        picture(0, 0x80, 9),
+        picture(33, 0, 4),
+        picture(67, 0, 5),
+        picture(100, 0x80, 6),
+    ];
+    let segment = [
+        element(&[0x15, 0x49, 0xA9, 0x66], &element(&[0x2A, 0xD7, 0xB1], &[0x0F, 0x42, 0x40])),
+        element(&[0x16, 0x54, 0xAE, 0x6B], &entries),
+        element(&[0x1F, 0x43, 0xB6, 0x75], &cluster.concat()),
+    ]
+    .concat();
+    let head = element(&[0x1A, 0x45, 0xDF, 0xA3], &element(&[0x42, 0x82], b"matroska"));
+    let unknown = [0x18, 0x53, 0x80, 0x67, 1, 255, 255, 255, 255, 255, 255, 255];
+    let dir = TestDir::new("foreign");
+    let path = dir.join("foreign.mp4"); // the wrong ending must not matter
+    fs::write(&path, [&head[..], &unknown, &segment].concat()).unwrap();
+
+    let movie = movie(&path);
+    let sizes = |t: &ParsedTrack| t.samples.iter().map(|s| s.size).collect::<Vec<_>>();
+    assert_eq!(sizes(&movie.tracks[0]), [9, 4, 5, 6]);
+    assert_eq!(sizes(&movie.tracks[1]), [3, 5, 2]);
+    let keys: Vec<_> = movie.tracks[0].samples.iter().map(|s| s.is_sync).collect();
+    assert_eq!(keys, [true, false, false, true]);
+    assert_eq!(probe_mp4_audio_track_names(&path), ["Desktop"]);
+    for (time, expected) in probe_mp4_frame_times(&path).iter().zip([0.0, 0.033, 0.067, 0.1]) {
+        assert!((time - expected).abs() < 0.0005);
+    }
+    let meta = edit_mp4_lossless(&path, &dir.join("edit.mp4"), &trim(0.0, 1.0)).unwrap();
+    assert_eq!((meta.track_count, meta.width), (2, 64));
+}
+
+// ---- edits ----
+
+#[test]
+fn edits_start_at_key_frames() {
+    let dir = TestDir::new("keyframes");
+    let source = saved_clip(&dir, "clip.mp4");
+    let target = dir.join("edit.mp4");
+    let (_, kept) = edit_mp4_with_segments(&source, &target, &trim(0.7, 2.0)).unwrap();
+    assert_eq!(kept, [(0.5, 2.0)]);
+    let first = fs::read(&target).unwrap();
+    edit_mp4_lossless(&source, &target, &trim(0.7, 2.0)).unwrap();
+    assert_eq!(first, fs::read(&target).unwrap(), "same edit, same bytes");
+
+    let (source_file, movies) = (fs::read(&source).unwrap(), (movie(&source), movie(&target)));
+    let (old, new) = (&movies.0.tracks[0].samples[15..60], &movies.1.tracks[0].samples);
+    assert_eq!(old.len(), new.len());
+    for (old, new) in old.iter().zip(new) {
+        assert_eq!(sample_data(&source_file, old), sample_data(&first, new));
+    }
+    let error = edit_mp4_lossless(&source, &target, &trim(50.0, 60.0)).unwrap_err();
+    assert_eq!(error, "No video frames in selected range");
+    let all = ClipEditSpec { cut_ranges: &[(0.0, 9.0)], ..trim(0.0, 6.0) };
+    let error = edit_mp4_lossless(&source, &target, &all).unwrap_err();
+    assert_eq!(error, "Nothing left in clip after cuts");
+}
+
+#[test]
+fn a_clip_can_replace_itself() {
+    let dir = TestDir::new("in-place");
+    let path = saved_clip(&dir, "clip.mp4");
+    fs::write(dir.join("clip.mp4.bak"), b"from last time").unwrap();
+    let before = fs::read(&path).unwrap();
+
+    let stop = AtomicBool::new(true);
+    let cancelled = ClipEditSpec { cancel: Some(&stop), ..trim(1.0, 2.0) };
+    assert_eq!(edit_mp4_lossless(&path, &path, &cancelled).unwrap_err(), "Cancelled");
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(files_in(&dir), ["clip.mp4", "clip.mp4.bak"]);
+
+    let meta = edit_mp4_lossless(&path, &path, &trim(1.0, 2.0)).unwrap();
+    assert_eq!(meta.duration_secs, 1.0);
+    assert_eq!(files_in(&dir), ["clip.mp4"]);
+}
+
+#[test]
+fn if_replacing_fails_the_old_clip_stays() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = TestDir::new("locked");
+    let path = saved_clip(&dir, "clip.mp4");
+    let before = fs::read(&path).unwrap();
+    // Open elsewhere: it may be read, but neither renamed nor deleted.
+    let lock = fs::OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
+    let error = edit_mp4_lossless(&path, &path, &trim(1.0, 2.0)).unwrap_err();
+    assert!(error.starts_with("replace clip: "), "{error}");
+    drop(lock);
+    // The new file vanishes at the worst moment: the old one goes back to its place.
+    let lost = TempFile::beside(&path, "mp4.trimtmp");
+    assert!(super::edit::put_in_place(lost, &path).is_err());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(files_in(&dir), ["clip.mp4"]);
+}
+
+#[test]
+fn a_muted_track_is_gone_from_the_mix_too() {
+    let dir = TestDir::new("mute");
+    let (source, target) = (saved_clip(&dir, "clip.mp4"), dir.join("edit.mp4"));
+    let spec = ClipEditSpec { muted_audio_tracks: &[1], ..trim(0.0, 6.0) };
+    edit_mp4_lossless(&source, &target, &spec).unwrap();
+    assert_eq!(probe_mp4_audio_track_names(&target), ["Rewarp Mix", "Game Audio"]);
+    let mix = decoded_mix(&target);
+    assert!(loudness(&mix, 440.0, 0.5, 5.5) > 0.8);
+    assert!(loudness(&mix, 1000.0, 0.5, 5.5) < 0.01);
+
+    let spec = ClipEditSpec { muted_audio_tracks: &[0, 1], ..trim(0.0, 6.0) };
+    edit_mp4_lossless(&source, &target, &spec).unwrap();
+    assert_eq!(movie(&target).tracks.len(), 1);
+}
+
+#[test]
+fn a_muted_part_is_silent_everywhere() {
+    let dir = TestDir::new("part");
+    let (source, target) = (saved_clip(&dir, "clip.mp4"), dir.join("edit.mp4"));
+    // The range is given backwards on purpose.
+    let ranges = [(1, 4.0, 2.0)];
+    let spec = ClipEditSpec { audio_mute_ranges: &ranges, ..trim(0.0, 6.0) };
+    edit_mp4_lossless(&source, &target, &spec).unwrap();
+    let tracks = decode_audio_tracks_for_export(&target, 10.0);
+    for sound in [&tracks[1].1, &decoded_mix(&target)] {
+        assert!(loudness(sound, 1000.0, 0.2, 1.8) > 0.8);
+        assert!(loudness(sound, 1000.0, 2.1, 3.9) < 0.01);
+        assert!(loudness(sound, 1000.0, 4.2, 5.8) > 0.8);
+    }
+    assert!(loudness(&tracks[0].1, 440.0, 2.1, 3.9) > 0.8);
+}
+
+#[test]
+fn volumes_change_the_mix_or_the_only_track() {
+    let dir = TestDir::new("volume");
+    let (source, target) = (saved_clip(&dir, "clip.mp4"), dir.join("edit.mp4"));
+    let spec = ClipEditSpec { track_volumes: &[(0, 0.5), (1, 0.0)], ..trim(0.0, 6.0) };
+    edit_mp4_lossless(&source, &target, &spec).unwrap();
+    let mix = decoded_mix(&target);
+    assert!((loudness(&mix, 440.0, 0.5, 5.5) - 0.5).abs() < 0.08);
+    assert!(loudness(&mix, 1000.0, 0.5, 5.5) < 0.01);
+    let tracks = decode_audio_tracks_for_export(&target, 10.0);
+    assert!(loudness(&tracks[1].1, 1000.0, 0.5, 5.5) > 0.8);
+
+    let mut packets = video(VideoCodec::H264, 180, 30, 15);
+    packets.extend(tone(PacketTrack::GameAudio, 440.0, 6));
+    let single = dir.join("single.mp4");
+    save(&single, &packets, VideoCodec::H264, false);
+    let spec = ClipEditSpec { track_volumes: &[(0, 0.5)], ..trim(0.0, 6.0) };
+    edit_mp4_lossless(&single, &target, &spec).unwrap();
+    let before = loudness(&decode_audio_tracks_for_export(&single, 10.0)[0].1, 440.0, 0.5, 5.5);
+    let after = loudness(&decode_audio_tracks_for_export(&target, 10.0)[0].1, 440.0, 0.5, 5.5);
+    assert!((after / before - 0.5).abs() < 0.08);
+}
+
+// ---- old and damaged files ----
+
+fn table(tag: &[u8; 4], numbers: &[u32]) -> Vec<u8> {
+    let numbers: Vec<u8> = numbers.iter().flat_map(|n| n.to_be_bytes()).collect();
+    box_bytes(*tag, &[&[0; 4], numbers.as_slice()].concat())
+}
+
+fn old_trak(handler: &[u8; 4], name: &str, timescale: u32, length: u32, stbl: &[u8]) -> Vec<u8> {
+    let hdlr = [&[0; 8], handler.as_slice(), &[0; 12], name.as_bytes(), &[0]].concat();
+    let mdia = [
+        table(b"mdhd", &[0, 0, timescale, length, 0]),
+        box_bytes(*b"hdlr", &hdlr),
+        box_bytes(*b"minf", &box_bytes(*b"stbl", stbl)),
+    ];
+    box_bytes(*b"trak", &box_bytes(*b"mdia", &mdia.concat()))
+}
+
+/// Tables first, `co64`, several samples per chunk, negative `ctts`, no `pasp`, PCM sound.
+fn old_file() -> Vec<u8> {
+    let mut entry = vec![0; 78];
+    entry[25] = 64;
+    entry[27] = 48;
+    let avc1 = box_bytes(*b"avc1", &entry);
+    let video_stsd = box_bytes(*b"stsd", &[&[0, 0, 0, 0, 0, 0, 0, 1], &avc1[..]].concat());
+    let build = |media: u32| {
+        let video = [
+            video_stsd.clone(),
+            table(b"stts", &[1, 40, 100]),
+            table(b"ctts", &[2, 20, 0, 20, -50i32 as u32]),
+            table(b"stss", &[4, 1, 11, 21, 31]),
+            table(b"stsc", &[1, 1, 20, 1]),
+            table(b"stsz", &[5, 40]),
+            table(b"co64", &[2, 0, media, 0, media + 100]),
+        ];
+        let sound = [
+            build_pcm_sowt_stsd(),
+            table(b"stts", &[1, 4, 48_000]),
+            table(b"stsc", &[1, 1, 4, 1]),
+            table(b"stsz", &[192_000, 4]),
+            table(b"co64", &[1, 0, media + 200]),
+        ];
+        let traks = [
+            old_trak(b"vide", "", 1000, 4000, &video.concat()),
+            old_trak(b"soun", "Rewind Audio", 48_000, 192_000, &sound.concat()),
+        ];
+        box_bytes(*b"moov", &traks.concat())
+    };
+    let media = build(0).len() as u32 + 8;
+    let content: Vec<u8> = (0..200u8).chain((0..768_000).map(|_| 1)).collect();
+    [build(media), box_bytes(*b"mdat", &content)].concat()
+}
+
+#[test]
+fn files_of_older_versions_can_be_edited() {
+    let dir = TestDir::new("old");
+    let (source, target) = (dir.join("old.mp4"), dir.join("edit.mp4"));
+    fs::write(&source, old_file()).unwrap();
+    let meta = probe_mp4_metadata(&source).unwrap();
+    assert_eq!((meta.fps, meta.width, meta.height, meta.duration_secs), (10, 64, 48, 4.0));
+    assert_eq!(probe_mp4_keyframe_times(&source), [0.0, 1.0, 1.95, 2.95]);
+
+    let ranges = [(0, 2.0, 3.0)];
+    let spec = ClipEditSpec { audio_mute_ranges: &ranges, ..trim(1.0, 4.0) };
+    edit_mp4_lossless(&source, &target, &spec).unwrap();
+    let (new, file) = (movie(&target), fs::read(&target).unwrap());
+    let old_stsd = &movie(&source).tracks[0].stsd_box;
+    assert_eq!(new.tracks[0].stsd_box, with_pasp(old_stsd));
+    assert_ne!(new.tracks[0].stsd_box, *old_stsd);
+    let shifts: Vec<_> = new.tracks[0].samples.iter().map(|s| s.cts_offset).collect();
+    assert_eq!(shifts, [vec![0; 10], vec![-50; 20]].concat());
+    assert_eq!(sample_data(&file, &new.tracks[0].samples[0]), [50, 51, 52, 53, 54]);
+
+    let sound = &new.tracks[1];
+    assert_eq!(sound.handler_name, "Rewind Audio");
+    let silent: Vec<_> =
+        sound.samples.iter().map(|s| sample_data(&file, s).iter().all(|b| *b == 0)).collect();
+    assert_eq!(silent, [false, true, false]);
+}
+
+/// Uses a file in every way there is. Only panics and changes to the file count.
+fn poke(dir: &TestDir, bytes: &[u8]) {
+    let (path, target) = (dir.join("broken.mp4"), dir.join("edit.mp4"));
+    fs::write(&path, bytes).unwrap();
+    let _ = probe_mp4_metadata(&path);
+    let _ = probe_mp4_audio_track_names(&path);
+    let _ = probe_mp4_keyframe_times(&path);
+    let _ = probe_mp4_frame_times(&path);
+    let _ = edit_mp4_lossless(&path, &target, &trim(0.2, 3.0));
+    assert!(fs::read(&path).unwrap() == bytes);
+    assert!(!dir.join("edit.mp4.trimtmp").exists());
+}
+
+/// Where each box begins, those inside other boxes included.
+fn box_starts(data: &[u8], base: usize, out: &mut Vec<usize>) {
+    let mut at = base;
+    for (tag, contents) in boxes(data) {
+        out.push(at);
+        if matches!(&tag, b"moov" | b"trak" | b"mdia" | b"minf" | b"dinf" | b"stbl") {
+            box_starts(contents, at + 8, out);
+        }
+        at += contents.len() + 8;
+    }
+}
+
+fn small_clip(dir: &TestDir, name: &str) -> Vec<u8> {
+    let path = dir.join(name);
+    save(&path, &video(VideoCodec::H264, 90, 30, 15), VideoCodec::H264, true);
+    fs::read(path).unwrap()
+}
+
+#[test]
+fn files_cut_off_at_every_box() {
+    let dir = TestDir::new("cut");
+    let mut old = old_file();
+    old.truncate(old.len() - 700_000);
+    for file in [small_clip(&dir, "clip.mp4"), old] {
+        let mut starts = Vec::new();
+        box_starts(&file, 0, &mut starts);
+        assert!(starts.len() > 15);
+        let moov = file.windows(4).position(|w| w == b"moov").unwrap() - 4;
+        for start in starts {
+            for cut in [start, start + 4, start + 8, start + 13] {
+                poke(&dir, &file[..cut.min(file.len())]);
+                // The same with a `moov` that claims to be whole.
+                if cut > moov + 8 {
+                    let mut shorter = file[..cut.min(file.len())].to_vec();
+                    let size = (shorter.len() - moov) as u32;
+                    shorter[moov..moov + 4].copy_from_slice(&size.to_be_bytes());
+                    poke(&dir, &shorter);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn files_with_wrong_bytes() {
+    let dir = TestDir::new("random");
+    let mut state = 12_345u64;
+    let mut random = move |below: usize| {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963);
+        (state >> 33) as usize % below
+    };
+    let file = small_clip(&dir, "clip.mp4");
+    let tables = file.windows(4).position(|w| w == b"moov").unwrap() - 4;
+    for _ in 0..400 {
+        let mut broken = file.clone();
+        for _ in 0..1 + random(4) {
+            let at = tables + random(file.len() - tables);
+            broken[at] = [0, 1, 0x7F, 0xFF, random(256) as u8][random(5)];
+        }
+        poke(&dir, &broken);
+    }
+    for _ in 0..50 {
+        let noise: Vec<u8> = (0..random(300)).map(|_| random(256) as u8).collect();
+        poke(&dir, &[box_bytes(*b"moov", &noise), noise].concat());
+    }
+}
+
+#[test]
+fn half_a_file_keeps_what_is_there() {
+    let dir = TestDir::new("half");
+    let path = dir.join("half.mp4");
+    let mut file = old_file(); // its tables come first, so the end can be missing
+    file.truncate(file.len() - 384_000);
+    fs::write(&path, &file).unwrap();
+    edit_mp4_lossless(&path, &dir.join("edit.mp4"), &trim(0.0, 4.0)).unwrap();
+    let new = movie(&dir.join("edit.mp4"));
+    assert_eq!((new.tracks[0].samples.len(), new.tracks[1].samples.len()), (40, 2));
+}
+
+/// `REWARP_TEST_CLIP=<clip.mp4> cargo test real_clip -- --ignored`: MP4 to MKV and back.
+#[test]
+#[ignore = "needs a clip of your own"]
+fn real_clip_to_mkv_and_back() {
+    let source = PathBuf::from(std::env::var_os("REWARP_TEST_CLIP").expect("REWARP_TEST_CLIP"));
+    let dir = TestDir::new("real");
+    let (file, old) = (fs::read(&source).unwrap(), movie(&source));
+    let track = old.video().unwrap();
+    let codec = CODECS.into_iter().find(|c| c.short_name() == track.codec_label).unwrap();
+    let times = start_times(&track.samples);
+    let time = |i: usize| (seconds(times[i], track.timescale) * SEC as f64) as i64;
+    let packets: Vec<_> = track
+        .samples
+        .iter()
+        .enumerate()
+        .map(|(i, sample)| {
+            let data = with_start_codes(codec, sample_data(&file, sample));
+            packet(PacketTrack::Video, time(i), time(i + 1) - time(i), sample.is_sync, data)
+        })
+        .collect();
+    let mkv = dir.join("clip.mkv");
+    save(&mkv, &packets, codec, true);
+    edit_mp4_lossless(&mkv, &dir.join("back.mp4"), &trim(0.0, f32::MAX)).unwrap();
+    let (back, new) = (fs::read(dir.join("back.mp4")).unwrap(), movie(&dir.join("back.mp4")));
+    let new = &new.tracks[0].samples;
+    assert_eq!(new.len(), track.samples.len());
+    for (a, b) in track.samples.iter().zip(new) {
+        let (a, b) = (sample_data(&file, a), sample_data(&back, b));
+        assert!(without_sets(codec, a) == without_sets(codec, b));
+    }
+}
+
+/// Parameter sets may move between the frames and the header.
+fn without_sets(codec: VideoCodec, sample: &[u8]) -> Vec<u8> {
+    let data = with_start_codes(codec, sample);
+    let is_set = |nal: &&[u8]| match codec {
+        VideoCodec::H264 => matches!(nal[0] & 31, 7 | 8),
+        _ => matches!((nal[0] >> 1) & 63, 32..=34),
+    };
+    match codec {
+        VideoCodec::Av1 => data,
+        _ => {
+            annex_b_nals(&data).into_iter().filter(|nal| !is_set(nal)).collect::<Vec<_>>().concat()
+        }
+    }
+}
+
+fn with_start_codes(codec: VideoCodec, sample: &[u8]) -> Vec<u8> {
+    if codec == VideoCodec::Av1 {
+        return sample.to_vec();
+    }
+    let mut out = Vec::new();
+    let mut rest = sample;
+    while let Some((len, behind)) = rest.split_first_chunk::<4>() {
+        let (nal, behind) = behind.split_at(u32::from_be_bytes(*len) as usize);
+        out.extend([0, 0, 0, 1]);
+        out.extend(nal);
+        rest = behind;
+    }
+    out
 }

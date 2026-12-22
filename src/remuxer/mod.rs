@@ -1,47 +1,58 @@
-//! Writes clips to disk and edits them without re-encoding the video. This file holds the types
-//! and names shared by the parts, and picks the container; box layout, encoding and parsing
-//! belong in the submodules.
+//! Saves recorded packets as MP4 or MKV without encoding pictures again, reads such files,
+//! and trims, cuts and mutes them without loss.
 
-mod aac;
-mod edit;
-mod mkv;
-mod mp4_boxes;
-mod mp4_mux;
-mod mp4_parse;
-pub(crate) mod mp4_stream;
-mod mkv_read;
-mod pcm;
-mod sound;
-mod video_nals;
-#[cfg(test)]
-mod fingerprint;
-#[cfg(test)]
-mod tests;
-
-use std::fs;
+use std::fs::{self, File};
+use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
 
 use crate::config::{ContainerFormat, VideoCodec};
 use crate::ring_buffer::EncodedPacket;
 
-use mkv::mux_packets_to_mkv;
+mod aac;
+mod edit;
+mod edit_sound;
+#[cfg(test)]
+mod fingerprint;
+mod mkv;
+mod mkv_read;
+mod mp4_boxes;
+mod mp4_mux;
+mod mp4_parse;
+pub(crate) mod mp4_stream;
+mod pcm;
+mod sound;
+#[cfg(test)]
+mod tests;
+mod video_nals;
 
-pub use edit::{ClipEditSpec, edit_mp4_lossless, edit_mp4_with_segments, kept_bookmarks, kept_secs};
 pub(crate) use aac::AacEncoder;
-pub(crate) use video_nals::{annex_b_nals, av1_sequence_header};
-pub(crate) use mp4_stream::{Mp4Writer, AAC_FRAME};
+pub use edit::{
+    edit_mp4_lossless, edit_mp4_with_segments, kept_bookmarks, kept_secs, ClipEditSpec,
+};
 pub use mp4_mux::mux_packets_to_mp4;
 pub use mp4_parse::{
-    Mp4Metadata, probe_mp4_audio_track_names, probe_mp4_frame_times, probe_mp4_keyframe_times, probe_mp4_metadata,
+    probe_mp4_audio_track_names, probe_mp4_frame_times, probe_mp4_keyframe_times,
+    probe_mp4_metadata, Mp4Metadata,
 };
+pub(crate) use mp4_stream::{Mp4Writer, AAC_FRAME};
+pub(crate) use video_nals::{annex_b_nals, av1_sequence_header};
 
+/// Name of the track that holds all sounds together.
 pub const MIX_TRACK_NAME: &str = "Rewarp Mix";
 
-/// Also the names older versions gave it.
-pub fn is_mix_track_name(name: &str) -> bool {
-    ["Master Mix", "Rewind Mix", MIX_TRACK_NAME].iter().any(|n| name.eq_ignore_ascii_case(n))
-}
+/// Every name the mix ever had. Old clips keep theirs for good.
+const MIX_NAMES: [&str; 3] = [MIX_TRACK_NAME, "Rewind Mix", "Master Mix"];
 
+const TOO_LONG: &str = "path too long — choose a shorter clips folder";
+/// From this length on, a failure is most likely caused by the length itself.
+const LONG_PATH: usize = 240;
+/// Windows: "The filename or extension is too long."
+const ERROR_FILENAME_TOO_LONG: i32 = 206;
+
+/// Big writes keep the disk free for a recording that may be running.
+const WRITE_BUFFER: usize = 1 << 20;
+
+/// One picture or one packet of sound inside a file.
 #[derive(Debug, Clone)]
 struct MuxedSample {
     offset: u64,
@@ -51,53 +62,13 @@ struct MuxedSample {
     is_sync: bool,
 }
 
-/// A file being written under a temporary name; removed again unless finished.
-struct TmpFile {
-    path: PathBuf,
-    done: bool,
+pub fn is_mix_track_name(name: &str) -> bool {
+    MIX_NAMES.iter().any(|mix| name.eq_ignore_ascii_case(mix))
 }
 
-impl TmpFile {
-    fn new(path: PathBuf) -> Self {
-        Self { path, done: false }
-    }
-
-    /// Gives the file its real name; never replaces another one.
-    fn finish(mut self, target: &Path) -> Result<(), String> {
-        if target.exists() {
-            return Err(format!("Output file already exists: {}", target.display()));
-        }
-        fs::rename(&self.path, target).map_err(|e| format!("rename clip: {e}"))?;
-        self.done = true;
-        Ok(())
-    }
-
-    /// Like `finish`, but takes the place of an older file. That one is only
-    /// gone once the new one is there.
-    fn replace(self, target: &Path) -> Result<(), String> {
-        if !target.exists() {
-            return self.finish(target);
-        }
-        let old = PathBuf::from(format!("{}.bak", target.display()));
-        let _ = fs::remove_file(&old);
-        fs::rename(target, &old).map_err(|e| format!("replace clip: {e}"))?;
-        let replaced = self.finish(target);
-        let _ = if replaced.is_ok() { fs::remove_file(&old) } else { fs::rename(&old, target) };
-        replaced
-    }
-}
-
-impl Drop for TmpFile {
-    fn drop(&mut self) {
-        if !self.done {
-            let _ = fs::remove_file(&self.path);
-        }
-    }
-}
-
-/// Whether this file is an MKV, whatever it is called.
+/// Goes by the first bytes, because files get renamed.
 pub(crate) fn is_mkv(path: &Path) -> bool {
-    fs::File::open(path).is_ok_and(|mut f| mkv_read::is_mkv(&mut f))
+    File::open(path).is_ok_and(|mut file| mkv_read::is_mkv(&mut file))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -111,41 +82,78 @@ pub fn mux_packets_to_file(
     container: ContainerFormat,
     separate_audio_tracks: bool,
 ) -> Result<(), String> {
-    let vpath = crate::win_ffi::verbatim_path(path);
-    if let Some(parent) = vpath.parent() {
-        fs::create_dir_all(parent).map_err(|e| {
-            if e.raw_os_error() == Some(206) || path.as_os_str().len() >= 240 {
-                "path too long — choose a shorter clips folder".to_owned()
+    let long = path.as_os_str().to_string_lossy().chars().count() >= LONG_PATH;
+    let target = crate::win_ffi::verbatim_path(path);
+    if let Some(folder) = target.parent().filter(|f| !f.as_os_str().is_empty()) {
+        fs::create_dir_all(folder).map_err(|e| {
+            if long || e.raw_os_error() == Some(ERROR_FILENAME_TOO_LONG) {
+                TOO_LONG.to_string()
             } else {
                 format!("create_dir_all failed: {e}")
             }
         })?;
     }
-    let res = match container {
-        ContainerFormat::Mp4 => mux_packets_to_mp4(
-            &vpath,
-            packets,
-            width,
-            height,
-            fps,
-            codec,
-            separate_audio_tracks,
-        ),
-        ContainerFormat::Mkv => mux_packets_to_mkv(
-            &vpath,
-            packets,
-            width,
-            height,
-            fps,
-            codec,
-            separate_audio_tracks,
-        ),
+    let save = match container {
+        ContainerFormat::Mp4 => mux_packets_to_mp4,
+        ContainerFormat::Mkv => mkv::mux_packets_to_mkv,
     };
-    res.map_err(|e| {
-        if path.as_os_str().len() >= 240 && e.contains("206") {
-            "path too long — choose a shorter clips folder".to_owned()
+    save(&target, packets, width, height, fps, codec, separate_audio_tracks).map_err(|e| {
+        if long && e.contains("206") {
+            TOO_LONG.to_string()
         } else {
             e
         }
     })
+}
+
+/// Lets `write` fill a temporary file, then gives it the name `target`. Never overwrites.
+fn save_new_file(
+    target: &Path,
+    ending: &str,
+    write: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    refuse_existing(target)?;
+    let temp = TempFile::beside(target, ending);
+    write(&temp.path)?;
+    // Writing can take a while, and a rename on Windows replaces without asking.
+    refuse_existing(target)?;
+    temp.rename_to(target).map_err(|e| format!("rename clip: {e}"))
+}
+
+fn refuse_existing(target: &Path) -> Result<(), String> {
+    if target.exists() {
+        return Err(format!("Output file already exists: {}", target.display()));
+    }
+    Ok(())
+}
+
+/// Returns only when the bytes are on the disk itself, so a power cut cannot take them.
+fn flush_to_disk(w: BufWriter<File>) -> io::Result<()> {
+    w.into_inner().map_err(|e| e.into_error())?.sync_all()
+}
+
+/// A file that disappears again unless it is renamed, also when the code in between panics.
+struct TempFile {
+    path: PathBuf,
+    renamed: bool,
+}
+
+impl TempFile {
+    fn beside(target: &Path, ending: &str) -> Self {
+        TempFile { path: target.with_extension(ending), renamed: false }
+    }
+
+    fn rename_to(mut self, target: &Path) -> io::Result<()> {
+        fs::rename(&self.path, target)?;
+        self.renamed = true;
+        Ok(())
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        if !self.renamed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
 }

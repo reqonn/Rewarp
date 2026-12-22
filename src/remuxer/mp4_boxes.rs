@@ -1,54 +1,33 @@
-//! Builds MP4 boxes: the index (`moov`) with its tracks, the descriptions of
-//! pictures and sound, and the head of a new file. Reads no files and does not
-//! decide which tracks go in a clip.
+//! Builds the boxes of an MP4 file.
 
 use std::fs::File;
-use std::io::{BufWriter, Seek, SeekFrom, Write};
+use std::io::{self, BufWriter, Seek, SeekFrom, Write};
 
-use super::mp4_parse::{be_u32, iter_boxes};
-use super::video_nals::ParamSets;
+use super::mp4_parse::{be32, boxes};
+use super::video_nals::{unescape, ParamSets};
 use super::MuxedSample;
 use crate::config::VideoCodec;
 
-/// 1.0 as MP4 writes it in most places.
-const ONE: u32 = 0x0001_0000;
+pub(super) const SOUND_RATE: u32 = 48_000;
+const MOVIE_TIMESCALE: u32 = 1000;
+const AAC_BITRATE: u32 = 192_000;
+const VIDEO_HANDLER: &str = "Rewarp Video";
+/// Length of a picture's sample entry before its child boxes.
+const VISUAL_ENTRY: usize = 78;
+/// `free` and the header of `mdat`.
+pub(super) const MDAT_START: u64 = 16;
 
-pub(super) fn write_box<W: Write>(w: &mut W, tag: [u8; 4], payload: &[u8]) -> std::io::Result<()> {
-    w.write_all(&(8 + payload.len() as u32).to_be_bytes())?;
-    w.write_all(&tag)?;
-    w.write_all(payload)
-}
+/// Used when the encoder never sent any, so that a file is written even then.
+const FALLBACK_SPS: [u8; 27] = [
+    0x67, 0x64, 0x00, 0x2A, 0xAC, 0xD9, 0x40, 0x78, 0x02, 0x27, 0xE5, 0xC0, 0x44, 0x00, 0x00, 0x03,
+    0x00, 0x04, 0x00, 0x00, 0x03, 0x00, 0xF0, 0x3C, 0x60, 0xC6, 0x58,
+];
+const FALLBACK_PPS: [u8; 6] = [0x68, 0xEB, 0xE3, 0xCB, 0x22, 0xC0];
+const FALLBACK_HEVC_PROFILE: [u8; 12] = [0x01, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x99];
+const FALLBACK_AV1C: [u8; 4] = [0x81, 0x04, 0x0C, 0x00];
+/// AAC-LC, 48 kHz, stereo.
+const FALLBACK_ASC: [u8; 2] = [0x11, 0x90];
 
-pub(super) fn box_bytes(tag: [u8; 4], payload: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(8 + payload.len());
-    // Writing to memory cannot fail.
-    let _ = write_box(&mut out, tag, payload);
-    out
-}
-
-/// A box around several parts.
-fn join(tag: [u8; 4], parts: &[&[u8]]) -> Vec<u8> {
-    box_bytes(tag, &parts.concat())
-}
-
-/// A box of fixed size that is zero but for a few numbers.
-fn fields(tag: [u8; 4], size: usize, values: &[(usize, &[u8])]) -> Vec<u8> {
-    let mut body = vec![0; size];
-    for (at, value) in values {
-        body[*at..at + value.len()].copy_from_slice(value);
-    }
-    box_bytes(tag, &body)
-}
-
-/// A box that is a list of entries, with their number in front.
-fn table(tag: [u8; 4], version: u8, entries: impl ExactSizeIterator<Item = Vec<u8>>) -> Vec<u8> {
-    let mut body = vec![version, 0, 0, 0];
-    body.extend((entries.len() as u32).to_be_bytes());
-    entries.for_each(|e| body.extend(e));
-    box_bytes(tag, &body)
-}
-
-/// A track of a new file.
 pub(super) struct Track<'a> {
     pub kind: Kind<'a>,
     pub timescale: u32,
@@ -60,325 +39,507 @@ pub(super) struct Track<'a> {
 #[derive(Clone, Copy)]
 pub(super) enum Kind<'a> {
     Video { width: u32, height: u32 },
-    /// Players play the one that is `on`, and let you choose among the others.
     Sound { name: &'a str, on: bool },
 }
 
 impl Track<'_> {
-    /// Length in thousandths of a second.
-    fn ms(&self) -> u32 {
-        (self.ticks * 1000 / u64::from(self.timescale)).max(1) as u32
-    }
-
-    fn trak(&self, id: u32) -> Vec<u8> {
-        let media_head = match self.kind {
-            Kind::Video { .. } => box_bytes(*b"vmhd", &[0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]),
-            Kind::Sound { .. } => box_bytes(*b"smhd", &[0; 8]),
-        };
-        // The data is in this very file.
-        let here = join(*b"dref", &[&[0, 0, 0, 0, 0, 0, 0, 1], &box_bytes(*b"url ", &[0, 0, 0, 1])]);
-        let samples = sample_tables(self.stsd, self.samples, matches!(self.kind, Kind::Video { .. }));
-        let media = join(*b"minf", &[&media_head, &box_bytes(*b"dinf", &here), &samples]);
-
-        let (handler, name) = match self.kind {
-            Kind::Video { .. } => (b"vide", "Rewarp Video"),
-            Kind::Sound { name, .. } => (b"soun", name),
-        };
-        let handler = join(*b"hdlr", &[&[0; 8], handler, &[0; 12], name.as_bytes(), &[0]]);
-        // 0x55C4: the language is not known.
-        let (timescale, ticks) = (self.timescale.to_be_bytes(), (self.ticks as u32).to_be_bytes());
-        let head = fields(*b"mdhd", 24, &[(12, &timescale), (16, &ticks), (20, &[0x55, 0xC4])]);
-        join(*b"trak", &[&self.tkhd(id), &join(*b"mdia", &[&head, &handler, &media])])
-    }
-
-    fn tkhd(&self, id: u32) -> Vec<u8> {
-        let (width, height, on, group, volume) = match self.kind {
-            Kind::Video { width, height } => (width, height, true, 0, 0),
-            Kind::Sound { on, .. } => (0, 0, on, u16::from(!on), 0x0100_u16),
-        };
-        fields(
-            *b"tkhd",
-            84,
-            &[
-                (3, &[if on { 3 } else { 2 }]),
-                (12, &id.to_be_bytes()),
-                (20, &self.ms().to_be_bytes()),
-                (34, &group.to_be_bytes()),
-                (36, &volume.to_be_bytes()),
-                // Not turned or scaled.
-                (40, &ONE.to_be_bytes()),
-                (56, &ONE.to_be_bytes()),
-                (72, &0x4000_0000_u32.to_be_bytes()),
-                (76, &(width << 16).to_be_bytes()),
-                (80, &(height << 16).to_be_bytes()),
-            ],
-        )
+    fn millis(&self) -> u32 {
+        let ms = u128::from(self.ticks) * u128::from(MOVIE_TIMESCALE)
+            / u128::from(self.timescale.max(1));
+        u32::try_from(ms).unwrap_or(u32::MAX)
     }
 }
 
-/// What goes into the `moov` box of a file with these tracks. It is as long as
-/// the first one, or as the longest if `longest`.
-pub(super) fn build_moov(tracks: &[Track<'_>], longest: bool) -> Vec<u8> {
-    let compared = if longest { tracks.len() } else { 1 };
-    let ms = tracks.iter().take(compared).map(Track::ms).max().unwrap_or(1);
-    let next_id = tracks.len() as u32 + 1;
-    let mut moov = fields(
-        *b"mvhd",
-        100,
-        &[
-            (12, &1000_u32.to_be_bytes()),
-            (16, &ms.to_be_bytes()),
-            (20, &ONE.to_be_bytes()),
-            (24, &0x0100_u16.to_be_bytes()),
-            (36, &ONE.to_be_bytes()),
-            (52, &ONE.to_be_bytes()),
-            (68, &0x4000_0000_u32.to_be_bytes()),
-            (96, &next_id.to_be_bytes()),
-        ],
-    );
-    for (id, track) in (1..).zip(tracks) {
-        moov.extend(track.trak(id));
-    }
-    moov
+pub(super) fn write_box<W: Write>(w: &mut W, tag: [u8; 4], payload: &[u8]) -> io::Result<()> {
+    let size = u32::try_from(payload.len() + 8)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "box over 4 GB"))?;
+    w.write_all(&size.to_be_bytes())?;
+    w.write_all(&tag)?;
+    w.write_all(payload)
 }
 
-/// How often each value comes in a row.
-fn runs<T: PartialEq>(values: impl Iterator<Item = T>) -> Vec<(u32, T)> {
-    let mut out: Vec<(u32, T)> = Vec::new();
-    for value in values {
-        match out.last_mut() {
-            Some((n, last)) if *last == value => *n += 1,
-            _ => out.push((1, value)),
+pub(super) fn box_bytes(tag: [u8; 4], payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(payload.len() + 8);
+    out.extend(((payload.len() + 8) as u32).to_be_bytes());
+    out.extend(tag);
+    out.extend(payload);
+    out
+}
+
+/// The contents of `ftyp`.
+pub(super) fn file_type() -> Vec<u8> {
+    [b"isom".as_slice(), &0x200u32.to_be_bytes(), b"isom", b"iso2", b"avc1", b"mp41"].concat()
+}
+
+// ---- mdat ----
+
+/// The empty `free` box is spare room: a 64-bit size needs 8 bytes more than a 32-bit one.
+pub(super) fn begin_mdat(w: &mut BufWriter<File>) -> io::Result<()> {
+    write_box(w, *b"free", &[])?;
+    w.write_all(&[0; 4])?;
+    w.write_all(b"mdat")
+}
+
+/// Fills in the size of `mdat` and leaves the writer at the end of the file.
+pub(super) fn finish_mdat(w: &mut BufWriter<File>, mdat_pos: u64) -> Result<(), String> {
+    patch_mdat(w, mdat_pos).map_err(|e| format!("write mp4: {e}"))
+}
+
+fn patch_mdat(w: &mut BufWriter<File>, mdat_pos: u64) -> io::Result<()> {
+    let end = w.stream_position()?;
+    let (at, header) = mdat_header(mdat_pos, end);
+    w.seek(SeekFrom::Start(at))?;
+    w.write_all(&header)?;
+    w.seek(SeekFrom::Start(end))?;
+    Ok(())
+}
+
+/// Where to write which header for media data that ends at `end`.
+fn mdat_header(mdat_pos: u64, end: u64) -> (u64, Vec<u8>) {
+    let short_start = mdat_pos + 8;
+    match u32::try_from(end.saturating_sub(short_start)) {
+        Ok(size) => (short_start, [&size.to_be_bytes(), b"mdat".as_slice()].concat()),
+        Err(_) => {
+            let size = end - mdat_pos;
+            (mdat_pos, [&1u32.to_be_bytes(), b"mdat".as_slice(), &size.to_be_bytes()].concat())
         }
+    }
+}
+
+// ---- moov ----
+
+/// The contents of `moov`, without its header.
+pub(super) fn build_moov(tracks: &[Track<'_>], longest: bool) -> Vec<u8> {
+    let mut lengths = tracks.iter().map(Track::millis);
+    let duration = if longest { lengths.max() } else { lengths.next() };
+    let mut out = movie_header(duration.unwrap_or(0), tracks.len() as u32 + 1);
+    for (id, track) in (1..).zip(tracks) {
+        out.extend(build_trak(id, track));
     }
     out
 }
 
-/// `stbl`: how long each sample is, how big, and where.
-fn sample_tables(stsd: &[u8], samples: &[MuxedSample], is_video: bool) -> Vec<u8> {
-    let run = |(n, value): &(u32, [u8; 4])| [n.to_be_bytes(), *value].concat();
-    let mut body = stsd.to_vec();
-    let lengths = runs(samples.iter().map(|s| s.duration_ticks.to_be_bytes()));
-    body.extend(table(*b"stts", 0, lengths.iter().map(run)));
+fn put16(buf: &mut [u8], at: usize, value: u16) {
+    buf[at..at + 2].copy_from_slice(&value.to_be_bytes());
+}
+
+fn put32(buf: &mut [u8], at: usize, value: u32) {
+    buf[at..at + 4].copy_from_slice(&value.to_be_bytes());
+}
+
+/// "Do not turn or scale the picture."
+fn put_unity_matrix(buf: &mut [u8], at: usize) {
+    put32(buf, at, 0x0001_0000);
+    put32(buf, at + 16, 0x0001_0000);
+    put32(buf, at + 32, 0x4000_0000);
+}
+
+fn movie_header(duration_ms: u32, next_track: u32) -> Vec<u8> {
+    let mut b = [0u8; 100];
+    put32(&mut b, 12, MOVIE_TIMESCALE);
+    put32(&mut b, 16, duration_ms);
+    put32(&mut b, 20, 0x0001_0000);
+    put16(&mut b, 24, 0x0100);
+    put_unity_matrix(&mut b, 36);
+    put32(&mut b, 96, next_track);
+    box_bytes(*b"mvhd", &b)
+}
+
+fn build_trak(id: u32, track: &Track<'_>) -> Vec<u8> {
+    box_bytes(*b"trak", &[track_header(id, track), build_mdia(track)].concat())
+}
+
+fn track_header(id: u32, track: &Track<'_>) -> Vec<u8> {
+    let mut b = [0u8; 84];
+    let on = match track.kind {
+        Kind::Video { width, height } => {
+            put32(&mut b, 76, width << 16);
+            put32(&mut b, 80, height << 16);
+            true
+        }
+        Kind::Sound { on, .. } => {
+            put16(&mut b, 36, 0x0100);
+            on
+        }
+    };
+    // Tracks that are off form a group of alternatives, so players use the mix alone
+    // instead of playing every sound twice.
+    put32(&mut b, 0, if on { 3 } else { 2 });
+    put16(&mut b, 34, if on { 0 } else { 1 });
+    put32(&mut b, 12, id);
+    put32(&mut b, 20, track.millis().max(1));
+    put_unity_matrix(&mut b, 40);
+    box_bytes(*b"tkhd", &b)
+}
+
+fn build_mdia(track: &Track<'_>) -> Vec<u8> {
+    let mut mdhd = [0u8; 24];
+    put32(&mut mdhd, 12, track.timescale);
+    put32(&mut mdhd, 16, u32::try_from(track.ticks).unwrap_or(u32::MAX));
+    put16(&mut mdhd, 20, 0x55C4); // "und"
+
+    let (handler, name) = match track.kind {
+        Kind::Video { .. } => (b"vide", VIDEO_HANDLER),
+        Kind::Sound { name, .. } => (b"soun", name),
+    };
+    let hdlr = [&[0; 8], handler.as_slice(), &[0; 12], name.as_bytes(), &[0]].concat();
+
+    let parts = [
+        box_bytes(*b"mdhd", &mdhd),
+        box_bytes(*b"hdlr", &hdlr),
+        box_bytes(*b"minf", &build_minf(track)),
+    ];
+    box_bytes(*b"mdia", &parts.concat())
+}
+
+fn build_minf(track: &Track<'_>) -> Vec<u8> {
+    let media = match track.kind {
+        Kind::Video { .. } => box_bytes(*b"vmhd", &[0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]),
+        Kind::Sound { .. } => box_bytes(*b"smhd", &[0; 8]),
+    };
+    // One reference with flag 1: the media data is in this very file.
+    let url = box_bytes(*b"url ", &[0, 0, 0, 1]);
+    let dref = box_bytes(*b"dref", &[&[0, 0, 0, 0, 0, 0, 0, 1], url.as_slice()].concat());
+    let is_video = matches!(track.kind, Kind::Video { .. });
+    let stbl = build_stbl(track.stsd, track.samples, is_video);
+    [media, box_bytes(*b"dinf", &dref), box_bytes(*b"stbl", &stbl)].concat()
+}
+
+fn build_stbl(stsd: &[u8], samples: &[MuxedSample], is_video: bool) -> Vec<u8> {
+    let mut out = stsd.to_vec();
+    out.extend(run_table(*b"stts", 0, samples.iter().map(|s| s.duration_ticks)));
     if samples.iter().any(|s| s.cts_offset != 0) {
-        let offsets = runs(samples.iter().map(|s| s.cts_offset.to_be_bytes()));
-        // Version 1 allows negative ones.
         let version = u8::from(samples.iter().any(|s| s.cts_offset < 0));
-        body.extend(table(*b"ctts", version, offsets.iter().map(run)));
+        out.extend(run_table(*b"ctts", version, samples.iter().map(|s| s.cts_offset as u32)));
     }
-    let keys: Vec<u32> = (1..).zip(samples).filter(|(_, s)| s.is_sync).map(|(n, _)| n).collect();
-    if is_video && !keys.is_empty() {
-        body.extend(table(*b"stss", 0, keys.iter().map(|n| n.to_be_bytes().to_vec())));
+    if is_video && samples.iter().any(|s| s.is_sync) {
+        let keys = (1u32..).zip(samples).filter(|(_, s)| s.is_sync).map(|(number, _)| number);
+        out.extend(value_table(*b"stss", &[], keys));
     }
     // Every sample is a chunk of its own.
-    body.extend(table(*b"stsc", 0, [[1_u32; 3].map(u32::to_be_bytes).concat()].into_iter()));
-    let sizes: Vec<u8> = samples.iter().flat_map(|s| s.size.to_be_bytes()).collect();
-    body.extend(join(*b"stsz", &[&[0; 8], &(samples.len() as u32).to_be_bytes(), &sizes]));
-    if samples.iter().any(|s| u32::try_from(s.offset).is_err()) {
-        body.extend(table(*b"co64", 0, samples.iter().map(|s| s.offset.to_be_bytes().to_vec())));
-    } else {
-        body.extend(table(*b"stco", 0, samples.iter().map(|s| (s.offset as u32).to_be_bytes().to_vec())));
+    out.extend(value_table(*b"stsc", &[1], [1, 1, 1].into_iter()));
+    // 0: the samples have different sizes.
+    let count = samples.len() as u32;
+    out.extend(value_table(*b"stsz", &[0, count], samples.iter().map(|s| s.size)));
+    out.extend(chunk_table(samples));
+    out
+}
+
+/// A table of (how many in a row, value).
+fn run_table(tag: [u8; 4], version: u8, values: impl Iterator<Item = u32>) -> Vec<u8> {
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    for value in values {
+        match runs.last_mut() {
+            Some((count, last)) if *last == value => *count += 1,
+            _ => runs.push((1, value)),
+        }
     }
-    box_bytes(*b"stbl", &body)
-}
-
-/// `stsd` with one description.
-fn one_description(tag: [u8; 4], entry: &[u8]) -> Vec<u8> {
-    join(*b"stsd", &[&[0, 0, 0, 0, 0, 0, 0, 1], &box_bytes(tag, entry)])
-}
-
-/// The decoder setup box (avcC / hvcC / av1C). MKV stores its body, without
-/// the 8-byte box header, as `CodecPrivate`.
-pub(super) fn video_config_box(codec: VideoCodec, p: &ParamSets) -> Vec<u8> {
-    match codec {
-        VideoCodec::H264 => avcc(&p.sps, &p.pps),
-        VideoCodec::Hevc => hvcc(&p.vps, &p.sps, &p.pps),
-        VideoCodec::Av1 => box_bytes(*b"av1C", &av1_config(&p.av1_header)),
+    let mut b = vec![version, 0, 0, 0];
+    b.extend((runs.len() as u32).to_be_bytes());
+    for (count, value) in runs {
+        b.extend(count.to_be_bytes());
+        b.extend(value.to_be_bytes());
     }
+    box_bytes(tag, &b)
 }
 
-pub(super) fn build_video_stsd(codec: VideoCodec, width: u32, height: u32, params: &ParamSets) -> Vec<u8> {
-    video_stsd(codec, width, height, &video_config_box(codec, params))
+/// Plain 32-bit numbers behind `head`. An empty `head` stands for "the number of values".
+fn value_table(tag: [u8; 4], head: &[u32], values: impl Iterator<Item = u32>) -> Vec<u8> {
+    let values: Vec<u8> = values.flat_map(u32::to_be_bytes).collect();
+    let mut b = vec![0; 4];
+    if head.is_empty() {
+        b.extend(((values.len() / 4) as u32).to_be_bytes());
+    }
+    b.extend(head.iter().flat_map(|n| n.to_be_bytes()));
+    b.extend(values);
+    box_bytes(tag, &b)
 }
 
-/// `cfg_box` is the decoder setup box, see [`video_config_box`].
+fn chunk_table(samples: &[MuxedSample]) -> Vec<u8> {
+    if samples.iter().all(|s| u32::try_from(s.offset).is_ok()) {
+        return value_table(*b"stco", &[], samples.iter().map(|s| s.offset as u32));
+    }
+    let mut b = vec![0; 4];
+    b.extend((samples.len() as u32).to_be_bytes());
+    b.extend(samples.iter().flat_map(|s| s.offset.to_be_bytes()));
+    box_bytes(*b"co64", &b)
+}
+
+// ---- sample descriptions ----
+
+fn single_entry_stsd(entry: Vec<u8>) -> Vec<u8> {
+    box_bytes(*b"stsd", &[&[0, 0, 0, 0, 0, 0, 0, 1], entry.as_slice()].concat())
+}
+
+/// Square pixels. Some players stretch the picture when this is missing.
+fn square_pixels() -> Vec<u8> {
+    box_bytes(*b"pasp", &[0, 0, 0, 1, 0, 0, 0, 1])
+}
+
+pub(super) fn build_video_stsd(
+    codec: VideoCodec,
+    width: u32,
+    height: u32,
+    params: &ParamSets,
+) -> Vec<u8> {
+    video_stsd(codec, width, height, &config_box(codec, params))
+}
+
 pub(super) fn video_stsd(codec: VideoCodec, width: u32, height: u32, cfg_box: &[u8]) -> Vec<u8> {
     let tag = match codec {
         VideoCodec::H264 => *b"avc1",
         VideoCodec::Hevc => *b"hvc1",
         VideoCodec::Av1 => *b"av01",
     };
-    let mut entry = vec![0_u8; 78];
-    entry[7] = 1;
-    entry[24..26].copy_from_slice(&(width as u16).to_be_bytes());
-    entry[26..28].copy_from_slice(&(height as u16).to_be_bytes());
-    // 72 dpi both ways, one frame per sample, 24 bits, no colour table.
-    entry[28..32].copy_from_slice(&0x0048_0000_u32.to_be_bytes());
-    entry[32..36].copy_from_slice(&0x0048_0000_u32.to_be_bytes());
-    entry[41] = 1;
-    entry[75] = 24;
-    entry[76..78].copy_from_slice(&[0xFF, 0xFF]);
-    entry.extend_from_slice(cfg_box);
-    entry.extend(square_pixels());
-    one_description(tag, &entry)
+    let mut b = vec![0u8; VISUAL_ENTRY];
+    put16(&mut b, 6, 1); // data reference
+    put16(&mut b, 24, u16::try_from(width).unwrap_or(u16::MAX));
+    put16(&mut b, 26, u16::try_from(height).unwrap_or(u16::MAX));
+    put32(&mut b, 28, 0x0048_0000); // 72 dpi
+    put32(&mut b, 32, 0x0048_0000);
+    put16(&mut b, 40, 1); // pictures per sample
+    put16(&mut b, 74, 24); // colour depth
+    put16(&mut b, 76, 0xFFFF);
+    b.extend(cfg_box);
+    b.extend(square_pixels());
+    single_entry_stsd(box_bytes(tag, &b))
 }
 
-fn square_pixels() -> Vec<u8> {
-    box_bytes(*b"pasp", &[0, 0, 0, 1, 0, 0, 0, 1])
+/// `avcC`, `hvcC` or `av1C`, header included.
+pub(super) fn config_box(codec: VideoCodec, params: &ParamSets) -> Vec<u8> {
+    match codec {
+        VideoCodec::H264 => box_bytes(*b"avcC", &avc_config(params)),
+        VideoCodec::Hevc => box_bytes(*b"hvcC", &hevc_config(params)),
+        VideoCodec::Av1 => box_bytes(*b"av1C", &av1_config(&params.av1_header)),
+    }
 }
 
-/// Says that pixels are square, if a description does not say anything.
-pub(super) fn ensure_video_stsd_pasp(stsd_box: &[u8]) -> Vec<u8> {
-    let mut out = stsd_box.to_vec();
-    // Box head (8), number of descriptions (8), then the description: its
-    // head (8), fixed fields (78), boxes.
-    let size = be_u32(stsd_box, 16) as usize;
-    let end = 16 + size;
-    if stsd_box.get(4..8) != Some(b"stsd") || be_u32(stsd_box, 12) != 1 || size < 86 || end > stsd_box.len() {
-        return out;
-    }
-    if iter_boxes(&stsd_box[102..end]).iter().any(|(tag, _)| tag == b"pasp") {
-        return out;
-    }
-    let pasp = square_pixels();
-    let grown = |at: usize| (be_u32(stsd_box, at) + pasp.len() as u32).to_be_bytes();
-    out[0..4].copy_from_slice(&grown(0));
-    out[16..20].copy_from_slice(&grown(16));
-    out.splice(end..end, pasp);
-    out
+/// The first set, if its length can be written in 16 bits.
+fn first_set(sets: &[Vec<u8>]) -> Option<&[u8]> {
+    sets.first().map(Vec::as_slice).filter(|set| set.len() <= usize::from(u16::MAX))
 }
 
-/// `av1C`: profile, level and tier from the sequence header, then the header
-/// itself. Without one, a plain 8-bit main profile is assumed.
-fn av1_config(header: &[u8]) -> Vec<u8> {
-    // OBU type 1 with a one-byte size; then profile (3 bits), two flags that
-    // are 0, no timing info, no display delay, one operating point (5 + 12
-    // bits), level (5 bits) and, above level 7, the tier.
-    let bits = |at: usize, n: usize| (at..at + n).fold(0_u8, |v, i| v << 1 | (header[2 + i / 8] >> (7 - i % 8) & 1));
-    if header.len() < 6 || header[0] >> 3 & 15 != 1 || header[0] & 6 != 2 || bits(3, 4) != 0 {
-        return vec![0x81, 0x04, 0x0C, 0x00];
-    }
-    let level = bits(24, 5);
-    let tier = if level > 7 { bits(29, 1) } else { 0 };
-    let mut b = vec![0x81, bits(0, 3) << 5 | level, tier << 7 | 0x0C, 0];
-    b.extend_from_slice(header);
+fn with_length(nal: &[u8]) -> Vec<u8> {
+    [&(nal.len() as u16).to_be_bytes(), nal].concat()
+}
+
+fn avc_config(params: &ParamSets) -> Vec<u8> {
+    // The first four bytes are needed below; anything shorter is no SPS.
+    let sps = first_set(&params.sps).filter(|sps| sps.len() >= 4).unwrap_or(&FALLBACK_SPS);
+    let pps = first_set(&params.pps).unwrap_or(&FALLBACK_PPS);
+    let mut b = vec![1, sps[1], sps[2], sps[3], 0xFF, 0xE1];
+    b.extend(with_length(sps));
+    b.push(1);
+    b.extend(with_length(pps));
     b
 }
 
-/// H.264. Without its headers, those of a 1080p60 clip are assumed.
-fn avcc(sps: &[Vec<u8>], pps: &[Vec<u8>]) -> Vec<u8> {
-    const SPS: [u8; 27] = [
-        0x67, 0x64, 0x00, 0x2A, 0xAC, 0xD9, 0x40, 0x78, 0x02, 0x27, 0xE5, 0xC0, 0x44, 0x00, 0x00, 0x03, 0x00, 0x04, 0x00,
-        0x00, 0x03, 0x00, 0xF0, 0x3C, 0x60, 0xC6, 0x58,
-    ];
-    const PPS: [u8; 6] = [0x68, 0xEB, 0xE3, 0xCB, 0x22, 0xC0];
-    let sps = sps.first().map_or(&SPS[..], |s| s);
-    let pps = pps.first().map_or(&PPS[..], |p| p);
-    let profile = |i: usize| sps.get(i).copied().unwrap_or(SPS[i]);
-    let head = [1, profile(1), profile(2), profile(3), 0xFF, 0xE1];
-    let len = |nal: &[u8]| (nal.len() as u16).to_be_bytes();
-    join(*b"avcC", &[&head, &len(sps), sps, &[1], &len(pps), pps])
+fn hevc_config(params: &ParamSets) -> Vec<u8> {
+    let sps = first_set(&params.sps).map(unescape).unwrap_or_default();
+    let mut b = vec![1];
+    b.extend(sps.get(3..15).unwrap_or(&FALLBACK_HEVC_PROFILE));
+    b.extend([0xF0, 0x00, 0xFC, 0xFD, 0xF8, 0xF8, 0x00, 0x00, 0x0F]);
+
+    let sets = [(32u8, &params.vps), (33, &params.sps), (34, &params.pps)];
+    let present: Vec<_> =
+        sets.iter().filter_map(|(kind, sets)| Some((*kind, first_set(sets)?))).collect();
+    b.push(present.len() as u8);
+    for (kind, nal) in present {
+        b.extend([0x80 | kind, 0, 1]);
+        b.extend(with_length(nal));
+    }
+    b
 }
 
-/// The first bytes of a NAL without its "emulation prevention" bytes.
-fn unescape(nal: &[u8], want: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(want);
-    let mut zeros = 0;
-    for &b in nal {
-        if out.len() == want {
-            break;
-        }
-        if zeros >= 2 && b == 3 {
-            zeros = 0;
-            continue;
-        }
-        zeros = if b == 0 { zeros + 1 } else { 0 };
-        out.push(b);
+fn av1_config(header: &[u8]) -> Vec<u8> {
+    let Some((profile, level, tier)) = av1_profile(header) else {
+        return FALLBACK_AV1C.to_vec();
+    };
+    let mut b = vec![0x81, profile << 5 | level, tier << 7 | 0x0C, 0];
+    b.extend(header);
+    b
+}
+
+/// Profile, level and tier from the usual kind of sequence header; `None` for any other.
+fn av1_profile(header: &[u8]) -> Option<(u8, u8, u8)> {
+    let (&[0x0A, size], contents) = header.split_first_chunk::<2>()? else {
+        return None;
+    };
+    if size >= 0x80 || contents.len() < 4 {
+        return None;
+    }
+    let bits = be32(contents, 0)?;
+    let take = |at: u32, count: u32| (bits >> (32 - at - count)) & ((1 << count) - 1);
+    // Profile (3), still picture (1), reduced header (1), timing info (1), display delay (1),
+    // number of operating points (5), first operating point (12), its level (5), its tier (1).
+    let (reduced, timing) = (take(4, 1), take(5, 1));
+    if reduced == 1 || timing == 1 {
+        return None;
+    }
+    let level = take(24, 5) as u8;
+    let tier = if level > 7 { take(29, 1) as u8 } else { 0 };
+    Some((take(0, 3) as u8, level, tier))
+}
+
+/// Gives a copied description square pixels if it says nothing about them. Anything that is
+/// not a single, whole entry stays byte for byte.
+pub(super) fn with_pasp(stsd: &[u8]) -> Vec<u8> {
+    let Some(entry_end) = end_of_entry_without_pasp(stsd) else {
+        return stsd.to_vec();
+    };
+    let pasp = square_pixels();
+    let mut out = [&stsd[..entry_end], &pasp, &stsd[entry_end..]].concat();
+    for size_at in [0, 16] {
+        let size = be32(stsd, size_at).unwrap_or(0);
+        put32(&mut out, size_at, size + pasp.len() as u32);
     }
     out
 }
 
-fn hvcc(vps: &[Vec<u8>], sps: &[Vec<u8>], pps: &[Vec<u8>]) -> Vec<u8> {
-    let mut b = vec![1, 0x01, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x99];
-    // Profile, tier, constraints and level as the encoder wrote them.
-    if let Some(s) = sps.first().map(|s| unescape(s, 16)).filter(|s| s.len() >= 15) {
-        b[1..13].copy_from_slice(&s[3..15]);
+/// The box starts with 16 bytes (header, version, count), then comes the entry.
+fn end_of_entry_without_pasp(stsd: &[u8]) -> Option<usize> {
+    let whole_box = be32(stsd, 0)? as usize == stsd.len() && stsd.len() < u32::MAX as usize - 16;
+    if !whole_box || be32(stsd, 12)? != 1 {
+        return None;
     }
-    // Nothing special, 4:2:0, 8 bits; one temporal layer, 4-byte lengths.
-    b.extend([0xF0, 0x00, 0xFC, 0xFD, 0xF8, 0xF8, 0, 0, 0x0F]);
-    let headers = [(32_u8, vps), (33, sps), (34, pps)];
-    let headers: Vec<(u8, &Vec<u8>)> = headers.into_iter().filter_map(|(kind, nals)| Some((kind, nals.first()?))).collect();
-    b.push(headers.len() as u8);
-    for (kind, nal) in headers {
-        b.extend([0x80 | kind, 0, 1]);
-        b.extend((nal.len() as u16).to_be_bytes());
-        b.extend(nal);
+    let size = be32(stsd, 16)? as usize;
+    let children = stsd[16..].get(..size)?.get(8 + VISUAL_ENTRY..)?;
+    let mut covered = 0;
+    for (tag, payload) in boxes(children) {
+        if tag == *b"pasp" {
+            return None;
+        }
+        covered += payload.len() + 8;
     }
-    box_bytes(*b"hvcC", &b)
+    // Behind bytes that are no box, a reader would not find the new one either.
+    (covered == children.len()).then_some(16 + size)
 }
 
-/// Description of 48 kHz stereo sound, 16 bit.
-fn sound_entry(more: &[u8]) -> Vec<u8> {
-    let mut entry = vec![0_u8; 28];
-    entry[7] = 1;
-    entry[17] = 2;
-    entry[19] = 16;
-    entry[24..26].copy_from_slice(&48_000_u16.to_be_bytes());
-    entry.extend_from_slice(more);
-    entry
+fn sound_entry() -> [u8; 28] {
+    let mut b = [0u8; 28];
+    put16(&mut b, 6, 1); // data reference
+    put16(&mut b, 16, 2); // channels
+    put16(&mut b, 18, 16); // bits
+    put32(&mut b, 24, SOUND_RATE << 16);
+    b
 }
 
 pub(super) fn build_pcm_sowt_stsd() -> Vec<u8> {
-    one_description(*b"sowt", &sound_entry(&[]))
+    single_entry_stsd(box_bytes(*b"sowt", &sound_entry()))
 }
 
-/// `asc` is what the encoder says about its sound.
 pub(super) fn build_aac_stsd(asc: &[u8]) -> Vec<u8> {
-    let asc = if asc.is_empty() { &[0x11, 0x90] } else { &asc[..asc.len().min(200)] };
-    // Parts in parts, each with its kind and length.
-    let part = |kind: u8, body: &[&[u8]]| {
-        let body = body.concat();
-        [&[kind, body.len() as u8], &body[..]].concat()
-    };
-    let rate = 192_000_u32.to_be_bytes();
-    // 0x40: AAC; 0x15: sound.
-    let decoder = part(4, &[&[0x40, 0x15, 0, 0, 0], &rate, &rate, &part(5, &[asc])]);
-    let stream = part(3, &[&[0, 1, 0], &decoder, &part(6, &[&[2]])]);
-    one_description(*b"mp4a", &sound_entry(&join(*b"esds", &[&[0; 4], &stream])))
+    let asc = if asc.is_empty() || asc.len() > 200 { &FALLBACK_ASC } else { asc };
+    let mut decoder = vec![0x40, 0x15, 0, 0, 0]; // AAC, sound stream, buffer size
+    decoder.extend(AAC_BITRATE.to_be_bytes());
+    decoder.extend(AAC_BITRATE.to_be_bytes());
+    decoder.extend(descriptor(5, asc));
+    let mut stream = vec![0, 1, 0]; // id, flags
+    stream.extend(descriptor(4, &decoder));
+    stream.extend(descriptor(6, &[2]));
+
+    let esds = [&[0; 4], descriptor(3, &stream).as_slice()].concat();
+    let entry = [&sound_entry(), box_bytes(*b"esds", &esds).as_slice()].concat();
+    single_entry_stsd(box_bytes(*b"mp4a", &entry))
 }
 
-/// Writes what comes before the data and says where that begins.
-pub(super) fn begin_mp4(f: &mut BufWriter<File>) -> Result<u64, String> {
-    let write = |f: &mut BufWriter<File>| -> std::io::Result<u64> {
-        write_box(f, *b"ftyp", b"isom\0\0\x02\0isomiso2avc1mp41")?;
-        let at = f.stream_position()?;
-        begin_mdat(f)?;
-        Ok(at)
-    };
-    write(f).map_err(|e| format!("write mp4: {e}"))
+fn descriptor(tag: u8, payload: &[u8]) -> Vec<u8> {
+    let len = payload.len();
+    let mut b = vec![tag];
+    // One byte holds up to 127. Only an oddly long ASC needs the second one.
+    if len > 0x7F {
+        b.push(0x80 | (len >> 7) as u8);
+    }
+    b.push((len & 0x7F) as u8);
+    b.extend(payload);
+    b
 }
 
-/// The 8 spare bytes become a 64-bit size if the data needs one.
-pub(super) fn begin_mdat(f: &mut BufWriter<File>) -> std::io::Result<()> {
-    f.write_all(b"\0\0\0\x08free\0\0\0\0mdat")
-}
+#[cfg(test)]
+mod unit {
+    use super::*;
 
-/// Fills in the size of the data begun at `mdat_pos`.
-pub(super) fn finish_mdat(f: &mut BufWriter<File>, mdat_pos: u64) -> Result<(), String> {
-    let write = |f: &mut BufWriter<File>| -> std::io::Result<()> {
-        let end = f.stream_position()?;
-        match u32::try_from(end - (mdat_pos + 8)) {
-            Ok(size) => {
-                f.seek(SeekFrom::Start(mdat_pos + 8))?;
-                f.write_all(&size.to_be_bytes())?;
-            }
-            Err(_) => {
-                f.seek(SeekFrom::Start(mdat_pos))?;
-                f.write_all(b"\0\0\0\x01mdat")?;
-                f.write_all(&(end - mdat_pos).to_be_bytes())?;
-            }
+    #[test]
+    fn mdat_size_grows_into_the_free_box() {
+        let (at, header) = mdat_header(32, 40 + u64::from(u32::MAX));
+        assert_eq!((at, header), (40, b"\xFF\xFF\xFF\xFFmdat".to_vec()));
+        let (at, header) = mdat_header(32, 41 + u64::from(u32::MAX));
+        assert_eq!((at, header.len()), (32, 16));
+        assert_eq!(&header[..8], b"\0\0\0\x01mdat");
+        assert_eq!(header[8..], (9 + u64::from(u32::MAX)).to_be_bytes());
+    }
+
+    #[test]
+    fn large_offsets_use_co64() {
+        let sample = |offset| MuxedSample {
+            offset,
+            size: 1,
+            duration_ticks: 1,
+            cts_offset: 0,
+            is_sync: true,
+        };
+        let small = chunk_table(&[sample(u64::from(u32::MAX))]);
+        assert_eq!((&small[4..8], small.len()), (b"stco".as_slice(), 20));
+        let large = chunk_table(&[sample(5), sample(1 << 32)]);
+        assert_eq!((&large[4..8], large.len()), (b"co64".as_slice(), 32));
+    }
+
+    #[test]
+    fn av1_config_reads_level_and_tier() {
+        // Profile 0, one operating point, level 13 (5.1), tier 1.
+        let bits = 13u32 << 3 | 1 << 2;
+        let mut header = vec![0x0A, 5];
+        header.extend(bits.to_be_bytes());
+        header.push(0);
+        assert_eq!(av1_config(&header)[..4], [0x81, 13, 0x8C, 0]);
+        assert_eq!(av1_config(&header)[4..], header);
+
+        header[2] |= 0x04; // timing info
+        assert_eq!(av1_config(&header), FALLBACK_AV1C);
+        assert_eq!(av1_config(&[]), FALLBACK_AV1C);
+        assert_eq!(av1_config(&[0x0A, 0x80, 1, 0, 0, 0, 0]), FALLBACK_AV1C);
+    }
+
+    #[test]
+    fn parameter_sets_reach_the_header() {
+        let mut params = ParamSets::default();
+        let avc = avc_config(&params);
+        assert_eq!(avc[..8], [1, 0x64, 0x00, 0x2A, 0xFF, 0xE1, 0, 27]);
+        assert_eq!(avc[8..35], FALLBACK_SPS);
+        assert_eq!(hevc_config(&params)[1..13], FALLBACK_HEVC_PROFILE);
+
+        let sps = [0x42, 1, 1, 1, 2, 0, 0, 3, 0, 5, 6, 7, 8, 9, 10, 11, 12];
+        params.sps.push(sps.to_vec());
+        let hevc = hevc_config(&params);
+        assert_eq!(hevc[1..13], [1, 2, 0, 0, 0, 5, 6, 7, 8, 9, 10, 11]);
+        assert_eq!(hevc[22..28], [1, 0x80 | 33, 0, 1, 0, 17]);
+        assert_eq!(hevc[28..], sps);
+    }
+
+    #[test]
+    fn long_descriptors_stay_readable() {
+        assert_eq!(descriptor(5, &[7; 127])[..2], [5, 127]);
+        assert_eq!(descriptor(5, &[7; 200])[..3], [5, 0x81, 72]);
+        assert!(build_aac_stsd(&[]).windows(4).any(|w| w == [5, 2, 0x11, 0x90]));
+    }
+
+    #[test]
+    fn pasp_is_added_once_and_only_to_whole_entries() {
+        let new = video_stsd(VideoCodec::H264, 640, 360, &box_bytes(*b"avcC", &[1, 2, 3]));
+        let mut old = new[..new.len() - 16].to_vec();
+        let len = old.len() as u32;
+        put32(&mut old, 0, len);
+        put32(&mut old, 16, len - 16);
+        assert_eq!(with_pasp(&old), new);
+        assert_eq!(with_pasp(&new), new);
+
+        for cut in 0..old.len() {
+            assert_eq!(with_pasp(&old[..cut]), old[..cut]);
         }
-        f.seek(SeekFrom::Start(end)).map(|_| ())
-    };
-    write(f).map_err(|e| format!("write mp4: {e}"))
+        for (at, value) in [(12, 2), (16, len), (16, 20), (102, 500)] {
+            let mut broken = old.clone();
+            put32(&mut broken, at, value);
+            assert_eq!(with_pasp(&broken), broken, "{value} at {at}");
+        }
+    }
 }

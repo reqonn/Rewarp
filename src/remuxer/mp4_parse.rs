@@ -1,15 +1,18 @@
-//! Reads the index of an MP4 (`moov`): tracks, sample tables, and what can be
-//! told from them. Writes nothing, and trusts no size or offset in the file.
+//! Reads the tables of MP4 files, damaged ones included. Nothing in here trusts a number
+//! from the file: tables end where their data ends, and all sums stop at their limits.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-use super::mkv_read::{is_mkv, MkvHead};
+use super::mkv_read::{self, MkvHead};
 use super::mp4_boxes::box_bytes;
 use super::MuxedSample;
 
-/// What a clip file holds.
+const MAX_MOOV: u64 = 64 << 20;
+/// With one shared size the count is all there is, so it needs a limit of its own.
+const MAX_SAME_SIZE_SAMPLES: u32 = 2_000_000;
+
 #[derive(Debug, Clone)]
 pub struct Mp4Metadata {
     pub duration_secs: f32,
@@ -20,217 +23,155 @@ pub struct Mp4Metadata {
     pub track_count: usize,
 }
 
-pub(super) struct Movie {
-    timescale: u32,
-    duration: u64,
-    pub(super) tracks: Vec<ParsedTrack>,
-}
-
 pub(super) struct ParsedTrack {
-    pub(super) is_video: bool,
-    pub(super) width: u32,
-    pub(super) height: u32,
-    pub(super) timescale: u32,
-    /// Length according to the track's head; 0 when it does not say.
-    pub(super) mdhd_duration: u64,
-    pub(super) stsd_box: Vec<u8>,
-    pub(super) codec_label: String,
-    pub(super) handler_name: String,
-    pub(super) samples: Vec<MuxedSample>,
+    pub is_video: bool,
+    pub width: u32,
+    pub height: u32,
+    pub timescale: u32,
+    pub mdhd_duration: u64,
+    pub stsd_box: Vec<u8>,
+    pub codec_label: String,
+    pub handler_name: String,
+    pub samples: Vec<MuxedSample>,
 }
 
-impl ParsedTrack {
-    fn secs(&self, ticks: u64) -> f64 {
-        ticks as f64 / f64::from(self.timescale.max(1))
-    }
+/// Everything known about a file, whether it is MP4 or MKV.
+pub(super) struct Movie {
+    pub tracks: Vec<ParsedTrack>,
+    pub timescale: u32,
+    pub duration: u64,
+}
 
-    /// When each sample is shown, and the sample, in the order of the file.
-    fn shown(&self) -> impl Iterator<Item = (f64, &MuxedSample)> {
-        let mut at = 0_i64;
-        self.samples.iter().map(move |s| {
-            let shown = at.saturating_add(i64::from(s.cts_offset));
-            at = at.saturating_add(i64::from(s.duration_ticks));
-            (shown as f64 / f64::from(self.timescale.max(1)), s)
-        })
+impl Movie {
+    pub fn video(&self) -> Option<&ParsedTrack> {
+        self.tracks.iter().find(|t| t.is_video)
     }
 }
 
-fn number<const N: usize>(b: &[u8], at: usize) -> Option<[u8; N]> {
-    b.get(at..at.checked_add(N)?)?.try_into().ok()
+// ---- bytes and boxes ----
+
+fn be16(data: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_be_bytes(*data.get(at..)?.first_chunk()?))
 }
 
-/// 0 past the end, here and below.
-fn be_u16(b: &[u8], at: usize) -> u16 {
-    number(b, at).map_or(0, u16::from_be_bytes)
+pub(super) fn be32(data: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(*data.get(at..)?.first_chunk()?))
 }
 
-pub(super) fn be_u32(b: &[u8], at: usize) -> u32 {
-    number(b, at).map_or(0, u32::from_be_bytes)
+fn be64(data: &[u8], at: usize) -> Option<u64> {
+    Some(u64::from_be_bytes(*data.get(at..)?.first_chunk()?))
 }
 
-fn be_u64(b: &[u8], at: usize) -> u64 {
-    number(b, at).map_or(0, u64::from_be_bytes)
+/// Tag, header length and total length of the box that starts with `head`, if a box like
+/// that fits into the `available` bytes.
+fn box_extent(head: &[u8], available: u64) -> Option<([u8; 4], u64, u64)> {
+    let tag = *head.get(4..)?.first_chunk()?;
+    let (header, size) = match be32(head, 0)? {
+        0 => (8, available),
+        1 => (16, be64(head, 8)?),
+        size => (8, u64::from(size)),
+    };
+    (header <= size && size <= available).then_some((tag, header, size))
 }
 
-/// The boxes in `data` and what is in them, up to the first broken one.
-pub(super) fn iter_boxes(data: &[u8]) -> Vec<([u8; 4], &[u8])> {
-    let mut out = Vec::new();
-    let mut at = 0;
-    while let Some(tag) = number(data, at + 4) {
-        let (head, size) = match be_u32(data, at) {
-            0 => (8, data.len() - at),
-            1 => (16, be_u64(data, at + 8) as usize),
-            size => (8, size as usize),
+/// The boxes in `data` as (tag, contents). Ends at the first impossible one.
+pub(super) fn boxes(data: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
+    let mut rest = data;
+    std::iter::from_fn(move || {
+        let Some((tag, header, size)) = box_extent(rest, rest.len() as u64) else {
+            rest = &[];
+            return None;
         };
-        let Some(body) = at.checked_add(size).filter(|_| size >= head).and_then(|end| data.get(at + head..end)) else { break };
-        out.push((tag, body));
-        at += size;
-    }
-    out
+        let (this, behind) = rest.split_at(size as usize);
+        rest = behind;
+        Some((tag, &this[header as usize..]))
+    })
 }
 
-/// What is in the first box called `tag`.
-fn child<'a>(data: &'a [u8], tag: &[u8; 4]) -> Option<&'a [u8]> {
-    iter_boxes(data).into_iter().find(|(t, _)| t == tag).map(|(_, body)| body)
+fn find<'a>(data: &'a [u8], wanted: &[u8; 4]) -> Option<&'a [u8]> {
+    boxes(data).find(|(tag, _)| tag == wanted).map(|(_, contents)| contents)
 }
 
-/// The index of an MP4 or MKV.
-pub(super) fn read_movie(path: &Path) -> Result<Movie, String> {
-    let mut file = File::open(path).map_err(|e| format!("open mp4: {e}"))?;
-    if is_mkv(&mut file) {
-        return Ok(Movie { timescale: 1, duration: 0, tracks: MkvHead::read(&mut file)?.tracks(&mut file)? });
+// ---- the file ----
+
+/// Reads the tables of an MP4 or MKV file. The content decides which it is, not the name.
+pub(super) fn read_movie(file: &mut File) -> Result<Movie, String> {
+    if mkv_read::is_mkv(file) {
+        let tracks = MkvHead::read(file)?.tracks(file)?;
+        return Ok(Movie { tracks, timescale: 1, duration: 0 });
     }
-    let moov = read_moov(&mut file)?;
-    let (timescale, duration) = child(&moov, b"mvhd").map_or((1000, 0), timescale_and_length);
-    let tracks: Vec<ParsedTrack> =
-        iter_boxes(&moov).into_iter().filter(|(tag, _)| tag == b"trak").filter_map(|(_, body)| parse_trak(body)).collect();
-    if tracks.is_empty() {
-        return Err("No valid tracks in MP4".to_owned());
-    }
-    Ok(Movie { timescale, duration, tracks })
+    parse_moov(&read_moov(file)?)
 }
 
-/// Finds the `moov` box and reads it.
+fn open_movie(path: &Path) -> Result<Movie, String> {
+    read_movie(&mut open(path)?)
+}
+
+fn open(path: &Path) -> Result<File, String> {
+    File::open(path).map_err(|e| format!("open mp4: {e}"))
+}
+
+/// The contents of `moov`, wherever it is at top level.
 fn read_moov(file: &mut File) -> Result<Vec<u8>, String> {
-    const MOST: u64 = 64 * 1024 * 1024;
     let failed = |e: std::io::Error| format!("read mp4: {e}");
-    let file_len = file.metadata().map_err(failed)?.len();
-    let mut at = 0;
-    while at + 8 <= file_len {
-        let mut head = [0_u8; 16];
-        let seen = (file_len - at).min(16) as usize;
-        file.seek(SeekFrom::Start(at)).map_err(failed)?;
-        file.read_exact(&mut head[..seen]).map_err(failed)?;
-        let (head_len, size) = match be_u32(&head, 0) {
-            0 => (8, file_len - at),
-            1 => (16, be_u64(&head, 8)),
-            size => (8, u64::from(size)),
-        };
-        if size < head_len || size > file_len - at {
-            break;
-        }
-        if &head[4..8] == b"moov" {
-            let len = size - head_len;
-            if len > MOST {
-                return Err("moov atom exceeds 64 MB limit".to_owned());
+    let len = file.metadata().map_err(failed)?.len();
+    let mut pos = 0;
+    while pos < len {
+        file.seek(SeekFrom::Start(pos)).map_err(failed)?;
+        let mut head = Vec::new();
+        file.by_ref().take(16).read_to_end(&mut head).map_err(failed)?;
+        let Some((tag, header, size)) = box_extent(&head, len - pos) else { break };
+        if tag == *b"moov" {
+            if size > MAX_MOOV {
+                return Err("moov atom exceeds 64 MB limit".into());
             }
-            let mut moov = vec![0; len as usize];
-            file.seek(SeekFrom::Start(at + head_len)).map_err(failed)?;
-            file.read_exact(&mut moov).map_err(failed)?;
+            file.seek(SeekFrom::Start(pos + header)).map_err(failed)?;
+            let mut moov = Vec::new();
+            file.by_ref().take(size - header).read_to_end(&mut moov).map_err(failed)?;
             return Ok(moov);
         }
-        at += size;
+        pos += size;
     }
-    Err("Missing moov atom".to_owned())
+    Err("Missing moov atom".into())
 }
 
-/// From an `mvhd` or `mdhd` box, which begin alike.
-fn timescale_and_length(head: &[u8]) -> (u32, u64) {
-    let (timescale, length) =
-        if head.first() == Some(&1) { (be_u32(head, 20), be_u64(head, 24)) } else { (be_u32(head, 12), be_u32(head, 16).into()) };
-    (timescale.max(1), length)
+fn parse_moov(moov: &[u8]) -> Result<Movie, String> {
+    let (timescale, duration) = find(moov, b"mvhd").and_then(read_times).unwrap_or((1000, 0));
+    let tracks: Vec<ParsedTrack> = boxes(moov)
+        .filter(|(tag, _)| tag == b"trak")
+        .filter_map(|(_, trak)| parse_trak(trak))
+        .collect();
+    if tracks.is_empty() {
+        return Err("No valid tracks in MP4".into());
+    }
+    Ok(Movie { tracks, timescale, duration })
 }
 
-/// The entries of a table box, `N` numbers each. Never more than there are.
-fn entries<const N: usize>(stbl: &[u8], tag: &[u8; 4]) -> Vec<[u32; N]> {
-    let table = child(stbl, tag).unwrap_or_default();
-    let all = table.get(8..).unwrap_or_default().as_chunks::<4>().0.as_chunks::<N>().0;
-    all.iter().take(be_u32(table, 4) as usize).map(|e| e.map(u32::from_be_bytes)).collect()
-}
-
-/// The size of every sample. They may all be the same.
-fn sample_sizes(stbl: &[u8]) -> Option<Vec<u32>> {
-    const MOST: usize = 2_000_000;
-    let table = child(stbl, b"stsz")?;
-    let (same, count) = (be_u32(table, 4), be_u32(table, 8) as usize);
-    if same > 0 {
-        return (count <= MOST).then(|| vec![same; count]);
-    }
-    let sizes = table.get(12..).unwrap_or_default().as_chunks::<4>().0;
-    Some(sizes.iter().take(count).map(|s| u32::from_be_bytes(*s)).collect())
-}
-
-fn read_samples(stbl: &[u8]) -> Option<Vec<MuxedSample>> {
-    let sizes = sample_sizes(stbl)?;
-    let mut chunks: Vec<u64> = entries::<1>(stbl, b"stco").into_iter().map(|[at]| at.into()).collect();
-    chunks.extend(entries::<2>(stbl, b"co64").into_iter().map(|[hi, lo]| u64::from(hi) << 32 | u64::from(lo)));
-    if sizes.is_empty() || chunks.is_empty() {
-        return None;
-    }
-    let each = |runs: Vec<[u32; 2]>| runs.into_iter().flat_map(|[n, value]| std::iter::repeat_n(value, n as usize));
-    let mut lengths = each(entries(stbl, b"stts")).map(|ticks| ticks.max(1)).chain(std::iter::repeat(1));
-    let mut offsets = each(entries(stbl, b"ctts")).map(|v| v as i32).chain(std::iter::repeat(0));
-    let keys: Vec<u32> = entries::<1>(stbl, b"stss").into_iter().map(|[n]| n).collect();
-
-    // From this chunk on, so many samples in each.
-    let mut in_chunks = entries::<3>(stbl, b"stsc").into_iter().peekable();
-    let mut per_chunk = 1;
-    let mut samples = Vec::with_capacity(sizes.len());
-    let mut sizes = (1_u32..).zip(sizes);
-    for (n, chunk) in (1_u32..).zip(chunks) {
-        while let Some([_, count, _]) = in_chunks.next_if(|[first, ..]| *first <= n) {
-            per_chunk = count;
-        }
-        let mut offset = chunk;
-        for (no, size) in sizes.by_ref().take(per_chunk as usize) {
-            samples.push(MuxedSample {
-                offset,
-                size,
-                duration_ticks: lengths.next()?,
-                cts_offset: offsets.next()?,
-                is_sync: keys.is_empty() || keys.binary_search(&no).is_ok(),
-            });
-            offset = offset.checked_add(size.into())?;
-        }
-    }
-    Some(samples)
+/// Timescale and duration from `mvhd` or `mdhd`, which begin alike.
+fn read_times(header: &[u8]) -> Option<(u32, u64)> {
+    let (timescale, duration, unknown) = if *header.first()? == 1 {
+        (be32(header, 20)?, be64(header, 24)?, u64::MAX)
+    } else {
+        (be32(header, 12)?, u64::from(be32(header, 16)?), u64::from(u32::MAX))
+    };
+    // All bits set is the standard's way of saying "not known".
+    Some((timescale.max(1), if duration == unknown { 0 } else { duration }))
 }
 
 fn parse_trak(trak: &[u8]) -> Option<ParsedTrack> {
-    let media = child(trak, b"mdia")?;
-    let stbl = child(child(media, b"minf")?, b"stbl")?;
-    let samples = read_samples(stbl)?;
-    let (timescale, mdhd_duration) = child(media, b"mdhd").map_or((90_000, 0), timescale_and_length);
-
-    let handler = child(media, b"hdlr").unwrap_or_default();
-    let is_video = handler.get(8..12) == Some(b"vide");
-    let name = handler.get(24..).unwrap_or_default();
-    let name = name.split(|b| *b == 0).next().unwrap_or_default();
-
-    // Version and number of descriptions (8), then the first one.
-    let stsd = child(stbl, b"stsd").unwrap_or_default();
-    let kind = stsd.get(12..16).unwrap_or_default();
-    let codec_label = match kind {
-        b"hvc1" | b"hev1" => "HEVC".to_owned(),
-        b"avc1" | b"avc3" => "H.264".to_owned(),
-        b"av01" => "AV1".to_owned(),
-        other => String::from_utf8_lossy(other).into_owned(),
+    let mdia = find(trak, b"mdia")?;
+    let hdlr = find(mdia, b"hdlr")?;
+    let is_video = match hdlr.get(8..12)? {
+        b"vide" => true,
+        b"soun" => false,
+        _ => return None,
     };
-    let head = child(trak, b"tkhd").unwrap_or_default();
-    let (mut width, mut height) = (be_u32(head, 76) >> 16, be_u32(head, 80) >> 16);
-    if is_video && (width == 0 || height == 0) {
-        (width, height) = (be_u16(stsd, 40).into(), be_u16(stsd, 42).into());
-    }
+    let stbl = find(find(mdia, b"minf")?, b"stbl")?;
+    let samples = read_samples(stbl)?;
+    let stsd = find(stbl, b"stsd").unwrap_or(&[]);
+    let (timescale, mdhd_duration) =
+        find(mdia, b"mdhd").and_then(read_times).unwrap_or((90_000, 0));
+    let (width, height) = picture_size(trak, stsd);
     Some(ParsedTrack {
         is_video,
         width,
@@ -238,131 +179,392 @@ fn parse_trak(trak: &[u8]) -> Option<ParsedTrack> {
         timescale,
         mdhd_duration,
         stsd_box: box_bytes(*b"stsd", stsd),
-        codec_label,
-        handler_name: String::from_utf8_lossy(name).trim().to_owned(),
+        codec_label: codec_label(stsd),
+        handler_name: handler_name(hdlr),
         samples,
     })
 }
 
-/// The header of an MKV; `None` for any other file.
-fn mkv_head(path: &Path) -> Option<MkvHead> {
-    let mut file = File::open(path).ok()?;
-    is_mkv(&mut file).then(|| MkvHead::read(&mut file).ok())?
+fn handler_name(hdlr: &[u8]) -> String {
+    let name = hdlr.get(24..).unwrap_or(&[]);
+    let name = name.split(|byte| *byte == 0).next().unwrap_or(&[]);
+    String::from_utf8_lossy(name).trim().to_string()
 }
 
-/// The names of a clip's sound tracks, in order.
-pub fn probe_mp4_audio_track_names(path: &Path) -> Vec<String> {
-    if let Some(head) = mkv_head(path) {
-        return head.audio_names();
+fn codec_label(stsd: &[u8]) -> String {
+    // Version and count, then the size of the first entry, then its name.
+    match stsd.get(12..16).unwrap_or(&[]) {
+        b"hvc1" | b"hev1" => "HEVC".into(),
+        b"avc1" | b"avc3" => "H.264".into(),
+        b"av01" => "AV1".into(),
+        other => String::from_utf8_lossy(other).into_owned(),
     }
-    let tracks = read_movie(path).map(|m| m.tracks).unwrap_or_default();
-    tracks.into_iter().filter(|t| !t.is_video).map(|t| t.handler_name).collect()
 }
 
-/// Works on MP4 and MKV.
-pub fn probe_mp4_metadata(path: &Path) -> Result<Mp4Metadata, String> {
-    if let Some(head) = mkv_head(path) {
-        if let (Some(secs), Some((width, height, Some(fps), codec, track_count))) = (head.duration_secs, head.video()) {
-            return Ok(Mp4Metadata { duration_secs: secs as f32, width, height, fps, codec: codec.to_owned(), track_count });
+fn picture_size(trak: &[u8], stsd: &[u8]) -> (u32, u32) {
+    let tkhd = find(trak, b"tkhd").unwrap_or(&[]);
+    let at = if tkhd.first() == Some(&1) { 88 } else { 76 };
+    let shown = |at| be32(tkhd, at).unwrap_or(0) >> 16;
+    let coded = |at| be16(stsd, at).map_or(0, u32::from);
+    let either = |shown: u32, coded: u32| if shown > 0 { shown } else { coded };
+    // The entry begins at 8, its fields 8 bytes later.
+    (either(shown(at), coded(16 + 24)), either(shown(at + 4), coded(16 + 26)))
+}
+
+// ---- sample tables ----
+
+/// The entries of a table: a 32-bit count at `count_at`, then entries of `N` bytes. A count
+/// that promises more than there is changes nothing.
+fn entries<const N: usize>(table: &[u8], count_at: usize) -> impl Iterator<Item = &[u8; N]> {
+    let count = be32(table, count_at).unwrap_or(0) as usize;
+    let data = table.get(count_at + 4..).unwrap_or(&[]);
+    data.as_chunks().0.iter().take(count)
+}
+
+fn pair(entry: &[u8; 8]) -> (u32, u32) {
+    let [a, b, c, d, e, f, g, h] = *entry;
+    (u32::from_be_bytes([a, b, c, d]), u32::from_be_bytes([e, f, g, h]))
+}
+
+/// One value per sample from a table of (how many in a row, value).
+fn runs(table: Option<&[u8]>) -> impl Iterator<Item = u32> + '_ {
+    let mut entries = entries::<8>(table.unwrap_or(&[]), 4).map(pair);
+    let mut run = (0, 0);
+    std::iter::from_fn(move || {
+        while run.0 == 0 {
+            run = entries.next()?;
+        }
+        run.0 -= 1;
+        Some(run.1)
+    })
+}
+
+fn sample_sizes(stsz: &[u8]) -> Option<Box<dyn Iterator<Item = u32> + '_>> {
+    let (shared, count) = (be32(stsz, 4)?, be32(stsz, 8)?);
+    if shared > 0 {
+        return Some(Box::new((0..count.min(MAX_SAME_SIZE_SAMPLES)).map(move |_| shared)));
+    }
+    Some(Box::new(entries::<4>(stsz, 8).map(|size| u32::from_be_bytes(*size))))
+}
+
+fn chunk_offsets(stbl: &[u8]) -> Option<Box<dyn Iterator<Item = u64> + '_>> {
+    if let Some(stco) = find(stbl, b"stco") {
+        return Some(Box::new(entries::<4>(stco, 4).map(|at| u64::from(u32::from_be_bytes(*at)))));
+    }
+    let co64 = find(stbl, b"co64")?;
+    Some(Box::new(entries::<8>(co64, 4).map(|at| u64::from_be_bytes(*at))))
+}
+
+/// How many samples each chunk holds, chunk by chunk, without end.
+fn samples_per_chunk(stsc: &[u8]) -> impl Iterator<Item = u32> + '_ {
+    let mut changes = entries::<12>(stsc, 4)
+        .map(|entry| (be32(entry, 0).unwrap_or(0), be32(entry, 4).unwrap_or(0)))
+        .peekable();
+    let mut current = 1;
+    (1u32..).map(move |chunk| {
+        while let Some((_, count)) = changes.next_if(|(first, _)| *first <= chunk) {
+            current = count;
+        }
+        current
+    })
+}
+
+fn read_samples(stbl: &[u8]) -> Option<Vec<MuxedSample>> {
+    let mut sizes = sample_sizes(find(stbl, b"stsz")?)?;
+    let chunks = chunk_offsets(stbl)?;
+    let stss = find(stbl, b"stss");
+    let mut durations = runs(find(stbl, b"stts"));
+    let mut shifts = runs(find(stbl, b"ctts"));
+
+    let mut samples = Vec::new();
+    'chunks: for (chunk, count) in chunks.zip(samples_per_chunk(find(stbl, b"stsc").unwrap_or(&[])))
+    {
+        let mut offset = chunk;
+        for _ in 0..count {
+            let Some(size) = sizes.next() else { break 'chunks };
+            samples.push(MuxedSample {
+                offset,
+                size,
+                duration_ticks: durations.next().unwrap_or(1).max(1),
+                cts_offset: shifts.next().unwrap_or(0) as i32,
+                is_sync: stss.is_none(),
+            });
+            offset = offset.saturating_add(u64::from(size));
         }
     }
-    let movie = read_movie(path)?;
-    let video = movie.tracks.iter().find(|t| t.is_video).ok_or("No video track in MP4")?;
-
-    let by_samples = video.secs(video.samples.iter().map(|s| u64::from(s.duration_ticks)).sum());
-    let by_head = video.secs(video.mdhd_duration);
-    let secs = if by_head > 0.0 {
-        by_head
-    } else if by_samples > 0.0 {
-        by_samples
-    } else {
-        movie.duration as f64 / f64::from(movie.timescale)
-    };
-    if by_head > 0.0 && by_samples > 0.0 && (by_head - by_samples).abs() > by_head * 0.2 {
-        let file = path.display();
-        crate::log::warn_once("remuxer", &format!("{file} says {by_head:.2} s, but has frames for {by_samples:.2} s"));
+    for number in entries::<4>(stss.unwrap_or(&[]), 4) {
+        let index = (u32::from_be_bytes(*number) as usize).wrapping_sub(1);
+        if let Some(sample) = samples.get_mut(index) {
+            sample.is_sync = true;
+        }
     }
-    let fps = if by_head <= 0.0 && video.samples.len() >= 2 {
-        // Without a known length: the usual time between two frames.
-        let mut ticks: Vec<u32> = video.samples[..video.samples.len() - 1].iter().map(|s| s.duration_ticks).collect();
-        ticks.sort_unstable();
-        f64::from(video.timescale) / f64::from(ticks[ticks.len() / 2].max(1))
-    } else if secs > 0.05 {
-        video.samples.len() as f64 / secs
-    } else {
-        60.0
-    };
+    Some(samples)
+}
+
+// ---- times ----
+
+/// When each sample is decoded, in ticks, and at the end the length of all.
+pub(super) fn start_times(samples: &[MuxedSample]) -> Vec<u64> {
+    let mut now = 0u64;
+    let mut times = vec![0];
+    times.extend(samples.iter().map(|sample| {
+        now = now.saturating_add(u64::from(sample.duration_ticks));
+        now
+    }));
+    times
+}
+
+/// Without the samples that lie beyond the end of the file. A hole in the middle counts
+/// towards the sample before it, so that everything behind it keeps its time.
+pub(super) fn present_samples(samples: &[MuxedSample], file_len: u64) -> Vec<MuxedSample> {
+    let mut present: Vec<MuxedSample> = Vec::with_capacity(samples.len());
+    let mut hole = 0u32;
+    for sample in samples {
+        if sample.offset.saturating_add(u64::from(sample.size)) > file_len {
+            hole = hole.saturating_add(sample.duration_ticks);
+            continue;
+        }
+        if let Some(before) = present.last_mut() {
+            before.duration_ticks = before.duration_ticks.saturating_add(hole);
+        }
+        hole = 0;
+        present.push(sample.clone());
+    }
+    present
+}
+
+/// When each sample is shown, in ticks, and whether it is a key frame. In decode order.
+fn display_times(track: &ParsedTrack) -> impl Iterator<Item = (i64, bool)> + '_ {
+    start_times(&track.samples).into_iter().zip(&track.samples).map(|(start, sample)| {
+        let start = i64::try_from(start).unwrap_or(i64::MAX);
+        (start.saturating_add(i64::from(sample.cts_offset)), sample.is_sync)
+    })
+}
+
+pub(super) fn seconds(ticks: u64, timescale: u32) -> f64 {
+    ticks as f64 / f64::from(timescale.max(1))
+}
+
+// ---- probes ----
+
+pub fn probe_mp4_metadata(path: &Path) -> Result<Mp4Metadata, String> {
+    let mut file = open(path)?;
+    if mkv_read::is_mkv(&mut file) {
+        if let Some(meta) = quick_mkv_metadata(&MkvHead::read(&mut file)?) {
+            return Ok(meta);
+        }
+    }
+    let movie = read_movie(&mut file)?;
+    let video = movie.video().ok_or("No video track in MP4")?;
+    warn_if_lengths_differ(path, video);
+    let duration = track_seconds(video, &movie);
     Ok(Mp4Metadata {
-        duration_secs: secs as f32,
+        duration_secs: duration as f32,
         width: video.width,
         height: video.height,
-        fps: fps.round().clamp(1.0, 1000.0) as u32,
+        fps: frame_rate(video, duration),
         codec: video.codec_label.clone(),
         track_count: movie.tracks.len(),
     })
 }
 
-/// When the key frames are shown, in seconds.
+/// If the header says it all, a file of several gigabytes need not be read.
+fn quick_mkv_metadata(head: &MkvHead) -> Option<Mp4Metadata> {
+    let duration = head.duration_secs.filter(|secs| *secs > 0.0)?;
+    let (width, height, fps, codec, track_count) = head.video()?;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    Some(Mp4Metadata {
+        duration_secs: duration as f32,
+        width,
+        height,
+        fps: fps?.clamp(1, 1000),
+        codec: codec.to_string(),
+        track_count,
+    })
+}
+
+fn frames_ticks(track: &ParsedTrack) -> u64 {
+    let durations = track.samples.iter().map(|s| u64::from(s.duration_ticks));
+    durations.fold(0, u64::saturating_add)
+}
+
+fn track_seconds(video: &ParsedTrack, movie: &Movie) -> f64 {
+    match (video.mdhd_duration, frames_ticks(video)) {
+        (0, 0) => seconds(movie.duration, movie.timescale),
+        (0, frames) => seconds(frames, video.timescale),
+        (header, _) => seconds(header, video.timescale),
+    }
+}
+
+fn frame_rate(video: &ParsedTrack, duration: f64) -> u32 {
+    let count = video.samples.len();
+    let rate = if video.mdhd_duration == 0 && count >= 2 {
+        let mut durations: Vec<u32> = video.samples.iter().map(|s| s.duration_ticks).collect();
+        let (_, median, _) = durations.select_nth_unstable(count / 2);
+        f64::from(video.timescale) / f64::from((*median).max(1))
+    } else if duration > 0.05 {
+        count as f64 / duration
+    } else {
+        60.0
+    };
+    rate.round().clamp(1.0, 1000.0) as u32
+}
+
+/// A header that lies about the length is worth knowing when somebody reports a clip.
+fn warn_if_lengths_differ(path: &Path, video: &ParsedTrack) {
+    let (header, frames) = (video.mdhd_duration, frames_ticks(video));
+    if header == 0 || header.abs_diff(frames) <= header / 5 {
+        return;
+    }
+    let file = path.file_name().unwrap_or_default().to_string_lossy();
+    let secs = |ticks| seconds(ticks, video.timescale);
+    crate::log::warn_once(
+        "remuxer",
+        &format!("{file} says {:.2} s, but has frames for {:.2} s", secs(header), secs(frames)),
+    );
+}
+
+/// Names of the sound tracks in file order, the mix included.
+pub fn probe_mp4_audio_track_names(path: &Path) -> Vec<String> {
+    let Ok(mut file) = File::open(path) else { return Vec::new() };
+    if mkv_read::is_mkv(&mut file) {
+        return MkvHead::read(&mut file).map(|head| head.audio_names()).unwrap_or_default();
+    }
+    let Ok(movie) = read_movie(&mut file) else { return Vec::new() };
+    movie.tracks.into_iter().filter(|t| !t.is_video).map(|t| t.handler_name).collect()
+}
+
+/// When key frames are shown, in seconds, ascending.
 pub fn probe_mp4_keyframe_times(path: &Path) -> Vec<f32> {
-    let Some(video) = video_of(path) else { return Vec::new() };
-    let mut times: Vec<f32> = video.shown().filter(|(_, s)| s.is_sync).map(|(t, _)| t.max(0.0) as f32).collect();
-    times.sort_by(f32::total_cmp);
-    times
+    let Ok(movie) = open_movie(path) else { return Vec::new() };
+    let Some(video) = movie.video() else { return Vec::new() };
+    let mut times: Vec<i64> =
+        display_times(video).filter(|(_, key)| *key).map(|(time, _)| time.max(0)).collect();
+    times.sort_unstable();
+    times.into_iter().map(|time| seconds(time as u64, video.timescale) as f32).collect()
 }
 
-/// Display time in seconds of every video frame, in order. Empty when the
-/// file's index cannot be read.
+/// When all frames are shown, in seconds, ascending, counted from the first one.
 pub fn probe_mp4_frame_times(path: &Path) -> Vec<f64> {
-    let Some(video) = video_of(path) else { return Vec::new() };
-    let mut times: Vec<f64> = video.shown().map(|(t, _)| t).collect();
-    times.sort_by(f64::total_cmp);
-    // Positive offsets that shift every frame are undone by an edit list.
-    let first = times.first().copied().unwrap_or(0.0);
-    times.iter_mut().for_each(|t| *t -= first);
-    times
-}
-
-fn video_of(path: &Path) -> Option<ParsedTrack> {
-    read_movie(path).ok()?.tracks.into_iter().find(|t| t.is_video)
+    let Ok(movie) = open_movie(path) else { return Vec::new() };
+    let Some(video) = movie.video() else { return Vec::new() };
+    let mut times: Vec<i64> = display_times(video).map(|(time, _)| time).collect();
+    times.sort_unstable();
+    let first = times.first().copied().unwrap_or(0);
+    times.into_iter().map(|time| seconds(time.abs_diff(first), video.timescale)).collect()
 }
 
 #[cfg(test)]
-mod tests {
+mod unit {
     use super::*;
 
-    #[test]
-    fn broken_boxes_end_the_list() {
-        let good = box_bytes(*b"good", &[1, 2, 3]);
-        let too_long = [&good[..], &[0, 0, 1, 0], b"long", &[0; 8]].concat();
-        assert_eq!(iter_boxes(&too_long), [(*b"good", &[1, 2, 3][..])]);
-        let too_short = [&good[..], &[0, 0, 0, 4], b"tiny"].concat();
-        assert_eq!(iter_boxes(&too_short).len(), 1);
-        let to_the_end = [&[0, 0, 0, 0], &b"last"[..], &[9, 9]].concat();
-        assert_eq!(iter_boxes(&to_the_end), [(*b"last", &[9, 9][..])]);
-        assert!(iter_boxes(&[0; 7]).is_empty());
-        let huge = [&[0, 0, 0, 1], &b"huge"[..], &u64::MAX.to_be_bytes()].concat();
-        assert!(iter_boxes(&huge).is_empty());
+    fn table(tag: &[u8; 4], numbers: &[u32]) -> Vec<u8> {
+        let numbers: Vec<u8> = numbers.iter().flat_map(|n| n.to_be_bytes()).collect();
+        box_bytes(*tag, &[&[0; 4], numbers.as_slice()].concat())
     }
 
-    #[test]
-    fn samples_are_found_in_their_chunks() {
-        let table = |tag: &[u8; 4], numbers: &[u32]| {
-            let body: Vec<u8> = [0].iter().chain(numbers).flat_map(|n| n.to_be_bytes()).collect();
-            box_bytes(*tag, &body)
-        };
-        let stbl = [
+    fn example_tables() -> Vec<u8> {
+        [
             table(b"stsz", &[0, 5, 10, 20, 30, 40, 50]),
             table(b"stco", &[3, 1000, 2000, 3000]),
-            // Two samples in the first chunk, one in the others.
             table(b"stsc", &[2, 1, 2, 1, 2, 1, 1]),
             table(b"stts", &[2, 1, 7, 99, 9]),
             table(b"stss", &[2, 1, 4]),
         ]
-        .concat();
-        let samples = read_samples(&stbl).unwrap();
-        // The fifth has no chunk.
-        assert_eq!(samples.iter().map(|s| s.offset).collect::<Vec<_>>(), [1000, 1010, 2000, 3000]);
-        assert_eq!(samples.iter().map(|s| s.duration_ticks).collect::<Vec<_>>(), [7, 9, 9, 9]);
-        assert_eq!(samples.iter().map(|s| s.is_sync).collect::<Vec<_>>(), [true, false, false, true]);
+        .concat()
+    }
+
+    #[test]
+    fn tables_become_samples() {
+        let samples = read_samples(&example_tables()).unwrap();
+        let seen: Vec<_> =
+            samples.iter().map(|s| (s.offset, s.size, s.duration_ticks, s.is_sync)).collect();
+        let expected =
+            [(1000, 10, 7, true), (1010, 20, 9, false), (2000, 30, 9, false), (3000, 40, 9, true)];
+        assert_eq!(seen, expected);
+        assert!(samples.iter().all(|s| s.cts_offset == 0));
+    }
+
+    #[test]
+    fn missing_tables_have_defaults() {
+        let stbl =
+            [table(b"stsz", &[8, 3]), table(b"co64", &[1, 1, 0]), table(b"stsc", &[1, 1, 9, 1])];
+        let samples = read_samples(&stbl.concat()).unwrap();
+        assert_eq!(samples.len(), 3);
+        assert_eq!(samples[1].offset, (1 << 32) + 8);
+        assert!(samples.iter().all(|s| s.duration_ticks == 1 && s.is_sync));
+        assert!(read_samples(&stbl[0]).is_none());
+        assert!(read_samples(&stbl[1]).is_none());
+    }
+
+    #[test]
+    fn huge_counts_are_not_believed() {
+        let max = u32::MAX;
+        let stbl = [
+            table(b"stsz", &[max, max]),
+            table(b"co64", &[max, max, max, max, max]),
+            table(b"stsc", &[max, 1, max, 1]),
+            table(b"stts", &[max, max, 0]),
+            table(b"ctts", &[max, max, max]),
+            table(b"stss", &[max, 0, max]),
+        ];
+        let samples = read_samples(&stbl.concat()).unwrap();
+        assert_eq!(samples.len(), MAX_SAME_SIZE_SAMPLES as usize);
+        assert_eq!((samples[0].cts_offset, samples[0].duration_ticks), (-1, 1));
+        let table_only = [table(b"stsz", &[0, max, 5]), table(b"stco", &[max, 1, 2])].concat();
+        assert_eq!(read_samples(&table_only).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn cut_tables_never_panic() {
+        let tables = example_tables();
+        for cut in 0..tables.len() {
+            read_samples(&tables[..cut]);
+        }
+    }
+
+    #[test]
+    fn both_header_versions_are_read() {
+        let old = [[0; 4], [0; 4], [0; 4], [0, 0, 0, 0], [0, 0, 0, 9]].concat();
+        assert_eq!(read_times(&old), Some((1, 9)));
+        let mut new = vec![0; 32];
+        new[0] = 1;
+        new[23] = 50;
+        new[27] = 1;
+        assert_eq!(read_times(&new), Some((50, 1 << 32)));
+        new[24..].fill(0xFF);
+        assert_eq!(read_times(&new), Some((50, 0)));
+        assert_eq!(read_times(&new[..31]), None);
+    }
+
+    #[test]
+    fn box_sizes_are_checked() {
+        let to_the_end = [0, 0, 0, 0, b'a', b'b', b'c', b'd', 1, 2];
+        assert_eq!(boxes(&to_the_end).collect::<Vec<_>>(), [(*b"abcd", &[1u8, 2][..])]);
+        let large = [&1u32.to_be_bytes()[..], b"abcd", &17u64.to_be_bytes(), &[5]].concat();
+        assert_eq!(boxes(&large).collect::<Vec<_>>(), [(*b"abcd", &[5u8][..])]);
+        for size in [2u32, 7, 11] {
+            let wrong = [&size.to_be_bytes()[..], b"abcd", &[1, 2]].concat();
+            assert_eq!(boxes(&wrong).count(), 0);
+        }
+    }
+
+    #[test]
+    fn samples_beyond_the_end_are_left_out() {
+        let sample = |i: u64| MuxedSample {
+            offset: i * 10,
+            size: 10,
+            duration_ticks: 100,
+            cts_offset: 0,
+            is_sync: true,
+        };
+        let mut list: Vec<_> = (0..5).map(sample).collect();
+        assert_eq!(present_samples(&list, 35).len(), 3);
+        assert_eq!(present_samples(&list, 35)[2].duration_ticks, 100);
+        list[2].offset = u64::MAX;
+        let present = present_samples(&list, 1000);
+        assert_eq!((present.len(), present[1].duration_ticks), (4, 200));
     }
 }
