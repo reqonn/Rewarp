@@ -125,6 +125,8 @@ fn game_in(window: &Window, custom: &[String], ignored: &[String], only_likely: 
         None
     } else if listed(custom) {
         Some(game(clean_display_name(&exe)))
+    } else if is_browser(&exe) {
+        None
     } else if by_look.is_none() && is_roblox(&exe) && !ignored.iter().any(|e| e.to_ascii_lowercase().contains("roblox")) {
         // Launchers such as Bloxstrap give its window other names.
         Some(game("Roblox".to_owned()))

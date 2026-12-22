@@ -26,6 +26,18 @@ const NOT_GAMES: [&str; 10] = [
     "TaskManagerWindow",
 ];
 
+/// The dialogs of Windows, which any program can open.
+const DIALOG: &str = "#32770";
+
+/// Browsers. Their windows carry the titles of pages, also pages about games.
+const BROWSERS: [&str; 11] = [
+    "brave", "chrome", "msedge", "firefox", "opera", "opera_gx", "vivaldi", "arc", "zen", "librewolf", "waterfox",
+];
+
+pub(super) fn is_browser(exe: &str) -> bool {
+    BROWSERS.iter().any(|b| b.eq_ignore_ascii_case(bare_name(exe)))
+}
+
 /// Pop-ups of Windows that come to the front for a moment (taskbar, Snipping
 /// Tool), and programs that are often next to games.
 const NOT_GAME_TITLES: [&str; 14] = [
@@ -135,6 +147,7 @@ pub(super) fn classify_game_window(window: &Window, custom: &[String], ignored: 
     let lower = title.to_ascii_lowercase();
     let other_program = ["rewarp", "rewarp setup", "rewind", "rewind setup", "steam"].contains(&lower.as_str())
         || NOT_GAME_TITLES.iter().any(|t| lower.contains(t))
+        || class == DIALOG
         || (NOT_GAMES.contains(&class) && lower != "roblox");
     if other_program {
         return None;
@@ -163,6 +176,9 @@ mod tests {
         assert_eq!(plain("Some Indie Game", "UnityWndClass", false).as_deref(), Some("Some Indie Game"));
         assert_eq!(plain("Old Game", "Whatever", true).as_deref(), Some("Old Game"));
         assert_eq!(plain("Notes", "Notepad", false), None);
+        // Was once a dialog of a browser.
+        assert_eq!(plain("Roblox", "#32770", false), None);
+        assert!(is_browser("Brave.exe") && !is_browser("RobloxPlayerBeta.exe"));
         // A browser in full screen, showing a page about a game.
         assert_eq!(plain("Minecraft Wiki - Brave", "Chrome_WidgetWin_1", true), None);
         assert_eq!(plain("Roblox", "ApplicationFrameWindow", false).as_deref(), Some("Roblox"));
