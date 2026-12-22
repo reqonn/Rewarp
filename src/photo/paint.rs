@@ -60,7 +60,7 @@ pub(super) fn outline(m: &Mark) -> Vec<Point> {
             let corners = turn(r - c, t + c, -90.0).chain(turn(r - c, b - c, 0.0)).chain(turn(l + c, b - c, 90.0)).chain(turn(l + c, t + c, 180.0));
             corners.chain([[r - c, t]]).collect()
         }
-        Kind::Box | Kind::Focus => vec![a, [b[0], a[1]], b, [a[0], b[1]], a],
+        Kind::Box => vec![a, [b[0], a[1]], b, [a[0], b[1]], a],
         Kind::Oval => {
             let (mx, my) = ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0);
             let (rx, ry) = ((b[0] - a[0]).abs() / 2.0, (b[1] - a[1]).abs() / 2.0);
@@ -168,8 +168,26 @@ impl Mask {
 
     pub(super) fn line(&mut self, a: Point, b: Point, width: f32) {
         let r = (width / 2.0).max(0.5);
-        let area = [a[0].min(b[0]) - r, a[1].min(b[1]) - r, a[0].max(b[0]) + r, a[1].max(b[1]) + r];
-        self.add(area, |p| distance(p, a, b) - r);
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let within = |v: f32, from: u32, len: u32| ((v - from as f32).max(0.0) as u32).min(len);
+        let y0 = within((a[1].min(b[1]) - r).floor() - 1.0, self.top, self.height);
+        let y1 = within((a[1].max(b[1]) + r).ceil() + 1.0, self.top, self.height);
+        for y in y0..y1 {
+            let py = (self.top + y) as f32 + 0.5;
+            // Only what can be near the line in this row: a long one goes across
+            // an area that is mostly empty.
+            let along = |v: f32| if dy == 0.0 { 0.0 } else { ((v - a[1]) / dy).clamp(0.0, 1.0) };
+            let (k0, k1) = if dy == 0.0 { (0.0, 1.0) } else { (along(py - r - 1.0), along(py + r + 1.0)) };
+            let (xa, xb) = (a[0] + dx * k0, a[0] + dx * k1);
+            let x0 = within((xa.min(xb) - r).floor() - 1.0, self.left, self.width);
+            let x1 = within((xa.max(xb) + r).ceil() + 1.0, self.left, self.width);
+            for x in x0..x1 {
+                let far = distance([(self.left + x) as f32 + 0.5, py], a, b) - r;
+                let cover = ((0.5 - far).clamp(0.0, 1.0) * 255.0) as u8;
+                let at = &mut self.cover[(y * self.width + x) as usize];
+                *at = (*at).max(cover);
+            }
+        }
     }
 
     fn blend(&self, on: &mut RgbaImage, color: [u8; 3], solid: f32) {
@@ -199,8 +217,11 @@ pub(super) fn draw(on: &mut RgbaImage, m: &Mark, size: (u32, u32)) {
         Kind::Blur => cover(on, m),
         Kind::Number => number(on, m, size),
         Kind::Emoji => emoji(on, m),
-        // Done for all of them together.
-        Kind::Focus => {}
+        Kind::Image => {
+            if let (Some(&middle), Some(p)) = (m.points.first(), m.piece.as_ref().and_then(|p| p.in_size(m.width, m.round))) {
+                put(on, &p, middle, m.solid);
+            }
+        }
         _ => {
             let line = outline(m);
             let Some(mut mask) = Mask::new(on, m.bounds(size)) else { return };
@@ -262,23 +283,6 @@ fn emoji(on: &mut RgbaImage, m: &Mark) {
     put(on, &Picture { width: side, height: side, rgba: large.into_raw(), ink: [0, 0, side, side] }, middle, m.solid);
 }
 
-/// Darkens everything that is not in one of the areas.
-pub(super) fn dim_beside(on: &mut RgbaImage, bright: &[super::Area], much: f32, size: (u32, u32)) {
-    let round = size.0.max(size.1) as f32 / 160.0;
-    for (x, y, under) in on.enumerate_pixels_mut() {
-        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-        let mut beside = 1.0_f32;
-        for [l, t, r, b] in bright {
-            let c = round.min((r - l) / 2.0).min((b - t) / 2.0).max(0.0);
-            let (dx, dy) = ((px - (l + r) / 2.0).abs() - (r - l) / 2.0 + c, (py - (t + b) / 2.0).abs() - (b - t) / 2.0 + c);
-            beside = beside.min((dx.max(0.0).hypot(dy.max(0.0)) - c + 0.5).clamp(0.0, 1.0));
-        }
-        if beside > 0.0 {
-            mix(&mut under.0, [0; 3], beside * much * 0.65);
-        }
-    }
-}
-
 /// Corners of an arrow's head, the tip first, and where its line ends.
 fn arrow_head(from: Point, to: Point, width: f32) -> ([Point; 3], Point) {
     let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
@@ -328,20 +332,19 @@ fn triangle(mask: &mut Mask, head: [Point; 3]) {
     });
 }
 
-fn cover(on: &mut RgbaImage, m: &Mark) {
+/// The whole pixels a covering mark lies on: left, top, right, bottom.
+pub(super) fn covers(m: &Mark, (w, h): (u32, u32)) -> Option<[u32; 4]> {
     let [l, t, r, b] = m.area();
-    let (w, h) = (on.width() as f32, on.height() as f32);
-    let [l, t, r, b] = [l.clamp(0.0, w), t.clamp(0.0, h), r.clamp(0.0, w), b.clamp(0.0, h)].map(|v| v.round() as u32);
-    if r <= l || b <= t {
-        return;
-    }
+    let edge = |v: f32, most: u32| v.clamp(0.0, most as f32).round() as u32;
+    let area = [edge(l, w), edge(t, h), edge(r, w), edge(b, h)];
+    (area[2] > area[0] && area[3] > area[1]).then_some(area)
+}
+
+fn cover(on: &mut RgbaImage, m: &Mark) {
+    let Some(area @ [l, t, r, b]) = covers(m, on.dimensions()) else { return };
     match m.cover {
-        Cover::Pixels => blocks(on, m, [l, t, r, b]),
-        Cover::Soft => {
-            let part = image::imageops::crop_imm(on, l, t, r - l, b - t).to_image();
-            let soft = image::imageops::fast_blur(&part, m.width.max(4.0));
-            image::imageops::replace(on, &soft, l.into(), t.into());
-        }
+        Cover::Pixels => blocks(on, m, area),
+        Cover::Soft => soften(on, m.width.max(4.0), area),
         Cover::Solid => {
             let [red, green, blue] = m.color;
             for y in t..b {
@@ -353,24 +356,54 @@ fn cover(on: &mut RgbaImage, m: &Mark) {
     }
 }
 
+/// Blurs a small version and stretches that again: nobody sees the difference,
+/// and a large area costs next to nothing.
+fn soften(on: &mut RgbaImage, much: f32, [l, t, r, b]: [u32; 4]) {
+    let (w, h) = (r - l, b - t);
+    let less = (much / 3.0).clamp(1.0, 24.0);
+    let side = |v: u32| ((v as f32 / less).ceil() as u32).max(1);
+    let part = image::imageops::crop_imm(on, l, t, w, h).to_image();
+    let small = image::imageops::thumbnail(&part, side(w), side(h));
+    let small = image::imageops::fast_blur(&small, much / less);
+    let most = (small.width() - 1, small.height() - 1);
+    let row = on.width() as usize * 4;
+    let bytes: &mut [u8] = on;
+    for y in 0..h {
+        let v = ((y as f32 + 0.5) / h as f32 * small.height() as f32 - 0.5).clamp(0.0, most.1 as f32);
+        let (y0, fy) = (v as u32, v.fract());
+        let line = &mut bytes[(t + y) as usize * row + l as usize * 4..][..w as usize * 4];
+        for (x, out) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let u = ((x as f32 + 0.5) / w as f32 * small.width() as f32 - 0.5).clamp(0.0, most.0 as f32);
+            let (x0, fx) = (u as u32, u.fract());
+            let (x1, y1) = ((x0 + 1).min(most.0), (y0 + 1).min(most.1));
+            let four = [small.get_pixel(x0, y0).0, small.get_pixel(x1, y0).0, small.get_pixel(x0, y1).0, small.get_pixel(x1, y1).0];
+            *out = std::array::from_fn(|c| {
+                let [a, b, d, e] = four.map(|p| f32::from(p[c]));
+                let (upper, lower) = (a + (b - a) * fx, d + (e - d) * fx);
+                (upper + (lower - upper) * fy + 0.5) as u8
+            });
+        }
+    }
+}
+
 /// Large squares of one colour each: nothing can be read out of them again.
 fn blocks(on: &mut RgbaImage, m: &Mark, [l, t, r, b]: [u32; 4]) {
-    let side = (m.width.round() as u32).max(8);
-    for top in (t..b).step_by(side as usize) {
-        for left in (l..r).step_by(side as usize) {
-            let (right, bottom) = ((left + side).min(r), (top + side).min(b));
-            let mut sum = [0_u64; 4];
-            for y in top..bottom {
-                for x in left..right {
-                    sum.iter_mut().zip(on.get_pixel(x, y).0).for_each(|(s, v)| *s += u64::from(v));
-                }
+    let side = (m.width.round() as usize).max(8);
+    let row = on.width() as usize * 4;
+    let bytes: &mut [u8] = on;
+    let (from, to) = (l as usize * 4, r as usize * 4);
+    for top in (t as usize..b as usize).step_by(side) {
+        let bottom = (top + side).min(b as usize);
+        let mut sums = vec![[0_u32; 4]; ((r - l) as usize).div_ceil(side)];
+        for y in top..bottom {
+            for (sum, part) in sums.iter_mut().zip(bytes[y * row + from..y * row + to].chunks(side * 4)) {
+                part.as_chunks::<4>().0.iter().for_each(|p| (0..4).for_each(|c| sum[c] += u32::from(p[c])));
             }
-            let count = u64::from((right - left) * (bottom - top)).max(1);
-            let mean = Rgba(sum.map(|s| (s / count) as u8));
-            for y in top..bottom {
-                for x in left..right {
-                    on.put_pixel(x, y, mean);
-                }
+        }
+        for y in top..bottom {
+            for (sum, part) in sums.iter().zip(bytes[y * row + from..y * row + to].chunks_mut(side * 4)) {
+                let count = (part.len() / 4 * (bottom - top)) as u32;
+                part.as_chunks_mut::<4>().0.fill(sum.map(|s| (s / count) as u8));
             }
         }
     }
@@ -412,13 +445,19 @@ fn write(on: &mut RgbaImage, m: &Mark, size: (u32, u32)) {
 
 /// Lays letters on the picture, around a point.
 fn put(on: &mut RgbaImage, words: &Picture, middle: Point, solid: f32) {
-    let left = (middle[0] - words.width as f32 / 2.0).round() as i64;
-    let top = (middle[1] - words.height as f32 / 2.0).round() as i64;
-    for (i, [r, g, b, a]) in words.rgba.as_chunks::<4>().0.iter().enumerate() {
-        let (x, y) = (left + i as i64 % i64::from(words.width), top + i as i64 / i64::from(words.width));
-        let inside = x >= 0 && y >= 0 && x < i64::from(on.width()) && y < i64::from(on.height());
-        if inside && *a > 0 {
-            mix(&mut on.get_pixel_mut(x as u32, y as u32).0, [*r, *g, *b], f32::from(*a) / 255.0 * solid);
+    // Halves go up on both sides of 0, or a part would differ from the whole.
+    let start = |middle: f32, long: u32| (middle - long as f32 / 2.0 + 0.5).floor() as i64;
+    let (left, top) = (start(middle[0], words.width), start(middle[1], words.height));
+    // Only what is in the picture.
+    let part = |from: i64, len: u32, most: u32| (-from).clamp(0, i64::from(len))..(i64::from(most) - from).clamp(0, i64::from(len));
+    let (rows, columns) = (part(top, words.height, on.height()), part(left, words.width, on.width()));
+    let letters = words.rgba.as_chunks::<4>().0;
+    for y in rows {
+        for x in columns.clone() {
+            let [r, g, b, a] = letters[(y * i64::from(words.width) + x) as usize];
+            if a > 0 {
+                mix(&mut on.get_pixel_mut((left + x) as u32, (top + y) as u32).0, [r, g, b], f32::from(a) / 255.0 * solid);
+            }
         }
     }
 }

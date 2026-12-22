@@ -1,12 +1,24 @@
-- Report a problem from the app: your note and log go straight to us, and Rewarp offers it after a crash
-- Records on graphics cards without a video encoder, using the processor instead
-- Setup checks your PC before installing, and asks about shortcuts and starting with Windows
-- No separate Visual C++ download needed any more
-- Logs are kept for 7 days in their own folder, and unfinished recordings are out of sight
-- Every button looks like a button, and Setup has its own place in the settings
+Screenshots with a photo editor, and clips that save themselves.
 
-**To install or update:** download `Rewarp-Setup-x64.exe` below and run it. Your clips and settings stay.
+### New
+- **Screenshots:** press F7 and mark an area, a window or the whole screen. It is copied and saved right away. If you like, it takes over Win + Shift + S.
+- **Photo editor:** draw, blur, crop, and add text, arrows, images and emoji. Your original is kept, so you can always go back.
+- **Automatic clips:** saves your kills and wins in League of Legends, Counter-Strike 2 and Dota 2, and looks for them on screen in many other games. Not in Valorant yet. Off until you turn it on under Settings > Clips.
+- **Montages:** pick the best moments of a match and put them together.
 
-If you like Rewarp, please leave a star on GitHub. It helps a lot.
+### Better
+- The video editor plays smoothly, and nothing jumps when you delete a part
+- Cards without a video encoder can record in up to 4K when the processor is fast enough
+- Rewarp follows the language of Windows
+
+### Fixed
+- Crashes on some NVIDIA cards
+- Long recordings could lose their sound
+- The storage limit counted more than your clips
+- Setup got stuck when Rewarp was still running
+
+**To install or update:** download `Rewarp-Setup-x64.exe` below and run it, or click the bell in the app. Your clips and settings stay.
+
+Something broken? Click the speech bubble in the app or tell us on [GitHub](https://github.com/reqonn/Rewarp/issues).
 
 [Code signing policy](https://github.com/reqonn/Rewarp/blob/main/docs/CODE_SIGNING.md) · [Privacy](https://github.com/reqonn/Rewarp/blob/main/docs/PRIVACY.md)

@@ -15,9 +15,9 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
-use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     SHFileOperationW, SHOpenFolderAndSelectItems, SHParseDisplayName, FOF_ALLOWUNDO,
@@ -189,6 +189,23 @@ impl OpenedClipboard {
         Some(Self)
     }
 
+    /// A copy of what is there in this form.
+    fn read(&self, format: u32) -> Option<Vec<u8>> {
+        // SAFETY: the clipboard is open as long as `self` lives, and owns the
+        // memory. It is only read between the lock and the unlock, and not
+        // beyond its size.
+        unsafe {
+            let memory = HGLOBAL(GetClipboardData(format).ok()?.0);
+            let from = GlobalLock(memory);
+            if from.is_null() {
+                return None;
+            }
+            let bytes = std::slice::from_raw_parts(from.cast::<u8>(), GlobalSize(memory)).to_vec();
+            let _ = GlobalUnlock(memory);
+            Some(bytes)
+        }
+    }
+
     fn clear(&self) -> bool {
         // SAFETY: the clipboard is open as long as `self` lives.
         unsafe { EmptyClipboard() }.is_ok()
@@ -200,6 +217,36 @@ impl Drop for OpenedClipboard {
         // SAFETY: closes what `open` opened, on the same thread.
         let _ = unsafe { CloseClipboard() };
     }
+}
+
+/// What is on the clipboard, when that is a picture.
+pub enum PastedPicture {
+    /// The bytes of a picture file, or of a bitmap without its file header.
+    Bytes(Vec<u8>, bool),
+    /// A file that was copied in Explorer.
+    File(PathBuf),
+}
+
+pub fn picture_on_clipboard() -> Option<PastedPicture> {
+    // SAFETY: a constant name. Every program that asks gets the same number.
+    let as_png = unsafe { RegisterClipboardFormatW(w!("PNG")) };
+    let clipboard = OpenedClipboard::open()?;
+    let bytes = |format| clipboard.read(format).filter(|b| !b.is_empty());
+    bytes(as_png)
+        .map(|b| PastedPicture::Bytes(b, false))
+        .or_else(|| dropped_file(&bytes(CF_HDROP)?).map(PastedPicture::File))
+        .or_else(|| bytes(CF_DIB).map(|b| PastedPicture::Bytes(b, true)))
+}
+
+/// The first file of a list as [`file_drop_bytes`] makes it.
+fn dropped_file(list: &[u8]) -> Option<PathBuf> {
+    let number = |at: usize| Some(u32::from_le_bytes(*list.get(at..)?.first_chunk()?));
+    let names = list.get(number(0)? as usize..)?;
+    if number(16)? == 0 {
+        return None;
+    }
+    let units: Vec<u16> = names.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|c| *c != 0).collect();
+    (!units.is_empty()).then(|| PathBuf::from(String::from_utf16_lossy(&units)))
 }
 
 /// Puts the file on the clipboard, ready to paste in Explorer or Discord.
@@ -380,6 +427,13 @@ mod tests {
             .metadata()
             .expect("file")
             .file_attributes()
+    }
+
+    #[test]
+    fn a_copied_file_is_found_again() {
+        let path = r"C:\Bilder\ä b.png";
+        assert_eq!(dropped_file(&file_drop_bytes(path)), Some(PathBuf::from(path)));
+        assert_eq!(dropped_file(&[1, 2, 3]), None);
     }
 
     #[test]

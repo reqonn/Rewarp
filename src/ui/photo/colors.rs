@@ -1,9 +1,8 @@
 //! Choosing a colour: the ready ones, any other from a field, by its code or
 //! out of the picture.
 
-use egui::epaint::{Mesh, Vertex, WHITE_UV};
+use egui::epaint::Mesh;
 use egui::{Color32, CursorIcon, Id, Pos2, Rect, Rounding, Sense, Shape, Stroke, TextEdit, Ui, Vec2};
-use rewarp::photo::Colors;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::icons;
 
@@ -11,18 +10,18 @@ use super::side::label;
 use super::{rgb, PhotoEditor};
 use crate::ui::tr_ui;
 
-pub(super) const READY: [[u8; 3]; 11] = [
-    [255, 59, 48],
-    [255, 149, 0],
-    [255, 214, 10],
-    [52, 199, 89],
-    [48, 209, 209],
-    [10, 132, 255],
-    [191, 90, 242],
-    [255, 100, 160],
+pub(super) const YELLOW: [u8; 3] = [255, 214, 10];
+pub(super) const READY: [[u8; 3]; 10] = [
     [255, 255, 255],
-    [142, 142, 147],
     [20, 20, 22],
+    [255, 69, 58],
+    [255, 149, 0],
+    YELLOW,
+    [48, 209, 88],
+    [50, 200, 230],
+    [10, 132, 255],
+    [175, 90, 242],
+    [255, 95, 150],
 ];
 
 const COLUMNS: usize = 6;
@@ -69,31 +68,36 @@ fn read_code(code: &str) -> Option<[u8; 3]> {
 
 /// Everything about the colour of the mark in hand, or of the next one.
 pub(super) fn section(ui: &mut Ui, e: &mut PhotoEditor) {
-    let now = e.selected().map_or(e.color, |m| m.color);
+    let now = e.selected().map(|m| m.color).or_else(|| e.kind_in_hand().map(|k| e.color_for(k))).unwrap_or(e.color);
     if from_hsv(e.hsv) != now {
         e.hsv = to_hsv(now, e.hsv);
     }
     label(ui, "Color", "");
     let cell = Vec2::new(ui.available_width() / COLUMNS as f32, 34.0);
-    let rows = (READY.len() + 1).div_ceil(COLUMNS);
+    // Behind the ready ones: the dropper and any other.
+    let rows = (READY.len() + 2).div_ceil(COLUMNS);
     let (all, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), cell.y * rows as f32), Sense::hover());
     let place = |n: usize| Rect::from_min_size(all.min + Vec2::new((n % COLUMNS) as f32 * cell.x, (n / COLUMNS) as f32 * cell.y), cell);
     for (n, c) in READY.iter().enumerate() {
-        if swatch(ui, n, place(n), Some(*c), *c == now) {
+        if swatch(ui, n, place(n), Some(*c), !e.mixing && *c == now) {
+            e.mixing = false;
             e.take_color(*c);
         }
     }
-    if swatch(ui, READY.len(), place(READY.len()), None, !READY.contains(&now)) {
-        e.mixing = !e.mixing;
+    dropper(ui, e, place(READY.len()));
+    let own = e.mixing || !READY.contains(&now);
+    if swatch(ui, READY.len(), place(READY.len() + 1), None, own) {
+        // Stays open and lit until one of the ready ones is taken.
+        e.mixing = true;
     }
     ui.add_space(space::SM);
-    if e.mixing {
+    if own {
         field(ui, e);
         ui.add_space(space::MD);
         hues(ui, e);
         ui.add_space(space::MD);
+        code(ui, e, now);
     }
-    code(ui, e, now);
     ui.add_space(space::LG);
 }
 
@@ -196,11 +200,25 @@ fn knob(ui: &Ui, at: Pos2, c: [u8; 3]) {
     ui.painter().circle_stroke(at, 8.5, Stroke::new(1.0_f32, Color32::from_black_alpha(120)));
 }
 
-/// The code of the colour, and the dropper beside it.
+/// Takes a colour out of the picture.
+fn dropper(ui: &mut Ui, e: &mut PhotoEditor, r: Rect) {
+    let resp = ui.interact(r, Id::new("photo_dropper"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    let fill = if e.picking || resp.hovered() { color::GREY_BUTTON_HOVER } else { color::GREY_BUTTON };
+    ui.painter().circle_filled(r.center(), 11.0, fill);
+    icons::paint(ui.painter(), r.center(), icons::PICK, 13.0, if e.picking { color::TEXT_BRIGHT } else { color::TEXT });
+    if e.picking {
+        ui.painter().circle_stroke(r.center(), 14.0, Stroke::new(1.5_f32, color::TEXT_BRIGHT));
+    }
+    if resp.on_hover_text(tr_ui("Pick from picture")).clicked() {
+        e.picking = !e.picking;
+    }
+}
+
+/// The code of the colour, for those who have one.
 fn code(ui: &mut Ui, e: &mut PhotoEditor, now: [u8; 3]) {
     const TALL: f32 = 34.0;
     let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), TALL), Sense::hover());
-    let box_ = Rect::from_min_max(r.min, Pos2::new(r.right() - TALL - space::SM, r.bottom()));
+    let box_ = r;
     ui.painter().rect_filled(box_, Rounding::same(radius::MD), color::INSET);
     ui.painter().circle(Pos2::new(box_.left() + 17.0, r.center().y), 7.0, rgb(now), Stroke::new(1.0_f32, color::CARD_EDGE_HOVER));
     let id = Id::new(CODE);
@@ -215,45 +233,13 @@ fn code(ui: &mut Ui, e: &mut PhotoEditor, now: [u8; 3]) {
         }
     }
     e.code = resp.has_focus().then_some(typed);
-
-    let dropper = Rect::from_min_max(Pos2::new(r.right() - TALL, r.top()), r.max);
-    let resp = ui.interact(dropper, Id::new("photo_dropper"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-    let fill = if e.picking || resp.hovered() { color::GREY_BUTTON_HOVER } else { color::HOVER };
-    ui.painter().rect_filled(dropper, Rounding::same(radius::MD), fill);
-    icons::paint(ui.painter(), dropper.center(), icons::PICK, 16.0, if e.picking { color::TEXT_BRIGHT } else { color::TEXT });
-    if resp.on_hover_text(tr_ui("Pick from picture")).clicked() {
-        e.picking = !e.picking;
-    }
-}
-
-/// An area whose colour goes from one corner to the other.
-pub(super) fn gradient(p: &egui::Painter, r: Rect, [from, to]: Colors, round: f32) {
-    let tint = |at: Pos2| {
-        let k = ((at.x - r.left()) / r.width().max(1.0) + (at.y - r.top()) / r.height().max(1.0)) / 2.0;
-        let mix = |i: usize| (f32::from(from[i]) + (f32::from(to[i]) - f32::from(from[i])) * k).round() as u8;
-        Color32::from_rgb(mix(0), mix(1), mix(2))
-    };
-    let mut mesh = Mesh::default();
-    let mut add = |at: Pos2| mesh.vertices.push(Vertex { pos: at, uv: WHITE_UV, color: tint(at) });
-    add(r.center());
-    let inner = r.shrink(round);
-    for (corner, start) in [(inner.right_top(), -90.0_f32), (inner.right_bottom(), 0.0), (inner.left_bottom(), 90.0), (inner.left_top(), 180.0)] {
-        for i in 0..=8 {
-            let (sin, cos) = (start + 90.0 * i as f32 / 8.0).to_radians().sin_cos();
-            add(corner + Vec2::new(cos, sin) * round);
-        }
-    }
-    let last = mesh.vertices.len() as u32 - 1;
-    (1..last).for_each(|n| mesh.add_triangle(0, n, n + 1));
-    mesh.add_triangle(0, last, 1);
-    p.add(Shape::mesh(mesh));
 }
 
 impl PhotoEditor {
     /// The colour of the field is taken. All of one drag is one step.
     fn mix(&mut self) {
         let c = from_hsv(self.hsv);
-        self.color = c;
+        self.set_color(c);
         if let Some(id) = self.sel {
             self.tune(|p| {
                 if let Some(mark) = p.mark(id) {

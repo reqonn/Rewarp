@@ -4,19 +4,18 @@
 pub(super) mod deleted;
 mod names;
 mod picked;
+mod top;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::SystemTime;
 
-use egui::{Align, Align2, ColorImage, CursorIcon, Id, Layout, Pos2, Rect, RichText, Rounding, Sense, TextureHandle, TextureOptions, Ui, Vec2};
+use egui::{Align2, ColorImage, CursorIcon, Id, Pos2, Rect, Rounding, Sense, TextureHandle, TextureOptions, Ui, Vec2};
 use rewarp::ui_kit::theme::{color, radius, space, text};
-use rewarp::ui_kit::{icons, Button};
-use rewarp::win_ffi::{copy_picture_to_clipboard, move_to_recycle_bin, reveal_in_explorer};
+use rewarp::win_ffi::{copy_picture_to_clipboard, reveal_in_explorer};
 use rewarp::shot_trash;
 
-use super::library::{dropdown, filter_button, open_dropdown};
 use super::widgets::{self, forget_menu, popup_menu};
 use crate::state::RewarpUiState;
 use crate::ui::editor;
@@ -47,6 +46,9 @@ pub struct Screenshots {
     menu: Option<(PathBuf, Pos2)>,
     focused: bool,
     only: Only,
+    order: Order,
+    /// Typed at the top of the window, in small letters.
+    query: String,
     picked: picked::Picked,
     /// Those in the Trash, for its page, and when they were looked up.
     deleted: Option<Vec<Shot>>,
@@ -60,6 +62,14 @@ enum Only {
     All,
     Favorites,
     Game(String),
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum Order {
+    #[default]
+    Newest,
+    Oldest,
+    Largest,
 }
 
 #[derive(Clone)]
@@ -193,7 +203,7 @@ fn run(job: Job) -> Done {
             Err(_) => "Couldn't restore the screenshot",
         }),
         Job::Forever(paths) => {
-            let gone = paths.iter().filter(|p| move_to_recycle_bin(p).is_ok()).count();
+            let gone = paths.iter().filter(|p| shot_trash::delete(p)).count();
             if gone == paths.len() { Done::Nothing } else { Done::Say("Couldn't delete the screenshot") }
         }
     }
@@ -249,14 +259,30 @@ impl Screenshots {
         list.get(at.checked_add_signed(n)?).map(|s| s.path.clone())
     }
 
-    /// Those that are chosen at the top.
+    /// Those that are chosen at the top, in the order chosen there.
     fn shown(&self) -> Vec<Shot> {
         let wanted = |s: &&Shot| match &self.only {
             Only::All => true,
             Only::Favorites => s.favorite,
             Only::Game(game) => *game == s.game,
         };
-        self.list.iter().flatten().filter(wanted).cloned().collect()
+        let found = |s: &&Shot| self.query.is_empty() || [s.title(), s.game.clone()].iter().any(|t| t.to_lowercase().contains(&self.query));
+        let mut list: Vec<Shot> = self.list.iter().flatten().filter(wanted).filter(found).cloned().collect();
+        match self.order {
+            // As it was read.
+            Order::Newest => {}
+            Order::Oldest => list.reverse(),
+            Order::Largest => list.sort_by_key(|s| std::cmp::Reverse(s.bytes)),
+        }
+        list
+    }
+
+    /// What is chosen but cannot be seen would be deleted unseen.
+    fn look_for(&mut self, only: Only, query: String) {
+        if (&self.only, &self.query) != (&only, &query) {
+            (self.only, self.query) = (only, query);
+            self.picked.clear();
+        }
     }
 
     pub(in crate::ui) fn is_showing_one(&self) -> bool {
@@ -425,7 +451,11 @@ pub(super) fn render(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
     if let Some(words) = page.take(&ctx) {
         state.banner = Some((tr_ui(words).to_owned(), now_secs));
     }
-    header(ui, state, &folder);
+    let page = &mut state.clean.screenshots;
+    let query = state.browsing.search.trim().to_lowercase();
+    let gone = matches!(&page.only, Only::Game(g) if page.list.as_ref().is_some_and(|l| l.iter().all(|s| s.game != *g)));
+    page.look_for(if gone { Only::All } else { page.only.clone() }, query);
+    top::header(ui, state, &folder);
     ui.add_space(space::XL);
     let shots = state.clean.screenshots.list.is_some().then(|| state.clean.screenshots.shown());
     let mut hit = false;
@@ -434,8 +464,7 @@ pub(super) fn render(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
         picked::keys(ui, page, shots);
     }
     match shots {
-        Some(shots) if shots.is_empty() && state.clean.screenshots.only == Only::Favorites => no_favorites(ui),
-        Some(shots) if shots.is_empty() => none_yet(ui, state),
+        Some(shots) if shots.is_empty() => top::nothing(ui, state),
         Some(shots) => widgets::page_scroll(ui, "clean_screenshots", |ui| hit = grid(ui, state, &shots)),
         None => {}
     }
@@ -451,79 +480,17 @@ pub(super) fn render(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
     large(&ctx, state, now_secs);
 }
 
-fn header(ui: &mut Ui, state: &mut RewarpUiState, folder: &Path) {
-    widgets::above_scroll(ui, |ui| {
-        let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::hover());
-        ui.painter().text(r.left_top(), Align2::LEFT_TOP, tr_ui("Screenshots"), text::heading(), color::TEXT);
-        if state.clean.screenshots.list.is_some() {
-            let count = state.clean.screenshots.shown().len();
-            let line = format!("{count} {}", tr_ui(if count == 1 { "picture" } else { "pictures" }));
-            ui.painter().text(Pos2::new(r.left(), r.bottom() + 1.5), Align2::LEFT_BOTTOM, line, text::body(), color::TEXT_MUTED);
-        }
-        let mut right = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(Layout::right_to_left(Align::Center)));
-        if right.add(Button::secondary(tr_ui("Open folder")).icon(icons::FOLDER_OPEN)).clicked() {
-            let folder = folder.to_string_lossy().into_owned();
-            std::thread::spawn(move || reveal_in_explorer(&folder));
-        }
-        right.add_space(space::SM);
-        filter(&mut right, &mut state.clean.screenshots);
-    });
-}
-
-/// Shown once there is something to choose from.
-fn filter(ui: &mut Ui, page: &mut Screenshots) {
-    let mut games: Vec<&String> = page.list.iter().flatten().map(|s| &s.game).filter(|g| !g.is_empty()).collect();
-    games.sort_unstable();
-    games.dedup();
-    let any_favorite = page.list.iter().flatten().any(|s| s.favorite);
-    if games.len() < 2 && !any_favorite && page.only == Only::All {
-        return;
-    }
-    let label = |only: &Only| match only {
-        Only::All => tr_ui("All screenshots").to_owned(),
-        Only::Favorites => tr_ui("Favorites").to_owned(),
-        Only::Game(game) => tr_ui(super::game_label(game)).to_owned(),
-    };
-    let choices = [Only::All, Only::Favorites].into_iter().chain(games.into_iter().cloned().map(Only::Game));
-    let items: Vec<(Only, String, bool)> = choices.map(|o| (o.clone(), label(&o), page.only == o)).collect();
-    let button = filter_button(ui, &label(&page.only), page.only != Only::All);
-    if button.clicked() {
-        open_dropdown(ui, "screenshot_filter");
-    }
-    if let Some(pick) = dropdown(ui, "screenshot_filter", button.rect, 220.0, &items) {
-        page.only = pick;
-    }
-}
-
-fn no_favorites(ui: &mut Ui) {
-    ui.add_space(space::XXL * 4.0);
-    ui.vertical_centered(|ui| {
-        ui.label(RichText::new(tr_ui("No favorites yet")).font(text::title()).color(color::TEXT));
-    });
-}
-
-fn none_yet(ui: &mut Ui, state: &RewarpUiState) {
-    let key = &state.snapshot.config.keys.screenshot;
-    ui.add_space(space::XXL * 4.0);
-    ui.vertical_centered(|ui| {
-        ui.label(RichText::new(tr_ui("No screenshots yet")).font(text::title()).color(color::TEXT));
-        ui.add_space(space::XS);
-        ui.label(RichText::new(tr_ui("Press this key anywhere to take one")).font(text::body()).color(color::TEXT_MUTED));
-        ui.add_space(space::MD);
-        let (r, _) = ui.allocate_exact_size(Vec2::new(widgets::keycap_width(ui, key), 28.0), Sense::hover());
-        widgets::keycap(ui, r.left_center(), key);
-    });
-}
-
 /// How many beside each other, and how wide.
-fn columns(ui: &Ui) -> (usize, f32) {
-    let cols = ((ui.available_width() + GAP) / (240.0 + GAP)).floor().clamp(2.0, 6.0) as usize;
+/// The same as in the library.
+fn columns(ui: &Ui, compact: bool) -> (usize, f32) {
+    let (most, least) = if compact { (8.0, 120.0) } else { (4.0, 200.0) };
+    let cols = ((ui.available_width() + GAP) / (least + GAP)).floor().clamp(2.0, most) as usize;
     (cols, (ui.available_width() - GAP * (cols - 1) as f32) / cols as f32)
 }
 
 /// True when one was clicked.
 fn grid(ui: &mut Ui, state: &mut RewarpUiState, shots: &[Shot]) -> bool {
-    let (cols, w) = columns(ui);
+    let (cols, w) = columns(ui, state.clean.compact);
     let pic_h = (w * 9.0 / 16.0).round();
     let row_h = pic_h + INFO_H + GAP;
     let rows = shots.len().div_ceil(cols);
@@ -545,34 +512,36 @@ fn grid(ui: &mut Ui, state: &mut RewarpUiState, shots: &[Shot]) -> bool {
 /// True when it was clicked, somewhere.
 fn card(ui: &mut Ui, state: &mut RewarpUiState, shots: &[Shot], shot: &Shot, r: Rect, pic_h: f32) -> bool {
     let resp = ui.interact(r, Id::new(("screenshot", &shot.path)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-    ui.painter().rect_filled(r, Rounding::same(radius::MD), if resp.hovered() { color::HOVER } else { color::SURFACE });
+    let over = ui.rect_contains_pointer(r);
+    ui.painter().rect_filled(r, Rounding::same(radius::MD), if over { color::HOVER } else { color::SURFACE });
     let picture = state.clean.screenshots.small(&shot.path);
     let place = Rect::from_min_size(r.min, Vec2::new(r.width(), pic_h));
     preview(ui, place, picture.as_ref(), shot.size);
     let page = &mut state.clean.screenshots;
-    let (on, choosing) = (page.picked.has(&shot.path), !page.picked.is_empty());
-    if choosing && !on {
+    let (on, any) = (page.picked.has(&shot.path), !page.picked.is_empty());
+    let its_menu = page.menu.as_ref().is_some_and(|(path, _)| *path == shot.path);
+    caption(ui, state, shot, r, pic_h);
+    if widgets::is_choosing(ui, any) && !on {
         // Those that are chosen stand out.
-        ui.painter().rect_filled(place, Rounding { nw: radius::MD, ne: radius::MD, sw: 0.0, se: 0.0 }, egui::Color32::from_black_alpha(90));
+        let dim = widgets::unchosen_dim(ui, resp.id, over);
+        ui.painter().rect_filled(r, Rounding::same(radius::MD), egui::Color32::from_black_alpha(dim));
     }
-    let over = ui.rect_contains_pointer(r);
     let corner = |right: bool| Rect::from_min_size(Pos2::new(if right { r.right() - 38.0 } else { r.left() + 6.0 }, r.top() + 6.0), Vec2::splat(32.0));
     let tick = ui.interact(corner(false), Id::new(("screenshot_tick", &shot.path)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-    if over || choosing {
+    if over || any {
         widgets::tick_box(ui.painter(), tick.rect.center(), on, tick.hovered());
     }
     let star = ui.interact(corner(true), Id::new(("screenshot_star", &shot.path)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     if over || shot.favorite {
         widgets::card_star(ui.painter(), star.rect.center(), shot.favorite, star.hovered());
     }
-    if on {
-        ui.painter().rect_stroke(r.shrink(1.0), Rounding::same(radius::MD), egui::Stroke::new(2.0_f32, color::ACCENT_DEFAULT));
+    if on || its_menu {
+        widgets::chosen_edge(ui.painter(), r);
     }
-    caption(ui, state, shot, r, pic_h);
     let page = &mut state.clean.screenshots;
     let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
     let clicked = resp.clicked();
-    if tick.clicked() || clicked && (ctrl || shift || choosing) {
+    if tick.clicked() || clicked && (ctrl || shift || any) {
         if shift { page.picked.up_to(shots, &shot.path) } else { page.picked.flip(&shot.path) }
     } else if star.clicked() {
         page.star(&shot.path);
@@ -751,6 +720,14 @@ mod tests {
         assert!(page.shown().iter().all(|s| !s.favorite));
         page.picked.flip(Path::new("0.png"));
         assert!(page.picked.has(Path::new("2.png")) && !page.picked.has(Path::new("0.png")));
+        // Found by the game too, and what is out of sight is not chosen any more.
+        page.look_for(Only::All, "qua".into());
+        assert!(page.shown().len() == 1 && page.picked.is_empty());
+        page.look_for(Only::All, String::new());
+        page.order = Order::Oldest;
+        assert_eq!(page.shown()[0].path, Path::new("2.png"));
+        page.order = Order::Newest;
+        page.picked.flip(Path::new("2.png"));
         page.only = Only::Game("Doom".into());
         assert_eq!(page.shown().len(), 1);
         assert_eq!(page.beside(Path::new("0.png"), 1), None);

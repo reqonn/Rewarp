@@ -1,11 +1,10 @@
 //! The picture on the stage and everything the pointer does on it.
 
-use egui::{Align2, Color32, CursorIcon, Id, PointerButton, Pos2, Rect, Rounding, Sense, Stroke, Ui, Vec2};
+use egui::{Align2, Color32, CursorIcon, Id, PointerButton, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use rewarp::photo::{Area, Ink, Kind, Mark, Photo, Point};
 use rewarp::ui_kit::theme::{color, text};
 
-use super::colors::gradient;
-use super::{rgb, thickness_of, width_of, PhotoEditor, Tool};
+use super::{held, rgb, width_of, PhotoEditor, Tool};
 use crate::ui::tr_ui;
 
 /// Around the picture.
@@ -35,7 +34,7 @@ impl View {
     }
 
     pub(super) fn zoom_by(&mut self, by: f32) {
-        let new = (self.zoom * by).clamp(0.25, (MOST / self.fit).max(1.0));
+        let new = (self.zoom * by).clamp(1.0, (MOST / self.fit).max(1.0));
         self.pan *= new / self.zoom;
         self.zoom = new;
     }
@@ -96,7 +95,7 @@ pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor, stage: Rect) {
     };
     let room = stage.shrink(MARGIN);
     let size = [e.h.now().size.0 as f32, e.h.now().size.1 as f32];
-    let part = if e.tool == Tool::Crop { [0.0, 0.0, size[0], size[1]] } else { e.h.now().with_room() };
+    let part = if e.tool == Tool::Crop { [0.0, 0.0, size[0], size[1]] } else { e.h.now().visible() };
     let resp = ui.interact(stage, Id::new("photo_stage"), Sense::click_and_drag());
     let over = resp.contains_pointer();
     look_closer(ui, e, room, part, over);
@@ -107,34 +106,53 @@ pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor, stage: Rect) {
     let painter = ui.painter().with_clip_rect(stage);
     let picture = paint_picture(&painter, e, texture.id(), map, size);
     let pointer = ui.input(|i| i.pointer.latest_pos());
-    let pressed = over && ui.input(|i| i.pointer.primary_pressed());
-    let held = ui.input(|i| i.pointer.primary_down());
+    let pressed = over && e.menu.is_none() && ui.input(|i| i.pointer.primary_pressed());
+    // Only what began here: a slider that is pulled over the picture does nothing
+    // to it.
+    let held = resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
     let square = ui.input(|i| i.modifiers.shift);
     let at = pointer.map(|p| map.to_picture(p));
+    if let (true, Some(screen), Some(place)) = (resp.secondary_clicked() && e.tool != Tool::Crop && !e.picking, pointer, at) {
+        e.open_menu(ui.ctx(), screen, place, 6.0 / map.scale);
+    }
+    // The selected one can be moved whatever the tool.
+    if let (Some(p), Tool::Draw(kind)) = (at.filter(|_| pressed && !e.picking), e.tool) {
+        let on_it = e.selected().is_some_and(|m| m.is_at(p, 6.0 / map.scale, e.h.now().size));
+        let handle = e.selected().is_some_and(|m| handles(m, e.h.now().size).iter().any(|(h, _)| map.to_screen(*h).distance(map.to_screen(p)) <= 10.0));
+        if on_it && !handle && kind.has_two_points() {
+            let id = e.sel;
+            e.settle();
+            e.sel = id;
+            e.grab = Some((p, e.h.now().clone()));
+        }
+    }
     // The space bar turns every tool into a hand.
     let hand = !ui.ctx().wants_keyboard_input() && ui.input(|i| i.key_down(egui::Key::Space));
     if hand {
         ui.ctx().set_cursor_icon(if held { CursorIcon::Grabbing } else { CursorIcon::Grab });
-        if held && over {
+        if held {
             e.view.pan += ui.input(|i| i.pointer.delta());
         }
     } else if e.picking {
         pick(ui, e, &painter, pointer.filter(|_| over), at, pressed);
     } else if e.tool != Tool::Crop && stretching(ui, e, map, pointer.filter(|_| pressed), at.filter(|_| held), over) {
+    } else if e.grab.is_some() && matches!(e.tool, Tool::Draw(_)) {
+        moving(ui, e, map, None, at.filter(|_| held), over, false);
     } else {
     match e.tool {
         Tool::Crop => e.cut.drag(ui, &painter, map, size, pointer.filter(|_| pressed), pointer.filter(|_| held), over),
-        Tool::Move | Tool::Look | Tool::Back => {
+        Tool::Move | Tool::Look | Tool::Draw(Kind::Image) => {
             let twice = over && resp.double_clicked();
             moving(ui, e, map, at.filter(|_| pressed), at.filter(|_| held), over, twice);
         }
-        Tool::Erase => erasing(ui, e, map, at.filter(|_| held && over), over),
+        Tool::Erase => erasing(ui, e, map, at.filter(|_| held), over),
         Tool::Draw(kind @ (Kind::Number | Kind::Emoji)) => stamping(ui, e, map, kind, at.filter(|_| pressed), at.filter(|_| held), over),
         Tool::Draw(Kind::Text) => writing(ui, e, map, at.filter(|_| pressed), over),
         Tool::Draw(kind) => drawing(ui, e, map, kind, at.filter(|_| pressed), at.filter(|_| held), square, over),
     }
     }
     let on_picture = painter.with_clip_rect(stage.intersect(picture.expand(1.0)));
+    held::paint(ui, &on_picture, e, map);
     if let Some(live) = &e.live {
         paint_tail(&on_picture, map, live, &e.tail, at.filter(|_| held));
     }
@@ -146,30 +164,18 @@ pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor, stage: Rect) {
     }
 }
 
-/// The picture on what is behind it. Returns where it is.
+/// Returns where it is.
 fn paint_picture(p: &egui::Painter, e: &PhotoEditor, texture: egui::TextureId, map: Map, size: Point) -> Rect {
     let photo = e.h.now();
-    let back = photo.back.colors.filter(|_| e.tool != Tool::Crop);
     // Its edge must be seen also where it has the colour of what is around it.
-    let shadow = |blur: f32, down: f32, dark: u8| egui::Shadow { offset: Vec2::new(0.0, down), blur, spread: 0.0, color: Color32::from_black_alpha(dark) };
-    p.add(shadow(30.0, 8.0, 140).as_shape(map.rect, 0.0));
-    let Some(colors) = back else {
-        let [l, t, r, b] = if e.tool == Tool::Crop { [0.0, 0.0, size[0], size[1]] } else { photo.visible() };
-        let uv = Rect::from_min_max(Pos2::new(l / size[0], t / size[1]), Pos2::new(r / size[0], b / size[1]));
-        p.rect_filled(map.rect, 0.0, color::SURFACE);
-        p.image(texture, map.rect, uv, Color32::WHITE);
-        p.rect_stroke(map.rect.expand(0.5), 0.0, Stroke::new(1.0_f32, color::GREY_BUTTON_HOVER));
-        return map.rect;
-    };
-    gradient(p, map.rect, colors, 0.0);
-    let [l, t, r, b] = photo.visible();
-    let (place, long) = (map.area([l, t, r, b]), [r - l, b - t]);
-    let round = Rounding::same(photo.back.radius(long) * map.scale);
-    let room = photo.back.margin(long) * map.scale;
-    p.with_clip_rect(p.clip_rect().intersect(map.rect)).add(shadow(room * 0.7, room * 0.18, 110).as_shape(place, round));
+    let shadow = egui::Shadow { offset: Vec2::new(0.0, 8.0), blur: 30.0, spread: 0.0, color: Color32::from_black_alpha(140) };
+    p.add(shadow.as_shape(map.rect, 0.0));
+    let [l, t, r, b] = if e.tool == Tool::Crop { [0.0, 0.0, size[0], size[1]] } else { photo.visible() };
     let uv = Rect::from_min_max(Pos2::new(l / size[0], t / size[1]), Pos2::new(r / size[0], b / size[1]));
-    crate::art::paint_rounded_image(p, texture, place, round, uv, Color32::WHITE);
-    place
+    p.rect_filled(map.rect, 0.0, color::SURFACE);
+    p.image(texture, map.rect, uv, Color32::WHITE);
+    p.rect_stroke(map.rect.expand(0.5), 0.0, Stroke::new(1.0_f32, color::GREY_BUTTON_HOVER));
+    map.rect
 }
 
 /// The end of the line that is drawn, up to the pointer. The rest of it is in
@@ -209,7 +215,7 @@ fn paint_selected(p: &egui::Painter, map: Map, mark: &Mark, size: (u32, u32)) {
 /// Pen, marker and eraser show how thick they are.
 fn tip_of_the_tool(ui: &Ui, e: &PhotoEditor, p: &egui::Painter, map: Map, pointer: Option<Pos2>) {
     let (Some(at), Tool::Draw(kind @ (Kind::Pen | Kind::Marker))) = (pointer, e.tool) else { return };
-    let r = width_of(kind, e.thick[thickness_of(kind)], e.long_side()) * map.scale / 2.0;
+    let r = width_of(kind, e.style(kind).thick, e.long_side()) * map.scale / 2.0;
     if r < 3.0 {
         return;
     }
@@ -236,10 +242,12 @@ fn look_closer(ui: &Ui, e: &mut PhotoEditor, room: Rect, part: Area, over: bool)
         e.view.pan += at - Map::new(part, room, e.view, ppp).to_screen(point);
     }
     e.view.pan += middle;
-    // Some of it always stays in sight.
+    // All of it stays in the middle. Of a larger one the edges can be reached,
+    // and a little beyond.
     let size = Map::new(part, room, e.view, ui.ctx().pixels_per_point()).rect.size();
-    let most = (room.size() + size) / 2.0 - Vec2::splat(60.0);
-    e.view.pan = e.view.pan.clamp(-most.max(Vec2::ZERO), most.max(Vec2::ZERO));
+    let slack = |size: f32, room: f32| if size <= room + 0.5 { 0.0 } else { (size - room) / 2.0 + 40.0 };
+    let most = Vec2::new(slack(size.x, room.width()), slack(size.y, room.height()));
+    e.view.pan = e.view.pan.clamp(-most, most);
 }
 
 /// What a handle does.
@@ -248,7 +256,8 @@ pub(super) enum Pull {
     /// Moves a corner or end while the other one stays, and whether it is the
     /// first of the two points.
     End { stays: Point, first: bool },
-    /// Makes it larger around its middle. `from`: where the handle was.
+    /// Makes it larger while the corner on the other side stays, or with Shift
+    /// the middle. `from`: where the handle was.
     Size { middle: Point, from: Point },
 }
 
@@ -258,11 +267,11 @@ fn handles(mark: &Mark, size: (u32, u32)) -> Vec<(Point, Pull)> {
     let end = |at: Point, stays: Point, first: bool| (at, Pull::End { stays, first });
     match (mark.kind, &mark.points[..]) {
         (Kind::Line | Kind::Arrow, &[a, b]) => vec![end(a, b, true), end(b, a, false)],
-        (Kind::Box | Kind::Oval | Kind::Blur | Kind::Focus, _) => {
+        (Kind::Box | Kind::Oval | Kind::Blur, _) => {
             let c = corners(mark.area());
             (0..4).map(|n| end(c[n], c[(n + 2) % 4], false)).collect()
         }
-        (Kind::Text | Kind::Number | Kind::Emoji, &[middle, ..]) if !mark.is_nothing() => {
+        (Kind::Text | Kind::Number | Kind::Emoji | Kind::Image, &[middle, ..]) if !mark.is_nothing() => {
             corners(mark.bounds(size)).into_iter().map(|from| (from, Pull::Size { middle, from })).collect()
         }
         _ => Vec::new(),
@@ -294,8 +303,12 @@ fn stretching(ui: &Ui, e: &mut PhotoEditor, map: Map, pressed: Option<Pos2>, hel
                         mark.points = if first { vec![p, stays] } else { vec![stays, p] };
                     }
                     Pull::Size { middle, from } => {
-                        let far = |p: Point| (p[0] - middle[0]).hypot(p[1] - middle[1]);
-                        mark.width = (was.unwrap_or(mark.width) * far(p) / far(from).max(1.0)).clamp(8.0_f32.min(long), long);
+                        let stays = if shift { middle } else { [middle[0] * 2.0 - from[0], middle[1] * 2.0 - from[1]] };
+                        let far = |p: Point| (p[0] - stays[0]).hypot(p[1] - stays[1]);
+                        let was = was.unwrap_or(mark.width).max(1.0);
+                        mark.width = (was * far(p) / far(from).max(1.0)).clamp(8.0_f32.min(long), long * 2.0);
+                        let by = mark.width / was;
+                        mark.points = vec![[0, 1].map(|i| stays[i] + (middle[i] - stays[i]) * by)];
                     }
                 }
             });
@@ -460,12 +473,18 @@ fn writing(ui: &Ui, e: &mut PhotoEditor, map: Map, pressed: Option<Point>, over:
         return;
     }
     let before = e.h.now().clone();
-    let id = there.unwrap_or_else(|| {
+    if let Some(id) = there {
+        // Moved, or without a move typed into.
+        e.sel = Some(id);
+        e.grab = Some((p, before));
+        return;
+    }
+    let id = {
         let mark = e.new_mark(Kind::Text, vec![p]);
         let id = mark.id;
         e.h.adjust(|photo| photo.marks.push(mark));
         id
-    });
+    };
     e.sel = Some(id);
     e.typing = Some(before);
 }
@@ -495,15 +514,20 @@ fn moving(ui: &Ui, e: &mut PhotoEditor, map: Map, pressed: Option<Point>, held: 
                 });
             }
         } else if let Some((_, before)) = e.grab.take() {
-            e.h.keep(before);
+            let text = e.selected().is_some_and(|m| m.kind == Kind::Text);
+            if e.tool == Tool::Draw(Kind::Text) && text && before == *e.h.now() {
+                e.typing = Some(before);
+            } else {
+                e.h.keep(before);
+            }
         }
         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
     } else if over {
         let hover = ui.input(|i| i.pointer.hover_pos()).map(|p| map.to_picture(p));
         if hover.is_some_and(|p| e.h.now().mark_at(p, near).is_some()) {
             ui.ctx().set_cursor_icon(CursorIcon::Grab);
-        } else if held.is_some() {
-            // Nothing there: the picture itself is moved.
+        } else if held.is_some() && !e.view.is_all() {
+            // Nothing there: one looks somewhere else.
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
             e.view.pan += ui.input(|i| i.pointer.delta());
         }

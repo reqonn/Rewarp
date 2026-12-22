@@ -55,9 +55,9 @@ impl Run {
     fn place(&mut self) -> Rect {
         let e = self.editor();
         let all = Rect::from_min_size(Pos2::ZERO, SCREEN);
-        let room = bars::places(Rect::from_min_max(Pos2::new(0.0, TOP_H), all.max)).stage.shrink(canvas::MARGIN);
+        let room = bars::places(Rect::from_min_max(Pos2::new(0.0, TOP_H), all.max), false).stage.shrink(canvas::MARGIN);
         let (w, h) = e.h.now().size;
-        let part = if e.tool == Tool::Crop { [0.0, 0.0, w as f32, h as f32] } else { e.h.now().with_room() };
+        let part = if e.tool == Tool::Crop { [0.0, 0.0, w as f32, h as f32] } else { e.h.now().visible() };
         canvas::Map::new(part, room, e.view, 1.0).rect
     }
 
@@ -71,7 +71,7 @@ impl Run {
 #[test]
 fn every_tool_draws_what_it_says_and_can_be_undone() {
     let mut run = Run::new((1600, 900));
-    let kinds = [Kind::Pen, Kind::Marker, Kind::Arrow, Kind::Line, Kind::Box, Kind::Oval, Kind::Blur, Kind::Focus];
+    let kinds = [Kind::Pen, Kind::Marker, Kind::Arrow, Kind::Line, Kind::Box, Kind::Oval, Kind::Blur];
     for (n, kind) in kinds.into_iter().enumerate() {
         run.editor().choose(Tool::Draw(kind));
         run.drag([0.2, 0.2], [0.6, 0.6]);
@@ -186,6 +186,10 @@ fn a_copy_leaves_the_original_alone() {
     assert_eq!(std::fs::read(&file).unwrap(), before);
     assert_eq!(image::open(&one).unwrap().into_rgba8(), red);
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3, "nothing unfinished is left");
+    // Written over, it can still be taken back.
+    assert_eq!(files::write(&red, &file, false).unwrap(), file);
+    assert_eq!(image::open(&file).unwrap().into_rgba8(), red);
+    assert_eq!(std::fs::read(rewarp::shot_original::place(&file)).unwrap(), before);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -248,21 +252,7 @@ fn emojis_are_put_down_and_pulled_larger() {
     run.drag([0.5 + half / 1600.0, 0.5 + half / 900.0], [0.5 + half / 800.0, 0.5 + half / 450.0]);
     let now = run.editor().h.now().marks.clone();
     assert_eq!(now.len(), 1);
-    assert!((now[0].width / mark.width - 2.0).abs() < 0.1, "{} {}", now[0].width, mark.width);
-}
-
-#[test]
-fn a_backdrop_is_seen_around_the_picture() {
-    let mut run = Run::new((1600, 900));
-    run.editor().choose(Tool::Back);
-    run.editor().h.change(|p| p.back.colors = Some(rewarp::photo::BACKDROPS[2]));
-    run.frame(vec![]);
-    let e = run.editor();
-    let [l, t, r, b] = e.h.now().with_room();
-    let saved = rewarp::photo::finish(e.h.now(), &e.base);
-    assert_eq!(saved.dimensions(), ((r - l) as u32, (b - t) as u32));
-    run.key(Key::Z, Modifiers::COMMAND);
-    assert!(!run.editor().is_changed());
+    assert!((now[0].width / mark.width - 1.5).abs() < 0.1, "{} {}", now[0].width, mark.width);
 }
 
 #[test]
@@ -298,7 +288,8 @@ fn the_wheel_zooms_at_the_pointer_and_dragging_moves() {
     let after = run.place();
     assert!(after.width() > before.width() * 1.2);
     let same = after.min + after.size() * 0.25;
-    assert!(same.distance(at) < 3.0, "{same:?} {at:?}");
+    // Up and down there is still room, so there it stays in the middle.
+    assert!((same.x - at.x).abs() < 3.0, "{same:?} {at:?}");
     run.drag([0.25, 0.25], [0.35, 0.25]);
     assert!(run.place().left() > after.left() + 20.0);
     // To real size and back.
@@ -315,4 +306,147 @@ fn a_colour_is_taken_from_the_picture() {
     run.drag([0.5, 0.5], [0.5, 0.5]);
     assert_eq!(run.editor().color, [90, 90, 90]);
     assert!(!run.editor().picking && run.editor().h.now().marks.is_empty());
+}
+
+#[test]
+fn a_slider_that_is_pulled_over_the_picture_leaves_it_alone() {
+    let mut run = Run::new((1600, 900));
+    run.editor().choose(Tool::Look);
+    run.frame(vec![]);
+    let before = run.place();
+    // The first slider, then far to the left, over the picture.
+    let panel = bars::places(Rect::from_min_max(Pos2::new(0.0, TOP_H), Pos2::ZERO + SCREEN), false).panel;
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let from = (0..40).map(|n| Pos2::new(panel.center().x + 20.0, panel.top() + 40.0 + n as f32 * 4.0)).find(|p| {
+        run.frame(vec![Event::PointerMoved(*p)]);
+        run.frame(vec![button(*p, true)]);
+        run.frame(vec![button(*p, false)]);
+        !run.editor().h.now().look.is_plain()
+    });
+    let from = from.expect("a slider");
+    run.frame(vec![button(from, true)]);
+    for n in 1..=8 {
+        run.frame(vec![Event::PointerMoved(from - Vec2::new(n as f32 * 80.0, 0.0))]);
+    }
+    assert!(run.editor().preview.is_some(), "only a small one follows");
+    run.frame(vec![button(from - Vec2::new(640.0, 0.0), false)]);
+    run.frame(vec![]);
+    assert_eq!(run.place(), before);
+    let e = run.editor();
+    assert!(e.preview.is_none() && e.shown == rewarp::photo::finish(e.h.now(), &e.base));
+}
+
+#[test]
+fn every_tool_keeps_its_own_style() {
+    let mut run = Run::new((1600, 900));
+    let e = run.editor();
+    e.style_mut(Kind::Line).dashed = true;
+    e.style_mut(Kind::Line).thick = 0.9;
+    let made = |e: &PhotoEditor, kind| e.next_mark(kind, vec![[0.0; 2]]);
+    assert!(made(e, Kind::Line).dashed);
+    for kind in [Kind::Pen, Kind::Marker, Kind::Arrow, Kind::Box] {
+        assert!(!made(e, kind).dashed && made(e, kind).width < made(e, Kind::Line).width, "{kind:?}");
+    }
+    assert_eq!((made(e, Kind::Pen).color, made(e, Kind::Marker).color), ([255; 3], colors::YELLOW));
+    e.choose(Tool::Draw(Kind::Marker));
+    e.take_color([1, 2, 3]);
+    assert_eq!((made(e, Kind::Pen).color, made(e, Kind::Marker).color), ([255; 3], [1, 2, 3]));
+}
+
+#[test]
+fn pictures_are_laid_on_top_and_moved() {
+    let mut run = Run::new((1600, 900));
+    run.editor().add_image(RgbaImage::from_pixel(400, 200, Rgba([200, 0, 0, 255])), None);
+    run.frame(vec![]);
+    assert_eq!(run.editor().h.now().marks[0].bounds((1600, 900)), [600.0, 350.0, 1000.0, 550.0]);
+    // With its own tool still in hand.
+    run.drag([0.5, 0.5], [0.25, 0.5]);
+    let [l, _, r, _] = run.editor().h.now().marks[0].bounds((1600, 900));
+    assert!((l - 200.0).abs() < 6.0 && (r - 600.0).abs() < 6.0, "{l} {r}");
+    // Larger by a corner, with the other one where it was.
+    let [_, _, _, b] = run.editor().h.now().marks[0].bounds((1600, 900));
+    run.drag([r / 1600.0, b / 900.0], [(r + 200.0) / 1600.0, (b + 100.0) / 900.0]);
+    let after = run.editor().h.now().marks[0].bounds((1600, 900));
+    assert!((after[0] - l).abs() < 2.0 && (after[2] - r - 200.0).abs() < 8.0, "{after:?}");
+    let e = run.editor();
+    assert!(e.shown == rewarp::photo::finish(e.h.now(), &e.base));
+    run.key(Key::Z, Modifiers::COMMAND);
+    run.key(Key::Z, Modifiers::COMMAND);
+    run.key(Key::Z, Modifiers::COMMAND);
+    assert!(!run.editor().is_changed());
+}
+
+#[test]
+fn what_is_moved_is_out_of_the_picture_until_it_is_let_go() {
+    let mut run = Run::new((1600, 900));
+    let e = run.editor();
+    let line = |y: f32| vec![[200.0, y], [1400.0, y]];
+    let (one, two) = (e.new_mark(Kind::Line, line(300.0)), e.new_mark(Kind::Line, line(600.0)));
+    e.h.change(|p| p.marks.extend([one.clone(), two]));
+    e.choose(Tool::Move);
+    run.frame(vec![]);
+    let place = run.place();
+    let at = |y: f32| place.min + place.size() * Vec2::new(0.5, y);
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    run.frame(vec![Event::PointerMoved(at(300.0 / 900.0))]);
+    run.frame(vec![button(at(300.0 / 900.0), true)]);
+    run.frame(vec![Event::PointerMoved(at(0.5))]);
+    let e = run.editor();
+    assert_eq!(e.held().map(|m| m.id), Some(one.id));
+    assert!(e.drawn.as_ref().unwrap().marks.is_empty(), "the one above it is laid over it");
+    let drawings = e.drawings;
+    for n in 0..5 {
+        run.frame(vec![Event::PointerMoved(at(0.5 + n as f32 * 0.02))]);
+    }
+    assert_eq!(run.editor().drawings, drawings, "nothing is drawn anew on the way");
+    run.frame(vec![button(at(0.58), false)]);
+    let e = run.editor();
+    assert!(e.held().is_none() && e.shown == rewarp::photo::finish(e.h.now(), &e.base));
+}
+
+#[test]
+fn the_picture_stays_in_the_middle_until_one_looks_closer() {
+    let mut run = Run::new((1600, 900));
+    run.editor().choose(Tool::Move);
+    let before = run.place();
+    run.drag([0.5, 0.5], [0.9, 0.7]);
+    assert_eq!(run.place(), before);
+}
+
+#[test]
+fn layers_are_taken_moved_and_removed() {
+    let mut run = Run::new((1600, 900));
+    let e = run.editor();
+    let marks = [Kind::Line, Kind::Box, Kind::Blur].map(|kind| e.new_mark(kind, vec![[100.0, 100.0], [500.0, 400.0]]));
+    let ids = marks.clone().map(|m| m.id);
+    e.h.change(|p| p.marks.extend(marks));
+    run.frame(vec![]);
+    let list = bars::places(Rect::from_min_max(Pos2::new(0.0, TOP_H), Pos2::ZERO + SCREEN), true).layers.expect("room for them");
+    let order = |run: &mut Run| run.editor().h.now().marks.iter().map(|m| m.id).collect::<Vec<_>>();
+    // Where the topmost one is.
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let first = (30..70).map(|y| list.min + Vec2::new(60.0, y as f32)).find(|p| {
+        run.frame(vec![Event::PointerMoved(*p)]);
+        run.frame(vec![button(*p, true)]);
+        run.frame(vec![button(*p, false)]);
+        run.editor().sel == Some(ids[2])
+    });
+    let first = first.expect("a row");
+    assert_eq!(run.editor().tool, Tool::Move);
+    // Down below all others.
+    run.frame(vec![button(first, true)]);
+    for n in 1..=8 {
+        run.frame(vec![Event::PointerMoved(first + Vec2::new(0.0, n as f32 * 11.0))]);
+    }
+    run.frame(vec![button(first + Vec2::new(0.0, 88.0), false)]);
+    assert_eq!(order(&mut run), [ids[2], ids[0], ids[1]]);
+    let e = run.editor();
+    assert!(e.shown == rewarp::photo::finish(e.h.now(), &e.base));
+    // The bin at the end of the row.
+    let bin = Pos2::new(list.right() - 26.0, first.y + 14.0);
+    run.frame(vec![Event::PointerMoved(bin)]);
+    run.frame(vec![]);
+    run.frame(vec![button(bin, true)]);
+    run.frame(vec![button(bin, false)]);
+    assert_eq!(order(&mut run), [ids[2], ids[0]]);
 }

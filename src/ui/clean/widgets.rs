@@ -757,6 +757,22 @@ pub(super) fn above_scroll<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R 
     out
 }
 
+/// Whether cards are being chosen: some are already, or Ctrl or Shift is held
+/// in this window and not for a text.
+pub(in crate::ui) fn is_choosing(ui: &Ui, any: bool) -> bool {
+    any || !ui.ctx().wants_keyboard_input() && ui.input(|i| i.focused && (i.modifiers.command || i.modifiers.shift))
+}
+
+/// How much darker a card is that is not among the chosen ones.
+pub(in crate::ui) fn unchosen_dim(ui: &Ui, card: Id, hovered: bool) -> u8 {
+    ui.ctx().animate_value_with_time(card.with("dim"), if hovered { 35.0 } else { 75.0 }, 0.12) as u8
+}
+
+/// Around a card that is chosen, or whose menu is open.
+pub(in crate::ui) fn chosen_edge(p: &egui::Painter, card: Rect) {
+    p.rect_stroke(card.shrink(1.0), Rounding::same(radius::MD), Stroke::new(2.0_f32, color::ACCENT_DEFAULT));
+}
+
 /// The box for choosing a card: no background, just a clean outline, filled
 /// lime with a tick when chosen. A faint shadow keeps it readable on a picture.
 pub(in crate::ui) fn tick_box(p: &egui::Painter, center: Pos2, on: bool, hot: bool) {

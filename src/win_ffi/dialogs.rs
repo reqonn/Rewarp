@@ -21,6 +21,7 @@ const SOUNDS: Filter = (
     "Music and sounds",
     "*.mp3;*.wav;*.m4a;*.aac;*.flac;*.wma;*.ogg;*.opus;*.mp4;*.mkv;*.mov",
 );
+const PICTURES: Filter = ("Pictures", "*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif");
 const PROGRAMS: Filter = ("Executable Files (*.exe)", "*.exe");
 
 /// What the user may choose.
@@ -58,6 +59,10 @@ pub fn pick_video_file_dialog() -> Option<String> {
 /// Asks for music or a sound. Videos are fine too, their sound is used.
 pub fn pick_sound_file_dialog() -> Option<String> {
     pick("Choose music or a sound", Choice::File(Some(SOUNDS)), "")
+}
+
+pub fn pick_picture_file_dialog() -> Option<String> {
+    pick("Choose a picture", Choice::File(Some(PICTURES)), "")
 }
 
 /// Asks for the program of a game.

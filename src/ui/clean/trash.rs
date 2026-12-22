@@ -160,6 +160,10 @@ fn folder_tile(ui: &mut Ui, state: &mut RewarpUiState, t: &rewarp::config::Trash
         let sub = parts.join("  \u{b7}  ");
         ui.painter().text(Pos2::new(x, rect.center().y + 9.0), Align2::LEFT_CENTER, sub, text::caption(), color::TEXT_DIM);
     }
+    let menu = ui.data(|d| d.get_temp::<(String, Pos2)>(Id::new("clean_trash_folder_at")));
+    if menu.is_some_and(|(name, _)| name == t.name) {
+        widgets::chosen_edge(ui.painter(), rect);
+    }
     let hovered = ui.rect_contains_pointer(rect);
     let picked = restore_or_delete(ui, Pos2::new(rect.right() - 8.0, rect.center().y), Id::new(("clean_trash_folder_do", t.name.as_str())), hovered, false);
     if picked == Some(true) {

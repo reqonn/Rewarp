@@ -75,6 +75,10 @@ pub(in crate::ui) fn folder_tile(ui: &mut Ui, state: &mut RewarpUiState, name: &
         ui.painter().text(Pos2::new(x, rect.center().y + 9.0), Align2::LEFT_CENTER, sub, text::caption(), color::TEXT_DIM);
     }
 
+    if state.clean.folder_menu.as_ref().is_some_and(|(open, _)| open == name) {
+        widgets::chosen_edge(ui.painter(), rect);
+    }
+
     if let Some(payload) = resp.dnd_release_payload::<DraggedClips>() {
         folders::move_clips(state, &payload.0, Some(name), now_secs);
         state.marked.clear();

@@ -5,13 +5,19 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
 use image::RgbaImage;
-use rewarp::photo::{self, Photo};
-use rewarp::win_ffi::{copy_picture_to_clipboard, copy_text_to_clipboard, move_to_recycle_bin};
+use rewarp::photo::{self, Photo, Point};
+use rewarp::shot_original;
+use rewarp::win_ffi::{copy_picture_to_clipboard, copy_text_to_clipboard, move_to_recycle_bin, picture_on_clipboard, PastedPicture};
 
 pub(super) enum Done {
     Read(Option<RgbaImage>),
+    /// It was edited before, and what it was is still there.
+    HasOriginal,
+    Original(Option<RgbaImage>),
     /// Where it is now.
     Saved(Option<PathBuf>),
+    /// To be laid on the picture, and where. Or what is wrong.
+    Piece(Result<RgbaImage, &'static str>, Option<Point>),
     Copied(bool),
     /// `None`: there are none.
     Words(Option<bool>),
@@ -31,6 +37,10 @@ impl Files {
 
     pub(super) fn reading(ctx: &egui::Context, path: PathBuf) -> Self {
         let files = Self::new(ctx);
+        let original = shot_original::place(&path);
+        if original.exists() {
+            let _ = files.tell.send(Done::HasOriginal);
+        }
         files.run(move || Done::Read(image::open(&path).ok().map(image::DynamicImage::into_rgba8)));
         files
     }
@@ -58,6 +68,23 @@ impl Files {
         });
     }
 
+    pub(super) fn read_original(&self, path: &Path) {
+        let original = shot_original::place(path);
+        self.run(move || {
+            // Its ending is that of the edited one.
+            let file = image::ImageReader::open(original).and_then(image::ImageReader::with_guessed_format);
+            Done::Original(file.ok().and_then(|f| f.decode().ok()).map(image::DynamicImage::into_rgba8))
+        });
+    }
+
+    pub(super) fn read_piece(&self, path: PathBuf, at: Option<Point>) {
+        self.run(move || Done::Piece(image::open(&path).map(image::DynamicImage::into_rgba8).map_err(|_| "This picture cannot be read"), at));
+    }
+
+    pub(super) fn paste(&self, at: Option<Point>) {
+        self.run(move || Done::Piece(pasted().ok_or("There is no picture to paste"), at));
+    }
+
     /// Puts the words in the picture on the clipboard.
     pub(super) fn copy_words(&self, photo: Photo, base: Arc<RgbaImage>) {
         self.run(move || {
@@ -79,8 +106,24 @@ impl Files {
     }
 }
 
-/// Writes a new file first. The old one goes to the recycle bin, so nothing is
-/// lost for good.
+fn pasted() -> Option<RgbaImage> {
+    let mut picture = match picture_on_clipboard()? {
+        PastedPicture::File(path) => image::open(path).ok()?.into_rgba8(),
+        PastedPicture::Bytes(bytes, false) => image::load_from_memory(&bytes).ok()?.into_rgba8(),
+        PastedPicture::Bytes(bytes, true) => {
+            let bitmap = image::codecs::bmp::BmpDecoder::new_without_file_header(std::io::Cursor::new(bytes)).ok()?;
+            image::DynamicImage::from_decoder(bitmap).ok()?.into_rgba8()
+        }
+    };
+    // Many programs leave the opacity at nothing and mean everything.
+    if picture.pixels().all(|p| p.0[3] == 0) {
+        picture.pixels_mut().for_each(|p| p.0[3] = 255);
+    }
+    Some(picture)
+}
+
+/// Writes a new file first. The original is kept; what was between that and
+/// this one goes to the recycle bin.
 pub(super) fn write(picture: &RgbaImage, path: &Path, as_copy: bool) -> Result<PathBuf, String> {
     let words = |e: &dyn std::fmt::Display| e.to_string();
     let to = if as_copy { free_name(path) } else { path.with_extension("png") };
@@ -93,7 +136,10 @@ pub(super) fn write(picture: &RgbaImage, path: &Path, as_copy: bool) -> Result<P
             let _ = std::fs::File::options().write(true).open(&unfinished).and_then(|f| f.set_modified(made));
         }
         if !as_copy && path.exists() {
-            move_to_recycle_bin(path)?;
+            let kept = shot_original::keep(path, &to).map_err(|e| words(&e))?;
+            if !kept || to != path {
+                move_to_recycle_bin(path)?;
+            }
         }
         std::fs::rename(&unfinished, &to).map_err(|e| words(&e))
     });

@@ -6,10 +6,14 @@ mod canvas;
 mod colors;
 mod cut;
 mod files;
+mod held;
+mod layers;
+mod menu;
 mod sample;
 mod side;
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -30,21 +34,36 @@ enum Tool {
     Crop,
     /// Brightness and colours of the picture.
     Look,
-    /// What is behind it.
-    Back,
     Erase,
     Draw(Kind),
 }
 
-/// How the next marks look, besides colour and thickness.
-#[derive(Default)]
+/// How the next marks of one kind look, besides their colour. Every kind has its
+/// own: dashes for lines are not meant for boxes.
+#[derive(Clone)]
 struct Style {
+    /// Thickness or size, 0 to 1.
+    thick: f32,
+    solid: f32,
     letters: Letters,
     cover: Cover,
     filled: bool,
     dashed: bool,
     round: bool,
     both: bool,
+}
+
+/// Box and circle are one tool.
+fn like(kind: Kind) -> Kind {
+    if kind == Kind::Oval { Kind::Box } else { kind }
+}
+
+impl Style {
+    fn of(kind: Kind) -> Self {
+        let thick = [0.3, 0.35, 0.38, 0.45, 0.35, 0.4, 0.5][thickness_of(kind)];
+        let (letters, cover) = Default::default();
+        Self { thick, solid: kind.solid(), letters, cover, filled: false, dashed: false, round: false, both: false }
+    }
 }
 
 pub(crate) struct PhotoEditor {
@@ -61,6 +80,18 @@ pub(crate) struct PhotoEditor {
     /// The picture on screen, and what is drawn into it.
     shown: RgbaImage,
     drawn: Option<Photo>,
+    /// Counts how often that changed.
+    drawings: u64,
+    /// There is one from before it was edited the first time.
+    has_original: bool,
+    /// That one was taken back, but is not saved yet.
+    restored: bool,
+    /// A small version for as long as its colours are being changed.
+    preview: Option<Preview>,
+    over: Option<held::Drawn>,
+    above: Option<held::Above>,
+    /// Pictures that were added, on the graphics card.
+    pieces: Vec<(u64, TextureHandle)>,
     texture: Option<TextureHandle>,
     /// Seen from so near that single pixels are to be seen, not smoothed.
     sharp: bool,
@@ -70,17 +101,14 @@ pub(crate) struct PhotoEditor {
 
     tool: Tool,
     color: [u8; 3],
+    /// A marker is seldom wanted in the colour of everything else.
+    marker: [u8; 3],
     /// The colour in the field for any colour, and whether that is open.
     hsv: colors::Hsv,
     mixing: bool,
     /// The code of a colour while it is typed.
     code: Option<String>,
-    /// Thickness, 0 to 1: of lines, of the marker, of letters, of blocks, of
-    /// numbers, of emojis.
-    thick: [f32; 6],
-    /// How solid, 0 to 1: everything, and the marker.
-    solid: [f32; 2],
-    style: Style,
+    styles: HashMap<Kind, Style>,
     emoji: &'static str,
     /// Small pictures of the emojis to choose from.
     faces: Vec<TextureHandle>,
@@ -106,9 +134,21 @@ pub(crate) struct PhotoEditor {
     cut: cut::Cut,
     view: canvas::View,
     next_id: u64,
+    /// The right-click menu: where it is, and the place in the picture.
+    menu: Option<(Pos2, Point)>,
+    v_down: bool,
     /// Asks whether to throw the changes away.
     ask: bool,
 }
+
+/// The picture in small, without any change to its colours.
+struct Preview {
+    plain: RgbaImage,
+    look: Option<rewarp::editor::model::Look>,
+}
+
+/// Its longer side: more than one can see in the window.
+const PREVIEW: f32 = 1400.0;
 
 /// Which of the thicknesses a mark has.
 fn thickness_of(kind: Kind) -> usize {
@@ -118,12 +158,13 @@ fn thickness_of(kind: Kind) -> usize {
         Kind::Blur => 3,
         Kind::Number => 4,
         Kind::Emoji => 5,
+        Kind::Image => 6,
         _ => 0,
     }
 }
 
 /// Least and most, in a picture 1920 pixels wide.
-const WIDTHS: [(f32, f32); 6] = [(2.0, 60.0), (10.0, 120.0), (18.0, 240.0), (8.0, 60.0), (28.0, 200.0), (40.0, 600.0)];
+const WIDTHS: [(f32, f32); 7] = [(2.0, 60.0), (10.0, 120.0), (18.0, 240.0), (8.0, 60.0), (28.0, 200.0), (40.0, 600.0), (40.0, 1920.0)];
 
 /// Pixels for a slider at `level`, in a picture whose longer side is `long`.
 fn width_of(kind: Kind, level: f32, long: f32) -> f32 {
@@ -161,17 +202,23 @@ impl PhotoEditor {
             kept: nothing,
             shown: RgbaImage::default(),
             drawn: None,
+            drawings: 0,
+            has_original: false,
+            restored: false,
+            preview: None,
+            over: None,
+            above: None,
+            pieces: Vec::new(),
             texture: None,
             files,
             saving: false,
             tool: Tool::Draw(Kind::Pen),
             color: colors::READY[0],
+            marker: colors::YELLOW,
             hsv: [0.0, 1.0, 1.0],
             mixing: false,
             code: None,
-            thick: [0.3, 0.35, 0.38, 0.45, 0.35, 0.4],
-            solid: [Kind::Pen, Kind::Marker].map(Kind::solid),
-            style: Style::default(),
+            styles: HashMap::new(),
             emoji: emoji::ALL[0],
             faces: Vec::new(),
             sample: None,
@@ -188,6 +235,8 @@ impl PhotoEditor {
             cut: cut::Cut::default(),
             view: canvas::View::default(),
             next_id: 1,
+            menu: None,
+            v_down: false,
             ask: false,
         }
     }
@@ -198,10 +247,11 @@ impl PhotoEditor {
         self.h = History::new(photo);
         self.base = Arc::new(file);
         self.file = Some(self.base.clone());
+        (self.sel, self.drawn) = (None, None);
     }
 
     pub(crate) fn is_changed(&self) -> bool {
-        self.file.is_some() && *self.h.now() != self.kept
+        self.file.is_some() && (self.restored || *self.h.now() != self.kept)
     }
 
     /// The window is to close: asks first.
@@ -220,13 +270,37 @@ impl PhotoEditor {
     }
 
     fn next_mark(&self, kind: Kind, points: Vec<Point>) -> Mark {
-        let width = width_of(kind, self.thick[thickness_of(kind)], self.long_side());
+        let Style { thick, solid, letters, cover, filled, dashed, round, both } = self.style(kind);
+        let width = width_of(kind, thick, self.long_side());
         let number = if kind == Kind::Number { self.h.now().next_number() } else { 0 };
         let text = if kind == Kind::Emoji { self.emoji.to_owned() } else { String::new() };
-        let Style { letters, cover, filled, dashed, round, both } = self.style;
-        let solid = self.solid[usize::from(kind == Kind::Marker)];
-        let mark = Mark::new(self.next_id, kind, points, self.color, width);
+        let mark = Mark::new(self.next_id, kind, points, self.color_for(kind), width);
         Mark { letters, cover, filled, dashed, round, both, solid, number, text, ..mark }
+    }
+
+    fn style(&self, kind: Kind) -> Style {
+        let kind = like(kind);
+        self.styles.get(&kind).cloned().unwrap_or_else(|| Style::of(kind))
+    }
+
+    fn style_mut(&mut self, kind: Kind) -> &mut Style {
+        let kind = like(kind);
+        self.styles.entry(kind).or_insert_with(|| Style::of(kind))
+    }
+
+    fn color_for(&self, kind: Kind) -> [u8; 3] {
+        if kind == Kind::Marker { self.marker } else { self.color }
+    }
+
+    /// Of the selected mark, or of the tool.
+    fn kind_in_hand(&self) -> Option<Kind> {
+        let drawing = if let Tool::Draw(kind) = self.tool { Some(kind) } else { None };
+        self.selected().map(|m| m.kind).or(drawing)
+    }
+
+    fn set_color(&mut self, c: [u8; 3]) {
+        let marker = self.kind_in_hand() == Some(Kind::Marker);
+        *(if marker { &mut self.marker } else { &mut self.color }) = c;
     }
 
     /// Puts what is new of the line into the picture on screen.
@@ -344,14 +418,18 @@ impl PhotoEditor {
 
     /// Brings the picture on screen up to date, only where it changed.
     fn redraw(&mut self, ctx: &egui::Context) {
+        if self.file.is_none() || self.show_preview() {
+            return;
+        }
+        self.look_above(ctx);
         let Some(file) = &self.file else { return };
-        // Shapes are in the picture while they are drawn, so they look the same.
-        let live = self.live.as_ref().filter(|m| m.kind.has_two_points());
-        let now = match live {
-            Some(live) => {
-                let mut with = self.h.now().clone();
-                with.marks.push(live.clone());
-                Cow::Owned(with)
+        // What is in hand and all above it is drawn over the picture.
+        let below = self.held().and_then(|held| self.h.now().marks.iter().position(|m| m.id == held.id));
+        let now = match below {
+            Some(at) => {
+                let mut below = self.h.now().clone();
+                below.marks.truncate(at);
+                Cow::Owned(below)
             }
             None => Cow::Borrowed(self.h.now()),
         };
@@ -370,9 +448,18 @@ impl PhotoEditor {
                 if drawn.marks == now.marks {
                     return;
                 }
-                if let Some(part) = photo::difference(drawn, now) {
-                    let new = photo::draw_part(now, &self.base, part);
-                    image::imageops::replace(&mut self.shown, &new, part[0].into(), part[1].into());
+                // One more on top is all there is to draw, however many there are.
+                let added = now.marks.split_last().filter(|(_, rest)| *rest == drawn.marks);
+                let new = match added {
+                    Some((mark, _)) => photo::add_mark(&mut self.shown, mark),
+                    None => photo::difference(drawn, now).map(|part| {
+                        let new = photo::draw_part(now, &self.base, part);
+                        image::imageops::replace(&mut self.shown, &new, part[0].into(), part[1].into());
+                        (part, new)
+                    }),
+                };
+                self.drawings += 1;
+                if let Some((part, new)) = new {
                     if w.max(h) <= most {
                         texture.set_partial([part[0] as usize, part[1] as usize], pixels(&new), options);
                     } else {
@@ -392,7 +479,37 @@ impl PhotoEditor {
             Some(texture) => texture.set(picture, options),
             None => self.texture = Some(ctx.load_texture("photo", picture, options)),
         }
+        self.drawings += 1;
         self.drawn = Some(now.clone());
+    }
+
+    /// While a slider for the colours moves, only a small picture follows it.
+    fn show_preview(&mut self) -> bool {
+        let now = self.h.now();
+        let changing = self.sel.is_none() && self.tuning.as_ref().is_some_and(|b| b.look != now.look || self.preview.is_some());
+        let (true, Some(file)) = (changing, &self.file) else {
+            self.preview = None;
+            return false;
+        };
+        let small = (PREVIEW / self.long_side()).min(1.0);
+        let (w, h) = photo::in_scale(now.size, small);
+        let preview = self.preview.get_or_insert_with(|| {
+            let plain = photo::base(file, &Photo { look: Default::default(), ..now.clone() });
+            let plain = if small < 1.0 { image::imageops::thumbnail(&plain, w, h) } else { plain };
+            Preview { plain, look: None }
+        });
+        if preview.look != Some(now.look) {
+            preview.look = Some(now.look);
+            let mut shown = photo::base(&preview.plain, &Photo { look: now.look, ..Photo::new((w, h)) });
+            if !now.marks.is_empty() {
+                shown = photo::draw_part(&now.scaled(small, (w, h)), &shown, [0, 0, w, h]);
+            }
+            if let Some(texture) = &mut self.texture {
+                texture.set(pixels(&shown), look_of(false));
+            }
+            self.drawn = None;
+        }
+        true
     }
 
     fn keys(&mut self, ctx: &egui::Context) -> bool {
@@ -425,6 +542,8 @@ impl PhotoEditor {
             self.nudge(by);
         } else if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy))) {
             self.copy();
+        } else if hit(Modifiers::NONE, Key::O) {
+            self.choose(Tool::Draw(Kind::Oval));
         } else if let Some(tool) = bars::TOOLS.iter().find(|t| hit(Modifiers::NONE, t.key)) {
             self.choose(tool.tool);
         }
@@ -476,7 +595,12 @@ fn arrow_keys(ctx: &egui::Context) -> Option<Point> {
 }
 
 fn pixels(picture: &RgbaImage) -> ColorImage {
-    ColorImage::from_rgba_unmultiplied([picture.width() as usize, picture.height() as usize], picture.as_raw())
+    let size = [picture.width() as usize, picture.height() as usize];
+    // Without opacity there is nothing to work out.
+    if picture.as_raw().as_chunks::<4>().0.iter().all(|p| p[3] == 255) {
+        return ColorImage::from_rgba_premultiplied(size, picture.as_raw());
+    }
+    ColorImage::from_rgba_unmultiplied(size, picture.as_raw())
 }
 
 /// No larger than the graphics card takes.
@@ -499,6 +623,16 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
                 e.take_file(file);
                 continue;
             }
+            files::Done::HasOriginal => {
+                e.has_original = true;
+                continue;
+            }
+            files::Done::Original(Some(file)) => {
+                e.take_file(file);
+                (e.restored, e.has_original) = (true, false);
+                continue;
+            }
+            files::Done::Original(None) => "This picture cannot be read",
             files::Done::Read(None) => {
                 close = true;
                 "This picture cannot be read"
@@ -512,6 +646,11 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
                 e.saving = false;
                 "The screenshot could not be saved"
             }
+            files::Done::Piece(Ok(picture), at) => {
+                e.add_image(picture, at);
+                continue;
+            }
+            files::Done::Piece(Err(why), _) => why,
             files::Done::Words(None) => "No text found",
             files::Done::Words(Some(true)) => "Text copied",
             files::Done::Words(Some(false)) => "The clipboard is in use",
@@ -520,19 +659,27 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
         };
         state.banner = Some((tr_ui(words).to_owned(), now));
     }
-    let mut leave = !e.ask && !ctx.wants_keyboard_input() && e.keys(ctx);
+    if e.file.is_some() && !e.ask {
+        e.take_images(ctx);
+    }
+    let mut leave = !e.ask && e.menu.is_none() && !ctx.wants_keyboard_input() && e.keys(ctx);
     e.redraw(ctx);
 
     egui::CentralPanel::default().frame(egui::Frame::none().fill(color::SIDE)).show(ctx, |ui| {
         let all = ui.max_rect();
         let top = Rect::from_min_size(all.min, Vec2::new(all.width(), TOP_H));
         leave |= bars::top(ui, &mut e, state, top);
-        let places = bars::places(Rect::from_min_max(Pos2::new(all.left(), top.bottom()), all.max));
+        let below = Rect::from_min_max(Pos2::new(all.left(), top.bottom()), all.max);
+        let places = bars::places(below, !e.h.now().marks.is_empty());
         ui.painter().rect_filled(places.stage, rewarp::ui_kit::theme::radius::LG, color::BG);
         canvas::show(ui, &mut e, places.stage);
         bars::tools(ui, &mut e, &places);
         side::panel(ui, &mut e, &places);
+        if let Some(r) = places.layers {
+            layers::show(ui, &mut e, r);
+        }
     });
+    menu::show(ctx, &mut e);
     if !ctx.input(|i| i.pointer.any_down()) {
         if let Some(before) = e.tuning.take() {
             e.h.keep(before);

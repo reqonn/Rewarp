@@ -12,7 +12,7 @@ use crate::ui::{clean, editor, tr_ui};
 
 pub(super) struct Entry {
     pub(super) tool: Tool,
-    icon: &'static str,
+    pub(super) icon: &'static str,
     pub(super) name: &'static str,
     pub(super) key: Key,
 }
@@ -22,23 +22,21 @@ const fn entry(tool: Tool, icon: &'static str, name: &'static str, key: Key) -> 
 }
 
 /// Two beside each other, in groups.
-pub(super) const TOOLS: [Entry; 16] = [
-    entry(Tool::Move, icons::POINTER, "Move", Key::V),
+pub(super) const TOOLS: [Entry; 14] = [
+    entry(Tool::Move, icons::POINTER_LINE, "Move", Key::V),
     entry(Tool::Crop, icons::FRAME, "Crop", Key::C),
     entry(Tool::Look, icons::ADJUST, "Adjust", Key::U),
-    entry(Tool::Back, icons::BACKDROP, "Backdrop", Key::G),
+    entry(Tool::Draw(Kind::Blur), icons::BLUR, "Blur", Key::B),
     entry(Tool::Draw(Kind::Pen), icons::PEN, "Pen", Key::P),
     entry(Tool::Draw(Kind::Marker), icons::MARKER, "Marker", Key::M),
     entry(Tool::Erase, icons::ERASER, "Eraser", Key::E),
     entry(Tool::Draw(Kind::Text), icons::TEXT, "Text", Key::T),
     entry(Tool::Draw(Kind::Arrow), icons::ARROW, "Arrow", Key::A),
     entry(Tool::Draw(Kind::Line), icons::LINE, "Line", Key::L),
-    entry(Tool::Draw(Kind::Box), icons::SQUARE, "Box", Key::R),
-    entry(Tool::Draw(Kind::Oval), icons::CIRCLE, "Circle", Key::O),
+    entry(Tool::Draw(Kind::Box), icons::SQUARE, "Shape", Key::R),
     entry(Tool::Draw(Kind::Number), icons::NUMBER, "Number", Key::N),
+    entry(Tool::Draw(Kind::Image), icons::IMAGE, "Image", Key::I),
     entry(Tool::Draw(Kind::Emoji), icons::EMOJI, "Emoji", Key::S),
-    entry(Tool::Draw(Kind::Blur), icons::BLUR, "Blur", Key::B),
-    entry(Tool::Draw(Kind::Focus), icons::FOCUS, "Focus", Key::F),
 ];
 /// A line comes after these.
 const GROUPS: [usize; 3] = [4, 8, 12];
@@ -46,20 +44,29 @@ const GROUPS: [usize; 3] = [4, 8, 12];
 const GAP: f32 = 8.0;
 const RAIL_W: f32 = 142.0;
 const PANEL_W: f32 = 248.0;
+const LAYERS_H: f32 = 206.0;
 
 pub(super) struct Places {
     rail: Rect,
     pub(super) panel: Rect,
+    /// Below the panel, once something is drawn and where there is room.
+    pub(super) layers: Option<Rect>,
     pub(super) stage: Rect,
 }
 
-/// `all`: what is left below the top bar.
-pub(super) fn places(all: Rect) -> Places {
+/// `all`: what is left below the top bar. `layers`: there are some to list.
+pub(super) fn places(all: Rect, layers: bool) -> Places {
     let inner = Rect::from_min_max(Pos2::new(all.left() + GAP, all.top()), all.max - Vec2::splat(GAP));
     let rail = Rect::from_min_size(inner.min, Vec2::new(RAIL_W, inner.height()));
     let panel = Rect::from_min_max(Pos2::new(inner.right() - PANEL_W, inner.top()), inner.max);
+    let split = panel.bottom() - LAYERS_H;
+    let (panel, layers) = if !layers || panel.height() < 560.0 {
+        (panel, None)
+    } else {
+        (panel.with_max_y(split - GAP), Some(panel.with_min_y(split)))
+    };
     let stage = Rect::from_min_max(Pos2::new(rail.right() + GAP, inner.top()), Pos2::new(panel.left() - GAP, inner.bottom()));
-    Places { rail, panel, stage }
+    Places { rail, panel, layers, stage }
 }
 
 pub(super) fn tools(ui: &mut Ui, e: &mut PhotoEditor, places: &Places) {
@@ -78,7 +85,7 @@ pub(super) fn tools(ui: &mut Ui, e: &mut PhotoEditor, places: &Places) {
         }
         let r = Rect::from_min_size(at + Vec2::splat(1.0), Vec2::new(wide - 2.0, tall - 4.0));
         let resp = ui.interact(r, Id::new(("photo_tool", n)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-        let on = e.tool == tool.tool;
+        let on = e.tool == tool.tool || e.tool == Tool::Draw(Kind::Oval) && tool.tool == Tool::Draw(Kind::Box);
         let lit = ui.ctx().animate_bool_with_time(resp.id, on || resp.hovered(), 0.10);
         let fill = if on { color::GREY_BUTTON } else { color::HOVER };
         ui.painter().rect_filled(r, Rounding::same(radius::MD), fill.gamma_multiply(lit));
@@ -89,6 +96,9 @@ pub(super) fn tools(ui: &mut Ui, e: &mut PhotoEditor, places: &Places) {
         resp.on_hover_text(format!("{} ({:?})", tr_ui(tool.name), tool.key));
         if clicked {
             e.choose(tool.tool);
+            if tool.tool == Tool::Draw(Kind::Image) {
+                e.choose_image(None);
+            }
         }
     }
 }

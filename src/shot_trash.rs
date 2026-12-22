@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::editor::media::is_picture;
 use crate::screenshot::unique_screenshot_path;
+use crate::shot_original;
 use crate::win_ffi::move_to_recycle_bin;
 
 const FOLDER: &str = "Trash";
@@ -49,7 +50,17 @@ pub fn waiting(screenshots: &Path) -> Vec<(PathBuf, SystemTime)> {
 pub fn throw_away(screenshots: &Path, long: Duration) -> usize {
     let now = SystemTime::now();
     let due = |deleted: &SystemTime| now.duration_since(*deleted).is_ok_and(|waited| waited >= long);
-    waiting(screenshots).into_iter().filter(|(_, deleted)| due(deleted)).filter(|(file, _)| move_to_recycle_bin(file).is_ok()).count()
+    waiting(screenshots).into_iter().filter(|(_, deleted)| due(deleted)).filter(|(file, _)| delete(file)).count()
+}
+
+/// For good, together with what it was before it was edited. False when it is
+/// still there.
+pub fn delete(file: &Path) -> bool {
+    let gone = move_to_recycle_bin(file).is_ok();
+    if gone {
+        shot_original::forget(file);
+    }
+    gone
 }
 
 fn moved(file: &Path, dir: &Path) -> io::Result<PathBuf> {
@@ -59,6 +70,7 @@ fn moved(file: &Path, dir: &Path) -> io::Result<PathBuf> {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
     fs::rename(file, &to)?;
+    shot_original::follow(file, &to);
     Ok(to)
 }
 
@@ -75,7 +87,9 @@ mod tests {
         // Taken long ago, but deleted now.
         let old = SystemTime::now() - Duration::from_secs(90 * 86_400);
         File::options().write(true).open(&file).unwrap().set_times(FileTimes::new().set_modified(old).set_created(old)).unwrap();
+        shot_original::keep(&file, &file).unwrap();
         let gone = discard(&file).unwrap();
+        assert!(!shot_original::place(&file).exists() && shot_original::place(&gone).exists(), "what it was goes with it");
         assert!(!file.exists() && gone.starts_with(folder(&dir)));
         assert_eq!(throw_away(&dir, Duration::from_secs(3600)), 0, "its time is not up");
         assert_eq!(waiting(&dir).len(), 1);
@@ -86,6 +100,7 @@ mod tests {
         let back = restore(&gone).unwrap();
         assert!(back != file && fs::read(&back).unwrap() == b"one" && fs::read(&file).unwrap() == b"two");
         assert!(waiting(&dir).is_empty());
+        assert_eq!(fs::read(shot_original::place(&back)).unwrap(), b"one");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

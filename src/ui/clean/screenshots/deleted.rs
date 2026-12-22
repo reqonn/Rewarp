@@ -8,7 +8,7 @@ use rewarp::ui_kit::theme::{color, radius};
 use super::{caption, columns, preview, Job, Screenshots, Shot, GAP, INFO_H, MENU};
 use crate::state::RewarpUiState;
 use crate::ui::clean::trash::{restore_or_delete, Forever};
-use crate::ui::clean::widgets::{forget_menu, menu_divider, menu_item, popup_menu, ItemKind};
+use crate::ui::clean::widgets::{chosen_edge, forget_menu, menu_divider, menu_item, popup_menu, ItemKind};
 use crate::ui::tr_ui;
 
 /// How often the folder is looked at while the page is open.
@@ -54,7 +54,7 @@ pub(in crate::ui::clean) fn tend(ctx: &egui::Context, state: &mut RewarpUiState,
 /// The tiles. Restore and delete are on each, and in the menu of a click.
 pub(in crate::ui::clean) fn tiles(ui: &mut Ui, state: &mut RewarpUiState) {
     let shots = state.clean.screenshots.deleted().to_vec();
-    let (cols, w) = columns(ui);
+    let (cols, w) = columns(ui, state.clean.compact);
     let pic_h = (w * 9.0 / 16.0).round();
     let row_h = pic_h + INFO_H + GAP;
     let rows = shots.len().div_ceil(cols);
@@ -78,6 +78,9 @@ fn tile(ui: &mut Ui, state: &mut RewarpUiState, shot: &Shot, r: Rect, pic_h: f32
     let place = Rect::from_min_size(r.min, Vec2::new(r.width(), pic_h));
     preview(ui, place, picture.as_ref(), shot.size);
     caption(ui, state, shot, r, pic_h);
+    if state.clean.screenshots.menu.as_ref().is_some_and(|(open, _)| *open == shot.path) {
+        chosen_edge(ui.painter(), r);
+    }
     match restore_or_delete(ui, Pos2::new(place.right() - 8.0, place.top() + 22.0), id.with("do"), over, true) {
         Some(true) => state.clean.screenshots.restore(shot.path.clone()),
         Some(false) => state.clean.forever = Some(Forever::Screenshot(shot.path.clone())),

@@ -110,6 +110,9 @@ fn card(ui: &mut Ui, state: &mut RewarpUiState, p: &Listed, r: Rect, pic_h: f32)
     let parts = format!("{} {}", p.clips, tr_ui(if p.clips == 1 { "part" } else { "parts" }));
     let line = format!("{parts}  ·  {}", RewarpUiState::format_relative_unix(p.changed_unix));
     ui.painter().text(Pos2::new(x, top.bottom() + 43.0), Align2::LEFT_CENTER, line, text::body(), color::TEXT_DIM);
+    if state.clean.projects.menu.as_ref().is_some_and(|(id, _)| *id == p.id) {
+        widgets::chosen_edge(ui.painter(), r);
+    }
     if resp.clicked() {
         editor::open_project(ui.ctx(), state, &p.id);
     } else if resp.secondary_clicked() {

@@ -25,7 +25,7 @@ pub fn window_pos() -> Option<[f32; 2]> {
 
 /// Made-up input, so that dragging and typing can be tried without the mouse
 /// and keyboard of the PC. Steps, one per frame: `m x y` moves the pointer,
-/// `d` / `u` press and release it (`d Ctrl`: with that key held), `k S` or `k Ctrl+Z` is a key, `t text`
+/// `d` / `u` press and release it (`d Ctrl`: with that key held), `h Ctrl` holds one from then on, `k S` or `k Ctrl+Z` is a key, `t text`
 /// types, `z 1.5` is a wheel zoom, `s -40` scrolls, `f path` drops a file, `w 500` waits,
 /// `p path` saves a picture of the window (works with the screen asleep).
 #[derive(Default)]
@@ -34,6 +34,7 @@ pub struct Script {
     at: egui::Pos2,
     next: Option<std::time::Instant>,
     picture: Option<String>,
+    held: egui::Modifiers,
 }
 
 impl Script {
@@ -54,6 +55,7 @@ impl Script {
         }
         ctx.request_repaint();
         raw.focused = true;
+        raw.modifiers = self.held;
         let now = std::time::Instant::now();
         if self.next.is_some_and(|t| now < t) {
             return;
@@ -117,6 +119,7 @@ impl Script {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
                 wait = 400;
             }
+            "h" => self.held = held,
             "w" => wait = arg.parse().unwrap_or(100),
             _ => {}
         }

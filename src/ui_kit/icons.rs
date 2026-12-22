@@ -93,19 +93,20 @@ pub const LINE: &str = bold::LINE_SEGMENT;
 pub const SQUARE: &str = bold::SQUARE;
 pub const CIRCLE: &str = bold::CIRCLE;
 pub const POINTER: &str = glyph::CURSOR;
-pub const MARKER: &str = glyph::HIGHLIGHTER_CIRCLE;
-pub const BLUR: &str = glyph::CHECKERBOARD;
-pub const ERASER: &str = glyph::ERASER;
-pub const NUMBER: &str = glyph::NUMBER_CIRCLE_ONE;
-pub const PEN: &str = glyph::PENCIL_SIMPLE_LINE;
-pub const EMOJI: &str = glyph::SMILEY;
-pub const FOCUS: &str = glyph::FLASHLIGHT;
-pub const ADJUST: &str = glyph::SLIDERS_HORIZONTAL;
-pub const BACKDROP: &str = glyph::PANORAMA;
-pub const NONE: &str = bold::PROHIBIT;
+/// The tools of the photo editor are all outlined, see `FAVORITE_OUTLINE`.
+pub const POINTER_LINE: &str = "line:\u{E1DC}";
+pub const PEN: &str = "line:\u{E3B4}";
+pub const MARKER: &str = "line:\u{EC76}";
+pub const ERASER: &str = "line:\u{E21E}";
+pub const BLUR: &str = "line:\u{E210}";
+pub const ADJUST: &str = "line:\u{E434}";
+pub const NUMBER: &str = "line:\u{E2A2}";
+pub const IMAGE: &str = "line:\u{E2CA}";
+pub const EMOJI: &str = "line:\u{E436}";
+pub const PASTE: &str = glyph::CLIPBOARD;
 pub const PICK: &str = glyph::EYEDROPPER;
 
-const LINE_ICONS: [&str; 26] = [NONE, FLIP, AREA, ARROW, LINE, SQUARE, CIRCLE, SNAP, DETACH, UNDO, REDO, TURN, FIT, TEXT, FRAME, CLOSE, ADD, MINUS, MORE, CHECK, CHEVRON_DOWN, CHEVRON_UP, BACK, FORWARD, GO, SEARCH];
+const LINE_ICONS: [&str; 25] = [FLIP, AREA, ARROW, LINE, SQUARE, CIRCLE, SNAP, DETACH, UNDO, REDO, TURN, FIT, TEXT, FRAME, CLOSE, ADD, MINUS, MORE, CHECK, CHEVRON_DOWN, CHEVRON_UP, BACK, FORWARD, GO, SEARCH];
 
 /// The font an icon must be drawn with.
 pub fn font(icon: &str, size: f32) -> FontId {

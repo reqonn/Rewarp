@@ -230,6 +230,7 @@ fn search_box(ui: &mut Ui, state: &mut RewarpUiState, width: f32) {
         ui.painter().rect_stroke(rect, Rounding::same(radius::MD), Stroke::new(1.0_f32, color::LINE));
     }
     icons::paint(ui.painter(), Pos2::new(rect.left() + 16.0, rect.center().y), icons::SEARCH, 14.0, color::TEXT_DIM);
+    let pictures = state.browsing.page == NavTab::Screenshots;
     let has_text = !state.browsing.search.is_empty();
     // One text row, centred on the box's middle line (same as the icon).
     let row_h = ui.fonts(|f| f.row_height(&text::body()));
@@ -243,12 +244,12 @@ fn search_box(ui: &mut Ui, state: &mut RewarpUiState, width: f32) {
             .id(id)
             .frame(false)
             .margin(egui::Margin::ZERO)
-            .hint_text(tr_ui("Search clips"))
+            .hint_text(tr_ui(if pictures { "Search screenshots" } else { "Search clips" }))
             .font(text::body())
             .text_color(color::TEXT)
             .desired_width(edit.width()),
     );
-    if resp.changed() && state.browsing.page != NavTab::AllClips {
+    if resp.changed() && !pictures && state.browsing.page != NavTab::AllClips {
         state.navigate(NavTab::AllClips);
     }
     if has_text {

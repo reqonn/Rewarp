@@ -48,9 +48,9 @@ fn the_marker_lets_the_picture_shine_through_evenly() {
 #[test]
 fn a_tap_is_a_dot_and_marks_may_leave_the_picture() {
     assert!(is_red(&drawn(&mark(Kind::Pen, &[[50.0, 50.0]], 10.0)), 50, 50));
-    for kind in [Kind::Pen, Kind::Marker, Kind::Line, Kind::Arrow, Kind::Box, Kind::Oval, Kind::Blur, Kind::Text, Kind::Number, Kind::Emoji, Kind::Focus] {
+    for kind in [Kind::Pen, Kind::Marker, Kind::Line, Kind::Arrow, Kind::Box, Kind::Oval, Kind::Blur, Kind::Text, Kind::Number, Kind::Emoji, Kind::Image] {
         for points in [[[-500.0, -500.0], [900.0, 700.0]], [[-90.0, -90.0], [-50.0, -50.0]], [[7.0, 7.0], [7.0, 7.0]]] {
-            drawn(&Mark { text: "Hi".into(), ..mark(kind, &points, 30.0) });
+            drawn(&Mark { text: "Hi".into(), piece: Some(Piece::new(RgbaImage::from_pixel(9, 5, GREY))), ..mark(kind, &points, 30.0) });
         }
     }
 }
@@ -188,19 +188,6 @@ fn a_line_looks_the_same_while_it_is_drawn() {
 }
 
 #[test]
-fn focus_darkens_only_what_is_beside() {
-    let base = RgbaImage::from_pixel(200, 100, GREY);
-    let mut photo = Photo::new((200, 100));
-    photo.marks.push(mark(Kind::Focus, &[[20.0, 20.0], [80.0, 80.0]], 4.0));
-    photo.marks.push(Mark { id: 2, ..mark(Kind::Focus, &[[120.0, 20.0], [180.0, 80.0]], 4.0) });
-    let on = finish(&photo, &base);
-    assert!(on.get_pixel(50, 50) == &GREY && on.get_pixel(150, 50) == &GREY);
-    assert!(on.get_pixel(100, 50).0[0] < 50, "between them");
-    let part = [90, 10, 60, 60];
-    assert_eq!(draw_part(&photo, &base, part), image::imageops::crop_imm(&on, 90, 10, 60, 60).to_image());
-}
-
-#[test]
 fn dashes_both_heads_and_round_corners() {
     let ends = [[20.0, 50.0], [180.0, 50.0]];
     let gaps = |on: &RgbaImage| (50..150).filter(|x| on.get_pixel(*x, 50) == &GREY).count();
@@ -213,18 +200,77 @@ fn dashes_both_heads_and_round_corners() {
     assert!((170..190).contains(&half.get_pixel(100, 50).0[0]));
 }
 
+/// A picture in which every place is another colour.
+fn colourful(w: u32, h: u32) -> RgbaImage {
+    RgbaImage::from_fn(w, h, |x, y| Rgba([(x * 5) as u8, (y * 7) as u8, ((x ^ y) * 3) as u8, 255]))
+}
+
 #[test]
-fn a_backdrop_adds_room_and_keeps_the_picture() {
-    let base = RgbaImage::from_pixel(200, 100, GREY);
+fn a_mark_that_is_moved_looks_like_the_finished_one() {
+    let base = colourful(300, 200);
+    let piece = Some(Piece::new(RgbaImage::from_pixel(40, 20, Rgba([0, 200, 0, 255]))));
+    for kind in [Kind::Marker, Kind::Line, Kind::Arrow, Kind::Box, Kind::Oval, Kind::Number, Kind::Text, Kind::Image] {
+        let points = [[60.0, 50.0], [200.0, 150.0]];
+        let points = if kind.has_two_points() || kind == Kind::Marker { &points[..] } else { &[[150.0, 100.0]][..] };
+        let m = Mark { text: "Hey".into(), number: 3, solid: 0.6, piece: piece.clone(), ..mark(kind, points, 24.0) };
+        let mut photo = Photo::new((300, 200));
+        photo.marks.push(m.clone());
+        let done = finish(&photo, &base);
+        let s = sprite(&m, (300, 200), 1.0).unwrap();
+        for (x, y, p) in s.picture.enumerate_pixels() {
+            let (px, py) = (s.at[0] as i64 + i64::from(x), s.at[1] as i64 + i64::from(y));
+            if px < 0 || py < 0 || px >= 300 || py >= 200 {
+                continue;
+            }
+            // As the graphics card lays one over the other.
+            let (below, meant) = (base.get_pixel(px as u32, py as u32).0, done.get_pixel(px as u32, py as u32).0);
+            let seen = |c: usize| f32::from(p.0[c]) + f32::from(below[c]) * (1.0 - f32::from(p.0[3]) / 255.0);
+            assert!((0..3).all(|c| (seen(c) - f32::from(meant[c])).abs() < 4.0), "{kind:?} {px} {py}");
+        }
+        // Added on top it is the same as drawn anew.
+        let mut on = base.clone();
+        add_mark(&mut on, &m).unwrap();
+        assert!(on == done, "{kind:?}");
+    }
+    let blur = mark(Kind::Blur, &[[30.0, 30.0], [150.0, 120.0]], 9.0);
+    let (part, seen) = covered(&base, &blur).unwrap();
+    let mut photo = Photo::new((300, 200));
+    photo.marks.push(blur);
+    assert!(draw_part(&photo, &base, part) == seen);
+}
+
+#[test]
+fn a_picture_on_the_picture_turns_and_changes_places() {
+    let base = colourful(200, 100);
     let mut photo = Photo::new((200, 100));
-    photo.back.colors = Some(BACKDROPS[0]);
-    let on = finish(&photo, &base);
-    let room = photo.back.margin([200.0, 100.0]) as u32;
-    assert_eq!(on.dimensions(), (200 + room * 2, 100 + room * 2));
-    assert!(on.get_pixel(room + 100, room + 50) == &GREY && on.get_pixel(room, room) != &GREY);
-    assert_eq!(on.get_pixel(0, 0).0[..3], BACKDROPS[0][0]);
-    photo.back.colors = None;
-    assert_eq!(finish(&photo, &base), base);
+    photo.marks.push(Mark { piece: Some(Piece::new(colourful(40, 20))), ..mark(Kind::Image, &[[100.0, 50.0]], 80.0) });
+    assert_eq!(photo.marks[0].bounds(photo.size), [60.0, 30.0, 140.0, 70.0]);
+    assert!(photo.mark_at([62.0, 32.0], 0.0).is_some() && photo.mark_at([50.0, 50.0], 0.0).is_none());
+    photo.turn();
+    assert_eq!(photo.marks[0].bounds(photo.size), [30.0, 60.0, 70.0, 140.0]);
+    (0..3).for_each(|_| photo.turn());
+    photo.marks.push(Mark { id: 2, filled: true, ..mark(Kind::Box, &[[90.0, 40.0], [110.0, 60.0]], 2.0) });
+    let before = photo.clone();
+    assert!(is_red(&finish(&photo, &base), 100, 50));
+    photo.put(1, true);
+    assert!(!is_red(&finish(&photo, &base), 100, 50));
+    let part = difference(&before, &photo).unwrap();
+    assert!(part[0] <= 90 && part[0] + part[2] >= 110);
+    photo.put(1, false);
+    assert_eq!(photo, before);
+}
+
+#[test]
+fn what_lies_above_keeps_its_place() {
+    let base = colourful(200, 100);
+    let mut photo = Photo::new((200, 100));
+    photo.marks.push(mark(Kind::Blur, &[[20.0, 20.0], [80.0, 80.0]], 10.0));
+    photo.marks.push(Mark { id: 2, ..mark(Kind::Line, &[[100.0, 50.0], [180.0, 50.0]], 8.0) });
+    let all = finish(&photo, &base);
+    let above = layer(&photo.marks, &all, 1.0);
+    assert_eq!(above.get_pixel(50, 50), all.get_pixel(50, 50));
+    assert!(is_red(&above, 140, 50) && above.get_pixel(5, 5).0 == [0; 4]);
+    assert_eq!(layer(&photo.marks, &all, 0.5).dimensions(), (100, 50));
 }
 
 #[test]
@@ -298,4 +344,28 @@ fn looks() {
     let done = finish(&photo, &base);
     println!("drawn in {:?}", start.elapsed());
     done.save(std::path::Path::new(&std::env::var("REWARP_DUMP_DIR").unwrap()).join("photo_looks.png")).unwrap();
+}
+
+/// Dev aid: how long the steps of drawing take on a large picture.
+#[test]
+#[ignore = "measures"]
+fn how_fast() {
+    let size = (3840, 2160);
+    let base = RgbaImage::from_fn(size.0, size.1, |x, y| Rgba([x as u8, y as u8, 90, 255]));
+    let mut shown = base.clone();
+    let timed = |name: &str, job: &mut dyn FnMut()| {
+        let start = std::time::Instant::now();
+        (0..5).for_each(|_| job());
+        println!("{name}: {:.1} ms", start.elapsed().as_secs_f32() * 200.0);
+    };
+    let far = [[200.0, 200.0], [3600.0, 2000.0]];
+    for kind in [Kind::Line, Kind::Arrow, Kind::Box, Kind::Oval] {
+        let m = mark(kind, &far, 12.0);
+        timed(&format!("{kind:?} moved"), &mut || drop(sprite(&m, size, 0.25)));
+        timed(&format!("{kind:?} done"), &mut || drop(add_mark(&mut shown, &m)));
+    }
+    for cover in [Cover::Pixels, Cover::Soft] {
+        let m = Mark { cover, ..mark(Kind::Blur, &[[500.0, 500.0], [2400.0, 1600.0]], 20.0) };
+        timed(&format!("{cover:?}"), &mut || drop(covered(&base, &m)));
+    }
 }

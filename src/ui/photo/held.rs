@@ -1,0 +1,142 @@
+//! The one thing that is being drawn, moved or changed. While that goes on it is
+//! not in the picture but lies over it, so nothing else has to be drawn anew.
+
+use egui::{Color32, ColorImage, Pos2, Rect, Rounding, TextureHandle, TextureOptions, Ui};
+use rewarp::photo::{self, Area, Cover, Kind, Mark, Piece};
+
+use super::canvas::Map;
+use super::{look_of, pixels, PhotoEditor};
+
+/// What it looks like, as long as that stays the same.
+pub(super) struct Drawn {
+    like: Mark,
+    scale: f32,
+    /// The picture below it, for what covers something.
+    below: u64,
+    texture: TextureHandle,
+    /// Around its first point, in pixels of the picture.
+    area: Area,
+}
+
+/// What lies above it in the picture, or nothing.
+pub(super) struct Above {
+    pub(super) of: u64,
+    texture: Option<TextureHandle>,
+}
+
+impl PhotoEditor {
+    /// Which mark is not in the picture right now.
+    pub(super) fn held(&self) -> Option<&Mark> {
+        if let Some(live) = &self.live {
+            return Some(live).filter(|m| m.kind.has_two_points() && !m.is_nothing());
+        }
+        let moved = |before: &photo::Photo| before.marks != self.h.now().marks;
+        let busy = self.typing.is_some()
+            || self.tuning.is_some()
+            || self.grab.as_ref().is_some_and(|(_, before)| moved(before))
+            || self.stretch.as_ref().is_some_and(|(_, before)| moved(before));
+        self.selected().filter(|_| busy)
+    }
+
+    /// To be called while everything is still in the picture.
+    pub(super) fn look_above(&mut self, ctx: &egui::Context) {
+        let of = self.held().map(|m| m.id);
+        if self.above.as_ref().map(|a| a.of) == of {
+            return;
+        }
+        self.above = of.map(|of| {
+            let marks = &self.h.now().marks;
+            let above = marks.iter().position(|m| m.id == of).map_or(&[][..], |at| &marks[at + 1..]);
+            let texture = (!above.is_empty() && self.shown.dimensions() == self.h.now().size).then(|| {
+                let layer = photo::layer(above, &self.shown, self.view.percent().min(1.0));
+                ctx.load_texture("photo_above", mixed(&layer), TextureOptions::LINEAR)
+            });
+            Above { of, texture }
+        });
+    }
+
+    fn texture_of(&mut self, ctx: &egui::Context, piece: &Piece) -> TextureHandle {
+        if let Some((_, texture)) = self.pieces.iter().find(|(id, _)| *id == piece.id) {
+            return texture.clone();
+        }
+        // One turned or removed is not needed any more.
+        let marks = &self.h.now().marks;
+        self.pieces.retain(|(id, _)| marks.iter().any(|m| m.piece.as_ref().is_some_and(|p| p.id == *id)));
+        let most = ctx.input(|i| i.max_texture_side) as u32;
+        let texture = ctx.load_texture("photo_piece", super::fitted(&piece.pixels, most), look_of(false));
+        self.pieces.push((piece.id, texture.clone()));
+        texture
+    }
+}
+
+/// Colours that are mixed with their opacity already.
+fn mixed(picture: &image::RgbaImage) -> ColorImage {
+    ColorImage::from_rgba_premultiplied([picture.width() as usize, picture.height() as usize], picture.as_raw())
+}
+
+const WHOLE: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(1.0, 1.0) };
+
+pub(super) fn paint(ui: &Ui, p: &egui::Painter, e: &mut PhotoEditor, map: Map) {
+    let Some(mark) = e.held().cloned() else {
+        e.over = None;
+        return;
+    };
+    let size = e.h.now().size;
+    if let (Kind::Image, Some(piece)) = (mark.kind, &mark.piece) {
+        let texture = e.texture_of(ui.ctx(), piece);
+        let r = map.area(mark.bounds(size));
+        let round = if mark.round { photo::corner_of(r.width(), r.height()) } else { 0.0 };
+        crate::art::paint_rounded_image(p, texture.id(), r, Rounding::same(round), WHOLE, Color32::WHITE.gamma_multiply(mark.solid));
+    } else if let Some(at) = mark.points.first() {
+        let covers = mark.kind == Kind::Blur && mark.cover != Cover::Solid;
+        let (mut like, scale, below) = if mark.kind == Kind::Blur {
+            (mark.clone(), 1.0, if covers { e.drawings } else { 0 })
+        } else {
+            (mark.clone(), (map.scale * ui.ctx().pixels_per_point()).min(1.0), 0)
+        };
+        if mark.kind != Kind::Blur {
+            like.shift([-at[0], -at[1]]);
+            // Where it is makes no difference, not even in the last digit.
+            like.points.iter_mut().flatten().for_each(|v| *v = (*v * 16.0).round() / 16.0);
+        }
+        if e.over.as_ref().is_none_or(|o| o.like != like || o.scale != scale || o.below != below) {
+            draw(ui.ctx(), e, like, scale, below);
+        }
+        if let Some(over) = &e.over {
+            let a = over.area;
+            let r = map.area([at[0] + a[0], at[1] + a[1], at[0] + a[2], at[1] + a[3]]);
+            p.image(over.texture.id(), r, WHOLE, Color32::WHITE);
+        }
+    }
+    if let Some(above) = e.above.as_ref().and_then(|a| a.texture.as_ref()) {
+        p.image(above.id(), map.area([0.0, 0.0, size.0 as f32, size.1 as f32]), WHOLE, Color32::WHITE);
+    }
+}
+
+fn draw(ctx: &egui::Context, e: &mut PhotoEditor, like: Mark, scale: f32, below: u64) {
+    let (picture, area) = if like.kind == Kind::Blur {
+        let Some((part, picture)) = photo::covered(&e.shown, &like) else {
+            e.over = None;
+            return;
+        };
+        let [l, t] = [part[0] as f32 - like.points[0][0], part[1] as f32 - like.points[0][1]];
+        (pixels(&picture), [l, t, l + part[2] as f32, t + part[3] as f32])
+    } else {
+        let Some(s) = photo::sprite(&like, e.h.now().size, scale) else {
+            e.over = None;
+            return;
+        };
+        let [w, h] = [s.picture.width() as f32 / s.scale, s.picture.height() as f32 / s.scale];
+        (mixed(&s.picture), [s.at[0], s.at[1], s.at[0] + w, s.at[1] + h])
+    };
+    match &mut e.over {
+        Some(over) => {
+            over.texture.set(picture, TextureOptions::LINEAR);
+            (over.like, over.scale, over.below, over.area) = (like, scale, below, area);
+        }
+        None => {
+            let texture = ctx.load_texture("photo_over", picture, TextureOptions::LINEAR);
+            e.over = Some(Drawn { like, scale, below, texture, area });
+        }
+    }
+}

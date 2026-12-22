@@ -1,19 +1,19 @@
 //! Editing a picture: marks drawn on it, cutting it to size and turning it.
 //! Everything stays changeable until the file is written.
 
-mod backdrop;
 pub mod emoji;
 mod ink;
 mod paint;
+mod piece;
 
 use image::RgbaImage;
 
 use crate::editor::look;
 use crate::editor::model::Look;
 
-pub use backdrop::{Backdrop, Colors, COLORS as BACKDROPS};
 pub use ink::Ink;
 pub use paint::{smooth, text_picture};
+pub use piece::{corner_of, Piece};
 
 /// Left, top, right, bottom in pixels.
 pub type Area = [f32; 4];
@@ -35,8 +35,8 @@ pub enum Kind {
     Number,
     /// Its `text` is the emoji.
     Emoji,
-    /// Everything else is darkened.
-    Focus,
+    /// Another picture, laid on this one.
+    Image,
 }
 
 /// How letters stand out from the picture.
@@ -70,7 +70,7 @@ impl Cover {
 impl Kind {
     /// Drawn from one corner or end to the other.
     pub fn has_two_points(self) -> bool {
-        !matches!(self, Self::Pen | Self::Marker | Self::Text | Self::Number | Self::Emoji)
+        !matches!(self, Self::Pen | Self::Marker | Self::Text | Self::Number | Self::Emoji | Self::Image)
     }
 
     /// How solid it is unless the user says otherwise.
@@ -84,10 +84,10 @@ impl Kind {
 pub struct Mark {
     pub id: u64,
     pub kind: Kind,
-    /// The line of a pen, two ends or corners, or the middle of a text.
+    /// The line of a pen, two ends or corners, or the middle of anything else.
     pub points: Vec<Point>,
     pub color: [u8; 3],
-    /// Thickness of a line, or the height of letters.
+    /// Thickness of a line, height of letters, or width of a picture.
     pub width: f32,
     pub text: String,
     pub letters: Letters,
@@ -96,19 +96,20 @@ pub struct Mark {
     pub filled: bool,
     /// Lines and shapes: in pieces.
     pub dashed: bool,
-    /// Boxes: with round corners.
+    /// Boxes and pictures: with round corners.
     pub round: bool,
     /// Arrows: a head at both ends.
     pub both: bool,
     /// 1 hides what is below.
     pub solid: f32,
     pub number: u32,
+    pub piece: Option<Piece>,
 }
 
 impl Mark {
     pub fn new(id: u64, kind: Kind, points: Vec<Point>, color: [u8; 3], width: f32) -> Self {
         let (letters, cover) = Default::default();
-        Self { id, kind, points, color, width, text: String::new(), letters, cover, filled: false, dashed: false, round: false, both: false, solid: kind.solid(), number: 0 }
+        Self { id, kind, points, color, width, text: String::new(), letters, cover, filled: false, dashed: false, round: false, both: false, solid: kind.solid(), number: 0, piece: None }
     }
 
     /// The area between two corners.
@@ -127,8 +128,12 @@ impl Mark {
             let half = text_picture(self, size).map_or([self.width; 2], |p| [p.width as f32 / 2.0, p.height as f32 / 2.0]);
             return [a[0] - half[0], a[1] - half[1], a[0] + half[0], a[1] + half[1]];
         }
+        if let (Kind::Image, Some(piece)) = (self.kind, &self.piece) {
+            let half = [self.width / 2.0, piece.height(self.width) / 2.0];
+            return [a[0] - half[0], a[1] - half[1], a[0] + half[0], a[1] + half[1]];
+        }
         let r = match self.kind {
-            Kind::Blur | Kind::Focus => 0.0,
+            Kind::Blur => 0.0,
             Kind::Arrow => self.width * 2.5,
             _ => self.width / 2.0,
         };
@@ -139,7 +144,7 @@ impl Mark {
     /// counts.
     pub fn is_at(&self, p: Point, near: f32, size: (u32, u32)) -> bool {
         let inside = |a: Area| p[0] >= a[0] - near && p[0] <= a[2] + near && p[1] >= a[1] - near && p[1] <= a[3] + near;
-        if matches!(self.kind, Kind::Blur | Kind::Text | Kind::Number | Kind::Emoji) || self.filled {
+        if matches!(self.kind, Kind::Blur | Kind::Text | Kind::Number | Kind::Emoji | Kind::Image) || self.filled {
             return inside(self.bounds(size));
         }
         inside(self.bounds(size)) && paint::outline(self).windows(2).any(|l| paint::distance(p, l[0], l[1]) <= self.width / 2.0 + near)
@@ -151,10 +156,17 @@ impl Mark {
         }
     }
 
+    /// The same in a picture that is this much larger.
+    pub fn scaled(&self, by: f32) -> Self {
+        let points = self.points.iter().map(|p| [p[0] * by, p[1] * by]).collect();
+        Self { points, width: self.width * by, ..self.clone() }
+    }
+
     /// Too small to have been meant.
     pub fn is_nothing(&self) -> bool {
         match self.kind {
             Kind::Text => self.text.trim().is_empty(),
+            Kind::Image => self.piece.is_none(),
             Kind::Pen | Kind::Marker | Kind::Number | Kind::Emoji => self.points.is_empty(),
             _ => {
                 let a = self.area();
@@ -177,12 +189,11 @@ pub struct Photo {
     pub marks: Vec<Mark>,
     /// What is left of it. `None`: everything.
     pub crop: Option<Area>,
-    pub back: Backdrop,
 }
 
 impl Photo {
     pub fn new(size: (u32, u32)) -> Self {
-        Self { size, turns: 0, flipped: false, look: Look::default(), marks: Vec::new(), crop: None, back: Backdrop::default() }
+        Self { size, turns: 0, flipped: false, look: Look::default(), marks: Vec::new(), crop: None }
     }
 
     /// The part that is left.
@@ -190,11 +201,9 @@ impl Photo {
         self.crop.unwrap_or([0.0, 0.0, self.size.0 as f32, self.size.1 as f32])
     }
 
-    /// The part that is left with the room around it.
-    pub fn with_room(&self) -> Area {
-        let [l, t, r, b] = self.visible();
-        let m = self.back.margin([r - l, b - t]);
-        [l - m, t - m, r + m, b + m]
+    /// The same picture in another size.
+    pub fn scaled(&self, by: f32, size: (u32, u32)) -> Self {
+        Self { size, marks: self.marks.iter().map(|m| m.scaled(by)).collect(), crop: None, ..self.clone() }
     }
 
     /// Cuts to `area`; whole pixels, inside the picture, not next to nothing.
@@ -213,6 +222,10 @@ impl Photo {
         let turned = |[x, y]: Point| [h - y, x];
         for mark in &mut self.marks {
             mark.points.iter_mut().for_each(|p| *p = turned(*p));
+            if let Some(piece) = &mut mark.piece {
+                mark.width = piece.height(mark.width);
+                *piece = Piece::new(image::imageops::rotate90(&*piece.pixels));
+            }
         }
         self.crop = self.crop.map(|[l, t, r, b]| [h - b, l, h - t, r]);
         self.size = (self.size.1, self.size.0);
@@ -225,6 +238,9 @@ impl Photo {
         let w = self.size.0 as f32;
         for mark in &mut self.marks {
             mark.points.iter_mut().for_each(|p| p[0] = w - p[0]);
+            if let Some(piece) = &mut mark.piece {
+                *piece = Piece::new(image::imageops::flip_horizontal(&*piece.pixels));
+            }
         }
         self.crop = self.crop.map(|[l, t, r, b]| [w - r, t, w - l, b]);
         self.flipped = !self.flipped;
@@ -243,6 +259,23 @@ impl Photo {
     /// The topmost mark at a place.
     pub fn mark_at(&self, p: Point, near: f32) -> Option<u64> {
         self.marks.iter().rev().find(|m| m.is_at(p, near, self.size)).map(|m| m.id)
+    }
+
+    /// Lays a mark over all others, or below them.
+    pub fn put(&mut self, id: u64, on_top: bool) {
+        if let Some(at) = self.marks.iter().position(|m| m.id == id) {
+            let mark = self.marks.remove(at);
+            self.marks.insert(if on_top { self.marks.len() } else { 0 }, mark);
+        }
+    }
+
+    /// Lays a mark between others: below the one that is `at` now.
+    pub fn place(&mut self, id: u64, at: usize) {
+        if let Some(from) = self.marks.iter().position(|m| m.id == id) {
+            let mark = self.marks.remove(from);
+            let at = if at > from { at - 1 } else { at };
+            self.marks.insert(at.min(self.marks.len()), mark);
+        }
     }
 
     pub fn mark(&mut self, id: u64) -> Option<&mut Mark> {
@@ -271,12 +304,15 @@ pub type Part = [u32; 4];
 
 /// The part in which two versions with the same base look different, if any.
 pub fn difference(before: &Photo, now: &Photo) -> Option<Part> {
+    if before.marks.iter().map(|m| m.id).ne(now.marks.iter().map(|m| m.id)) && before.marks.len() == now.marks.len() {
+        // Only their order is another.
+        return whole_pixels([0.0, 0.0, now.size.0 as f32, now.size.1 as f32], now.size);
+    }
     let gone = before.marks.iter().filter(|m| !now.marks.contains(m));
     let new = now.marks.iter().filter(|m| !before.marks.contains(m));
     let mut area = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
     for mark in gone.chain(new) {
-        let whole = [0.0, 0.0, now.size.0 as f32, now.size.1 as f32];
-        grow(&mut area, if mark.kind == Kind::Focus { whole } else { mark.bounds(now.size) });
+        grow(&mut area, mark.bounds(now.size));
     }
     // What is blurred depends on all that lies in it, so it is done as a whole.
     loop {
@@ -319,21 +355,91 @@ pub fn draw_part(photo: &Photo, base: &RgbaImage, [left, top, width, height]: Pa
 
 /// `on` is that `area` of the picture.
 fn draw_marks(on: &mut RgbaImage, photo: &Photo, area: Area) {
-    let mut dimmed = false;
     for mark in &photo.marks {
-        if mark.kind == Kind::Focus {
-            // All of them together, or each would darken the others.
-            if !std::mem::replace(&mut dimmed, true) {
-                let bright = photo.marks.iter().filter(|m| m.kind == Kind::Focus).map(Mark::area);
-                let moved = bright.map(|a| [a[0] - area[0], a[1] - area[1], a[2] - area[0], a[3] - area[1]]);
-                paint::dim_beside(on, &moved.collect::<Vec<_>>(), mark.solid, photo.size);
-            }
-        } else if touch(area, mark.bounds(photo.size)) {
+        if touch(area, mark.bounds(photo.size)) {
             let mut moved = mark.clone();
             moved.shift([-area[0], -area[1]]);
             paint::draw(on, &moved, photo.size);
         }
     }
+}
+
+/// Adds one mark on top of a picture that has all others. Returns what changed.
+pub fn add_mark(on: &mut RgbaImage, mark: &Mark) -> Option<(Part, RgbaImage)> {
+    let size = on.dimensions();
+    let part = whole_pixels(mark.bounds(size), size)?;
+    let mut new = image::imageops::crop_imm(on, part[0], part[1], part[2], part[3]).to_image();
+    let mut moved = mark.clone();
+    moved.shift([-(part[0] as f32), -(part[1] as f32)]);
+    paint::draw(&mut new, &moved, size);
+    image::imageops::replace(on, &new, part[0].into(), part[1].into());
+    Some((part, new))
+}
+
+/// A mark by itself, to be moved over the picture.
+pub struct Sprite {
+    /// Colours are mixed with their opacity.
+    pub picture: RgbaImage,
+    /// Its upper left corner in the picture.
+    pub at: Point,
+    /// Its pixels for one of the picture.
+    pub scale: f32,
+}
+
+/// `size` is that of the picture it is for. Not for what covers something: that
+/// needs what is below, see [`covered`].
+pub fn sprite(mark: &Mark, size: (u32, u32), scale: f32) -> Option<Sprite> {
+    const MOST: f32 = 3000.0;
+    let b = mark.bounds(size);
+    let long = (b[2] - b[0]).max(b[3] - b[1]);
+    if mark.is_nothing() || !long.is_finite() {
+        return None;
+    }
+    let scale = scale.min(MOST / long.max(1.0));
+    let small = mark.scaled(scale);
+    let around = in_scale(size, scale);
+    let b = small.bounds(around);
+    let (left, top) = (b[0].floor() - 2.0, b[1].floor() - 2.0);
+    let mut picture = RgbaImage::new((b[2] - left).ceil() as u32 + 2, (b[3] - top).ceil() as u32 + 2);
+    let mut moved = small;
+    moved.shift([-left, -top]);
+    // On nothing, mixing leaves colours that are mixed with their opacity.
+    paint::draw(&mut picture, &moved, around);
+    Some(Sprite { picture, at: [left / scale, top / scale], scale })
+}
+
+/// What a covering mark makes of the picture below it, and where that is.
+pub fn covered(below: &RgbaImage, mark: &Mark) -> Option<(Part, RgbaImage)> {
+    let [l, t, r, b] = paint::covers(mark, below.dimensions())?;
+    let mut part = image::imageops::crop_imm(below, l, t, r - l, b - t).to_image();
+    let mut moved = mark.clone();
+    moved.shift([-(l as f32), -(t as f32)]);
+    paint::draw(&mut part, &moved, below.dimensions());
+    Some(([l, t, r - l, b - t], part))
+}
+
+/// Several marks without the picture, to lie over something that is moved.
+/// `all` is the picture with everything on it.
+pub fn layer(marks: &[Mark], all: &RgbaImage, scale: f32) -> RgbaImage {
+    let around = in_scale(all.dimensions(), scale);
+    let mut out = RgbaImage::new(around.0, around.1);
+    for mark in marks {
+        if mark.kind != Kind::Blur {
+            paint::draw(&mut out, &mark.scaled(scale), around);
+        } else if let Some([l, t, r, b]) = paint::covers(mark, all.dimensions()) {
+            let part = image::imageops::crop_imm(all, l, t, r - l, b - t).to_image();
+            let to = |v: u32| (v as f32 * scale).round() as u32;
+            let small = image::imageops::thumbnail(&part, (to(r) - to(l)).max(1), (to(b) - to(t)).max(1));
+            image::imageops::replace(&mut out, &small, to(l).into(), to(t).into());
+        }
+    }
+    out
+}
+
+/// A picture size, smaller or larger.
+pub fn in_scale(size: (u32, u32), by: f32) -> (u32, u32) {
+    let side = |v: u32| ((v as f32 * by).round() as u32).max(1);
+    (side(size.0), side(size.1))
 }
 
 /// The finished picture. `base` comes from [`base`].
@@ -343,7 +449,7 @@ pub fn finish(photo: &Photo, base: &RgbaImage) -> RgbaImage {
     if let Some([l, t, r, b]) = photo.crop {
         out = image::imageops::crop_imm(&out, l as u32, t as u32, (r - l) as u32, (b - t) as u32).to_image();
     }
-    backdrop::put_behind(photo, out)
+    out
 }
 
 /// What was done, to go back and forth in.

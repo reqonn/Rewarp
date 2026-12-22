@@ -68,8 +68,7 @@ pub(in crate::ui) fn clip_card(
     // Selection mode (Shift or Ctrl held, or anything selected): no previews; the
     // clips that are not selected are dimmed so the mode is obvious.
     // Ctrl/Shift only count while Rewarp is the focused window.
-    let focused = ui.input(|i| i.focused);
-    let selection_mode = !trash && ((focused && (shift || ctrl)) || !state.marked.ids.is_empty());
+    let selection_mode = !trash && widgets::is_choosing(ui, !state.marked.ids.is_empty());
     let can_preview = !trash
         && !resp.dragged()
         && !selection_mode
@@ -116,7 +115,7 @@ pub(in crate::ui) fn clip_card(
     // Selection mode: clips that are not selected are dimmed (thumbnail here,
     // the info panel after its text below, so both dim alike).
     let dim = if selection_mode && !selected {
-        ui.ctx().animate_value_with_time(Id::new(("clean_sel_dim", clip.id)), if hovered { 35.0 } else { 75.0 }, 0.12) as u8
+        widgets::unchosen_dim(ui, resp.id, hovered)
     } else {
         0
     };
@@ -225,9 +224,10 @@ pub(in crate::ui) fn clip_card(
             se: radius::MD,
         }, Color32::from_black_alpha(dim));
     }
-    // Selected: a lime outline. Hover: a thin, soft edge (no wash).
-    if selected {
-        p.rect_stroke(card.shrink(1.0), Rounding::same(radius::MD), Stroke::new(2.0_f32, color::ACCENT_DEFAULT));
+    // Selected, or with its menu open: a lime outline. Hover: a thin, soft edge (no wash).
+    let its_menu = state.clean.clip_menu.is_some_and(|(id, _)| id == clip.id);
+    if selected || its_menu {
+        widgets::chosen_edge(&p, card);
     } else if hover_t > 0.0 && !selection_mode {
         p.rect_stroke(card.shrink(0.5), Rounding::same(radius::MD), Stroke::new(1.0_f32, widgets::lerp(color::SURFACE, color::CARD_EDGE_HOVER, hover_t)));
     }

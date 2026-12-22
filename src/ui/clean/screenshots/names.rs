@@ -107,6 +107,9 @@ fn renamed(path: &Path, name: &str) -> std::io::Result<PathBuf> {
     let free = places.map(|n| path.with_file_name(format!("{name}{n}{ending}"))).find(|p| p == path || !p.exists());
     let new = free.ok_or(std::io::ErrorKind::AlreadyExists)?;
     std::fs::rename(path, &new)?;
+    if new != path {
+        rewarp::shot_original::follow(path, &new);
+    }
     Ok(new)
 }
 

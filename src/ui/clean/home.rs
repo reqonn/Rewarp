@@ -237,6 +237,9 @@ fn clip_name(clip: &ClipRecord) -> (String, bool) {
 
 /// Click opens the clip, right click its menu.
 fn clip_click(ui: &Ui, state: &mut RewarpUiState, resp: egui::Response, clip: &ClipRecord, now_secs: f64) {
+    if state.clean.clip_menu.is_some_and(|(id, _)| id == clip.id) {
+        widgets::chosen_edge(ui.painter(), resp.rect);
+    }
     if resp.secondary_clicked() {
         if let Some(at) = resp.interact_pointer_pos() {
             library::open_clip_menu(ui.ctx(), state, clip.id, at);
