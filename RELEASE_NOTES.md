@@ -1,14 +1,16 @@
 Screenshots with a photo editor, and clips that save themselves.
 
 ### New
-- **Screenshots:** press F7 and mark an area, a window or the whole screen. It is copied and saved right away. If you like, it takes over Win + Shift + S.
+- **Screenshots:** press F7 and mark an area, a window or the whole screen. It is copied and saved right away. It can wait a few seconds first, and if you like, it takes over Win + Shift + S.
 - **Photo editor:** draw, blur, crop, and add text, arrows, images and emoji. Your original is kept, so you can always go back.
+- **Pictures in videos:** put screenshots into a video, or make one from several, and edit them right there.
 - **Automatic clips:** saves your kills and wins in League of Legends, Counter-Strike 2 and Dota 2, and looks for them on screen in many other games. Not in Valorant yet. Off until you turn it on under Settings > Clips.
 - **Montages:** pick the best moments of a match and put them together.
 
 ### Better
 - The video editor plays smoothly, and nothing jumps when you delete a part
 - Cards without a video encoder can record in up to 4K when the processor is fast enough
+- Favorite screenshots are on the Favorites page with your clips
 - Rewarp follows the language of Windows
 
 ### Fixed

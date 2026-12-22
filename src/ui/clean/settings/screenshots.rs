@@ -49,8 +49,6 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     });
     card(ui, "Taking one", |ui| {
         switch(ui, state, now, "Show the mouse pointer", "Also in the picture.", |s| &mut s.pointer);
-        divider(ui);
-        seconds(ui, state, now, "Delay", "How long the Delay button waits.", |s| &mut s.delay_secs);
     });
     card(ui, "Folder", |ui| {
         let folder = Path::new(&state.snapshot.config.library.folder).join("Screenshots");

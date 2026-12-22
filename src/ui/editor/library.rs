@@ -52,7 +52,7 @@ impl Shots {
                 .collect();
             files.sort_by(|a, b| b.cmp(a));
             for (_, path) in files.into_iter().take(400) {
-                let Some(img) = image::open(&path).ok().map(|i| i.thumbnail(360, 360).to_rgba8()) else { continue };
+                let Some(img) = rewarp::shot_small::of(&path) else { continue };
                 let img = ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
                 // The window was closed.
                 if tx.send((path, img)).is_err() {

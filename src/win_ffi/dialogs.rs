@@ -17,6 +17,7 @@ type Filter = (&'static str, &'static str);
 /// Follows every other filter, for files with an unusual ending.
 const ALL_FILES: Filter = ("All Files (*.*)", "*.*");
 const VIDEOS: Filter = ("Videos", "*.mp4;*.mkv;*.mov;*.m4v;*.avi;*.wmv;*.webm");
+const MEDIA: Filter = ("Videos and pictures", "*.mp4;*.mkv;*.mov;*.m4v;*.avi;*.wmv;*.webm;*.png;*.jpg;*.jpeg;*.bmp;*.webp");
 const SOUNDS: Filter = (
     "Music and sounds",
     "*.mp3;*.wav;*.m4a;*.aac;*.flac;*.wma;*.ogg;*.opus;*.mp4;*.mkv;*.mov",
@@ -54,6 +55,11 @@ pub fn pick_export_folder_dialog() -> Option<String> {
 /// Asks for a video.
 pub fn pick_video_file_dialog() -> Option<String> {
     pick("Choose a video", Choice::File(Some(VIDEOS)), "")
+}
+
+/// Asks for something to put into a video.
+pub fn pick_media_file_dialog() -> Option<String> {
+    pick("Choose a video or a picture", Choice::File(Some(MEDIA)), "")
 }
 
 /// Asks for music or a sound. Videos are fine too, their sound is used.

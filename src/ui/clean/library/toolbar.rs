@@ -17,7 +17,11 @@ pub(in crate::ui) fn header(ui: &mut Ui, state: &mut RewarpUiState, view: &Libra
                     ui.label(RichText::new(tr_ui("Library")).font(text::heading()).color(color::TEXT));
                 }
             }
-            let sub = format!("{count} {}", tr_ui(if count == 1 { "clip" } else { "clips" }));
+            let mut sub = format!("{count} {}", tr_ui(if count == 1 { "clip" } else { "clips" }));
+            let pictures = state.clean.screenshots.starred();
+            if pictures > 0 && *view == LibraryView::Favorites {
+                sub += &format!("  ·  {pictures} {}", tr_ui(if pictures == 1 { "screenshot" } else { "screenshots" }));
+            }
             ui.label(RichText::new(sub).font(text::body()).color(color::TEXT_MUTED));
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

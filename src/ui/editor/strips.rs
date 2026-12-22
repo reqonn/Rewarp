@@ -54,6 +54,11 @@ pub(super) struct Strips {
 }
 
 impl Strips {
+    /// The file has another picture in it now.
+    pub(super) fn forget_still(&mut self, path: &str) {
+        self.stills.remove(path);
+    }
+
     fn still(&mut self, ctx: &Context, path: &str) -> &mut Still {
         let s = self.stills.entry(path.to_owned()).or_insert_with(|| {
             let (tx, rx) = mpsc::channel();

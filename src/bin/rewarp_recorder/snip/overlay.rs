@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 use rewarp::canvas::{Canvas, Font};
 use rewarp::config::AppLanguage;
-use rewarp::i18n::tr;
 use rewarp::screenshot::RawFrame;
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -27,7 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-use super::bar::{Bar, Button, Take};
+use super::bar::{Bar, Button, Look, Take};
 use super::choice::{overlap, Choice, Shape};
 
 /// Only a little: one has to see what one takes.
@@ -48,8 +47,8 @@ pub(super) struct Taken {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Answer {
     Nothing,
-    /// Asks again a little later.
-    Later,
+    /// Asks again after so many seconds, with the same buttons chosen.
+    Later(u32, (Take, Shape)),
     Taken(Taken),
 }
 
@@ -63,7 +62,9 @@ pub(super) struct Overlay {
     bar: Bar,
     lang: AppLanguage,
     take: Take,
-    later: bool,
+    /// The menu with the delays is open.
+    waits: bool,
+    later: Option<u32>,
     /// Of the screen with the pointer, for the sizes: 1 is 100 %.
     scale: f32,
     /// That of every screen.
@@ -87,16 +88,24 @@ impl Overlay {
             dim,
             ready: Canvas::new(width, height)?,
             font,
-            bar: Bar::new(scale),
+            bar: Bar::new(scale, lang),
             lang,
             take: Take::Photo,
-            later: false,
+            waits: false,
+            later: None,
             scale,
             scales: Vec::new(),
             choice,
             result: None,
             since: Instant::now(),
         })
+    }
+
+    /// With these buttons chosen, as before a delay.
+    pub(super) fn starting_with(mut self, (take, shape): (Take, Shape)) -> Self {
+        self.take = take;
+        self.choice.set_shape(shape);
+        self
     }
 
     /// Every screen has its own scale.
@@ -115,13 +124,13 @@ impl Overlay {
         if scale != self.scale {
             self.scale = scale;
             self.font = Font::new((12.0 * scale).round() as i32);
-            self.bar = Bar::new(scale);
+            self.bar = Bar::new(scale, self.lang);
         }
     }
 
-    /// What the chosen buttons show.
-    fn kind(&self) -> (Take, Shape) {
-        (self.take, self.choice.shape())
+    /// What the bar shows.
+    fn look(&self) -> Look {
+        Look { take: self.take, shape: self.choice.shape(), waits: self.waits }
     }
 
     fn px(&self, points: f32) -> i32 {
@@ -196,20 +205,19 @@ impl Overlay {
         if self.choice.is_drawing() {
             return None;
         }
-        let buttons = self.bar.buttons(self.choice.screen());
+        let buttons = self.bar.buttons(self.choice.screen(), self.waits);
         buttons.into_iter().find(|(_, place)| self.choice.is_over(place)).map(|(button, _)| button)
     }
 
     /// The pointer is on the bar, also between its buttons.
     fn on_bar(&self) -> bool {
-        !self.choice.is_drawing() && self.choice.is_over(&self.bar.place(self.choice.screen()))
+        !self.choice.is_drawing() && self.bar.covers(self.choice.screen(), self.waits).iter().any(|place| self.choice.is_over(place))
     }
 
     fn bar(&mut self) {
         let over = self.button();
-        let lang = self.lang;
-        let name = |button: Button| tr(lang, button.name());
-        self.bar.paint(&mut self.ready, self.choice.screen(), self.take, self.choice.shape(), over, name);
+        let look = self.look();
+        self.bar.paint(&mut self.ready, self.choice.screen(), look, over);
     }
 
     fn pill_size(&self, words: &str) -> (i32, i32) {
@@ -224,6 +232,11 @@ impl Overlay {
 
     fn write(&self, words: &str, area: RECT) {
         self.ready.write(words, &self.font, area, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP, TEXT);
+    }
+
+    #[cfg(test)]
+    pub(super) fn open_waits(&mut self) {
+        self.waits = true;
     }
 
     #[cfg(test)]
@@ -245,7 +258,7 @@ pub(super) fn ask(overlay: Overlay, origin: POINT) -> Result<Answer, String> {
     shown.map_err(|e| format!("The snipping window: {e}"))?;
     Ok(match overlay {
         Some(Overlay { result: Some(area), take, .. }) => Answer::Taken(Taken { area, take }),
-        Some(Overlay { later: true, .. }) => Answer::Later,
+        Some(Overlay { later: Some(secs), take, choice, .. }) => Answer::Later(secs, (take, choice.shape())),
         _ => Answer::Nothing,
     })
 }
@@ -309,14 +322,14 @@ fn change(hwnd: HWND, how: impl FnOnce(&mut Overlay)) {
     OPEN.with_borrow_mut(|open| {
         let Some(overlay) = open else { return };
         let (was, drew) = (overlay.touched(), overlay.choice.is_drawing());
-        let (screen, button, kind) = (overlay.choice.screen(), overlay.button(), overlay.kind());
+        let (screen, button, kind) = (overlay.choice.screen(), overlay.button(), overlay.look());
         // Where the bar is now, in the size it has there.
-        let old_bar = overlay.bar.place(screen);
+        let old_bar = overlay.bar.reach(screen);
         how(overlay);
         overlay.fit_screen();
         let now = overlay.touched();
         // The bar comes, goes, changes, or moves to another screen.
-        let all = drew != overlay.choice.is_drawing() || screen != overlay.choice.screen() || kind != overlay.kind();
+        let all = drew != overlay.choice.is_drawing() || screen != overlay.choice.screen() || kind != overlay.look();
         let looks = (button != overlay.button()).then_some(old_bar);
         let areas = if all {
             [Some(overlay.ready.whole()), None, None]
@@ -389,15 +402,18 @@ unsafe extern "system" fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, l
                 Some(Button::Photo) => change(hwnd, |o| o.take = Take::Photo),
                 Some(Button::Video) => change(hwnd, |o| o.take = Take::Video),
                 Some(Button::Text) => change(hwnd, |o| o.take = Take::Text),
-                Some(Button::Delay) => {
-                    change(hwnd, |o| o.later = true);
+                Some(Button::Delay) => change(hwnd, |o| o.waits = !o.waits),
+                Some(Button::Wait(secs)) => {
+                    change(hwnd, |o| o.later = Some(secs));
                     done();
                 }
                 Some(Button::Area) => change(hwnd, |o| o.choice.set_shape(Shape::Area)),
                 Some(Button::Window) => change(hwnd, |o| o.choice.set_shape(Shape::Window)),
-                Some(Button::Screen) => whole_screen(),
+                Some(Button::Screen) => change(hwnd, |o| o.choice.set_shape(Shape::Screen)),
                 Some(Button::Close) => done(),
                 None if on_bar => {}
+                // A click beside the menu only closes it.
+                None if OPEN.with_borrow(|open| open.as_ref().is_some_and(|o| o.waits)) => change(hwnd, |o| o.waits = false),
                 None => press(hwnd, lparam),
             }
         }
@@ -440,7 +456,7 @@ unsafe extern "system" fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, l
 mod tests {
     use super::*;
 
-    const SIZE: (i32, i32) = (800, 300);
+    const SIZE: (i32, i32) = (900, 320);
 
     fn overlay() -> Overlay {
         let whole = RECT { left: 0, top: 0, right: SIZE.0, bottom: SIZE.1 };
@@ -467,18 +483,20 @@ mod tests {
     }
 
     fn place_of(o: &Overlay, which: Button) -> RECT {
-        o.bar.buttons(o.choice.screen()).into_iter().find(|(b, _)| *b == which).unwrap().1
+        o.bar.buttons(o.choice.screen(), true).into_iter().find(|(b, _)| *b == which).unwrap().1
     }
 
     #[test]
     fn the_buttons_are_found_unless_an_area_is_drawn() {
         let mut o = overlay();
         let whole = o.ready.whole();
-        for (button, place) in o.bar.buttons(whole) {
+        o.waits = true;
+        for (button, place) in o.bar.buttons(whole, true) {
             o.choice.point(POINT { x: place.left + 3, y: place.top + 3 });
             assert_eq!(o.button(), Some(button));
             o.compose(whole);
         }
+        o.waits = false;
         let window = place_of(&o, Button::Window);
         o.choice.press(POINT { x: 10, y: 200 });
         o.choice.point(POINT { x: window.left + 3, y: window.top + 3 });
@@ -487,17 +505,18 @@ mod tests {
 
     #[test]
     fn the_bar_has_the_size_of_the_screen_it_is_on() {
-        let (left, right) = (RECT { left: 0, top: 0, right: 1400, bottom: 300 }, RECT { left: 1400, top: 0, right: 2800, bottom: 300 });
-        let whole = RECT { right: 2800, ..left };
-        let frozen = RawFrame { width: 2800, height: 300, bgra: vec![200; 2800 * 300 * 4] };
+        let (left, right) = (RECT { left: 0, top: 0, right: 1900, bottom: 300 }, RECT { left: 1900, top: 0, right: 3800, bottom: 300 });
+        let whole = RECT { right: 3800, ..left };
+        let frozen = RawFrame { width: 3800, height: 300, bgra: vec![200; 3800 * 300 * 4] };
         let choice = Choice::new(whole, &[], vec![left, right], POINT { x: 5, y: 250 });
         // Opened on the small one of the two.
         let mut o = Overlay::new(&frozen, choice, AppLanguage::English, 2.0).unwrap().with_scales(vec![(left, 1.0), (right, 2.0)]);
-        let wide = |o: &Overlay| { let p = o.bar.place(o.choice.screen()); p.right - p.left };
+        let wide = |o: &Overlay| { let p = o.bar.covers(o.choice.screen(), false)[0]; p.right - p.left };
         let small = wide(&o);
-        o.choice.point(POINT { x: 1500, y: 250 });
+        o.choice.point(POINT { x: 2000, y: 250 });
         o.fit_screen();
-        assert!((wide(&o) - small * 2).abs() <= 2);
+        // Letters are fitted to whole pixels, so not to the point.
+        assert!((wide(&o) - small * 2).abs() <= small / 12, "{} {small}", wide(&o));
         o.compose(whole);
         o.choice.point(POINT { x: 5, y: 250 });
         o.fit_screen();
@@ -539,8 +558,15 @@ mod tests {
             (WM_LBUTTONDOWN, place.left + 4, place.top + 4)
         };
         assert_eq!(after(&[press(Button::Close)]), Answer::Nothing);
-        assert_eq!(after(&[press(Button::Delay)]), Answer::Later);
-        let video = after(&[press(Button::Video), press(Button::Screen)]);
+        // The delay is chosen first, and what was chosen before stays.
+        let later = after(&[press(Button::Video), press(Button::Delay), press(Button::Wait(10))]);
+        assert_eq!(later, Answer::Later(10, (Take::Video, Shape::Area)));
+        // A click beside the menu closes it, no more.
+        let closed = after(&[press(Button::Delay), (WM_LBUTTONDOWN, 20, 300), (WM_LBUTTONUP, 20, 300), (WM_LBUTTONDOWN, 50, 160), (WM_LBUTTONUP, 149, 259)]);
+        assert_eq!(closed, photo(area));
+        // The button alone takes nothing yet.
+        assert_eq!(after(&[press(Button::Screen), (WM_KEYDOWN, i32::from(VK_ESCAPE.0), 0)]), Answer::Nothing);
+        let video = after(&[press(Button::Video), press(Button::Screen), (WM_LBUTTONDOWN, 60, 300), (WM_LBUTTONUP, 60, 300)]);
         assert_eq!(video, Answer::Taken(Taken { area: whole, take: Take::Video }));
         let window = after(&[press(Button::Window), (WM_LBUTTONDOWN, 60, 200), (WM_LBUTTONUP, 60, 200)]);
         assert_eq!(window, photo(whole));

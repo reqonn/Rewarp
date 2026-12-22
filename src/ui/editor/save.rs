@@ -136,17 +136,22 @@ fn add_to_library(req: &Request) -> Result<(), String> {
     Err(NOT_ADDED.to_owned())
 }
 
-/// A free name next to the original.
-fn out_path(source: &Path) -> PathBuf {
+/// A free name next to the original. What was made of pictures goes to the clips
+/// without a game.
+fn out_path(source: &Path, clips_folder: &Path) -> PathBuf {
     let stem = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "clip".to_owned());
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    source.with_file_name(format!("{stem}_edit_{secs}.mp4"))
+    let name = format!("{stem}_edit_{secs}.mp4");
+    if rewarp::editor::media::is_picture(source) {
+        return rewarp::library::folder_dir(clips_folder, None, "Desktop").join(name);
+    }
+    source.with_file_name(name)
 }
 
-fn start(ctx: &egui::Context, e: &Editor) -> SaveJob {
+fn start(ctx: &egui::Context, e: &Editor, clips_folder: &Path) -> SaveJob {
     let (progress, cancel) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(false)));
     let (tx, rx) = mpsc::channel();
-    let out = out_path(Path::new(&e.clip.file));
+    let out = out_path(Path::new(&e.clip.file), clips_folder);
     // Empty means: named by its game, shown as "Untitled".
     let title = e.name.trim().to_owned();
     let job = SaveJob { progress: progress.clone(), cancel: cancel.clone(), rx, out: out.clone() };
@@ -165,6 +170,7 @@ fn start(ctx: &egui::Context, e: &Editor) -> SaveJob {
         // Games come first.
         rewarp::win_ffi::lower_thread_priority();
         if let Some(dir) = out.parent() {
+            let _ = std::fs::create_dir_all(dir);
             clean_up(dir);
         }
         let r = render_video(&project, &out, o, &progress, &cancel);
@@ -182,6 +188,19 @@ pub(super) fn save(ctx: &egui::Context, e: &mut Editor, state: &mut RewarpUiStat
         return;
     }
     e.preview.pause();
-    state.editor_save = Some(start(ctx, e));
+    state.editor_save = Some(start(ctx, e, Path::new(&state.snapshot.config.library.folder)));
     state.banner = None;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn videos_of_pictures_do_not_go_among_the_screenshots() {
+        let clips = Path::new("D:/Clips");
+        let of = |file: &str| out_path(Path::new(file), clips).parent().unwrap().to_owned();
+        assert_eq!(of("D:/Clips/Doom/a.mp4"), Path::new("D:/Clips/Doom"));
+        assert_eq!(of("D:/Clips/Screenshots/a.png"), Path::new("D:/Clips/Desktop"));
+    }
 }

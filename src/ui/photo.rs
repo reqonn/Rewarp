@@ -98,6 +98,8 @@ pub(crate) struct PhotoEditor {
     files: files::Files,
     /// The file is being written.
     saving: bool,
+    /// The file is not ours: what is saved goes into this folder.
+    into: Option<PathBuf>,
 
     tool: Tool,
     color: [u8; 3],
@@ -212,6 +214,7 @@ impl PhotoEditor {
             texture: None,
             files,
             saving: false,
+            into: None,
             tool: Tool::Draw(Kind::Pen),
             color: colors::READY[0],
             marker: colors::YELLOW,
@@ -248,6 +251,11 @@ impl PhotoEditor {
         self.base = Arc::new(file);
         self.file = Some(self.base.clone());
         (self.sel, self.drawn) = (None, None);
+    }
+
+    /// Leaves the file as it is and saves another one in this folder.
+    pub(crate) fn save_into(&mut self, folder: PathBuf) {
+        self.into = Some(folder);
     }
 
     pub(crate) fn is_changed(&self) -> bool {
@@ -554,7 +562,10 @@ impl PhotoEditor {
         self.settle();
         if self.file.is_some() && !self.saving && (as_copy || self.is_changed()) {
             self.saving = true;
-            self.files.save(self.h.now().clone(), self.base.clone(), self.path.clone(), as_copy);
+            let elsewhere = self.into.as_ref().map(|folder| folder.join(self.path.file_name().unwrap_or_default()));
+            let as_copy = as_copy || elsewhere.is_some();
+            let path = elsewhere.unwrap_or_else(|| self.path.clone());
+            self.files.save(self.h.now().clone(), self.base.clone(), path, as_copy);
         }
     }
 
@@ -640,6 +651,9 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
             files::Done::Saved(Some(path)) => {
                 close = true;
                 state.clean.screenshots.refresh(&path);
+                if let Some(video) = &mut state.editor {
+                    video.picture_saved(ctx, &e.path, &path);
+                }
                 "Screenshot saved"
             }
             files::Done::Saved(None) => {

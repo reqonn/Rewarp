@@ -134,22 +134,31 @@ fn in_game(core: &Core) -> bool {
 }
 
 fn snip(core: &Core) -> Result<Option<Made>, String> {
+    let mut chosen = (bar::Take::Photo, choice::Shape::Area);
     loop {
-        if let Some(made) = ask(core)? {
-            return Ok(made);
-        }
+        let secs = match ask(core, chosen)? {
+            Asked::Made(made) => return Ok(made),
+            Asked::Later(secs, same) => {
+                chosen = same;
+                secs
+            }
+        };
         let mut at = POINT::default();
         // SAFETY: the out parameter outlives the call.
         let _ = unsafe { GetCursorPos(&mut at) };
         let (scale, room) = scale_at(at);
-        let secs = hold(core).config.screenshots.delay_secs;
         waiting::count_down(room, scale, secs)?;
     }
 }
 
-/// Freezes the screen and makes what is chosen. The outer `None`: not now, but
-/// after a countdown.
-fn ask(core: &Core) -> Result<Option<Option<Made>>, String> {
+enum Asked {
+    Made(Option<Made>),
+    /// Not now, but after so many seconds, with these buttons chosen.
+    Later(u32, (bar::Take, choice::Shape)),
+}
+
+/// Freezes the screen and makes what is chosen.
+fn ask(core: &Core, chosen: (bar::Take, choice::Shape)) -> Result<Asked, String> {
     card::close();
     let (lang, look, dir) = {
         let c = hold(core);
@@ -167,7 +176,7 @@ fn ask(core: &Core) -> Result<Option<Option<Made>>, String> {
     let scales = screens.iter().map(|r| (from_all(r), scale_at(middle(r)).0)).collect();
     let screens = screens.iter().map(from_all).collect();
     let choice = choice::Choice::new(from_all(&all), &windows, screens, POINT { x: at.x - all.left, y: at.y - all.top });
-    let overlay = overlay::Overlay::new(&frozen, choice, lang, scale_at(at).0)?.with_scales(scales);
+    let overlay = overlay::Overlay::new(&frozen, choice, lang, scale_at(at).0)?.starting_with(chosen).with_scales(scales);
     // SAFETY: only asks.
     let front = unsafe { GetForegroundWindow() };
     let taken = overlay::ask(overlay, POINT { x: all.left, y: all.top });
@@ -175,13 +184,13 @@ fn ask(core: &Core) -> Result<Option<Option<Made>>, String> {
     // back to where it was, as to a game.
     let _ = unsafe { SetForegroundWindow(front) };
     let taken = match taken? {
-        overlay::Answer::Nothing => return Ok(Some(None)),
-        overlay::Answer::Later => return Ok(None),
+        overlay::Answer::Nothing => return Ok(Asked::Made(None)),
+        overlay::Answer::Later(secs, same) => return Ok(Asked::Later(secs, same)),
         overlay::Answer::Taken(taken) => taken,
     };
     let area = taken.area;
     if taken.take == bar::Take::Video {
-        return film(area, all).map(|film| Some(Some(film)));
+        return film(area, all).map(|film| Asked::Made(Some(film)));
     }
 
     let picture = cut(&frozen, area);
@@ -194,7 +203,7 @@ fn ask(core: &Core) -> Result<Option<Option<Made>>, String> {
             play(Chime::Screenshot);
         }
         let card = card::Card::for_words(picture, words, copied, lang, scale)?;
-        return Ok(Some(card.map(|card| Made::Shot(card, room))));
+        return Ok(Asked::Made(card.map(|card| Made::Shot(card, room))));
     }
     let path = keep(&dir, &picture)?;
     let png = std::fs::read(&path).unwrap_or_default();
@@ -209,14 +218,14 @@ fn ask(core: &Core) -> Result<Option<Option<Made>>, String> {
     if look.edit {
         let kept = if look.save { path } else { move_to(&path, &kept_in(core))? };
         card::edit(&kept);
-        return Ok(Some(None));
+        return Ok(Asked::Made(None));
     }
     if look.card == ScreenshotCard::Off && !look.save {
         let _ = std::fs::remove_file(&path);
     }
     let card = card::Card::new(look.card, picture, path, copied, lang, scale)?.map(|card| card.stays(look.card_secs));
     let card = card.map(|card| if look.save { card } else { card.unsaved(kept_in(core)) });
-    Ok(Some(card.map(|card| Made::Shot(card, room))))
+    Ok(Asked::Made(card.map(|card| Made::Shot(card, room))))
 }
 
 /// `area` as the capture wants it: on one screen, with even sides.
@@ -407,6 +416,9 @@ mod tests {
                 choice.point(POINT { x: 1000, y: 640 });
             }
             let mut overlay = overlay::Overlay::new(&frame, choice, AppLanguage::English, scale).unwrap();
+            if name == "large" {
+                overlay.open_waits();
+            }
             let start = std::time::Instant::now();
             overlay.compose(whole);
             println!("{name}: {:?}", start.elapsed());

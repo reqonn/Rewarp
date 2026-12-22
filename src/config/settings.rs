@@ -268,7 +268,6 @@ group! {
         /// Opens the editor right away instead of the card.
         edit: bool = false,
         pointer: bool = false,
-        delay_secs: u32 = 5,
         /// Win+Shift+S is for us.
         win_shift_s: bool = false,
     }

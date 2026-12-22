@@ -52,6 +52,8 @@ pub(crate) enum Wish {
     Favorite,
     /// To type a new name.
     Rename,
+    /// Into a new project of the video editor.
+    Video,
 }
 
 impl Still {
@@ -273,6 +275,7 @@ pub(crate) fn menu_items(ui: &mut Ui, favorite: bool) -> Option<Wish> {
         }
     };
     item(ui, "Open in editor", ItemKind::Primary, Wish::Edit);
+    item(ui, "Use in a video", ItemKind::Normal, Wish::Video);
     item(ui, "Rename", ItemKind::Normal, Wish::Rename);
     item(ui, "Show in File Explorer", ItemKind::Normal, Wish::Reveal);
     widgets::menu_divider(ui);
@@ -291,10 +294,16 @@ pub(crate) fn menu_items(ui: &mut Ui, favorite: bool) -> Option<Wish> {
 /// The same for several at once.
 pub(crate) fn menu_for_many(ui: &mut Ui, count: usize, favorites: bool) -> Option<Wish> {
     widgets::menu_heading(ui, &format!("{count} {}", tr_ui("screenshots selected")));
+    let video = widgets::menu_item(ui, "Make a video", ItemKind::Primary, None);
+    widgets::menu_divider(ui);
     let star = widgets::menu_star_item(ui, if favorites { "Unfavorite" } else { "Favorite" }, favorites);
     widgets::menu_divider(ui);
     let delete = widgets::menu_item(ui, "Delete", ItemKind::Danger, None);
-    if delete { Some(Wish::Delete) } else { star.then_some(Wish::Favorite) }
+    match (delete, star, video) {
+        (true, ..) => Some(Wish::Delete),
+        (_, true, _) => Some(Wish::Favorite),
+        _ => video.then_some(Wish::Video),
+    }
 }
 
 fn menu(ctx: &egui::Context, still: &mut Still, about: &About) -> Option<Wish> {

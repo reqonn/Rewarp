@@ -48,6 +48,23 @@ impl History {
         self.open = None;
     }
 
+    /// The picture in a file was edited. With the same place the change counts
+    /// for all steps, since the old one is gone. A copy can be undone.
+    pub fn picture_edited(&mut self, from: &str, new: &Media) {
+        let put = |p: &mut Project| {
+            for m in p.media.iter_mut().filter(|m| m.path == from) {
+                (m.path, m.width, m.height) = (new.path.clone(), new.width, new.height);
+            }
+        };
+        if from == new.path {
+            self.undo.iter_mut().chain(&mut self.redo).chain([&mut self.now]).for_each(put);
+            self.after();
+        } else {
+            self.edit("picture file", put);
+            self.settle();
+        }
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }

@@ -131,8 +131,8 @@ mod tests {
     }
 
     /// Settings there never was an old key for.
-    const NEW: [&str; 17] = [
-        "screenshots.card", "screenshots.card_secs", "screenshots.copy", "screenshots.delay_secs", "screenshots.edit",
+    const NEW: [&str; 16] = [
+        "screenshots.card", "screenshots.card_secs", "screenshots.copy", "screenshots.edit",
         "screenshots.pointer", "screenshots.save", "screenshots.win_shift_s", "keys.quick_screenshot",
         "games.auto.keep", "games.auto.moments.aces", "games.auto.moments.kills", "games.auto.moments.multikills",
         "games.auto.moments.rounds", "games.auto.moments.wins", "games.auto.words", "video.own_choice",

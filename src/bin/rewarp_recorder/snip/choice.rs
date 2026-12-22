@@ -10,6 +10,7 @@ const DRAWN: i32 = 5;
 pub(super) enum Shape {
     Area,
     Window,
+    Screen,
 }
 
 /// All numbers are pixels from the top left of the frozen picture.
@@ -79,8 +80,10 @@ impl Choice {
             };
             return overlap(drawn, self.whole);
         }
-        if self.shape == Shape::Area {
-            return None;
+        match self.shape {
+            Shape::Area => return None,
+            Shape::Screen => return Some(self.screen()),
+            Shape::Window => {}
         }
         self.windows.iter().copied().find(|w| holds(w, self.pointer))
     }
@@ -190,5 +193,10 @@ mod tests {
         assert_eq!(c.screen(), LEFT);
         c.point(at(100, 0));
         assert_eq!(c.screen(), RIGHT);
+        // To be taken, it has to be clicked.
+        c.set_shape(Shape::Screen);
+        assert_eq!((c.marked(), c.release(at(150, 50))), (Some(RIGHT), None));
+        c.press(at(40, 40));
+        assert_eq!(c.release(at(40, 40)), Some(LEFT));
     }
 }

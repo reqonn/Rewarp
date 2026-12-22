@@ -16,6 +16,7 @@ enum Act {
     Turn,
     ResetPicture,
     EditText,
+    EditPicture,
     Delete,
 }
 
@@ -64,6 +65,9 @@ pub(super) fn render(ctx: &Context, e: &mut Editor) {
             groups.push(g);
         }
         if let Some(p) = &part {
+            if still {
+                groups.push(vec![(Act::EditPicture, tr_ui("Edit picture"), "", true)]);
+            }
             groups.push(vec![
                 (Act::Turn, tr_ui("Rotate"), "90°", true),
                 (Act::ResetPicture, tr_ui("Reset position and size"), "", p.picture_moved()),
@@ -107,6 +111,7 @@ pub(super) fn render(ctx: &Context, e: &mut Editor) {
             }
         }
         Act::EditText => e.typing = Some(id),
+        Act::EditPicture => e.edit_picture = part.map(|p| p.media),
         Act::Turn => e.turn_picture(id),
         Act::ResetPicture => {
             e.h.edit("picture", |p| {

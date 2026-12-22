@@ -177,6 +177,12 @@ fn video_tab(ui: &mut Ui, e: &mut Editor, mut p: Part, still: bool) {
     if !still {
         parts::group(ui, "Speed", |ui| speed(ui, e));
     }
+    if still {
+        if ui.add(Button::secondary(tr_ui("Edit picture")).icon(icons::EDIT).full_width()).clicked() {
+            e.edit_picture = Some(p.media);
+        }
+        ui.add_space(space::LG);
+    }
     parts::group(ui, "Picture", |ui| {
         let mut size = p.zoom.clamp(0.1, 4.0);
         let mut changed = parts::slider(ui, "Size", &percent(p.zoom), &mut size, 0.1..=4.0);

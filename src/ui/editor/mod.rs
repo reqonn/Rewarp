@@ -22,6 +22,7 @@ mod library;
 mod menu;
 mod panels;
 mod parts;
+mod pictures;
 mod save;
 mod stage;
 mod strips;
@@ -32,6 +33,7 @@ mod top;
 pub(crate) use drafts::{list as projects, remove as remove_project, Listed};
 pub(crate) use library::{Chosen, Picked, Picker};
 pub(in crate::ui) use library::picture;
+pub(crate) use pictures::start as start_with_pictures;
 pub(crate) use save::SaveJob;
 pub(super) use save::{asks_to_close, hold_close, render_close_question};
 
@@ -53,6 +55,8 @@ const STAGE_MIN: f32 = 230.0;
 enum Added {
     Video(Media),
     Music { path: String, name: String, secs: f64 },
+    /// The picture that was at this place was edited.
+    Edited(String, Media),
 }
 
 pub(crate) struct Editor {
@@ -90,6 +94,10 @@ pub(crate) struct Editor {
     picker: Option<Picker>,
     /// What was right-clicked, and where.
     menu: Option<(u64, Pos2)>,
+    /// The same in the panel: the place in the list of files.
+    media_menu: Option<(usize, Pos2)>,
+    /// This picture is to be opened in the photo editor.
+    edit_picture: Option<usize>,
     /// The box on the picture being moved, as it was.
     grab: Option<stage::Grab>,
     prefs: drafts::Prefs,
@@ -178,6 +186,8 @@ impl Editor {
             adding: Vec::new(),
             picker: None,
             menu: None,
+            media_menu: None,
+            edit_picture: None,
             grab: None,
             kept: prefs.clone(),
             prefs,
@@ -465,6 +475,12 @@ impl Editor {
                     self.h.settle();
                     self.panel = Some(panels::Panel::Clips);
                 }
+                Ok(Added::Edited(from, m)) => {
+                    self.strips.forget_still(&from);
+                    self.strips.forget_still(&m.path);
+                    self.soft = None;
+                    self.h.picture_edited(&from, &m);
+                }
                 Ok(Added::Music { path, name, secs }) => {
                     let at = self.preview.pos();
                     let id = self.h.edit("music", |p| p.add_music(path, name, secs, at));
@@ -479,7 +495,7 @@ impl Editor {
     /// Returns true when the editor should close.
     fn keys(&mut self, ctx: &egui::Context, state: &mut RewarpUiState) -> bool {
         let asked = state.frame.close_notice || save::asks_to_close(ctx);
-        if asked || ctx.wants_keyboard_input() || self.picker.is_some() || self.menu.is_some() {
+        if asked || ctx.wants_keyboard_input() || self.picker.is_some() || self.menu.is_some() || self.media_menu.is_some() {
             return false;
         }
         let hit = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
@@ -654,6 +670,8 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
         close |= layout(ui, &mut e, state, ui.max_rect());
     });
     menu::render(ctx, &mut e);
+    pictures::menu(ctx, &mut e);
+    pictures::open_asked(ctx, &mut e, state);
     clips::picker(ctx, &mut e, state, now);
     e.prefs.volume = e.volume;
     if e.prefs != e.kept && !ctx.input(|i| i.pointer.any_down()) {

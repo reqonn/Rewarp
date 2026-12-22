@@ -47,10 +47,10 @@ pub(in crate::ui) fn render_shell(
             s.visuals.widgets.active.bg_fill = egui::Color32::from_rgb(128, 128, 136);
         });
     }
-    let in_trash = state.browsing.page == NavTab::AllClips && state.clean.view == LibraryView::Trash;
-    if state.browsing.page != NavTab::Screenshots && !in_trash {
-        // Its pictures take memory.
-        state.clean.screenshots = Default::default();
+    let has_some = matches!(state.clean.view, LibraryView::Trash | LibraryView::Favorites);
+    let shows_them = state.browsing.page == NavTab::Screenshots || state.browsing.page == NavTab::AllClips && has_some;
+    if !shows_them {
+        state.clean.screenshots.rest();
     }
     // Old tabs map onto the library with a view.
     match state.browsing.page {

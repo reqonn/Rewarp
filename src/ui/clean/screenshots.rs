@@ -4,17 +4,19 @@
 pub(super) mod deleted;
 mod names;
 mod picked;
+pub(super) mod starred;
 mod top;
+mod work;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::SystemTime;
 
 use egui::{Align2, ColorImage, CursorIcon, Id, Pos2, Rect, Rounding, Sense, TextureHandle, TextureOptions, Ui, Vec2};
 use rewarp::ui_kit::theme::{color, radius, space, text};
-use rewarp::win_ffi::{copy_picture_to_clipboard, reveal_in_explorer};
-use rewarp::shot_trash;
+use rewarp::win_ffi::reveal_in_explorer;
+
+use work::{Done, Job, Work};
 
 use super::widgets::{self, forget_menu, popup_menu};
 use crate::state::RewarpUiState;
@@ -25,14 +27,23 @@ use crate::ui::tr_ui;
 const GAP: f32 = 16.0;
 const INFO_H: f32 = 62.0;
 const MENU: &str = "screenshot_menu";
-/// Size of the small pictures in memory.
-const SMALL: u32 = 480;
 /// The largest side the graphics card is given.
 const LARGE: u32 = 4096;
-/// Small pictures kept, besides those one can see.
+/// Small pictures kept, besides those one can see. They are there at once when
+/// the page is opened again.
 const KEPT: usize = 60;
 
-/// The page, as long as it is open.
+/// Where screenshots are being shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum Place {
+    #[default]
+    Nowhere,
+    Page,
+    Favorites,
+    Trash,
+}
+
+/// The screenshots, on their own page and on those for favorites and the Trash.
 #[derive(Default)]
 pub struct Screenshots {
     work: Option<Work>,
@@ -45,6 +56,11 @@ pub struct Screenshots {
     large: Option<Large>,
     menu: Option<(PathBuf, Pos2)>,
     focused: bool,
+    place: Place,
+    /// The folder may have changed since it was read.
+    stale: bool,
+    /// On the page with the favorites: of which game, and the oldest first.
+    starred: (Option<String>, bool),
     only: Only,
     order: Order,
     /// Typed at the top of the window, in small letters.
@@ -115,140 +131,11 @@ struct Large {
     still: Still,
 }
 
-/// What the thread of the page is told to do. It ends with the page.
-enum Job {
-    List(PathBuf),
-    Small(PathBuf),
-    Large(PathBuf),
-    Copy(PathBuf),
-    Delete(Vec<PathBuf>),
-    /// Those in the Trash of this folder.
-    Deleted(PathBuf),
-    Restore(PathBuf),
-    Forever(Vec<PathBuf>),
-    Name(PathBuf, String, String),
-    Favorite(PathBuf, bool),
-}
-
-enum Done {
-    List(Vec<Shot>),
-    Deleted(Vec<Shot>),
-    Small(PathBuf, Option<ColorImage>),
-    Large(PathBuf, Option<ColorImage>),
-    /// From here to there.
-    Moved(PathBuf, PathBuf),
-    Say(&'static str),
-    Nothing,
-}
-
-struct Work {
-    jobs: Sender<Job>,
-    done: Receiver<Done>,
-}
-
-impl Work {
-    fn start(ctx: &egui::Context) -> Self {
-        let (jobs, todo) = channel();
-        let (tell, done) = channel();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            while let Ok(job) = todo.recv() {
-                if tell.send(run(job)).is_err() {
-                    return;
-                }
-                ctx.request_repaint();
-            }
-        });
-        Self { jobs, done }
-    }
-
-    fn ask(&self, job: Job) {
-        // Only fails when the thread is gone, and then the page is too.
-        let _ = self.jobs.send(job);
-    }
-}
-
-fn run(job: Job) -> Done {
-    match job {
-        Job::List(folder) => Done::List(shots_in(&folder)),
-        Job::Small(path) => {
-            let small = read(&path, SMALL);
-            Done::Small(path, small)
-        }
-        Job::Large(path) => {
-            let large = read(&path, LARGE);
-            Done::Large(path, large)
-        }
-        Job::Copy(path) => Done::Say(if copy(&path) { "Copied" } else { "Couldn't copy the screenshot" }),
-        Job::Favorite(path, on) => {
-            names::set_favorite(&path, on);
-            Done::Nothing
-        }
-        Job::Name(path, name, game) => match names::rename(&path, &name, &game) {
-            Ok(new) => Done::Moved(path, new),
-            Err(_) => Done::Say("Couldn't rename the screenshot"),
-        },
-        Job::Delete(paths) => {
-            let gone = paths.iter().filter(|p| shot_trash::discard(p).is_ok()).count();
-            Done::Say(if gone == paths.len() { "Moved to the Trash" } else { "Couldn't delete the screenshot" })
-        }
-        Job::Deleted(folder) => {
-            let mut when: HashMap<_, _> = shot_trash::waiting(&folder).into_iter().collect();
-            let mut list = shots_in(&shot_trash::folder(&folder));
-            list.sort_by_cached_key(|s| std::cmp::Reverse(when.remove(&s.path)));
-            Done::Deleted(list)
-        }
-        Job::Restore(path) => Done::Say(match shot_trash::restore(&path) {
-            Ok(_) => "Screenshot restored",
-            Err(_) => "Couldn't restore the screenshot",
-        }),
-        Job::Forever(paths) => {
-            let gone = paths.iter().filter(|p| shot_trash::delete(p)).count();
-            if gone == paths.len() { Done::Nothing } else { Done::Say("Couldn't delete the screenshot") }
-        }
-    }
-}
-
 /// What one is called, by its file alone.
 pub(crate) fn title_of(path: &Path) -> String {
     let made = std::fs::metadata(path).and_then(|m| m.modified()).ok();
     let secs = made.and_then(|m| m.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
     names::read(path, &names::Notes::default()).0.unwrap_or_else(|| rewarp::win_ffi::format_local_datetime(secs))
-}
-
-/// Newest first.
-fn shots_in(folder: &Path) -> Vec<Shot> {
-    let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
-    let known = names::Notes::load();
-    let shot = |path: PathBuf, meta: std::fs::Metadata| {
-        let (name, game) = names::read(&path, &known);
-        let size = image::image_dimensions(&path).unwrap_or_default();
-        let favorite = known.is_favorite(&path);
-        Some(Shot { favorite, made: meta.modified().ok()?, bytes: meta.len(), size, name, game, path })
-    };
-    let mut list: Vec<Shot> = files
-        .filter(|f| rewarp::editor::media::is_picture(&f.path()))
-        .filter_map(|f| shot(f.path(), f.metadata().ok()?))
-        .collect();
-    list.sort_by(|a, b| (b.made, &b.path).cmp(&(a.made, &a.path)));
-    list
-}
-
-fn read(path: &Path, most: u32) -> Option<ColorImage> {
-    let mut picture = image::open(path).ok()?;
-    if picture.width() > most || picture.height() > most {
-        picture = picture.thumbnail(most, most);
-    }
-    let rgba = picture.into_rgba8();
-    Some(ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
-}
-
-fn copy(path: &Path) -> bool {
-    let Ok(picture) = image::open(path) else { return false };
-    let mut picture = picture.into_rgba8();
-    picture.pixels_mut().for_each(|p| p.0.swap(0, 2));
-    let png = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) { std::fs::read(path).unwrap_or_default() } else { Vec::new() };
-    copy_picture_to_clipboard(picture.width(), picture.height(), picture.as_raw(), &png)
 }
 
 impl Screenshots {
@@ -261,7 +148,9 @@ impl Screenshots {
 
     /// Those that are chosen at the top, in the order chosen there.
     fn shown(&self) -> Vec<Shot> {
+        let starred = self.place == Place::Favorites;
         let wanted = |s: &&Shot| match &self.only {
+            _ if starred => s.favorite && self.starred.0.as_ref().is_none_or(|game| *game == s.game),
             Only::All => true,
             Only::Favorites => s.favorite,
             Only::Game(game) => *game == s.game,
@@ -269,6 +158,11 @@ impl Screenshots {
         let found = |s: &&Shot| self.query.is_empty() || [s.title(), s.game.clone()].iter().any(|t| t.to_lowercase().contains(&self.query));
         let mut list: Vec<Shot> = self.list.iter().flatten().filter(wanted).filter(found).cloned().collect();
         match self.order {
+            _ if starred => {
+                if self.starred.1 {
+                    list.reverse();
+                }
+            }
             // As it was read.
             Order::Newest => {}
             Order::Oldest => list.reverse(),
@@ -292,9 +186,28 @@ impl Screenshots {
     /// The file has changed.
     pub(in crate::ui) fn refresh(&mut self, path: &Path) {
         self.small.remove(path);
-        self.newest = Some(String::new());
+        self.stale = true;
         if self.large.as_ref().is_some_and(|l| l.path == path) {
             self.ask(Job::Large(path.to_owned()));
+        }
+    }
+
+    /// Another page is shown. The pictures stay, so nothing blinks when one
+    /// comes back.
+    pub(super) fn rest(&mut self) {
+        if self.place != Place::Nowhere {
+            self.enter(Place::Nowhere);
+            self.deleted = None;
+            self.frame += 1;
+            self.tidy();
+        }
+    }
+
+    fn enter(&mut self, place: Place) {
+        if self.place != place {
+            (self.place, self.stale) = (place, true);
+            (self.menu, self.large) = (None, None);
+            self.picked.clear();
         }
     }
 
@@ -434,23 +347,30 @@ fn folder_of(state: &RewarpUiState) -> PathBuf {
     Path::new(&state.snapshot.config.library.folder).join("Screenshots")
 }
 
-pub(super) fn render(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
-    let ctx = ui.ctx().clone();
+/// Before anything is drawn: brings the list up to date.
+fn tend(ctx: &egui::Context, state: &mut RewarpUiState, place: Place, now_secs: f64) {
     let folder = folder_of(state);
     let newest = state.snapshot.news.screenshot.clone();
     let page = &mut state.clean.screenshots;
+    page.enter(place);
     page.frame += 1;
     // Something may have been edited in another window meanwhile.
     let focused = ctx.input(|i| i.focused);
     let came_back = focused && !std::mem::replace(&mut page.focused, focused);
-    if page.work.is_none() || page.newest != newest || came_back {
-        page.start(&ctx);
+    page.start(ctx);
+    if std::mem::take(&mut page.stale) || page.newest != newest || came_back {
         page.newest = newest;
-        page.ask(Job::List(folder.clone()));
+        page.ask(Job::List(folder));
     }
-    if let Some(words) = page.take(&ctx) {
+    if let Some(words) = page.take(ctx) {
         state.banner = Some((tr_ui(words).to_owned(), now_secs));
     }
+}
+
+pub(super) fn render(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
+    let ctx = ui.ctx().clone();
+    tend(&ctx, state, Place::Page, now_secs);
+    let folder = folder_of(state);
     let page = &mut state.clean.screenshots;
     let query = state.browsing.search.trim().to_lowercase();
     let gone = matches!(&page.only, Only::Game(g) if page.list.as_ref().is_some_and(|l| l.iter().all(|s| s.game != *g)));
@@ -468,6 +388,13 @@ pub(super) fn render(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
         Some(shots) => widgets::page_scroll(ui, "clean_screenshots", |ui| hit = grid(ui, state, &shots)),
         None => {}
     }
+    finish(ui, state, hit, now_secs);
+}
+
+/// After the pictures: the bar, the menu and the one that is open. `hit`: one
+/// of them was clicked.
+fn finish(ui: &Ui, state: &mut RewarpUiState, hit: bool, now_secs: f64) {
+    let ctx = ui.ctx().clone();
     let bar = picked::bar(&ctx, state);
     // A click beside everything lets go of them.
     let at = ctx.input(|i| i.pointer.primary_clicked()).then(|| ctx.pointer_interact_pos()).flatten();
@@ -600,6 +527,14 @@ fn menu(ctx: &egui::Context, state: &mut RewarpUiState) {
     match wish {
         Some(Wish::Favorite) if many => page.star_picked(),
         Some(Wish::Delete) if many => page.delete_picked(),
+        Some(Wish::Video) if many => {
+            // In the order they were taken.
+            let mut chosen: Vec<&Shot> = page.list.iter().flatten().filter(|s| page.picked.has(&s.path)).collect();
+            chosen.reverse();
+            let pictures: Vec<_> = chosen.iter().map(|s| (s.path.clone(), s.title())).collect();
+            page.picked.clear();
+            editor::start_with_pictures(ctx, state, &pictures);
+        }
         // The name is typed where the picture is shown.
         Some(Wish::Rename) => {
             page.open(path);
@@ -629,6 +564,10 @@ fn fulfil(ctx: &egui::Context, state: &mut RewarpUiState, shot: &Shot, wish: Wis
         Wish::Favorite => page.star(&path),
         Wish::Name(name) => page.ask(Job::Name(path, name, shot.game.clone())),
         Wish::Edit => state.photo = Some(Box::new(crate::ui::photo::PhotoEditor::open(ctx, path, shot.title()))),
+        Wish::Video => {
+            page.large = None;
+            editor::start_with_pictures(ctx, state, &[(path, shot.title())]);
+        }
         Wish::Rename => {}
     }
 }

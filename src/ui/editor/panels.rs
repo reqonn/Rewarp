@@ -19,7 +19,7 @@ pub(super) enum Panel {
 }
 
 const ITEMS: [(Panel, &str, &str); 4] = [
-    (Panel::Clips, icons::CLIPS, "Clips"),
+    (Panel::Clips, icons::CLIPS, "Media"),
     (Panel::Text, icons::TEXT, "Text"),
     (Panel::Music, icons::MUSIC, "Music"),
     (Panel::Frame, icons::FRAME, "Frame"),

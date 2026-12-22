@@ -14,7 +14,7 @@ use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{icons, Button};
 
 use super::widgets::{self, menu_divider, menu_heading, menu_item, menu_submenu, ItemKind};
-use super::{folders, LibraryView};
+use super::{folders, screenshots, LibraryView};
 use crate::state::{RewarpUiState, SortOrder};
 use crate::ui::tr_ui;
 
@@ -43,6 +43,12 @@ pub(super) fn render_page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64)
     }
     let list = visible_clips(state);
     let view = state.clean.view.clone();
+    let starred = view == LibraryView::Favorites;
+    if starred {
+        screenshots::starred::before(ui, state, now_secs);
+    }
+    let pictures = if starred { state.clean.screenshots.starred() } else { 0 };
+    let mut hit = false;
 
     // Clicks on empty page space land here; widgets added later win their own.
     let page_bg = ui.interact(ui.max_rect(), Id::new("clean_page_bg"), Sense::click());
@@ -69,10 +75,20 @@ pub(super) fn render_page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64)
                     ui.add_space(space::MD);
                 }
             }
-            if list.is_empty() {
+            if list.is_empty() && pictures == 0 {
                 empty_state(ui, state, &view);
-            } else {
+            } else if !list.is_empty() {
+                if pictures > 0 {
+                    ui.label(RichText::new(tr_ui("Clips")).font(text::title()).color(color::TEXT));
+                    ui.add_space(space::MD);
+                }
                 clip_grid(ui, state, &list, Source::Library, None, now_secs);
+            }
+            if pictures > 0 {
+                if !list.is_empty() {
+                    ui.add_space(space::MD);
+                }
+                hit = screenshots::starred::section(ui, state);
             }
             ui.add_space(space::XXL);
         });
@@ -83,6 +99,9 @@ pub(super) fn render_page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64)
         state.clean.panel_menu = ui.ctx().pointer_interact_pos();
     }
     page_menus(ui.ctx(), state, now_secs);
+    if starred {
+        screenshots::starred::after(ui, state, hit, now_secs);
+    }
 }
 
 fn empty_state(ui: &mut Ui, state: &RewarpUiState, view: &LibraryView) {
@@ -92,7 +111,7 @@ fn empty_state(ui: &mut Ui, state: &RewarpUiState, view: &LibraryView) {
         ("No clips for this game here", "Pick All games to see everything.")
     } else {
         match view {
-            LibraryView::Favorites => ("No favorites yet", "Star a clip to keep it here."),
+            LibraryView::Favorites => ("No favorites yet", "Star a clip or a screenshot to find it here."),
             LibraryView::Folder(_) => (
                 "This folder is empty",
                 "Drag clips onto the folder, or right-click a clip and choose Move to folder.",

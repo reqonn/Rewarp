@@ -22,8 +22,8 @@ pub(super) fn folder(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         divider(ui);
         row(
             ui,
-            "Keep files in sync",
-            tr_ui("Names and folders in Rewarp also change on your disk."),
+            "Same folders on disk",
+            tr_ui("Clips are sorted by game. Turn this on to use your own folders and names."),
             |ui| {
                 if ui.add(Toggle::new(&mut state.snapshot.config.library.real_files, color::ACCENT_DEFAULT)).changed() {
                     commit(state, now);

@@ -128,6 +128,9 @@ pub(super) fn write(picture: &RgbaImage, path: &Path, as_copy: bool) -> Result<P
     let words = |e: &dyn std::fmt::Display| e.to_string();
     let to = if as_copy { free_name(path) } else { path.with_extension("png") };
     let unfinished = path.with_extension("tmp");
+    if let Some(folder) = path.parent() {
+        let _ = std::fs::create_dir_all(folder);
+    }
     let written = picture.save_with_format(&unfinished, image::ImageFormat::Png).map_err(|e| words(&e));
     let made = std::fs::metadata(path).and_then(|m| m.modified()).ok();
     let placed = written.and_then(|()| {

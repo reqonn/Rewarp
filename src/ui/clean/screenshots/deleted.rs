@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use egui::{Id, Pos2, Rect, Rounding, Sense, Ui, Vec2};
 use rewarp::ui_kit::theme::{color, radius};
 
-use super::{caption, columns, preview, Job, Screenshots, Shot, GAP, INFO_H, MENU};
+use super::{caption, columns, preview, Job, Place, Screenshots, Shot, GAP, INFO_H, MENU};
 use crate::state::RewarpUiState;
 use crate::ui::clean::trash::{restore_or_delete, Forever};
 use crate::ui::clean::widgets::{chosen_edge, forget_menu, menu_divider, menu_item, popup_menu, ItemKind};
@@ -38,6 +38,7 @@ impl Screenshots {
 pub(in crate::ui::clean) fn tend(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
     let folder = super::folder_of(state);
     let page = &mut state.clean.screenshots;
+    page.enter(Place::Trash);
     page.frame += 1;
     page.start(ctx);
     if page.deleted.is_none() || now - page.looked >= LOOK {

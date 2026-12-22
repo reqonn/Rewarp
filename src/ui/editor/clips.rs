@@ -1,4 +1,4 @@
-//! The clips panel: the videos brought into this edit, from the library or
+//! The media panel: the videos and pictures brought into this edit, from the library or
 //! from the PC. A green dot marks the ones the edit shows. They are added with
 //! a click or dragged onto the timeline.
 
@@ -21,13 +21,13 @@ pub(super) struct DraggedVideo(pub(super) usize);
 const WHOLE: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(1.0, 1.0) };
 
 pub(super) fn render(ui: &mut Ui, e: &mut Editor, state: &mut RewarpUiState) {
-    parts::heading(ui, "Clips");
+    parts::heading(ui, "Media");
     if ui.add(Button::secondary(tr_ui("Import from library")).icon(icons::CLIPS).full_width()).clicked() {
         e.open_picker();
     }
     ui.add_space(space::SM);
     if ui.add(Button::secondary(tr_ui("Import from PC")).icon(icons::FOLDER_OPEN).full_width()).clicked() {
-        if let Some(path) = rewarp::win_ffi::pick_video_file_dialog() {
+        if let Some(path) = rewarp::win_ffi::pick_media_file_dialog() {
             e.add_video_file(ui.ctx(), path);
         }
     }
@@ -90,6 +90,11 @@ fn tile(ui: &mut Ui, e: &mut Editor, state: &mut RewarpUiState, i: usize, m: &Me
                 e.h.settle();
                 return;
             }
+        }
+    }
+    if resp.secondary_clicked() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            e.open_media_menu(ui.ctx(), i, pos);
         }
     }
     if used {
