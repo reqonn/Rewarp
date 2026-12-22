@@ -1,42 +1,107 @@
-//! Mixes decoded tracks into the chunks sent to the speakers: volumes, mutes, short gain
-//! ramps and the soft limiter. Must not jump a gain mid-waveform or hard-clip, and must not
-//! do I/O.
+//! Mixes the sound tracks of a clip: 48 kHz, stereo, signed 16 bit.
 
 use super::audio_decode::PreloadedAudioTrack;
 
-#[allow(clippy::too_many_arguments)]
-/// Gentle limiter: untouched below ~-3 dBFS, then a smooth curve that
-/// approaches full scale instead of hard-clipping (which sounds harsh when
-/// game audio and the mic peak together).
-#[inline]
+const FRAME_BYTES: usize = 4;
+const FRAMES_PER_SEC: f64 = 48_000.0;
+/// Length of a volume change: 20 ms.
+const FADE_FRAMES: usize = 960;
+const SILENT: f32 = 0.001;
+
+const KNEE: f32 = 23_000.0;
+const HEADROOM: f32 = 9_767.0;
+
+/// Mixed samples keep 8 extra bits, so fades of quiet sound stay smooth.
+const FINE: f32 = 256.0;
+
+/// Leaves normal levels alone and bends loud ones so they stay within 16 bits.
 pub(crate) fn soft_limit(x: f32) -> f32 {
-    const KNEE: f32 = 23_000.0;
-    const FULL: f32 = 32_767.0;
-    let a = x.abs();
-    if a <= KNEE {
+    let level = x.abs();
+    if level <= KNEE {
         return x;
     }
-    let over = (a - KNEE) / (FULL - KNEE);
-    (KNEE + (FULL - KNEE) * (over / (1.0 + over))).copysign(x)
+    let over = (level - KNEE) / HEADROOM;
+    (KNEE + HEADROOM * (1.0 - 1.0 / (1.0 + over))).copysign(x)
 }
 
-/// Applies a gain that moves from `from` to `to` across the chunk.
+/// Changes the volume in a straight line over the whole piece.
 pub(super) fn ramp_gain(pcm: &mut [u8], from: f32, to: f32) {
-    let frames = (pcm.len() / 4).max(1) as f32;
-    for (i, frame) in pcm.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let g = from + (to - from) * (i as f32 / frames);
-        let l = i16::from_le_bytes([frame[0], frame[1]]) as f32 * g;
-        let r = i16::from_le_bytes([frame[2], frame[3]]) as f32 * g;
-        frame[..2].copy_from_slice(&(l as i16).to_le_bytes());
-        frame[2..].copy_from_slice(&(r as i16).to_le_bytes());
+    if from == 1.0 && to == 1.0 {
+        return;
+    }
+    let step = (to - from) / (pcm.len() / FRAME_BYTES).max(1) as f32;
+    for (i, frame) in pcm.as_chunks_mut::<FRAME_BYTES>().0.iter_mut().enumerate() {
+        let gain = from + step * i as f32;
+        for sample in frame.as_chunks_mut::<2>().0 {
+            let value = f32::from(i16::from_le_bytes(*sample)) * gain;
+            *sample = to_i16(value).to_le_bytes();
+        }
     }
 }
 
-/// Mixes the tracks for `start_byte..end_byte` (48 kHz stereo s16).
-/// Every gain change (master volume, mute, a track's volume or mute) is
-/// ramped across the chunk from the value used for the previous chunk, so
-/// changes never jump mid-waveform and pop. `prev_master` and `prev_tracks`
-/// carry those values from call to call.
+fn to_i16(x: f32) -> i16 {
+    (x + 0.5f32.copysign(x)) as i16
+}
+
+/// A volume that moves to its new value at the start of a piece, then holds.
+#[derive(Clone, Copy)]
+struct Fade {
+    from: f32,
+    to: f32,
+}
+
+impl Fade {
+    fn at(self, frame: usize) -> f32 {
+        if frame >= FADE_FRAMES || self.from == self.to {
+            self.to
+        } else {
+            self.from + (self.to - self.from) * (frame as f32 / FADE_FRAMES as f32)
+        }
+    }
+
+    fn is_silent(self) -> bool {
+        self.from == 0.0 && self.to == 0.0
+    }
+}
+
+fn clean_gain(gain: f32, max: f32) -> f32 {
+    if gain > SILENT {
+        gain.min(max)
+    } else {
+        0.0
+    }
+}
+
+fn track_gain(track: usize, muted: &[usize], volumes: &[(usize, f32)]) -> f32 {
+    if muted.contains(&track) {
+        return 0.0;
+    }
+    let volume = volumes.iter().find(|v| v.0 == track).map_or(1.0, |v| v.1);
+    clean_gain(volume, 2.0)
+}
+
+/// Fades from the track's last volume. Remembers how far a piece of `frames` gets,
+/// so a very short piece does not cut the fade off.
+fn track_fade(prev: &mut Vec<(usize, f32)>, track: usize, to: f32, frames: usize) -> Fade {
+    if let Some(last) = prev.iter_mut().find(|p| p.0 == track) {
+        let fade = Fade { from: last.1, to };
+        last.1 = fade.at(frames);
+        return fade;
+    }
+    prev.push((track, to));
+    Fade { from: to, to }
+}
+
+fn in_mute_range(ranges: &[(usize, f32, f32)], track: usize, frame: usize) -> bool {
+    let to_frame = |secs: f32| (f64::from(secs) * FRAMES_PER_SEC).round();
+    let frame = frame as f64;
+    ranges.iter().any(|&(t, a, b)| {
+        t == track && frame >= to_frame(a.min(b)) && frame < to_frame(a.max(b))
+    })
+}
+
+/// Mixes the bytes `start_byte..end_byte` of all tracks.
+/// `prev_master` and `prev_tracks` carry the volumes from piece to piece.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn mix_tracks_slice(
     tracks: &[PreloadedAudioTrack],
@@ -50,120 +115,213 @@ pub(super) fn mix_tracks_slice(
     prev_tracks: &mut Vec<(usize, f32)>,
     accum: &mut [i32],
 ) -> Vec<u8> {
-    let byte_len = end_byte.saturating_sub(start_byte) & !3;
-    let master_from = *prev_master;
-    *prev_master = master_gain;
-    if byte_len == 0 || tracks.is_empty() || (master_gain <= 0.001 && master_from <= 0.001) {
-        return vec![0_u8; byte_len];
+    let frames = end_byte.saturating_sub(start_byte) / FRAME_BYTES;
+    let mut out = vec![0u8; frames * FRAME_BYTES];
+    if frames == 0 {
+        return out;
     }
-    // Gain changes ramp over 20 ms only (a quick, click-free fade), then hold:
-    // mute, unmute and volume changes feel instant, not like a fade.
-    const RAMP_FRAMES: f32 = 960.0;
-    let ramp = |fi: usize| (fi as f32 / RAMP_FRAMES).min(1.0);
-    let sample_count = byte_len / 2;
-    let acc = &mut accum[..sample_count];
-    acc.fill(0);
-    let chunk_start_sec = (start_byte as f32) / (48_000.0 * 4.0);
-    for tr in tracks {
-        let idx = tr.info.track_idx;
-        let target = if muted_tracks.contains(&idx) {
-            0.0
-        } else {
-            track_volumes.iter().find(|&&(i, _)| i == idx).map(|&(_, v)| v.clamp(0.0, 2.0)).unwrap_or(1.0)
-        };
-        let from = match prev_tracks.iter_mut().find(|(i, _)| *i == idx) {
-            Some(slot) => std::mem::replace(&mut slot.1, target),
-            None => {
-                prev_tracks.push((idx, target));
-                target
-            }
-        };
-        if (target <= 0.001 && from <= 0.001) || tr.pcm.is_empty() || start_byte >= tr.pcm.len() {
+    let first = start_byte / FRAME_BYTES;
+    let master = Fade {
+        from: clean_gain(*prev_master, f32::MAX),
+        to: clean_gain(master_gain, f32::MAX),
+    };
+    *prev_master = master.at(frames);
+
+    let samples = (frames * 2).min(accum.len());
+    let accum = &mut accum[..samples];
+    accum.fill(0);
+    for track in tracks {
+        let id = track.info.track_idx;
+        let gain = track_gain(id, muted_tracks, track_volumes);
+        let fade = track_fade(prev_tracks, id, gain, frames);
+        if fade.is_silent() || master.is_silent() {
             continue;
         }
-        let avail_frames = ((tr.pcm.len() - start_byte).min(byte_len) & !3) / 4;
-        let has_mute_win = audio_mute_ranges.iter().any(|&(ti, _, _)| ti == idx);
-        let pcm = &tr.pcm[start_byte..];
-        for fi in 0..avail_frames {
-            if has_mute_win {
-                let t = chunk_start_sec + (fi as f32 / 48_000.0);
-                if audio_mute_ranges.iter().any(|&(ti, ms, me)| ti == idx && t >= ms.min(me) && t < ms.max(me)) {
-                    continue;
-                }
+        let pcm = track.pcm.get(first * FRAME_BYTES..).unwrap_or(&[]);
+        let has_mutes = audio_mute_ranges.iter().any(|r| r.0 == id);
+        let pcm = pcm.as_chunks::<FRAME_BYTES>().0;
+        let sums = accum.as_chunks_mut::<2>().0;
+        for (i, (sum, frame)) in sums.iter_mut().zip(pcm).enumerate() {
+            if has_mutes && in_mute_range(audio_mute_ranges, id, first + i) {
+                continue;
             }
-            let v = from + (target - from) * ramp(fi);
-            let o = fi * 4;
-            let l = i16::from_le_bytes([pcm[o], pcm[o + 1]]) as f32 * v;
-            let r = i16::from_le_bytes([pcm[o + 2], pcm[o + 3]]) as f32 * v;
-            acc[fi * 2] += l as i32;
-            acc[fi * 2 + 1] += r as i32;
+            let gain = fade.at(i) * FINE;
+            let left = f32::from(i16::from_le_bytes([frame[0], frame[1]]));
+            let right = f32::from(i16::from_le_bytes([frame[2], frame[3]]));
+            sum[0] = sum[0].saturating_add((left * gain) as i32);
+            sum[1] = sum[1].saturating_add((right * gain) as i32);
         }
     }
-    let mut out = vec![0_u8; byte_len];
-    for (fi, frame) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let g = master_from + (master_gain - master_from) * ramp(fi);
-        let l = soft_limit(acc[fi * 2] as f32 * g) as i16;
-        let r = soft_limit(acc[fi * 2 + 1] as f32 * g) as i16;
-        frame[..2].copy_from_slice(&l.to_le_bytes());
-        frame[2..].copy_from_slice(&r.to_le_bytes());
+    if master.is_silent() {
+        return out;
+    }
+    let sums = accum.as_chunks::<2>().0;
+    let frames = out.as_chunks_mut::<FRAME_BYTES>().0;
+    for (i, (frame, sum)) in frames.iter_mut().zip(sums).enumerate() {
+        let gain = master.at(i) / FINE;
+        let left = to_i16(soft_limit(sum[0] as f32 * gain)).to_le_bytes();
+        let right = to_i16(soft_limit(sum[1] as f32 * gain)).to_le_bytes();
+        *frame = [left[0], left[1], right[0], right[1]];
     }
     out
 }
 
 #[cfg(test)]
-mod audio_mix_tests {
+mod tests {
     use super::super::audio_decode::AudioTrackInfo;
     use super::*;
 
-    fn tone(frames: usize, amp: i16) -> Vec<u8> {
-        let mut v = Vec::with_capacity(frames * 4);
-        for i in 0..frames {
-            let s = ((i as f32 * 0.05).sin() * amp as f32) as i16;
-            v.extend_from_slice(&s.to_le_bytes());
-            v.extend_from_slice(&s.to_le_bytes());
+    const PIECE: usize = 7_680;
+
+    fn track(track_idx: usize, samples: impl Iterator<Item = i16>) -> PreloadedAudioTrack {
+        PreloadedAudioTrack {
+            info: AudioTrackInfo { track_idx, label: String::new(), peaks: Vec::new() },
+            pcm: samples.flat_map(i16::to_le_bytes).collect(),
         }
-        v
     }
 
-    fn samples(b: &[u8]) -> Vec<i16> {
-        b.as_chunks::<2>().0.iter().map(|p| i16::from_le_bytes(*p)).collect()
+    fn tone(track_idx: usize, level: f32, samples: usize) -> PreloadedAudioTrack {
+        track(track_idx, (0..samples).map(|i| ((i as f32 * 0.05).sin() * level) as i16))
+    }
+
+    fn steady(track_idx: usize, level: i16, frames: usize) -> PreloadedAudioTrack {
+        track(track_idx, std::iter::repeat_n(level, frames * 2))
+    }
+
+    /// The state the worker carries from piece to piece.
+    struct Mixer {
+        master: f32,
+        tracks: Vec<(usize, f32)>,
+        accum: Vec<i32>,
+    }
+
+    impl Mixer {
+        fn new(master: f32) -> Self {
+            Self { master, tracks: Vec::new(), accum: vec![7; 8_192] }
+        }
+
+        fn mix(
+            &mut self,
+            tracks: &[PreloadedAudioTrack],
+            volumes: &[(usize, f32)],
+            mutes: &[(usize, f32, f32)],
+            bytes: std::ops::Range<usize>,
+            gain: f32,
+        ) -> Vec<i16> {
+            let out = mix_tracks_slice(
+                tracks, &[], volumes, mutes, bytes.start, bytes.end, gain,
+                &mut self.master, &mut self.tracks, &mut self.accum,
+            );
+            to_samples(&out)
+        }
+    }
+
+    fn to_samples(pcm: &[u8]) -> Vec<i16> {
+        pcm.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect()
     }
 
     #[test]
-    fn limiter_is_smooth_and_never_overflows() {
-        assert_eq!(soft_limit(1000.0), 1000.0);
-        assert!(soft_limit(80_000.0) <= 32_767.0);
-        assert!(soft_limit(-80_000.0) >= -32_768.0);
-        let mut prev = 0.0;
-        for x in (0..100_000).step_by(500) {
+    fn soft_limit_bends_but_never_clips() {
+        assert_eq!(soft_limit(1_000.0), 1_000.0);
+        for x in [80_000.0, -80_000.0, f32::MAX, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(soft_limit(x).abs() <= 32_767.0);
+            assert_eq!(soft_limit(x).is_sign_negative(), x < 0.0);
+        }
+        let mut last = 0.0;
+        for x in (0..=100_000).step_by(500) {
             let y = soft_limit(x as f32);
-            assert!(y >= prev, "limiter must not fold back");
-            prev = y;
+            assert!(y >= last);
+            last = y;
         }
     }
 
     #[test]
-    fn mute_ramps_instead_of_jumping() {
-        let track = PreloadedAudioTrack {
-            info: AudioTrackInfo { track_idx: 0, label: "Game".into(), peaks: vec![] },
-            pcm: tone(4_800, 20_000),
-        };
-        let mut acc = vec![0_i32; 8192];
-        let (mut g, mut tv) = (1.0_f32, Vec::new());
-        // Settle at full volume, then mute: the next chunk must fade out.
-        let _ = mix_tracks_slice(std::slice::from_ref(&track), &[], &[], &[], 0, 7680, 1.0, &mut g, &mut tv, &mut acc);
-        let out = samples(&mix_tracks_slice(std::slice::from_ref(&track), &[], &[], &[], 7680, 15_360, 0.0, &mut g, &mut tv, &mut acc));
-        let max_step = out.windows(2).map(|w| (w[1] as i32 - w[0] as i32).abs()).max().unwrap();
-        assert!(max_step < 2_000, "jump of {max_step} would click");
-        assert!(out[out.len() - 2].abs() < 300, "should end near silence");
-        // Two loud tracks together are limited, not clipped flat.
-        let both = [
-            PreloadedAudioTrack { info: AudioTrackInfo { track_idx: 0, label: "a".into(), peaks: vec![] }, pcm: tone(1_920, 30_000) },
-            PreloadedAudioTrack { info: AudioTrackInfo { track_idx: 1, label: "b".into(), peaks: vec![] }, pcm: tone(1_920, 30_000) },
-        ];
-        let (mut g2, mut tv2) = (1.0_f32, vec![(0, 1.0), (1, 1.0)]);
-        let loud = samples(&mix_tracks_slice(&both, &[], &[], &[], 0, 7680, 1.0, &mut g2, &mut tv2, &mut acc));
-        let flat = loud.windows(2).filter(|w| w[0] == w[1] && w[0].abs() >= 32_700).count();
-        assert!(flat < 4, "{flat} flat-topped samples (hard clipping)");
+    fn volume_change_has_no_click() {
+        let tracks = [tone(0, 20_000.0, PIECE)];
+        let mut mixer = Mixer::new(1.0);
+        let mut heard = mixer.mix(&tracks, &[(0, 1.0)], &[], 0..PIECE, 1.0);
+        heard.extend(mixer.mix(&tracks, &[(0, 0.0)], &[], PIECE..2 * PIECE, 1.0));
+        assert!(heard.windows(2).all(|w| (i32::from(w[1]) - i32::from(w[0])).abs() < 2_000));
+        assert!(heard.last().unwrap().abs() < 300);
+    }
+
+    #[test]
+    fn two_loud_tones_do_not_flatten() {
+        let tracks = [tone(0, 30_000.0, PIECE), tone(1, 30_000.0, PIECE)];
+        let heard = Mixer::new(1.0).mix(&tracks, &[], &[], 0..PIECE, 1.0);
+        let flat = heard.windows(2).filter(|w| w[0] == w[1] && w[0].unsigned_abs() >= 32_700);
+        assert!(flat.count() < 4);
+    }
+
+    #[test]
+    fn length_follows_the_range_and_ended_tracks_are_silent() {
+        let tracks = [steady(0, 500, 10)];
+        let mut mixer = Mixer::new(1.0);
+        let heard = mixer.mix(&tracks, &[], &[], 0..83, 1.0);
+        assert_eq!(heard.len(), 40);
+        assert!(heard[..20].iter().all(|&s| s == 500) && heard[20..].iter().all(|&s| s == 0));
+        let backwards = std::ops::Range { start: 80, end: 40 };
+        assert!(mixer.mix(&tracks, &[], &[], backwards, 1.0).is_empty());
+        assert_eq!(mixer.mix(&tracks, &[], &[], 9_000..9_008, 1.0), [0; 4]);
+    }
+
+    #[test]
+    fn master_fades_over_twenty_ms_then_holds() {
+        let tracks = [steady(0, 10_000, 1_920)];
+        let mut mixer = Mixer::new(0.0);
+        let heard = mixer.mix(&tracks, &[], &[], 0..PIECE, 0.5);
+        assert_eq!((heard[0], heard[960], heard[1_920], heard[3_839]), (0, 2_500, 5_000, 5_000));
+        assert_eq!(mixer.master, 0.5);
+    }
+
+    #[test]
+    fn short_pieces_carry_the_fade_on() {
+        let tracks = [steady(0, 10_000, 1_920)];
+        let mut mixer = Mixer::new(1.0);
+        mixer.mix(&tracks, &[(0, 1.0)], &[], 0..400, 1.0);
+        let mut last = 10_000;
+        for at in (400..4_000).step_by(400) {
+            for s in mixer.mix(&tracks, &[(0, 0.0)], &[], at..at + 400, 0.8) {
+                assert!((0..60).contains(&(last - s)), "{last} to {s}");
+                last = s;
+            }
+        }
+    }
+
+    #[test]
+    fn silent_master_gives_zeros() {
+        let tracks = [steady(0, 10_000, 1_920)];
+        let heard = Mixer::new(0.0).mix(&tracks, &[], &[], 0..PIECE, 0.001);
+        assert!(heard.iter().all(|&s| s == 0));
+    }
+
+    #[test]
+    fn mute_range_cuts_at_once_in_either_order() {
+        let tracks = [steady(0, 1_000, 48_000), steady(1, 10, 48_000)];
+        let start = 4_700 * FRAME_BYTES;
+        let heard =
+            Mixer::new(1.0).mix(&tracks, &[], &[(0, 0.11, 0.1)], start..start + PIECE, 1.0);
+        let left: Vec<i16> = heard.iter().step_by(2).copied().collect();
+        assert_eq!((left[99], left[100], left[579], left[580]), (1_010, 10, 10, 1_010));
+    }
+
+    #[test]
+    fn muted_tracks_and_volumes() {
+        let tracks = [steady(3, 1_000, 100), steady(5, 100, 100)];
+        let (mut master, mut seen, mut accum) = (1.0, Vec::new(), [0; 200]);
+        let out = mix_tracks_slice(
+            &tracks, &[3], &[(5, 9.0)], &[], 0, 400, 1.0, &mut master, &mut seen, &mut accum,
+        );
+        assert!(to_samples(&out).iter().all(|&s| s == 200));
+        assert_eq!(seen, [(3, 0.0), (5, 2.0)]);
+    }
+
+    #[test]
+    fn ramp_goes_from_start_to_end() {
+        ramp_gain(&mut [], 0.0, 1.0);
+        let mut pcm = steady(0, 1_000, 100).pcm;
+        ramp_gain(&mut pcm, 1.0, 0.0);
+        let heard = to_samples(&pcm);
+        assert_eq!((heard[0], heard[1], heard[100], heard[199]), (1_000, 1_000, 500, 10));
     }
 }

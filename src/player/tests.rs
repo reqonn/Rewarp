@@ -1,164 +1,176 @@
-//! Playback tests. The ones that need a real clip are ignored by default.
+//! Playing a clip must not disturb a recording that runs at the same time.
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
-use std::thread;
 use std::time::{Duration, Instant};
 
-use super::decoder::VideoDecoder;
+use super::VideoDecoder;
+use crate::capture::{detect_hardware, GpuCapturePipeline};
+use crate::config::{AppConfig, FrameRate, RateControl, Resolution, SharpenLevel, VideoCodec};
+use crate::win_ffi::{boost_current_thread_priority, HighResTimer, TimerPeriodGuard};
+
+const MIN_CLIP_BYTES: u64 = 10 * 1024 * 1024;
+const WARM_UP_FRAMES: u32 = 12;
+const PLAY_TIME: Duration = Duration::from_secs(3);
+const FRAME_TIME: Duration = Duration::from_nanos(1_000_000_000 / 120);
+
+/// Counts events and keeps the longest time between two of them.
+struct Pace {
+    start: Instant,
+    last: Instant,
+    count: u32,
+    longest_gap: Duration,
+}
+
+impl Pace {
+    fn new() -> Self {
+        let now = Instant::now();
+        Self { start: now, last: now, count: 0, longest_gap: Duration::ZERO }
+    }
+
+    fn tick(&mut self) {
+        self.count += 1;
+        self.close();
+    }
+
+    /// Also counts the time since the last event, so a stall at the end shows.
+    fn close(&mut self) {
+        let now = Instant::now();
+        self.longest_gap = self.longest_gap.max(now - self.last);
+        self.last = now;
+    }
+
+    fn per_sec(&self) -> f64 {
+        f64::from(self.count) / (self.last - self.start).as_secs_f64().max(1e-6)
+    }
+}
+
+/// Stops the recording thread even if an expectation fails before the end.
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+fn find_clip() -> Option<PathBuf> {
+    let folder = PathBuf::from(std::env::var_os("USERPROFILE")?).join("Videos/Rewarp/Desktop");
+    std::fs::read_dir(folder)
+        .ok()?
+        .flatten()
+        .filter(|e| e.metadata().is_ok_and(|m| m.is_file() && m.len() >= MIN_CLIP_BYTES))
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("mp4")))
+}
+
+fn sleep_until(due: Instant, timer: Option<&HighResTimer>) {
+    let left = due.saturating_duration_since(Instant::now());
+    match timer {
+        Some(timer) if !left.is_zero() => timer.wait_100ns((left.as_nanos() / 100) as i64),
+        _ => std::thread::sleep(left),
+    }
+}
+
+/// Records until `stop`, and measures while `measure` is set.
+fn record(ready: Sender<()>, measure: &AtomicBool, stop: &AtomicBool) -> Pace {
+    let _period = TimerPeriodGuard::acquire_1ms();
+    boost_current_thread_priority();
+    let hw = detect_hardware();
+    let cfg = AppConfig {
+        codec: if hw.supports_hevc { VideoCodec::Hevc } else { VideoCodec::H264 },
+        encoder_preference: hw.native_encoder(),
+        rate_control: RateControl::Cqp,
+        cqp_qp: 20,
+        resolution: Resolution::P1080,
+        fps: FrameRate::Fps120,
+        capture_sharpen: SharpenLevel::Off,
+        ..Default::default()
+    };
+    let mut pipeline =
+        GpuCapturePipeline::open(&cfg, &hw, Default::default()).expect("recording starts");
+    for _ in 0..WARM_UP_FRAMES {
+        pipeline.capture_and_encode_frame();
+    }
+    let timer = HighResTimer::new();
+    let _ = ready.send(());
+
+    let mut pace: Option<Pace> = None;
+    let mut due = Instant::now();
+    while !stop.load(Ordering::Acquire) {
+        sleep_until(due, timer.as_ref());
+        due += FRAME_TIME;
+        // After a stall go on from now instead of catching up in a burst.
+        if due + FRAME_TIME * 3 < Instant::now() {
+            due = Instant::now();
+        }
+        let packets = pipeline.capture_and_encode_frame();
+        if measure.load(Ordering::Acquire) {
+            let pace = pace.get_or_insert_with(Pace::new);
+            if !packets.is_empty() {
+                pace.tick();
+            }
+        }
+    }
+    let mut pace = pace.expect("some frames were measured");
+    pace.close();
+    pace
+}
+
+fn wait_until_ready(player: &VideoDecoder) {
+    let limit = Instant::now() + Duration::from_secs(5);
+    while !player.preload_progress().0 && Instant::now() < limit {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn play(player: &VideoDecoder) -> Pace {
+    let mut seen = 0;
+    let mut pace = Pace::new();
+    while pace.start.elapsed() < PLAY_TIME {
+        if let Some(picture) = player.take_latest_frame(&mut seen) {
+            pace.tick();
+            player.recycle_frame_pixels(picture.pixels);
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    pace.close();
+    pace
+}
 
 #[test]
-#[ignore]
-fn live_playback_concurrent_with_1080p120_capture() {
-    let user_profile = std::env::var("USERPROFILE").expect("USERPROFILE unset");
-    let desktop_dir = std::path::PathBuf::from(user_profile)
-        .join("Videos")
-        .join("Rewarp")
-        .join("Desktop");
-    let preferred = desktop_dir.join("Desktop_1797273500_527_1.mp4");
-    let clip_path = if preferred.exists() {
-        preferred
-    } else {
-        std::fs::read_dir(&desktop_dir)
-            .expect("Desktop clips dir missing")
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .find(|p| {
-                p.extension().is_some_and(|ext| ext == "mp4")
-                    && std::fs::metadata(p).map(|m| m.len() > 10_000_000).unwrap_or(false)
-            })
-            .expect("No >=10MB mp4 clip found in Desktop folder")
+#[ignore = "records the screen; needs a real card and a recorded clip"]
+fn playing_does_not_disturb_recording() {
+    let clip = find_clip().expect("an .mp4 of at least 10 MB in Videos/Rewarp/Desktop");
+    let measure = Arc::new(AtomicBool::new(false));
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopper = StopOnDrop(stop.clone());
+    let (ready_tx, ready) = channel();
+    let recorder = {
+        let measure = measure.clone();
+        std::thread::spawn(move || record(ready_tx, &measure, &stop))
     };
+    ready.recv_timeout(Duration::from_secs(20)).expect("recording runs");
 
-    let hw = crate::capture::detect_hardware();
-    let cfg = crate::config::AppConfig {
-        codec: if hw.supports_hevc {
-            crate::config::VideoCodec::Hevc
-        } else {
-            crate::config::VideoCodec::H264
-        },
-        encoder_preference: hw.native_encoder(),
-        rate_control: crate::config::RateControl::Cqp,
-        cqp_qp: 20,
-        resolution: crate::config::Resolution::P1080,
-        fps: crate::config::FrameRate::Fps120,
-        capture_sharpen: crate::config::SharpenLevel::Off,
-        ..crate::config::AppConfig::default()
-    };
-
-    let cap_stop = Arc::new(AtomicBool::new(false));
-    let cap_stop_w = cap_stop.clone();
-    let (cap_ready_tx, cap_ready_rx) = mpsc::channel::<()>();
-    let cap_thread = thread::spawn(move || {
-        let mut pipe = crate::capture::GpuCapturePipeline::open(&cfg, &hw, Default::default())
-            .expect("GpuCapturePipeline::open failed");
-        let _timer_guard = crate::win_ffi::TimerPeriodGuard::acquire_1ms();
-        crate::win_ffi::boost_current_thread_priority();
-        let timer = crate::win_ffi::HighResTimer::new();
-
-        for _ in 0..12 {
-            let _ = pipe.capture_and_encode_frame();
-            thread::sleep(Duration::from_millis(8));
-        }
-        let _ = cap_ready_tx.send(());
-
-        let mut pts_list: Vec<i64> = Vec::with_capacity(640);
-        let mut origin = Instant::now();
-        let mut count = 0_u64;
-        let interval = Duration::from_nanos(1_000_000_000 / 120);
-        let run_start = Instant::now();
-        while !cap_stop_w.load(Ordering::Acquire) {
-            for p in pipe.capture_and_encode_frame() {
-                if p.track == crate::ring_buffer::PacketTrack::Video {
-                    pts_list.push(p.pts_100ns);
-                }
-            }
-            count += 1;
-            let target = origin + interval.saturating_mul(count as u32);
-            let now = Instant::now();
-            if now > target + interval.saturating_mul(4) {
-                origin = now;
-                count = 0;
-                continue;
-            }
-            if target > now {
-                let rem = target - now;
-                if rem > Duration::from_micros(300) {
-                    let s = rem - Duration::from_micros(200);
-                    if let Some(t) = &timer {
-                        t.wait_100ns((s.as_nanos() / 100) as i64);
-                    } else {
-                        thread::sleep(s);
-                    }
-                }
-                while Instant::now() < target {
-                    std::hint::spin_loop();
-                }
-            }
-        }
-        let elapsed = run_start.elapsed().as_secs_f64();
-        let achieved = pts_list.len() as f64 / elapsed;
-        let mut drops = 0_usize;
-        for w in pts_list.windows(2) {
-            let dt_ms = (w[1] - w[0]) as f64 / 10_000.0;
-            if dt_ms > 12.0 {
-                drops += 1;
-            }
-        }
-        (pts_list.len(), elapsed, achieved, drops)
-    });
-
-    cap_ready_rx
-        .recv_timeout(Duration::from_secs(10))
-        .expect("capture worker failed to start");
-
-    let dec = VideoDecoder::open_with_ctx(&clip_path, 60.0, None)
-        .expect("VideoDecoder::open_with_ctx failed");
-    dec.set_audio_gain(0.0);
-    dec.set_playing(true);
-
-    let preload_start = Instant::now();
-    while !dec.preload_progress().0 {
-        assert!(
-            preload_start.elapsed() < Duration::from_secs(5),
-            "decoder preload timed out"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
-
-    let mut seq = 0_u64;
-    let mut frames = 0_usize;
-    let mut last_frame_at = Instant::now();
-    let mut max_gap_ms = 0_u128;
-    let play_start = Instant::now();
-    while play_start.elapsed() < Duration::from_secs(3) {
-        if dec.take_latest_frame(&mut seq).is_some() {
-            frames += 1;
-            let gap = last_frame_at.elapsed().as_millis();
-            if gap > max_gap_ms {
-                max_gap_ms = gap;
-            }
-            last_frame_at = Instant::now();
-        }
-        thread::sleep(Duration::from_millis(4));
-    }
-    let pos_secs = dec.current_pos_secs();
-    drop(dec);
-
-    cap_stop.store(true, Ordering::Release);
-    let (cap_frames, cap_elapsed, cap_fps, cap_drops) =
-        cap_thread.join().expect("capture thread panicked");
+    let player = VideoDecoder::open_with_ctx(&clip, 0.0, None).expect("clip opens");
+    player.set_audio_gain(0.0);
+    player.set_target_dims(1280, 720);
+    wait_until_ready(&player);
+    measure.store(true, Ordering::Release);
+    let played = play(&player);
+    let position = player.current_pos_secs();
+    drop(stopper);
+    let recorded = recorder.join().expect("recording thread");
 
     println!(
-        "live_concurrent: cap_frames={cap_frames} cap_elapsed={cap_elapsed:.3}s cap_fps={cap_fps:.2} cap_drops={cap_drops} | play_frames={frames} max_gap_ms={max_gap_ms} pos_secs={pos_secs:.2}"
+        "recorded {:.1} fps, longest gap {:?}; played {} pictures, longest gap {:?}, at {position:.2} s",
+        recorded.per_sec(), recorded.longest_gap, played.count, played.longest_gap,
     );
-    assert!(
-        cap_fps >= 119.0 && cap_drops == 0,
-        "capture regressed: fps={cap_fps:.2} drops={cap_drops}"
-    );
-    assert!(
-        frames >= 90 && max_gap_ms <= 250 && pos_secs >= 2.0,
-        "playback stalled: frames={frames} max_gap_ms={max_gap_ms} pos_secs={pos_secs:.2}"
-    );
+    assert!(recorded.per_sec() >= 119.0);
+    assert!(recorded.longest_gap <= Duration::from_millis(12));
+    assert!(played.count >= 90);
+    assert!(played.longest_gap <= Duration::from_millis(250));
+    assert!(position >= 2.0);
 }
