@@ -557,6 +557,8 @@ pub(super) static TEXTS: &[(&str, &str, &str)] = &[
     ("Exact speed", "Genaues Tempo", "Ακριβής ταχύτητα"),
     ("Sound", "Ton", "Ήχος"),
     ("Detach sound", "Ton abtrennen", "Αποσύνδεση ήχου"),
+    ("Remove sound", "Ton entfernen", "Αφαίρεση ήχου"),
+    ("Bring the sound back", "Ton zurückholen", "Επαναφορά ήχου"),
     ("Sound tracks", "Tonspuren", "Κανάλια ήχου"),
     ("Picture", "Bild", "Εικόνα"),
     ("Rotation", "Drehung", "Περιστροφή"),

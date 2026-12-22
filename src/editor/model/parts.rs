@@ -137,6 +137,11 @@ impl Part {
         Some(self.sounds.iter().find(|t| t.0 == i).map_or(1.0, |t| t.1)).filter(|v| *v >= 0.0)
     }
 
+    /// Whether one of its `tracks` sound tracks is still attached to it.
+    pub fn has_sound(&self, tracks: usize) -> bool {
+        (0..tracks.max(1)).any(|i| self.sound(i).is_some())
+    }
+
     /// `None` deletes the track.
     pub fn set_sound(&mut self, i: usize, volume: Option<f32>) {
         self.sounds.retain(|t| t.0 != i);
@@ -275,6 +280,9 @@ pub struct Music {
     /// The sound of a clip: the volumes of its separate tracks count.
     #[serde(default)]
     pub of_clip: bool,
+    /// Volumes of those tracks, as in [`Part::sounds`].
+    #[serde(default)]
+    pub sounds: Vec<(usize, f32)>,
 }
 
 impl Music {

@@ -116,7 +116,8 @@ impl eframe::App for RewarpApp {
         }
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        dev::frame_mark(ctx, frame);
         if self.frames < 4 {
             self.frames += 1;
             dev::boot_mark(&format!("frame {} begins", self.frames));

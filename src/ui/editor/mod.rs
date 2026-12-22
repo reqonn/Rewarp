@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use egui::{Id, Key, Modifiers, Pos2, Rect, Rounding, Sense, Ui};
 use rewarp::editor::model::MIN_LEN;
-use rewarp::editor::{History, Media, Preview, Project, TitleStyle};
+use rewarp::editor::{History, Media, Part, Preview, Project, TitleStyle};
 use rewarp::library::ClipRecord;
 use rewarp::ui_kit::theme::{color, radius};
 
@@ -240,18 +240,15 @@ impl Editor {
 
     fn delete(&mut self) {
         let Some(id) = self.target() else { return };
-        if let Some(i) = self.sound() {
-            self.h.edit("delete", |p| {
-                if let Some(p) = p.any_mut(id) {
-                    p.set_sound(i, None);
-                }
-            });
-            self.h.settle();
-            self.sel_sound = None;
-            return;
-        }
+        let (head, p) = (self.preview.pos(), self.h.now());
+        // The main track closes up; the playhead stays with what it was on.
+        let head = p.part(id).map(|i| (p.start_of(i), p.parts[i].len())).filter(|(at, _)| head > *at).map(|(at, len)| (head - len).max(at));
         if self.h.edit("delete", |p| p.delete(id)) {
             self.sel = None;
+            if let Some(head) = head {
+                self.sync(false);
+                self.preview.seek(head);
+            }
         }
         self.h.settle();
         if self.h.now().is_empty() {
@@ -299,11 +296,34 @@ impl Editor {
         self.h.settle();
     }
 
-    fn detach(&mut self, id: u64) {
-        if let Some(new) = self.h.edit("detach", |p| p.detach_sound(id)) {
-            self.sel = Some(new);
+    /// The names of the separate sound tracks of a part's clip.
+    fn tracks_of(&self, part: &Part) -> Arc<Vec<String>> {
+        self.h.now().media.get(part.media).map(|m| self.strips.known_tracks(&m.path)).unwrap_or_default()
+    }
+
+    /// Not all of its sound was detached or removed.
+    fn has_sound(&self, part: &Part) -> bool {
+        part.has_sound(self.tracks_of(part).len())
+    }
+
+    /// Takes the sound off a part, or just one of its tracks.
+    fn detach(&mut self, id: u64, only: Option<usize>) {
+        let Some(names) = self.h.now().any(id).map(|q| self.tracks_of(q)) else { return };
+        if let Some(new) = self.h.edit("detach", |p| p.detach_sound(id, &names, only)) {
+            (self.sel, self.sel_sound) = (Some(new), None);
         }
         self.h.settle();
+    }
+
+    /// Removes one sound track of a part.
+    fn remove_sound(&mut self, id: u64, i: usize) {
+        self.h.edit("delete", |p| {
+            if let Some(p) = p.any_mut(id) {
+                p.set_sound(i, None);
+            }
+        });
+        self.h.settle();
+        self.sel_sound = None;
     }
 
     /// A quarter turn clockwise.

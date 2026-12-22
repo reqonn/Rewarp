@@ -176,7 +176,7 @@ pub(super) fn video(ui: &mut Ui, e: &mut Editor, a: &Axis, rows: &Rows) {
         let dim = block(ui, e, a, &p, part, starts[i], r, rows);
         if r.right() >= a.r.left() && r.left() <= a.r.right() {
             for row in rows.sound.iter().filter(|r| r.lane == 0) {
-                track_part(ui, e, &p, part, row, r.x_range(), dim);
+                track_part(ui, e, a, &p, part, starts[i], row, r.x_range(), dim, rows);
             }
         }
     }
@@ -185,7 +185,7 @@ pub(super) fn video(ui: &mut Ui, e: &mut Editor, a: &Axis, rows: &Rows) {
         let dim = block(ui, e, a, &p, &l.part, l.at, r, rows);
         if r.right() >= a.r.left() && r.left() <= a.r.right() {
             for row in rows.sound.iter().filter(|r| r.lane == l.lane) {
-                track_part(ui, e, &p, &l.part, row, r.x_range(), dim);
+                track_part(ui, e, a, &p, &l.part, l.at, row, r.x_range(), dim, rows);
             }
         }
     }
@@ -205,30 +205,44 @@ pub(super) fn video(ui: &mut Ui, e: &mut Editor, a: &Axis, rows: &Rows) {
 /// Returns how strongly it is drawn.
 #[allow(clippy::too_many_arguments)]
 fn block(ui: &mut Ui, e: &mut Editor, a: &Axis, p: &Project, part: &Part, at: f64, r: Rect, rows: &Rows) -> f32 {
-    let pointer = ui.input(|i| i.pointer.interact_pos());
     let on_screen = r.right() >= a.r.left() && r.left() <= a.r.right();
     let moving = matches!(e.line.drag, Some(Drag::Part { id, .. }) if id == part.id);
     let dim = if moving { 0.3 } else { 1.0 };
     if !on_screen && e.line.drag.is_none() {
         return dim;
     }
-    let resp = ui.interact(r, Id::new(("editor_part", part.id)), Sense::click_and_drag());
-    let grips = edges(ui, r, Id::new(("editor_part_edge", part.id)));
+    hold(ui, e, a, p, part, at, r, None, rows);
+    if on_screen {
+        draw_part(ui, e, p, part, r, dim);
+        if e.sel == Some(part.id) && !moving {
+            selected(ui, r);
+        }
+    }
+    dim
+}
+
+/// What the mouse does to a part, by its picture or by one of its sound tracks
+/// (`sound`): they belong together until the sound is detached.
+#[allow(clippy::too_many_arguments)]
+fn hold(ui: &Ui, e: &mut Editor, a: &Axis, p: &Project, part: &Part, at: f64, r: Rect, sound: Option<usize>, rows: &Rows) {
+    let pointer = ui.input(|i| i.pointer.interact_pos());
+    let resp = ui.interact(r, Id::new(("editor_part", part.id, sound)), Sense::click_and_drag());
+    let grips = edges(ui, r, Id::new(("editor_part_edge", part.id, sound)));
     if resp.secondary_clicked() {
-        e.pick(part.id, None);
+        e.pick(part.id, sound);
         if let Some(at) = pointer {
             e.open_menu(ui.ctx(), part.id, at);
         }
     }
     if resp.clicked() {
-        e.pick(part.id, None);
+        e.pick(part.id, sound);
         if let Some(at) = pointer {
             e.preview.seek(a.t(at.x).clamp(0.0, p.total()));
         }
     }
     if resp.drag_started_by(egui::PointerButton::Primary) {
         if let Some(o) = ui.input(|i| i.pointer.press_origin()) {
-            e.pick(part.id, None);
+            e.pick(part.id, sound);
             e.line.drag = Some(Drag::Part { id: part.id, grab: a.t(o.x) - at });
         }
     }
@@ -251,7 +265,10 @@ fn block(ui: &mut Ui, e: &mut Editor, a: &Axis, p: &Project, part: &Part, at: f6
             finish_edge(e);
         }
     }
-    if let (true, true, Some(Drag::Part { grab, .. }), Some(at)) = (moving, resp.drag_stopped(), e.line.drag, pointer) {
+    if let (true, Some(Drag::Part { id, grab }), Some(at)) = (resp.drag_stopped(), e.line.drag, pointer) {
+        if id != part.id {
+            return;
+        }
         let spot = spot_for(e, p, a, rows, at, part.id, a.t(at.x) - grab, part.len());
         let (id, main) = (part.id, p.part(part.id).is_some());
         e.h.edit("order", |p| match spot {
@@ -261,13 +278,6 @@ fn block(ui: &mut Ui, e: &mut Editor, a: &Axis, p: &Project, part: &Part, at: f6
         });
         e.h.settle();
     }
-    if on_screen {
-        draw_part(ui, e, p, part, r, dim);
-        if e.sel == Some(part.id) && e.sound().is_none() && !moving {
-            selected(ui, r);
-        }
-    }
-    dim
 }
 
 /// Where a video goes that would begin at `start`, held at `pointer`.
@@ -398,12 +408,13 @@ fn draw_part(ui: &mut Ui, e: &mut Editor, p: &Project, part: &Part, r: Rect, dim
         crate::art::paint_rounded_image(&painter, tex.id(), t, Rounding { nw: l, ne: last, sw: l, se: last }, uv, white);
     }
     let name = if part.speed == 1.0 { m.name.clone() } else { format!("{}×  {}", part.speed, m.name) };
-    let icon = if part.volume > 0.0 || m.still { icons::CLIPS } else { icons::MUTED };
+    let icon = if part.volume > 0.0 || m.still || !e.has_sound(part) { icons::CLIPS } else { icons::MUTED };
     tag(ui, &painter, r, icon, &name, track::VIDEO.ink);
 }
 
 /// One sound track of a part, under its picture.
-fn track_part(ui: &mut Ui, e: &mut Editor, p: &Project, part: &Part, row: &Row, x: egui::Rangef, dim: f32) {
+#[allow(clippy::too_many_arguments)]
+fn track_part(ui: &mut Ui, e: &mut Editor, a: &Axis, p: &Project, part: &Part, at: f64, row: &Row, x: egui::Rangef, dim: f32, rows: &Rows) {
     let m = &p.media[part.media];
     if m.still {
         return;
@@ -413,7 +424,7 @@ fn track_part(ui: &mut Ui, e: &mut Editor, p: &Project, part: &Part, row: &Row, 
     if row.index >= names.len().max(1) {
         return;
     }
-    // Deleted: its lane stays free.
+    // Detached or deleted: its lane stays free.
     let Some(own) = part.sound(row.index) else { return };
     let own = own * p.track(row.index);
     let name = names.get(row.index).map_or("Sound", String::as_str);
@@ -423,14 +434,15 @@ fn track_part(ui: &mut Ui, e: &mut Editor, p: &Project, part: &Part, row: &Row, 
     let peaks = e.strips.wave(ui.ctx(), &m.path, (!names.is_empty()).then_some(row.index));
     let (per, volume) = (part.len() / f64::from(r.width()), if heard { part.volume * own } else { 1.0 });
     let fade = if heard { dim } else { dim * 0.35 };
-    let picked = e.sel == Some(part.id) && e.sound() == Some(row.index);
+    // Selected together with its picture.
+    let picked = e.sel == Some(part.id);
+    hold(ui, e, a, p, part, at, r, Some(row.index), rows);
     sound_block(ui, r, tint, fade, &peaks, picked, |x| {
         let at = f64::from(x) * per;
         (part.source_at(at), volume * part.level(at))
     });
     let painter = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
     let label = tag(ui, &painter, r, if heard { icons::AUDIO } else { icons::MUTED }, crate::ui::tr_ui(name), tint.ink);
-    let resp = ui.interact(r, Id::new(("editor_track", part.id, row.index)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     // The name switches this track off and on.
     if let Some(label) = label {
         let on = own > 0.0;
@@ -450,12 +462,6 @@ fn track_part(ui: &mut Ui, e: &mut Editor, p: &Project, part: &Part, row: &Row, 
                 }
             });
             e.h.settle();
-        }
-    }
-    if resp.clicked() || resp.secondary_clicked() {
-        e.pick(part.id, Some(row.index));
-        if let (true, Some(at)) = (resp.secondary_clicked(), resp.interact_pointer_pos()) {
-            e.open_menu(ui.ctx(), part.id, at);
         }
     }
 }
@@ -564,8 +570,16 @@ pub(super) fn items(ui: &mut Ui, e: &mut Editor, a: &Axis, y: f32, titles: bool)
             tag(ui, &painter, r, icons::TEXT, &p.titles[n].text.replace('\n', " "), tint.ink);
         } else {
             let m = &p.music[n];
-            let tint = if m.of_clip { track::GAME } else { track::MUSIC };
-            let peaks = e.strips.wave(ui.ctx(), &m.path, None);
+            // Detached sound keeps its colour and shape.
+            let names = if m.of_clip { e.strips.tracks(ui.ctx(), &m.path) } else { Default::default() };
+            let own = (0..names.len()).filter(|i| m.sounds.iter().all(|s| s.0 != *i)).collect::<Vec<_>>();
+            let own = if let [one] = own[..] { Some(one) } else { None };
+            let tint = match own {
+                Some(i) => track::of_sound(&names[i]),
+                None if m.of_clip => track::GAME,
+                None => track::MUSIC,
+            };
+            let peaks = e.strips.wave(ui.ctx(), &m.path, own);
             let heard = m.volume > 0.0;
             sound_block(ui, r, tint, if heard { 1.0 } else { 0.35 }, &peaks, false, |x| {
                 let t = f64::from(x) / a.pps;
@@ -574,7 +588,7 @@ pub(super) fn items(ui: &mut Ui, e: &mut Editor, a: &Axis, y: f32, titles: bool)
             });
             let painter = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
             let icon = if !heard { icons::MUTED } else if m.of_clip { icons::AUDIO } else { icons::MUSIC };
-            tag(ui, &painter, r, icon, &m.name, tint.ink);
+            tag(ui, &painter, r, icon, if own.is_some() { crate::ui::tr_ui(&m.name) } else { &m.name }, tint.ink);
         }
         if on {
             selected(ui, r);

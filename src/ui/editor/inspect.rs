@@ -253,6 +253,16 @@ fn sound_tab(ui: &mut Ui, e: &mut Editor, mut p: Part) {
     let id = p.id;
     let Some(path) = e.h.now().media.get(p.media).map(|m| m.path.clone()) else { return };
     let names = e.strips.tracks(ui.ctx(), &path);
+    if !e.has_sound(&p) {
+        // All of it was detached or removed.
+        if ui.add(Button::secondary(tr_ui("Bring the sound back")).icon(icons::RESTORE).full_width()).clicked() {
+            p.volume = 1.0;
+            p.sounds.clear();
+            put(e, &p);
+            e.h.settle();
+        }
+        return;
+    }
     // The sound that was clicked comes first.
     if let Some(i) = e.sound().filter(|_| !names.is_empty()) {
         let name = names.get(i).map_or("Sound", String::as_str);
@@ -264,9 +274,8 @@ fn sound_tab(ui: &mut Ui, e: &mut Editor, mut p: Part) {
         if changed {
             put(e, &p);
         }
-        let on = p.volume > 0.0;
-        if ui.add(Button::secondary(tr_ui("Detach sound")).icon(icons::DETACH).enabled(on).full_width()).clicked() && on {
-            e.detach(id);
+        if ui.add(Button::secondary(tr_ui("Detach sound")).icon(icons::DETACH).full_width()).clicked() {
+            e.detach(id, None);
         }
     });
     if !names.is_empty() && e.sound().is_none() {

@@ -184,7 +184,7 @@ impl Mixer {
         let begin = p.source_at((a.max(self.pos) - a) as f64 / RATE);
         let m = &self.project.media[p.media];
         let heard = p.volume > 0.001 && !m.still;
-        let tracks = self.project.sounds_of(p);
+        let tracks = self.project.sounds_of(&p.sounds);
         let feed = heard.then(|| Feed::open(Path::new(&m.path), begin, p.end - begin + 0.1, p.speed, Some(&tracks))).flatten();
         Voice { feed, start: a, end: b, volume: p.volume, fade_in: p.fade_in, fade_out: p.fade_out, cut_in, cut_out }
     }
@@ -196,9 +196,9 @@ impl Mixer {
                 continue;
             }
             let skip = (a.max(self.pos) - a) as f64 / RATE;
-            let tracks = m.of_clip.then_some(&self.project.tracks[..]);
+            let tracks = m.of_clip.then(|| self.project.sounds_of(&m.sounds));
             let secs = (m.secs - skip) * f64::from(m.speed);
-            let feed = (m.volume > 0.001).then(|| Feed::open(Path::new(&m.path), m.source_at(skip), secs, m.speed, tracks)).flatten();
+            let feed = (m.volume > 0.001).then(|| Feed::open(Path::new(&m.path), m.source_at(skip), secs, m.speed, tracks.as_deref())).flatten();
             let voice = Voice { feed, start: a, end: b, volume: m.volume, fade_in: m.fade_in, fade_out: m.fade_out, cut_in: true, cut_out: true };
             self.music.push((i, voice));
         }

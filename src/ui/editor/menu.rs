@@ -12,6 +12,7 @@ enum Act {
     Duplicate,
     Mute,
     Detach,
+    RemoveSound,
     Turn,
     ResetPicture,
     EditText,
@@ -45,7 +46,7 @@ pub(super) fn render(ctx: &Context, e: &mut Editor) {
     let mut groups: Vec<Vec<Entry>> = Vec::new();
     if let (Some(i), Some(part)) = (sound, &part) {
         let on = part.sound(i).unwrap_or(0.0) > 0.0;
-        groups.push(vec![(Act::Mute, tr_ui(if on { "Mute" } else { "Unmute" }), "M", true), (Act::Detach, tr_ui("Detach sound"), "", part.volume > 0.0)]);
+        groups.push(vec![(Act::Mute, tr_ui(if on { "Mute" } else { "Unmute" }), "M", true), (Act::Detach, tr_ui("Detach sound"), "", true), (Act::RemoveSound, tr_ui("Remove sound"), "", true)]);
     } else {
         let mut first = Vec::new();
         if title {
@@ -55,10 +56,10 @@ pub(super) fn render(ctx: &Context, e: &mut Editor) {
         }
         first.push((Act::Duplicate, tr_ui("Duplicate"), "Ctrl+D", true));
         groups.push(first);
-        if let Some(v) = volume.filter(|_| !still) {
+        if let Some(v) = volume.filter(|_| !still && part.as_ref().is_none_or(|q| e.has_sound(q))) {
             let mut g = vec![(Act::Mute, tr_ui(if v > 0.0 { "Mute" } else { "Unmute" }), "M", true)];
             if part.is_some() {
-                g.push((Act::Detach, tr_ui("Detach sound"), "", v > 0.0));
+                g.push((Act::Detach, tr_ui("Detach sound"), "", true));
             }
             groups.push(g);
         }
@@ -99,7 +100,12 @@ pub(super) fn render(ctx: &Context, e: &mut Editor) {
         Act::Duplicate => e.duplicate(),
         Act::Delete => e.delete(),
         Act::Mute => e.mute(),
-        Act::Detach => e.detach(id),
+        Act::Detach => e.detach(id, sound),
+        Act::RemoveSound => {
+            if let Some(i) = sound {
+                e.remove_sound(id, i);
+            }
+        }
         Act::EditText => e.typing = Some(id),
         Act::Turn => e.turn_picture(id),
         Act::ResetPicture => {

@@ -137,6 +137,11 @@ impl Strips {
         n.list.clone()
     }
 
+    /// The same, as far as they are known.
+    pub(super) fn known_tracks(&self, path: &str) -> Arc<Vec<String>> {
+        self.names.get(path).map(|n| n.list.clone()).unwrap_or_default()
+    }
+
     /// Loudness values of a file or one of its separate sound tracks, 50 per
     /// second; empty until known.
     pub(super) fn wave(&mut self, ctx: &Context, path: &str, track: Option<usize>) -> Arc<Vec<u8>> {

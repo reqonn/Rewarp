@@ -116,18 +116,19 @@ fn places(ui: &Ui, e: &mut Editor) -> Places {
         ui.ctx().request_repaint();
     }
     let lanes = p.lanes() + usize::from(e.line.room_since.is_some());
-    // Every video track has its sound below, as many rows as its clip with the
-    // most sound tracks.
+    // Every video track has its sound below, a row for each sound track that
+    // one of its clips still has.
     let all = p.parts.iter().map(|q| (0, q)).chain(p.layers.iter().map(|l| (l.lane, &l.part)));
-    let used: Vec<(usize, String)> = all.map(|(lane, q)| (lane, &p.media[q.media])).filter(|x| !x.1.still).map(|(lane, m)| (lane, m.path.clone())).collect();
-    let mut rows = vec![0; p.lanes() + 1];
-    if p.layers.is_empty() {
-        rows[0] = 1;
+    let mut sound: Vec<(usize, usize)> = Vec::new();
+    for (lane, q) in all.filter(|x| !p.media[x.1.media].still) {
+        let count = e.strips.tracks(ui.ctx(), &p.media[q.media].path).len().max(1);
+        sound.extend((0..count).filter(|i| q.sound(*i).is_some()).map(|i| (lane, i)));
     }
-    for (lane, path) in used {
-        rows[lane] = e.strips.tracks(ui.ctx(), &path).len().max(1).max(rows[lane]);
+    if p.all_parts().next().is_none() {
+        sound.push((0, 0));
     }
-    let sound: Vec<(usize, usize)> = rows.iter().enumerate().flat_map(|(lane, n)| (0..*n).map(move |i| (lane, i))).collect();
+    sound.sort_unstable();
+    sound.dedup();
     // Comes out from behind what is above it.
     let hidden = if e.line.room_since.is_some() { (1.0 - open) * (LAYER_H + GAP) } else { 0.0 };
     let above = titles as f32 * (TITLE_H + GAP) - hidden;

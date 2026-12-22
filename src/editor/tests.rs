@@ -151,11 +151,28 @@ fn sound_comes_off_a_part() {
     let mut p = project();
     let id = p.parts[1].id;
     p.set_speed(id, 2.0);
-    let s = p.detach_sound(id).unwrap();
+    let s = p.detach_sound(id, &[], None).unwrap();
     let m = p.music.iter().find(|m| m.id == s).unwrap();
     assert_eq!((m.at, m.secs, m.speed, m.most()), (10.0, 3.0, 2.0, 3.0));
-    assert_eq!(p.parts[1].volume, 0.0);
-    assert!(p.detach_sound(id).is_none(), "nothing left to take off");
+    assert!(!p.parts[1].has_sound(0));
+    assert!(p.detach_sound(id, &[], None).is_none(), "nothing left to take off");
+}
+
+#[test]
+fn each_sound_track_comes_off_as_its_own_piece() {
+    let names = ["Game", "Voice", "Mic"].map(str::to_owned);
+    let mut p = project();
+    let id = p.parts[0].id;
+    p.any_mut(id).unwrap().set_sound(1, Some(0.5));
+    // One of them alone: the others stay with the picture.
+    let voice = p.detach_sound(id, &names, Some(1)).unwrap();
+    assert_eq!((p.parts[0].sound(0), p.parts[0].sound(1), p.parts[0].sound(2)), (Some(1.0), None, Some(1.0)));
+    let m = p.music.iter().find(|m| m.id == voice).unwrap();
+    assert_eq!((m.name.as_str(), m.volume, p.sounds_of(&m.sounds)), ("Voice", 0.5, vec![(0, 0.0), (2, 0.0)]));
+    // Then the rest; nothing comes off twice.
+    p.detach_sound(id, &names, None).unwrap();
+    assert_eq!(p.music.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["Voice", "Game", "Mic"]);
+    assert!(!p.parts[0].has_sound(3) && p.detach_sound(id, &names, None).is_none());
 }
 
 #[test]
@@ -246,8 +263,8 @@ fn parts_go_up_to_other_tracks_and_back() {
     let mut p = project();
     p.parts[0].set_sound(1, None);
     p.set_track(0, 0.5);
-    assert_eq!((p.parts[0].sound(1), p.sounds_of(&p.parts[0])), (None, vec![(0, 0.5), (1, 0.0)]));
-    assert_eq!(p.sounds_of(&p.parts[1]), vec![(0, 0.5)]);
+    assert_eq!((p.parts[0].sound(1), p.sounds_of(&p.parts[0].sounds)), (None, vec![(0, 0.5), (1, 0.0)]));
+    assert_eq!(p.sounds_of(&p.parts[1].sounds), vec![(0, 0.5)]);
 }
 
 /// All text styles and fonts as one picture: `REWARP_TITLES=<png>`.
@@ -318,7 +335,7 @@ fn editor_renders() {
         p.edges = edges;
         if name == "turned" {
             (p.parts[0].turn, p.parts[0].zoom, p.parts[0].pos) = (20.0, 0.6, (0.6, 0.5));
-            p.detach_sound(p.parts[0].id).unwrap();
+            p.detach_sound(p.parts[0].id, &[], None).unwrap();
         } else {
             p.parts[0].reset_picture();
         }

@@ -26,13 +26,49 @@ const SOUND_AHEAD: f64 = 0.18;
 const PREPARE: f64 = 1.5;
 const BYTES_PER_SEC: f64 = 48_000.0 * 4.0;
 
-/// One run of playback; a new one starts with every play, jump or edit.
+/// The clock may be this far from the sound before it jumps there.
+const FAR: f64 = 0.08;
+
+/// The sound device tells its position in steps of about 10 ms. Followed as it
+/// is, pictures and playhead stutter; this runs evenly and is only pulled
+/// gently towards what is heard.
+#[derive(Clone, Copy)]
+struct Clock {
+    seen: Instant,
+    at: f64,
+}
+
+impl Clock {
+    /// The time now, when `heard` is what the device says.
+    fn tick(&mut self, now: Instant, heard: f64) -> f64 {
+        let passed = now.saturating_duration_since(self.seen).as_secs_f64();
+        let even = self.at + passed;
+        let off = heard - even;
+        self.at = if off.abs() > FAR {
+            heard
+        } else {
+            // About a fifth of a second to catch up; never backwards.
+            (even + off * (passed * 5.0).min(1.0)).max(self.at)
+        };
+        self.seen = now;
+        self.at
+    }
+}
+
+/// Paused, the next run is made ready once nothing changed for this long.
+const REST: Duration = Duration::from_millis(120);
+
+/// One run of playback; a new one is made with every jump, edit and pause. It
+/// is set up while still paused, so that playing starts at once.
 #[derive(Clone)]
 struct Run {
     no: u64,
     from: f64,
     project: Arc<Project>,
     size: (u32, u32),
+    made: Instant,
+    /// Playing, not just made ready.
+    go: bool,
     /// When the sound thread began pushing; `None` until then.
     began: Option<Instant>,
     /// The first picture is there, the sound may start.
@@ -64,7 +100,8 @@ struct State {
     out: Vec<Shot>,
     /// Played to the end.
     ended: bool,
-    pos: f64,
+    /// Runs since the sound of this run is heard.
+    clock: Option<Clock>,
 }
 
 struct Shared {
@@ -76,26 +113,59 @@ struct Shared {
 }
 
 impl Shared {
-    /// Time on the timeline being heard.
-    fn clock(&self, run: &Run) -> Option<f64> {
+    /// How much of the run was heard, as the sound device tells it.
+    fn heard(&self, run: &Run) -> Option<f64> {
         let began = run.began?.elapsed().as_secs_f64();
         let heard = self.sound.played_bytes() as f64 / BYTES_PER_SEC;
         // No sound device: go by the wall clock.
-        let t = if heard <= 0.0 && began > 0.8 { began - 0.1 } else { heard };
-        Some((run.from + t).min(run.project.total()))
+        Some(if heard <= 0.0 && began > 0.8 { began - 0.1 } else { heard })
     }
 
-    /// Waits for a run other than `seen`; `None` = quit.
+    /// Time on the timeline now. The start of the run until it is heard.
+    fn clock(&self, run: &Run) -> f64 {
+        let heard = self.heard(run).unwrap_or(0.0);
+        let Ok(mut g) = self.st.lock() else { return run.from };
+        if heard <= 0.0 || g.run.as_ref().is_none_or(|r| r.no != run.no) {
+            return run.from;
+        }
+        let now = Instant::now();
+        let t = g.clock.get_or_insert(Clock { seen: now, at: heard }).tick(now, heard);
+        (run.from + t).min(run.project.total())
+    }
+
+    /// Waits for a run other than `seen` that plays, or that rests long enough
+    /// to be made ready; `None` = quit.
     fn next_run(&self, seen: u64) -> Option<Run> {
         let mut g = self.st.lock().ok()?;
         loop {
             if self.quit.load(Ordering::Acquire) {
                 return None;
             }
-            match &g.run {
-                Some(r) if r.no != seen => return Some(r.clone()),
-                _ => g = self.wake.wait(g).ok()?,
+            let left = match g.run.as_ref().filter(|r| r.no != seen) {
+                Some(r) if r.go || r.made.elapsed() >= REST => return Some(r.clone()),
+                Some(r) => Some(REST.saturating_sub(r.made.elapsed())),
+                None => None,
+            };
+            g = match left {
+                Some(left) => self.wake.wait_timeout(g, left).ok()?.0,
+                None => self.wake.wait(g).ok()?,
+            };
+        }
+    }
+
+    /// Waits until run `no` plays. False when another one took its place.
+    fn goes(&self, no: u64) -> bool {
+        let Ok(mut g) = self.st.lock() else { return false };
+        loop {
+            match g.run.as_ref().filter(|r| r.no == no) {
+                Some(r) if r.go => return true,
+                Some(_) if !self.quit.load(Ordering::Acquire) => {}
+                _ => return false,
             }
+            g = match self.wake.wait(g) {
+                Ok(g) => g,
+                Err(_) => return false,
+            };
         }
     }
 
@@ -182,6 +252,15 @@ impl Preview {
             self.pos = 0.0;
         }
         self.playing = true;
+        if let Ok(mut g) = self.s.st.lock() {
+            if let Some(r) = g.run.as_mut().filter(|r| !r.go && r.from == self.pos) {
+                r.go = true;
+                g.out.clear();
+                drop(g);
+                self.s.wake.notify_all();
+                return;
+            }
+        }
         self.restart();
     }
 
@@ -203,9 +282,11 @@ impl Preview {
             g.runs += 1;
             g.ended = false;
             g.out.clear();
-            g.pos = self.pos;
+            g.clock = None;
             let no = g.runs;
-            g.run = self.playing.then(|| Run { no, from: self.pos, project: self.project.clone(), size: self.size, began: None, picture: false });
+            // From the end it plays from the start again.
+            let from = if self.playing || self.pos < self.project.total() - 0.05 { self.pos } else { 0.0 };
+            g.run = Some(Run { no, from, project: self.project.clone(), size: self.size, made: Instant::now(), go: self.playing, began: None, picture: false });
             self.s.sound.flush();
         }
         self.s.wake.notify_all();
@@ -263,11 +344,15 @@ impl Preview {
             }
             return out;
         }
-        let (out, pos, ended) = {
+        let (out, run, ended) = {
             let Ok(mut g) = self.s.st.lock() else { return Vec::new() };
-            (std::mem::take(&mut g.out), g.pos, g.ended)
+            (std::mem::take(&mut g.out), g.run.clone(), g.ended)
         };
-        self.pos = pos;
+        // Asked for now, not when the last picture came: the playhead moves
+        // evenly at any refresh rate.
+        if let Some(run) = run {
+            self.pos = self.s.clock(&run);
+        }
         if ended {
             self.pos = self.project.total();
             self.playing = false;
@@ -298,6 +383,9 @@ fn sound_loop(s: &Shared) {
         let mut mixer = Mixer::new(run.project.clone(), run.from);
         // Ready to go before the clock starts.
         let mut first = mixer.read(960);
+        if !s.goes(seen) {
+            continue;
+        }
         let asked = Instant::now();
         while s.still(seen).is_some_and(|r| !r.picture) && asked.elapsed() < Duration::from_millis(600) {
             thread::sleep(Duration::from_millis(2));
@@ -311,7 +399,7 @@ fn sound_loop(s: &Shared) {
             }) else {
                 break;
             };
-            let heard = s.clock(&now).unwrap_or(run.from) - run.from;
+            let heard = s.heard(&now).unwrap_or(0.0);
             if sent - heard >= SOUND_AHEAD {
                 thread::sleep(Duration::from_millis(5));
                 continue;
@@ -354,21 +442,29 @@ fn step(speed: f32) -> f64 {
     if speed > 1.0 { f64::from(speed) / 60.0 * 0.75 } else { 0.0 }
 }
 
-/// The tracks above at `t`: reels are set up a little early and let go when
+/// Reels for the tracks above at `t`: set up a little early and let go when
 /// their part is over.
-fn play_above(s: &Shared, run: &Run, size: (u32, u32), t: f64, reels: &mut Vec<(u64, Reel)>) {
+fn set_up_above(run: &Run, t: f64, reels: &mut Vec<(u64, Reel)>) {
     let p = &run.project;
     reels.retain(|(id, _)| p.layer(*id).is_some_and(|l| t < l.end()));
     for l in p.layers.iter().filter(|l| !p.media[l.part.media].still && t > l.at - PREPARE && t < l.end()) {
-        let src = l.part.source_at((t - l.at).max(0.0));
-        let k = reels.iter().position(|r| r.0 == l.part.id).unwrap_or_else(|| {
+        if reels.iter().all(|r| r.0 != l.part.id) {
             let reel = Reel::new();
-            reel.start(Path::new(&p.media[l.part.media].path), src, step(l.part.speed), size);
+            let from = l.part.source_at((t - l.at).max(0.0));
+            reel.start(Path::new(&p.media[l.part.media].path), from, step(l.part.speed), run.size);
             reels.push((l.part.id, reel));
-            reels.len() - 1
-        });
+        }
+    }
+}
+
+/// Hands out the pictures of the tracks above that are due at `t`.
+fn play_above(s: &Shared, run: &Run, t: f64, reels: &mut Vec<(u64, Reel)>) {
+    let p = &run.project;
+    set_up_above(run, t, reels);
+    for (id, reel) in reels.iter() {
+        let Some(l) = p.layer(*id) else { continue };
         if t >= l.at {
-            if let Some(img) = reels[k].1.due(src + 0.002) {
+            if let Some(img) = reel.due(l.part.source_at(t - l.at) + 0.002) {
                 s.show(run.no, Shot { slot: l.part.id, media: l.part.media, img: finished(img, &l.part.look) });
             }
         }
@@ -386,9 +482,20 @@ fn picture_loop(s: &Shared) {
         let total = p.total();
         let mut shown = false;
         let mut above: Vec<(u64, Reel)> = Vec::new();
+        if !run.go {
+            if let Some((i, at)) = p.part_at(run.from).filter(|(i, _)| !p.media[p.parts[*i].media].still) {
+                let part = &p.parts[i];
+                slots[on].reel.start(Path::new(&p.media[part.media].path), part.source_at(run.from - at), step(part.speed), run.size);
+                slots[on].part = Some(part.id);
+            }
+            set_up_above(&run, run.from, &mut above);
+            if !s.goes(seen) {
+                continue;
+            }
+        }
         while let Some(now) = s.still(seen) {
-            let t = s.clock(&now).unwrap_or(run.from);
-            play_above(s, &run, now.size, t, &mut above);
+            let t = s.clock(&now);
+            play_above(s, &run, t, &mut above);
             // Nothing, or a picture that just stays, on the main track.
             let Some((i, at)) = p.part_at(t).filter(|(i, _)| !p.media[p.parts[*i].media].still) else {
                 shown = true;
@@ -453,11 +560,102 @@ fn keep_time(s: &Shared, no: u64, t: f64, total: f64, shown: bool) -> bool {
     let Ok(mut g) = s.st.lock() else { return false };
     let Some(r) = g.run.as_mut().filter(|r| r.no == no) else { return true };
     r.picture |= shown;
-    g.pos = t;
     if t >= total - 0.004 {
         g.ended = true;
         s.ctx.request_repaint();
         return false;
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_clock_runs_evenly_over_a_stepping_device() {
+        let start = Instant::now();
+        let mut c = Clock { seen: start, at: 0.0 };
+        let (mut last, mut worst) = (0.0, 0.0_f64);
+        for i in 1..600 {
+            let t = f64::from(i) * 0.006;
+            // Told in steps of 10 ms.
+            let at = c.tick(start + Duration::from_secs_f64(t), (t * 100.0).floor() / 100.0);
+            worst = worst.max((at - last - 0.006).abs());
+            last = at;
+        }
+        assert!(worst < 0.001 && (last - 3.594).abs() < 0.012, "{worst} {last}");
+        // A real gap is not smoothed over.
+        assert!((c.tick(start + Duration::from_secs_f64(3.6), 1.0) - 1.0).abs() < 1e-9);
+    }
+}
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+    use crate::editor::Media;
+
+    /// How evenly the preview plays a real clip:
+    /// `REWARP_TEST_CLIP=<mp4> cargo test --release --lib preview_bench -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn preview_bench() {
+        let Ok(path) = std::env::var("REWARP_TEST_CLIP") else { return };
+        let of = crate::remuxer::probe_mp4_metadata(Path::new(&path)).expect("clip");
+        let secs = f64::from(of.duration_secs);
+        let media = Media { path, name: String::new(), secs, width: of.width, height: of.height, fps: of.fps, still: false };
+        let mut p = Preview::open(Arc::new(Project::new(media)), (1440, 810), egui::Context::default());
+        p.set_gain(0.0);
+        thread::sleep(Duration::from_millis(700));
+        let asked = Instant::now();
+        p.play();
+        let mut started = None;
+        let (mut frames, mut moves) = (Vec::new(), Vec::new());
+        let (mut last, mut pos) = (None::<Instant>, (Instant::now(), 0.0));
+        while asked.elapsed() < Duration::from_secs(9) {
+            let news = !p.update().is_empty();
+            if started.is_none() && p.pos() > 0.0 {
+                started = Some(asked.elapsed());
+            }
+            if news {
+                match last {
+                    Some(l) => frames.push(l.elapsed().as_secs_f64() * 1000.0),
+                    None => println!("first picture after {:?}", asked.elapsed()),
+                }
+                last = Some(Instant::now());
+            }
+            if asked.elapsed() > Duration::from_secs(1) {
+                // The playhead against the wall clock, as drawn at 165 Hz.
+                if pos.1 > 0.0 {
+                    moves.push((p.pos() - pos.1 - pos.0.elapsed().as_secs_f64()) * 1000.0);
+                }
+                pos = (Instant::now(), p.pos());
+            }
+            thread::sleep(Duration::from_millis(6));
+        }
+        let show = |what: &str, v: &mut Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            let at = |q: f64| v[((v.len() - 1) as f64 * q) as usize];
+            println!("{what}: {} times, 1% {:.1}  5% {:.1}  50% {:.1}  95% {:.1}  99% {:.1}  most {:.1} ms", v.len(), at(0.01), at(0.05), at(0.5), at(0.95), at(0.99), at(1.0));
+        };
+        show("between pictures", &mut frames);
+        show("playhead off by", &mut moves);
+        println!("moving after {started:?}");
+        for at in [3.3, 7.7] {
+            p.pause();
+            p.seek(at);
+            thread::sleep(Duration::from_millis(900));
+            p.update();
+            let asked = Instant::now();
+            p.play();
+            let mut picture = None;
+            while p.pos() <= at && asked.elapsed() < Duration::from_secs(2) {
+                if !p.update().is_empty() {
+                    picture.get_or_insert(asked.elapsed());
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            println!("again from {at}: picture after {picture:?}, moving after {:?}", asked.elapsed());
+        }
+    }
 }

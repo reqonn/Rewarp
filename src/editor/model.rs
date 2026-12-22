@@ -196,10 +196,11 @@ impl Project {
         self.all_parts().next().is_none() && self.titles.is_empty() && self.music.is_empty()
     }
 
-    /// The volumes of a part's sound tracks, with those of the whole edit.
-    pub fn sounds_of(&self, p: &Part) -> Vec<(usize, f32)> {
+    /// The volumes of the sound tracks of a part or a sound, with those of the
+    /// whole edit.
+    pub fn sounds_of(&self, sounds: &[(usize, f32)]) -> Vec<(usize, f32)> {
         let mut out = self.tracks.clone();
-        for &(i, v) in &p.sounds {
+        for &(i, v) in sounds {
             let all = self.track(i);
             out.retain(|t| t.0 != i);
             out.push((i, v.max(0.0) * all));

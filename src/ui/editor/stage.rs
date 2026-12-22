@@ -442,7 +442,7 @@ fn picture_box(ui: &mut Ui, e: &mut Editor, back: &Response, canvas: Rect, shape
         }
     }
     let Some(part) = seen.iter().copied().find(|q| Some(q.id) == e.sel) else { return };
-    if e.preview.playing() || e.sound().is_some() {
+    if e.preview.playing() {
         return;
     }
     let f = picture_frame(&p, part, canvas, shape);

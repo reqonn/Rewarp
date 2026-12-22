@@ -125,35 +125,43 @@ impl Project {
         let video = self.all_parts().next().is_some();
         let at = if video { at.clamp(0.0, (self.total() - MIN_LEN).max(0.0)) } else { at.max(0.0) };
         let secs = if video { total.min(self.total() - at).max(MIN_LEN) } else { total };
-        self.music.push(Music { id, path, name, total, at, start: 0.0, secs, volume: 0.5, fade_in: 0.0, fade_out: 0.5, speed: 1.0, of_clip: false });
+        self.music.push(Music { id, path, name, total, at, start: 0.0, secs, volume: 0.5, fade_in: 0.0, fade_out: 0.5, speed: 1.0, of_clip: false, sounds: Vec::new() });
         id
     }
 
-    /// Puts the sound of a part on its own below the video; the part goes
-    /// silent. Returns the id of the sound.
-    pub fn detach_sound(&mut self, part: u64) -> Option<u64> {
-        let p = self.any(part).filter(|p| p.volume > 0.0 && !self.media[p.media].still)?.clone();
-        let at = self.begins(part)?;
-        let id = self.id();
-        let m = &self.media[p.media];
-        self.music.push(Music {
-            id,
-            path: m.path.clone(),
-            name: m.name.clone(),
-            total: m.secs,
-            at,
-            start: p.start,
-            secs: p.len(),
-            volume: p.volume,
-            fade_in: p.fade_in,
-            fade_out: p.fade_out,
-            speed: p.speed,
-            of_clip: true,
-        });
-        if let Some(p) = self.any_mut(part) {
-            p.volume = 0.0;
+    /// Takes the sound off a part: from then on each of its sound tracks is a
+    /// piece of its own below the video, and the part has none. `names`: its
+    /// separate sound tracks, none when it has a single one. `only`: just this
+    /// one of them. Returns the id of the first piece.
+    pub fn detach_sound(&mut self, part: u64, names: &[String], only: Option<usize>) -> Option<u64> {
+        let p = self.any(part).filter(|p| !self.media[p.media].still)?.clone();
+        let (at, m) = (self.begins(part)?, self.media[p.media].clone());
+        let count = names.len().max(1);
+        let mut first = None;
+        for i in (0..count).filter(|i| only.is_none_or(|o| o == *i)) {
+            let Some(own) = p.sound(i) else { continue };
+            let id = self.id();
+            first.get_or_insert(id);
+            self.music.push(Music {
+                id,
+                path: m.path.clone(),
+                name: names.get(i).cloned().unwrap_or_else(|| m.name.clone()),
+                total: m.secs,
+                at,
+                start: p.start,
+                secs: p.len(),
+                volume: p.volume * own,
+                fade_in: p.fade_in,
+                fade_out: p.fade_out,
+                speed: p.speed,
+                of_clip: true,
+                sounds: (0..names.len()).filter(|n| *n != i).map(|n| (n, -1.0)).collect(),
+            });
+            if let Some(p) = self.any_mut(part) {
+                p.set_sound(i, None);
+            }
         }
-        Some(id)
+        first
     }
 
     pub fn set_track(&mut self, i: usize, volume: f32) {

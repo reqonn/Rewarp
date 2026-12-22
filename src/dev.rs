@@ -20,6 +20,7 @@
 //! | `REWARP_DEV_ZOOM`     | `1`                | Keep the zoom notice on screen. |
 //! | `REWARP_DEV_UPDATE`   | `9.0.0`            | Act as if this version was out. |
 //! | `REWARP_DEV_BOOT`    | `C:/x/boot.txt`    | Write how long each step of opening the window took. |
+//! | `REWARP_DEV_FRAMES`   | `C:/x/frames.txt`  | Write when each frame began and how long the one before took. |
 //! | `REWARP_DEV_INPUT`    | `w 500;m 90 40;d;u;k S` | Pointer and keys for this window only, see [`Script`]. |
 //! | `REWARP_DEV_POPOUT`   | `recorder`         | Open a top-bar pop-out: `recorder`, `clips`, `record`, `news` or `compress` (with a clip). |
 
@@ -48,6 +49,20 @@ pub fn boot_mark(step: &str) {
     use std::io::Write;
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let _ = writeln!(f, "{:>7.1} ms  {step}", rewarp::win_ffi::process_age_ms());
+    }
+}
+
+/// Notes when a frame begins and how long the one before took to make, in ms
+/// (`REWARP_DEV_FRAMES`).
+pub fn frame_mark(ctx: &eframe::egui::Context, frame: &eframe::Frame) {
+    use std::io::Write;
+    use std::sync::{Mutex, OnceLock};
+    static OUT: OnceLock<Option<Mutex<std::io::BufWriter<std::fs::File>>>> = OnceLock::new();
+    let out = OUT.get_or_init(|| Some(Mutex::new(std::io::BufWriter::new(std::fs::File::create(var("REWARP_DEV_FRAMES")?).ok()?))));
+    if let Some(Ok(mut f)) = out.as_ref().map(Mutex::lock) {
+        let took = frame.info().cpu_usage.unwrap_or(0.0) * 1000.0;
+        let _ = writeln!(f, "{:.2} {took:.2}", ctx.input(|i| i.time) * 1000.0);
+        let _ = f.flush();
     }
 }
 
