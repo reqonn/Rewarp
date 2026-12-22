@@ -66,7 +66,7 @@ pub(super) enum Button {
 }
 
 /// What is made of the marked part.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Take {
     Photo,
     Video,

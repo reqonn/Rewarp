@@ -153,6 +153,7 @@ pub(super) fn load(id: &str, path_of: impl Fn(i64) -> Option<String>) -> Option<
     let first = d.clip.as_ref().map(|c| c.id);
     d.edit.find_moved(|i, m| path_of(m.clip.or(first.filter(|_| i == 0))?));
     let changed = d.edit.media.first().is_some_and(|m| d.stamp != stamp(&m.path));
+    d.edit.free_stills();
     let (edit, lost) = d.edit.repair()?;
     let note = match (lost, changed) {
         (true, _) => Some("Some clips or music of this edit could not be found"),

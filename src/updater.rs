@@ -405,6 +405,26 @@ fn download(url: &str, folder: &Path, name: &str) -> Result<(), String> {
         .map_err(failed)
 }
 
+/// Fetches a file that has to have this fingerprint. It gets its name only
+/// then.
+pub fn download_checked(url: &str, to: &Path, sha: &str) -> Result<(), String> {
+    let folder = to.parent().ok_or("no folder")?;
+    fs::create_dir_all(folder).map_err(|why| why.to_string())?;
+    let name = to.file_name().unwrap_or_default().to_string_lossy();
+    let part = format!("{name}.{}.part", std::process::id());
+    let unfinished = folder.join(&part);
+    let checked = fetch(url, 900, 3, &["--output", &part], Some(folder)).and_then(|_| {
+        let data = fs::read(&unfinished).map_err(|why| why.to_string())?;
+        let same = sha256(&data)? == sha;
+        if same { Ok(()) } else { Err(format!("{name} is not the file it should be")) }
+    });
+    let done = checked.and_then(|()| fs::rename(&unfinished, to).map_err(|why| why.to_string()));
+    if done.is_err() {
+        let _ = fs::remove_file(&unfinished);
+    }
+    done
+}
+
 fn fetch_checksum_list(url: &str) -> Option<String> {
     if !is_trusted(url) {
         return None;

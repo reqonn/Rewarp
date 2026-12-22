@@ -6,6 +6,7 @@ mod bar;
 mod card;
 mod choice;
 mod filming;
+mod last;
 mod overlay;
 mod popup;
 mod sheet;
@@ -39,6 +40,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::core::{hold, Core, ScreenArea, DESKTOP};
+use super::hotkeys;
 use super::lifecycle::{catching, Claim};
 use super::screenshot::take_screenshot;
 
@@ -138,7 +140,7 @@ fn in_game(core: &Core) -> bool {
 }
 
 fn snip(core: &Core) -> Result<Option<Made>, String> {
-    let mut chosen = (bar::Take::Photo, choice::Shape::Area);
+    let mut chosen = last::chosen();
     loop {
         let secs = match ask(core, chosen)? {
             Asked::Made(made) => return Ok(made),
@@ -183,7 +185,9 @@ fn ask(core: &Core, chosen: (bar::Take, choice::Shape)) -> Result<Asked, String>
     let overlay = overlay::Overlay::new(&frozen, choice, lang, scale_at(at).0)?.in_style(look.bar == SnipBar::Small).starting_with(chosen).with_scales(scales);
     // SAFETY: only asks.
     let front = unsafe { GetForegroundWindow() };
+    let quiet = hotkeys::RawInputPause::begin();
     let taken = overlay::ask(overlay, POINT { x: all.left, y: all.top });
+    drop(quiet);
     // SAFETY: a window that is gone only gives an error. The keyboard goes
     // back to where it was, as to a game.
     let _ = unsafe { SetForegroundWindow(front) };

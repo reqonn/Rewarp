@@ -44,7 +44,7 @@ static ICON: AtomicIsize = AtomicIsize::new(0);
 /// What Explorer broadcasts after it was started again.
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
-fn tray_window() -> Option<HWND> {
+pub(super) fn tray_window() -> Option<HWND> {
     match WINDOW.load(Ordering::Acquire) {
         0 => None,
         hwnd => Some(HWND(hwnd as *mut _)),

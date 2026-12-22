@@ -22,6 +22,8 @@ pub struct Media {
 
 /// A picture can be shown this long.
 pub(super) const STILL_MOST: f64 = 3600.0;
+/// Where in that a new one begins: there is room to both sides.
+pub(super) const STILL_START: f64 = STILL_MOST / 2.0;
 /// How long a picture shows when it is added.
 pub const STILL_SECS: f64 = 5.0;
 

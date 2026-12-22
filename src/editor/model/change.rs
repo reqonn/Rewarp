@@ -23,12 +23,13 @@ impl Project {
     }
 
     pub(super) fn new_part(&mut self, media: Media) -> Part {
-        let end = media.whole();
+        let start = if media.still { STILL_START } else { 0.0 };
+        let end = start + media.whole();
         let media = self.import(media);
         Part {
             id: self.id(),
             media,
-            start: 0.0,
+            start,
             end,
             speed: 1.0,
             volume: 1.0,
@@ -311,6 +312,15 @@ impl Project {
         }
         self.pull(if left { at } else { t }, gone);
         true
+    }
+
+    /// Pictures of older projects begin at 0 and could not be made longer to the
+    /// left.
+    pub fn free_stills(&mut self) {
+        let still: Vec<bool> = self.media.iter().map(|m| m.still).collect();
+        for p in self.all_parts_mut().filter(|p| still.get(p.media) == Some(&true) && p.start < STILL_START / 2.0) {
+            (p.start, p.end) = (p.start + STILL_START, p.end + STILL_START);
+        }
     }
 
     /// Changes how fast a part plays. Titles and music over it stay with the

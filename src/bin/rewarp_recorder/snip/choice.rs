@@ -6,7 +6,7 @@ use windows::Win32::Foundation::{POINT, RECT};
 const DRAWN: i32 = 5;
 
 /// What can be marked with the mouse.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Shape {
     Area,
     Window,

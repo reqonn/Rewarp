@@ -31,6 +31,7 @@ pub mod ring_buffer;
 pub mod canvas;
 pub mod photo;
 pub mod screenshot;
+pub mod read_text;
 pub mod shot_original;
 pub mod shot_small;
 pub mod snip_default;

@@ -200,9 +200,8 @@ impl Overlay {
                 self.frame(marked);
                 self.size(marked);
             } else {
-                // A window: it may fill the screen, so it must stand out by
-                // more than being brighter.
-                self.ready.fill(marked, 0.0, [255; 3], 0.07);
+                // As it is, with everything else darker.
+                self.ready.copy(&self.bright, marked);
                 let edge = self.px(2.0);
                 self.outline(marked, edge, LIME);
             }
@@ -302,6 +301,9 @@ pub(super) fn ask(overlay: Overlay, origin: POINT) -> Result<Answer, String> {
     let shown = show(origin, size);
     SHOWN.store(false, Ordering::Relaxed);
     let overlay = OPEN.take();
+    if let Some(o) = &overlay {
+        super::last::keep((o.take, o.choice.shape()));
+    }
     shown.map_err(|e| format!("The snipping window: {e}"))?;
     Ok(match overlay {
         Some(Overlay { result: Some(area), take, .. }) => Answer::Taken(Taken { area, take }),

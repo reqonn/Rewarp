@@ -3,9 +3,12 @@
 Everything Rewarp records stays on your PC. There is no account, no tracking and
 no statistics, and no clip is ever uploaded.
 
-Rewarp goes online for one thing: while its window is open, it asks GitHub
+Rewarp goes online for two things. While its window is open, it asks GitHub
 whether there is a new version, and it downloads that version when you choose to
-install it. As with every website, GitHub sees your IP address then. See
+install it. And the first time you use Copy text, it downloads the free PaddleOCR
+models (about 90 MB) from [Hugging Face](https://huggingface.co/privacy) once.
+Reading text then happens on your PC; your screen is never sent anywhere. As with
+every website, both see your IP address then. See
 [GitHub's privacy statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement).
 
 Unless you turn off "Show activity on Discord", Rewarp tells the Discord app on your PC

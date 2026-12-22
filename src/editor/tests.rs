@@ -481,3 +481,25 @@ fn a_drawing_lies_over_the_video_and_is_clear_elsewhere() {
     let shown = look(&project, 2.0);
     assert!(near(shown.get_pixel(80, 90).0, [243, 115, 115]) && near(shown.get_pixel(200, 90).0, [230; 3]));
 }
+
+#[test]
+fn a_picture_can_be_pulled_to_both_sides() {
+    let picture = || Media::picture("a.png".into(), "a".into(), 320, 180);
+    let mut p = Project::new(Media { secs: 60.0, still: false, ..picture() });
+    let id = p.add_layer(Media { path: "b.png".into(), ..picture() }, 20.0, 1);
+    let shown = |p: &Project| p.layers.iter().find(|l| l.part.id == id).map(|l| (l.at, l.end())).unwrap();
+    let start = p.any(id).unwrap().start;
+    p.set_edge(id, true, start - 8.0);
+    assert_eq!(shown(&p), (12.0, 25.0), "longer to the left");
+    p.set_edge(id, true, start + 3.0);
+    assert_eq!(shown(&p), (23.0, 25.0), "and shorter");
+    p.set_edge(id, false, start + 30.0);
+    assert_eq!(shown(&p), (23.0, 50.0));
+    // One from an older project.
+    let old = p.any_mut(id).unwrap();
+    (old.start, old.end) = (0.0, 5.0);
+    p.free_stills();
+    p.free_stills();
+    let part = p.any(id).unwrap();
+    assert!(part.start > 100.0 && (part.len() - 5.0).abs() < 1e-9);
+}

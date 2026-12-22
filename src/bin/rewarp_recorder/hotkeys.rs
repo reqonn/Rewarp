@@ -62,6 +62,31 @@ pub(super) unsafe fn register_raw_keyboard_input(hwnd: HWND) {
     let _ = RegisterRawInputDevices(&[keyboards], std::mem::size_of::<RAWINPUTDEVICE>() as u32);
 }
 
+/// Windows calls no keyboard hook of a program that reads raw input while its
+/// own window has the keyboard. So this stops while our screenshot bar is open,
+/// or a second Win+Shift+S there would open the tool of Windows.
+pub(super) struct RawInputPause;
+
+impl RawInputPause {
+    pub(super) fn begin() -> Self {
+        let off = RAWINPUTDEVICE { usUsagePage: 0x01, usUsage: 0x06, dwFlags: RIDEV_REMOVE, hwndTarget: HWND::default() };
+        // SAFETY: one device of the size told.
+        if let Err(e) = unsafe { RegisterRawInputDevices(&[off], std::mem::size_of::<RAWINPUTDEVICE>() as u32) } {
+            rewarp::log::warn("hotkeys", &format!("raw input goes on: {e}"));
+        }
+        Self
+    }
+}
+
+impl Drop for RawInputPause {
+    fn drop(&mut self) {
+        if let Some(hwnd) = tray::tray_window() {
+            // SAFETY: the window lives as long as the recorder.
+            unsafe { register_raw_keyboard_input(hwnd) };
+        }
+    }
+}
+
 pub(super) unsafe fn unregister_all_hotkeys(hwnd: HWND) {
     for action in actions() {
         let _ = UnregisterHotKey(hwnd, id(action));
