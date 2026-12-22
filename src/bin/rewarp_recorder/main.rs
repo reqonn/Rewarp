@@ -25,6 +25,7 @@ mod snip;
 mod testing;
 mod tray;
 mod upkeep;
+mod win_shift_s;
 mod window;
 
 // Many modules begin with `use super::*`, so what they share is imported here.

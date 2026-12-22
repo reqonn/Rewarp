@@ -30,8 +30,8 @@ impl Chime {
         match self {
             // A soft two-note ding, rising.
             Self::Clip => const { &[note(0.0, 0.16, 784.0, 0.55), note(0.07, 0.26, 1174.7, 0.6)] },
-            // Two very short taps, like a shutter.
-            Self::Screenshot => const { &[note(0.0, 0.045, 1568.0, 0.4), note(0.075, 0.07, 1174.7, 0.45)] },
+            // No tones: see `render_shutter`.
+            Self::Screenshot => &[],
             // One light high pip.
             Self::Bookmark => const { &[note(0.0, 0.12, 1318.5, 0.45)] },
             // A warm two-note rise; stopped: the same, falling.
@@ -92,10 +92,56 @@ pub fn preview_sound(sound: UiSound, volume_pct: u32) {
 fn play_at(chime: Chime, volume_pct: u32) {
     static MADE: [OnceLock<Vec<[f32; 2]>>; 8] = [const { OnceLock::new() }; 8];
     if volume_pct > 0 {
-        let sound = MADE[chime as usize].get_or_init(|| render_notes(chime.notes()));
+        let sound = MADE[chime as usize].get_or_init(|| match chime {
+            Chime::Screenshot => render_shutter(),
+            _ => render_notes(chime.notes()),
+        });
         // Loudness is heard roughly by the square of the gain.
         crate::audio_out::play(sound, (volume_pct as f32 / 100.0).powi(2));
     }
+}
+
+/// A camera shutter: it opens and closes, two short soft clicks. Each is a
+/// little noise over a low knock, gone after some hundredths of a second.
+fn render_shutter() -> Vec<[f32; 2]> {
+    const SR: f32 = 48_000.0;
+    // Start, how fast the noise and the knock fade, pitch of the knock, gains.
+    const CLICKS: [[f32; 6]; 2] =
+        [[0.0, 0.0045, 0.010, 240.0, 0.85, 0.30], [0.062, 0.0080, 0.014, 170.0, 1.0, 0.38]];
+    const SECS: f32 = 0.15;
+    // The same noise every time.
+    let mut seed = 0x2F6E_2B1u32;
+    let mut noise = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as f32 / u32::MAX as f32 * 2.0 - 1.0
+    };
+    let pass = |hz: f32| 1.0 - (-TAU * hz / SR).exp();
+    let (high, low) = (pass(5_200.0), pass(1_100.0));
+    let (mut bright, mut brighter, mut dark) = (0.0_f32, 0.0_f32, 0.0_f32);
+    let frames = (SECS * SR) as usize;
+    (0..frames)
+        .map(|i| {
+            let hiss = noise();
+            let (mut air, mut knock) = (0.0, 0.0);
+            for [start, air_fades, knock_fades, hz, air_gain, knock_gain] in CLICKS {
+                let t = i as f32 / SR - start;
+                if t >= 0.0 {
+                    // Half a millisecond to begin, so it does not crackle.
+                    let begin = (t / 0.0005).min(1.0);
+                    air += hiss * begin * (-t / air_fades).exp() * air_gain;
+                    knock += (TAU * hz * t).sin() * begin * (-t / knock_fades).exp() * knock_gain;
+                }
+            }
+            // What lies between the two: neither rumble nor sizzle.
+            bright += high * (air - bright);
+            brighter += high * (bright - brighter);
+            dark += low * (brighter - dark);
+            let end = ((frames - i) as f32 / (0.01 * SR)).min(1.0);
+            [((brighter - dark * 0.8) * 0.34 + knock * 0.22) * end; 2]
+        })
+        .collect()
 }
 
 /// One tone: `len` seconds long, `start` seconds in.
@@ -145,3 +191,21 @@ fn render_notes(notes: &[Note]) -> Vec<[f32; 2]> {
         .collect()
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_shutter_is_two_soft_clicks() {
+        let sound = render_shutter();
+        let loudest = |from: f32, to: f32| {
+            let at = |secs: f32| (secs * 48_000.0) as usize;
+            sound[at(from)..at(to)].iter().fold(0.0_f32, |m, s| m.max(s[0].abs()))
+        };
+        let (open, between, close) = (loudest(0.0, 0.02), loudest(0.045, 0.06), loudest(0.062, 0.085));
+        assert!((0.05..0.25).contains(&open) && (0.05..0.25).contains(&close), "{open} {close}");
+        assert!(between < open * 0.15, "{between}");
+        assert!(sound[0][0].abs() < 0.01 && loudest(0.148, 0.15) < 0.002);
+    }
+}

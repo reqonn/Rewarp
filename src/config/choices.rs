@@ -84,6 +84,7 @@ choices! {
         Bookmark = "Add bookmark",
         Microphone = "Mute microphone",
         Screenshot = "Take screenshot",
+        QuickScreenshot = "Quick screenshot",
         PushToTalk = "Push to talk key",
     }
 }

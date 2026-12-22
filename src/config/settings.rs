@@ -133,6 +133,7 @@ group! {
         bookmark: String = "F9".to_owned(),
         record: String = "F10".to_owned(),
         screenshot: String = "F7".to_owned(),
+        quick_screenshot: String = "Ctrl+F7".to_owned(),
         mic: String = "Ctrl+M".to_owned(),
         replay: String = NO_HOTKEY.to_owned(),
         talk: String = NO_HOTKEY.to_owned(),
@@ -150,6 +151,7 @@ impl std::ops::Index<Hotkey> for Hotkeys {
             Hotkey::Bookmark => &self.bookmark,
             Hotkey::Microphone => &self.mic,
             Hotkey::Screenshot => &self.screenshot,
+            Hotkey::QuickScreenshot => &self.quick_screenshot,
             Hotkey::PushToTalk => &self.talk,
         }
     }
@@ -164,6 +166,7 @@ impl Hotkeys {
             Hotkey::Bookmark => &mut self.bookmark,
             Hotkey::Microphone => &mut self.mic,
             Hotkey::Screenshot => &mut self.screenshot,
+            Hotkey::QuickScreenshot => &mut self.quick_screenshot,
             Hotkey::PushToTalk => &mut self.talk,
         };
         *place = keys;
@@ -250,6 +253,8 @@ group! {
         /// Sounds the user has turned off one by one.
         sounds_off: Vec<UiSound> = Vec::new(),
         screenshot_card: ScreenshotCard = ScreenshotCard::Picture,
+        /// Win+Shift+S is for us.
+        replace_snipping_tool: bool = false,
         discord: bool = true,
         discord_id: String = DEFAULT_DISCORD_APP_ID.to_owned(),
     }

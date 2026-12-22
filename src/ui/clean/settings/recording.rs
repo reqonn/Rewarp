@@ -441,7 +441,13 @@ pub(super) fn hotkeys(ui: &mut Ui, state: &mut RewarpUiState) {
 
 pub(super) fn screenshots(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "Screenshots", |ui| {
-        row(ui, "Preview in the corner", tr_ui("Shows what you took. Always small in a game."), |ui| {
+        row(ui, "Use for Win + Shift + S", tr_ui("Opens Rewarp instead of the Windows tool."), |ui| {
+            if ui.add(Toggle::new(&mut state.snapshot.config.app.replace_snipping_tool, color::ACCENT_DEFAULT)).changed() {
+                commit(state, now);
+            }
+        });
+        divider(ui);
+        row(ui, "Preview in the corner", tr_ui("Shows what you took."), |ui| {
             let options = ScreenshotCard::ALL.map(|c| (c, c.label()));
             if let Some(chosen) = kit::segmented(ui, "screenshot_card", &options, state.snapshot.config.app.screenshot_card) {
                 state.snapshot.config.app.screenshot_card = chosen;
@@ -459,7 +465,8 @@ pub(super) fn hotkey_row(ui: &mut Ui, state: &mut RewarpUiState, target: Hotkey)
         Hotkey::Record => "Records until you press it again.",
         Hotkey::Bookmark => "Marks a moment to find it later.",
         Hotkey::Microphone => "Only in Rewarp, not in your game or chat.",
-        Hotkey::Screenshot => "Pick any part of the screen. In a game it takes the whole picture.",
+        Hotkey::Screenshot => "Pick what to take, or record it.",
+        Hotkey::QuickScreenshot => "Takes the whole game or screen right away.",
         Hotkey::PushToTalk => "Until you pick a key, the microphone stays on.",
     };
     let combo = state.snapshot.config.keys[target].clone();

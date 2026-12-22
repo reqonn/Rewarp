@@ -1,7 +1,6 @@
 //! The screenshot key outside a game: the screen stands still and an area, a
 //! window or everything is chosen. It is copied and saved, and a card in the
-//! corner says so. In a game the key takes the picture at once, because the
-//! frozen screen would interrupt it.
+//! corner says so. The quick key takes everything at once.
 
 mod bar;
 mod card;
@@ -32,7 +31,7 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
-    GetWindowLongW, IsIconic, IsWindowVisible, PeekMessageW, GWL_EXSTYLE, MSG, PM_REMOVE, WM_QUIT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    GetWindowLongW, IsIconic, IsWindowVisible, PeekMessageW, SetForegroundWindow, GWL_EXSTYLE, MSG, PM_REMOVE, WM_QUIT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
     SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WS_EX_TRANSPARENT,
 };
 
@@ -42,10 +41,8 @@ use super::screenshot::take_screenshot;
 
 /// What the screenshot key does. Returns at once.
 pub(super) fn screenshot_key(core: &Core) {
-    if in_game(core) {
-        card::close();
-        drop(take_screenshot(core, show_briefly));
-        return;
+    if has_screen_to_itself() {
+        return quick_screenshot(core);
     }
     static OPEN: AtomicBool = AtomicBool::new(false);
     // The key again while the screen stands still.
@@ -75,9 +72,9 @@ pub(super) fn screenshot_key(core: &Core) {
     }
 }
 
-/// A screenshot in a game: copied like any other, and shown small and only for
-/// a moment. The card never takes the keyboard or the mouse from the game.
-fn show_briefly(core: &Core, picture: RawFrame, path: PathBuf) {
+/// After a quick screenshot: copied like any other. In a game the card is small
+/// and only there for a moment. It never takes the keyboard or the mouse.
+fn show_after(core: &Core, picture: RawFrame, path: PathBuf) {
     let (lang, look) = {
         let c = hold(core);
         (c.config.app.language, c.config.app.screenshot_card)
@@ -91,8 +88,10 @@ fn show_briefly(core: &Core, picture: RawFrame, path: PathBuf) {
     // SAFETY: the out parameter outlives the call.
     let _ = unsafe { GetCursorPos(&mut at) };
     let (scale, room) = scale_at(at);
-    match card::Card::new(ScreenshotCard::Minimal, picture, path, copied, lang, scale) {
-        Ok(Some(card)) => card::show(card.brief(), room),
+    let playing = in_game(core);
+    let look = if playing { ScreenshotCard::Minimal } else { look };
+    match card::Card::new(look, picture, path, copied, lang, scale) {
+        Ok(Some(card)) => card::show(if playing { card.brief() } else { card }, room),
         Ok(None) => {}
         Err(e) => rewarp::log::warn("screenshot", &format!("no card: {e}")),
     }
@@ -110,13 +109,19 @@ enum Made {
     Film { area: ScreenArea, frame: RECT, room: RECT, scale: f32 },
 }
 
+/// Takes the whole game or screen without a question.
+pub(super) fn quick_screenshot(core: &Core) {
+    card::close();
+    drop(take_screenshot(core, show_after));
+}
+
 /// Whether the game is what the user is looking at.
 fn in_game(core: &Core) -> bool {
     // SAFETY: only asks.
     let front = unsafe { GetForegroundWindow() }.0 as isize;
     let c = hold(core);
     let game = c.active_hwnd.filter(|_| c.recorded_game().is_some());
-    game == Some(front) || has_screen_to_itself()
+    game == Some(front)
 }
 
 fn snip(core: &Core) -> Result<Option<Made>, String> {
@@ -138,7 +143,13 @@ fn snip(core: &Core) -> Result<Option<Made>, String> {
         choice.set_shape(choice::Shape::Window);
     }
     let overlay = overlay::Overlay::new(&frozen, choice, lang, scale_at(at).0)?;
-    let Some(taken) = overlay::ask(overlay, POINT { x: all.left, y: all.top })? else { return Ok(None) };
+    // SAFETY: only asks.
+    let front = unsafe { GetForegroundWindow() };
+    let taken = overlay::ask(overlay, POINT { x: all.left, y: all.top });
+    // SAFETY: a window that is gone only gives an error. The keyboard goes
+    // back to where it was, as to a game.
+    let _ = unsafe { SetForegroundWindow(front) };
+    let Some(taken) = taken? else { return Ok(None) };
     WINDOWS_LAST.store(taken.shape == choice::Shape::Window, Ordering::Relaxed);
     let area = taken.area;
     if taken.video {

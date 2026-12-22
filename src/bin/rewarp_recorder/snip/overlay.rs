@@ -16,10 +16,10 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, ReleaseCapture, SetCapture, VK_ESCAPE, VK_RETURN,
+    GetAsyncKeyState, ReleaseCapture, SendInput, SetCapture, INPUT, INPUT_MOUSE, VK_ESCAPE, VK_RETURN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
+    ClipCursor, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
     GetMessageW, LoadCursorW, PostQuitMessage, RegisterClassW, SetCursor, SetForegroundWindow, SetLayeredWindowAttributes, SetTimer,
     SetWindowDisplayAffinity, ShowWindow, IDC_ARROW, IDC_CROSS, LWA_ALPHA, MSG, SW_SHOW, SW_SHOWNOACTIVATE, WA_INACTIVE,
     WDA_EXCLUDEFROMCAPTURE, WM_ACTIVATE, WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_KEYDOWN,
@@ -230,6 +230,12 @@ fn show(origin: POINT, size: RECT) -> windows::core::Result<()> {
         // Tests keep away from what the user is doing.
         let _ = ShowWindow(hwnd, if cfg!(test) { SW_SHOWNOACTIVATE } else { SW_SHOW });
         if !cfg!(test) {
+            // A game may hold the mouse in its window.
+            let _ = ClipCursor(None);
+            // Windows lets a program come to the front that has just made
+            // an input, here a mouse that does not move.
+            let still = INPUT { r#type: INPUT_MOUSE, ..Default::default() };
+            SendInput(&[still], size_of::<INPUT>() as i32);
             let _ = SetForegroundWindow(hwnd);
         }
         SetTimer(hwnd, 1, 15, None);

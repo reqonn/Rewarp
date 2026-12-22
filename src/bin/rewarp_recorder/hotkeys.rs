@@ -38,6 +38,10 @@ fn modifiers(is_down: impl Fn(u16) -> bool) -> u32 {
     MODIFIERS.iter().filter(|(_, keys)| keys.iter().any(|k| is_down(k.0))).map(|(bit, _)| bit).sum()
 }
 
+pub(super) fn held_modifiers() -> u32 {
+    modifiers(key_is_down)
+}
+
 fn key_is_down(vk: u16) -> bool {
     unsafe { GetAsyncKeyState(i32::from(vk)) < 0 }
 }
@@ -71,6 +75,8 @@ pub(super) unsafe fn register_all_hotkeys(hwnd: HWND, cfg: &AppConfig) {
     PTT_MODS.store(talk.map_or(0, |(mods, _)| mods), Ordering::Relaxed);
     // Without a key the microphone stays open rather than silent for good.
     rewarp::mic_fx::set_gate_open(talk.is_none());
+
+    win_shift_s::set(cfg.app.replace_snipping_tool);
 
     let mut in_use = Vec::new();
     let mut taken = Vec::new();
@@ -145,7 +151,7 @@ pub(super) fn hotkey_message(id: i32) {
 /// the time of the press (`time`, ms since Windows started), which tells them apart from a second press even when this thread was
 /// held up in between. The action runs on its own thread: the message loop must
 /// never wait, or keys get lost.
-fn pressed(action: Hotkey, time: u32) {
+pub(super) fn pressed(action: Hotkey, time: u32) {
     static LAST: Mutex<[Option<u32>; Hotkey::ALL.len()]> = Mutex::new([None; Hotkey::ALL.len()]);
     if let Ok(mut last) = LAST.lock() {
         let last = &mut last[action as usize];
@@ -190,6 +196,7 @@ fn run(action: Hotkey, core: &'static Arc<Mutex<DaemonCore>>, at: i64) {
         Hotkey::Record => drop(toggle_recording(core)),
         // Runs on its own worker; the result lands in recent_events.
         Hotkey::Screenshot => snip::screenshot_key(core),
+        Hotkey::QuickScreenshot => snip::quick_screenshot(core),
         Hotkey::Replay => {
             with_core(&|g| g.set_replay(!g.config.replay.on));
             play(Chime::Clip);
@@ -322,6 +329,7 @@ mod tests {
             &mut cfg.keys.record,
             &mut cfg.keys.replay,
             &mut cfg.keys.screenshot,
+            &mut cfg.keys.quick_screenshot,
         ] {
             *other = "None".to_owned();
         }
