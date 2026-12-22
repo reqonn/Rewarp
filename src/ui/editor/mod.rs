@@ -39,7 +39,7 @@ pub(in crate::ui) use library::picture;
 pub(crate) use save::SaveJob;
 pub(super) use save::{asks_to_close, hold_close, render_close_question};
 
-const TOP_H: f32 = 56.0;
+const TOP_H: f32 = super::clean::page_bar::H;
 const RAIL_W: f32 = 76.0;
 /// The tabs of the right side.
 const TABS_W: f32 = 76.0;

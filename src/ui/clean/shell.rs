@@ -9,7 +9,7 @@ use rewarp::ui_kit::icons;
 use super::{folders, library, topbar, widgets, LibraryView};
 use crate::state::{NavTab, RewarpUiState, SettingsCategory};
 
-const RAIL_W: f32 = 64.0;
+pub(super) const RAIL_W: f32 = 64.0;
 
 /// Draws the whole Clean window except shared overlays (clip viewer,
 /// dialogs, toasts), which `render_app` draws on top.
@@ -68,7 +68,7 @@ pub(in crate::ui) fn render_shell(
         .frame(egui::Frame::none().fill(color::SIDE))
         .show(ctx, |ui| {
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                topbar::render(ui, ctx, state, now_secs, RAIL_W);
+                topbar::render(ui, ctx, state, now_secs);
             });
         });
 

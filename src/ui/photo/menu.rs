@@ -5,10 +5,11 @@ use std::path::PathBuf;
 use egui::{Context, Event, Id, Key, Pos2};
 use image::RgbaImage;
 use rewarp::photo::{Kind, Mark, Piece, Point};
+use rewarp::ui_kit::theme::text;
 
 use super::{layers, PhotoEditor, Tool};
 use crate::ui::tr_ui;
-use crate::ui::clean::widgets::{forget_menu, menu_divider, menu_item, popup_menu, ItemKind};
+use crate::ui::clean::widgets::{fit, forget_menu, menu_divider, menu_item, popup_menu, ItemKind};
 
 const MENU: &str = "photo_menu";
 
@@ -18,7 +19,8 @@ pub(super) fn show(ctx: &Context, e: &mut PhotoEditor) {
     let (on_mark, e_draws) = (e.sel.is_some(), e.goal.is_drawing());
     // The nearest ones do; a list of all would be endless.
     let own = e.sheet();
-    let mut sheets: Vec<u32> = e.h.now().sheets.iter().rev().map(|s| s.id).filter(|id| *id != own).collect();
+    let now = e.h.now();
+    let mut sheets: Vec<(u32, String)> = now.sheets.iter().rev().filter(|s| s.id != own).map(|s| (s.id, layers::name(now, s.id))).collect();
     sheets.truncate(5);
     let close = popup_menu(ctx, Id::new(MENU), at, 210.0, |ui| {
         let mut item = |ui: &mut egui::Ui, words: &str, kind: ItemKind, act: &mut dyn FnMut(&mut PhotoEditor)| {
@@ -32,8 +34,9 @@ pub(super) fn show(ctx: &Context, e: &mut PhotoEditor) {
             item(ui, "Bring to front", ItemKind::Normal, &mut |e| e.stack(true));
             item(ui, "Send to back", ItemKind::Normal, &mut |e| e.stack(false));
             menu_divider(ui);
-            for id in sheets {
-                let words = format!("{} {}", tr_ui("Move to"), layers::name(id));
+            for (id, name) in sheets {
+                let words = format!("{} {}", tr_ui("Move to"), name);
+                let words = fit(ui, &words, text::body(), 176.0);
                 item(ui, &words, ItemKind::Normal, &mut |e| e.move_to_sheet(Some(id)));
             }
             item(ui, "Move to a new layer", ItemKind::Normal, &mut |e| e.move_to_sheet(None));

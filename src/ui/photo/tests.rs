@@ -481,6 +481,19 @@ fn layers_are_chosen_moved_and_removed() {
     }
     run.frame(vec![button(first + Vec2::new(0.0, 136.0), false)]);
     assert_eq!(order(&mut run), [3, 1, 2]);
+    // A double click names it; what is typed is no shortcut for a tool.
+    for _ in 0..12 {
+        run.frame(vec![]);
+    }
+    for pressed in [true, false, true, false] {
+        run.frame(vec![button(first, pressed)]);
+    }
+    run.frame(vec![]);
+    run.frame(vec![Event::Text("Top".into())]);
+    run.key(Key::T, Modifiers::NONE);
+    run.key(Key::Enter, Modifiers::NONE);
+    let e = run.editor();
+    assert_eq!((layers::name(e.h.now(), 2), e.tool), ("Top".to_owned(), Tool::Draw(Kind::Pen)));
     let e = run.editor();
     assert!(e.shown == photo::finish(e.h.now(), &e.base));
     // The bin at the end of the topmost row.

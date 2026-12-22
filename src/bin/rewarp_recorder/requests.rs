@@ -305,6 +305,27 @@ mod tests {
     }
 
     #[test]
+    fn what_to_record_counts_at_once() {
+        let core = TestCore::new();
+        let set = |desktop: bool, follow_games: bool| {
+            let mut config = core.hold().config.clone();
+            (config.replay.desktop, config.replay.follow_games) = (desktop, follow_games);
+            ask(&core, Request::Settings(config));
+            core.hold().records_desktop()
+        };
+        assert!(!set(false, false));
+        assert!(set(true, true), "no game is running");
+        assert!(set(true, false));
+        assert!(!set(false, false));
+        // While one plays.
+        core.hold().active_game = Some("Quake".into());
+        assert!(!set(true, true), "the game comes first");
+        assert!(set(true, false));
+        assert!(!set(true, true));
+        assert!(!set(false, false));
+    }
+
+    #[test]
     fn clips_can_be_changed() {
         let core = TestCore::new();
         let id = core.add_clip("a", 1);

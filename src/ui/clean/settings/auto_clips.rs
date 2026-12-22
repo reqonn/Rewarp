@@ -16,7 +16,7 @@ type Switch = (&'static str, &'static str, fn(&mut AutoClipSettings) -> &mut boo
 
 const ON: Switch = (
     "Automatic clipping",
-    "Clips big moments by itself, like kills, goals and wins.",
+    "Saves kills, goals and wins for you, without a key press.",
     |auto| &mut auto.on,
 );
 

@@ -187,19 +187,11 @@ pub(super) fn record_popout(ctx: &egui::Context, state: &mut RewarpUiState, anch
             taken_note(ui);
         }
         ui.add_space(space::XS);
+        super::super::screens::choose(ui, state, now_secs);
         let mic_on = state.snapshot.config.sound.mic.on;
         if popout_row(ui, icons::MIC, "Record microphone", if mic_on { tr_ui("On") } else { tr_ui("Off") }, None).clicked() {
             state.snapshot.config.sound.mic.on = !mic_on;
             state.dispatch_ipc(Request::Microphone(!mic_on), now_secs);
-        }
-        let desktop = state.snapshot.capture.source.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("Desktop"));
-        let src = if desktop { tr_ui("Whole screen") } else { tr_ui("Game") };
-        if popout_row(ui, icons::DESKTOP, "Record", src, Some(icons::SETTINGS))
-            .on_hover_text(tr_ui("Switch between the game and the whole screen"))
-            .clicked()
-        {
-            let next = if desktop { None } else { Some("Desktop".to_owned()) };
-            state.dispatch_ipc(Request::Source(next), now_secs);
         }
         let quality = state.snapshot.config.top_bar_quality_label();
         if popout_row(ui, icons::QUALITY, "Quality", &quality, Some(icons::GO)).clicked() {

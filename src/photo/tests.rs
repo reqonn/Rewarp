@@ -411,6 +411,17 @@ fn layers_keep_their_order() {
     assert_eq!(order(&photo), [3, 1, 4, 2]);
     photo.to_sheet(4, 3);
     assert_eq!(order(&photo), [3, 4, 1, 2]);
+    let mut last = 10;
+    let copy = photo.copy_sheet(3, || {
+        last += 1;
+        last
+    });
+    assert_eq!((copy, order(&photo)), (4, vec![3, 4, 11, 12, 1, 2]), "right above, with new numbers");
+    let before = photo.clone();
+    photo.name_sheet(copy, "  Arrows ");
+    assert_eq!(photo.sheets.iter().find(|s| s.id == copy).unwrap().name, "Arrows");
+    assert!(photo.looks_like(&before));
+    photo.remove_sheet(copy);
     photo.remove_sheet(3);
     assert_eq!((order(&photo), photo.sheets.len()), (vec![1, 2], 2));
     photo.remove_sheet(1);

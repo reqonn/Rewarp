@@ -40,7 +40,6 @@ const GROUPS: [(&str, &[SettingsCategory]); 3] = [
         &[
             SettingsCategory::Capture,
             SettingsCategory::Audio,
-            SettingsCategory::Screen,
             SettingsCategory::Games,
         ],
     ),
@@ -66,7 +65,7 @@ fn meta(cat: SettingsCategory) -> PageMeta {
             "Video",
             "How sharp and smooth your clips are.",
             &["Quality", "Advanced"],
-            "capture quality resolution fps frame rate codec hevc av1 h264 bitrate cqp cbr container mp4 mkv encoder nvenc amf qsv sharpen eco performance",
+            "capture quality resolution fps frame rate codec hevc av1 h264 bitrate cqp cbr container mp4 mkv encoder nvenc amf qsv sharpen eco performance mouse pointer cursor",
         ),
         C::Screenshots => (
             icons::SCREENSHOTS,
@@ -78,16 +77,9 @@ fn meta(cat: SettingsCategory) -> PageMeta {
         C::Clipping => (
             icons::TRIM,
             "Clips",
-            "How clips are made and played.",
-            &["Saving", "Automatic", "Playback"],
-            "clipping length post tail replay buffer duration aspect stretch countdown bookmark player autoplay automatic auto kill kills highlight league legends counter strike cs2 dota ace",
-        ),
-        C::Screen => (
-            icons::DESKTOP,
-            "Screen",
-            "Recording your desktop.",
-            &[],
-            "screen desktop monitor display mouse pointer cursor auto start switch",
+            "How clips are saved and played.",
+            &["Saving", "Automatic clipping", "Playback"],
+            "clipping what to record desktop screen monitor display length post tail replay buffer duration aspect stretch countdown bookmark player autoplay automatic auto kill kills highlight league legends counter strike cs2 dota ace",
         ),
         C::Audio => (
             icons::AUDIO,
@@ -106,8 +98,8 @@ fn meta(cat: SettingsCategory) -> PageMeta {
         C::Games => (
             icons::GAMES,
             "Games",
-            "Which apps are games, and settings for single games.",
-            &["Detection", "Per game"],
+            "Which apps are games, and what is different for each.",
+            &["Game list", "Settings per game"],
             "game settings per game custom own length resolution frame rate detection ignored excluded exe executable app",
         ),
         C::Storage => (
@@ -126,7 +118,7 @@ fn meta(cat: SettingsCategory) -> PageMeta {
         ),
         C::About => (
             icons::INFO,
-            "About Rewarp",
+            "About",
             "Version, updates and who made it.",
             &[],
             "about updates version what's new github star release install discord community credits license privacy",
@@ -336,7 +328,10 @@ fn render_page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
 fn page_body(ui: &mut Ui, state: &mut RewarpUiState, cat: SettingsCategory, tab: usize, now: f64) {
     use SettingsCategory as C;
     match (cat, tab) {
-        (C::Capture, 0) => recording::quality(ui, state, now),
+        (C::Capture, 0) => {
+            recording::quality(ui, state, now);
+            recording::pointer(ui, state, now);
+        }
         (C::Capture, _) => {
             recording::encoding(ui, state, now);
             recording::performance(ui, state, now);
@@ -347,7 +342,6 @@ fn page_body(ui: &mut Ui, state: &mut RewarpUiState, cat: SettingsCategory, tab:
         }
         (C::Clipping, 1) => auto_clips::auto_clips(ui, state, now),
         (C::Clipping, _) => recording::player(ui, state, now),
-        (C::Screen, _) => recording::screen(ui, state, now),
         (C::Audio, 0) => audio::sources(ui, state, now),
         (C::Audio, 1) => audio::microphone(ui, state, now),
         (C::Audio, _) => audio::sound_effects(ui, state, now),

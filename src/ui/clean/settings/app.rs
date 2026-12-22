@@ -26,8 +26,8 @@ pub(super) fn folder(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         divider(ui);
         row(
             ui,
-            "Import from another clipper",
-            tr_ui("Medal, ShadowPlay, OBS, Outplayed and more."),
+            "Import clips",
+            tr_ui("From Medal, ShadowPlay, OBS, Outplayed and more."),
             |ui| {
                 if ui.add(Button::secondary(tr_ui("Scan and import"))).clicked() {
                     state.import.open = true;
@@ -81,7 +81,7 @@ pub(super) fn space(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         divider(ui);
         let days = state.snapshot.config.library.trash_days.clamp(1, 90);
         let label = |d: u32| if d == 1 { tr_ui("1 day").to_owned() } else { format!("{d} {}", tr_ui("days")) };
-        row(ui, "Empty the Trash after", tr_ui("After that, they are gone for good."), |ui| {
+        row(ui, "Empty the Trash after", tr_ui("Deleted clips are kept until then."), |ui| {
             kit::dropdown(ui, "trash_days", &label(days), DD_W, DD_W, |ui| {
                 let mut picked = false;
                 for d in [1_u32, 3, 5, 7, 14, 30] {
@@ -140,7 +140,7 @@ pub(super) fn auto_delete_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) 
 }
 
 pub(super) fn start_with_windows_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    row(ui, "Open when the PC starts", tr_ui("Ready to clip as soon as you sign in."), |ui| {
+    row(ui, "Start with Windows", tr_ui("Ready to clip as soon as you sign in."), |ui| {
         if ui.add(Toggle::new(&mut state.snapshot.config.app.start_with_windows, color::ACCENT_DEFAULT)).changed() {
             commit(state, now);
         }
@@ -415,7 +415,7 @@ pub(super) fn general(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 
 pub(super) fn help(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "Setup", |ui| {
-        row(ui, "Set up Rewarp", tr_ui("Go through the first steps again."), |ui| {
+        row(ui, "Run setup again", tr_ui("Go through the first steps once more."), |ui| {
             if ui.add(Button::secondary(tr_ui("Start setup"))).clicked() {
                 state.first_run.again = true;
                 state.first_run.step = 0;

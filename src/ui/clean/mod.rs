@@ -9,6 +9,8 @@ mod clip_audio;
 mod home;
 pub mod hover_play;
 mod library;
+pub(in crate::ui) mod page_bar;
+mod screens;
 pub(super) mod deleting;
 mod selection;
 pub(in crate::ui) mod projects;
@@ -28,7 +30,6 @@ pub(crate) mod widgets;
 
 
 pub(super) use settings::settings_slider;
-pub(super) use topbar::{window_controls, WINDOW_CONTROLS_W};
 pub(super) use shell::{render_shell, title_line};
 pub(super) use setup::render as render_setup;
 pub(super) use selection::render as render_selection_bar;

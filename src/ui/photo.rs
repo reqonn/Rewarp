@@ -35,7 +35,7 @@ pub(super) use side::SHAPES;
 use crate::state::RewarpUiState;
 use crate::ui::tr_ui;
 
-const TOP_H: f32 = 52.0;
+const TOP_H: f32 = super::clean::page_bar::H;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Tool {
@@ -153,6 +153,7 @@ pub(crate) struct PhotoEditor {
     next_id: u64,
     /// The right-click menu: where it is, and the place in the picture.
     menu: Option<(Pos2, Point)>,
+    layers: layers::Hand,
     v_down: bool,
     /// Asks whether to throw the changes away.
     ask: bool,
@@ -260,6 +261,7 @@ impl PhotoEditor {
             view: canvas::View::default(),
             next_id: 1,
             menu: None,
+            layers: layers::Hand::default(),
             v_down: false,
             ask: false,
             back: false,
@@ -669,13 +671,14 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
     if e.file.is_some() && !e.ask {
         e.take_images(ctx);
     }
-    let mut leave = !e.ask && e.menu.is_none() && !ctx.wants_keyboard_input() && e.keys(ctx);
+    let mut leave = !e.ask && e.menu.is_none() && !e.layers.is_busy() && !ctx.wants_keyboard_input() && e.keys(ctx);
     e.redraw(ctx);
     // One goes on where the mark in hand is.
     if let Some(sheet) = e.selected().map(|m| m.sheet) {
         e.sheet = sheet;
     }
 
+    state.ensure_app_icon(ctx);
     egui::CentralPanel::default().frame(egui::Frame::none().fill(color::SIDE)).show(ctx, |ui| {
         let all = ui.max_rect();
         let top = Rect::from_min_size(all.min, Vec2::new(all.width(), TOP_H));
@@ -694,6 +697,7 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
         }
     });
     menu::show(ctx, &mut e);
+    layers::menu(ctx, &mut e);
     if !ctx.input(|i| i.pointer.any_down()) {
         if let Some(before) = e.tuning.take() {
             e.h.keep(before);

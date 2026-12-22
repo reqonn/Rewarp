@@ -1,22 +1,16 @@
 //! The editor's bar: back, the name of the edit, and saving.
 
-use egui::{Align, Align2, Layout, Margin, Pos2, Rect, RichText, TextEdit, Ui, Vec2};
+use egui::{Align2, Margin, Pos2, Rect, RichText, TextEdit, Ui, Vec2};
 use rewarp::ui_kit::theme::{color, space, text};
-use rewarp::ui_kit::{icons, Button};
+use rewarp::ui_kit::Button;
 
-use super::{drag_window, parts, save, Editor};
+use super::{drag_window, save, Editor};
 use crate::state::RewarpUiState;
-use crate::ui::{clean, tr_ui};
-
-/// Room for minimise, maximise and close.
-const WINDOW_W: f32 = clean::WINDOW_CONTROLS_W;
+use crate::ui::clean::page_bar;
+use crate::ui::tr_ui;
 
 pub(super) fn render(ui: &mut Ui, e: &mut Editor, state: &mut RewarpUiState, r: Rect) -> bool {
-    let inner = r.shrink2(Vec2::new(space::LG, 0.0));
-    let mut left = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)));
-    left.spacing_mut().item_spacing.x = space::XS;
-    let close = parts::tool(&mut left, icons::BACK, "Back (your edit is kept)", true).clicked();
-    left.add_space(space::SM);
+    let (mut left, close) = page_bar::left(ui, state, r, "Back (your edit is kept)");
     let name_w = 210.0_f32.min(r.width() * 0.22);
     let row_h = left.fonts(|f| f.row_height(&text::title()));
     let (cell, _) = left.allocate_exact_size(Vec2::new(name_w, 32.0), egui::Sense::hover());
@@ -40,13 +34,7 @@ pub(super) fn render(ui: &mut Ui, e: &mut Editor, state: &mut RewarpUiState, r: 
     }
     let left_end = left.cursor().left();
 
-    let controls = Rect::from_min_max(Pos2::new(r.right() - WINDOW_W, r.top()), r.max);
-    let mut right = ui.new_child(egui::UiBuilder::new().max_rect(controls).layout(Layout::right_to_left(Align::Center)));
-    let max = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
-    clean::window_controls(&mut right, &ui.ctx().clone(), state, max);
-
-    let slot = Rect::from_min_max(Pos2::new(left_end, r.top()), Pos2::new(controls.left() - space::LG, r.bottom()));
-    let mut s = ui.new_child(egui::UiBuilder::new().max_rect(slot).layout(Layout::right_to_left(Align::Center)));
+    let mut s = page_bar::right(ui, state, r, left_end);
     let free_to_save = state.editor_save.is_none() && !e.h.now().is_empty();
     let b = s.add(Button::accent(tr_ui("Save as new clip")).enabled(free_to_save));
     if b.clicked() && free_to_save {

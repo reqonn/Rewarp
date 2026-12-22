@@ -39,11 +39,16 @@ pub(super) fn update(core: &Core, mut new: AppConfig) -> Answer {
     });
 
     let records_desktop = g.manual_source.as_deref() == Some("Desktop");
-    if new.replay.desktop && !g.config.replay.desktop && g.manual_source.is_none() {
+    let (was, is) = (&g.config.replay, &new.replay);
+    let desktop_now = is.desktop && !was.desktop;
+    let desktop_only = is.desktop && was.follow_games && !is.follow_games;
+    let games_first = is.follow_games && !was.follow_games && g.active_game.is_some();
+    let no_desktop = !is.desktop && was.desktop;
+    if records_desktop && (no_desktop || games_first) {
+        g.manual_source = None;
+    } else if !records_desktop && (desktop_only || desktop_now && !(is.follow_games && g.active_game.is_some())) {
         g.manual_source = Some("Desktop".to_owned());
         new.replay.on = true;
-    } else if !new.replay.desktop && g.config.replay.desktop && records_desktop {
-        g.manual_source = None;
     }
 
     let live = effective_config(&new, g.profile_game.as_deref(), &g.hardware);

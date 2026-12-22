@@ -118,7 +118,8 @@ impl GameWatch {
             log::info("game", &format!("closed {name}"));
         }
         core.forget_game();
-        if std::mem::take(&mut self.left_desktop) && core.manual_source.is_none() {
+        let back = std::mem::take(&mut self.left_desktop) || core.config.replay.desktop;
+        if back && core.manual_source.is_none() {
             core.manual_source = Some(DESKTOP.to_owned());
         }
         self.closed_at = Some(Instant::now());

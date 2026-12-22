@@ -3,19 +3,27 @@
 
 use super::{Mark, Photo};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sheet {
-    /// Also its name: "Layer 2".
     pub id: u32,
+    /// Given by the user. Empty: it is called after its number, "Layer 2".
+    pub name: String,
     pub hidden: bool,
 }
 
 /// The one every picture begins with.
 pub const FIRST: u32 = 1;
 
+/// More letters than that are not kept in a name.
+const NAME_LEN: usize = 40;
+
 impl Sheet {
+    fn new(id: u32) -> Self {
+        Self { id, name: String::new(), hidden: false }
+    }
+
     pub(super) fn first() -> Vec<Self> {
-        vec![Self { id: FIRST, hidden: false }]
+        vec![Self::new(FIRST)]
     }
 }
 
@@ -53,23 +61,42 @@ impl Photo {
     pub fn new_sheet(&mut self, above: u32) -> u32 {
         let id = self.sheets.iter().map(|s| s.id).max().unwrap_or(0) + 1;
         let at = (self.height(above) + 1).min(self.sheets.len());
-        self.sheets.insert(at, Sheet { id, hidden: false });
+        self.sheets.insert(at, Sheet::new(id));
         id
+    }
+
+    pub fn name_sheet(&mut self, sheet: u32, name: &str) {
+        if let Some(s) = self.sheets.iter_mut().find(|s| s.id == sheet) {
+            s.name = name.trim().chars().take(NAME_LEN).collect();
+        }
+    }
+
+    /// The same once more, right above it. `id` gives each mark its number.
+    pub fn copy_sheet(&mut self, sheet: u32, mut id: impl FnMut() -> u64) -> u32 {
+        let new = self.new_sheet(sheet);
+        let marks: Vec<Mark> = self.marks.iter().filter(|m| m.sheet == sheet).cloned().collect();
+        for mark in marks {
+            self.add(Mark { id: id(), sheet: new, ..mark });
+        }
+        new
     }
 
     /// With all that is on it. The last one is only emptied.
     pub fn remove_sheet(&mut self, sheet: u32) {
-        self.marks.retain(|m| m.sheet != sheet);
+        self.clear_sheet(sheet);
         if self.sheets.len() > 1 {
             self.sheets.retain(|s| s.id != sheet);
         }
     }
 
-    /// Lays a layer between others: below the one that is `at` now.
+    pub fn clear_sheet(&mut self, sheet: u32) {
+        self.marks.retain(|m| m.sheet != sheet);
+    }
+
+    /// Lays a layer between others. `at`: its new place, from the lowest.
     pub fn move_sheet(&mut self, sheet: u32, at: usize) {
         let Some(from) = self.sheets.iter().position(|s| s.id == sheet) else { return };
         let moved = self.sheets.remove(from);
-        let at = if at > from { at - 1 } else { at };
         self.sheets.insert(at.min(self.sheets.len()), moved);
         let mut marks = std::mem::take(&mut self.marks);
         marks.sort_by_key(|m| self.height(m.sheet));

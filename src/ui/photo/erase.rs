@@ -138,12 +138,12 @@ pub(super) fn settings(ui: &mut Ui, e: &mut PhotoEditor) {
     }
     let sheet = e.sheet();
     if !e.h.now().is_empty_sheet(sheet) {
-        let words = format!("{} {}", tr_ui("Clear"), layers::name(sheet));
+        let words = format!("{} {}", tr_ui("Clear"), layers::name(e.h.now(), sheet));
         let full = ui.available_width();
         if wide(ui, "clear_layer", Some(icons::TRASH), &words, full, false) {
             e.settle();
             e.sel = None;
-            e.h.change(|p| p.marks.retain(|m| m.sheet != sheet));
+            e.h.change(|p| p.clear_sheet(sheet));
         }
     }
 }

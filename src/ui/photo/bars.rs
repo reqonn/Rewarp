@@ -1,14 +1,14 @@
 //! Around the picture: the bar at the top and the tools on the left.
 
-use egui::{Align, Align2, CursorIcon, Id, Key, Layout, Pos2, Rect, RichText, Rounding, Sense, Stroke, Ui, Vec2};
+use egui::{Align2, CursorIcon, Id, Key, Pos2, Rect, RichText, Rounding, Sense, Stroke, Ui, Vec2};
 use rewarp::photo::Kind;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{self, icons, Button};
 
 use super::{PhotoEditor, Tool};
 use crate::state::RewarpUiState;
-use crate::ui::clean::widgets;
-use crate::ui::{clean, editor, tr_ui};
+use crate::ui::clean::{page_bar, widgets};
+use crate::ui::{editor, tr_ui};
 
 pub(super) struct Entry {
     pub(super) tool: Tool,
@@ -106,14 +106,11 @@ pub(super) fn tools(ui: &mut Ui, e: &mut PhotoEditor, places: &Places) {
 
 /// True when the user wants to go back.
 pub(super) fn top(ui: &mut Ui, e: &mut PhotoEditor, state: &mut RewarpUiState, r: Rect) -> bool {
-    let inner = r.shrink2(Vec2::new(space::MD, 0.0));
-    let mut left = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)));
-    left.spacing_mut().item_spacing.x = space::XS;
+    let (mut left, back) = page_bar::left(ui, state, r, "Back");
     let tool = |ui: &mut Ui, icon: &str, tip: &str, on: bool| {
         let ink = if on { color::TEXT } else { color::TEXT_DIM };
         ui_kit::icon_button(ui, icon, 34.0, 17.0, ink).on_hover_text(tr_ui(tip)).clicked() && on
     };
-    let back = tool(&mut left, icons::BACK, "Back", true);
     let name = widgets::fit(&left, &e.name, text::title(), (r.width() * 0.22).min(260.0));
     left.label(RichText::new(name).font(text::title()).color(color::TEXT));
     if let Some(note) = e.goal.note() {
@@ -129,14 +126,7 @@ pub(super) fn top(ui: &mut Ui, e: &mut PhotoEditor, state: &mut RewarpUiState, r
     }
     let left_end = left.cursor().left();
 
-    let controls = Rect::from_min_max(Pos2::new(r.right() - clean::WINDOW_CONTROLS_W, r.top()), r.max);
-    let mut right = ui.new_child(egui::UiBuilder::new().max_rect(controls).layout(Layout::right_to_left(Align::Center)));
-    let max = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
-    clean::window_controls(&mut right, &ui.ctx().clone(), state, max);
-
-    let slot = Rect::from_min_max(Pos2::new(left_end, r.top()), Pos2::new(controls.left() - space::LG, r.bottom()));
-    let mut s = ui.new_child(egui::UiBuilder::new().max_rect(slot).layout(Layout::right_to_left(Align::Center)));
-    s.spacing_mut().item_spacing.x = space::SM;
+    let mut s = page_bar::right(ui, state, r, left_end);
     let free = e.file.is_some() && !e.saving;
     if s.add(Button::accent(tr_ui("Save")).enabled(free && e.is_changed())).clicked() {
         e.save(false);

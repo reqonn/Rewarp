@@ -1,10 +1,10 @@
-//! Recording group: Video, Clips, Screen and Hotkeys. Sound is in `audio`.
+//! Video, Clips and Hotkeys. Sound is in `audio`.
 
 use rewarp::config::Hotkey;
 use egui::{Ui, Vec2};
 use rewarp::config::{
     fits_encode_budget, ClipLength, ContainerFormat, EcoMode, EncoderPreference,
-    FrameRate, RateControl, Resolution, SharpenLevel, VideoCodec, VideoQuality,
+    FrameRate, RateControl, ReplaySettings, Resolution, SharpenLevel, VideoCodec, VideoQuality,
 };
 use rewarp::ui_kit::theme::{color, space};
 use rewarp::ui_kit::Toggle;
@@ -76,7 +76,7 @@ pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         });
         divider(ui);
         let ct = state.snapshot.config.video.container;
-        row(ui, "File type", tr_ui("MP4 plays everywhere. MKV survives a crash."), |ui| {
+        row(ui, "File format", tr_ui("MP4 plays everywhere. MKV survives a crash."), |ui| {
             kit::dropdown(ui, "container", tr_ui(ct.label()), DD_W, DD_W, |ui| {
                 let mut picked = false;
                 for c in [ContainerFormat::Mp4, ContainerFormat::Mkv] {
@@ -108,7 +108,7 @@ pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         divider(ui);
         let est = state.snapshot.config.estimated_clip_mb();
         if rc == RateControl::Cbr {
-            let desc = format!("{} {est} MB {}", tr_ui("About"), tr_ui("per clip."));
+            let desc = format!("{} {est} MB.", tr_ui("A clip takes about"));
             let mut v = state.snapshot.config.video.mbps as f32;
             row(ui, "Bitrate", &desc, |ui| {
                 kit::value_label(ui, &format!("{} Mbps", v.round()), VALUE_W + 8.0);
@@ -295,6 +295,8 @@ pub(super) fn custom_length_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64
 
 pub(super) fn clips(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "Instant replay", |ui| {
+        source_row(ui, state, now);
+        divider(ui);
         clip_length_rows(ui, state, now);
         divider(ui);
         let tail = state.snapshot.config.replay.after_secs;
@@ -316,73 +318,54 @@ pub(super) fn clips(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     });
 }
 
-/// What is recorded when no game is running, and how.
-pub(super) fn screen(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+/// The mouse in recordings of the screen.
+pub(super) fn pointer(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "", |ui| {
-        monitor_row(ui, state, now);
         row(ui, "Show the mouse cursor", tr_ui("In recordings of your screen. Games draw their own."), |ui| {
             if ui.add(Toggle::new(&mut state.snapshot.config.video.pointer, color::ACCENT_DEFAULT)).changed() {
-                commit(state, now);
-            }
-        });
-        divider(ui);
-        row(ui, "Record the desktop too", tr_ui("When no game is running."), |ui| {
-            if ui.add(Toggle::new(&mut state.snapshot.config.replay.desktop, color::ACCENT_DEFAULT)).changed() {
-                commit(state, now);
-            }
-        });
-        divider(ui);
-        row(ui, "Switch to games automatically", tr_ui("Follows a game as soon as it opens."), |ui| {
-            if ui.add(Toggle::new(&mut state.snapshot.config.replay.follow_games, color::ACCENT_DEFAULT)).changed() {
                 commit(state, now);
             }
         });
     });
 }
 
-/// Which screen. Left out with a single one.
-fn monitor_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    type Found = std::sync::Arc<Vec<rewarp::win_ffi::Monitor>>;
-    // Looked up again now and then: screens get plugged in.
-    let key = egui::Id::new("clean_settings_monitors");
-    let list = match ui.data(|d| d.get_temp::<(f64, Found)>(key)) {
-        Some((at, list)) if now - at < 3.0 => list,
-        _ => {
-            let list = Found::new(rewarp::win_ffi::monitors());
-            ui.data_mut(|d| d.insert_temp(key, (now, list.clone())));
-            list
+/// What runs in the background. Which screen is chosen where one records.
+fn source_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+    let current = Records::of(&state.snapshot.config.replay);
+    let about = match current {
+        Records::Games => "Only while you play.",
+        Records::Both => "Your screen too, while no game is running.",
+        Records::Desktop => "Your screen all the time, also while you play.",
+    };
+    row(ui, "What to record", tr_ui(about), |ui| {
+        let all = [(Records::Games, "Games"), (Records::Both, "Games and desktop"), (Records::Desktop, "Desktop")];
+        if let Some(new) = kit::choice(ui, "records", current, &all, DD_W) {
+            new.set(&mut state.snapshot.config.replay);
+            commit(state, now);
         }
-    };
-    if list.len() < 2 {
-        return;
-    }
-    let name = |i: usize| {
-        let m = &list[i];
-        // Its own name; a laptop's screen has none.
-        let which = match (&m.model, m.built_in) {
-            (Some(model), _) => model.clone(),
-            (None, true) => tr_ui("Built-in screen").to_owned(),
-            (None, false) => format!("{} {}", tr_ui("Screen"), i + 1),
-        };
-        let main = if m.main { format!("  ·  {}", tr_ui("main")) } else { String::new() };
-        format!("{which}  ·  {} × {}{main}", m.width, m.height)
-    };
-    // The main one is first in the list; it is also used when the chosen one is gone.
-    let on = list.iter().position(|m| m.name == state.snapshot.config.video.screen).unwrap_or(0);
-    row(ui, "Screen to record", tr_ui("Games are found on any screen."), |ui| {
-        kit::dropdown(ui, "monitor", &name(on), DEVICE_DD_W, 300.0, |ui| {
-            let mut picked = false;
-            for (i, m) in list.iter().enumerate() {
-                if kit::option(ui, &name(i), i == on) {
-                    state.snapshot.config.video.screen = if m.main { String::new() } else { m.name.clone() };
-                    commit(state, now);
-                    picked = true;
-                }
-            }
-            picked
-        });
     });
-    divider(ui);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Records {
+    Games,
+    Both,
+    Desktop,
+}
+
+impl Records {
+    fn of(replay: &ReplaySettings) -> Self {
+        match (replay.desktop, replay.follow_games) {
+            (false, _) => Self::Games,
+            (true, true) => Self::Both,
+            (true, false) => Self::Desktop,
+        }
+    }
+
+    fn set(self, replay: &mut ReplaySettings) {
+        replay.desktop = self != Self::Games;
+        replay.follow_games = self == Self::Both;
+    }
 }
 
 pub(super) fn full_recording(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
@@ -472,6 +455,15 @@ pub(super) fn hotkey_row(ui: &mut Ui, state: &mut RewarpUiState, target: Hotkey)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_to_record_is_kept_as_chosen() {
+        for one in [Records::Games, Records::Both, Records::Desktop] {
+            let mut replay = ReplaySettings::default();
+            one.set(&mut replay);
+            assert_eq!(Records::of(&replay), one);
+        }
+    }
 
     #[test]
     fn every_hotkey_can_be_changed_once() {

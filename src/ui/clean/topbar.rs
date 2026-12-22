@@ -32,25 +32,14 @@ pub(super) fn render(
     ctx: &egui::Context,
     state: &mut RewarpUiState,
     now_secs: f64,
-    rail_w: f32,
 ) {
     let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
     ui.spacing_mut().item_spacing.x = space::XS;
 
-    // Logo, centred over the rail. Also a drag handle.
-    let (logo, logo_resp) = ui.allocate_exact_size(Vec2::new(rail_w, BAR_H), Sense::click_and_drag());
-    if let Some(tex) = &state.pictures.app_icon {
-        let r = Rect::from_center_size(logo.center(), Vec2::splat(30.0));
-        ui.painter().image(tex.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-    }
-    if logo_resp.drag_started() {
-        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-    }
-    if logo_resp.clicked() {
+    if logo(ui, state).clicked() {
         state.navigate(NavTab::Home);
     }
-
-    if nav_arrow(ui, icons::BACK, state.can_go_back()).clicked() {
+    if back_arrow(ui, state.can_go_back()).clicked() {
         state.go_back();
     }
     if nav_arrow(ui, icons::FORWARD, state.can_go_forward()).clicked() {
@@ -141,6 +130,23 @@ impl Room {
 /// Longest the name of the running game may get.
 const GAME_W: f32 = 170.0;
 
+/// The logo, centred over the rail. Also a handle to drag the window.
+pub(super) fn logo(ui: &mut Ui, state: &RewarpUiState) -> egui::Response {
+    let (place, resp) = ui.allocate_exact_size(Vec2::new(super::shell::RAIL_W, BAR_H), Sense::click_and_drag());
+    if let Some(tex) = &state.pictures.app_icon {
+        let r = Rect::from_center_size(place.center(), Vec2::splat(30.0));
+        ui.painter().image(tex.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+    }
+    if resp.drag_started() {
+        ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+    }
+    resp
+}
+
+pub(super) fn back_arrow(ui: &mut Ui, enabled: bool) -> egui::Response {
+    nav_arrow(ui, icons::BACK, enabled)
+}
+
 fn nav_arrow(ui: &mut Ui, icon: &str, enabled: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(32.0, CHIP_H), Sense::click());
     if enabled && resp.hovered() {
@@ -194,11 +200,11 @@ fn mic_button(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
 const LEN_DROPDOWN: &str = "clean_clip_len";
 
 /// Width of the window buttons with the margin at the window's edge.
-pub(in crate::ui) const WINDOW_CONTROLS_W: f32 = space::SM + 36.0 * 3.0 + 2.0 * 2.0;
+pub(super) const WINDOW_CONTROLS_W: f32 = space::SM + 36.0 * 3.0 + 2.0 * 2.0;
 
 /// Minimize, maximize and close, from the right. The close button ends where
 /// the page under it ends.
-pub(in crate::ui) fn window_controls(ui: &mut Ui, ctx: &egui::Context, state: &mut RewarpUiState, is_maximized: bool) {
+pub(super) fn window_controls(ui: &mut Ui, ctx: &egui::Context, state: &mut RewarpUiState, is_maximized: bool) {
     ui.spacing_mut().item_spacing.x = 2.0;
     ui.add_space(space::SM);
     if window_ctrl_button(ui, WindowButton::Close).clicked() {

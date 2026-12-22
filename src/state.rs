@@ -96,7 +96,6 @@ pub enum SettingsCategory {
     Capture,
     Clipping,
     Screenshots,
-    Screen,
     Audio,
     Hotkeys,
     Games,
@@ -106,11 +105,10 @@ pub enum SettingsCategory {
 }
 
 impl SettingsCategory {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 9] = [
         Self::Capture,
         Self::Clipping,
         Self::Screenshots,
-        Self::Screen,
         Self::Audio,
         Self::Hotkeys,
         Self::Games,

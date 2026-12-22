@@ -52,7 +52,7 @@ const NEWS: [News; 12] = [
     News {
         version: "2.2.0",
         icon: icons::TRIM,
-        title: "Automatic clips",
+        title: "Automatic clipping",
         text: "Saves your kills and wins. Turn it on under Settings > Clips.",
     },
     News {

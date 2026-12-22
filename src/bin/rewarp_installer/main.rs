@@ -147,7 +147,7 @@ impl Setup {
             ui.add_space(space::SM);
             toggle_row(ui, "Start menu shortcut", &mut self.target.start_menu);
             ui.add_space(space::SM);
-            toggle_row(ui, "Open when the PC starts", &mut self.target.start_with_windows);
+            toggle_row(ui, "Start with Windows", &mut self.target.start_with_windows);
         }
         ui.add_space(space::MD);
         self.pc.show(ui);
