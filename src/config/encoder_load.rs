@@ -1,0 +1,148 @@
+//! Keeping the picture within what the graphics card can encode in time.
+//!
+//! The budget is a measured number of pixels per second; 0 means it has not
+//! been measured, in which case nothing is held back.
+
+use super::video::pixel_rate;
+use super::{AppConfig, FrameRate, Resolution, VideoCodec};
+use FrameRate::{Fps120, Fps30, Fps60};
+use Resolution::{P1080, P1440, P720};
+
+/// The measurement is a little pessimistic, so slightly more is accepted.
+const ACCEPTED_PERCENT: u128 = 110;
+
+/// Whether the card keeps up with this many pixels per second.
+pub fn fits_encode_budget(pixels_per_sec: u64, budget_pixels_per_sec: u64) -> bool {
+    // Wide enough that no budget can overflow.
+    let accepted = u128::from(budget_pixels_per_sec) * ACCEPTED_PERCENT / 100;
+    budget_pixels_per_sec == 0 || u128::from(pixels_per_sec) <= accepted
+}
+
+impl AppConfig {
+    /// Whether the card keeps up with the chosen picture. Native counts as
+    /// Full HD because the source is not known here.
+    pub fn fits_encode_budget(&self, budget_pixels_per_sec: u64) -> bool {
+        fits_encode_budget(pixel_rate(self.resolution, self.fps), budget_pixels_per_sec)
+    }
+
+    /// Lowers resolution and frame rate until the card keeps up. Returns
+    /// whether anything changed.
+    pub fn downgrade_to_encode_budget(&mut self, budget_pixels_per_sec: u64) -> bool {
+        let before = (self.resolution, self.fps);
+        if budget_pixels_per_sec != 0 {
+            self.avoid_untested_h264_at_120();
+        }
+        if !self.fits_encode_budget(budget_pixels_per_sec) {
+            (self.resolution, self.fps) =
+                best_fit(self.resolution, self.fps, budget_pixels_per_sec);
+        }
+        before != (self.resolution, self.fps)
+    }
+
+    /// Many cards fall behind with H.264 at 120 fps whatever the pixel budget
+    /// says, so it needs its own passed test.
+    fn avoid_untested_h264_at_120(&mut self) {
+        if self.codec == VideoCodec::H264 && self.fps == Fps120 && !self.h264_120fps_ok {
+            self.fps = Fps60;
+        }
+    }
+}
+
+/// What to try, best first, for someone who chose this frame rate. No entry is
+/// faster than the choice: lowering the load must not raise anything.
+fn candidates(fps: FrameRate) -> &'static [(Resolution, FrameRate)] {
+    match fps {
+        Fps120 => &[(P1080, Fps120), (P720, Fps120), (P720, Fps60)],
+        Fps60 => &[(P1440, Fps60), (P1080, Fps60), (P720, Fps60)],
+        Fps30 => &[(P1440, Fps30), (P1080, Fps30), (P720, Fps30)],
+    }
+}
+
+fn best_fit(resolution: Resolution, fps: FrameRate, budget: u64) -> (Resolution, FrameRate) {
+    let most_pixels = resolution.assumed_pixels();
+    candidates(fps)
+        .iter()
+        .copied()
+        .filter(|(size, _)| size.assumed_pixels() <= most_pixels)
+        .find(|&(size, rate)| fits_encode_budget(pixel_rate(size, rate), budget))
+        .unwrap_or((P720, Fps30))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Resolution::{Native, K4};
+    use VideoCodec::{Hevc, H264};
+
+    #[test]
+    fn ten_percent_over_is_accepted() {
+        assert!(fits_encode_budget(u64::MAX, 0));
+        assert!(fits_encode_budget(110, 100));
+        assert!(!fits_encode_budget(111, 100));
+        assert!(!fits_encode_budget(497_664_000, 250_000_000));
+        assert!(fits_encode_budget(u64::MAX, u64::MAX));
+    }
+
+    fn lowered(
+        codec: VideoCodec,
+        ok: bool,
+        from: (Resolution, FrameRate),
+        budget: u64,
+    ) -> ((Resolution, FrameRate), bool) {
+        let mut cfg = AppConfig {
+            codec,
+            h264_120fps_ok: ok,
+            resolution: from.0,
+            fps: from.1,
+            ..Default::default()
+        };
+        let changed = cfg.downgrade_to_encode_budget(budget);
+        assert_eq!(cfg.codec, codec);
+        ((cfg.resolution, cfg.fps), changed)
+    }
+
+    #[test]
+    fn hevc_is_lowered_to_the_best_that_fits() {
+        let cases = [
+            ((K4, Fps60), 250_000_000, (P1440, Fps60)),
+            ((P1080, Fps60), 250_000_000, (P1080, Fps60)),
+            ((K4, Fps120), 250_000_000, (P1080, Fps120)),
+            ((K4, Fps120), 200_000_000, (P720, Fps120)),
+            ((P1080, Fps120), 90_000_000, (P720, Fps60)),
+            ((K4, Fps30), 200_000_000, (P1440, Fps30)),
+            ((K4, Fps30), 60_000_000, (P1080, Fps30)),
+            ((P1080, Fps60), 30_000_000, (P720, Fps30)),
+            ((P720, Fps30), 1_000_000, (P720, Fps30)),
+            ((Native, Fps60), 100_000_000, (P720, Fps60)),
+            ((Native, Fps60), 125_000_000, (Native, Fps60)),
+        ];
+        for (from, budget, to) in cases {
+            let expected = (to, from != to);
+            assert_eq!(lowered(Hevc, false, from, budget), expected, "{from:?}");
+        }
+    }
+
+    #[test]
+    fn h264_at_120_needs_its_own_test() {
+        let from = (P1080, Fps120);
+        assert_eq!(lowered(H264, true, from, 280_000_000), (from, false));
+        assert_eq!(lowered(H264, false, from, 0), (from, false));
+        assert_eq!(
+            lowered(H264, false, from, 280_000_000),
+            ((P1080, Fps60), true)
+        );
+    }
+
+    #[test]
+    fn lowering_never_raises_anything() {
+        for size in Resolution::ALL {
+            for fps in FrameRate::ALL {
+                for budget in (1..600).map(|m| m * 1_000_000) {
+                    let ((new_size, new_fps), _) = lowered(Hevc, false, (size, fps), budget);
+                    assert!(new_size.assumed_pixels() <= size.assumed_pixels());
+                    assert!(new_fps.as_u32() <= fps.as_u32());
+                }
+            }
+        }
+    }
+}
