@@ -160,6 +160,6 @@ Like Rewarp? A ⭐ helps others find it.
 <a href="docs/PRIVACY.md"><img src="https://img.shields.io/badge/Privacy-1c1c1f?style=for-the-badge" alt="Privacy" height="30" /></a>
 <a href="docs/CODE_SIGNING.md"><img src="https://img.shields.io/badge/Code%20signing-1c1c1f?style=for-the-badge" alt="Code signing" height="30" /></a>
 
-<sub>Open source under the <a href="LICENSE">GPL v3</a> with <a href="NOTICE.md">extra terms</a>: keep the credit, use your own name and logo. Based on an early version of <a href="https://github.com/BioBuch/Rewind">BioBuch/Rewind</a>.</sub>
+<sub>Open source under the <a href="LICENSE">GPL v3</a> with <a href="NOTICE.md">extra terms</a>: keep the credit, use your own name and logo. Based on an early version of <a href="https://github.com/BioBuch/Rewind">BioBuch/Rewind</a>.<br />The games in the pictures belong to their makers. Kart pictures: STK dev team, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>. Veloren picture: Antimundo.</sub>
 
 </div>
