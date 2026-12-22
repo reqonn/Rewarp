@@ -4,7 +4,7 @@ use super::*;
 use egui::ColorImage;
 use std::time::Duration;
 
-const WAIT_SECS: f64 = 0.035;
+pub(super) const WAIT_SECS: f64 = 0.035;
 /// Later than this after opening, a request would flash the app behind.
 const ASK_WITHIN_SECS: f64 = 0.5;
 
@@ -30,13 +30,7 @@ pub(super) fn prepare(state: &mut RewarpUiState, f: &ViewerFrame) -> Picture {
     };
 
     let waiting = f.now_secs - asked_at < WAIT_SECS;
-    let shot = f.ctx.input(|i| {
-        i.events.iter().find_map(|e| match e {
-            egui::Event::Screenshot { image, .. } => Some(image.clone()),
-            _ => None,
-        })
-    });
-    if let Some(shot) = shot {
+    if let Some(shot) = shot_of_app(f.ctx) {
         if let Some(soft) = soft_copy(&shot) {
             state.viewer.backdrop = Some(f.ctx.load_texture("viewer_backdrop", soft, TextureOptions::LINEAR));
             // A late picture must not start a running opening again.
@@ -51,6 +45,22 @@ pub(super) fn prepare(state: &mut RewarpUiState, f: &ViewerFrame) -> Picture {
         return Picture::Awaited;
     }
     Picture::Settled
+}
+
+fn shot_of_app(ctx: &egui::Context) -> Option<std::sync::Arc<ColorImage>> {
+    ctx.input(|i| {
+        i.events.iter().find_map(|e| match e {
+            egui::Event::Screenshot { image, .. } => Some(image.clone()),
+            _ => None,
+        })
+    })
+}
+
+/// The app's picture, softened, once it has arrived.
+pub(super) fn taken(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let shot = shot_of_app(ctx)?;
+    let soft = soft_copy(&shot)?;
+    Some(ctx.load_texture("still_backdrop", soft, TextureOptions::LINEAR))
 }
 
 /// A quarter of the size, slightly blurred. Too small a picture gives none.
@@ -76,15 +86,20 @@ fn soft_copy(shot: &ColorImage) -> Option<ColorImage> {
 }
 
 pub(super) fn paint_backdrop(ui: &mut Ui, state: &RewarpUiState, l: &ModalLayout) {
+    paint(ui, state.viewer.backdrop.as_ref(), l.screen, l.opened);
+}
+
+/// `opened`: how far the opening is, 0 to 1.
+pub(super) fn paint(ui: &Ui, picture: Option<&egui::TextureHandle>, screen: Rect, opened: f32) {
     let painter = ui.painter();
-    let veil = |alpha: f32| Color32::from_rgba_unmultiplied(6, 8, 13, (alpha * l.opened) as u8);
-    let Some(tex) = &state.viewer.backdrop else {
-        painter.rect_filled(l.screen, 0.0, veil(218.0));
+    let veil = |alpha: f32| Color32::from_rgba_unmultiplied(6, 8, 13, (alpha * opened) as u8);
+    let Some(tex) = picture else {
+        painter.rect_filled(screen, 0.0, veil(218.0));
         return;
     };
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-    painter.image(tex.id(), l.screen, uv, white_a((255.0 * l.opened) as u8));
-    painter.rect_filled(l.screen, 0.0, veil(150.0));
+    painter.image(tex.id(), screen, uv, white_a((255.0 * opened) as u8));
+    painter.rect_filled(screen, 0.0, veil(150.0));
 }
 
 #[cfg(test)]

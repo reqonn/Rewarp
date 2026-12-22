@@ -1,0 +1,429 @@
+//! The picture on the stage and everything the pointer does on it.
+
+use egui::{Align2, Color32, CursorIcon, Id, PointerButton, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2};
+use rewarp::photo::{arrow_head, smooth, Area, Kind, Mark, Point};
+use rewarp::ui_kit::theme::{color, text};
+
+use super::bars::Places;
+use super::{rgb, PhotoEditor, Tool};
+use crate::ui::tr_ui;
+
+const WHOLE: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(1.0, 1.0) };
+
+/// How closely one looks, and where.
+#[derive(Clone, Copy)]
+pub(super) struct View {
+    /// 1 shows all of it.
+    pub(super) zoom: f32,
+    pan: Vec2,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self { zoom: 1.0, pan: Vec2::ZERO }
+    }
+}
+
+/// Between places in the picture and on screen.
+#[derive(Clone, Copy)]
+pub(super) struct Map {
+    /// The visible part on screen.
+    pub(super) rect: Rect,
+    from: Pos2,
+    pub(super) scale: f32,
+}
+
+impl Map {
+    /// `part` of the picture as large as fits into `room`, but not blown up.
+    pub(super) fn new(part: Area, room: Rect, view: View, ppp: f32) -> Self {
+        let size = Vec2::new((part[2] - part[0]).max(1.0), (part[3] - part[1]).max(1.0));
+        let fits = (room.width() / size.x).min(room.height() / size.y);
+        let scale = fits.min(3.0 / ppp).max(0.001) * view.zoom;
+        let rect = Rect::from_center_size(room.center() + view.pan, size * scale);
+        Self { rect, from: Pos2::new(part[0], part[1]), scale }
+    }
+
+    pub(super) fn to_screen(self, p: Point) -> Pos2 {
+        self.rect.min + (Pos2::new(p[0], p[1]) - self.from) * self.scale
+    }
+
+    pub(super) fn to_picture(self, p: Pos2) -> Point {
+        let at = self.from + (p - self.rect.min) / self.scale;
+        [at.x, at.y]
+    }
+
+    fn area(self, a: Area) -> Rect {
+        Rect::from_min_max(self.to_screen([a[0], a[1]]), self.to_screen([a[2], a[3]]))
+    }
+}
+
+pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor, stage: Rect, places: &Places) {
+    let Some(texture) = e.texture.clone() else {
+        ui.painter().text(stage.center(), Align2::CENTER_CENTER, tr_ui("Loading..."), text::body(), color::TEXT_DIM);
+        return;
+    };
+    let room = Rect::from_min_max(stage.min + Vec2::splat(20.0), Pos2::new(stage.right() - 20.0, places.top() - 14.0));
+    let size = [e.h.now().size.0 as f32, e.h.now().size.1 as f32];
+    let part = if e.tool == Tool::Crop { [0.0, 0.0, size[0], size[1]] } else { e.h.now().visible() };
+    let resp = ui.interact(stage, Id::new("photo_stage"), Sense::click_and_drag());
+    let over = resp.contains_pointer() && resp.hover_pos().is_some_and(|p| !places.cover(p));
+    look_closer(ui, e, room, part, over);
+    let map = Map::new(part, room, e.view, ui.ctx().pixels_per_point());
+
+    let painter = ui.painter().with_clip_rect(stage);
+    let uv = Rect::from_min_max(Pos2::new(part[0] / size[0], part[1] / size[1]), Pos2::new(part[2] / size[0], part[3] / size[1]));
+    painter.image(texture.id(), map.rect, if e.tool == Tool::Crop { WHOLE } else { uv }, Color32::WHITE);
+
+    let pointer = ui.input(|i| i.pointer.latest_pos());
+    let pressed = over && ui.input(|i| i.pointer.primary_pressed());
+    let held = ui.input(|i| i.pointer.primary_down());
+    let square = ui.input(|i| i.modifiers.shift);
+    let at = pointer.map(|p| map.to_picture(p));
+    match e.tool {
+        Tool::Crop => e.cut.drag(ui, &painter, map, size, pointer.filter(|_| pressed), pointer.filter(|_| held), over),
+        Tool::Move => {
+            let twice = over && resp.double_clicked();
+            moving(ui, e, map, at.filter(|_| pressed), at.filter(|_| held), over, twice);
+        }
+        Tool::Draw(Kind::Text) => writing(ui, e, map, at.filter(|_| pressed), over),
+        Tool::Draw(kind) => drawing(ui, e, map, kind, at.filter(|_| pressed), at.filter(|_| held), square, over),
+    }
+    let on_picture = painter.with_clip_rect(stage.intersect(map.rect.expand(1.0)));
+    if let Some(live) = &e.live {
+        paint_live(&on_picture, map, live);
+    }
+    if let Some(mark) = e.selected().filter(|_| e.tool != Tool::Crop) {
+        let r = map.area(mark.bounds(e.h.now().size)).expand(4.0);
+        painter.rect_stroke(r, 4.0, Stroke::new(1.0_f32, Color32::from_black_alpha(160)));
+        painter.extend(Shape::dashed_line(&[r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()], Stroke::new(1.0_f32, Color32::WHITE), 5.0, 4.0));
+    }
+}
+
+/// Ctrl and the wheel zoom at the pointer; the wheel alone, or dragging with
+/// the middle button, moves the picture.
+fn look_closer(ui: &Ui, e: &mut PhotoEditor, room: Rect, part: Area, over: bool) {
+    if !over {
+        return;
+    }
+    let (zoom, scroll, middle, at) = ui.input(|i| {
+        let middle = if i.pointer.button_down(PointerButton::Middle) { i.pointer.delta() } else { Vec2::ZERO };
+        (i.zoom_delta(), i.smooth_scroll_delta, middle, i.pointer.latest_pos())
+    });
+    if let Some(at) = at.filter(|_| zoom != 1.0) {
+        let ppp = ui.ctx().pixels_per_point();
+        let point = Map::new(part, room, e.view, ppp).to_picture(at);
+        e.view.zoom = (e.view.zoom * zoom).clamp(1.0, 16.0);
+        // The point under the pointer stays there.
+        e.view.pan += at - Map::new(part, room, e.view, ppp).to_screen(point);
+    }
+    e.view.pan += middle;
+    if e.view.zoom <= 1.0 {
+        e.view = View::default();
+    } else {
+        e.view.pan += scroll;
+        // Some of it always stays in sight.
+        let most = room.size() * e.view.zoom / 2.0;
+        e.view.pan = e.view.pan.clamp(-most, most);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn drawing(ui: &Ui, e: &mut PhotoEditor, map: Map, kind: Kind, pressed: Option<Point>, held: Option<Point>, square: bool, over: bool) {
+    if over {
+        ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+    }
+    if let Some(p) = pressed {
+        e.settle();
+        e.sel = None;
+        let points = if kind.has_two_points() { vec![p, p] } else { vec![p] };
+        e.live = Some(e.new_mark(kind, points));
+        return;
+    }
+    let Some(live) = &mut e.live else { return };
+    if let Some(p) = held {
+        if kind.has_two_points() {
+            live.points[1] = if square { straight(kind, live.points[0], p) } else { p };
+        } else if let Some(last) = live.points.last() {
+            // Closer together they only cost time.
+            if (last[0] - p[0]).hypot(last[1] - p[1]) * map.scale >= 1.5 {
+                live.points.push(p);
+            }
+        }
+        return;
+    }
+    let Some(live) = e.live.take() else { return };
+    if !live.is_nothing() {
+        e.h.change(|p| p.marks.push(live));
+    } else if let Some(id) = e.h.now().mark_at(live.points[0], 6.0 / map.scale) {
+        // A click on something that is there already is for that.
+        e.sel = Some(id);
+    }
+}
+
+/// With Shift: shapes get equal sides, lines go in one of eight directions.
+fn straight(kind: Kind, from: Point, to: Point) -> Point {
+    let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+    if matches!(kind, Kind::Line | Kind::Arrow) {
+        let step = std::f32::consts::FRAC_PI_4;
+        let angle = (dy.atan2(dx) / step).round() * step;
+        let long = dx.hypot(dy);
+        return [from[0] + angle.cos() * long, from[1] + angle.sin() * long];
+    }
+    let side = dx.abs().max(dy.abs());
+    [from[0] + side.copysign(dx), from[1] + side.copysign(dy)]
+}
+
+fn writing(ui: &Ui, e: &mut PhotoEditor, map: Map, pressed: Option<Point>, over: bool) {
+    if over {
+        ui.ctx().set_cursor_icon(CursorIcon::Text);
+    }
+    let Some(p) = pressed else { return };
+    let was_typing = e.typing.is_some();
+    e.settle();
+    let there = e.h.now().mark_at(p, 4.0 / map.scale).filter(|id| e.h.now().marks.iter().any(|m| m.id == *id && m.kind == Kind::Text));
+    if there.is_none() && was_typing {
+        // The first click elsewhere only ends the text.
+        e.sel = None;
+        return;
+    }
+    let before = e.h.now().clone();
+    let id = there.unwrap_or_else(|| {
+        let mark = e.new_mark(Kind::Text, vec![p]);
+        let id = mark.id;
+        e.h.adjust(|photo| photo.marks.push(mark));
+        id
+    });
+    e.sel = Some(id);
+    e.typing = Some(before);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn moving(ui: &Ui, e: &mut PhotoEditor, map: Map, pressed: Option<Point>, held: Option<Point>, over: bool, twice: bool) {
+    let near = 6.0 / map.scale;
+    if let Some(p) = pressed {
+        e.settle();
+        e.sel = e.h.now().mark_at(p, near);
+        e.grab = e.sel.map(|_| (p, e.h.now().clone()));
+    }
+    if twice && e.selected().is_some_and(|m| m.kind == Kind::Text) {
+        e.grab = None;
+        e.typing = Some(e.h.now().clone());
+        return;
+    }
+    if let Some((from, _)) = &mut e.grab {
+        if let (Some(p), Some(id)) = (held, e.sel) {
+            let by = [p[0] - from[0], p[1] - from[1]];
+            *from = p;
+            if by != [0.0, 0.0] {
+                e.h.adjust(|photo| {
+                    if let Some(mark) = photo.mark(id) {
+                        mark.shift(by);
+                    }
+                });
+            }
+        } else if let Some((_, before)) = e.grab.take() {
+            e.h.keep(before);
+        }
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+    } else if over {
+        let hover = ui.input(|i| i.pointer.hover_pos()).map(|p| map.to_picture(p));
+        if hover.is_some_and(|p| e.h.now().mark_at(p, near).is_some()) {
+            ui.ctx().set_cursor_icon(CursorIcon::Grab);
+        } else if held.is_some() && e.view.zoom > 1.0 {
+            // Nothing there: the picture itself is moved.
+            e.view.pan += ui.input(|i| i.pointer.delta());
+        }
+    }
+}
+
+/// What is drawn right now, quickly; when it is done it goes into the picture.
+fn paint_live(p: &egui::Painter, map: Map, m: &Mark) {
+    let stroke = Stroke::new((m.width * map.scale).max(1.0), rgb(m.color));
+    let at = |point: &Point| map.to_screen(*point);
+    match m.kind {
+        Kind::Pen | Kind::Marker => {
+            let tint = if m.kind == Kind::Marker { rgb(m.color).gamma_multiply(0.42) } else { rgb(m.color) };
+            let line: Vec<Pos2> = smooth(&m.points).iter().map(at).collect();
+            if m.kind == Kind::Pen || line.len() == 1 {
+                for end in line.first().into_iter().chain(line.last()) {
+                    p.circle_filled(*end, stroke.width / 2.0, tint);
+                }
+            }
+            p.add(Shape::line(line, Stroke::new(stroke.width, tint)));
+        }
+        Kind::Line => {
+            p.line_segment([at(&m.points[0]), at(&m.points[1])], stroke);
+        }
+        Kind::Arrow => {
+            let (head, end) = arrow_head(m.points[0], m.points[1], m.width);
+            p.line_segment([at(&m.points[0]), at(&end)], stroke);
+            p.add(Shape::convex_polygon(head.iter().map(at).collect(), rgb(m.color), Stroke::NONE));
+        }
+        Kind::Box => {
+            p.rect_stroke(map.area(m.area()), 0.0, stroke);
+        }
+        Kind::Oval => {
+            let r = map.area(m.area());
+            p.add(egui::epaint::EllipseShape::stroke(r.center(), r.size() / 2.0, stroke));
+        }
+        Kind::Blur => {
+            let r = map.area(m.area());
+            p.rect_filled(r, 0.0, Color32::from_black_alpha(110));
+            p.rect_stroke(r, 0.0, Stroke::new(1.0_f32, Color32::WHITE));
+        }
+        Kind::Text => {}
+    }
+}
+
+/// The frame for cutting.
+#[derive(Default)]
+pub(super) struct Cut {
+    pub(super) area: Area,
+    /// Which sides are dragged (-1, 0 or 1 across and down), from where, and
+    /// the area before. All sides together move it.
+    grab: Option<([i8; 2], Point, Area)>,
+}
+
+impl Cut {
+    pub(super) fn begin(&mut self, area: Area) {
+        *self = Self { area, grab: None };
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn drag(&mut self, ui: &Ui, painter: &egui::Painter, map: Map, size: Point, pressed: Option<Pos2>, held: Option<Pos2>, over: bool) {
+        let frame = map.area(self.area);
+        let side_at = |p: Pos2| {
+            const NEAR: f32 = 12.0;
+            let side = |v: f32, low: f32, high: f32| {
+                if (v - low).abs() <= NEAR {
+                    Some(-1)
+                } else if (v - high).abs() <= NEAR {
+                    Some(1)
+                } else {
+                    (v > low && v < high).then_some(0)
+                }
+            };
+            Some([side(p.x, frame.left(), frame.right())?, side(p.y, frame.top(), frame.bottom())?])
+        };
+        if let Some(p) = pressed {
+            // Beside the frame a new one is drawn.
+            let side = side_at(p).unwrap_or([1, 1]);
+            let point = map.to_picture(p);
+            if side_at(p).is_none() {
+                let [x, y] = [point[0].clamp(0.0, size[0]), point[1].clamp(0.0, size[1])];
+                self.area = [x, y, x, y];
+            }
+            self.grab = Some((side, point, self.area));
+        }
+        if let (Some((side, from, before)), Some(p)) = (self.grab, held) {
+            let to = map.to_picture(p);
+            self.area = dragged(before, side, [to[0] - from[0], to[1] - from[1]], size);
+        } else if self.grab.take().is_some() && (self.area[2] - self.area[0]).min(self.area[3] - self.area[1]) < 8.0 {
+            // A click is no area.
+            self.area = [0.0, 0.0, size[0], size[1]];
+        }
+        let hot = self.grab.map(|g| g.0).or_else(|| ui.input(|i| i.pointer.hover_pos()).filter(|_| over).and_then(side_at));
+        if let Some(side) = hot {
+            ui.ctx().set_cursor_icon(match side {
+                [0, 0] => CursorIcon::Move,
+                [0, _] => CursorIcon::ResizeVertical,
+                [_, 0] => CursorIcon::ResizeHorizontal,
+                [x, y] if x == y => CursorIcon::ResizeNwSe,
+                _ => CursorIcon::ResizeNeSw,
+            });
+        }
+        self.paint(painter, map);
+    }
+
+    fn paint(&self, p: &egui::Painter, map: Map) {
+        let (all, r) = (map.rect, map.area(self.area));
+        let dark = Color32::from_black_alpha(150);
+        for beside in [
+            Rect::from_min_max(all.min, Pos2::new(all.right(), r.top())),
+            Rect::from_min_max(Pos2::new(all.left(), r.bottom()), all.max),
+            Rect::from_min_max(Pos2::new(all.left(), r.top()), Pos2::new(r.left(), r.bottom())),
+            Rect::from_min_max(Pos2::new(r.right(), r.top()), Pos2::new(all.right(), r.bottom())),
+        ] {
+            if beside.is_positive() {
+                p.rect_filled(beside, 0.0, dark);
+            }
+        }
+        if self.grab.is_some() {
+            let thin = Stroke::new(1.0_f32, Color32::from_white_alpha(60));
+            for part in [1.0 / 3.0, 2.0 / 3.0] {
+                p.vline(r.left() + r.width() * part, r.y_range(), thin);
+                p.hline(r.x_range(), r.top() + r.height() * part, thin);
+            }
+        }
+        p.rect_stroke(r, 0.0, Stroke::new(1.0_f32, Color32::from_white_alpha(170)));
+        // Thick corners and middles to take hold of.
+        let arm = 16.0_f32.min(r.width() / 3.0).min(r.height() / 3.0).max(2.0);
+        let thick = Stroke::new(3.0_f32, Color32::WHITE);
+        for (corner, x, y) in [(r.left_top(), 1.0, 1.0), (r.right_top(), -1.0, 1.0), (r.right_bottom(), -1.0, -1.0), (r.left_bottom(), 1.0, -1.0)] {
+            p.add(Shape::line(vec![corner + Vec2::new(arm * x, 0.0), corner, corner + Vec2::new(0.0, arm * y)], thick));
+        }
+        for (middle, along) in [(r.center_top(), Vec2::X), (r.center_bottom(), Vec2::X), (r.left_center(), Vec2::Y), (r.right_center(), Vec2::Y)] {
+            p.line_segment([middle - along * arm / 2.0, middle + along * arm / 2.0], thick);
+        }
+        let size = format!("{:.0} × {:.0}", self.area[2] - self.area[0], self.area[3] - self.area[1]);
+        let galley = p.layout_no_wrap(size, text::caption(), color::TEXT);
+        let tag = Rect::from_min_size(r.left_top() + Vec2::splat(8.0), galley.size() + Vec2::new(14.0, 8.0));
+        p.rect_filled(tag, 6.0, Color32::from_black_alpha(180));
+        p.galley(tag.min + Vec2::new(7.0, 4.0), galley, color::TEXT);
+    }
+}
+
+/// The area with some sides moved, inside the picture. Sides may pass each
+/// other.
+fn dragged(area: Area, side: [i8; 2], by: Point, size: Point) -> Area {
+    let mut out = area;
+    for i in 0..2 {
+        let (low, high) = (area[i], area[i + 2]);
+        let (a, b) = match side {
+            [0, 0] => {
+                let by = by[i].clamp(-low, size[i] - high);
+                (low + by, high + by)
+            }
+            _ if side[i] < 0 => (low + by[i], high),
+            _ if side[i] > 0 => (low, high + by[i]),
+            _ => (low, high),
+        };
+        out[i] = a.min(b).clamp(0.0, size[i]);
+        out[i + 2] = a.max(b).clamp(0.0, size[i]);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn places_go_there_and_back() {
+        let room = Rect::from_min_size(Pos2::new(50.0, 80.0), Vec2::new(800.0, 400.0));
+        let view = View { zoom: 2.5, pan: Vec2::new(13.0, -7.0) };
+        let map = Map::new([100.0, 50.0, 1100.0, 550.0], room, view, 1.25);
+        let p = [321.0, 222.0];
+        let back = map.to_picture(map.to_screen(p));
+        assert!((back[0] - p[0]).abs() < 0.01 && (back[1] - p[1]).abs() < 0.01);
+        // All of it is seen at first.
+        let all = Map::new([0.0, 0.0, 1920.0, 1080.0], room, View::default(), 1.0);
+        assert!(room.expand(0.1).contains_rect(all.rect));
+    }
+
+    #[test]
+    fn a_frame_is_dragged_by_its_sides() {
+        let (area, size) = ([10.0, 10.0, 50.0, 40.0], [100.0, 80.0]);
+        assert_eq!(dragged(area, [-1, 0], [5.0, 9.0], size), [15.0, 10.0, 50.0, 40.0]);
+        assert_eq!(dragged(area, [1, 1], [500.0, 5.0], size), [10.0, 10.0, 100.0, 45.0]);
+        assert_eq!(dragged(area, [-1, -1], [60.0, 0.0], size), [50.0, 10.0, 70.0, 40.0], "past the other side");
+        assert_eq!(dragged(area, [0, 0], [500.0, -500.0], size), [60.0, 0.0, 100.0, 30.0]);
+    }
+
+    #[test]
+    fn shift_makes_things_straight() {
+        assert_eq!(straight(Kind::Box, [0.0, 0.0], [30.0, -10.0]), [30.0, -30.0]);
+        let line = straight(Kind::Arrow, [0.0, 0.0], [30.0, 2.0]);
+        assert!(line[1].abs() < 0.001 && line[0] > 30.0);
+    }
+}

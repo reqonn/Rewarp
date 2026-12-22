@@ -1,0 +1,360 @@
+//! The photo editor: cut, turn and draw on a screenshot. It covers the whole
+//! window, like the editor for clips.
+
+mod bars;
+mod canvas;
+mod files;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use egui::{Color32, ColorImage, Key, Modifiers, Pos2, Rect, TextureHandle, TextureOptions, Vec2};
+use image::RgbaImage;
+use rewarp::photo::{self, History, Kind, Mark, Photo, Point};
+use rewarp::ui_kit::theme::color;
+use rewarp::ui_kit::{ConfirmDialog, DialogOutcome};
+
+use crate::state::RewarpUiState;
+use crate::ui::tr_ui;
+
+const TOP_H: f32 = 52.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Tool {
+    Move,
+    Crop,
+    Draw(Kind),
+}
+
+pub(crate) struct PhotoEditor {
+    path: PathBuf,
+    /// The picture in the file, once it was read.
+    file: Option<Arc<RgbaImage>>,
+    /// The same, turned as wanted.
+    base: Arc<RgbaImage>,
+    h: History,
+    /// What is in the file already.
+    kept: Photo,
+    /// The picture on screen, and what is drawn into it.
+    shown: RgbaImage,
+    drawn: Option<Photo>,
+    texture: Option<TextureHandle>,
+    files: files::Files,
+    /// The file is being written.
+    saving: bool,
+
+    tool: Tool,
+    color: [u8; 3],
+    /// Thickness, 0 to 1: of lines, of the marker, of letters, of blocks.
+    thick: [f32; 4],
+    /// Being drawn right now.
+    live: Option<Mark>,
+    sel: Option<u64>,
+    /// Dragging a mark: where the pointer was, and everything before.
+    grab: Option<(Point, Photo)>,
+    /// Typing into the selected text, or moving a slider: everything before.
+    typing: Option<Photo>,
+    tuning: Option<Photo>,
+    cut: canvas::Cut,
+    view: canvas::View,
+    next_id: u64,
+    /// Asks whether to throw the changes away.
+    ask: bool,
+}
+
+/// Which of the four thicknesses a mark has.
+fn thickness_of(kind: Kind) -> usize {
+    match kind {
+        Kind::Marker => 1,
+        Kind::Text => 2,
+        Kind::Blur => 3,
+        _ => 0,
+    }
+}
+
+/// Pixels for a slider at `level`, in a picture whose longer side is `long`.
+fn width_of(kind: Kind, level: f32, long: f32) -> f32 {
+    let (least, most) = [(2.0, 32.0), (10.0, 80.0), (18.0, 200.0), (8.0, 60.0)][thickness_of(kind)];
+    // Finer steps for the thin ones.
+    (least + (most - least) * level * level) * (long / 1920.0).max(0.25)
+}
+
+fn level_of(kind: Kind, width: f32, long: f32) -> f32 {
+    let (least, most) = [(2.0, 32.0), (10.0, 80.0), (18.0, 200.0), (8.0, 60.0)][thickness_of(kind)];
+    ((width / (long / 1920.0).max(0.25) - least) / (most - least)).clamp(0.0, 1.0).sqrt()
+}
+
+impl PhotoEditor {
+    pub(crate) fn open(ctx: &egui::Context, path: PathBuf) -> Self {
+        let files = files::Files::reading(ctx, path.clone());
+        Self::with(path, files)
+    }
+
+    fn with(path: PathBuf, files: files::Files) -> Self {
+        let nothing = Photo::new((1, 1));
+        Self {
+            path,
+            file: None,
+            base: Arc::default(),
+            h: History::new(nothing.clone()),
+            kept: nothing,
+            shown: RgbaImage::default(),
+            drawn: None,
+            texture: None,
+            files,
+            saving: false,
+            tool: Tool::Draw(Kind::Pen),
+            color: bars::COLORS[0],
+            thick: [0.4, 0.4, 0.4, 0.45],
+            live: None,
+            sel: None,
+            grab: None,
+            typing: None,
+            tuning: None,
+            cut: canvas::Cut::default(),
+            view: canvas::View::default(),
+            next_id: 1,
+            ask: false,
+        }
+    }
+
+    fn take_file(&mut self, file: RgbaImage) {
+        let photo = Photo::new(file.dimensions());
+        self.kept = photo.clone();
+        self.h = History::new(photo);
+        self.base = Arc::new(file);
+        self.file = Some(self.base.clone());
+    }
+
+    pub(crate) fn is_changed(&self) -> bool {
+        self.file.is_some() && *self.h.now() != self.kept
+    }
+
+    /// The window is to close: asks first.
+    pub(crate) fn ask_to_close(&mut self) {
+        self.ask = true;
+    }
+
+    fn long_side(&self) -> f32 {
+        let (w, h) = self.h.now().size;
+        w.max(h) as f32
+    }
+
+    fn new_mark(&mut self, kind: Kind, points: Vec<Point>) -> Mark {
+        self.next_id += 1;
+        let width = width_of(kind, self.thick[thickness_of(kind)], self.long_side());
+        Mark { id: self.next_id, kind, points, color: self.color, width, text: String::new() }
+    }
+
+    fn selected(&self) -> Option<&Mark> {
+        self.h.now().marks.iter().find(|m| Some(m.id) == self.sel)
+    }
+
+    /// Ends what is under way: typing, cutting.
+    fn settle(&mut self) {
+        if let Some(before) = self.typing.take() {
+            self.h.adjust(|p| p.marks.retain(|m| !m.is_nothing()));
+            self.h.keep(before);
+        }
+        if let Some(before) = self.tuning.take() {
+            self.h.keep(before);
+        }
+        self.grab = None;
+        self.live = None;
+        if self.selected().is_none() {
+            self.sel = None;
+        }
+    }
+
+    fn choose(&mut self, tool: Tool) {
+        self.settle();
+        self.sel = None;
+        self.tool = tool;
+        if tool == Tool::Crop {
+            self.cut.begin(self.h.now().visible());
+        }
+    }
+
+    fn turn(&mut self) {
+        self.settle();
+        self.h.change(Photo::turn);
+        self.cut.begin(self.h.now().visible());
+        self.view = canvas::View::default();
+    }
+
+    fn step(&mut self, back: bool) {
+        self.settle();
+        if back { self.h.undo() } else { self.h.redo() }
+        if self.selected().is_none() {
+            self.sel = None;
+        }
+        self.cut.begin(self.h.now().visible());
+    }
+
+    fn remove_selected(&mut self) {
+        if let Some(id) = self.sel.take() {
+            self.settle();
+            self.h.change(|p| p.marks.retain(|m| m.id != id));
+        }
+    }
+
+    /// Takes the drawn area over and goes back to moving things.
+    fn apply_cut(&mut self) {
+        let area = self.cut.area;
+        self.h.change(|p| p.crop_to(area));
+        self.view = canvas::View::default();
+        self.tool = Tool::Move;
+    }
+
+    /// Brings the picture on screen up to date.
+    fn redraw(&mut self, ctx: &egui::Context) {
+        let Some(file) = &self.file else { return };
+        let now = self.h.now();
+        if let Some(drawn) = &self.drawn {
+            if (drawn.turns, &drawn.marks) == (now.turns, &now.marks) && self.texture.is_some() {
+                return;
+            }
+        }
+        if self.drawn.as_ref().map_or(0, |d| d.turns) != now.turns {
+            self.base = Arc::new(photo::turned(file, now.turns));
+        }
+        // Mostly something was added: then only that is drawn.
+        let done = self.drawn.as_ref().filter(|d| d.turns == now.turns && now.marks.starts_with(&d.marks)).map(|d| d.marks.len());
+        if done.is_none() {
+            self.shown = (*self.base).clone();
+        }
+        for mark in &now.marks[done.unwrap_or(0)..] {
+            photo::draw(&mut self.shown, mark);
+        }
+        self.drawn = Some(now.clone());
+
+        let most = ctx.input(|i| i.max_texture_side) as u32;
+        let (w, h) = self.shown.dimensions();
+        let pixels = if w.max(h) > most {
+            let small = image::imageops::thumbnail(&self.shown, (w * (most / 2) / w.max(h)).max(1), (h * (most / 2) / w.max(h)).max(1));
+            ColorImage::from_rgba_unmultiplied([small.width() as usize, small.height() as usize], small.as_raw())
+        } else {
+            ColorImage::from_rgba_unmultiplied([w as usize, h as usize], self.shown.as_raw())
+        };
+        let options = TextureOptions { magnification: egui::TextureFilter::Linear, ..TextureOptions::LINEAR };
+        match &mut self.texture {
+            Some(texture) => texture.set(pixels, options),
+            None => self.texture = Some(ctx.load_texture("photo", pixels, options)),
+        }
+    }
+
+    fn keys(&mut self, ctx: &egui::Context) -> bool {
+        let command = Modifiers::COMMAND;
+        let hit = |modifiers, key| ctx.input_mut(|i| i.consume_key(modifiers, key));
+        if hit(command | Modifiers::SHIFT, Key::Z) || hit(command, Key::Y) {
+            self.step(false);
+        } else if hit(command, Key::Z) {
+            self.step(true);
+        } else if hit(command, Key::S) {
+            self.save(false);
+        } else if hit(Modifiers::NONE, Key::Delete) || hit(Modifiers::NONE, Key::Backspace) {
+            self.remove_selected();
+        } else if self.tool == Tool::Crop && hit(Modifiers::NONE, Key::Enter) {
+            self.apply_cut();
+        } else if hit(Modifiers::NONE, Key::Escape) {
+            if self.live.take().is_some() {
+            } else if self.tool == Tool::Crop {
+                self.choose(Tool::Move);
+            } else if self.sel.take().is_none() {
+                return true;
+            }
+        } else if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy))) {
+            self.copy();
+        } else if let Some(tool) = bars::TOOLS.iter().find(|t| hit(Modifiers::NONE, t.key)) {
+            self.choose(tool.tool);
+        }
+        false
+    }
+
+    fn save(&mut self, as_copy: bool) {
+        self.settle();
+        if self.file.is_some() && !self.saving && (as_copy || self.is_changed()) {
+            self.saving = true;
+            self.files.save(self.h.now().clone(), self.base.clone(), self.path.clone(), as_copy);
+        }
+    }
+
+    fn copy(&mut self) {
+        self.settle();
+        if self.file.is_some() {
+            self.files.copy(self.h.now().clone(), self.base.clone());
+        }
+    }
+}
+
+/// Draws the editor when it is open. True while it covers the app.
+pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -> bool {
+    let Some(mut e) = state.photo.take() else { return false };
+    let mut close = false;
+    for done in e.files.finished() {
+        let words = match done {
+            files::Done::Read(Some(file)) => {
+                e.take_file(file);
+                continue;
+            }
+            files::Done::Read(None) => {
+                close = true;
+                "This picture cannot be read"
+            }
+            files::Done::Saved(Some(path)) => {
+                close = true;
+                state.clean.screenshots.refresh(&path);
+                "Screenshot saved"
+            }
+            files::Done::Saved(None) => {
+                e.saving = false;
+                "The screenshot could not be saved"
+            }
+            files::Done::Copied(true) => "Copied",
+            files::Done::Copied(false) => "Couldn't copy the screenshot",
+        };
+        state.banner = Some((tr_ui(words).to_owned(), now));
+    }
+    let mut leave = !e.ask && !ctx.wants_keyboard_input() && e.keys(ctx);
+    e.redraw(ctx);
+
+    egui::CentralPanel::default().frame(egui::Frame::none().fill(color::SIDE)).show(ctx, |ui| {
+        let all = ui.max_rect();
+        let top = Rect::from_min_size(all.min, Vec2::new(all.width(), TOP_H));
+        leave |= bars::top(ui, &mut e, state, top);
+        let stage = Rect::from_min_max(Pos2::new(all.left() + 8.0, top.bottom()), all.max - Vec2::splat(8.0));
+        ui.painter().rect_filled(stage, rewarp::ui_kit::theme::radius::LG, color::BG);
+        // The tools lie on it, so they come first and take their clicks.
+        let tools = bars::places(&e, stage);
+        canvas::show(ui, &mut e, stage, &tools);
+        bars::tools(ui, &mut e, &tools);
+    });
+    if leave {
+        e.settle();
+        if e.is_changed() && !e.saving {
+            e.ask = true;
+        } else {
+            close = !e.saving;
+        }
+    }
+    if e.ask {
+        let ask = ConfirmDialog::new("photo_discard", tr_ui("Discard your changes?"), tr_ui("The screenshot stays as it was."))
+            .confirm(tr_ui("Discard"))
+            .cancel(tr_ui("Keep editing"))
+            .destructive()
+            .show(ctx);
+        e.ask = ask == DialogOutcome::Open;
+        close |= ask == DialogOutcome::Confirmed;
+    }
+    if !close {
+        state.photo = Some(e);
+    }
+    true
+}
+
+fn rgb([r, g, b]: [u8; 3]) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
+
+#[cfg(test)]
+mod tests;

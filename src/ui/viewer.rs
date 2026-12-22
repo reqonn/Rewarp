@@ -28,6 +28,7 @@ mod save;
 pub(crate) mod scrub;
 mod speed;
 mod status;
+pub(crate) mod still;
 pub(crate) mod swap;
 #[cfg(test)]
 pub(in crate::ui) mod tests;

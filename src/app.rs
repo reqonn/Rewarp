@@ -200,7 +200,7 @@ impl App {
 
     fn give_memory_back(&mut self, ctx: &egui::Context) {
         let (now, used) = ctx.input(|i| (i.time, !i.events.is_empty() || i.pointer.any_down()));
-        let clip_open = self.state.viewer.clip.is_some() || self.state.editor.is_some();
+        let clip_open = self.state.viewer.clip.is_some() || self.state.editor.is_some() || self.state.photo.is_some();
         match self.idle.step(now, used, clip_open) {
             IdleStep::Nothing => {}
             IdleStep::LookAgainIn(secs) => {

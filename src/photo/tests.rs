@@ -1,0 +1,165 @@
+use super::*;
+use image::Rgba;
+
+const GREY: Rgba<u8> = Rgba([100, 100, 100, 255]);
+const RED: [u8; 3] = [255, 0, 0];
+
+fn mark(kind: Kind, points: &[Point], width: f32) -> Mark {
+    Mark { id: 1, kind, points: points.to_vec(), color: RED, width, text: String::new() }
+}
+
+fn drawn(m: &Mark) -> RgbaImage {
+    let mut on = RgbaImage::from_pixel(200, 100, GREY);
+    draw(&mut on, m);
+    on
+}
+
+fn is_red(on: &RgbaImage, x: u32, y: u32) -> bool {
+    on.get_pixel(x, y).0 == [255, 0, 0, 255]
+}
+
+#[test]
+fn lines_and_shapes_are_where_they_were_drawn() {
+    let line = drawn(&mark(Kind::Line, &[[20.0, 50.0], [180.0, 50.0]], 6.0));
+    assert!(is_red(&line, 100, 50) && !is_red(&line, 100, 60) && !is_red(&line, 5, 50));
+
+    let corners = [[40.0, 20.0], [160.0, 80.0]];
+    let square = drawn(&mark(Kind::Box, &corners, 4.0));
+    assert!(is_red(&square, 40, 50) && is_red(&square, 100, 20) && square.get_pixel(100, 50) == &GREY);
+    let oval = drawn(&mark(Kind::Oval, &corners, 4.0));
+    assert!(is_red(&oval, 100, 20) && oval.get_pixel(41, 21) == &GREY && oval.get_pixel(100, 50) == &GREY);
+
+    let arrow = drawn(&mark(Kind::Arrow, &[[20.0, 50.0], [180.0, 50.0]], 6.0));
+    // Wider just behind the tip than along the line.
+    assert!(is_red(&arrow, 160, 58) && !is_red(&arrow, 80, 58) && is_red(&arrow, 176, 50));
+    assert!(!is_red(&arrow, 184, 50), "nothing beyond the tip");
+}
+
+#[test]
+fn the_marker_lets_the_picture_shine_through_evenly() {
+    // Back and forth over the same place: not darker there.
+    let there_and_back = [[20.0, 50.0], [180.0, 50.0], [20.0, 50.0]];
+    let on = drawn(&mark(Kind::Marker, &there_and_back, 20.0));
+    let pixel = on.get_pixel(100, 50).0;
+    assert!(pixel[0] > 150 && pixel[0] < 200 && pixel[1] > 40, "{pixel:?}");
+    assert_eq!(pixel, on.get_pixel(60, 50).0);
+}
+
+#[test]
+fn a_tap_is_a_dot_and_marks_may_leave_the_picture() {
+    assert!(is_red(&drawn(&mark(Kind::Pen, &[[50.0, 50.0]], 10.0)), 50, 50));
+    for kind in [Kind::Pen, Kind::Marker, Kind::Line, Kind::Arrow, Kind::Box, Kind::Oval, Kind::Blur, Kind::Text] {
+        for points in [[[-500.0, -500.0], [900.0, 700.0]], [[-90.0, -90.0], [-50.0, -50.0]], [[7.0, 7.0], [7.0, 7.0]]] {
+            drawn(&Mark { text: "Hi".into(), ..mark(kind, &points, 30.0) });
+        }
+    }
+}
+
+#[test]
+fn a_blurred_area_has_blocks_of_one_colour() {
+    let mut on = RgbaImage::from_fn(64, 64, |x, _| if x % 2 == 0 { Rgba([0, 0, 0, 255]) } else { Rgba([200, 200, 200, 255]) });
+    draw(&mut on, &mark(Kind::Blur, &[[48.0, 48.0], [16.0, 16.0]], 16.0));
+    assert_eq!(on.get_pixel(20, 20), on.get_pixel(27, 30));
+    assert_eq!(on.get_pixel(20, 20).0, [100, 100, 100, 255]);
+    assert_ne!(on.get_pixel(2, 2), on.get_pixel(3, 2));
+}
+
+#[test]
+fn text_is_centred_on_its_point() {
+    let m = Mark { text: "Hello".into(), ..mark(Kind::Text, &[[100.0, 50.0]], 30.0) };
+    let on = drawn(&m);
+    let red: Vec<u32> = on.enumerate_pixels().filter(|(_, _, p)| p.0[0] > 220 && p.0[1] < 40).map(|(x, ..)| x).collect();
+    let (first, last) = (*red.iter().min().unwrap(), *red.iter().max().unwrap());
+    assert!((first + last).abs_diff(200) < 12, "{first} {last}");
+    assert!(m.is_at([100.0, 50.0], 0.0, (200, 100)) && !m.is_at([5.0, 5.0], 0.0, (200, 100)));
+}
+
+#[test]
+fn clicks_find_the_topmost_mark() {
+    let mut photo = Photo::new((200, 100));
+    photo.marks.push(mark(Kind::Box, &[[40.0, 20.0], [160.0, 80.0]], 4.0));
+    photo.marks.push(Mark { id: 2, ..mark(Kind::Line, &[[40.0, 0.0], [40.0, 99.0]], 4.0) });
+    assert_eq!(photo.mark_at([40.0, 50.0], 3.0), Some(2));
+    assert_eq!(photo.mark_at([160.0, 50.0], 3.0), Some(1));
+    assert_eq!(photo.mark_at([100.0, 50.0], 3.0), None, "inside a box is not on it");
+}
+
+#[test]
+fn turning_takes_everything_along() {
+    let mut photo = Photo::new((200, 100));
+    photo.marks.push(mark(Kind::Line, &[[10.0, 20.0], [50.0, 20.0]], 4.0));
+    photo.crop_to([10.0, 5.0, 110.0, 55.0]);
+    let before = photo.clone();
+    let file = RgbaImage::from_pixel(200, 100, GREY);
+    let upright = finish(&photo, &file);
+    photo.turn();
+    assert_eq!((photo.size, photo.marks[0].points[0]), ((100, 200), [80.0, 10.0]));
+    let on_its_side = finish(&photo, &turned(&file, photo.turns));
+    assert_eq!(on_its_side.dimensions(), (50, 100));
+    assert_eq!(image::imageops::rotate90(&upright), on_its_side);
+    (0..3).for_each(|_| photo.turn());
+    assert_eq!(photo, before);
+}
+
+#[test]
+fn cutting_stays_inside() {
+    let mut photo = Photo::new((200, 100));
+    photo.crop_to([-50.0, -50.0, 900.0, 900.0]);
+    assert_eq!(photo.crop, None, "everything is no cut");
+    photo.crop_to([190.4, 95.0, 190.4, 95.0]);
+    assert_eq!(photo.crop, Some([190.0, 95.0, 191.0, 96.0]));
+    assert_eq!(finish(&photo, &RgbaImage::new(200, 100)).dimensions(), (1, 1));
+}
+
+#[test]
+fn steps_go_back_and_forth() {
+    let mut h = History::new(Photo::new((200, 100)));
+    h.change(|p| p.turn());
+    h.change(|_| {});
+    let start = h.now().clone();
+    h.adjust(|p| p.crop_to([0.0, 0.0, 10.0, 10.0]));
+    h.adjust(|p| p.crop_to([0.0, 0.0, 20.0, 20.0]));
+    h.keep(start.clone());
+    h.undo();
+    assert_eq!(h.now(), &start);
+    h.undo();
+    assert!(!h.can_undo() && h.now().turns == 0, "nothing done is no step");
+    h.redo();
+    h.redo();
+    assert!(!h.can_redo() && h.now().crop.is_some());
+    h.undo();
+    h.change(|p| p.turn());
+    assert!(!h.can_redo());
+}
+
+#[test]
+fn hand_drawn_lines_lose_their_corners() {
+    let line = smooth(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]]);
+    assert_eq!((line[0], *line.last().unwrap()), ([0.0, 0.0], [10.0, 10.0]));
+    assert!(!line.contains(&[10.0, 0.0]));
+}
+
+/// Dev aid: `REWARP_PICTURE=<png> REWARP_DUMP_DIR=<dir>` saves the picture with
+/// one of everything on it.
+#[test]
+#[ignore = "needs REWARP_PICTURE and REWARP_DUMP_DIR"]
+fn looks() {
+    let base = image::open(std::env::var("REWARP_PICTURE").unwrap()).unwrap().into_rgba8();
+    let mut photo = Photo::new(base.dimensions());
+    let mut add = |kind, points: &[Point], width, color, text: &str| {
+        photo.marks.push(Mark { color, text: text.into(), ..mark(kind, points, width) });
+    };
+    let wave: Vec<Point> = (0..40).map(|i| [500.0 + i as f32 * 8.0, 700.0 + (i as f32 * 0.5).sin() * 40.0]).collect();
+    add(Kind::Marker, &[[60.0, 520.0], [420.0, 525.0]], 40.0, [255, 214, 10], "");
+    add(Kind::Pen, &wave, 8.0, [255, 59, 48], "");
+    add(Kind::Arrow, &[[900.0, 500.0], [1150.0, 330.0]], 10.0, [255, 59, 48], "");
+    add(Kind::Box, &[[1180.0, 180.0], [1500.0, 380.0]], 7.0, [52, 199, 89], "");
+    add(Kind::Oval, &[[620.0, 80.0], [860.0, 220.0]], 7.0, [10, 132, 255], "");
+    add(Kind::Line, &[[60.0, 620.0], [420.0, 660.0]], 6.0, [255, 255, 255], "");
+    add(Kind::Blur, &[[250.0, 680.0], [460.0, 760.0]], 16.0, RED, "");
+    add(Kind::Text, &[[960.0, 620.0]], 60.0, [255, 255, 255], "Look here");
+    let start = std::time::Instant::now();
+    let done = finish(&photo, &base);
+    println!("drawn in {:?}", start.elapsed());
+    done.save(std::path::Path::new(&std::env::var("REWARP_DUMP_DIR").unwrap()).join("photo_looks.png")).unwrap();
+}

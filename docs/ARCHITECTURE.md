@@ -37,6 +37,7 @@ Shared by all three binaries.
 | Module | What it does |
 |---|---|
 | `capture` + `capture/` | Screen capture (`sources` picks the way: the window, or a copy of the screen while a game has it to itself in exclusive full screen) and hardware encoding (`encoder`, its own thread in `worker`, textures handed over through `slots`). |
+| `photo` | Marks on a screenshot, cutting, turning, undo. Drawn by the processor into the pixels, so the file looks like the editor (`src/ui/photo.rs`). |
 | `ring_buffer` | The replay buffer. Footage survives a new window, size or encoder: each encoder start is marked as a stream (`begin_stream`), and `ring_buffer::parts` joins streams with the same format and headers into one clip, or makes one clip each. Never `clear` it because settings changed. |
 | `recorder` | Manual recordings: packets go to a spool file that stays until the clips are saved, so a crash or full disk loses nothing. Packets read from it (`PacketData::File`) load their bytes when written, never all at once. |
 | `audio::sessions` | Which programs play on which device, and the check that the game track really hears them (reopens, or falls back to the whole system). |

@@ -1,0 +1,188 @@
+use super::*;
+use egui::{Event, PointerButton, RawInput};
+use image::Rgba;
+
+const SCREEN: Vec2 = Vec2::new(1280.0, 800.0);
+
+struct Run {
+    ctx: egui::Context,
+    state: RewarpUiState,
+    time: f64,
+}
+
+impl Run {
+    fn new(size: (u32, u32)) -> Self {
+        let ctx = crate::ui::tests::context();
+        let mut state = RewarpUiState::for_tests();
+        let mut editor = PhotoEditor::with("C:\\nowhere\\Quake.png".into(), files::Files::new(&ctx));
+        editor.take_file(RgbaImage::from_pixel(size.0, size.1, Rgba([90, 90, 90, 255])));
+        state.photo = Some(Box::new(editor));
+        let mut run = Self { ctx, state, time: 0.0 };
+        run.frame(vec![]);
+        run.frame(vec![]);
+        run
+    }
+
+    fn frame(&mut self, events: Vec<Event>) {
+        self.time += 0.05;
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SCREEN)), time: Some(self.time), events, ..Default::default() };
+        let (state, now) = (&mut self.state, self.time);
+        let _ = self.ctx.run(input, |ctx| {
+            render(ctx, state, now);
+        });
+    }
+
+    fn editor(&mut self) -> &mut PhotoEditor {
+        self.state.photo.as_mut().expect("still open")
+    }
+
+    /// From one point of the picture (0 to 1) to another.
+    fn drag(&mut self, from: [f32; 2], to: [f32; 2]) {
+        let place = self.place();
+        let at = |p: [f32; 2]| place.min + place.size() * Vec2::new(p[0], p[1]);
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        self.frame(vec![Event::PointerMoved(at(from))]);
+        self.frame(vec![button(at(from), true)]);
+        for n in 1..=4 {
+            let k = n as f32 / 4.0;
+            self.frame(vec![Event::PointerMoved(at([from[0] + (to[0] - from[0]) * k, from[1] + (to[1] - from[1]) * k]))]);
+        }
+        self.frame(vec![button(at(to), false)]);
+        self.frame(vec![]);
+    }
+
+    /// Where the picture is on screen.
+    fn place(&mut self) -> Rect {
+        let e = self.editor();
+        let all = Rect::from_min_size(Pos2::ZERO, SCREEN);
+        let stage = Rect::from_min_max(Pos2::new(8.0, TOP_H), all.max - Vec2::splat(8.0));
+        let places = bars::places(e, stage);
+        let room = Rect::from_min_max(stage.min + Vec2::splat(20.0), Pos2::new(stage.right() - 20.0, places.top() - 14.0));
+        let (w, h) = e.h.now().size;
+        let part = if e.tool == Tool::Crop { [0.0, 0.0, w as f32, h as f32] } else { e.h.now().visible() };
+        canvas::Map::new(part, room, e.view, 1.0).rect
+    }
+
+    fn key(&mut self, key: Key, modifiers: Modifiers) {
+        let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+        self.frame(vec![event(true)]);
+        self.frame(vec![event(false)]);
+    }
+}
+
+#[test]
+fn every_tool_draws_what_it_says_and_can_be_undone() {
+    let mut run = Run::new((1600, 900));
+    let kinds = [Kind::Pen, Kind::Marker, Kind::Arrow, Kind::Line, Kind::Box, Kind::Oval, Kind::Blur];
+    for (n, kind) in kinds.into_iter().enumerate() {
+        run.editor().choose(Tool::Draw(kind));
+        run.drag([0.2, 0.2], [0.6, 0.6]);
+        let marks = &run.editor().h.now().marks;
+        assert_eq!((marks.len(), marks[n].kind), (n + 1, kind));
+        let [l, t, r, b] = marks[n].area();
+        assert!((l - 320.0).abs() < 6.0 && (t - 180.0).abs() < 6.0 && (r - 960.0).abs() < 6.0 && (b - 540.0).abs() < 6.0, "{kind:?} {:?}", [l, t, r, b]);
+    }
+    assert!(run.editor().is_changed());
+    for left in (0..kinds.len()).rev() {
+        run.key(Key::Z, Modifiers::COMMAND);
+        assert_eq!(run.editor().h.now().marks.len(), left);
+    }
+    assert!(!run.editor().is_changed());
+}
+
+#[test]
+fn a_mark_is_moved_and_removed() {
+    let mut run = Run::new((1600, 900));
+    run.editor().choose(Tool::Draw(Kind::Line));
+    run.drag([0.2, 0.5], [0.6, 0.5]);
+    run.editor().choose(Tool::Move);
+    run.drag([0.4, 0.5], [0.4, 0.7]);
+    let y = run.editor().h.now().marks[0].points[0][1];
+    assert!((y - 630.0).abs() < 6.0, "{y}");
+    run.key(Key::Z, Modifiers::COMMAND);
+    let y = run.editor().h.now().marks[0].points[0][1];
+    assert!((y - 450.0).abs() < 6.0, "one step back: {y}");
+    run.drag([0.4, 0.5], [0.4, 0.5]);
+    assert!(run.editor().sel.is_some());
+    run.key(Key::Delete, Modifiers::NONE);
+    assert!(run.editor().h.now().marks.is_empty());
+}
+
+#[test]
+fn text_is_typed_where_one_clicks() {
+    let mut run = Run::new((1600, 900));
+    run.editor().choose(Tool::Draw(Kind::Text));
+    run.drag([0.5, 0.5], [0.5, 0.5]);
+    run.frame(vec![]);
+    // Letters that are also keys for tools.
+    run.frame(vec![Event::Text("Cap".into())]);
+    run.frame(vec![]);
+    assert_eq!(run.editor().tool, Tool::Draw(Kind::Text));
+    assert_eq!(run.editor().h.now().marks[0].text, "Cap");
+    run.key(Key::Enter, Modifiers::NONE);
+    assert!(run.editor().typing.is_none());
+    run.key(Key::Z, Modifiers::COMMAND);
+    assert!(run.editor().h.now().marks.is_empty(), "typing is one step");
+    // Without words nothing stays.
+    run.drag([0.3, 0.3], [0.3, 0.3]);
+    run.editor().choose(Tool::Move);
+    assert!(run.editor().h.now().marks.is_empty() && !run.editor().h.can_undo());
+}
+
+#[test]
+fn cutting_and_turning() {
+    let mut run = Run::new((1600, 900));
+    run.editor().choose(Tool::Crop);
+    run.drag([0.0, 0.0], [0.25, 0.5]);
+    run.key(Key::Enter, Modifiers::NONE);
+    let crop = run.editor().h.now().crop.expect("cut");
+    assert!((crop[0] - 400.0).abs() < 8.0 && (crop[1] - 450.0).abs() < 8.0 && crop[2..] == [1600.0, 900.0], "{crop:?}");
+    assert_eq!(run.editor().tool, Tool::Move);
+    run.editor().turn();
+    run.frame(vec![]);
+    assert_eq!(run.editor().h.now().size, (900, 1600));
+    // What is drawn lands on what is seen.
+    run.editor().choose(Tool::Draw(Kind::Box));
+    run.drag([0.1, 0.1], [0.9, 0.9]);
+    let (area, seen) = (run.editor().h.now().marks[0].area(), run.editor().h.now().visible());
+    assert!(area[0] > seen[0] && area[1] > seen[1] && area[2] < seen[2] && area[3] < seen[3]);
+}
+
+#[test]
+fn unsaved_changes_are_not_lost_by_accident() {
+    let mut run = Run::new((1600, 900));
+    run.drag([0.2, 0.2], [0.4, 0.4]);
+    run.key(Key::Escape, Modifiers::NONE);
+    assert!(run.editor().ask);
+    // Without changes it closes at once.
+    let mut run = Run::new((1600, 900));
+    run.key(Key::Escape, Modifiers::NONE);
+    assert!(run.state.photo.is_none());
+}
+
+#[test]
+fn sliders_and_thickness_agree() {
+    for kind in [Kind::Pen, Kind::Marker, Kind::Text, Kind::Blur] {
+        for level in [0.0, 0.3, 1.0] {
+            for long in [200.0, 1920.0, 7680.0] {
+                assert!((level_of(kind, width_of(kind, level, long), long) - level).abs() < 0.01);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_copy_leaves_the_original_alone() {
+    let dir = std::env::temp_dir().join(format!("rewarp-photo-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Quake.png");
+    RgbaImage::new(4, 4).save(&file).unwrap();
+    let before = std::fs::read(&file).unwrap();
+    let red = RgbaImage::from_pixel(2, 2, Rgba([255, 0, 0, 255]));
+    let (one, two) = (files::write(&red, &file, true).unwrap(), files::write(&red, &file, true).unwrap());
+    assert!(one != two && one != file);
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    assert_eq!(image::open(&one).unwrap().into_rgba8(), red);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3, "nothing unfinished is left");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

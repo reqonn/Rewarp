@@ -56,7 +56,7 @@ fn contents(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLa
     chosen
 }
 
-fn paint_card(ui: &Ui, card: Rect) {
+pub(super) fn paint_card(ui: &Ui, card: Rect) {
     let shadow =
         Shadow { offset: Vec2::new(0.0, 12.0), blur: 48.0, spread: 0.0, color: Color32::from_black_alpha(170) };
     let top = Rounding { nw: radius::MD, ne: radius::MD, sw: 0.0, se: 0.0 };

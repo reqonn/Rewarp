@@ -754,7 +754,7 @@ fn child(ui: &mut Ui, r: Rect) -> Ui {
 }
 
 /// Free space that moves the window.
-fn drag_window(ui: &mut Ui, state: &mut RewarpUiState, r: Rect) {
+pub(in crate::ui) fn drag_window(ui: &mut Ui, state: &mut RewarpUiState, r: Rect) {
     if r.width() < 4.0 {
         return;
     }

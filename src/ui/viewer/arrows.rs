@@ -15,28 +15,37 @@ pub(super) fn places(screen: Rect) -> [Rect; 2] {
 
 /// Draws both and returns the clip whose arrow was clicked.
 pub(super) fn show(ui: &mut Ui, f: &ViewerFrame, screen: Rect, alpha: f32) -> Option<i64> {
+    let to = [f.prev_clip_id, f.next_clip_id];
+    let on = pair(ui, to.map(|id| id.is_some()), ["Previous clip", "Next clip"], screen, alpha)?;
+    to[usize::from(on)]
+}
+
+/// Draws both, previous first. True when the one to the next was clicked, false
+/// for the other.
+pub(super) fn pair(ui: &mut Ui, around: [bool; 2], names: [&'static str; 2], screen: Rect, alpha: f32) -> Option<bool> {
     if alpha <= 0.01 {
         return None;
     }
     let [left, right] = places(screen);
-    let back = arrow(ui, f, left, f.prev_clip_id, false, alpha);
-    let on = arrow(ui, f, right, f.next_clip_id, true, alpha);
-    back.or(on)
+    let back = arrow(ui, left, around[0], names[0], false, alpha);
+    let on = arrow(ui, right, around[1], names[1], true, alpha);
+    if back { Some(false) } else { on.then_some(true) }
 }
 
-fn arrow(ui: &mut Ui, f: &ViewerFrame, rect: Rect, to: Option<i64>, forward: bool, alpha: f32) -> Option<i64> {
+fn arrow(ui: &mut Ui, rect: Rect, there: bool, name: &'static str, forward: bool, alpha: f32) -> bool {
+    let ctx = ui.ctx().clone();
     let id = Id::new(("viewer_arrow", forward));
-    let sense = if to.is_some() { Sense::click() } else { Sense::hover() };
+    let sense = if there { Sense::click() } else { Sense::hover() };
     let resp = ui.interact(rect, id, sense);
-    let hot = to.is_some() && resp.hovered();
+    let hot = there && resp.hovered();
     let outwards = if forward { 1.0 } else { -1.0 };
 
-    let push = 2.0 * ease_out_cubic(f.ctx.animate_bool_with_time(id, hot, 0.12)) + swap::arrow_nudge(f.ctx, forward);
+    let push = 2.0 * ease_out_cubic(ctx.animate_bool_with_time(id, hot, 0.12)) + swap::arrow_nudge(&ctx, forward);
     let edge_x = if forward { rect.right() - FROM_EDGE } else { rect.left() + FROM_EDGE };
     let middle = Pos2::new(edge_x, rect.center().y);
     let tip = middle + Vec2::new(outwards * (6.0 + push), 0.0);
-    let strength = match (to, hot) {
-        (None, _) => 0.3,
+    let strength = match (there, hot) {
+        (false, _) => 0.3,
         (_, false) => 0.8,
         (_, true) => 1.0,
     };
@@ -45,10 +54,10 @@ fn arrow(ui: &mut Ui, f: &ViewerFrame, rect: Rect, to: Option<i64>, forward: boo
     ui.painter().add(egui::Shape::line(vec![end(-11.0), tip, end(11.0)], stroke));
 
     if hot {
-        f.ctx.set_cursor_icon(CursorIcon::PointingHand);
-        paint_name(ui, tr_ui(if forward { "Next clip" } else { "Previous clip" }), middle, alpha);
+        ctx.set_cursor_icon(CursorIcon::PointingHand);
+        paint_name(ui, tr_ui(name), middle, alpha);
     }
-    to.filter(|_| resp.clicked())
+    there && resp.clicked()
 }
 
 fn paint_name(ui: &Ui, name: &str, middle: Pos2, alpha: f32) {

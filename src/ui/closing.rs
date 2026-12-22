@@ -44,6 +44,14 @@ fn next_step(f: &Facts) -> Step {
 }
 
 pub fn handle(ctx: &egui::Context, state: &mut RewarpUiState) -> Frame {
+    let told = state.frame.quit.load(Ordering::Relaxed) || state.frame.close_now;
+    if !told && ctx.input(|i| i.viewport().close_requested()) {
+        if let Some(photo) = state.photo.as_mut().filter(|p| p.is_changed()) {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            photo.ask_to_close();
+            return Frame::Draw;
+        }
+    }
     match next_step(&facts(ctx, state)) {
         Step::Nothing => {}
         Step::CloseNow => {

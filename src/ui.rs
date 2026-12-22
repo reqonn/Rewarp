@@ -5,6 +5,7 @@ pub(crate) mod clean;
 pub mod editor;
 mod import;
 mod modals;
+pub(crate) mod photo;
 mod scrub_pictures;
 mod toast;
 mod viewer;
@@ -76,7 +77,7 @@ pub fn render_app(ctx: &egui::Context, state: &mut RewarpUiState) {
 
 /// The full-size parts. What something opaque covers is not drawn at all.
 fn draw_pages(ctx: &egui::Context, state: &mut RewarpUiState, now: f64, setup: bool) {
-    let editor_covers = !setup && editor::render(ctx, state, now);
+    let editor_covers = !setup && (photo::render(ctx, state, now) || editor::render(ctx, state, now));
     if !editor_covers && !setup && !layers::viewer_is_opaque(state, now) {
         let blocked = Layers::of(state).block_shell(state);
         clean::render_shell(ctx, state, now, blocked);
@@ -90,11 +91,11 @@ fn draw_pages(ctx: &egui::Context, state: &mut RewarpUiState, now: f64, setup: b
 /// what is open is looked up again where it matters.
 fn draw_on_top(ctx: &egui::Context, state: &mut RewarpUiState, now: f64, setup: bool) {
     let open = Layers::of(state);
-    if !open.editor {
+    if !open.editor && !open.photo {
         clean::render_selection_bar(ctx, state, now, open.block_shell(state));
     }
     modals::render_rename(ctx, state, now);
-    if !setup && !open.editor && !open.viewer {
+    if !setup && !open.editor && !open.photo && !open.viewer {
         clean::whats_new::render(ctx, state);
     }
     if !setup && state.clean.whats_new.is_none() {

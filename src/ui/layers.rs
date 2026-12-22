@@ -9,6 +9,7 @@ const VIEWER_FADE_SECS: f64 = 0.22;
 pub struct Layers {
     pub viewer: bool,
     pub editor: bool,
+    pub photo: bool,
     pub setup: bool,
     pub import: bool,
     pub rename: bool,
@@ -22,6 +23,7 @@ impl Layers {
         Self {
             viewer: state.viewer.clip.is_some(),
             editor: state.editor.is_some(),
+            photo: state.photo.is_some() || state.clean.screenshots.is_showing_one(),
             setup: state.link.up && setup_wanted(state),
             import: state.import.open,
             rename: state.rename.clip.is_some(),
@@ -44,6 +46,7 @@ impl Layers {
     fn any_window(self) -> bool {
         self.viewer
             || self.editor
+            || self.photo
             || self.import
             || self.rename
             || self.close_notice
