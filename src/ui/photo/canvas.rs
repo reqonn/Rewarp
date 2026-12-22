@@ -292,6 +292,8 @@ impl Cut {
     #[allow(clippy::too_many_arguments)]
     fn drag(&mut self, ui: &Ui, painter: &egui::Painter, map: Map, size: Point, pressed: Option<Pos2>, held: Option<Pos2>, over: bool) {
         let frame = map.area(self.area);
+        // Around everything it cannot be moved: there a new one is drawn.
+        let whole = self.area == [0.0, 0.0, size[0], size[1]] && self.grab.is_none();
         let side_at = |p: Pos2| {
             const NEAR: f32 = 12.0;
             let side = |v: f32, low: f32, high: f32| {
@@ -303,7 +305,8 @@ impl Cut {
                     (v > low && v < high).then_some(0)
                 }
             };
-            Some([side(p.x, frame.left(), frame.right())?, side(p.y, frame.top(), frame.bottom())?])
+            let side = [side(p.x, frame.left(), frame.right())?, side(p.y, frame.top(), frame.bottom())?];
+            (!whole || side != [0, 0]).then_some(side)
         };
         if let Some(p) = pressed {
             // Beside the frame a new one is drawn.
@@ -323,6 +326,9 @@ impl Cut {
             self.area = [0.0, 0.0, size[0], size[1]];
         }
         let hot = self.grab.map(|g| g.0).or_else(|| ui.input(|i| i.pointer.hover_pos()).filter(|_| over).and_then(side_at));
+        if hot.is_none() && over {
+            ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+        }
         if let Some(side) = hot {
             ui.ctx().set_cursor_icon(match side {
                 [0, 0] => CursorIcon::Move,

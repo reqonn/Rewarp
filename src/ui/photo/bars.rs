@@ -74,7 +74,7 @@ pub(super) fn places(e: &PhotoEditor, stage: Rect) -> Places {
     let size = Vec2::new(width, TILE.y + EDGE * 2.0);
     let tools = Rect::from_min_size(Pos2::new(stage.center().x - width / 2.0, stage.bottom() - size.y - 14.0), size);
     let wide = match (e.tool, kind_in_hand(e)) {
-        (Tool::Crop, _) => Some(230.0),
+        (Tool::Crop, _) => Some(212.0),
         (_, Some(Kind::Blur)) => Some(210.0),
         (_, Some(Kind::Text)) => Some(660.0),
         (_, Some(_)) => Some(440.0),

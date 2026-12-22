@@ -133,6 +133,10 @@ fn text_is_typed_where_one_clicks() {
 fn cutting_and_turning() {
     let mut run = Run::new((1600, 900));
     run.editor().choose(Tool::Crop);
+    run.drag([0.3, 0.3], [0.7, 0.6]);
+    let area = run.editor().cut.area;
+    assert!((area[0] - 480.0).abs() < 8.0 && (area[3] - 540.0).abs() < 8.0, "drawn in the middle: {area:?}");
+    run.editor().choose(Tool::Crop);
     run.drag([0.0, 0.0], [0.25, 0.5]);
     run.key(Key::Enter, Modifiers::NONE);
     let crop = run.editor().h.now().crop.expect("cut");
