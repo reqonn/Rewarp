@@ -97,6 +97,12 @@ pub fn hud_pinned(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<bool>(egui::Id::new(HUD_PIN))).unwrap_or(false)
 }
 
+/// Pictures to lay on the one in the photo editor, for screenshots of it.
+pub fn pictures() -> impl Iterator<Item = std::path::PathBuf> {
+    let all = var("REWARP_DEV_PICTURES").unwrap_or_default();
+    all.split(';').filter(|p| !p.is_empty()).map(Into::into).collect::<Vec<_>>().into_iter()
+}
+
 impl DevOverrides {
     pub fn from_env() -> Self {
         use crate::ui::clean::LibraryView;

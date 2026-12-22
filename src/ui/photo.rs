@@ -621,6 +621,7 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
         let words = match done {
             files::Done::Read(Some(file)) => {
                 e.take_file(file);
+                crate::dev::pictures().for_each(|path| e.files.read_piece(path, None));
                 continue;
             }
             files::Done::Faces(faces) => {
