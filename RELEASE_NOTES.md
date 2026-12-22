@@ -1,7 +1,7 @@
 Screenshots with a photo editor, and clips that save themselves.
 
 ### New
-- **Screenshots:** press F7 and mark an area, a window or the whole screen. It is copied and saved right away. It can wait a few seconds first, and if you like, it takes over Win + Shift + S.
+- **Screenshots:** press F7 and mark an area, a window or the whole screen. It is copied and saved right away. You can also record a part of your screen, or copy text from it. It can wait a few seconds first, and if you like, it takes over Win + Shift + S.
 - **Photo editor:** draw, blur, crop, and add text, arrows, images and emoji. Your original is kept, so you can always go back.
 - **Pictures in videos:** put screenshots into a video, or make one from several, and edit them right there.
 - **Automatic clips:** saves your kills and wins in League of Legends, Counter-Strike 2 and Dota 2, and looks for them on screen in many other games. Not in Valorant yet. Off until you turn it on under Settings > Clips.

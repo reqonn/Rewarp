@@ -66,6 +66,16 @@ choices! {
 }
 
 choices! {
+    /// How the bar looks while a screenshot is taken.
+    SnipBar {
+        /// A button for everything.
+        Full = "Full",
+        /// What belongs together is in a menu.
+        Small = "Compact",
+    }
+}
+
+choices! {
     /// The languages the app is translated into, each in its own words, so
     /// that someone who cannot read the current one finds theirs.
     AppLanguage {

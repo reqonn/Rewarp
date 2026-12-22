@@ -447,8 +447,8 @@ pub(super) fn hotkey_row(ui: &mut Ui, state: &mut RewarpUiState, target: Hotkey)
         Hotkey::Record => "Records until you press it again.",
         Hotkey::Bookmark => "Marks a moment to find it later.",
         Hotkey::Microphone => "Only in Rewarp, not in your game or chat.",
-        Hotkey::Screenshot => "Pick what to take, or record it.",
-        Hotkey::QuickScreenshot => "Takes the whole game or screen right away.",
+        Hotkey::Screenshot => "Capture an area, a window or a screen.",
+        Hotkey::QuickScreenshot => "Captures the whole game or screen instantly.",
         Hotkey::PushToTalk => "Until you pick a key, the microphone stays on.",
     };
     let combo = state.snapshot.config.keys[target].clone();

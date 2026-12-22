@@ -6,7 +6,7 @@
 
 use super::paths::default_clips_folder;
 use super::{
-    ScreenshotCard, AppLanguage, AutoKeep, ClipLength, ContainerFormat, EcoMode, EncoderPreference,
+    ScreenshotCard, SnipBar, AppLanguage, AutoKeep, ClipLength, ContainerFormat, EcoMode, EncoderPreference,
     FrameRate, Hotkey, RateControl, Resolution, SharpenLevel, UiSound, VideoCodec,
 };
 use serde::{Deserialize, Serialize};
@@ -260,6 +260,7 @@ group! {
 
 group! {
     ScreenshotSettings {
+        bar: SnipBar = SnipBar::Full,
         card: ScreenshotCard = ScreenshotCard::Picture,
         card_secs: u32 = 5,
         copy: bool = true,
