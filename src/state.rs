@@ -214,6 +214,8 @@ pub struct RewarpUiState {
     pub film: crate::ui::FilmCache,
     pub scrub: crate::ui::ScrubView,
     pub swap: Option<crate::ui::ClipSwap>,
+    /// The clips of the page the open one was chosen on, in their order there.
+    pub viewer_list: Option<Vec<i64>>,
 
     // The editor.
     pub editor: Option<Box<crate::ui::editor::Editor>>,
@@ -264,6 +266,8 @@ pub struct RewarpUiState {
     updates: jobs::Updates,
     export: jobs::ExportJobs,
     audio_tracks: Option<viewer::AudioTracks>,
+    #[cfg(test)]
+    outbox: Option<tests::FakeRecorder>,
 }
 
 impl RewarpUiState {
@@ -323,6 +327,7 @@ impl RewarpUiState {
             film: Default::default(),
             scrub: Default::default(),
             swap: None,
+            viewer_list: None,
 
             editor: None,
             editor_save: None,
@@ -364,6 +369,8 @@ impl RewarpUiState {
             updates: jobs::Updates::new(),
             export: Default::default(),
             audio_tracks: None,
+            #[cfg(test)]
+            outbox: None,
         }
     }
 

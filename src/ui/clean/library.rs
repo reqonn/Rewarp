@@ -182,7 +182,7 @@ pub(super) fn clip_grid(
             let id = state.selected_clips[0];
             if let Some(c) = state.snapshot.clips.iter().find(|c| c.id == id).cloned() {
                 state.clear_clip_selection();
-                state.open_clip_modal_with_ctx(ui.ctx(), &c, now_secs);
+                open_from_list(ui.ctx(), state, &c, src, list, now_secs);
             }
         }
     }

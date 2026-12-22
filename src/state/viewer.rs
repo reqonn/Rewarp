@@ -60,6 +60,7 @@ impl RewarpUiState {
         self.scrub.clear();
         self.film.clear();
         self.selected_clip_id = None;
+        self.viewer_list = None;
         self.audio_tracks = None;
         self.clean.clip_menu = None;
         self.compress_open = false;

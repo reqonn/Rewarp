@@ -1,0 +1,51 @@
+//! Where pictures and playheads land.
+
+use super::*;
+
+const WIDE: f32 = 16.0 / 9.0;
+
+pub(super) fn is_16_9(shape: f32, tolerance: f32) -> bool {
+    (shape / WIDE - 1.0).abs() <= tolerance
+}
+
+/// `rect` with its edges on whole physical pixels.
+pub(super) fn snap_rect(rect: Rect, ppp: f32) -> Rect {
+    let snap = |p: Pos2| Pos2::new((p.x * ppp).round() / ppp, (p.y * ppp).round() / ppp);
+    Rect::from_min_max(snap(rect.min), snap(rect.max))
+}
+
+/// The place for a picture of `tw` x `th` pixels: as large as fits, centred.
+pub(super) fn fit_picture(avail: Rect, tw: usize, th: usize, ppp: f32, stretch_16_9: bool) -> Rect {
+    let avail = snap_rect(avail, ppp);
+    if tw == 0 || th == 0 {
+        return avail;
+    }
+    let picture = Vec2::new(tw as f32, th as f32);
+    let own = picture.x / picture.y;
+    // Upright and square pictures keep their shape.
+    let stretched = stretch_16_9 && own > 1.2 && !is_16_9(own, 0.01);
+    let shape = if stretched { WIDE } else { own };
+
+    let room = avail.size() * ppp;
+    let mut size = if room.x / shape <= room.y {
+        Vec2::new(room.x, (room.x / shape).round())
+    } else {
+        Vec2::new((room.y * shape).round(), room.y)
+    };
+    let near = |a: f32, b: f32| (a / b - 1.0).abs() <= 0.02;
+    if !stretched && near(size.x, picture.x) && near(size.y, picture.y) {
+        // Unscaled pixels are sharper than an exact fit.
+        size = picture;
+    }
+    let min = (avail.min.to_vec2() * ppp + (room - size) / 2.0).round();
+    Rect::from_min_size((min / ppp).to_pos2(), size / ppp)
+}
+
+/// The playhead when `t` is within 7 points of it on screen, else `t`.
+pub(super) fn snap_secs_to_playhead(t: f32, playhead: f32, px_per_sec: f32) -> f32 {
+    if px_per_sec > 0.0 && (t - playhead).abs() * px_per_sec <= 7.0 {
+        playhead
+    } else {
+        t
+    }
+}

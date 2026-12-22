@@ -1,215 +1,163 @@
-//! Bottom row of the clip viewer. Nothing changed: Copy, Edit, Compress and
-//! Delete. With edits: Reset, Replace original and Save as new clip join them.
+//! The buttons at the bottom of the window view.
 
 use super::*;
-use rewarp::ui_kit::theme::{color, space, text};
+use egui::UiBuilder;
 use rewarp::ui_kit::{icons, Button};
 
-pub(super) const ROW_H: f32 = 34.0;
+pub(super) use super::save::save_edits;
 
-/// How much the row has to shorten so that all buttons fit. Worked out for
-/// the full set of buttons, so nothing changes size when edits appear.
-struct Fit {
-    /// Only icons for Compress, then for Copy and Reset too.
-    short_compress: bool,
-    icons: bool,
+const GAP: f32 = 8.0;
+
+/// How much the buttons say.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+pub(super) enum Step {
+    Words,
+    /// Compress and Delete are only their icons.
+    ShortEnds,
+    /// Copy, Edit and Reset too.
+    Icons,
 }
 
-impl Fit {
-    fn of(ui: &Ui, width: f32) -> Self {
-        let w = |s: &str| ui.painter().layout_no_wrap(s.to_owned(), text::label(), color::TEXT).size().x;
-        let pad = space::LG * 2.0;
-        let icon = 16.0 + space::SM;
-        let fixed = w(tr_ui("Save as new clip")) + w(tr_ui("Replace original")) + pad * 2.0 + space::SM * 6.0 + space::LG;
-        let named = w(tr_ui("Copy")) + w(tr_ui("Edit")) + w(tr_ui("Reset")) + w(tr_ui("Delete")) + pad * 4.0 + space::SM * 2.0 + icon * 3.0;
-        // Sized for "Compressing 100%", the longest it gets.
-        let compress = w(&format!("{} 100%", tr_ui("Compressing"))) + pad + icon;
-        Self {
-            short_compress: fixed + named + compress > width,
-            icons: fixed + named + pad + 16.0 > width,
+/// Widths of the buttons with their words, and of one that is only an icon.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Widths {
+    pub copy: f32,
+    pub edit: f32,
+    pub compress: f32,
+    pub reset: f32,
+    pub replace: f32,
+    pub save: f32,
+    pub delete: f32,
+    pub icon: f32,
+}
+
+impl Widths {
+    /// Counts every button, shown or not, so none changes when edits appear.
+    pub(super) fn step(&self, room: f32) -> Step {
+        let gaps = 6.0 * GAP + 16.0;
+        let always = self.replace + self.save + gaps;
+        let middle = self.copy + self.edit + self.reset;
+        if always + middle + self.compress + self.delete <= room {
+            Step::Words
+        } else if always + middle + 2.0 * self.icon <= room {
+            Step::ShortEnds
+        } else {
+            Step::Icons
         }
     }
+
+    /// Measured once per language and scale, then remembered.
+    fn measured(ui: &mut Ui) -> Self {
+        let ppp = ui.ctx().pixels_per_point().to_bits();
+        let slot = Id::new(("viewer_row_widths", tr_ui("Copy"), tr_ui("Edit"), tr_ui("Delete"), ppp));
+        if let Some(kept) = ui.data(|d| d.get_temp::<Self>(slot)) {
+            return kept;
+        }
+        // Not a list key of its own maybe: then it is measured in English.
+        const BUSY: &str = "Compressing";
+        let mut width = |button: Button| {
+            let place = Rect::from_min_size(Pos2::ZERO, Vec2::new(2000.0, layout::ROW_H));
+            let hidden = UiBuilder::new().max_rect(place).sizing_pass().invisible();
+            ui.new_child(hidden).add(button).rect.width()
+        };
+        let widths = Self {
+            copy: width(Button::secondary(tr_ui("Copy")).icon(icons::COPY)),
+            edit: width(Button::secondary(tr_ui("Edit")).icon(icons::TRIM)),
+            compress: width(Button::secondary(&format!("{} 100%", tr_ui(BUSY))).icon(icons::COPY)),
+            reset: width(Button::ghost(tr_ui("Reset"))),
+            replace: width(Button::secondary(tr_ui("Replace original"))),
+            save: width(Button::accent(tr_ui("Save as new clip"))),
+            delete: width(Button::danger(tr_ui("Delete")).icon(icons::TRASH)),
+            icon: width(Button::secondary("").icon(icons::TRASH)),
+        };
+        ui.data_mut(|d| d.insert_temp(slot, widths));
+        widths
+    }
 }
 
-/// A deleted clip can be put back or deleted for good.
-pub(super) fn render_trash_row(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, rect: Rect) {
-    let mut row = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
-    row.spacing_mut().item_spacing.x = space::SM;
-    if row.add(Button::accent(tr_ui("Restore")).icon(icons::RESTORE)).clicked() {
-        crate::ui::clean::trash::restore(f.ctx, state, f.clip.id, f.now_secs);
+pub(super) fn render(
+    ui: &mut Ui,
+    state: &mut RewarpUiState,
+    f: &ViewerFrame,
+    l: &ModalLayout,
+    row: Rect,
+) -> Option<Action> {
+    let mut side = |name: &str, layout: Layout| {
+        let mut child = ui.new_child(UiBuilder::new().id_salt(name).max_rect(row).layout(layout));
+        child.spacing_mut().item_spacing.x = GAP;
+        child
+    };
+    let mut left = side("row_left", Layout::left_to_right(Align::Center));
+    let mut right = side("row_right", Layout::right_to_left(Align::Center));
+    if f.trashed {
+        return trash_buttons(&mut left, &mut right, state, f);
     }
-    // At the other end, so that it is not hit by accident.
-    let mut right = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center)));
+    let step = Widths::measured(ui).step(row.width());
+    let chosen = clip_buttons(&mut left, state, f, l, step);
+    chosen.or(edit_buttons(&mut right, state, f, l, step))
+}
+
+fn trash_buttons(left: &mut Ui, right: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame) -> Option<Action> {
     if right.add(Button::danger(tr_ui("Delete forever")).icon(icons::TRASH)).clicked() {
         state.clean.forever = Some(crate::ui::clean::trash::Forever::Clip(f.clip.id));
     }
+    let restore = left.add(Button::accent(tr_ui("Restore")).icon(icons::RESTORE));
+    restore.clicked().then_some(Action::Restore)
 }
 
-/// Returns true when the clip should be deleted.
-pub(super) fn render_action_row(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLayout, rect: Rect) -> bool {
-    let ViewerFrame { clip, has_unsaved_edits, .. } = *f;
-    let mut left = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
-    left.spacing_mut().item_spacing.x = space::SM;
-    let fit = Fit::of(ui, rect.width());
-    let copy_ok = state.copy_rx.is_none();
-    let copy_tip = tr_ui("Copy the video, ready to paste");
-    let copy = Button::secondary(if fit.icons { "" } else { tr_ui("Copy") }).icon(icons::COPY).enabled(copy_ok);
-    if left.add(copy).on_hover_text(copy_tip).clicked() && copy_ok {
-        copy_video_to_clipboard(state, f, l);
+fn clip_buttons(
+    ui: &mut Ui,
+    state: &mut RewarpUiState,
+    f: &ViewerFrame,
+    l: &ModalLayout,
+    step: Step,
+) -> Option<Action> {
+    let word = |s| if step == Step::Icons { "" } else { tr_ui(s) };
+    let copy = Button::secondary(word("Copy")).icon(icons::COPY).enabled(state.copy_rx.is_none());
+    if ui.add(copy).on_hover_text(tr_ui("Copy the video, ready to paste")).clicked() {
+        save::copy(state, f, l);
     }
-    let edit = Button::secondary(if fit.icons { "" } else { tr_ui("Edit") }).icon(icons::TRIM);
-    if left.add(edit).on_hover_text(tr_ui("Cut, add text and music")).clicked() {
-        crate::ui::editor::open(f.ctx, state, clip);
-        return false;
-    }
-    compress::button(&mut left, state, f, fit.short_compress);
-    let delete = Button::danger(if fit.short_compress { "" } else { tr_ui("Delete") }).icon(icons::TRASH);
-    let mut right = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center)));
-    right.spacing_mut().item_spacing.x = space::SM;
-    let delete = right.add(delete).on_hover_text(format!("{} (Del)", tr_ui("Delete"))).clicked();
-
-    let vis = ui.ctx().animate_bool_with_time(Id::new(("save_trim_vis", clip.id)), has_unsaved_edits, 0.14);
-    if vis < 0.02 {
-        return delete;
-    }
-    right.add_space(space::LG);
-    right.multiply_opacity(vis);
-    let save = |ui: &mut Ui, b: Button<'_>| {
-        ui.add(b.enabled(vis > 0.5)).clicked() && vis > 0.5
-    };
-    if save(&mut right, Button::accent(tr_ui("Save as new clip"))) {
-        save_edits(state, f, l, false);
-    }
-    if save(&mut right, Button::secondary(tr_ui("Replace original"))) {
-        state.trim_replace_confirm = Some(clip.id);
-    }
-    let reset = Button::ghost(if fit.icons { "" } else { tr_ui("Reset") });
-    let reset = if fit.icons { reset.icon(icons::RESTORE) } else { reset };
-    if right.add(reset).on_hover_text(tr_ui("Undo all changes")).clicked() {
-        reset_edits(state, f, l);
-    }
-    delete
+    let edit = ui.add(Button::secondary(word("Edit")).icon(icons::TRIM));
+    let edit = edit.on_hover_text(tr_ui("Cut, add text and music"));
+    compress::button(ui, state, f, step > Step::Words);
+    edit.clicked().then_some(Action::Edit)
 }
 
-/// Sends the trim and audio choices to the daemon and closes the
-/// viewer. `overwrite` replaces the clip; otherwise a new one is made.
-pub(super) fn save_edits(state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLayout, overwrite: bool) {
-    let n = l.audio_tracks().len();
-    if overwrite {
-        // Let go of the file first: it is about to be replaced.
-        drop(state.player.decoder.take());
-        state.film.clear();
-        state.scrub.clear();
-        state.player.texture = None;
-        state.invalidate_thumb_cache(&f.clip.thumb_path);
-    }
-    let req = IpcRequest::TrimClip(rewarp::ipc::TrimEdit {
-        id: f.clip.id,
-        start_secs: state.trim_start_secs,
-        end_secs: state.trim_end_secs,
-        overwrite,
-        muted_audio_tracks: state.effective_muted_tracks(n),
-        cut_ranges: Vec::new(),
-        audio_mute_ranges: Vec::new(),
-        track_volumes: state.active_stem_gains_vec(n),
+/// Delete, and with unsaved edits what to do with them. From right to left.
+fn edit_buttons(
+    ui: &mut Ui,
+    state: &mut RewarpUiState,
+    f: &ViewerFrame,
+    l: &ModalLayout,
+    step: Step,
+) -> Option<Action> {
+    let word = if step > Step::Words { "" } else { tr_ui("Delete") };
+    let delete = ui.add(Button::danger(word).icon(icons::TRASH)).on_hover_ui(|ui| {
+        ui.label(format!("{} (Del)", tr_ui("Delete")));
     });
-    state.dispatch_ipc(req, f.now_secs);
-    state.close_clip_modal();
-}
+    let mut chosen = delete.clicked().then_some(Action::Delete);
 
-/// Puts the clip back to how it was opened.
-fn reset_edits(state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLayout) {
-    state.trim_start_secs = 0.0;
-    state.trim_end_secs = f.dur;
-    state.edit_muted_tracks.clear();
-    push_edit_state(state, l.audio_tracks().len());
-}
-
-/// Copies the video to the clipboard as it looks right now. With a trim or
-/// other edits, an edited copy is made on a background thread first.
-fn copy_video_to_clipboard(state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLayout) {
-    let ViewerFrame { clip, now_secs, .. } = *f;
-    let audio_tracks = l.audio_tracks();
-    let track_cnt = audio_tracks.len();
-    if f.has_unsaved_edits {
-        let clip_id = clip.id;
-        let clip_fp = clip.file_path.clone();
-        let t_start = state.trim_start_secs;
-        let t_end = state.trim_end_secs;
-        let mt = state.effective_muted_tracks(track_cnt);
-        let tv = state.active_stem_gains_vec(track_cnt);
-        state.status_banner = Some((
-            "Copying your edited clip...".to_owned(),
-            now_secs,
-        ));
-        let (tx, rx) = std::sync::mpsc::channel();
-        state.copy_rx = Some(rx);
-        let repaint = f.ctx.clone();
-        std::thread::spawn(move || {
-            let temp_dir = std::env::temp_dir();
-            let mut prior: Vec<(std::time::SystemTime, std::path::PathBuf)> =
-                std::fs::read_dir(&temp_dir)
-                    .ok()
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .filter_map(|e| {
-                        let name = e.file_name();
-                        let ns = name.to_string_lossy();
-                        if ns.starts_with("rewarp_copy_") && ns.ends_with(".mp4") {
-                            let m = e
-                                .metadata()
-                                .and_then(|md| md.modified())
-                                .unwrap_or(std::time::UNIX_EPOCH);
-                            Some((m, e.path()))
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-            prior.sort_by_key(|(t, _)| *t);
-            if prior.len() > 1 {
-                for (_, old_p) in &prior[..prior.len() - 1] {
-                    let _ = std::fs::remove_file(old_p);
-                }
-            }
-            let unix_secs = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let tmp = temp_dir.join(format!(
-                "rewarp_copy_{clip_id}_{unix_secs}.mp4"
-            ));
-            let spec = rewarp::remuxer::ClipEditSpec {
-                start_secs: t_start,
-                end_secs: t_end,
-                cut_ranges: &[],
-                muted_audio_tracks: &mt,
-                audio_mute_ranges: &[],
-                track_volumes: &tv,
-                cancel: None,
-            };
-            // Never falls back to the unedited clip: it may hold parts the
-            // user cut out on purpose.
-            let res = rewarp::remuxer::edit_mp4_lossless(std::path::Path::new(&clip_fp), &tmp, &spec).and_then(|_| {
-                if copy_file_to_clipboard(&tmp.to_string_lossy()) {
-                    Ok(())
-                } else {
-                    Err("the clipboard is in use".to_owned())
-                }
-            });
-            let _ = tx.send(res);
-            repaint.request_repaint();
-        });
-    } else if copy_file_to_clipboard(&clip.file_path) {
-        state.status_banner = Some((
-            "Copied video file to clipboard".to_owned(),
-            now_secs,
-        ));
-    } else {
-        state.status_banner = Some((
-            "Failed to copy video to clipboard".to_owned(),
-            now_secs,
-        ));
+    let fade = Id::new(("viewer_edit_buttons", f.clip.id));
+    let shown = f.ctx.animate_bool_with_time(fade, f.has_unsaved_edits, 0.14);
+    if shown <= 0.0 {
+        return chosen;
     }
+    ui.multiply_opacity(shown);
+    ui.add_space(16.0);
+    // Barely visible buttons must not take a click meant for something else.
+    let live = f.has_unsaved_edits && shown >= 0.5;
+    if ui.add(Button::accent(tr_ui("Save as new clip"))).clicked() && live {
+        chosen = Some(Action::Save { overwrite: false });
+    }
+    if ui.add(Button::secondary(tr_ui("Replace original"))).clicked() && live {
+        state.trim_replace_confirm = Some(f.clip.id);
+    }
+    let reset = match step {
+        Step::Icons => Button::ghost("").icon(icons::RESTORE),
+        _ => Button::ghost(tr_ui("Reset")),
+    };
+    if ui.add(reset).on_hover_text(tr_ui("Undo all changes")).clicked() && f.has_unsaved_edits {
+        save::reset(state, f, l);
+    }
+    chosen
 }

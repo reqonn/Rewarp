@@ -103,7 +103,7 @@ pub(super) fn update(state: &mut RewarpUiState, f: &ViewerFrame, dragging: bool)
             view.open(f);
             view.asked_at = f.now_secs;
         } else {
-            f.ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait.max(0.016)));
+            f.ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait.max(0.1)));
         }
         return;
     }

@@ -1,18 +1,17 @@
-//! Player controls over the video in the clip viewer: progress line with a
-//! frame preview on hover (see `scrub`), play, mute, volume, time, speed and fullscreen.
+//! The bar over the lower edge of the video.
 
 use super::*;
-use rewarp::ui_kit::theme::{color, radius, text};
-use rewarp::ui_kit::{icon_button, icons, level_slider, progress_line};
+use rewarp::ui_kit::{self, icons, theme::text};
 
-/// Height of the see-through strip behind the controls.
 const BAR_H: f32 = 48.0;
-/// How dark the strip is (about 35% black, so the game stays visible).
-const BAR_ALPHA: u8 = 90;
-const ICON_BTN: f32 = 30.0;
+const TRAVEL: f32 = 64.0;
+/// Presses this close to the picture's lower edge belong to the controls.
+const KEEP_CLEAR: f32 = 56.0;
+const PAD: f32 = 12.0;
+const BUTTON: f32 = 30.0;
 const ICON: f32 = 18.0;
-/// Strip around the progress line that reacts to the pointer.
-const LINE_HIT_H: f32 = 16.0;
+const GAP: f32 = 6.0;
+const SLIDER: Vec2 = Vec2::new(78.0, 20.0);
 
 pub(super) fn render_player_controls_overlay(
     ui: &mut Ui,
@@ -22,293 +21,168 @@ pub(super) fn render_player_controls_overlay(
     ctrl_bounds: Rect,
     hud_alpha: f32,
 ) {
-    let dur = f.dur;
-    let play_rect = Rect::from_min_max(
-        click_rect.left_top(),
-        Pos2::new(click_rect.right(), (ctrl_bounds.bottom() - BAR_H - LINE_HIT_H / 2.0).max(click_rect.top())),
-    );
-    let surface = ui.interact(play_rect, Id::new("video_surface_click"), Sense::click());
-    toggle_on_press(ui, state, &surface);
-    surface.on_hover_cursor(CursorIcon::PointingHand);
-
-    // Every clip opens at normal speed; its decoder may start later.
-    if let Some(dec) = &state.player.decoder {
-        dec.set_rate(state.player.speed);
-    }
+    // Also while hidden: the decoder may start late.
+    play::send_speed(state);
+    press_on_video(ui, state, f, click_rect, ctrl_bounds, hud_alpha);
     if hud_alpha <= 0.01 {
+        hud::set_line_dragged(f, false);
         return;
     }
 
-    // The whole bar slides up from the video's bottom edge and back down.
-    let eased = 1.0 - (1.0 - hud_alpha).powi(3);
-    let drop = (1.0 - eased) * (BAR_H + LINE_HIT_H);
-    let bar = Rect::from_min_max(Pos2::new(ctrl_bounds.left(), ctrl_bounds.bottom() - BAR_H), ctrl_bounds.right_bottom())
-        .translate(Vec2::new(0.0, drop));
-    let clip = ui.clip_rect();
-    ui.set_clip_rect(clip.intersect(ctrl_bounds));
-    let corner = if state.modal_fullscreen { 0.0 } else { VIDEO_RADIUS };
-    ui.painter().rect_filled(
-        bar,
-        video_rounding(corner),
-        Color32::from_black_alpha(BAR_ALPHA),
-    );
-    ui.scope(|ui| {
-        scrub_line(ui, state, f, bar);
-        let row = bar.shrink2(Vec2::new(12.0, (BAR_H - ICON_BTN) / 2.0));
-        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(row), |ui| {
-            ui.horizontal_centered(|ui| buttons(ui, state, dur, state.player.speed));
-        });
-    });
-    ui.set_clip_rect(clip);
-    render_speed_menu(ui.ctx(), state);
+    let slide = TRAVEL * (1.0 - ease_out_cubic(hud_alpha));
+    let top = ctrl_bounds.bottom() - BAR_H + slide;
+    let bar = Rect::from_min_size(Pos2::new(ctrl_bounds.left(), top), Vec2::new(ctrl_bounds.width(), BAR_H));
+    let whole = ui.clip_rect();
+    ui.set_clip_rect(whole.intersect(ctrl_bounds));
+    let radius = if state.modal_fullscreen { 0.0 } else { VIDEO_RADIUS };
+    ui.painter().rect_filled(bar, video_rounding(radius), Color32::from_black_alpha(90));
+    let hover = progress::line(ui, state, f, bar);
+    buttons(ui, state, f, bar);
+    ui.set_clip_rect(whole);
+    if let Some(at) = hover {
+        // Outside the clipping: the card stands above the line.
+        scrub::hover_card(ui, state, f, at.line, at.x, at.t, state.trim_start_secs);
+    }
 }
 
-/// Plays or pauses with every press on `on`, right as the button goes down. A
-/// click would be lost when the pointer moves meanwhile, and the second of two
-/// quick ones is a double-click.
-fn toggle_on_press(ui: &Ui, state: &mut RewarpUiState, on: &Response) {
-    if !on.hovered() && !on.is_pointer_button_down_on() && !on.clicked() {
+fn press_on_video(
+    ui: &mut Ui,
+    state: &mut RewarpUiState,
+    f: &ViewerFrame,
+    click_rect: Rect,
+    picture: Rect,
+    hud_alpha: f32,
+) {
+    let mut area = click_rect;
+    area.max.y = area.max.y.min(picture.bottom() - KEEP_CLEAR);
+    if !area.is_positive() {
         return;
     }
-    let presses = ui.input(|i| presses_in(&i.events, on.rect));
-    for _ in 0..presses {
-        toggle_play(state);
+    let resp = ui.interact(area, Id::new(("viewer_play_area", f.clip.id)), Sense::click_and_drag());
+    if hud_alpha > 0.01 && resp.hovered() {
+        f.ctx.set_cursor_icon(CursorIcon::PointingHand);
     }
+    // In fullscreen the arrows lie on the picture and take their own clicks.
+    let arrows = state.modal_fullscreen.then(|| arrows::places(f.ctx.screen_rect()));
+    let on_arrow = |p: Pos2| arrows.is_some_and(|a| a.iter().any(|r| r.contains(p)));
+    toggle_for_presses(ui, state, f, |p| area.contains(p) && !on_arrow(p));
 }
 
-/// How often the main button went down in `rect`. On a busy PC several can
-/// come in one frame.
-fn presses_in(events: &[egui::Event], rect: Rect) -> usize {
-    let press = |e: &&egui::Event| matches!(e, egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } if rect.contains(*pos));
-    events.iter().filter(press).count()
-}
-
-/// Plays or pauses. The volume goes first: it may have been muted while
-/// paused, and must not be heard for a moment.
-pub(super) fn toggle_play(state: &mut RewarpUiState) {
-    state.player.playing = !state.player.playing;
-    send_volume(state);
-    if let Some(dec) = &state.player.decoder {
-        dec.set_playing(state.player.playing);
+/// Plays or pauses once for every press, as the button goes down: egui's clicks
+/// get lost when the pointer moves or two presses fall into one frame.
+fn toggle_for_presses(ui: &Ui, state: &mut RewarpUiState, f: &ViewerFrame, inside: impl Fn(Pos2) -> bool) {
+    if menus::click_is_taken(f.ctx) {
+        return;
     }
-}
-
-fn send_volume(state: &RewarpUiState) {
-    if let Some(dec) = &state.player.decoder {
-        dec.set_audio_gain(if state.player.muted { 0.0 } else { state.player.volume });
-    }
-}
-
-/// What the player line covers: the part that stays after trimming, so its
-/// left end is where the result starts.
-fn line_range(state: &RewarpUiState, dur: f32) -> (f32, f32) {
-    let from = state.trim_start_secs.clamp(0.0, dur);
-    (from, state.trim_end_secs.clamp((from + 0.1).min(dur), dur))
-}
-
-/// The progress line on the top edge of the strip, with a small mark at each
-/// bookmark. Click or drag to seek; a click near a bookmark lands on it.
-fn scrub_line(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, bar: Rect) {
-    let dur = f.dur;
-    let marks = state.open_clip_bookmarks();
-    let y = bar.top();
-    let hit = Rect::from_min_max(Pos2::new(bar.left(), y - LINE_HIT_H / 2.0), Pos2::new(bar.right(), y + LINE_HIT_H / 2.0));
-    let resp = ui.interact(hit, Id::new("player_scrub"), Sense::click_and_drag());
-    let active = resp.hovered() || resp.dragged() || resp.is_pointer_button_down_on();
-    let grow = ui.ctx().animate_bool_with_time(resp.id.with("grow"), active, 0.10);
-
-    let frac_at = |x: f32| ((x - hit.left()) / hit.width().max(1.0)).clamp(0.0, 1.0);
-    let (t_min, t_max) = line_range(state, dur);
-    let span = (t_max - t_min).max(0.001);
-    let frac_of = |t: f32| ((t - t_min) / span).clamp(0.0, 1.0);
-    let mut pos = state.player.pos_secs.clamp(t_min, t_max);
-    let pressed = (resp.dragged() || resp.clicked() || resp.drag_started()).then(|| resp.interact_pointer_pos()).flatten();
-    if let Some(p) = pressed {
-        pos = t_min + frac_at(p.x) * span;
-        if resp.clicked() {
-            let near = span * 7.0 / hit.width().max(1.0);
-            pos = marks.iter().copied().find(|m| (m - pos).abs() <= near).unwrap_or(pos);
-        }
-        pos = pos.clamp(t_min, t_max);
-        state.player.pos_secs = pos;
-        scrub::drag(state, f, pos);
-    }
-    progress_line(ui.painter(), hit.left(), hit.right(), y, frac_of(pos), grow);
-    for m in marks.iter().filter(|m| (t_min..=t_max).contains(*m)) {
-        let x = hit.left() + frac_of(*m) * hit.width();
-        ui.painter().rect_filled(Rect::from_center_size(Pos2::new(x, y), Vec2::new(3.0, 11.0)), Rounding::same(1.5), Color32::WHITE);
-    }
-    if active {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    if resp.hovered() && !resp.dragged() && dur > 0.2 {
-        if let Some(ptr) = ui.input(|i| i.pointer.hover_pos()) {
-            scrub::hover_card(ui, state, f, hit, ptr.x, t_min + frac_at(ptr.x) * span, t_min);
-        }
-    }
-}
-
-fn buttons(ui: &mut Ui, state: &mut RewarpUiState, dur: f32, speed: f32) {
-    ui.spacing_mut().item_spacing.x = 6.0;
-    let play = if state.player.playing { icons::PAUSE } else { icons::PLAY };
-    let button = icon_button(ui, play, ICON_BTN, ICON, Color32::WHITE);
-    toggle_on_press(ui, state, &button);
-    let sound = if state.player.muted { icons::MUTED } else { icons::AUDIO };
-    if icon_button(ui, sound, ICON_BTN, ICON, Color32::WHITE).clicked() {
-        state.player.muted = !state.player.muted;
-        if !state.player.muted && state.player.volume <= 0.01 {
-            state.player.volume = 0.85;
-        }
-        send_volume(state);
-    }
-    volume_slider(ui, state);
-    ui.add_space(4.0);
-    let (from, to) = line_range(state, dur);
-    let at = (state.player.pos_secs - from).clamp(0.0, to - from);
-    ui.label(
-        RichText::new(format!("{} / {}", format_m_ss(at), format_m_ss(to - from)))
-            .font(text::label())
-            .color(Color32::WHITE),
-    );
-
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let (fs, tip) = if state.modal_fullscreen {
-            (icons::FULLSCREEN_EXIT, "Exit fullscreen (Esc)")
-        } else {
-            (icons::FULLSCREEN, "Fullscreen (F)")
+    let presses: Vec<Pos2> = ui.input(|i| {
+        let press = |e: &egui::Event| match e {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => Some(*pos),
+            _ => None,
         };
-        if icon_button(ui, fs, ICON_BTN, ICON, Color32::WHITE).on_hover_text(tr_ui(tip)).clicked() {
-            state.modal_fullscreen = !state.modal_fullscreen;
-        }
-
-        let open_id = Id::new(SPEED_MENU);
-        let open = ui.ctx().data(|d| d.get_temp::<Pos2>(open_id)).is_some();
-        let resp = speed_button(ui, speed);
-        let at = resp.rect;
-        if resp.on_hover_text(tr_ui("Playback speed")).clicked() {
-            if open {
-                ui.ctx().data_mut(|d| d.remove::<Pos2>(open_id));
-            } else {
-                crate::ui::clean::widgets::forget_menu(ui.ctx(), open_id.with("menu"));
-                ui.ctx().data_mut(|d| d.insert_temp(open_id, at.right_top()));
-            }
-        }
+        i.events.iter().filter_map(press).filter(|p| inside(*p)).collect()
     });
-}
-
-/// The current speed as its own button: "1x", green when it is not normal.
-fn speed_button(ui: &mut Ui, speed: f32) -> Response {
-    let normal = (speed - 1.0).abs() < 0.001;
-    let label = if normal { "1x".to_owned() } else { speed_label(speed) };
-    let fg = if normal { Color32::WHITE } else { color::ACCENT_DEFAULT };
-    let g = ui.painter().layout_no_wrap(label, text::title(), fg);
-    let (r, resp) = ui.allocate_exact_size(Vec2::new((g.size().x + 14.0).max(ICON_BTN + 6.0), ICON_BTN), Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(r, Rounding::same(radius::MD), color::HOVER_VEIL);
-    }
-    ui.painter().galley(r.center() - g.size() / 2.0, g, fg);
-    resp.on_hover_cursor(CursorIcon::PointingHand)
-}
-
-fn volume_slider(ui: &mut Ui, state: &mut RewarpUiState) {
-    let mut vol = if state.player.muted { 0.0 } else { state.player.volume };
-    if level_slider(ui, &mut vol, Vec2::new(78.0, 20.0)) {
-        state.player.volume = vol;
-        state.player.muted = vol <= 0.01;
-        send_volume(state);
+    for pos in presses {
+        if f.ctx.layer_id_at(pos) == Some(ui.layer_id()) {
+            play::toggle(state);
+            hud::touch(f);
+        }
     }
 }
 
-/// Memory key: where the open speed menu hangs.
-pub(super) const SPEED_MENU: &str = "clean_player_speed_menu";
-const PLAYBACK_SPEEDS: [f32; 7] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+/// Which controls fit into the bar. Play always stays.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct BarPlan {
+    pub fullscreen: bool,
+    pub sound: bool,
+    pub speed: bool,
+    pub time: bool,
+    pub slider: bool,
+}
 
-fn speed_label(s: f32) -> String {
-    if (s - 1.0).abs() < 0.001 {
-        tr_ui("Normal").to_owned()
+impl BarPlan {
+    /// Beside upright clips there is little room: the least needed goes first.
+    pub(super) fn new(width: f32, time_w: f32, speed_w: f32) -> Self {
+        let mut room = width - 2.0 * PAD - BUTTON;
+        let mut fits = |w: f32| {
+            room -= w;
+            room >= 0.0
+        };
+        Self {
+            fullscreen: fits(GAP + BUTTON),
+            sound: fits(GAP + BUTTON),
+            speed: fits(GAP + speed_w),
+            time: fits(GAP + 4.0 + time_w),
+            slider: fits(GAP + SLIDER.x),
+        }
+    }
+}
+
+fn buttons(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, bar: Rect) {
+    let len = progress::kept_len(state);
+    let total = format_m_ss(len);
+    let at = (state.player.pos_secs - state.trim_start_secs).clamp(0.0, len);
+    let time = ui.painter().layout_no_wrap(format!("{} / {total}", format_m_ss(at)), text::label(), Color32::WHITE);
+    let speed_w = speed::button_width(ui, state.player.speed);
+    // The room of the longest time, so nothing comes and goes while playing.
+    let widest = ui.painter().layout_no_wrap(format!("{total} / {total}"), text::label(), Color32::WHITE).size().x;
+    let plan = BarPlan::new(bar.width(), widest, speed_w);
+
+    let mid = bar.center().y;
+    let slot = |left: f32, size: Vec2| Rect::from_min_size(Pos2::new(left, mid - size.y / 2.0), size);
+    let square = Vec2::splat(BUTTON);
+
+    let mut x = bar.left() + PAD;
+    let play = slot(x, square);
+    let icon = if state.player.playing { icons::PAUSE } else { icons::PLAY };
+    icon_at(ui, "play", play, icon);
+    let visible = play.intersect(ui.clip_rect());
+    toggle_for_presses(ui, state, f, |p| visible.contains(p));
+    x += BUTTON + GAP;
+
+    if plan.sound {
+        let icon = if play::is_silent(state) { icons::MUTED } else { icons::AUDIO };
+        if icon_at(ui, "sound", slot(x, square), icon).clicked() {
+            play::toggle_sound(state);
+        }
+        x += BUTTON + GAP;
+    }
+    if plan.slider {
+        let mut level = if state.player.muted { 0.0 } else { state.player.volume };
+        let mut place = window::part(ui, "volume", slot(x, SLIDER), 1.0);
+        if ui_kit::level_slider(&mut place, &mut level, SLIDER) {
+            play::set_volume(state, level);
+        }
+        x += SLIDER.x + GAP;
+    }
+    if plan.time {
+        let pos = Pos2::new(x + 4.0, mid - time.size().y / 2.0);
+        ui.painter().galley(pos, time, Color32::WHITE);
+    }
+
+    let mut right = bar.right() - PAD;
+    if plan.fullscreen {
+        right -= BUTTON;
+        fullscreen_button(ui, state, f, slot(right, square));
+        right -= GAP;
+    }
+    if plan.speed {
+        speed::button(ui, state, f, slot(right - speed_w, Vec2::new(speed_w, BUTTON)));
+    }
+}
+
+fn icon_at(ui: &mut Ui, name: &str, at: Rect, icon: &str) -> Response {
+    ui_kit::icon_button(&mut window::part(ui, name, at, 1.0), icon, BUTTON, ICON, Color32::WHITE)
+}
+
+fn fullscreen_button(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, at: Rect) {
+    let (icon, tip) = if state.modal_fullscreen {
+        (icons::FULLSCREEN_EXIT, "Exit fullscreen (Esc)")
     } else {
-        format!("{}x", format!("{s:.2}").trim_end_matches('0').trim_end_matches('.'))
-    }
-}
-
-/// The playback speed menu above its button.
-fn render_speed_menu(ctx: &egui::Context, state: &mut RewarpUiState) {
-    use crate::ui::clean::widgets::{menu_heading, menu_item, popup_menu, ItemKind};
-    let open_id = Id::new(SPEED_MENU);
-    let Some(anchor) = ctx.data(|d| d.get_temp::<Pos2>(open_id)) else {
-        return;
+        (icons::FULLSCREEN, "Fullscreen (F)")
     };
-    let cur = state.player.speed;
-    // Keep the controls up while the menu is open.
-    if let Some(cid) = state.selected_clip_id {
-        let now = ctx.input(|i| i.time);
-        ctx.data_mut(|d| d.insert_temp(Id::new(("player_hud_active", cid)), now));
-    }
-    const W: f32 = 180.0;
-    let h = 28.0 + PLAYBACK_SPEEDS.len() as f32 * 36.0 + 14.0;
-    let pos = Pos2::new(anchor.x - W, anchor.y - h - 8.0);
-    let mut picked = None;
-    let menu_id = open_id.with("menu");
-    let close = popup_menu(ctx, menu_id, pos, W, |ui| {
-        menu_heading(ui, "Playback speed");
-        for s in PLAYBACK_SPEEDS {
-            let on = (s - cur).abs() < 0.001;
-            if menu_item(ui, &speed_label(s), if on { ItemKind::Primary } else { ItemKind::Normal }, on.then_some(icons::CHECK)) {
-                picked = Some(s);
-            }
-        }
-    });
-    if let Some(s) = picked {
-        state.player.speed = s;
-        if let Some(dec) = &state.player.decoder {
-            dec.set_rate(s);
-        }
-    }
-    if picked.is_some() || close {
-        crate::ui::clean::widgets::forget_menu(ctx, menu_id);
-        ctx.data_mut(|d| d.remove::<Pos2>(open_id));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Runs the video surface in a window without a screen and counts toggles.
-    fn toggles(frames: Vec<Vec<egui::Event>>) -> usize {
-        let ctx = egui::Context::default();
-        let video = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 450.0));
-        let mut n = 0;
-        for (i, events) in std::iter::once(vec![]).chain(frames).enumerate() {
-            let raw = egui::RawInput { events, time: Some(i as f64 * 0.016), screen_rect: Some(video), ..Default::default() };
-            let _ = ctx.run(raw, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    let on = ui.interact(video, Id::new("video"), Sense::click());
-                    if on.hovered() || on.is_pointer_button_down_on() || on.clicked() {
-                        n += ui.input(|i| presses_in(&i.events, on.rect));
-                    }
-                });
-            });
-        }
-        n
-    }
-
-    fn button(x: f32, pressed: bool) -> Vec<egui::Event> {
-        let pos = Pos2::new(x, 200.0);
-        vec![
-            egui::Event::PointerMoved(pos),
-            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE },
-        ]
-    }
-
-    #[test]
-    fn every_press_counts() {
-        let quick = (0..10).flat_map(|_| [button(200.0, true), button(200.0, false)]).collect();
-        assert_eq!(toggles(quick), 10, "ten quick clicks");
-        let moving = (0..10).flat_map(|n| [button(100.0 + n as f32 * 40.0, true), button(160.0 + n as f32 * 40.0, false)]).collect();
-        assert_eq!(toggles(moving), 10, "with the mouse on the move");
-        assert_eq!(toggles(vec![[button(200.0, true), button(200.0, false), button(200.0, true)].concat()]), 2, "all in one frame");
-        assert_eq!(toggles(vec![button(900.0, true), button(900.0, false)]), 0, "beside the video");
+    if icon_at(ui, "fullscreen", at, icon).on_hover_text(tr_ui(tip)).clicked() {
+        state.modal_fullscreen = !state.modal_fullscreen;
+        menus::close(f.ctx, state);
+        f.ctx.request_repaint();
     }
 }

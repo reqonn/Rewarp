@@ -44,6 +44,26 @@ pub(super) fn test_state() -> (RewarpUiState, FakeRecorder) {
     state_with(true, || {})
 }
 
+impl RewarpUiState {
+    /// For tests of the window: connected, set up, nothing open. What would go
+    /// to the recorder is read with `sent`.
+    pub fn for_tests() -> Self {
+        let (mut state, recorder) = test_state();
+        state.snapshot.config.onboarding_completed = true;
+        state.outbox = Some(recorder);
+        state
+    }
+
+    /// The requests since the last call, without the regular questions.
+    pub fn sent(&self) -> Vec<IpcRequest> {
+        let outbox = self.outbox.as_ref().expect("a state made by for_tests");
+        let requests = outbox.requests.try_iter().map(|out| out.request);
+        requests
+            .filter(|r| !matches!(r, IpcRequest::GetSnapshot | IpcRequest::GetSnapshotSince(_)))
+            .collect()
+    }
+}
+
 pub(super) fn wait_until(mut done: impl FnMut() -> bool) {
     let start = Instant::now();
     while !done() {

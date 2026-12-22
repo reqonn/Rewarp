@@ -28,6 +28,14 @@ pub(crate) struct SaveJob {
 }
 
 impl SaveJob {
+    #[cfg(test)]
+    pub(crate) fn for_tests() -> Self {
+        // The other end stays open, or the job would count as ended.
+        let (tx, rx) = mpsc::channel();
+        std::mem::forget(tx);
+        Self { progress: Arc::default(), cancel: Arc::default(), rx, out: PathBuf::new() }
+    }
+
     pub(crate) fn stop(&self) {
         self.cancel.store(true, Ordering::Release);
     }

@@ -1,195 +1,116 @@
-//! Size and animation of the clip viewer for this frame: the video floats as
-//! large as it can over the dimmed app, its title attached above it, and the
-//! dock with the trim strip and buttons sits along the bottom edge.
+//! Where everything of the viewer sits.
 
 use super::*;
+use rewarp::player::AudioTrackInfo;
 
-/// The part of the card with the title, right above the video.
 pub(super) const HEADER_H: f32 = 52.0;
-pub(super) const GAP: f32 = 12.0;
-/// Space around the header and video, and room for the arrows at the sides.
-const TOP: f32 = 12.0;
+pub(super) const ROW_H: f32 = 34.0;
+pub(super) const OPEN_SECS: f64 = 0.20;
+const DOCK_MARGIN: Vec2 = Vec2::new(24.0, 14.0);
+const DOCK_GAP: f32 = 12.0;
+const EDGE: f32 = 12.0;
 const SIDE: f32 = 52.0;
-/// Inner margins of the dock.
-pub(super) const DOCK_PAD: Vec2 = Vec2::new(24.0, 14.0);
-const DOCK_CHROME_H: f32 = DOCK_PAD.y * 2.0 + action_row::ROW_H;
-/// How far a small clip may be scaled up to fill the window.
-const MAX_UPSCALE: f32 = 1.6;
 
-/// Geometry, animation and player status shared by the parts of the viewer.
+/// The parts of the window view, without the movement of the opening.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Places {
+    pub dock: Rect,
+    /// The trim panel; not for clips in the Trash.
+    pub trim: Option<Rect>,
+    pub row: Rect,
+    pub header: Rect,
+    pub video: Rect,
+}
+
+impl Places {
+    /// `clip` is the clip's size in points.
+    pub(super) fn new(screen: Rect, clip: Vec2, ppp: f32, trashed: bool) -> Self {
+        let trim_h = if trashed { 0.0 } else { trim::PANEL_H + DOCK_GAP };
+        let dock_h = trim_h + ROW_H + 2.0 * DOCK_MARGIN.y;
+        let dock = Rect::from_min_max(Pos2::new(screen.left(), screen.bottom() - dock_h), screen.max);
+        let inner = dock.shrink2(DOCK_MARGIN);
+        let row = Rect::from_min_max(Pos2::new(inner.left(), inner.bottom() - ROW_H), inner.max);
+        let trim = (!trashed).then(|| Rect::from_min_size(inner.min, Vec2::new(inner.width(), trim::PANEL_H)));
+
+        let room = Vec2::new(
+            (screen.width() - 2.0 * SIDE).max(200.0),
+            (screen.height() - dock_h - HEADER_H - 2.0 * EDGE).max(48.0),
+        );
+        let scale = (room.x / clip.x).min(room.y / clip.y).min(1.6);
+        let size = clip * scale;
+        let header_w = size.x.max(room.x.min(520.0));
+
+        let above_dock = dock.top() - screen.top();
+        let top = screen.top() + ((above_dock - HEADER_H - size.y) / 2.0).max(EDGE);
+        let mid = screen.center().x;
+        let header = Rect::from_min_size(Pos2::new(mid - header_w / 2.0, top), Vec2::new(header_w, HEADER_H));
+        let video = Rect::from_min_size(Pos2::new(mid - size.x / 2.0, top + HEADER_H), size);
+        // On whole pixels, so no line of the card shows beside the picture.
+        Self { dock, trim, row, header: fit::snap_rect(header, ppp), video: fit::snap_rect(video, ppp) }
+    }
+
+    /// Behind header and video.
+    pub(super) fn card(&self) -> Rect {
+        Rect::from_min_max(self.header.min, Pos2::new(self.header.right(), self.video.bottom()))
+    }
+}
+
 pub(super) struct ModalLayout {
-    pub(super) screen: Rect,
-    pub(super) ppp: f32,
-    /// Open animation, 0 to 1.
-    pub(super) modal_t: f32,
-    /// Playhead position before anything this frame moved it.
-    pub(super) smooth_pos: f32,
-    pub(super) header: Rect,
-    pub(super) video: Rect,
-    /// Panel along the bottom edge: trim strip or editor, then the buttons.
-    pub(super) dock: Rect,
-    /// Height of the trim strip and the gap under it; 0 without one.
-    pub(super) panel_h: f32,
-    /// Fade of the player controls.
-    pub(super) hud_alpha: f32,
-    /// The clip is loaded.
-    pub(super) ready: bool,
-    pub(super) audio_tracks: std::sync::Arc<Vec<rewarp::player::AudioTrackInfo>>,
-    pub(super) modal_thumb: Option<egui::TextureHandle>,
+    pub screen: Rect,
+    pub ppp: f32,
+    /// The playhead before anything of this frame moved it.
+    pub smooth_pos: f32,
+    pub hud_alpha: f32,
+    pub ready: bool,
+    pub modal_thumb: Option<egui::TextureHandle>,
+    /// How far the opening is, 0 to 1.
+    pub opened: f32,
+    pub places: Places,
+    tracks: Arc<Vec<AudioTrackInfo>>,
 }
 
 impl ModalLayout {
-    pub(super) fn compute(
+    pub(super) fn new(
         state: &mut RewarpUiState,
         f: &ViewerFrame,
-        screen: Rect,
-        modal_thumb: Option<egui::TextureHandle>,
+        smooth_pos: f32,
         ready: bool,
+        modal_thumb: Option<egui::TextureHandle>,
     ) -> Self {
-        let ViewerFrame { ctx, clip, now_secs, .. } = *f;
-        let modal_t = ease_out_cubic(((now_secs - state.modal_opened_at) as f32 / 0.20).clamp(0.0, 1.0));
-        if modal_t < 1.0 {
-            ctx.request_repaint();
+        let screen = f.ctx.screen_rect();
+        let ppp = f.ctx.pixels_per_point();
+        let progress = (f.now_secs - state.modal_opened_at) / OPEN_SECS;
+        if progress < 1.0 {
+            f.ctx.request_repaint();
         }
-        let smooth_pos = state.player.pos_secs;
-
-        let ppp = ctx.pixels_per_point().max(0.1);
-        // Size the pop-up from the clip itself: the first decoded frame is often
-        // a low-res preview, which made the box jump on open.
-        let (native_w, native_h) = state
-            .player.texture
-            .as_ref()
-            .filter(|_| clip.width == 0)
-            .map(|t| {
-                let s = t.size();
-                (s[0] as f32, s[1] as f32)
-            })
-            .filter(|(w, h)| *w >= 2.0 && *h >= 2.0)
-            .unwrap_or((
-                if clip.width > 0 { clip.width as f32 } else { 1920.0 },
-                if clip.height > 0 { clip.height as f32 } else { 1080.0 },
-            ));
-        let native_pts = Vec2::new(native_w / ppp, native_h / ppp);
-        let audio_tracks_arc = state.audio_tracks_cached(clip.id);
-        // In a tiny or strongly zoomed window the video shrinks further before
-        // the dock would cover it.
-        const TINY_VIDEO_H: f32 = 48.0;
-        let above = TOP + HEADER_H + GAP;
-        // Nothing to trim in the Trash.
-        let panel_h = if f.trashed { 0.0 } else { trim::PANEL_H + GAP };
-        let dock_h = panel_h + DOCK_CHROME_H;
-        // The dock slides up from the edge while the viewer opens.
-        let dock = Rect::from_min_size(
-            Pos2::new(screen.left(), screen.bottom() - dock_h + (1.0 - modal_t) * 36.0),
-            Vec2::new(screen.width(), dock_h),
-        );
-        let room = Vec2::new(
-            (screen.width() - SIDE * 2.0).max(200.0),
-            (screen.height() - dock_h - above).max(TINY_VIDEO_H),
-        );
-        let scale = (room.x / native_pts.x).min(room.y / native_pts.y).min(MAX_UPSCALE);
-        let size = native_pts * scale;
-        // Header and video together, centred in the space above the dock.
-        let top = screen.top() + TOP + ((room.y - size.y) / 2.0).max(0.0);
-        let video = Rect::from_min_size(Pos2::new(screen.center().x - size.x / 2.0, top + HEADER_H), size);
-        // Portrait clips are narrow; the title needs more room than that.
-        let head_w = size.x.max(520.0_f32.min(room.x));
-        let header = Rect::from_min_size(Pos2::new(screen.center().x - head_w / 2.0, top), Vec2::new(head_w, HEADER_H));
-        let hud_alpha = player_hud_alpha(state, f, screen, video);
+        let places = Places::new(screen, clip_pixels(state, f.clip) / ppp, ppp, f.trashed);
         Self {
             screen,
             ppp,
-            modal_t,
             smooth_pos,
-            header,
-            video,
-            dock,
-            panel_h,
-            hud_alpha,
+            hud_alpha: hud::alpha(state, f, screen, places.video),
             ready,
-            audio_tracks: audio_tracks_arc,
             modal_thumb,
+            opened: ease_out_cubic(progress as f32),
+            places,
+            tracks: state.audio_tracks_cached(f.clip.id),
         }
     }
 
-    pub(super) fn audio_tracks(&self) -> &[rewarp::player::AudioTrackInfo] {
-        &self.audio_tracks
+    pub(super) fn audio_tracks(&self) -> &[AudioTrackInfo] {
+        &self.tracks
     }
 }
 
-/// Fade of the player controls: shown while paused or dragging, and while
-/// playing only shortly after the pointer moved over the video.
-fn player_hud_alpha(
-    state: &RewarpUiState,
-    f: &ViewerFrame,
-    screen: Rect,
-    video_rect: Rect,
-) -> f32 {
-    let ViewerFrame { ctx, clip, now_secs, .. } = *f;
-    let hud_hit_rect = if state.modal_fullscreen {
-        screen
-    } else {
-        video_rect
-    };
-    let fs_nav_band = Rect::from_min_max(
-        Pos2::new(screen.left(), screen.center().y - 170.0),
-        Pos2::new(screen.right(), screen.center().y + 170.0),
-    );
-    let edge_nav_hover = state.modal_fullscreen
-        && ctx.input(|i| {
-            i.pointer
-                .hover_pos()
-                .map(|p| {
-                    fs_nav_band.contains(p)
-                        && (p.x < screen.left() + 150.0 || p.x > screen.right() - 150.0)
-                })
-                .unwrap_or(false)
-        });
-
-    let hud_id = Id::new(("player_hud_active", clip.id));
-    let mut hud_last_active =
-        ctx.data_mut(|d| d.get_temp::<f64>(hud_id).unwrap_or(state.modal_opened_at));
-    let pointer_moved = ctx.input(|i| {
-        let active = i.pointer.delta().length_sq() > 0.5
-            || i.pointer.any_pressed()
-            || i.pointer.any_released();
-        let in_player = i
-            .pointer
-            .hover_pos()
-            .or_else(|| i.pointer.interact_pos())
-            .map(|p| hud_hit_rect.contains(p))
-            .unwrap_or(false);
-        active && in_player
-    });
-    if pointer_moved {
-        hud_last_active = now_secs;
-        ctx.data_mut(|d| d.insert_temp(hud_id, hud_last_active));
+fn clip_pixels(state: &RewarpUiState, clip: &ClipRecord) -> Vec2 {
+    const USUAL: Vec2 = Vec2::new(1920.0, 1080.0);
+    if clip.width > 0 && clip.height > 0 {
+        return Vec2::new(clip.width as f32, clip.height as f32);
     }
-    let hud_age = (now_secs - hud_last_active).max(0.0) as f32;
-    // Like Medal, the controls show while paused or dragging the bar,
-    // and while playing only when the pointer is over the video and has
-    // moved in the last 2.5 s; leaving the video hides them at once.
-    let pointer_in_player = ctx.input(|i| i.pointer.hover_pos().is_some_and(|p| hud_hit_rect.contains(p)));
-    let scrubbing_bar = ctx.data(|d| d.get_temp::<bool>(Id::new(("player_scrub_drag", clip.id)))).unwrap_or(false);
-    let hud_on =
-        crate::dev::hud_pinned(ctx) || edge_nav_hover || !state.player.playing || scrubbing_bar || (pointer_in_player && hud_age < 2.5);
-    if !hud_on && pointer_in_player {
-        ctx.set_cursor_icon(egui::CursorIcon::None);
+    // Only the shape of the picture on screen: its size follows this layout, so
+    // the box would grow with it frame by frame.
+    match state.player.texture.as_ref().map(|t| t.size_vec2()) {
+        Some(p) if p.x > 0.0 && p.y > 0.0 => p * (USUAL.y / p.y),
+        _ => USUAL,
     }
-    let hud_alpha = ctx.animate_bool_with_time(
-        Id::new(("player_hud_vis", clip.id)),
-        hud_on,
-        0.12,
-    );
-    // Wake up when the idle timer runs out (only while it is counting).
-    let hide_after = 2.5;
-    if hud_on && hud_age < hide_after {
-        ctx.request_repaint_after(std::time::Duration::from_secs_f32(
-            (hide_after - hud_age).max(0.016),
-        ));
-    }
-    if hud_alpha > 0.01 && hud_alpha < 0.99 {
-        ctx.request_repaint();
-    }
-    hud_alpha
 }

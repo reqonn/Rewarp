@@ -2,6 +2,22 @@
 
 use super::*;
 
+/// Opens a clip of the page. Going on in the viewer keeps to the clips there,
+/// except on Home, which only shows the newest few.
+pub(super) fn open_from_list(
+    ctx: &egui::Context,
+    state: &mut RewarpUiState,
+    clip: &ClipRecord,
+    src: Source,
+    list: &[usize],
+    now_secs: f64,
+) {
+    let clips = clips_of(state, src);
+    let ids = list.iter().filter_map(|&i| clips.get(i)).map(|c| c.id).collect();
+    state.viewer_list = (state.active_tab != crate::state::NavTab::Home).then_some(ids);
+    state.open_clip_modal_with_ctx(ctx, clip, now_secs);
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(in crate::ui) fn clip_card(
     ui: &mut Ui,
@@ -330,14 +346,14 @@ pub(in crate::ui) fn clip_card(
             }
         } else if resp.clicked() && trash {
             clicked = true;
-            state.open_clip_modal_with_ctx(ui.ctx(), clip, now_secs);
+            open_from_list(ui.ctx(), state, clip, src, list, now_secs);
         } else if resp.clicked() {
             clicked = true;
             if ctrl || shift || !state.selected_clips.is_empty() {
                 select_click(state, list, pos_in_list, ctrl || !shift, shift);
             } else {
                 state.clean.clip_menu = None;
-                state.open_clip_modal_with_ctx(ui.ctx(), clip, now_secs);
+                open_from_list(ui.ctx(), state, clip, src, list, now_secs);
             }
         }
     }

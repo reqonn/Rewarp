@@ -1,70 +1,103 @@
-//! The dimmed backdrop behind the windowed clip viewer: a one-off
-//! screenshot of the app, shrunk and blurred into a texture.
+//! The blurred still picture of the app behind the viewer.
 
 use super::*;
+use egui::ColorImage;
+use std::time::Duration;
 
-/// Captures the blurred backdrop on the first frames after opening.
-/// Returns true while waiting for the screenshot (nothing is drawn then).
-pub(super) fn capture_blur_backdrop(state: &mut RewarpUiState, f: &ViewerFrame) -> bool {
-    let ViewerFrame { ctx, now_secs, .. } = *f;
+const WAIT_SECS: f64 = 0.035;
+/// Later than this after opening, a request would flash the app behind.
+const ASK_WITHIN_SECS: f64 = 0.5;
+
+#[derive(Debug, PartialEq)]
+pub(super) enum Picture {
+    /// Draw nothing yet: the screenshot must not show the viewer.
+    Awaited,
+    Settled,
+}
+
+pub(super) fn prepare(state: &mut RewarpUiState, f: &ViewerFrame) -> Picture {
     if state.modal_fullscreen || state.modal_blur_tex.is_some() || state.is_eco_active() {
-        return false;
+        return Picture::Settled;
     }
-    let shot = ctx.input(|i| {
-        i.raw.events.iter().find_map(|e| match e {
+    let Some(asked_at) = state.modal_blur_requested_at else {
+        if f.now_secs - state.modal_opened_at > ASK_WITHIN_SECS {
+            return Picture::Settled;
+        }
+        state.modal_blur_requested_at = Some(f.now_secs);
+        f.ctx.send_viewport_cmd(ViewportCommand::Screenshot);
+        f.ctx.request_repaint();
+        return Picture::Awaited;
+    };
+
+    let waiting = f.now_secs - asked_at < WAIT_SECS;
+    let shot = f.ctx.input(|i| {
+        i.events.iter().find_map(|e| match e {
             egui::Event::Screenshot { image, .. } => Some(image.clone()),
             _ => None,
         })
     });
     if let Some(shot) = shot {
-        state.modal_blur_tex = blurred(&shot).map(|b| ctx.load_texture("modal_blur_bg", b, TextureOptions::LINEAR));
-        state.modal_opened_at = now_secs;
-        return false;
+        if let Some(soft) = soft_copy(&shot) {
+            state.modal_blur_tex = Some(f.ctx.load_texture("viewer_backdrop", soft, TextureOptions::LINEAR));
+            // A late picture must not start a running opening again.
+            if waiting {
+                state.modal_opened_at = f.now_secs;
+            }
+        }
+        return Picture::Settled;
     }
-    let asked = *state.modal_blur_requested_at.get_or_insert_with(|| {
-        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
-        now_secs
-    });
-    let waiting = now_secs - asked < 0.035;
     if waiting {
-        ctx.request_repaint();
+        f.ctx.request_repaint_after(Duration::from_millis(4));
+        return Picture::Awaited;
     }
-    waiting
+    Picture::Settled
 }
 
-/// A quarter of the size, which nobody sees after blurring.
-fn blurred(shot: &egui::ColorImage) -> Option<egui::ColorImage> {
-    const STEP: usize = 4;
+/// A quarter of the size, slightly blurred. Too small a picture gives none.
+fn soft_copy(shot: &ColorImage) -> Option<ColorImage> {
     let [w, h] = shot.size;
-    let small: Vec<u8> = (0..h / STEP)
-        .flat_map(|y| (0..w / STEP).map(move |x| shot.pixels[y * STEP * w + x * STEP]))
-        .flat_map(|c| [c.r(), c.g(), c.b(), 255])
-        .collect();
-    let size = [w / STEP, h / STEP];
-    let small = image::RgbaImage::from_raw(size[0] as u32, size[1] as u32, small).filter(|i| !i.is_empty())?;
-    Some(egui::ColorImage::from_rgba_unmultiplied(size, image::imageops::fast_blur(&small, 1.5).as_raw()))
+    let (sw, sh) = (w / 4, h / 4);
+    if sw < 8 || sh < 8 {
+        return None;
+    }
+    let mut small = image::RgbImage::new(sw as u32, sh as u32);
+    for (x, y, out) in small.enumerate_pixels_mut() {
+        let first = y as usize * 4 * w + x as usize * 4;
+        // Four of the sixteen pixels are plenty with the blur after it.
+        let picks = [first, first + 2, first + 2 * w, first + 2 * w + 2].map(|i| shot.pixels[i]);
+        let mean = |channel: fn(&Color32) -> u8| {
+            let sum: u32 = picks.iter().map(|p| u32::from(channel(p))).sum();
+            (sum / 4) as u8
+        };
+        *out = image::Rgb([mean(Color32::r), mean(Color32::g), mean(Color32::b)]);
+    }
+    let soft = image::imageops::fast_blur(&small, 1.5);
+    Some(ColorImage::from_rgb([sw, sh], soft.as_raw()))
 }
 
-/// Paints the blurred screenshot (or a plain dim when there is none).
 pub(super) fn paint_backdrop(ui: &mut Ui, state: &RewarpUiState, l: &ModalLayout) {
-    let ModalLayout { screen, modal_t, .. } = *l;
-    if let Some(blur_tex) = &state.modal_blur_tex {
-        ui.painter().image(
-            blur_tex.id(),
-            screen,
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            white_a((255.0 * modal_t) as u8),
-        );
-        ui.painter().rect_filled(
-            screen,
-            Rounding::ZERO,
-            Color32::from_rgba_unmultiplied(6, 8, 13, (150.0 * modal_t) as u8),
-        );
-    } else {
-        ui.painter().rect_filled(
-            screen,
-            Rounding::ZERO,
-            Color32::from_rgba_unmultiplied(6, 8, 13, (218.0 * modal_t) as u8),
-        );
+    let painter = ui.painter();
+    let veil = |alpha: f32| Color32::from_rgba_unmultiplied(6, 8, 13, (alpha * l.opened) as u8);
+    let Some(tex) = &state.modal_blur_tex else {
+        painter.rect_filled(l.screen, 0.0, veil(218.0));
+        return;
+    };
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    painter.image(tex.id(), l.screen, uv, white_a((255.0 * l.opened) as u8));
+    painter.rect_filled(l.screen, 0.0, veil(150.0));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_picture_is_a_quarter_and_keeps_its_colour() {
+        let shot = ColorImage::new([64, 40], Color32::from_rgb(100, 50, 200));
+        let soft = soft_copy(&shot).unwrap();
+        assert_eq!(soft.size, [16, 10]);
+        let p = soft.pixels[5 * 16 + 8];
+        assert!(p.r().abs_diff(100) <= 1 && p.g().abs_diff(50) <= 1 && p.b().abs_diff(200) <= 1, "{p:?}");
+        assert!(soft_copy(&ColorImage::new([20, 400], Color32::RED)).is_none());
     }
 }
