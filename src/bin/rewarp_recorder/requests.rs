@@ -85,6 +85,10 @@ fn answer(request: Request, core: &Core, stop: &AtomicBool) -> Answer {
         }
         Request::Source(source) => settings::set_source(core, source),
         Request::PinGame(game) => pin_game(core, game),
+        Request::Snip => {
+            snip::screenshot_key(core);
+            plain(&mut hold(core))
+        }
         Request::SaveClip => {
             let message = trigger_save_clip(core)?;
             say(&mut hold(core), &message)

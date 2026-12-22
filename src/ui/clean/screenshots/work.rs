@@ -109,7 +109,7 @@ fn run(job: Job) -> Done {
 }
 
 /// Newest first.
-fn shots_in(folder: &Path) -> Vec<Shot> {
+pub(super) fn shots_in(folder: &Path) -> Vec<Shot> {
     let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
     let known = names::Notes::load();
     let shot = |path: PathBuf, meta: std::fs::Metadata| {

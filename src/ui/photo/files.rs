@@ -9,8 +9,13 @@ use rewarp::photo::{self, Photo, Point};
 use rewarp::shot_original;
 use rewarp::win_ffi::{copy_picture_to_clipboard, copy_text_to_clipboard, move_to_recycle_bin, picture_on_clipboard, PastedPicture};
 
+/// What the files of drawings begin with.
+pub(crate) const DRAWING: &str = "drawing-";
+
 pub(super) enum Done {
     Read(Option<RgbaImage>),
+    /// A video at one time, and a drawing from before.
+    Video(Option<RgbaImage>, Option<RgbaImage>),
     /// It was edited before, and what it was is still there.
     HasOriginal,
     Original(Option<RgbaImage>),
@@ -43,6 +48,25 @@ impl Files {
         }
         files.run(move || Done::Read(image::open(&path).ok().map(image::DynamicImage::into_rgba8)));
         files
+    }
+
+    pub(super) fn looking_at(ctx: &egui::Context, video: rewarp::editor::Project, at: f64, old: Option<PathBuf>) -> Self {
+        let files = Self::new(ctx);
+        files.run(move || {
+            let below = rewarp::editor::render::frame(&video, at).map_err(|e| rewarp::log::warn("editor", &format!("nothing to draw on: {e}")));
+            Done::Video(below.ok(), old.and_then(|p| image::open(p).ok()).map(image::DynamicImage::into_rgba8))
+        });
+        files
+    }
+
+    /// Only what was drawn.
+    pub(super) fn save_drawing(&self, photo: Photo, folder: PathBuf) {
+        self.run(move || {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+            let file = folder.join(format!("{DRAWING}{now}.png"));
+            let saved = std::fs::create_dir_all(&folder).is_ok() && photo::drawing(&photo).save(&file).is_ok();
+            Done::Saved(saved.then_some(file))
+        });
     }
 
     fn run(&self, job: impl FnOnce() -> Done + Send + 'static) {

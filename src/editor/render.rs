@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
+use image::RgbaImage;
+
 use super::canvas::{cut, cut_memory, Canvas, Drawn};
 use super::mix::Mixer;
 use super::model::{Media, Part, Placed, Project};
@@ -229,7 +231,7 @@ impl Job<'_> {
                         }
                     }
                 } else {
-                    canvas.draw(self.gpu, Some(Drawn { pixels: &pixels, part, level }), &[], t)?;
+                    canvas.draw(self.gpu, Some(Drawn { pixels: &pixels, part, level, clear: None }), &[], t)?;
                     out.push_nv12(&canvas.nv12, size.0 as usize, size.0, size.1, pts)?;
                 }
                 self.progress.fetch_max(((t / total.max(0.01)) * 98.0) as u32, Ordering::AcqRel);
@@ -276,12 +278,13 @@ impl Job<'_> {
                     }
                 };
                 let pixels = open[k].at(q.source_at(local)).map_err(Fail::Clip)?;
-                pictures.push((pixels, *q, q.level(local)));
+                pictures.push((pixels, *q, q.level(local), open[k].clear()));
             }
-            let mut drawn = pictures.iter().map(|(pixels, part, level)| pixels.as_ref().map(|pixels| Drawn {
+            let mut drawn = pictures.iter().map(|(pixels, part, level, clear)| pixels.as_ref().map(|pixels| Drawn {
                 pixels,
                 part,
                 level: *level,
+                clear: clear.clone(),
             }));
             let main = main.and_then(|_| drawn.next().flatten());
             let above: Vec<Drawn> = drawn.flatten().collect();
@@ -296,6 +299,45 @@ impl Job<'_> {
     }
 }
 
+/// One picture of the finished video.
+pub fn frame(project: &Project, t: f64) -> Result<RgbaImage, String> {
+    let _mf = MediaFoundation::start()?;
+    let gpu = Gpu::new().ok();
+    let p = Arc::new(project.clone());
+    let main = p.part_at(t).map(|(i, at)| (&p.parts[i], at));
+    let has_main = main.is_some();
+    let mut shown = Vec::new();
+    for (q, at) in main.into_iter().chain(p.layers_at(t).into_iter().map(|l| (&l.part, l.at))) {
+        let m = &p.media[q.media];
+        let info = if m.still { None } else { Some(source::probe(Path::new(&m.path), m.secs as f32)?) };
+        let local = (t - at).max(0.0);
+        let mut feed = Feed::open(q, m, info.as_ref(), gpu.as_ref(), q.source_at(local))?;
+        let pixels = feed.at(q.source_at(local))?;
+        let clear = feed.clear();
+        shown.push((feed, pixels, q, clear, q.level(local)));
+    }
+    let mut drawn = shown.iter().map(|(_, pixels, part, clear, level)| pixels.as_ref().map(|pixels| Drawn { pixels, part, level: *level, clear: clear.clone() }));
+    let main = if has_main { drawn.next().flatten() } else { None };
+    let above: Vec<Drawn> = drawn.flatten().collect();
+    let (w, h) = out_size(&p, &Options::default());
+    let mut canvas = Canvas::new(p.clone(), (w, h));
+    canvas.draw(gpu.as_ref(), main, &above, t)?;
+    Ok(rgba_of(&canvas.nv12, w, h))
+}
+
+/// BT.709, TV range.
+fn rgba_of(nv12: &[u8], w: u32, h: u32) -> RgbaImage {
+    let (wide, luma) = (w as usize, w as usize * h as usize);
+    RgbaImage::from_fn(w, h, |x, y| {
+        let (x, y) = (x as usize, y as usize);
+        let at = luma + y / 2 * wide + (x & !1);
+        let light = 1.1644 * (f32::from(nv12[y * wide + x]) - 16.0);
+        let (u, v) = (f32::from(nv12[at]) - 128.0, f32::from(nv12[at + 1]) - 128.0);
+        let byte = |c: f32| c.round().clamp(0.0, 255.0) as u8;
+        image::Rgba([byte(light + 1.7927 * v), byte(light - 0.2132 * u - 0.5329 * v), byte(light + 2.1124 * u), 255])
+    })
+}
+
 /// The pictures of one part, asked for by the time in its file.
 struct Feed {
     part: u64,
@@ -303,7 +345,8 @@ struct Feed {
 }
 
 enum Kind {
-    Still(Vec<u8>, u32, u32),
+    /// Also as it is, when one can see through it.
+    Still(Vec<u8>, u32, u32, Option<Arc<RgbaImage>>),
     Film { src: Box<Source>, now: Option<Frame>, next: Option<Frame> },
 }
 
@@ -311,8 +354,8 @@ impl Feed {
     fn open(p: &Part, m: &Media, info: Option<&Info>, gpu: Option<&Gpu>, from: f64) -> Result<Self, String> {
         let path = Path::new(&m.path);
         let kind = if m.still {
-            let (d, w, h) = still(path)?;
-            Kind::Still(d, w, h)
+            let (d, w, h, clear) = still(path)?;
+            Kind::Still(d, w, h, clear)
         } else {
             let mut src = Source::open(path, info.ok_or("a clip is missing")?, gpu, from)?;
             let next = src.next()?;
@@ -321,10 +364,14 @@ impl Feed {
         Ok(Self { part: p.id, kind })
     }
 
+    fn clear(&self) -> Option<Arc<RgbaImage>> {
+        if let Kind::Still(.., clear) = &self.kind { clear.clone() } else { None }
+    }
+
     /// The newest picture at `secs`; before the first one, that one.
     fn at(&mut self, secs: f64) -> Result<Option<Pixels>, String> {
         match &mut self.kind {
-            Kind::Still(d, w, h) => Ok(Some(Pixels::Memory(d.clone(), *w, *h))),
+            Kind::Still(d, w, h, _) => Ok(Some(Pixels::Memory(d.clone(), *w, *h))),
             Kind::Film { src, now, next } => {
                 while next.as_ref().is_some_and(|f| now.is_none() || f.pts_100ns as f64 / 1e7 <= secs + 0.002) {
                     // The one before goes back to the decoder first.
@@ -339,12 +386,15 @@ impl Feed {
 }
 
 /// A picture file as NV12 on black, at most 4096 wide or high.
-fn still(path: &Path) -> Result<(Vec<u8>, u32, u32), String> {
+#[allow(clippy::type_complexity)]
+fn still(path: &Path) -> Result<(Vec<u8>, u32, u32, Option<Arc<RgbaImage>>), String> {
     let img = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).map_err(|e| format!("picture: {e}"))?;
     let img = img.decode().map_err(|e| format!("picture: {e}"))?;
     let img = if img.width().max(img.height()) > 4096 { img.thumbnail(4096, 4096) } else { img };
     let (w, h) = ((img.width() & !1).max(2), (img.height() & !1).max(2));
-    let mut bgra = img.resize_exact(w, h, image::imageops::FilterType::Triangle).to_rgba8().into_raw();
+    let img = img.into_rgba8();
+    let clear = img.pixels().any(|p| p.0[3] < 255).then(|| Arc::new(img.clone()));
+    let mut bgra = image::imageops::resize(&img, w, h, image::imageops::FilterType::Triangle).into_raw();
     for p in bgra.as_chunks_mut::<4>().0 {
         let a = u16::from(p[3]);
         *p = [(u16::from(p[2]) * a / 255) as u8, (u16::from(p[1]) * a / 255) as u8, (u16::from(p[0]) * a / 255) as u8, 255];
@@ -357,7 +407,7 @@ fn still(path: &Path) -> Result<(Vec<u8>, u32, u32), String> {
         size: (w as usize, h as usize),
     };
     cpu::nv12_from_bgra(&from, &mut out);
-    Ok((out, w, h))
+    Ok((out, w, h, clear))
 }
 
 fn covers(p: &Placed) -> bool {

@@ -18,7 +18,7 @@ pub struct Picture {
 }
 
 impl Picture {
-    fn new(width: u32, height: u32, rgba: Vec<u8>) -> Self {
+    pub(super) fn new(width: u32, height: u32, rgba: Vec<u8>) -> Self {
         let (mut x0, mut y0, mut x1, mut y1) = (width, height, 0, 0);
         for (i, px) in rgba.as_chunks::<4>().0.iter().enumerate() {
             if px[3] > 40 {

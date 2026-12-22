@@ -1,7 +1,9 @@
 //! Win+Shift+S opens our screenshot bar instead of the tool of Windows, if the
 //! user wants that, and so does Print Screen where Windows opens its tool with
 //! it. Windows keeps these keys for itself, so they can only be caught with a
-//! keyboard hook. That exists only while the setting is on.
+//! keyboard hook. That exists only while the setting is on. For the rare press
+//! that gets past it, Rewarp can be made the default app in Windows, see
+//! `rewarp::snip_default`.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::channel;
@@ -17,13 +19,14 @@ use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MOD_SHIFT, MOD_WIN, VIRTUAL_KEY,
+    VK_LSHIFT, VK_LWIN, VK_RSHIFT, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, PostThreadMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, HC_ACTION,
     HHOOK, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_QUIT, WM_SYSKEYDOWN, WM_TIMER,
 };
 
-use super::hotkeys;
+use super::{hotkeys, snip};
 
 const S: u32 = b'S' as u32;
 /// VK_SNAPSHOT.
@@ -53,6 +56,12 @@ fn look_at_print() {
 }
 
 pub(super) fn set(on: bool, print_is_used: bool) {
+    if !cfg!(test) && !rewarp::scripted::alone() {
+        match std::env::current_exe() {
+            Ok(exe) if on => rewarp::snip_default::sign_up(&exe),
+            _ => rewarp::snip_default::sign_off(),
+        }
+    }
     PRINT_IS_USED.store(print_is_used, Ordering::Relaxed);
     look_at_print();
     let Ok(mut running) = RUNNING.lock() else { return };
@@ -132,18 +141,43 @@ fn judge(key: u32, down: bool, held: impl FnOnce() -> u32, takes_print: bool, he
     if was { Verdict::Swallow } else { Verdict::Open }
 }
 
+/// The Windows and Shift keys that are down, going by what comes past here.
+static SEEN: AtomicU32 = AtomicU32::new(0);
+
+fn note(key: u32, down: bool) {
+    let bit = match VIRTUAL_KEY(key as u16) {
+        VK_LWIN | VK_RWIN => MOD_WIN.0,
+        VK_SHIFT | VK_LSHIFT | VK_RSHIFT => MOD_SHIFT.0,
+        _ => return,
+    };
+    if down { SEEN.fetch_or(bit, Ordering::Relaxed) } else { SEEN.fetch_and(!bit, Ordering::Relaxed) };
+}
+
+/// `seen` can be wrong when the end of a key got lost, which must not matter
+/// while someone types. Nobody does on the frozen screen, and there no press
+/// may get past, or two tools are open at once.
+fn which_are_held(now: u32, seen: u32, bar_is_open: bool) -> u32 {
+    if bar_is_open { (now | seen) & (MOD_WIN.0 | MOD_SHIFT.0) } else { now }
+}
+
 unsafe extern "system" fn on_key(code: i32, message: WPARAM, event: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         // SAFETY: with this code `event` points to such a struct.
         let key = unsafe { (*(event.0 as *const KBDLLHOOKSTRUCT)).vkCode };
         let down = matches!(message.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
-        match judge(key, down, hotkeys::held_modifiers, TAKES_PRINT.load(Ordering::Relaxed), &HELD_BACK) {
+        note(key, down);
+        let held = || which_are_held(hotkeys::held_modifiers(), SEEN.load(Ordering::Relaxed), snip::bar_is_open());
+        match judge(key, down, held, TAKES_PRINT.load(Ordering::Relaxed), &HELD_BACK) {
             Verdict::Pass => {}
             Verdict::Swallow => return LRESULT(1),
             Verdict::Open => {
-                keep_start_menu_shut();
-                // SAFETY: only asks.
-                hotkeys::pressed(Hotkey::Screenshot, unsafe { GetTickCount() });
+                // Not here: Windows only waits a moment for the answer, and
+                // then opens its own tool as well.
+                thread::spawn(|| {
+                    keep_start_menu_shut();
+                    // SAFETY: only asks.
+                    hotkeys::pressed(Hotkey::Screenshot, unsafe { GetTickCount() });
+                });
                 return LRESULT(1);
             }
         }
@@ -190,6 +224,21 @@ mod tests {
         // Its end got lost.
         assert_eq!(key(b'S', true, 0), Verdict::Pass);
         assert_eq!(key(b'S', false, 0), Verdict::Pass);
+    }
+
+    #[test]
+    fn nothing_gets_past_while_the_bar_is_open() {
+        let both = MOD_WIN.0 | MOD_SHIFT.0;
+        // Windows says that nothing is held, or that more is.
+        assert_eq!(which_are_held(0, both, true), both);
+        assert_eq!(which_are_held(both | 1, 0, true), both);
+        assert_eq!(which_are_held(0, both, false), 0, "typing");
+        note(u32::from(VK_LWIN.0), true);
+        note(u32::from(VK_LSHIFT.0), true);
+        assert_eq!(SEEN.load(Ordering::Relaxed), both);
+        note(u32::from(VK_LSHIFT.0), false);
+        assert_eq!(SEEN.load(Ordering::Relaxed), MOD_WIN.0);
+        note(u32::from(VK_LWIN.0), false);
     }
 
     #[test]

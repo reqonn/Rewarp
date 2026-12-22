@@ -33,7 +33,6 @@ mod top;
 pub(crate) use drafts::{list as projects, remove as remove_project, Listed};
 pub(crate) use library::{Chosen, Picked, Picker};
 pub(in crate::ui) use library::picture;
-pub(crate) use pictures::start as start_with_pictures;
 pub(crate) use save::SaveJob;
 pub(super) use save::{asks_to_close, hold_close, render_close_question};
 
@@ -53,7 +52,8 @@ const STAGE_MIN: f32 = 230.0;
 
 /// Something that was looked up in the background and goes into the edit.
 enum Added {
-    Video(Media),
+    /// Those that could be read, and how many could not.
+    Files(Vec<Media>, usize),
     Music { path: String, name: String, secs: f64 },
     /// The picture that was at this place was edited.
     Edited(String, Media),
@@ -98,6 +98,10 @@ pub(crate) struct Editor {
     media_menu: Option<(usize, Pos2)>,
     /// This picture is to be opened in the photo editor.
     edit_picture: Option<usize>,
+    /// To draw on the video, or to change this drawing.
+    draw: Option<Option<u64>>,
+    /// The marks of drawings made since the editor was opened, by their file.
+    drawings: HashMap<String, Vec<rewarp::photo::Mark>>,
     /// The box on the picture being moved, as it was.
     grab: Option<stage::Grab>,
     prefs: drafts::Prefs,
@@ -188,6 +192,8 @@ impl Editor {
             menu: None,
             media_menu: None,
             edit_picture: None,
+            draw: None,
+            drawings: HashMap::new(),
             grab: None,
             kept: prefs.clone(),
             prefs,
@@ -414,12 +420,22 @@ impl Editor {
         self.adding.push(rx);
     }
 
-    fn add_video_file(&mut self, ctx: &egui::Context, path: String) {
-        let look = |p: &std::path::Path| {
-            let name = stem(p);
-            if rewarp::editor::media::is_picture(p) { rewarp::editor::media::picture(p, &name) } else { rewarp::editor::media::video(p, &name) }.map(Added::Video)
+    /// Videos and pictures, in this order.
+    fn add_files(&mut self, ctx: &egui::Context, paths: Vec<String>) {
+        if paths.is_empty() {
+            return;
+        }
+        let one = |path: &String| {
+            let p = std::path::Path::new(path);
+            let look = if rewarp::editor::media::is_picture(p) { rewarp::editor::media::picture } else { rewarp::editor::media::video };
+            look(p, &stem(p)).ok()
         };
-        self.look_up(ctx, look, path);
+        let look = move |_: &std::path::Path| {
+            let found: Vec<Media> = paths.iter().filter_map(one).collect();
+            let failed = paths.len() - found.len();
+            Ok(Added::Files(found, failed))
+        };
+        self.look_up(ctx, look, String::new());
     }
 
     fn add_sound_file(&mut self, ctx: &egui::Context, path: String) {
@@ -432,14 +448,16 @@ impl Editor {
 
     /// Files dropped on the window join the edit.
     fn take_dropped(&mut self, ctx: &egui::Context) {
+        let mut files = Vec::new();
         for path in ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect::<Vec<_>>()) {
             let text = path.to_string_lossy().into_owned();
             if is_sound(&path) {
                 self.add_sound_file(ctx, text);
             } else {
-                self.add_video_file(ctx, text);
+                files.push(text);
             }
         }
+        self.add_files(ctx, files);
     }
 
     fn add_title(&mut self, style: TitleStyle) {
@@ -470,10 +488,17 @@ impl Editor {
         });
         for r in done {
             match r {
-                Ok(Added::Video(m)) => {
-                    self.h.edit("import", |p| p.import(m));
+                Ok(Added::Files(found, failed)) => {
+                    self.h.edit("import", |p| {
+                        for m in found {
+                            p.import(m);
+                        }
+                    });
                     self.h.settle();
                     self.panel = Some(panels::Panel::Clips);
+                    if failed > 0 {
+                        state.banner = Some((crate::ui::tr_ui("Some files could not be added").to_owned(), now));
+                    }
                 }
                 Ok(Added::Edited(from, m)) => {
                     self.strips.forget_still(&from);

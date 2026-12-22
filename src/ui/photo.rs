@@ -6,6 +6,7 @@ mod canvas;
 mod colors;
 mod cut;
 mod files;
+mod goal;
 mod held;
 mod layers;
 mod menu;
@@ -22,6 +23,9 @@ use image::RgbaImage;
 use rewarp::photo::{self, emoji, Cover, History, Ink, Kind, Letters, Mark, Photo, Point};
 use rewarp::ui_kit::theme::color;
 use rewarp::ui_kit::{ConfirmDialog, DialogOutcome};
+
+pub(crate) use files::DRAWING;
+pub(crate) use goal::Drawing;
 
 use crate::state::RewarpUiState;
 use crate::ui::tr_ui;
@@ -98,8 +102,7 @@ pub(crate) struct PhotoEditor {
     files: files::Files,
     /// The file is being written.
     saving: bool,
-    /// The file is not ours: what is saved goes into this folder.
-    into: Option<PathBuf>,
+    goal: goal::Goal,
 
     tool: Tool,
     color: [u8; 3],
@@ -214,7 +217,7 @@ impl PhotoEditor {
             texture: None,
             files,
             saving: false,
-            into: None,
+            goal: goal::Goal::File,
             tool: Tool::Draw(Kind::Pen),
             color: colors::READY[0],
             marker: colors::YELLOW,
@@ -253,9 +256,34 @@ impl PhotoEditor {
         (self.sel, self.drawn) = (None, None);
     }
 
-    /// Leaves the file as it is and saves another one in this folder.
-    pub(crate) fn save_into(&mut self, folder: PathBuf) {
-        self.into = Some(folder);
+    /// The picture is used in a video, whose folder this is.
+    pub(crate) fn for_video(self, folder: PathBuf) -> Self {
+        Self { goal: goal::Goal::Video(folder), ..self }
+    }
+
+    /// To draw over a video as it looks at that time. `old`: the picture of the
+    /// drawing that is changed, if its marks are not known any more.
+    pub(crate) fn over(ctx: &egui::Context, video: rewarp::editor::Project, drawing: Drawing, old: Option<PathBuf>) -> Self {
+        let files = files::Files::looking_at(ctx, video, drawing.at, old);
+        let name = tr_ui("Drawing").to_owned();
+        Self { name, goal: goal::Goal::Drawing(drawing), ..Self::with(PathBuf::new(), files) }
+    }
+
+    fn take_video(&mut self, below: RgbaImage, old: Option<RgbaImage>) {
+        let size = below.dimensions();
+        self.take_file(below);
+        let mut marks = match &mut self.goal {
+            goal::Goal::Drawing(d) => std::mem::take(&mut d.marks),
+            _ => Vec::new(),
+        };
+        if let Some(old) = old {
+            let mark = self.new_mark(Kind::Image, vec![[size.0 as f32 / 2.0, size.1 as f32 / 2.0]]);
+            marks = vec![Mark { width: size.0 as f32, solid: 1.0, piece: Some(photo::Piece::new(old)), ..mark }];
+        }
+        self.next_id = marks.iter().map(|m| m.id).max().unwrap_or(0).max(self.next_id);
+        let photo = goal::with_marks(size, marks);
+        self.kept = photo.clone();
+        self.h = History::new(photo);
     }
 
     pub(crate) fn is_changed(&self) -> bool {
@@ -351,6 +379,9 @@ impl PhotoEditor {
     }
 
     fn choose(&mut self, tool: Tool) {
+        if !self.goal.allows(tool) {
+            return;
+        }
         self.settle();
         self.sel = None;
         self.tool = tool;
@@ -360,12 +391,18 @@ impl PhotoEditor {
     }
 
     fn turn(&mut self) {
+        if self.goal.is_drawing() {
+            return;
+        }
         self.settle();
         self.h.change(Photo::turn);
         self.view = canvas::View::default();
     }
 
     fn flip(&mut self) {
+        if self.goal.is_drawing() {
+            return;
+        }
         self.settle();
         self.h.change(Photo::flip);
     }
@@ -562,10 +599,12 @@ impl PhotoEditor {
         self.settle();
         if self.file.is_some() && !self.saving && (as_copy || self.is_changed()) {
             self.saving = true;
-            let elsewhere = self.into.as_ref().map(|folder| folder.join(self.path.file_name().unwrap_or_default()));
-            let as_copy = as_copy || elsewhere.is_some();
-            let path = elsewhere.unwrap_or_else(|| self.path.clone());
-            self.files.save(self.h.now().clone(), self.base.clone(), path, as_copy);
+            let (photo, base) = (self.h.now().clone(), self.base.clone());
+            match &self.goal {
+                goal::Goal::File => self.files.save(photo, base, self.path.clone(), as_copy),
+                goal::Goal::Video(folder) => self.files.save(photo, base, goal::copy_in(folder, &self.path), true),
+                goal::Goal::Drawing(d) => self.files.save_drawing(photo, d.folder.clone()),
+            }
         }
     }
 
@@ -634,6 +673,14 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
                 e.take_file(file);
                 continue;
             }
+            files::Done::Video(Some(below), old) => {
+                e.take_video(below, old);
+                continue;
+            }
+            files::Done::Video(None, _) => {
+                close = true;
+                "This part of the video cannot be shown"
+            }
             files::Done::HasOriginal => {
                 e.has_original = true;
                 continue;
@@ -650,11 +697,12 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
             }
             files::Done::Saved(Some(path)) => {
                 close = true;
-                state.clean.screenshots.refresh(&path);
-                if let Some(video) = &mut state.editor {
-                    video.picture_saved(ctx, &e.path, &path);
+                match (&e.goal, &mut state.editor) {
+                    (goal::Goal::Video(_), Some(video)) => video.picture_saved(ctx, &e.path, &path),
+                    (goal::Goal::Drawing(d), Some(video)) => video.drawing_saved(d, &path, e.h.now()),
+                    _ => state.clean.screenshots.refresh(&path),
                 }
-                "Screenshot saved"
+                e.goal.saved()
             }
             files::Done::Saved(None) => {
                 e.saving = false;
@@ -710,7 +758,7 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
         }
     }
     if e.ask {
-        let ask = ConfirmDialog::new("photo_discard", tr_ui("Discard your changes?"), tr_ui("The screenshot stays as it was."))
+        let ask = ConfirmDialog::new("photo_discard", tr_ui("Discard your changes?"), tr_ui(e.goal.discarded()))
             .confirm(tr_ui("Discard"))
             .cancel(tr_ui("Keep editing"))
             .destructive()

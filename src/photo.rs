@@ -452,6 +452,20 @@ pub fn finish(photo: &Photo, base: &RgbaImage) -> RgbaImage {
     out
 }
 
+/// Only what was drawn, on nothing.
+pub fn drawing(photo: &Photo) -> RgbaImage {
+    let mut out = RgbaImage::new(photo.size.0, photo.size.1);
+    draw_marks(&mut out, photo, [0.0, 0.0, photo.size.0 as f32, photo.size.1 as f32]);
+    // Drawing on black left the colours as dark as they are clear.
+    for p in out.pixels_mut().filter(|p| (1..255).contains(&p.0[3])) {
+        let a = u32::from(p.0[3]);
+        for c in &mut p.0[..3] {
+            *c = ((u32::from(*c) * 255 + a / 2) / a).min(255) as u8;
+        }
+    }
+    out
+}
+
 /// What was done, to go back and forth in.
 pub struct History {
     now: Photo,

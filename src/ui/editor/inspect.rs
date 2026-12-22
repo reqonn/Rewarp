@@ -178,8 +178,9 @@ fn video_tab(ui: &mut Ui, e: &mut Editor, mut p: Part, still: bool) {
         parts::group(ui, "Speed", |ui| speed(ui, e));
     }
     if still {
-        if ui.add(Button::secondary(tr_ui("Edit picture")).icon(icons::EDIT).full_width()).clicked() {
-            e.edit_picture = Some(p.media);
+        let words = if e.h.now().media.get(p.media).is_some_and(super::pictures::is_drawing) { "Edit drawing" } else { "Edit picture" };
+        if ui.add(Button::secondary(tr_ui(words)).icon(icons::EDIT).full_width()).clicked() {
+            e.edit_still(&p);
         }
         ui.add_space(space::LG);
     }

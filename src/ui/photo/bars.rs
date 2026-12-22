@@ -84,6 +84,12 @@ pub(super) fn tools(ui: &mut Ui, e: &mut PhotoEditor, places: &Places) {
             ui.painter().hline(rail.shrink(space::MD).x_range(), at.y - APART / 2.0 - 1.0, Stroke::new(1.0_f32, color::LINE));
         }
         let r = Rect::from_min_size(at + Vec2::splat(1.0), Vec2::new(wide - 2.0, tall - 4.0));
+        if !e.goal.allows(tool.tool) {
+            icons::paint(ui.painter(), Pos2::new(r.center().x, r.center().y - 8.0), tool.icon, 19.0, color::LINE);
+            ui.painter().text(Pos2::new(r.center().x, r.center().y + 14.0), Align2::CENTER_CENTER, tr_ui(tool.name), text::caption(), color::LINE);
+            ui.interact(r, Id::new(("photo_tool", n)), Sense::hover()).on_hover_text(tr_ui("Not when you draw on a video"));
+            continue;
+        }
         let resp = ui.interact(r, Id::new(("photo_tool", n)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         let on = e.tool == tool.tool || e.tool == Tool::Draw(Kind::Oval) && tool.tool == Tool::Draw(Kind::Box);
         let lit = ui.ctx().animate_bool_with_time(resp.id, on || resp.hovered(), 0.10);
@@ -115,6 +121,10 @@ pub(super) fn top(ui: &mut Ui, e: &mut PhotoEditor, state: &mut RewarpUiState, r
     let back = tool(&mut left, icons::BACK, "Back", true);
     let name = widgets::fit(&left, &e.name, text::title(), (r.width() * 0.22).min(260.0));
     left.label(RichText::new(name).font(text::title()).color(color::TEXT));
+    if let Some(note) = e.goal.note() {
+        left.add_space(space::SM);
+        left.label(RichText::new(tr_ui(note)).font(text::body()).color(color::TEXT_MUTED));
+    }
     left.add_space(space::MD);
     if tool(&mut left, icons::UNDO, "Undo", e.h.can_undo()) {
         e.step(true);
@@ -133,10 +143,10 @@ pub(super) fn top(ui: &mut Ui, e: &mut PhotoEditor, state: &mut RewarpUiState, r
     let mut s = ui.new_child(egui::UiBuilder::new().max_rect(slot).layout(Layout::right_to_left(Align::Center)));
     s.spacing_mut().item_spacing.x = space::SM;
     let free = e.file.is_some() && !e.saving;
-    if s.add(Button::accent(tr_ui("Save")).enabled(free && e.is_changed())).clicked() {
+    if s.add(Button::accent(tr_ui(e.goal.save())).enabled(free && e.is_changed())).clicked() {
         e.save(false);
     }
-    if s.add(Button::secondary(tr_ui("Save as copy")).enabled(free)).clicked() {
+    if e.goal.is_file() && s.add(Button::secondary(tr_ui("Save as copy")).enabled(free)).clicked() {
         e.save(true);
     }
     if s.add(Button::secondary(tr_ui("Copy")).icon(icons::COPY).enabled(free)).clicked() {

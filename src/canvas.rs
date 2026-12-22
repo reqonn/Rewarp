@@ -5,7 +5,7 @@ use windows::Win32::Graphics::Gdi::{
     AddFontMemResourceEx, BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW,
     GdiFlush, GetDC, ReleaseDC, SelectObject, SetBkMode, SetTextColor, ANTIALIASED_QUALITY, 
     BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DEFAULT_CHARSET, DIB_RGB_COLORS, DRAW_TEXT_FORMAT,
-    DT_CALCRECT, HBITMAP, HDC, HFONT, SRCCOPY, TRANSPARENT,
+    DT_CALCRECT, DT_NOCLIP, HBITMAP, HDC, HFONT, SRCCOPY, TRANSPARENT,
 };
 use windows::core::{w, PCWSTR};
 
@@ -30,8 +30,9 @@ impl Drop for ScreenDc {
     }
 }
 
-/// Smooth letters that keep their shape. Missing in the crate.
-const CLEARTYPE_NATURAL_QUALITY: u32 = 6;
+/// Letters are drawn this many times as large and made smaller, so they keep
+/// their shape and distances. At their own size GDI moves them to whole pixels.
+const FINE: i32 = 4;
 
 /// Colours are red, green, blue.
 pub type Rgb = [u8; 3];
@@ -130,14 +131,49 @@ impl Canvas {
     }
 
     /// Writes `words` into `area`.
-    pub fn write(&self, words: &str, font: &Font, area: RECT, how: DRAW_TEXT_FORMAT, [r, g, b]: Rgb) {
+    pub fn write(&mut self, words: &str, font: &Font, area: RECT, how: DRAW_TEXT_FORMAT, [r, g, b]: Rgb) {
+        let (wide, high) = (area.right - area.left, area.bottom - area.top);
+        // Room for what may reach over the edges.
+        let over = if how.0 & DT_NOCLIP.0 == 0 {
+            (0, 0)
+        } else {
+            let (w, h) = self.measure(words, font);
+            ((w - wide).max(0) + 2, (h - high).max(0) + 2)
+        };
+        let (mask_w, mask_h) = (wide + over.0 * 2, high + over.1 * 2);
+        let Ok(mut mask) = Self::new(mask_w * FINE, mask_h * FINE) else { return };
+        let (left, top) = (over.0 * FINE, over.1 * FINE);
+        mask.draw(words, font, RECT { left, top, right: left + wide * FINE, bottom: top + high * FINE }, how);
+        let (width, height) = (self.width, self.height);
+        let (from, to) = (mask.pixels(), self.pixels());
+        for y in 0..mask_h {
+            for x in 0..mask_w {
+                let (px, py) = (area.left - over.0 + x, area.top - over.1 + y);
+                if px < 0 || py < 0 || px >= width || py >= height {
+                    continue;
+                }
+                let row = |n: i32| (((y * FINE + n) * mask_w * FINE + x * FINE) * 4) as usize;
+                let ink: u32 = (0..FINE).flat_map(|n| from[row(n)..][..FINE as usize * 4].iter().step_by(4)).map(|v| u32::from(*v)).sum();
+                if ink == 0 {
+                    continue;
+                }
+                let much = ink as f32 / (FINE * FINE * 255) as f32;
+                let at = ((py * width + px) * 4) as usize;
+                for (old, new) in to[at..at + 3].iter_mut().zip([b, g, r]) {
+                    *old = (f32::from(*old) + (f32::from(new) - f32::from(*old)) * much).round() as u8;
+                }
+            }
+        }
+    }
+
+    /// White, in the size of the font.
+    fn draw(&mut self, words: &str, font: &Font, mut area: RECT, how: DRAW_TEXT_FORMAT) {
         let mut words: Vec<u16> = words.encode_utf16().collect();
-        let mut area = area;
         // SAFETY: context and font live, and the text and area outlive the call.
         unsafe {
             let before = SelectObject(self.dc, font.0);
             SetBkMode(self.dc, TRANSPARENT);
-            SetTextColor(self.dc, COLORREF(u32::from_le_bytes([r, g, b, 0])));
+            SetTextColor(self.dc, COLORREF(0x00ff_ffff));
             DrawTextW(self.dc, &mut words, &mut area, how);
             SelectObject(self.dc, before);
         }
@@ -153,7 +189,8 @@ impl Canvas {
             DrawTextW(self.dc, &mut words, &mut area, DT_CALCRECT);
             SelectObject(self.dc, before);
         }
-        (area.right, area.bottom)
+        let up = |n: i32| (n + FINE - 1) / FINE;
+        (up(area.right), up(area.bottom))
     }
 }
 
@@ -188,29 +225,29 @@ pub struct Font(HFONT);
 
 impl Font {
     pub fn new(pixels: i32) -> Self {
-        Self::named(w!("Segoe UI"), 600, pixels, CLEARTYPE_NATURAL_QUALITY)
+        Self::named(w!("Segoe UI Variable Text Semibold"), 600, pixels)
     }
 
     pub fn thin(pixels: i32) -> Self {
-        Self::named(w!("Segoe UI"), 400, pixels, CLEARTYPE_NATURAL_QUALITY)
+        Self::named(w!("Segoe UI Variable Text"), 400, pixels)
     }
 
     /// The icons of the app (see `ui_kit::icons`), filled.
     pub fn icons(pixels: i32) -> Self {
         load_icons();
-        Self::named(w!("Phosphor-Fill"), 400, pixels, ANTIALIASED_QUALITY.0.into())
+        Self::named(w!("Phosphor-Fill"), 400, pixels)
     }
 
     /// Those of the bold set.
     pub fn bold_icons(pixels: i32) -> Self {
         load_icons();
-        Self::named(w!("Phosphor-Bold"), 400, pixels, ANTIALIASED_QUALITY.0.into())
+        Self::named(w!("Phosphor-Bold"), 400, pixels)
     }
 
-    fn named(name: PCWSTR, weight: i32, pixels: i32, quality: u32) -> Self {
+    fn named(name: PCWSTR, weight: i32, pixels: i32) -> Self {
         // SAFETY: only numbers and a constant name.
         Self(unsafe {
-            CreateFontW(-pixels, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET.0.into(), 0, 0, quality, 0, name)
+            CreateFontW(-pixels * FINE, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET.0.into(), 0, 0, ANTIALIASED_QUALITY.0.into(), 0, name)
         })
     }
 }

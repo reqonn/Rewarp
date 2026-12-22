@@ -131,6 +131,20 @@ struct Large {
     still: Still,
 }
 
+/// A screenshot, for choosing one elsewhere.
+pub(crate) struct Listed {
+    pub(crate) path: PathBuf,
+    pub(crate) name: String,
+    pub(crate) game: String,
+    pub(crate) favorite: bool,
+}
+
+/// All of them, newest first. Reads files: not for the thread of the window.
+pub(crate) fn listed(clips_folder: &str) -> Vec<Listed> {
+    let shots = work::shots_in(&Path::new(clips_folder).join("Screenshots"));
+    shots.into_iter().map(|s| Listed { name: s.title(), game: s.game, favorite: s.favorite, path: s.path }).collect()
+}
+
 /// What one is called, by its file alone.
 pub(crate) fn title_of(path: &Path) -> String {
     let made = std::fs::metadata(path).and_then(|m| m.modified()).ok();
@@ -527,14 +541,6 @@ fn menu(ctx: &egui::Context, state: &mut RewarpUiState) {
     match wish {
         Some(Wish::Favorite) if many => page.star_picked(),
         Some(Wish::Delete) if many => page.delete_picked(),
-        Some(Wish::Video) if many => {
-            // In the order they were taken.
-            let mut chosen: Vec<&Shot> = page.list.iter().flatten().filter(|s| page.picked.has(&s.path)).collect();
-            chosen.reverse();
-            let pictures: Vec<_> = chosen.iter().map(|s| (s.path.clone(), s.title())).collect();
-            page.picked.clear();
-            editor::start_with_pictures(ctx, state, &pictures);
-        }
         // The name is typed where the picture is shown.
         Some(Wish::Rename) => {
             page.open(path);
@@ -564,10 +570,6 @@ fn fulfil(ctx: &egui::Context, state: &mut RewarpUiState, shot: &Shot, wish: Wis
         Wish::Favorite => page.star(&path),
         Wish::Name(name) => page.ask(Job::Name(path, name, shot.game.clone())),
         Wish::Edit => state.photo = Some(Box::new(crate::ui::photo::PhotoEditor::open(ctx, path, shot.title()))),
-        Wish::Video => {
-            page.large = None;
-            editor::start_with_pictures(ctx, state, &[(path, shot.title())]);
-        }
         Wish::Rename => {}
     }
 }

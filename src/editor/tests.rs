@@ -446,3 +446,38 @@ fn a_montage_holds_only_its_stretches() {
     assert_eq!(p.media.len(), 2);
     assert!(Project::of_stretches(Vec::new()).is_none());
 }
+
+#[test]
+fn a_drawing_lies_over_the_video_and_is_clear_elsewhere() {
+    use crate::photo::{drawing, Kind, Mark, Photo as Drawn};
+    let dir = crate::test_dir::TestDir::new("drawing");
+    let save = |name: &str, picture: image::RgbaImage| {
+        let path = dir.join(name);
+        picture.save(&path).unwrap();
+        Media::picture(path.to_string_lossy().into_owned(), name.into(), picture.width(), picture.height())
+    };
+    let below = save("below.png", image::RgbaImage::from_pixel(320, 180, image::Rgba([230, 230, 230, 255])));
+    let mut marks = Drawn::new((320, 180));
+    let mut bar = Mark::new(1, Kind::Box, vec![[100.0, 50.0], [220.0, 130.0]], [255, 0, 0], 4.0);
+    (bar.filled, bar.solid) = (true, 0.5);
+    marks.marks.push(bar);
+    let above = drawing(&marks);
+    let (middle, corner) = (above.get_pixel(160, 90).0, above.get_pixel(5, 5).0);
+    assert!(middle[0] > 250 && middle[1] < 5 && (middle[3] as i32 - 128).abs() < 4, "the full colour, half clear: {middle:?}");
+    assert_eq!(corner[3], 0);
+    let above = save("above.png", above);
+    let mut project = Project::new(below);
+    let id = project.add_layer(above, 1.0, 1);
+    let look = |p: &Project, t: f64| super::render::frame(p, t).unwrap();
+    let near = |is: [u8; 4], want: [i32; 3]| (0..3).all(|c| (i32::from(is[c]) - want[c]).abs() < 14);
+    let shown = look(&project, 2.0);
+    assert_eq!(shown.dimensions(), (320, 180));
+    assert!(near(shown.get_pixel(5, 5).0, [230; 3]), "{:?}", shown.get_pixel(5, 5));
+    assert!(near(shown.get_pixel(160, 90).0, [243, 115, 115]), "{:?}", shown.get_pixel(160, 90));
+    assert!(near(look(&project, 0.5).get_pixel(160, 90).0, [230; 3]), "not before its time");
+    // Smaller and moved to the left.
+    let part = project.any_mut(id).unwrap();
+    (part.zoom, part.pos) = (0.5, (0.25, 0.5));
+    let shown = look(&project, 2.0);
+    assert!(near(shown.get_pixel(80, 90).0, [243, 115, 115]) && near(shown.get_pixel(200, 90).0, [230; 3]));
+}

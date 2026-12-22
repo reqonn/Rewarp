@@ -7,7 +7,7 @@ use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC
 use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, FOS_FILEMUSTEXIST,
+    FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST,
     FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
 };
 
@@ -30,6 +30,8 @@ const PROGRAMS: Filter = ("Executable Files (*.exe)", "*.exe");
 enum Choice {
     Folder,
     File(Option<Filter>),
+    /// One or more.
+    Files(Filter),
 }
 
 /// Asks where clips should be stored.
@@ -57,9 +59,10 @@ pub fn pick_video_file_dialog() -> Option<String> {
     pick("Choose a video", Choice::File(Some(VIDEOS)), "")
 }
 
-/// Asks for something to put into a video.
-pub fn pick_media_file_dialog() -> Option<String> {
-    pick("Choose a video or a picture", Choice::File(Some(MEDIA)), "")
+/// Asks for things to put into a video. Empty for cancel.
+pub fn pick_media_files_dialog() -> Vec<String> {
+    let _com = ComApartment::enter();
+    show("Choose videos and pictures", Choice::Files(MEDIA), "").unwrap_or_default()
 }
 
 /// Asks for music or a sound. Videos are fine too, their sound is used.
@@ -82,10 +85,10 @@ pub fn pick_exe_file_dialog() -> Option<String> {
 fn pick(title: &str, choice: Choice, initial_dir: &str) -> Option<String> {
     // Declared here so that COM goes last, after every object made in `show`.
     let _com = ComApartment::enter();
-    show(title, choice, initial_dir).ok()
+    show(title, choice, initial_dir).ok()?.pop()
 }
 
-fn show(title: &str, choice: Choice, initial_dir: &str) -> Result<String> {
+fn show(title: &str, choice: Choice, initial_dir: &str) -> Result<Vec<String>> {
     // SAFETY: COM is ready on this thread. The strings handed over outlive
     // their calls, and Windows copies them.
     unsafe {
@@ -95,10 +98,11 @@ fn show(title: &str, choice: Choice, initial_dir: &str) -> Result<String> {
         options |= match choice {
             Choice::Folder => FOS_PICKFOLDERS | FOS_PATHMUSTEXIST,
             Choice::File(_) => FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST,
+            Choice::Files(_) => FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_ALLOWMULTISELECT,
         };
         dialog.SetOptions(options)?;
         dialog.SetTitle(&HSTRING::from(title))?;
-        if let Choice::File(Some(filter)) = choice {
+        if let Choice::File(Some(filter)) | Choice::Files(filter) = choice {
             set_filters(&dialog, [filter, ALL_FILES])?;
         }
         if let Some(folder) = start_folder(initial_dir).and_then(|path| shell_item(&path)) {
@@ -107,7 +111,9 @@ fn show(title: &str, choice: Choice, initial_dir: &str) -> Result<String> {
         }
         // Null if the thread has no active window, which means "no owner".
         dialog.Show(GetActiveWindow())?;
-        CoText(dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?).read()
+        let chosen = dialog.GetResults()?;
+        let name = |i| CoText(chosen.GetItemAt(i)?.GetDisplayName(SIGDN_FILESYSPATH)?).read();
+        (0..chosen.GetCount()?).map(name).collect()
     }
 }
 

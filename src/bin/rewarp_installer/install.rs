@@ -288,6 +288,7 @@ pub fn uninstall(keep: bool, progress: &AtomicU32) -> Result<(), String> {
         remove_shortcut(&link);
     }
     reg_delete_value(HKEY_CURRENT_USER, RUN_KEY, STARTUP_TASK_NAME);
+    rewarp::snip_default::sign_off();
     // May be refused without administrator rights. A task that is left behind
     // only fails to start something at the next sign-in.
     run_hidden("schtasks.exe", &["/delete", "/tn", STARTUP_TASK_NAME, "/f"]);

@@ -42,6 +42,10 @@ use super::core::{hold, Core, ScreenArea, DESKTOP};
 use super::lifecycle::{catching, Claim};
 use super::screenshot::take_screenshot;
 
+pub(super) fn bar_is_open() -> bool {
+    overlay::is_open()
+}
+
 /// What the screenshot key does. Returns at once.
 pub(super) fn screenshot_key(core: &Core) {
     if has_screen_to_itself() {

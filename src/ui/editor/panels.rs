@@ -46,20 +46,39 @@ pub(super) fn color_of(style: TitleStyle) -> [u8; 3] {
 }
 
 pub(super) fn rail(ui: &mut Ui, e: &mut Editor, r: Rect) {
-    const H: f32 = 62.0;
+    let rows = ITEMS.len() as f32 + 1.0;
+    let h = (r.height() / rows - space::XS).min(62.0);
     for (i, (panel, icon, label)) in ITEMS.into_iter().enumerate() {
-        let at = Rect::from_min_size(Pos2::new(r.left() + 6.0, r.top() + i as f32 * (H + space::XS)), Vec2::new(r.width() - 12.0, H));
+        let at = Rect::from_min_size(Pos2::new(r.left() + 6.0, r.top() + i as f32 * (h + space::XS)), Vec2::new(r.width() - 12.0, h));
         let resp = ui.interact(at, Id::new(("editor_rail", i)), Sense::click());
         let on = e.panel == Some(panel);
         if on || resp.hovered() {
             ui.painter().rect_filled(at, Rounding::same(radius::MD), if on { color::RAISED } else { color::HOVER });
         }
         let fg = if on || resp.hovered() { color::TEXT } else { color::TEXT_MUTED };
-        icons::paint(ui.painter(), Pos2::new(at.center().x, at.top() + 24.0), icon, 22.0, if on { color::ACCENT_DEFAULT } else { fg });
-        ui.painter().text(Pos2::new(at.center().x, at.bottom() - 15.0), Align2::CENTER_CENTER, tr_ui(label), text::body(), fg);
+        icons::paint(ui.painter(), Pos2::new(at.center().x, at.top() + h * 0.39), icon, 22.0, if on { color::ACCENT_DEFAULT } else { fg });
+        ui.painter().text(Pos2::new(at.center().x, at.bottom() - h * 0.24), Align2::CENTER_CENTER, tr_ui(label), text::body(), fg);
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             e.panel = (!on).then_some(panel);
         }
+    }
+    draw_button(ui, e, Rect::from_min_size(Pos2::new(r.left() + 6.0, r.top() + ITEMS.len() as f32 * (h + space::XS)), Vec2::new(r.width() - 12.0, h)));
+}
+
+/// No panel: the tools of the photo editor, over the video.
+fn draw_button(ui: &mut Ui, e: &mut Editor, at: Rect) {
+    let can = !e.h.now().is_empty();
+    let resp = ui.interact(at, Id::new("editor_rail_draw"), if can { Sense::click() } else { Sense::hover() });
+    let lit = can && resp.hovered();
+    if lit {
+        ui.painter().rect_filled(at, Rounding::same(radius::MD), color::HOVER);
+    }
+    let fg = if lit { color::TEXT } else if can { color::TEXT_MUTED } else { color::TEXT_DIM };
+    icons::paint(ui.painter(), Pos2::new(at.center().x, at.top() + at.height() * 0.39), icons::PEN, 22.0, fg);
+    ui.painter().text(Pos2::new(at.center().x, at.bottom() - at.height() * 0.24), Align2::CENTER_CENTER, tr_ui("Draw"), text::body(), fg);
+    let resp = resp.on_hover_text(tr_ui("Arrows, shapes, text and more on your video"));
+    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        e.draw = Some(None);
     }
 }
 

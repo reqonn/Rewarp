@@ -27,9 +27,7 @@ pub(super) fn render(ui: &mut Ui, e: &mut Editor, state: &mut RewarpUiState) {
     }
     ui.add_space(space::SM);
     if ui.add(Button::secondary(tr_ui("Import from PC")).icon(icons::FOLDER_OPEN).full_width()).clicked() {
-        if let Some(path) = rewarp::win_ffi::pick_media_file_dialog() {
-            e.add_video_file(ui.ctx(), path);
-        }
+        e.add_files(ui.ctx(), rewarp::win_ffi::pick_media_files_dialog());
     }
     ui.add_space(space::MD);
     const COLS: usize = 2;
@@ -128,15 +126,17 @@ impl Editor {
     /// gone.
     pub(super) fn bring_in(&mut self, ctx: &egui::Context, chosen: Vec<Chosen>) -> bool {
         let mut all = true;
+        let mut pictures = Vec::new();
         for c in chosen {
             match c {
                 Chosen::Clip(c) if std::path::Path::new(&c.file).exists() => {
                     self.h.edit("import", |p| p.import(media_of(&c, &clip_name(&c))));
                 }
                 Chosen::Clip(_) => all = false,
-                Chosen::Screenshot(path) => self.add_video_file(ctx, path.to_string_lossy().into_owned()),
+                Chosen::Screenshot(path) => pictures.push(path.to_string_lossy().into_owned()),
             }
         }
+        self.add_files(ctx, pictures);
         self.h.settle();
         all
     }

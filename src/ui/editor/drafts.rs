@@ -15,6 +15,11 @@ fn file(id: &str) -> PathBuf {
     dir().join(format!("{id}.json"))
 }
 
+/// Pictures that belong to one project only.
+pub(super) fn pictures(id: &str) -> PathBuf {
+    dir().join(id)
+}
+
 const PREFS: &str = "editor";
 
 /// A name for a new project's file: the time.
@@ -126,6 +131,9 @@ pub(crate) fn list() -> Vec<Listed> {
 
 pub(crate) fn remove(id: &str) {
     let _ = std::fs::remove_file(file(id));
+    if !id.is_empty() {
+        let _ = std::fs::remove_dir_all(pictures(id));
+    }
 }
 
 pub(super) struct Found {

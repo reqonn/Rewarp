@@ -2,6 +2,7 @@
 //! Windows, so it is there at once and needs next to nothing.
 
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use rewarp::canvas::{Canvas, Font};
@@ -50,6 +51,11 @@ pub(super) enum Answer {
     /// Asks again after so many seconds, with the same buttons chosen.
     Later(u32, (Take, Shape)),
     Taken(Taken),
+}
+
+/// Just large enough for the two.
+fn both(a: RECT, b: RECT) -> RECT {
+    RECT { left: a.left.min(b.left), top: a.top.min(b.top), right: a.right.max(b.right), bottom: a.bottom.max(b.bottom) }
 }
 
 /// Everything that is painted.
@@ -178,6 +184,13 @@ impl Overlay {
 
     /// Puts the picture together within `area`.
     pub(super) fn compose(&mut self, area: RECT) {
+        // What is half clear has to be put on a fresh picture, all of it.
+        let area = if self.choice.is_drawing() {
+            area
+        } else {
+            let bar = self.bar.reach(self.choice.screen());
+            self.choice.marked().into_iter().fold(both(area, bar), both)
+        };
         self.ready.copy(&self.dim, area);
         if let Some(marked) = self.choice.marked() {
             if self.choice.is_drawing() {
@@ -256,7 +269,7 @@ impl Overlay {
         self.write(words, area);
     }
 
-    fn write(&self, words: &str, area: RECT) {
+    fn write(&mut self, words: &str, area: RECT) {
         self.ready.write(words, &self.font, area, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP, TEXT);
     }
 
@@ -275,11 +288,19 @@ thread_local! {
     static OPEN: RefCell<Option<Overlay>> = const { RefCell::new(None) };
 }
 
+static SHOWN: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn is_open() -> bool {
+    SHOWN.load(Ordering::Relaxed)
+}
+
 /// Shows the frozen screen at `origin` and waits for a choice.
 pub(super) fn ask(overlay: Overlay, origin: POINT) -> Result<Answer, String> {
     let size = overlay.ready.whole();
     OPEN.set(Some(overlay));
+    SHOWN.store(true, Ordering::Relaxed);
     let shown = show(origin, size);
+    SHOWN.store(false, Ordering::Relaxed);
     let overlay = OPEN.take();
     shown.map_err(|e| format!("The snipping window: {e}"))?;
     Ok(match overlay {

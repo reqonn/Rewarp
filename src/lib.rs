@@ -33,6 +33,7 @@ pub mod photo;
 pub mod screenshot;
 pub mod shot_original;
 pub mod shot_small;
+pub mod snip_default;
 pub mod shot_trash;
 pub mod screen_text;
 pub mod scripted;

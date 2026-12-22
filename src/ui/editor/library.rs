@@ -2,7 +2,7 @@
 //! and for a new project. With a search and filters.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 
@@ -13,6 +13,7 @@ use rewarp::ui_kit::{icons, modal, Button};
 
 use super::clip_name;
 use crate::state::RewarpUiState;
+use crate::ui::clean::screenshots::{listed, Listed};
 use crate::ui::clean::widgets;
 use crate::ui::tr_ui;
 
@@ -31,31 +32,32 @@ pub(crate) enum Chosen {
     Screenshot(PathBuf),
 }
 
+impl Chosen {
+    fn path(&self) -> String {
+        match self {
+            Self::Clip(c) => c.file.clone(),
+            Self::Screenshot(p) => p.to_string_lossy().into_owned(),
+        }
+    }
+}
+
 /// Screenshots of the clips folder, newest first, with small pictures that
 /// come in one after another.
 struct Shots {
-    rx: Receiver<(PathBuf, ColorImage)>,
-    list: Vec<(PathBuf, TextureHandle)>,
+    rx: Receiver<(Listed, ColorImage)>,
+    list: Vec<(Listed, TextureHandle)>,
 }
 
 impl Shots {
     fn open(ctx: &egui::Context, clips_folder: &str) -> Self {
         let (tx, rx) = mpsc::channel();
-        let (dir, ctx) = (Path::new(clips_folder).join("Screenshots"), ctx.clone());
+        let (dir, ctx) = (clips_folder.to_owned(), ctx.clone());
         std::thread::spawn(move || {
-            let mut files: Vec<_> = std::fs::read_dir(dir)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|f| (f.metadata().and_then(|m| m.modified()).ok(), f.path()))
-                .filter(|f| rewarp::editor::media::is_picture(&f.1))
-                .collect();
-            files.sort_by(|a, b| b.cmp(a));
-            for (_, path) in files.into_iter().take(400) {
-                let Some(img) = rewarp::shot_small::of(&path) else { continue };
+            for shot in listed(&dir).into_iter().take(400) {
+                let Some(img) = rewarp::shot_small::of(&shot.path) else { continue };
                 let img = ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
                 // The window was closed.
-                if tx.send((path, img)).is_err() {
+                if tx.send((shot, img)).is_err() {
                     return;
                 }
                 ctx.request_repaint();
@@ -65,10 +67,17 @@ impl Shots {
     }
 
     fn take(&mut self, ctx: &egui::Context) {
-        while let Ok((path, img)) = self.rx.try_recv() {
-            self.list.push((path, ctx.load_texture("editor_shot", img, TextureOptions::LINEAR)));
+        while let Ok((shot, img)) = self.rx.try_recv() {
+            self.list.push((shot, ctx.load_texture("editor_shot", img, TextureOptions::LINEAR)));
         }
     }
+}
+
+/// Something that matches: its place among the clips or the screenshots.
+#[derive(Clone, Copy)]
+enum Found {
+    Clip(usize),
+    Shot(usize),
 }
 
 #[derive(Default)]
@@ -90,6 +99,10 @@ pub(crate) enum Picked {
     Closed,
     Take(Vec<Chosen>),
 }
+
+/// The list of kinds and games.
+const SIDE_W: f32 = 196.0;
+const ROW_H: f32 = 34.0;
 
 const WHOLE: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(1.0, 1.0) };
 
@@ -119,11 +132,49 @@ impl Picker {
         v
     }
 
+    /// Everything that matches what is chosen on the left and typed.
+    fn found(&mut self, state: &RewarpUiState) -> Vec<Found> {
+        let mut found = Vec::new();
+        if self.kind != Kind::Screenshots {
+            found.extend(self.matching(state).iter().map(|i| Found::Clip(*i)));
+        }
+        if self.kind != Kind::Clips && !self.clips_only {
+            let find = self.find.trim().to_lowercase();
+            let has = |s: &str| s.to_lowercase().contains(&find);
+            for (i, (s, _)) in self.shots.iter().flat_map(|s| s.list.iter().enumerate()) {
+                let of_kind = self.kind != Kind::Favorites || s.favorite;
+                let of_game = self.game.as_ref().is_none_or(|g| *g == s.game);
+                if of_kind && of_game && (find.is_empty() || has(&s.name) || has(&s.game)) {
+                    found.push(Found::Shot(i));
+                }
+            }
+        }
+        found
+    }
+
+    fn item(&self, state: &RewarpUiState, found: Found) -> Option<Chosen> {
+        Some(match found {
+            Found::Clip(i) => Chosen::Clip(Box::new(state.snapshot.library.clips.get(i)?.clone())),
+            Found::Shot(i) => Chosen::Screenshot(self.shots.as_ref()?.list.get(i)?.0.path.clone()),
+        })
+    }
+
+    /// Ticks everything that is shown, or nothing of it when all of it is.
+    fn tick_all(&mut self, state: &RewarpUiState, here: &dyn Fn(&str) -> bool) {
+        let all: Vec<Chosen> = self.found(state).into_iter().filter_map(|f| self.item(state, f)).filter(|c| !here(&c.path())).collect();
+        if all.iter().all(|c| self.picked.contains(c)) {
+            self.picked.retain(|c| !all.contains(c));
+        } else {
+            let new: Vec<Chosen> = all.into_iter().filter(|c| !self.picked.contains(c)).collect();
+            self.picked.extend(new);
+        }
+    }
+
     /// Draws the window. `here`: files that are in the edit already.
     pub(crate) fn show(&mut self, ctx: &egui::Context, state: &mut RewarpUiState, title: &str, action: &str, here: &dyn Fn(&str) -> bool) -> Picked {
         let screen = ctx.screen_rect();
-        let (w, h) = ((screen.width() - 80.0).min(900.0), (screen.height() - 300.0).clamp(160.0, 500.0));
-        if self.kind == Kind::Screenshots {
+        let (w, h) = ((screen.width() - 80.0).min(1040.0), (screen.height() - 240.0).clamp(160.0, 560.0));
+        if self.kind != Kind::Clips && !self.clips_only {
             self.shots.get_or_insert_with(|| Shots::open(ctx, &state.snapshot.config.library.folder)).take(ctx);
         }
         let (pressed, dismissed) = modal(ctx, Id::new("editor_picker"), w, |ui| {
@@ -132,14 +183,20 @@ impl Picker {
             ui.painter().text(top.left_center(), Align2::LEFT_CENTER, tr_ui(title), text::heading(), color::TEXT);
             search(ui, Rect::from_min_max(Pos2::new(top.right() - 240.0, top.top()), top.max), &mut self.find);
             ui.add_space(space::LG);
-            self.filters(ui, state);
-            ui.add_space(space::MD);
-            self.grid(ui, state, here, h);
+            let (room, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::hover());
+            let side = room.with_max_x(room.left() + SIDE_W);
+            self.side(&mut super::child(ui, side), state);
+            self.grid(&mut super::child(ui, room.with_min_x(side.right() + space::LG)), state, here);
             ui.add_space(space::LG);
             let label = match self.picked.len() {
                 0 => tr_ui(action).to_owned(),
                 n => format!("{} ({n})", tr_ui(action)),
             };
+            let row = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 36.0));
+            let mut left = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::left_to_right(egui::Align::Min)));
+            if left.add(Button::secondary(tr_ui("Select all"))).clicked() {
+                self.tick_all(state, here);
+            }
             let buttons = vec![Button::secondary(tr_ui("Cancel")), Button::accent(&label).enabled(!self.picked.is_empty())];
             rewarp::ui_kit::button::right_aligned_row(ui, buttons)
         });
@@ -149,87 +206,99 @@ impl Picker {
         if pressed == Some(0) || dismissed { Picked::Closed } else { Picked::Open }
     }
 
-    /// What kind of thing, and of which game.
-    fn filters(&mut self, ui: &mut Ui, state: &RewarpUiState) {
-        let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::hover());
-        let mut x = row.left();
-        let mut chip = |ui: &mut Ui, label: &str, on: bool, id: Id| -> bool {
-            let g = ui.painter().layout_no_wrap(label.to_owned(), text::label(), Color32::PLACEHOLDER);
-            let r = Rect::from_min_size(Pos2::new(x, row.top()), Vec2::new(g.size().x + 26.0, row.height()));
-            if r.right() > row.right() {
-                return false;
+    /// What kind of thing, and of which game. However many games there are, the
+    /// list scrolls.
+    fn side(&mut self, ui: &mut Ui, state: &mut RewarpUiState) {
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        let kinds = [(Kind::Clips, icons::CLIPS, "Clips"), (Kind::Favorites, icons::FAVORITE, "Favorites"), (Kind::Screenshots, icons::SCREENSHOTS, "Screenshots")];
+        for (kind, icon, name) in kinds {
+            if self.clips_only && kind == Kind::Screenshots {
+                continue;
             }
-            x = r.right() + 6.0;
-            let resp = ui.interact(r, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-            let fill = if on { color::ACCENT_SOFT } else if resp.hovered() { color::HOVER } else { color::INSET };
-            ui.painter().rect_filled(r, Rounding::same(16.0), fill);
-            let fg = if on { color::ACCENT_DEFAULT } else { color::TEXT_MUTED };
-            ui.painter().galley(r.center() - g.size() / 2.0, g, fg);
-            resp.clicked()
-        };
-        let kinds: &[(Kind, &str)] = if self.clips_only {
-            &[(Kind::Clips, "All clips"), (Kind::Favorites, "Favorites")]
-        } else {
-            &[(Kind::Clips, "All clips"), (Kind::Favorites, "Favorites"), (Kind::Screenshots, "Screenshots")]
-        };
-        for (k, name) in kinds {
-            if chip(ui, tr_ui(name), self.kind == *k, Id::new(("picker_kind", *k))) {
-                self.kind = *k;
+            let on = self.kind == kind;
+            let (resp, at) = side_row(ui, Id::new(("picker_kind", kind)), tr_ui(name), None, on);
+            icons::paint(ui.painter(), at, icon, 15.0, if on { color::ACCENT_DEFAULT } else { color::TEXT_MUTED });
+            if resp.clicked() && !on {
+                (self.kind, self.game) = (kind, None);
             }
         }
-        if self.kind == Kind::Screenshots {
-            return;
-        }
-        // The games with the most clips; as many as fit.
-        let mut games: HashMap<&str, usize> = HashMap::new();
-        state.snapshot.library.clips.iter().for_each(|c| *games.entry(&c.game).or_default() += 1);
-        let mut games: Vec<(&str, usize)> = games.into_iter().collect();
-        games.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-        for (game, _) in games.into_iter().take(8) {
-            let on = self.game.as_deref() == Some(game);
-            if chip(ui, crate::ui::clean::game_label(game), on, Id::new(("picker_game", game))) {
-                self.game = (!on).then(|| game.to_owned());
+        ui.add_space(space::MD);
+        let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
+        ui.painter().text(line.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, tr_ui("Games"), text::caption(), color::TEXT_DIM);
+        let games = self.games(state);
+        let all: usize = games.iter().map(|g| g.1).sum();
+        ScrollArea::vertical().id_salt(("picker_games", self.kind)).auto_shrink(false).show_rows(ui, ROW_H, games.len() + 1, |ui, rows| {
+            for row in rows {
+                let game = row.checked_sub(1).map(|n| &games[n]);
+                let name = game.map_or(tr_ui("All games"), |g| tr_ui(crate::ui::clean::game_label(&g.0)));
+                let on = self.game.as_ref() == game.map(|g| &g.0);
+                let count = game.map_or(all, |g| g.1);
+                let (resp, at) = side_row(ui, Id::new(("picker_game", row)), name, Some(count), on);
+                let ink = if on { color::ACCENT_DEFAULT } else { color::TEXT_MUTED };
+                match game {
+                    Some(g) => {
+                        crate::ui::paint_game_badge(ui, state, Rect::from_center_size(at, Vec2::splat(18.0)), &g.0, ink);
+                    }
+                    None => {
+                        icons::paint(ui.painter(), at, icons::GRID_LARGE, 14.0, ink);
+                    }
+                }
+                if resp.clicked() {
+                    self.game = game.map(|g| g.0.clone());
+                }
             }
-        }
+        });
     }
 
-    fn grid(&mut self, ui: &mut Ui, state: &mut RewarpUiState, here: &dyn Fn(&str) -> bool, h: f32) {
+    /// Games of what is chosen above, those with the most first.
+    fn games(&self, state: &RewarpUiState) -> Vec<(String, usize)> {
+        let favorites = self.kind == Kind::Favorites;
+        let mut games: HashMap<&str, usize> = HashMap::new();
+        if self.kind != Kind::Screenshots {
+            let clips = state.snapshot.library.clips.iter().filter(|c| !favorites || c.favorite);
+            clips.for_each(|c| *games.entry(&c.game).or_default() += 1);
+        }
+        if self.kind != Kind::Clips && !self.clips_only {
+            let shots = self.shots.iter().flat_map(|s| &s.list).filter(|(s, _)| !favorites || s.favorite);
+            shots.for_each(|(s, _)| *games.entry(&s.game).or_default() += 1);
+        }
+        let mut games: Vec<(String, usize)> = games.into_iter().map(|(g, n)| (g.to_owned(), n)).collect();
+        games.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        games
+    }
+
+    fn grid(&mut self, ui: &mut Ui, state: &mut RewarpUiState, here: &dyn Fn(&str) -> bool) {
         let cols = ((ui.available_width() / 190.0) as usize).max(2);
         let w = ((ui.available_width() - 12.0 - space::MD * (cols - 1) as f32) / cols as f32).floor();
         let pic_h = (w * 9.0 / 16.0).round();
         let row_h = pic_h + 28.0 + space::SM;
-        // The window keeps its size however much matches.
-        let (room, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::hover());
-        let shots = self.kind == Kind::Screenshots;
-        let order = if shots { Arc::default() } else { self.matching(state) };
-        let find = self.find.trim().to_lowercase();
-        let found: Vec<usize> = match &self.shots {
-            Some(s) if shots => (0..s.list.len()).filter(|&i| find.is_empty() || super::stem(&s.list[i].0).to_lowercase().contains(&find)).collect(),
-            _ => Vec::new(),
-        };
-        let count = if shots { found.len() } else { order.len() };
-        if count == 0 {
-            let none = if shots { "No screenshots found" } else { "No clips found" };
-            ui.painter().text(room.center(), Align2::CENTER_CENTER, tr_ui(none), text::body(), color::TEXT_DIM);
+        let found = self.found(state);
+        if found.is_empty() {
+            let none = match self.kind {
+                Kind::Clips => "No clips found",
+                Kind::Favorites => "No favorites found",
+                Kind::Screenshots => "No screenshots found",
+            };
+            ui.painter().text(ui.max_rect().center(), Align2::CENTER_CENTER, tr_ui(none), text::body(), color::TEXT_DIM);
             return;
         }
-        let mut ui = super::child(ui, room);
-        ScrollArea::vertical().id_salt(("editor_picker_list", self.kind)).auto_shrink(false).show_rows(&mut ui, row_h, count.div_ceil(cols), |ui, rows| {
+        ScrollArea::vertical().id_salt(("editor_picker_list", self.kind)).auto_shrink(false).show_rows(ui, row_h, found.len().div_ceil(cols), |ui, rows| {
             for row in rows {
                 let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::hover());
                 for col in 0..cols {
-                    let n = row * cols + col;
+                    let Some(&one) = found.get(row * cols + col) else { break };
+                    let Some(item) = self.item(state, one) else { continue };
                     let at = Rect::from_min_size(line.min + Vec2::new(col as f32 * (w + space::MD), 0.0), Vec2::new(w, pic_h));
-                    let (item, name, path, tex, secs) = if shots {
-                        let Some((path, tex)) = found.get(n).and_then(|&i| self.shots.as_ref()?.list.get(i)) else { break };
-                        (Chosen::Screenshot(path.clone()), super::stem(path), path.to_string_lossy().into_owned(), Some(tex.clone()), None)
-                    } else {
-                        let Some(c) = order.get(n).and_then(|i| state.snapshot.library.clips.get(*i)).cloned() else { break };
-                        let tex = state.get_or_load_thumbnail(ui.ctx(), &c.picture);
-                        let (name, path, secs) = (clip_name(&c), c.file.clone(), f64::from(c.secs));
-                        (Chosen::Clip(Box::new(c)), name, path, tex, Some(secs))
+                    let (name, tex, secs) = match (&item, one) {
+                        (Chosen::Clip(c), _) => (clip_name(c), state.get_or_load_thumbnail(ui.ctx(), &c.picture), Some(f64::from(c.secs))),
+                        (_, Found::Shot(i)) => match self.shots.as_ref().and_then(|s| s.list.get(i)) {
+                            Some((s, tex)) => (s.name.clone(), Some(tex.clone()), None),
+                            None => continue,
+                        },
+                        _ => continue,
                     };
-                    self.tile(ui, at, item, &name, tex.as_ref(), secs, here(&path));
+                    let here = here(&item.path());
+                    self.tile(ui, at, item, &name, tex.as_ref(), secs, here);
                 }
             }
         });
@@ -264,6 +333,24 @@ impl Picker {
             }
         }
     }
+}
+
+/// A row on the left, and the middle of the place for its icon.
+fn side_row(ui: &mut Ui, id: Id, name: &str, count: Option<usize>, on: bool) -> (egui::Response, Pos2) {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::hover());
+    let resp = ui.interact(r, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    if on || resp.hovered() {
+        ui.painter().rect_filled(r.shrink2(Vec2::new(0.0, 1.0)), Rounding::same(radius::SM), if on { color::ACCENT_SOFT } else { color::HOVER });
+    }
+    let fg = if on || resp.hovered() { color::TEXT } else { color::TEXT_MUTED };
+    let mut right = r.right() - 10.0;
+    if let Some(n) = count {
+        right = ui.painter().text(Pos2::new(right, r.center().y), Align2::RIGHT_CENTER, n, text::caption(), color::TEXT_DIM).left() - 8.0;
+    }
+    let left = r.left() + 34.0;
+    let name = widgets::fit(ui, name, text::body(), right - left);
+    ui.painter().text(Pos2::new(left, r.center().y), Align2::LEFT_CENTER, name, text::body(), fg);
+    (resp, Pos2::new(r.left() + 18.0, r.center().y))
 }
 
 /// A picture cut to fill `at`, with a length in the corner.

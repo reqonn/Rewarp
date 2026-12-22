@@ -358,7 +358,7 @@ fn thickness(ui: &mut Ui, e: &mut PhotoEditor, now: &Mark) {
 fn picture(ui: &mut Ui, e: &mut PhotoEditor) {
     heading(ui, "Picture");
     let half = (ui.available_width() - space::SM) / 2.0;
-    ui.horizontal(|ui| {
+    if !e.goal.is_drawing() { ui.horizontal(|ui| {
         if wide(ui, "turn", Some(icons::TURN), tr_ui("Rotate"), half, false) {
             e.turn();
         }
@@ -366,7 +366,7 @@ fn picture(ui: &mut Ui, e: &mut PhotoEditor) {
             e.flip();
         }
     });
-    ui.add_space(space::SM);
+    ui.add_space(space::SM); }
     let full = ui.available_width();
     if wide(ui, "words", Some(icons::TEXT), tr_ui("Copy text from picture"), full, false) {
         e.copy_words();

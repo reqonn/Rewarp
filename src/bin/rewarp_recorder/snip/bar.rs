@@ -13,7 +13,9 @@ use super::choice::Shape;
 
 const BACK: Rgb = [30, 30, 33];
 /// Behind the buttons of which one is chosen.
-const GROOVE: Rgb = [20, 20, 22];
+const GROOVE: Rgb = [18, 18, 20];
+/// A fine line around everything, so it stands out on dark pictures too.
+const RIM_INK: Rgb = [58, 58, 64];
 const LIT: Rgb = [48, 48, 53];
 const CHOSEN: Rgb = [62, 62, 69];
 const TEXT: Rgb = [236, 236, 239];
@@ -37,6 +39,9 @@ const ARROW: f32 = 16.0;
 const HINT: (f32, f32) = (8.0, 30.0);
 const ROW: f32 = 34.0;
 const MENU_W: f32 = 148.0;
+
+/// How far the shadow reaches, and how much lower it is.
+const SHADE: (f32, f32) = (10.0, 3.0);
 
 /// What one can wait, in seconds.
 pub(super) const WAITS: [u32; 4] = [3, 5, 10, 15];
@@ -306,13 +311,26 @@ impl Bar {
         let menus = Menu::ALL.map(|menu| self.menu(&parts, menu).0);
         let aside = self.px(120.0);
         let bottom = menus.iter().map(|m| m.bottom).max().unwrap_or(parts.whole.bottom);
-        RECT { left: parts.whole.left - aside, right: parts.whole.right + aside, top: parts.whole.top, bottom }
+        let shade = self.px(SHADE.0 + SHADE.1);
+        RECT { left: parts.whole.left - aside, right: parts.whole.right + aside, top: parts.whole.top - shade, bottom: bottom + shade }
+    }
+
+    /// A dark card with a fine edge and a soft shadow.
+    fn card(&self, on: &mut Canvas, r: RECT, round: f32) {
+        let grown = |r: RECT, by: i32, down: i32| RECT { left: r.left - by, top: r.top - by + down, right: r.right + by, bottom: r.bottom + by + down };
+        for step in 1..=5 {
+            let by = SHADE.0 * step as f32 / 5.0;
+            on.fill(grown(r, self.px(by), self.px(SHADE.1)), (round + by) * self.scale, [0; 3], 0.07);
+        }
+        let line = self.px(1.0).max(1);
+        on.fill(r, round * self.scale, RIM_INK, 1.0);
+        on.fill(grown(r, -line, 0), round * self.scale - line as f32, BACK, 1.0);
     }
 
     /// Draws it on what is there already. `over` is under the pointer.
     pub(super) fn paint(&self, on: &mut Canvas, screen: RECT, look: Look, over: Option<Button>) {
         let parts = self.parts(screen);
-        on.fill(parts.whole, 13.0 * self.scale, BACK, 1.0);
+        self.card(on, parts.whole, 13.0);
         for groove in &parts.grooves {
             on.fill(*groove, 9.0 * self.scale, GROOVE, 1.0);
         }
@@ -321,7 +339,7 @@ impl Bar {
         }
         if let Some(menu) = look.open {
             let (menu, rows) = self.menu(&parts, menu);
-            on.fill(menu, 11.0 * self.scale, BACK, 1.0);
+            self.card(on, menu, 11.0);
             for (button, place) in rows {
                 let lit = over == Some(button);
                 if lit {
@@ -342,7 +360,7 @@ impl Bar {
         let left = (screen.left + screen.right - wide) / 2;
         let top = parts.whole.bottom + self.px(HINT.0);
         let place = RECT { left, top, right: left + wide, bottom: top + self.px(HINT.1) };
-        on.fill(place, 9.0 * self.scale, BACK, 0.94);
+        self.card(on, place, 9.0);
         on.write(words, &self.small, place, DT_CENTER | HOW, TEXT);
     }
 

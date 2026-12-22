@@ -7,6 +7,7 @@ use super::look;
 use super::model::{Edges, Part, Placed, Project};
 use super::titles::{self, Picture};
 use crate::transcoder::source::Pixels;
+use image::RgbaImage;
 use crate::video_out::{cpu, gpu::Converter, Gpu, PictureIn};
 
 /// Width of the small picture that becomes the blurred background. The preview
@@ -25,6 +26,8 @@ pub(super) struct Drawn<'a> {
     pub pixels: &'a Pixels,
     pub part: &'a Part,
     pub level: f32,
+    /// Set for a picture one can see through.
+    pub clear: Option<Arc<RgbaImage>>,
 }
 
 /// The piece of a picture a part shows.
@@ -138,6 +141,8 @@ pub(super) struct Canvas {
     converter: Converter,
     /// Titles drawn so far that are still needed.
     overlays: Vec<Overlay>,
+    /// Pictures one can see through, by their part and size.
+    clear: Vec<((u64, (u32, u32)), Overlay)>,
     /// The blurred background so far, and the part it is of.
     soft: Option<(u64, Vec<[f32; 3]>)>,
 }
@@ -145,7 +150,7 @@ pub(super) struct Canvas {
 impl Canvas {
     pub fn new(project: Arc<Project>, size: (u32, u32)) -> Self {
         let nv12 = vec![0; size.0 as usize * size.1 as usize * 3 / 2];
-        Self { project, size, nv12, converter: Converter::default(), overlays: Vec::new(), soft: None }
+        Self { project, size, nv12, converter: Converter::default(), overlays: Vec::new(), clear: Vec::new(), soft: None }
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -169,10 +174,24 @@ impl Canvas {
             None => self.black(),
         }
         let frame = (self.size.0 as usize, self.size.1 as usize);
+        self.clear.retain(|c| above.iter().any(|d| d.part.id == c.0 .0));
         for d in above {
             let placed = self.project.place(d.part, self.size.0 as f32 / self.size.1 as f32);
             let whole = self.project.whole(d.part, self.size.0 as f32 / self.size.1 as f32);
             let size = sized(whole[2] * self.size.0 as f32, whole[3] * self.size.1 as f32);
+            if let Some(image) = &d.clear {
+                let key = (d.part.id, size);
+                if !self.clear.iter().any(|c| c.0 == key) {
+                    let pic = resized(image, size);
+                    let pic = if placed.turn == 0.0 { pic } else { pic.turned(placed.turn) };
+                    let middle = (whole[0] + whole[2] / 2.0, whole[1] + whole[3] / 2.0);
+                    self.clear.push((key, Overlay::new(0, &pic, middle, self.size)));
+                }
+                if let Some((_, o)) = self.clear.iter().find(|c| c.0 == key) {
+                    o.blend(&mut self.nv12, frame, d.level);
+                }
+                continue;
+            }
             let pic = self.picture(gpu, d, &[0.0, 0.0, 1.0, 1.0], size)?;
             let to = Placed { from: [0.0, 0.0, 1.0, 1.0], to: whole, turn: placed.turn };
             super::turn::blend(&pic, (size.0 as usize, size.1 as usize), &mut self.nv12, frame, &to, d.level);
@@ -295,6 +314,22 @@ impl Canvas {
         spread(&soft, (tw, th), &mut self.nv12, (fw, fh));
         self.soft = Some((part, soft));
     }
+}
+
+/// In another size. Clear parts do not darken the edges beside them.
+fn resized(image: &RgbaImage, size: (u32, u32)) -> Picture {
+    if image.dimensions() == size {
+        return Picture::new(size.0, size.1, image.as_raw().clone());
+    }
+    let mut solid = image.clone();
+    let scale = |p: &mut image::Rgba<u8>, how: &dyn Fn(u32, u32) -> u32| {
+        let a = u32::from(p.0[3]);
+        p.0[..3].iter_mut().for_each(|c| *c = how(u32::from(*c), a).min(255) as u8);
+    };
+    solid.pixels_mut().for_each(|p| scale(p, &|c, a| c * a / 255));
+    let mut out = image::imageops::resize(&solid, size.0, size.1, image::imageops::FilterType::Triangle);
+    out.pixels_mut().for_each(|p| scale(p, &|c, a| if a == 0 { 0 } else { c * 255 / a }));
+    Picture::new(size.0, size.1, out.into_raw())
 }
 
 /// A size in even pixels. Much larger than any frame: less detail does.

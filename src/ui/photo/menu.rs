@@ -14,7 +14,7 @@ const MENU: &str = "photo_menu";
 pub(super) fn show(ctx: &Context, e: &mut PhotoEditor) {
     let Some((at, place)) = e.menu else { return };
     let mut done = false;
-    let on_mark = e.sel.is_some();
+    let (on_mark, e_draws) = (e.sel.is_some(), e.goal.is_drawing());
     let close = popup_menu(ctx, Id::new(MENU), at, 210.0, |ui| {
         let mut item = |ui: &mut egui::Ui, words: &str, kind: ItemKind, act: &mut dyn FnMut(&mut PhotoEditor)| {
             if menu_item(ui, words, kind, None) {
@@ -35,6 +35,9 @@ pub(super) fn show(ctx: &Context, e: &mut PhotoEditor) {
         menu_divider(ui);
         item(ui, "Copy", ItemKind::Normal, &mut PhotoEditor::copy);
         item(ui, "Copy text from picture", ItemKind::Normal, &mut PhotoEditor::copy_words);
+        if e_draws {
+            return;
+        }
         menu_divider(ui);
         item(ui, "Rotate", ItemKind::Normal, &mut PhotoEditor::turn);
         item(ui, "Flip", ItemKind::Normal, &mut PhotoEditor::flip);

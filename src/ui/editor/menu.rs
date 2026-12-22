@@ -35,6 +35,7 @@ pub(super) fn render(ctx: &Context, e: &mut Editor) {
     let p = e.h.now();
     let part = p.any(id).cloned();
     let still = part.as_ref().is_some_and(|q| p.media[q.media].still);
+    let edit = if part.as_ref().is_some_and(|q| super::pictures::is_drawing(&p.media[q.media])) { "Edit drawing" } else { "Edit picture" };
     let title = p.titles.iter().any(|t| t.id == id);
     let volume = part.as_ref().map(|p| p.volume).or_else(|| p.music.iter().find(|m| m.id == id).map(|m| m.volume));
     if part.is_none() && !title && volume.is_none() {
@@ -66,7 +67,7 @@ pub(super) fn render(ctx: &Context, e: &mut Editor) {
         }
         if let Some(p) = &part {
             if still {
-                groups.push(vec![(Act::EditPicture, tr_ui("Edit picture"), "", true)]);
+                groups.push(vec![(Act::EditPicture, tr_ui(edit), "", true)]);
             }
             groups.push(vec![
                 (Act::Turn, tr_ui("Rotate"), "90°", true),
@@ -111,7 +112,11 @@ pub(super) fn render(ctx: &Context, e: &mut Editor) {
             }
         }
         Act::EditText => e.typing = Some(id),
-        Act::EditPicture => e.edit_picture = part.map(|p| p.media),
+        Act::EditPicture => {
+            if let Some(q) = part {
+                e.edit_still(&q);
+            }
+        }
         Act::Turn => e.turn_picture(id),
         Act::ResetPicture => {
             e.h.edit("picture", |p| {
