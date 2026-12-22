@@ -3,7 +3,7 @@
 use super::LOG;
 use crate::config::{ContainerFormat, VideoCodec};
 use crate::ring_buffer::StreamFormat;
-use crate::{backup, log, win_ffi};
+use crate::{log, win_ffi};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
@@ -90,9 +90,9 @@ pub fn remove_spool(spool: &Path) {
     }
 }
 
-/// Beside the backups folder.
-fn recording_folder(clips_root: &Path) -> PathBuf {
-    backup::backup_dir(clips_root).with_file_name("recording")
+/// Hidden: nothing in here is of use before it is finished.
+pub(crate) fn recording_folder(clips_root: &Path) -> PathBuf {
+    clips_root.join(".rewarp").join("recording")
 }
 
 /// The folder for new spools, created if needed.

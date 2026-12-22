@@ -48,6 +48,7 @@ impl ClipLibrary {
         if !root.is_dir() {
             return Err(format!("Clips folder unavailable: {}", root.display()));
         }
+        self.bring_out_recordings(root);
         let (present, pruned) = match self.prune_missing(root, None) {
             Ok((_, present)) => (present, Ok(())),
             Err(e) => {

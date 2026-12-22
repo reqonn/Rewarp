@@ -11,6 +11,7 @@ mod spooler;
 mod tests;
 mod writer;
 
+pub(crate) use files::recording_folder;
 pub use files::{
     clips_root_of, leftover_spools, read_spool_meta, remove_spool, spool_dir, update_spool_meta, SpoolMeta,
 };

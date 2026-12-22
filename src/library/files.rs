@@ -93,6 +93,34 @@ impl ClipLibrary {
         })
     }
 
+    /// Version 2.1 left finished recordings in the hidden folder for
+    /// unfinished ones. They belong beside the other clips.
+    pub(super) fn bring_out_recordings(&self, root: &Path) {
+        let hidden = crate::recorder::recording_folder(root);
+        let files = scan_media_files(&hidden);
+        if files.is_empty() {
+            return;
+        }
+        let known = self.clips("", []).unwrap_or_default();
+        for file in files {
+            let Some(folder) = file.parent() else { continue };
+            let dir = root.join(folder.strip_prefix(&hidden).unwrap_or(Path::new("")));
+            let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("clip");
+            let clip = known.iter().find(|c| Path::new(&c.file_path).as_os_str().eq_ignore_ascii_case(&file));
+            let moved = fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|()| {
+                let target = unique_path(&dir, stem, extension(&file), &file);
+                match clip {
+                    Some(clip) => self.relocate(clip, &target),
+                    None => fs::rename(&file, &target).map_err(|e| e.to_string()),
+                }
+            });
+            match moved {
+                Ok(()) => remove_empty_dirs(folder, root),
+                Err(e) => crate::log::warn("library", &format!("recording not moved: {e}")),
+            }
+        }
+    }
+
     pub fn set_collection(&self, id: i64, collection: Option<&str>) -> Result<(), String> {
         let folder = collection.map(str::trim).filter(|s| !s.is_empty());
         self.change("UPDATE clips SET collection = ?1 WHERE id = ?2", params![folder, id])

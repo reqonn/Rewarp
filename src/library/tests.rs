@@ -313,3 +313,24 @@ fn reads_a_copy_of_a_real_library() {
     assert_eq!(dump(), before);
     println!("{} clips, {} in the trash", active.len(), deleted.len());
 }
+
+#[test]
+fn hidden_recordings_move_beside_the_clips() {
+    let dir = TestDir::new("hidden_recordings");
+    let root: &Path = &dir;
+    let hidden = crate::recorder::recording_folder(root).join("Hades");
+    fs::create_dir_all(&hidden).unwrap();
+    fs::create_dir_all(root.join("Hades")).unwrap();
+    for file in [hidden.join("a.mp4"), hidden.join("b.mp4"), root.join("Hades").join("a.mp4")] {
+        fs::write(file, "video").unwrap();
+    }
+    let library = memory();
+    let clip = library.register_clip(&hidden.join("a.mp4"), root, "a", "Hades", &meta(1920, 1080), 5).unwrap();
+    library.bring_out_recordings(root);
+    // The name was taken, and the clip that has it is not touched.
+    let moved = library.get_by_id(clip.id).unwrap().unwrap();
+    assert_eq!(Path::new(&moved.file_path), root.join("Hades").join("a_2.mp4"));
+    assert!(["a.mp4", "a_2.mp4", "b.mp4"].iter().all(|f| root.join("Hades").join(f).is_file()));
+    let left: Vec<_> = scan_media_files(&crate::recorder::recording_folder(root));
+    assert!(left.is_empty() && !root.join(".rewarp").exists());
+}

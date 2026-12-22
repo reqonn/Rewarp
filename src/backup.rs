@@ -2,7 +2,7 @@
 //! your clips that is not in the video files themselves (names, folders,
 //! favourites, the Trash's folders and a few library settings).
 //!
-//! Backups live inside the clips folder (`<clips>/.rewarp/backups/`), so they
+//! Backups live inside the clips folder (`<clips>/Rewarp backups/`), so they
 //! survive a Windows reinstall whenever the clips are on another drive, and
 //! travel with the clips if the folder is moved. The daemon writes an
 //! automatic one soon after every change and cleans up old ones; ones the user
@@ -83,11 +83,47 @@ pub struct BackupClip {
     pub size_bytes: u64,
 }
 
+/// Not hidden, so that people can find it.
+const FOLDER: &str = "Rewarp backups";
+
+/// Hidden folders older versions used, also from when this app was called Rewind.
+const OLD_FOLDERS: [&str; 2] = [".rewarp/backups", ".rewind/backups"];
+
+/// Where the backups are. Brings along the ones older versions left.
 pub fn backup_dir(clips_root: &Path) -> PathBuf {
-    let (dir, old) = (clips_root.join(".rewarp"), clips_root.join(".rewind"));
-    // Its name when this app was called Rewind.
-    let still_old = !dir.exists() && old.exists() && fs::rename(&old, &dir).is_err();
-    if still_old { old } else { dir }.join("backups")
+    let dir = clips_root.join(FOLDER);
+    for old in OLD_FOLDERS.map(|old| clips_root.join(old)) {
+        if old.is_dir() {
+            move_backups(&old, &dir);
+        }
+    }
+    dir
+}
+
+fn move_backups(from: &Path, to: &Path) {
+    if fs::create_dir_all(to).is_err() {
+        return;
+    }
+    for file in backups_in(from) {
+        let Some(name) = file.path.file_name() else { continue };
+        let target = to.join(name);
+        // One that cannot be moved now is moved the next time.
+        if !target.exists() {
+            let _ = fs::rename(&file.path, target);
+        }
+    }
+    // Both only go when they are empty.
+    let _ = fs::remove_dir(from);
+    let _ = from.parent().map(fs::remove_dir);
+}
+
+/// For an uninstall that forgets everything. Whatever else is in the folder stays.
+pub fn delete_all(clips_root: &Path) {
+    let dir = backup_dir(clips_root);
+    for backup in backups_in(&dir) {
+        let _ = fs::remove_file(backup.path);
+    }
+    let _ = fs::remove_dir(dir);
 }
 
 fn rel(clips_root: &Path, file: &str) -> String {
@@ -142,9 +178,6 @@ pub fn write(b: &LibraryBackup, kind: Kind) -> Result<PathBuf, String> {
     let now_unix = b.created_unix;
     let dir = backup_dir(Path::new(&b.clips_folder));
     fs::create_dir_all(&dir).map_err(|e| format!("create backup folder: {e}"))?;
-    if let Some(hidden) = dir.parent() {
-        crate::win_ffi::hide_path(hidden);
-    }
     let start = kind.prefix();
     let name = match crate::win_ffi::local_datetime_parts(now_unix) {
         Some((y, mo, d, h, mi, _)) => format!("{start}{y:04}-{mo:02}-{d:02}_{h:02}-{mi:02}.json"),
@@ -162,7 +195,11 @@ pub fn write(b: &LibraryBackup, kind: Kind) -> Result<PathBuf, String> {
 
 /// Backup files in `clips_root`, newest first.
 pub fn list_backups(clips_root: &Path) -> Vec<BackupFile> {
-    let mut v: Vec<BackupFile> = fs::read_dir(backup_dir(clips_root))
+    backups_in(&backup_dir(clips_root))
+}
+
+fn backups_in(dir: &Path) -> Vec<BackupFile> {
+    let mut v: Vec<BackupFile> = fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
@@ -184,8 +221,7 @@ pub fn list_backups(clips_root: &Path) -> Vec<BackupFile> {
 
 /// Removes the automatic backups that are not needed any more.
 fn prune(dir: &Path) {
-    let root = dir.parent().and_then(Path::parent).unwrap_or(dir);
-    let automatic = list_backups(root).into_iter().filter(|b| b.kind == Kind::Automatic).collect();
+    let automatic = backups_in(dir).into_iter().filter(|b| b.kind == Kind::Automatic).collect();
     let day = |b: &BackupFile| crate::win_ffi::local_datetime_parts(b.created_unix).map(|(y, mo, d, ..)| (y, mo, d));
     for old in not_needed(automatic, day) {
         let _ = fs::remove_file(old.path);
@@ -219,9 +255,13 @@ pub fn read_backup(path: &Path) -> Result<LibraryBackup, String> {
     serde_json::from_slice(&bytes).map_err(|_| "This file is not a Rewarp backup".to_owned())
 }
 
-/// The clips folder a backup file sits in (`<clips>/.rewarp/backups/x.json`).
+/// The clips folder a backup file sits in. `None` for a file from elsewhere.
 pub fn clips_root_of(backup_file: &Path) -> Option<PathBuf> {
-    let root = backup_file.parent()?.parent()?.parent()?;
+    let dir = backup_file.parent()?;
+    let root = [FOLDER, OLD_FOLDERS[0], OLD_FOLDERS[1]].iter().find_map(|folder| {
+        let root = dir.ancestors().nth(Path::new(folder).components().count())?;
+        (root.join(folder) == dir).then_some(root)
+    })?;
     root.is_dir().then(|| root.to_path_buf())
 }
 
@@ -391,9 +431,29 @@ mod tests {
         for name in ["rewind-backup-2026-12-20_10-00.json", "rewind-manual-2026-12-20_11-00.json", "other.json"] {
             fs::write(old.join(name), "{}").unwrap();
         }
+        assert_eq!(clips_root_of(&old.join("other.json")).as_deref(), Some(&*root));
         let mut kinds: Vec<Kind> = list_backups(&root).into_iter().map(|b| b.kind).collect();
         kinds.sort_by_key(|k| *k == Kind::Manual);
         assert_eq!(kinds, [Kind::Automatic, Kind::Manual]);
-        assert!(root.join(".rewarp").join("backups").exists() && !old.exists());
+        // A file that is not a backup is left alone, and so is its folder.
+        assert!(old.join("other.json").exists());
+    }
+
+    #[test]
+    fn hidden_backups_come_into_sight() {
+        let root = crate::test_dir::TestDir::new("hidden_backups");
+        let old = root.join(".rewarp").join("backups");
+        fs::create_dir_all(&old).unwrap();
+        let name = "rewarp-manual-2026-12-20_11-00.json";
+        fs::write(old.join(name), "{}").unwrap();
+        let new = root.join("Rewarp backups");
+        assert_eq!(list_backups(&root)[0].path, new.join(name));
+        assert!(!root.join(".rewarp").exists());
+        assert_eq!(clips_root_of(&new.join(name)).as_deref(), Some(&*root));
+        assert_eq!(clips_root_of(&root.join("elsewhere").join(name)), None);
+
+        fs::write(new.join("clip.mp4"), "mine").unwrap();
+        delete_all(&root);
+        assert!(!new.join(name).exists() && new.join("clip.mp4").exists());
     }
 }

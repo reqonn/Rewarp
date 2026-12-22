@@ -334,7 +334,7 @@ fn forget_everything(data: &Path) {
     }
     let clips = PathBuf::from(rewarp::config::AppConfig::load_from_dir(data).clips_folder);
     if clips.is_absolute() {
-        let _ = fs::remove_dir_all(rewarp::backup::backup_dir(&clips));
+        rewarp::backup::delete_all(&clips);
     }
     // Clips kept in there, against all advice, stay.
     if !clips.starts_with(data) {
@@ -544,7 +544,7 @@ mod tests {
         fs::create_dir_all(&data).unwrap();
         fs::create_dir_all(&backups).unwrap();
         fs::write(clips.join("a.mp4"), "clip").unwrap();
-        fs::write(backups.join("b.json"), "{}").unwrap();
+        fs::write(backups.join("rewarp-backup-1.json"), "{}").unwrap();
         // Not a folder of Rewarp yet: nothing happens.
         forget_everything(&data);
         assert!(data.exists());
