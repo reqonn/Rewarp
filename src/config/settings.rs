@@ -182,7 +182,10 @@ group! {
         limit_gb: u32 = 50,
         delete_oldest: bool = false,
         trash_days: u32 = 5,
-        /// Folders of the library are folders on the drive too.
+        /// Every game has a folder on the disk; else all clips are in one.
+        by_game: bool = true,
+        /// Folders of the library are folders on the drive too. Then those of
+        /// the games are not used.
         real_files: bool = false,
         backups: bool = true,
         /// In the order the user gave them.

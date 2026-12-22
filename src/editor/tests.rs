@@ -503,3 +503,22 @@ fn a_picture_can_be_pulled_to_both_sides() {
     let part = p.any(id).unwrap();
     assert!(part.start > 100.0 && (part.len() - 5.0).abs() < 1e-9);
 }
+
+#[test]
+fn a_drawing_can_be_there_for_a_single_frame() {
+    let still = |name: &str| Media::picture(name.into(), name.into(), 320, 180);
+    for fps in [30, 60, 144] {
+        let mut p = Project::new(Media { secs: 60.0, still: false, fps, ..still("a") });
+        let id = p.add_layer(still("b"), 2.0, 1);
+        for t in [0.0, 1.0 / 3.0, 2.017, 7.7777, 33.333] {
+            let head = p.show_in_one_frame(id, t);
+            let seen: Vec<u32> = (0..60 * fps).filter(|n| !p.layers_at(f64::from(*n) / f64::from(fps)).is_empty()).collect();
+            assert_eq!(seen, [(t * f64::from(fps)).round() as u32], "{fps} {t}");
+            assert!(!p.layers_at(head).is_empty());
+        }
+        p.show_for(id, None);
+        assert_eq!((p.layers[0].at, p.layers[0].end()), (0.0, 60.0));
+        p.show_for(id, Some(3.0));
+        assert!((p.layers[0].end() - 3.0).abs() < 1e-9);
+    }
+}

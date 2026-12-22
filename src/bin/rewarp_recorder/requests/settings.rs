@@ -67,11 +67,12 @@ pub(super) fn update(core: &Core, mut new: AppConfig) -> Answer {
     g.clips_folder_left(&old.library.folder);
     g.clips_dirty = true;
     drop(g);
-    if new.library.real_files && !old.library.real_files {
-        // Once; from now on moves and renames keep the files in step.
-        let failed = file_into_real_folders(core, Path::new(&new.library.folder));
+    let layout = new.library.layout();
+    if layout != old.library.layout() {
+        // Once; new clips go to the right place by themselves.
+        let failed = file_all_away(core, Path::new(&new.library.folder), layout);
         if failed > 0 {
-            rewarp::log::warn("library", &format!("real files: {failed} clip(s) could not be moved"));
+            rewarp::log::warn("library", &format!("{failed} clip(s) could not be moved to their new folders"));
         }
     }
     if other_folder {

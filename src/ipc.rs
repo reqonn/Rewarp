@@ -72,8 +72,6 @@ pub enum Request {
     MeasureEncoder,
     Replay(bool),
     Microphone(bool),
-    /// Opens the bar for screenshots, like the key does.
-    Snip,
     /// Saves a clip, like the key does.
     SaveClip,
     /// Starts or stops a recording.

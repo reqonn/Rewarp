@@ -3,6 +3,8 @@
 //! other; everything else goes anywhere, and videos can be dragged up and down
 //! between the tracks.
 
+use std::collections::HashMap;
+
 use egui::{Color32, CursorIcon, Id, Mesh, Pos2, Rect, Response, Rounding, Sense, Stroke, Ui, Vec2};
 use rewarp::editor::media::PEAKS_PER_SEC;
 use rewarp::editor::model::MIN_LEN;
@@ -90,8 +92,41 @@ pub(super) fn title_lanes(p: &Project) -> (Vec<usize>, usize) {
     lanes(&p.titles.iter().map(|t| (t.at, t.secs)).collect::<Vec<_>>())
 }
 
-pub(super) fn music_lanes(p: &Project) -> (Vec<usize>, usize) {
-    lanes(&p.music.iter().map(|m| (m.at, m.secs)).collect::<Vec<_>>())
+/// Without those that have a place among the sound of the clips.
+pub(super) fn music_lanes(p: &Project, homes: &HashMap<u64, (usize, usize)>) -> (Vec<usize>, usize) {
+    let (n, items): (Vec<usize>, Vec<(f64, f64)>) = p.music.iter().enumerate().filter(|(_, m)| !homes.contains_key(&m.id)).map(|(n, m)| (n, (m.at, m.secs))).unzip();
+    let (own, count) = lanes(&items);
+    let mut all = vec![0; p.music.len()];
+    n.into_iter().zip(own).for_each(|(n, lane)| all[n] = lane);
+    (all, count)
+}
+
+/// Detached sound that can stay in the row of its sound track, since no other
+/// sound is there at that time: video track and sound track. `tracks`: how many
+/// a file has.
+pub(super) fn homes(p: &Project, tracks: impl Fn(&str) -> usize) -> HashMap<u64, (usize, usize)> {
+    let parts = p.starts().zip(&p.parts).map(|(at, q)| (0, at, q)).chain(p.layers.iter().map(|l| (l.lane, l.at, &l.part)));
+    let mut rows = vec![0];
+    let mut taken: Vec<((usize, usize), f64, f64)> = Vec::new();
+    for (lane, at, q) in parts.filter(|x| !p.media[x.2.media].still) {
+        rows.push(lane);
+        let own = (0..tracks(&p.media[q.media].path)).filter(|i| q.sound(*i).is_some());
+        taken.extend(own.map(|i| ((lane, i), at, at + q.len())));
+    }
+    rows.sort_unstable();
+    rows.dedup();
+    let mut out = HashMap::new();
+    for m in p.music.iter().filter(|m| m.of_clip) {
+        // The one it kept.
+        let track = (0..).find(|i| m.sounds.iter().all(|s| s.0 != *i)).unwrap_or(0);
+        let end = m.at + m.secs;
+        let free = |lane: &usize| !taken.iter().any(|(row, from, to)| *row == (*lane, track) && m.at < to - 0.001 && *from < end - 0.001);
+        if let Some(lane) = rows.iter().copied().find(free) {
+            taken.push(((lane, track), m.at, end));
+            out.insert(m.id, (lane, track));
+        }
+    }
+    out
 }
 
 impl Editor {
@@ -226,7 +261,7 @@ fn block(ui: &mut Ui, e: &mut Editor, a: &Axis, p: &Project, part: &Part, at: f6
     hold(ui, e, a, p, part, at, r, None, rows);
     if on_screen {
         draw_part(ui, e, p, part, r, dim);
-        if e.sel == Some(part.id) && !moving {
+        if e.is_picked(part.id) && !moving {
             selected(ui, r);
         }
     }
@@ -237,25 +272,32 @@ fn block(ui: &mut Ui, e: &mut Editor, a: &Axis, p: &Project, part: &Part, at: f6
 /// (`sound`): they belong together until the sound is detached.
 #[allow(clippy::too_many_arguments)]
 fn hold(ui: &Ui, e: &mut Editor, a: &Axis, p: &Project, part: &Part, at: f64, r: Rect, sound: Option<usize>, rows: &Rows) {
+    e.line.blocks.push((part.id, r));
     let pointer = ui.input(|i| i.pointer.interact_pos());
     let resp = ui.interact(r, Id::new(("editor_part", part.id, sound)), Sense::click_and_drag());
     let grips = edges(ui, r, Id::new(("editor_part_edge", part.id, sound)));
+    let more = ui.input(|i| i.modifiers.command || i.modifiers.shift);
     if resp.secondary_clicked() {
-        e.pick(part.id, sound);
+        if e.is_picked(part.id) && e.has_several() { e.lead(part.id) } else { e.pick(part.id, sound) }
         if let Some(at) = pointer {
             e.open_menu(ui.ctx(), part.id, at);
         }
     }
     if resp.clicked() {
-        e.pick(part.id, sound);
-        if let Some(at) = pointer {
-            e.preview.seek(a.t(at.x).clamp(0.0, p.total()));
-        }
+        if more { e.flip(part.id) } else { e.pick(part.id, sound) }
     }
     if resp.drag_started_by(egui::PointerButton::Primary) {
         if let Some(o) = ui.input(|i| i.pointer.press_origin()) {
-            e.pick(part.id, sound);
-            e.line.drag = Some(Drag::Part { id: part.id, grab: a.t(o.x) - at });
+            // A video on its own has nowhere to go: that draws a box, as
+            // Shift does everywhere.
+            if more || p.alone(part.id) {
+                e.line.drag = Some(Drag::Box { from: o });
+            } else if e.is_picked(part.id) && e.has_several() && p.part(part.id).is_none() {
+                e.grab_several(a.t(o.x));
+            } else {
+                e.pick(part.id, sound);
+                e.line.drag = Some(Drag::Part { id: part.id, grab: a.t(o.x) - at });
+            }
         }
     }
     for (resp, left) in grips.iter().zip([true, false]) {
@@ -452,7 +494,7 @@ fn track_part(ui: &mut Ui, e: &mut Editor, a: &Axis, p: &Project, part: &Part, a
     let (per, volume) = (part.len() / f64::from(r.width()), if heard { part.volume * own } else { 1.0 });
     let fade = if heard { dim } else { dim * 0.35 };
     // Selected together with its picture.
-    let picked = e.sel == Some(part.id);
+    let picked = e.is_picked(part.id);
     hold(ui, e, a, p, part, at, r, Some(row.index), rows);
     sound_block(ui, r, tint, fade, &peaks, picked, |x| {
         let at = f64::from(x) * per;
@@ -537,20 +579,26 @@ fn wave(p: &egui::Painter, r: Rect, peaks: &[u8], c: Color32, at: impl Fn(f32) -
 
 // --- text and sound --------------------------------------------------------
 
-pub(super) fn items(ui: &mut Ui, e: &mut Editor, a: &Axis, y: f32, titles: bool) {
+pub(super) fn items(ui: &mut Ui, e: &mut Editor, a: &Axis, y: f32, titles: bool, rows: &Rows) {
     let p = e.h.now().clone();
-    let (lane, h) = if titles { (title_lanes(&p).0, TITLE_H) } else { (music_lanes(&p).0, MUSIC_H) };
+    let (lane, h) = if titles { (title_lanes(&p).0, TITLE_H) } else { (music_lanes(&p, &e.line.homes).0, MUSIC_H) };
     let list: Vec<(u64, f64, f64)> = if titles { p.titles.iter().map(|t| (t.id, t.at, t.secs)).collect() } else { p.music.iter().map(|m| (m.id, m.at, m.secs)).collect() };
     let pointer = ui.input(|i| i.pointer.interact_pos());
     for (n, (id, at, secs)) in list.into_iter().enumerate() {
-        let r = a.span(at, secs, y + lane[n] as f32 * (h + GAP), h);
+        let home = e.line.homes.get(&id).and_then(|home| rows.sound.iter().find(|r| (r.lane, r.index) == *home));
+        let r = match home {
+            Some(row) => a.span(at, secs, row.y, TRACK_H),
+            None => a.span(at, secs, y + lane[n] as f32 * (h + GAP), h),
+        };
         if r.right() < a.r.left() && e.line.drag.is_none() || r.left() > a.r.right() && e.line.drag.is_none() {
             continue;
         }
+        e.line.blocks.push((id, r));
         let resp = ui.interact(r, Id::new(("editor_item", id)), Sense::click_and_drag());
         let grips = edges(ui, r, Id::new(("editor_item_edge", id)));
+        let more = ui.input(|i| i.modifiers.command || i.modifiers.shift);
         if resp.secondary_clicked() {
-            e.sel = Some(id);
+            e.lead(id);
             if let Some(at) = pointer {
                 e.open_menu(ui.ctx(), id, at);
             }
@@ -559,17 +607,18 @@ pub(super) fn items(ui: &mut Ui, e: &mut Editor, a: &Axis, y: f32, titles: bool)
             e.typing = Some(id);
         }
         if resp.clicked() {
-            e.sel = Some(id);
-            // Show what was picked.
-            let pos = e.preview.pos();
-            if titles && !(at..at + secs).contains(&pos) {
-                e.preview.seek(at + secs.min(0.4) / 2.0);
-            }
+            if more { e.flip(id) } else { e.pick_these(vec![id]) }
         }
         if resp.drag_started_by(egui::PointerButton::Primary) {
             if let Some(o) = ui.input(|i| i.pointer.press_origin()) {
-                e.sel = Some(id);
-                e.line.drag = Some(Drag::Item { id, grab: a.t(o.x) - at });
+                if more {
+                    e.line.drag = Some(Drag::Box { from: o });
+                } else if e.is_picked(id) && e.has_several() {
+                    e.grab_several(a.t(o.x));
+                } else {
+                    e.pick_these(vec![id]);
+                    e.line.drag = Some(Drag::Item { id, grab: a.t(o.x) - at });
+                }
             }
         }
         for (g, left) in grips.iter().zip([true, false]) {
@@ -578,7 +627,7 @@ pub(super) fn items(ui: &mut Ui, e: &mut Editor, a: &Axis, y: f32, titles: bool)
                 e.line.drag = Some(Drag::ItemEdge { id, left });
             }
         }
-        let on = e.sel == Some(id);
+        let on = e.is_picked(id);
         if titles {
             let tint = track::TEXT;
             let painter = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
@@ -669,6 +718,30 @@ mod tests {
         let (lane, n) = lanes(&[(0.0, 3.0), (1.0, 1.0), (3.0, 1.0)]);
         assert_eq!((lane, n), (vec![0, 1, 0], 2));
         assert_eq!(lanes(&[]).1, 0);
+    }
+
+    #[test]
+    fn what_is_held_stays_in_the_timeline() {
+        let room = egui::Rangef::new(100.0, 300.0);
+        assert_eq!([held_y(200.0, 60.0, room), held_y(20.0, 60.0, room), held_y(900.0, 60.0, room)], [170.0, 100.0, 240.0]);
+        assert_eq!(held_y(120.0, 400.0, room), 100.0, "too high for it");
+    }
+
+    #[test]
+    fn detached_sound_stays_in_its_row_while_that_is_free() {
+        let video = |name: &str| rewarp::editor::Media { secs: 10.0, still: false, ..rewarp::editor::Media::picture(name.into(), name.into(), 320, 180) };
+        let names: Vec<String> = ["Game", "Voice", "Mic"].map(String::from).into();
+        let mut p = Project::new(video("a"));
+        p.add_media(video("b"), 1);
+        let id = p.parts[0].id;
+        p.detach_sound(id, &names, None).unwrap();
+        let ids: Vec<u64> = p.music.iter().map(|m| m.id).collect();
+        let at = |p: &Project, id: u64| homes(p, |_| 3).get(&id).copied();
+        assert_eq!([at(&p, ids[0]), at(&p, ids[1]), at(&p, ids[2])], [Some((0, 0)), Some((0, 1)), Some((0, 2))]);
+        assert_eq!(music_lanes(&p, &homes(&p, |_| 3)).1, 0, "no row below");
+        // Over the sound of the next clip there is no room.
+        p.set_begin(ids[1], 5.0);
+        assert_eq!((at(&p, ids[0]), at(&p, ids[1])), (Some((0, 0)), None));
     }
 
     #[test]

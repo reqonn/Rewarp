@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use rewarp::auto_clip::Highlight;
 use rewarp::config::ContainerFormat;
-use rewarp::library::{ensure_thumbnail, free_disk_space_bytes, thumb_path_for, Mark};
+use rewarp::library::{ensure_thumbnail, free_disk_space_bytes, thumb_path_for, Layout, Mark};
 use rewarp::log;
 use rewarp::remuxer::{probe_mp4_metadata, save_packets, Mp4Metadata};
 use rewarp::ring_buffer::{FootagePart, PacketTrack};
@@ -33,6 +33,7 @@ pub(crate) struct ClipJob {
     pub(crate) kind: Kind,
     /// The clips folder.
     pub(crate) root: PathBuf,
+    pub(crate) layout: Layout,
     pub(crate) container: ContainerFormat,
     pub(crate) separate_audio: bool,
     pub(crate) marks: Vec<Bookmark>,
@@ -84,7 +85,7 @@ pub(crate) fn write_part(
 
 fn make_file(job: &ClipJob, part: &FootagePart, created_unix: i64) -> Result<(PathBuf, Mp4Metadata), String> {
     check_space(free_space_near(&job.root), part.video_bytes())?;
-    let path = claim_path(&job.root, &job.game, job.kind, created_unix, job.container.ext());
+    let path = claim_path(&job.layout.dir(&job.root, None, &job.game), &job.game, job.kind, created_unix, job.container.ext());
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| format!("create folder: {e}"))?;
     }
@@ -225,6 +226,7 @@ mod tests {
             title: None,
             kind: Kind::Clip,
             root: core.clips_folder(),
+            layout: Layout::ByGame,
             container: ContainerFormat::Mp4,
             separate_audio: true,
             marks,

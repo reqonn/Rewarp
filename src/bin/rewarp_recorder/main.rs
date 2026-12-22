@@ -101,13 +101,6 @@ fn main() {
     rewarp::win_ffi::harden_dll_search_order();
     rewarp::win_ffi::enable_per_monitor_dpi_awareness();
 
-    // Started by Windows for Win+Shift+S or Print Screen: the recorder that
-    // runs already does it.
-    if std::env::args().any(|arg| arg == rewarp::snip_default::ARGUMENT) {
-        let _ = rewarp::ipc::send_request(&rewarp::ipc::Request::Snip);
-        return;
-    }
-
     // A scripted run stays beside the installed recorder and changes nothing
     // on the PC.
     let scripted = rewarp::scripted::alone();

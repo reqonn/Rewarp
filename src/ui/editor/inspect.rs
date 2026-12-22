@@ -183,6 +183,7 @@ fn video_tab(ui: &mut Ui, e: &mut Editor, mut p: Part, still: bool) {
             e.edit_still(&p);
         }
         ui.add_space(space::LG);
+        parts::group(ui, "Shows for", |ui| shows_for(ui, e, &p));
     }
     parts::group(ui, "Picture", |ui| {
         let mut size = p.zoom.clamp(0.1, 4.0);
@@ -204,6 +205,53 @@ fn video_tab(ui: &mut Ui, e: &mut Editor, mut p: Part, still: bool) {
             }
         });
         e.h.settle();
+    }
+}
+
+/// How long a picture or a drawing is there, in seconds.
+#[derive(Clone, Copy, PartialEq)]
+enum For {
+    Frame,
+    Secs(f64),
+    All,
+}
+
+fn shows_for(ui: &mut Ui, e: &mut Editor, p: &Part) {
+    let now = e.h.now();
+    let (above, total, frame) = (now.layer(p.id).is_some(), now.total(), 1.0 / f64::from(now.top_fps()));
+    let same = |secs: f64| (p.len() - secs).abs() < 0.004;
+    let mut all = vec![(For::Secs(1.0), "1 s"), (For::Secs(3.0), "3 s"), (For::Secs(5.0), "5 s"), (For::Secs(10.0), "10 s")];
+    if above {
+        all.insert(0, (For::Frame, "1 frame"));
+        all.push((For::All, "Whole video"));
+    }
+    let on = all.iter().map(|o| o.0).find(|o| match o {
+        For::Frame => same(frame),
+        For::Secs(s) => same(*s),
+        For::All => same(total),
+    });
+    let Some(chosen) = parts::pills(ui, "shows_for", &all, on, if above { 3 } else { 4 }) else { return };
+    e.preview.pause();
+    let at = e.preview.pos();
+    let head = e.h.edit("shows for", |x| match chosen {
+        For::Frame => {
+            // The one that is looked at, if the picture is there now.
+            let from = x.layer(p.id).map_or(at, |l| if l.shows(at) { at } else { l.at });
+            Some(x.show_in_one_frame(p.id, from))
+        }
+        For::Secs(s) => {
+            x.show_for(p.id, Some(s));
+            None
+        }
+        For::All => {
+            x.show_for(p.id, None);
+            None
+        }
+    });
+    e.h.settle();
+    e.sync(false);
+    if let Some(head) = head {
+        e.preview.seek(head);
     }
 }
 

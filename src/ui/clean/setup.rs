@@ -18,7 +18,7 @@ struct Step {
     body: fn(&mut Ui, &mut RewarpUiState, f64),
 }
 
-const STEPS: [Step; 5] = [
+const STEPS: [Step; 6] = [
     Step {
         name: "Quality",
         title: "How should your clips look?",
@@ -36,6 +36,12 @@ const STEPS: [Step; 5] = [
         title: "What should we hear?",
         hint: "Your microphone gets its own track, so you can mute it later.",
         body: pages::audio,
+    },
+    Step {
+        name: "Screenshots",
+        title: "Screenshots too?",
+        hint: "Rewarp can take over from the snipping tool of Windows.",
+        body: pages::screenshots,
     },
     Step {
         name: "Storage",

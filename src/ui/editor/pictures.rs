@@ -55,7 +55,7 @@ impl Editor {
                 let lane = p.layers.iter().map(|l| l.lane).max().unwrap_or(0) + 1;
                 let id = p.add_layer(m, d.at, lane);
                 if let Some(q) = p.any_mut(id).filter(|_| left > 0.5) {
-                    q.end = q.end.min(left);
+                    q.end = q.start + (q.end - q.start).min(3.0).min(left);
                 }
                 id
             }

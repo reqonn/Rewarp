@@ -99,7 +99,7 @@ pub(super) fn render(ctx: &Context, e: &mut Editor) {
         e.menu = None;
     }
     let Some(act) = act else { return };
-    e.sel = Some(id);
+    e.lead(id);
     match act {
         Act::Split => e.split(),
         Act::Duplicate => e.duplicate(),

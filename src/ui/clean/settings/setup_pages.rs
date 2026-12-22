@@ -10,7 +10,7 @@ use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::Button;
 
 use super::kit::{self, divider, row};
-use super::{app, audio, commit, recording};
+use super::{app, audio, commit, recording, screenshots};
 use crate::state::{RewarpUiState};
 use crate::ui::clean::widgets;
 use crate::ui::tr_ui;
@@ -73,6 +73,18 @@ pub(in crate::ui::clean) fn audio(ui: &mut Ui, state: &mut RewarpUiState, now: f
         audio::output_device_row(ui, state, now);
         divider(ui);
         audio::mic_rows(ui, state, now);
+    });
+}
+
+pub(in crate::ui::clean) fn screenshots(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+    panel(ui, |ui| {
+        screenshots::replace_row(ui, state, now);
+        divider(ui);
+        recording::hotkey_row(ui, state, Hotkey::Screenshot);
+        divider(ui);
+        screenshots::copy_row(ui, state, now);
+        divider(ui);
+        screenshots::save_row(ui, state, now);
     });
 }
 

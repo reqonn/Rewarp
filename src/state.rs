@@ -166,6 +166,8 @@ pub struct RewarpUiState {
     pub player: Player,
     pub editor: Option<Box<crate::ui::editor::Editor>>,
     pub photo: Option<Box<crate::ui::photo::PhotoEditor>>,
+    /// It was left with its Back button.
+    pub photo_back: bool,
     pub editor_save: Option<crate::ui::editor::SaveJob>,
     pub rename: RenameDialog,
     pub settings: SettingsPage,
@@ -216,6 +218,7 @@ impl RewarpUiState {
             player: Default::default(),
             editor: None,
             photo: None,
+            photo_back: false,
             editor_save: None,
             rename: Default::default(),
             settings: Default::default(),

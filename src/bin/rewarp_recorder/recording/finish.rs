@@ -54,6 +54,7 @@ fn save_spool(
         kind: Kind::Recording,
         // Not the current setting, which may have changed since.
         root: clips_root_of(spool),
+        layout: hold(core).config.library.layout(),
         container: details.container,
         separate_audio: details.separate_audio,
         marks,

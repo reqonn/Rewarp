@@ -101,6 +101,7 @@ struct App {
     /// Present in a scripted run, which gets its input from here.
     script: Option<dev::Script>,
     let_go: ui::let_go::LetGo,
+    was_front: bool,
     dev_log: bool,
     woken: bool,
     frame: u32,
@@ -174,6 +175,7 @@ impl App {
             overrides: dev::DevOverrides::from_env(),
             script: scripted.then(dev::Script::default),
             let_go: Default::default(),
+            was_front: false,
             dev_log: scripted && std::env::var_os("REWARP_DEV_LOG").is_some(),
             woken,
             frame: 0,
@@ -189,6 +191,11 @@ impl App {
     fn look_after_window(&mut self, ctx: &egui::Context) {
         if (self.woken || self.for_photo) && self.frame == 2 && self.script.is_none() {
             win_ffi::bring_own_window_to_front();
+        }
+        let front = ctx.input(|i| i.focused);
+        let came = front && !std::mem::replace(&mut self.was_front, front);
+        if (came || self.frame == 1) && !self.for_photo && self.script.is_none() && ui::go_to::is_wanted() {
+            self.state.navigate(crate::state::NavTab::Screenshots);
         }
         if !self.corners_done {
             self.corners_done = win_ffi::apply_win11_rounded_corners_to_active_window();

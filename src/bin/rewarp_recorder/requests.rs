@@ -12,7 +12,7 @@ use std::sync::MutexGuard;
 
 use rewarp::backup;
 use rewarp::ipc::{ClipChange, Request};
-use rewarp::library::scan_external_clip_sources;
+use rewarp::library::{scan_external_clip_sources, Layout};
 use windows::Win32::UI::WindowsAndMessaging::WM_CLOSE;
 
 use super::core::{hold, with_library};
@@ -85,10 +85,6 @@ fn answer(request: Request, core: &Core, stop: &AtomicBool) -> Answer {
         }
         Request::Source(source) => settings::set_source(core, source),
         Request::PinGame(game) => pin_game(core, game),
-        Request::Snip => {
-            snip::screenshot_key(core);
-            plain(&mut hold(core))
-        }
         Request::SaveClip => {
             let message = trigger_save_clip(core)?;
             say(&mut hold(core), &message)
@@ -111,8 +107,8 @@ fn answer(request: Request, core: &Core, stop: &AtomicBool) -> Answer {
         }
         Request::Clip { id, change: ClipChange::Folder(collection) } => {
             change_clip(core, id, |c| {
-                let (root, real) = (&c.config.library.folder, c.config.library.real_files);
-                c.library.move_clip(id, collection.as_deref(), Path::new(root), real)
+                let (root, layout) = (&c.config.library.folder, c.config.library.layout());
+                c.library.move_clip(id, collection.as_deref(), Path::new(root), layout)
             })?;
             plain(&mut hold(core))
         }
@@ -245,16 +241,12 @@ impl DaemonCore {
     }
 }
 
-/// Moves every clip that is in a folder of the app into the real folder of
-/// that name. Returns how many could not be moved.
-fn file_into_real_folders(core: &Core, root: &Path) -> usize {
+/// Moves every clip to where it belongs on the disk. Returns how many could
+/// not be moved.
+fn file_all_away(core: &Core, root: &Path, layout: Layout) -> usize {
     let moved = with_library(core, |library| {
         let clips = library.list_active_clips()?;
-        let in_folder = clips.iter().filter(|clip| clip.collection.is_some());
-        let failed = in_folder.filter(|clip| {
-            library.move_clip(clip.id, clip.collection.as_deref(), root, true).is_err()
-        });
-        Ok(failed.count())
+        Ok(clips.iter().filter(|clip| library.file_away(clip.id, root, layout).is_err()).count())
     });
     let mut c = hold(core);
     c.clips_dirty = true;
@@ -339,7 +331,33 @@ mod tests {
             let collection = folder.map(str::to_owned);
             assert!(ask(&core, Request::Clip { id, change: ClipChange::Folder(collection) }).ok);
         }
-        assert_eq!(file_into_real_folders(&core.arc(), &core.clips_folder()), 1);
+        assert_eq!(file_all_away(&core.arc(), &core.clips_folder(), Layout::AsInApp), 1);
+    }
+
+    #[test]
+    fn clips_follow_the_order_that_was_chosen() {
+        let core = TestCore::new();
+        let root = core.clips_folder();
+        std::fs::create_dir_all(&root).unwrap();
+        let ids = [core.add_clip("a", 1), core.add_clip("b", 1)];
+        assert!(ask(&core, Request::Clip { id: ids[0], change: ClipChange::Folder(Some("Best/Aces".into())) }).ok);
+        let game = core.hold().library.list_active_clips().unwrap()[0].game.clone();
+        let folders = |layout: Layout| {
+            assert_eq!(file_all_away(&core.arc(), &root, layout), 0);
+            let clips = core.hold().library.list_active_clips().unwrap();
+            ids.map(|id| {
+                let file = PathBuf::from(&clips.iter().find(|c| c.id == id).unwrap().file);
+                assert!(file.exists(), "{}", file.display());
+                file.parent().unwrap().to_path_buf()
+            })
+        };
+        let by_game = root.join(rewarp::library::sanitize_filename(&game));
+        assert_eq!(folders(Layout::Together), [root.clone(), root.clone()]);
+        assert_eq!(folders(Layout::AsInApp), [root.join("Best").join("Aces"), root.clone()]);
+        assert_eq!(folders(Layout::ByGame), [by_game.clone(), by_game.clone()]);
+        assert!(!root.join("Best").exists(), "empty folders go");
+        assert_eq!(folders(Layout::Together), [root.clone(), root.clone()]);
+        assert!(!by_game.exists());
     }
 
     #[test]

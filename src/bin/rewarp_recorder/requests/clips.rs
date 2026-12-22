@@ -47,6 +47,11 @@ pub(super) fn import(core: &Core, folders: Vec<String>, move_files: bool) -> Ans
     let folders: Vec<PathBuf> = folders.into_iter().map(PathBuf::from).collect();
     let (imported, skipped) = import_external_clips(&folders, &root, move_files)?;
     let synced = sync(&root);
+    // They came into folders of their games, which tell the game.
+    let layout = lock(core)?.config.library.layout();
+    if layout != Layout::ByGame {
+        file_all_away(core, &root, layout);
+    }
     let mut g = lock(core)?;
     g.clips_dirty = true;
     let message = if let Err(e) = synced {
@@ -74,7 +79,7 @@ pub(super) fn restore(core: &Core, file: &Path, real_folders: bool) -> Answer {
         rewarp::backup::apply_backup(library, &backup, &root)
     })?;
     if real_folders {
-        file_into_real_folders(core, &root);
+        file_all_away(core, &root, Layout::AsInApp);
     }
     let clips = with_library(core, ClipLibrary::list_active_clips).unwrap_or_default();
     let mut g = lock(core)?;

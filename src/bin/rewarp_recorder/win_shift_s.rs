@@ -1,9 +1,7 @@
 //! Win+Shift+S opens our screenshot bar instead of the tool of Windows, if the
 //! user wants that, and so does Print Screen where Windows opens its tool with
 //! it. Windows keeps these keys for itself, so they can only be caught with a
-//! keyboard hook. That exists only while the setting is on. For the rare press
-//! that gets past it, Rewarp can be made the default app in Windows, see
-//! `rewarp::snip_default`.
+//! keyboard hook. That exists only while the setting is on.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::channel;
@@ -56,12 +54,6 @@ fn look_at_print() {
 }
 
 pub(super) fn set(on: bool, print_is_used: bool) {
-    if !cfg!(test) && !rewarp::scripted::alone() {
-        match std::env::current_exe() {
-            Ok(exe) if on => rewarp::snip_default::sign_up(&exe),
-            _ => rewarp::snip_default::sign_off(),
-        }
-    }
     PRINT_IS_USED.store(print_is_used, Ordering::Relaxed);
     look_at_print();
     let Ok(mut running) = RUNNING.lock() else { return };

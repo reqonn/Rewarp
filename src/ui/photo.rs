@@ -144,6 +144,8 @@ pub(crate) struct PhotoEditor {
     v_down: bool,
     /// Asks whether to throw the changes away.
     ask: bool,
+    /// Leaving because of the Back button.
+    back: bool,
 }
 
 /// The picture in small, without any change to its colours.
@@ -244,6 +246,7 @@ impl PhotoEditor {
             menu: None,
             v_down: false,
             ask: false,
+            back: false,
         }
     }
 
@@ -730,7 +733,9 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
     egui::CentralPanel::default().frame(egui::Frame::none().fill(color::SIDE)).show(ctx, |ui| {
         let all = ui.max_rect();
         let top = Rect::from_min_size(all.min, Vec2::new(all.width(), TOP_H));
-        leave |= bars::top(ui, &mut e, state, top);
+        if bars::top(ui, &mut e, state, top) {
+            (leave, e.back) = (true, true);
+        }
         let below = Rect::from_min_max(Pos2::new(all.left(), top.bottom()), all.max);
         let places = bars::places(below, !e.h.now().marks.is_empty());
         ui.painter().rect_filled(places.stage, rewarp::ui_kit::theme::radius::LG, color::BG);
@@ -766,7 +771,12 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
         e.ask = ask == DialogOutcome::Open;
         close |= ask == DialogOutcome::Confirmed;
     }
-    if !close {
+    if !e.ask && !close {
+        e.back = false;
+    }
+    if close {
+        state.photo_back = e.back;
+    } else {
         state.photo = Some(e);
     }
     true

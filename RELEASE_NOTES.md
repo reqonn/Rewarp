@@ -11,6 +11,8 @@ Screenshots with a photo editor, and clips that save themselves.
 - The video editor plays smoothly, and nothing jumps when you delete a part
 - Cards without a video encoder can record in up to 4K when the processor is fast enough
 - Favorite screenshots are on the Favorites page with your clips
+- Select several clips in the editor by drawing a box around them, and move or delete them together
+- Choose how clips are sorted on your PC: one folder, by game, or your own folders
 - Import several files at once, and find clips by game in the editor
 - Rewarp follows the language of Windows
 

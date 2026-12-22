@@ -23,17 +23,21 @@ impl ClipLibrary {
     }
 
     /// Files a clip into `collection` (a folder path like "A/B", or None).
-    /// With `real_files` the file also moves: into `clips_root/A/B/`, or back
-    /// to its game's folder when it leaves every folder. Empty folders left
-    /// behind are removed.
-    pub fn move_clip(&self, id: i64, collection: Option<&str>, clips_root: &Path, real_files: bool) -> Result<(), String> {
+    /// Where the disk is sorted as the app is, the file also moves.
+    pub fn move_clip(&self, id: i64, collection: Option<&str>, clips_root: &Path, layout: Layout) -> Result<(), String> {
         self.set_collection(id, collection)?;
-        if !real_files {
+        if layout == Layout::AsInApp { self.file_away(id, clips_root, layout) } else { Ok(()) }
+    }
+
+    /// Moves a clip's file to where it belongs. Empty folders left behind are
+    /// removed. Files outside the clips folder stay.
+    pub fn file_away(&self, id: i64, clips_root: &Path, layout: Layout) -> Result<(), String> {
+        let rec = self.clip(id)?;
+        let dir = layout.dir(clips_root, rec.collection.as_deref(), &rec.game);
+        let old = PathBuf::from(&rec.file);
+        if !old.starts_with(clips_root) {
             return Ok(());
         }
-        let rec = self.clip(id)?;
-        let dir = folder_dir(clips_root, collection.map(str::trim).filter(|s| !s.is_empty()), &rec.game);
-        let old = PathBuf::from(&rec.file);
         if old.parent() == Some(dir.as_path()) {
             return Ok(());
         }

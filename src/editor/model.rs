@@ -279,7 +279,7 @@ impl Project {
     pub fn repair(mut self) -> Option<(Self, bool)> {
         let before = self.all_parts().count() + self.music.len();
         let gone: Vec<bool> = self.media.iter().map(|m| !std::path::Path::new(&m.path).exists()).collect();
-        let works = |p: &Part| gone.get(p.media) == Some(&false) && p.end - p.start >= MIN_LEN * 0.5 && p.speed > 0.0;
+        let works = |p: &Part| gone.get(p.media) == Some(&false) && p.end - p.start >= if self.media[p.media].still { 0.002 } else { MIN_LEN * 0.5 } && p.speed > 0.0;
         self.parts.retain(works);
         self.layers.retain(|l| works(&l.part) && l.at >= 0.0);
         self.tidy_lanes();

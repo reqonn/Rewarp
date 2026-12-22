@@ -65,8 +65,30 @@ pub(super) fn infer_game_from_path(file: &Path, root: &Path) -> String {
     }
 }
 
-/// Where a clip belongs on disk: in the folder the user put it in, else in the
-/// folder of its game.
+/// How the clips are sorted into folders on the disk. Only one at a time, or
+/// some would be with their game and others in a folder of the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    /// All in the clips folder itself.
+    Together,
+    ByGame,
+    /// As in the app: in the folders and with the names the user made there.
+    AsInApp,
+}
+
+impl Layout {
+    /// The folder for a clip that is in `collection` in the app.
+    pub fn dir(self, clips_root: &Path, collection: Option<&str>, game: &str) -> PathBuf {
+        let folder = collection.map(str::trim).filter(|c| !c.is_empty());
+        match (self, folder) {
+            (Self::ByGame, _) => folder_dir(clips_root, None, game),
+            (Self::AsInApp, Some(_)) => folder_dir(clips_root, folder, game),
+            (Self::Together | Self::AsInApp, _) => clips_root.to_path_buf(),
+        }
+    }
+}
+
+/// The folder of a collection, else that of a game.
 pub fn folder_dir(clips_root: &Path, collection: Option<&str>, game: &str) -> PathBuf {
     let parts: Vec<String> = collection
         .unwrap_or_default()
@@ -382,6 +404,10 @@ mod tests {
         ] {
             assert_eq!(folder_dir(root, collection, game), p(expected));
         }
+        let dir = |layout: Layout, collection| layout.dir(root, collection, "Valorant");
+        assert_eq!([dir(Layout::Together, Some("Aces")), dir(Layout::Together, None)], [root, root]);
+        assert_eq!([dir(Layout::ByGame, Some("Aces")), dir(Layout::ByGame, None)], [root.join("Valorant"), root.join("Valorant")]);
+        assert_eq!([dir(Layout::AsInApp, Some("Aces")), dir(Layout::AsInApp, Some(" "))], [root.join("Aces"), root.to_path_buf()]);
     }
 
     #[test]

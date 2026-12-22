@@ -1,39 +1,25 @@
-//! The Screenshots page: the keys, what happens with a new one, and how it is
+//! The Screenshots page: what happens with a new one, and how it is
 //! taken.
 
 use std::path::Path;
 
 use egui::Ui;
-use rewarp::config::{Hotkey, ScreenshotCard, ScreenshotSettings, SnipBar};
+use rewarp::config::{ScreenshotCard, ScreenshotSettings, SnipBar};
 use rewarp::read_text::{self, Stand};
 use rewarp::ui_kit::theme::color;
 use rewarp::ui_kit::{icons, Button, Toggle};
 
 use super::commit;
 use super::kit::{self, card, divider, row};
-use super::recording::hotkey_row;
 use crate::state::RewarpUiState;
 use crate::ui::tr_ui;
 
 const SECONDS: [(u32, &str); 3] = [(3, "3 s"), (5, "5 s"), (10, "10 s")];
 
 pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    card(ui, "Hotkeys", |ui| {
-        hotkey_row(ui, state, Hotkey::Screenshot);
-        divider(ui);
-        hotkey_row(ui, state, Hotkey::QuickScreenshot);
-        divider(ui);
-        switch(ui, state, now, "Replace the Windows snipping tool", "Win + Shift + S and Print Screen open Rewarp instead.", |s| &mut s.win_shift_s);
-        if state.snapshot.config.screenshots.win_shift_s && !is_default(ui, now) {
-            divider(ui);
-            row(ui, "Set as default in Windows", tr_ui("Pick Rewarp for MS-SCREENCLIP, so Windows never opens its own tool."), |ui| {
-                if ui.add(Button::secondary(tr_ui("Open Windows settings"))).clicked() {
-                    rewarp::snip_default::open_page();
-                }
-            });
-        }
-    });
     card(ui, "Capture", |ui| {
+        replace_row(ui, state, now);
+        divider(ui);
         row(ui, "Toolbar", tr_ui("The bar at the top while you take a screenshot."), |ui| {
             let options = SnipBar::ALL.map(|b| (b, b.label()));
             if let Some(chosen) = kit::segmented(ui, "snip_bar", &options, state.snapshot.config.screenshots.bar) {
@@ -46,9 +32,9 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     });
     card(ui, "Copy text", |ui| more_languages(ui, now));
     card(ui, "After a screenshot", |ui| {
-        switch(ui, state, now, "Copy to clipboard", "Paste it anywhere with Ctrl + V.", |s| &mut s.copy);
+        copy_row(ui, state, now);
         divider(ui);
-        switch(ui, state, now, "Save to your PC", "Keeps every screenshot in the Screenshots folder.", |s| &mut s.save);
+        save_row(ui, state, now);
         divider(ui);
         switch(ui, state, now, "Open the editor", "Go straight to editing after each screenshot.", |s| &mut s.edit);
         if !state.snapshot.config.screenshots.edit {
@@ -105,18 +91,17 @@ fn more_languages(ui: &mut Ui, now: f64) {
     });
 }
 
-/// Whether Rewarp was chosen in Windows. Looked up now and then.
-fn is_default(ui: &Ui, now: f64) -> bool {
-    let id = egui::Id::new("snip_default");
-    let known = ui.data(|d| d.get_temp::<(f64, bool)>(id)).filter(|(at, _)| (0.0..2.0).contains(&(now - at)));
-    known.map_or_else(
-        || {
-            let chosen = rewarp::snip_default::is_chosen();
-            ui.data_mut(|d| d.insert_temp(id, (now, chosen)));
-            chosen
-        },
-        |k| k.1,
-    )
+/// Also in the first setup and in what is new.
+pub(in crate::ui::clean) fn replace_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+    switch(ui, state, now, "Replace the Windows snipping tool", "Win + Shift + S and Print Screen open Rewarp instead.", |s| &mut s.win_shift_s);
+}
+
+pub(super) fn copy_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+    switch(ui, state, now, "Copy to clipboard", "Paste it anywhere with Ctrl + V.", |s| &mut s.copy);
+}
+
+pub(super) fn save_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+    switch(ui, state, now, "Save to your PC", "Keeps every screenshot in the Screenshots folder.", |s| &mut s.save);
 }
 
 fn preview(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {

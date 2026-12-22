@@ -20,8 +20,53 @@ struct News {
     text: &'static str,
 }
 
+/// The large ones, each on a page of its own with a picture.
+struct Page {
+    version: &'static str,
+    picture: &'static [u8],
+    title: &'static str,
+    text: &'static str,
+    /// With the switch for Win + Shift + S.
+    takes_over: bool,
+}
+
+const PAGES: [Page; 2] = [
+    Page {
+        version: "2.2.0",
+        picture: include_bytes!("../../../assets/news/screenshots.jpg"),
+        title: "Screenshots",
+        text: "Press F7 to take an area, a window or a screen, record it, or copy its text.",
+        takes_over: true,
+    },
+    Page {
+        version: "2.2.0",
+        picture: include_bytes!("../../../assets/news/photo_editor.jpg"),
+        title: "A photo editor",
+        text: "Draw, blur, crop, and add text, arrows and pictures. It also draws on your videos.",
+        takes_over: false,
+    },
+];
+
 /// Newest first. Only what somebody notices.
-const NEWS: [News; 9] = [
+const NEWS: [News; 12] = [
+    News {
+        version: "2.2.0",
+        icon: icons::TRIM,
+        title: "Automatic clips",
+        text: "Saves your kills and wins. Turn it on under Settings > Clips.",
+    },
+    News {
+        version: "2.2.0",
+        icon: icons::PROJECTS,
+        title: "A better video editor",
+        text: "Smoother, with montages, drawings and several clips at once.",
+    },
+    News {
+        version: "2.2.0",
+        icon: icons::FAVORITE,
+        title: "All favorites in one place",
+        text: "Starred screenshots are beside your starred clips.",
+    },
     News {
         version: "2.1.2",
         icon: icons::CHAT,
@@ -85,10 +130,22 @@ const ROW_H: f32 = 58.0;
 pub struct WhatsNew {
     /// The version before; empty when that is not known.
     since: String,
+    page: usize,
+    /// Of the pages, once they were shown.
+    pictures: Vec<Option<egui::TextureHandle>>,
+}
+
+/// What is not out yet is left out, except where the app is being tried out.
+fn is_out(version: &str) -> bool {
+    !is_newer_version(version, CURRENT_VERSION) || crate::dev::window_pos().is_some()
+}
+
+fn pages_since(since: &str) -> Vec<&'static Page> {
+    PAGES.iter().filter(|p| is_out(p.version) && (since.is_empty() || is_newer_version(p.version, since))).collect()
 }
 
 fn news_since(since: &str) -> impl Iterator<Item = &'static News> + '_ {
-    NEWS.iter().filter(move |n| since.is_empty() || is_newer_version(n.version, since)).take(MOST)
+    NEWS.iter().filter(move |n| is_out(n.version)).filter(move |n| since.is_empty() || is_newer_version(n.version, since)).take(MOST)
 }
 
 fn seen_file(data: &Path) -> PathBuf {
@@ -105,12 +162,27 @@ impl WhatsNew {
             return None;
         }
         let any = news_since(&since).next().is_some();
-        any.then_some(Self { since })
+        any.then_some(Self::since(since))
     }
 
     /// Everything, for somebody who asks for it.
     pub fn all() -> Self {
-        Self { since: String::new() }
+        Self::since(String::new())
+    }
+
+    fn since(since: String) -> Self {
+        Self { since, page: 0, pictures: Vec::new() }
+    }
+
+    fn picture(&mut self, ctx: &egui::Context, n: usize, page: &Page) -> Option<egui::TextureHandle> {
+        self.pictures.resize(self.pictures.len().max(n + 1), None);
+        if self.pictures[n].is_none() {
+            let picture = image::load_from_memory(page.picture).ok()?.into_rgba8();
+            let size = [picture.width() as usize, picture.height() as usize];
+            let pixels = egui::ColorImage::from_rgba_unmultiplied(size, picture.as_raw());
+            self.pictures[n] = Some(ctx.load_texture("news", pixels, egui::TextureOptions::LINEAR));
+        }
+        self.pictures[n].clone()
     }
 }
 
@@ -120,51 +192,113 @@ fn seen(data: &Path, before: &str) {
     }
 }
 
+/// What a button at the bottom does.
+#[derive(Clone, Copy, PartialEq)]
+enum Turn {
+    Stay,
+    Back,
+    Next,
+    Done,
+}
+
+const WIDE: f32 = 540.0;
+
 pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState) {
-    let Some(new) = &state.clean.whats_new else { return };
-    let logo = state.pictures.app_icon.as_ref().map(egui::TextureHandle::id);
-    let (done, dismissed) = rewarp::ui_kit::modal(ctx, Id::new("whats_new"), 460.0, |ui| {
+    let Some(mut new) = state.clean.whats_new.take() else { return };
+    let pages = pages_since(&new.since);
+    // The rest is on the last one, if there is a rest.
+    let count = pages.len() + usize::from(news_since(&new.since).next().is_some());
+    let now = new.page.min(count.saturating_sub(1));
+    let picture = pages.get(now).and_then(|page| new.picture(ctx, now, page));
+    let (turn, dismissed) = rewarp::ui_kit::modal(ctx, Id::new("whats_new"), WIDE, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        let (head, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 48.0), Sense::hover());
-        let mut x = head.left();
-        if let Some(logo) = logo {
-            let at = Rect::from_min_size(head.min, Vec2::splat(48.0));
-            let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-            let mut shape = egui::epaint::RectShape::filled(at, Rounding::same(radius::LG), egui::Color32::WHITE);
-            shape.fill_texture_id = logo;
-            shape.uv = whole;
-            ui.painter().add(shape);
-            x = at.right() + space::MD;
+        match pages.get(now) {
+            Some(page) => {
+                let wide = ui.available_width();
+                let (at, _) = ui.allocate_exact_size(Vec2::new(wide, wide * 9.0 / 16.0), Sense::hover());
+                crate::ui::editor::picture(ui, at, picture.as_ref(), None);
+                ui.add_space(space::LG);
+                ui.label(RichText::new(tr_ui(page.title)).font(text::heading()).color(color::TEXT));
+                ui.add_space(space::XS);
+                ui.label(RichText::new(tr_ui(page.text)).font(text::body()).color(color::TEXT_MUTED));
+                if page.takes_over {
+                    ui.add_space(space::MD);
+                    egui::Frame::none().fill(color::INSET).rounding(Rounding::same(radius::MD)).inner_margin(egui::Margin::symmetric(space::MD, 0.0)).show(ui, |ui| {
+                        let time = ui.input(|i| i.time);
+                        super::settings::replace_snipping_tool_row(ui, state, time);
+                    });
+                }
+            }
+            None => rest(ui, state, &new.since),
         }
-        let p = ui.painter();
-        p.text(Pos2::new(x, head.top() + 3.0), Align2::LEFT_TOP, tr_ui("What's new"), text::heading(), color::TEXT);
-        p.text(Pos2::new(x, head.bottom() - 2.0), Align2::LEFT_BOTTOM, format!("Rewarp {CURRENT_VERSION}"), text::body(), color::TEXT_MUTED);
         ui.add_space(space::LG);
-
-        egui::Frame::none().fill(color::INSET).rounding(Rounding::same(radius::MD)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            for news in news_since(&new.since) {
-                row(ui, news);
-            }
-        });
-        ui.add_space(space::LG);
-
-        let done = ui.add(Button::accent(tr_ui("Got it")).full_width()).clicked();
-        ui.add_space(space::SM);
-        ui.columns(2, |half| {
-            if half[0].add(Button::ghost(tr_ui("All release notes")).full_width()).clicked() {
-                open_url(RELEASES_PAGE_URL);
-            }
-            if half[1].add(Button::ghost(tr_ui("Star on GitHub")).full_width()).clicked() {
-                open_url(HOME_PAGE_URL);
-            }
-        });
-        done
+        foot(ui, now, count)
     });
-    if done || dismissed {
-        state.clean.whats_new = None;
-        std::thread::spawn(|| seen(&rewarp::config::AppConfig::app_data_dir(), ""));
+    match turn {
+        Turn::Back => new.page = now.saturating_sub(1),
+        Turn::Next => new.page = now + 1,
+        Turn::Stay | Turn::Done => {}
     }
+    if turn == Turn::Done || dismissed {
+        std::thread::spawn(|| seen(&rewarp::config::AppConfig::app_data_dir(), ""));
+    } else {
+        state.clean.whats_new = Some(new);
+    }
+}
+
+/// Everything else that is new, one line each.
+fn rest(ui: &mut Ui, state: &RewarpUiState, since: &str) {
+    let logo = state.pictures.app_icon.as_ref().map(egui::TextureHandle::id);
+    let (head, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 48.0), Sense::hover());
+    let mut x = head.left();
+    if let Some(logo) = logo {
+        let at = Rect::from_min_size(head.min, Vec2::splat(48.0));
+        let mut shape = egui::epaint::RectShape::filled(at, Rounding::same(radius::LG), egui::Color32::WHITE);
+        shape.fill_texture_id = logo;
+        shape.uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        ui.painter().add(shape);
+        x = at.right() + space::MD;
+    }
+    let p = ui.painter();
+    p.text(Pos2::new(x, head.top() + 3.0), Align2::LEFT_TOP, tr_ui("What's new"), text::heading(), color::TEXT);
+    p.text(Pos2::new(x, head.bottom() - 2.0), Align2::LEFT_BOTTOM, format!("Rewarp {CURRENT_VERSION}"), text::body(), color::TEXT_MUTED);
+    ui.add_space(space::LG);
+    egui::Frame::none().fill(color::INSET).rounding(Rounding::same(radius::MD)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        for news in news_since(since) {
+            row(ui, news);
+        }
+    });
+    ui.add_space(space::SM);
+    ui.columns(2, |half| {
+        if half[0].add(Button::ghost(tr_ui("All release notes")).full_width()).clicked() {
+            open_url(RELEASES_PAGE_URL);
+        }
+        if half[1].add(Button::ghost(tr_ui("Star on GitHub")).full_width()).clicked() {
+            open_url(HOME_PAGE_URL);
+        }
+    });
+}
+
+/// Which page it is, and the buttons.
+fn foot(ui: &mut Ui, now: usize, count: usize) -> Turn {
+    let last = now + 1 >= count;
+    let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::hover());
+    if count > 1 {
+        for n in 0..count {
+            let ink = if n == now { color::TEXT } else { color::LINE };
+            ui.painter().circle_filled(Pos2::new(line.left() + 5.0 + n as f32 * 14.0, line.center().y), 3.5, ink);
+        }
+    }
+    let mut right = ui.new_child(egui::UiBuilder::new().max_rect(line).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    right.spacing_mut().item_spacing.x = space::SM;
+    if right.add(Button::accent(tr_ui(if last { "Got it" } else { "Next" }))).clicked() {
+        return if last { Turn::Done } else { Turn::Next };
+    }
+    if now > 0 && right.add(Button::secondary(tr_ui("Back"))).clicked() {
+        return Turn::Back;
+    }
+    Turn::Stay
 }
 
 fn row(ui: &mut Ui, news: &News) {
@@ -200,8 +334,10 @@ mod tests {
 
     #[test]
     fn a_skipped_version_is_not_lost() {
-        assert_eq!(news_since("2.0.1").count(), NEWS.len().min(MOST));
+        assert_eq!(news_since("2.0.1").count(), MOST);
         assert_eq!(news_since("99.0.0").count(), 0);
-        assert!(NEWS.iter().all(|n| !is_newer_version(n.version, CURRENT_VERSION)), "not out yet");
+        let shown = news_since("").map(|n| n.version).chain(pages_since("").into_iter().map(|p| p.version));
+        assert!(shown.into_iter().all(|v| !is_newer_version(v, CURRENT_VERSION)), "not out yet");
+        assert!(PAGES.iter().all(|p| image::load_from_memory(p.picture).is_ok_and(|i| i.width() == 960)));
     }
 }

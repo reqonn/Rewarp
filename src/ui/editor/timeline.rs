@@ -1,5 +1,7 @@
 //! The timeline: a ruler and the tracks (drawn by `lanes`) from edge to edge. Zoom, scrolling and the playhead are here.
 
+use std::collections::HashMap;
+
 use egui::{Id, Pos2, Rect, Rounding, Sense, Stroke, Ui, Vec2};
 use rewarp::ui_kit::theme::{color, text};
 
@@ -12,6 +14,8 @@ pub(super) const GAP: f32 = 4.0;
 const PAD: f32 = 0.0;
 /// How long a new track takes to open up.
 const OPEN_SECS: f64 = 0.12;
+/// Empty space at the end, to begin a box in.
+const FREE: f32 = 30.0;
 /// Scroll bars.
 const BAR: f32 = 8.0;
 const MAX_PPS: f64 = 900.0;
@@ -23,6 +27,10 @@ pub(super) enum Drag {
     Edge { id: u64, left: bool, source: f64, at: f64, len: f64 },
     /// A part on its way to another place: how far in it is held.
     Part { id: u64, grab: f64 },
+    /// Several at once, held at this time.
+    Several { from: f64 },
+    /// A box around what is to be selected.
+    Box { from: Pos2 },
     /// Text or music; and its edges.
     Item { id: u64, grab: f64 },
     ItemEdge { id: u64, left: bool },
@@ -46,6 +54,13 @@ pub(super) struct View {
     pub(super) drag: Option<Drag>,
     /// What a dragged edge of a part can snap to, as it was at the start.
     pub(super) near: Vec<f64>,
+    /// Several that are moved, and when each began.
+    pub(super) held_group: Vec<(u64, f64)>,
+    /// Everything as it is drawn in this frame.
+    pub(super) blocks: Vec<(u64, Rect)>,
+    /// Detached sound that lies among the sound of the clips: its video track
+    /// and sound track.
+    pub(super) homes: HashMap<u64, (usize, usize)>,
     /// Where a dragged edge or item snapped to.
     pub(super) line: Option<f64>,
     /// Since when there is an empty track on top: while a video is held above
@@ -66,6 +81,9 @@ impl Default for View {
             held: false,
             drag: None,
             near: Vec::new(),
+            held_group: Vec::new(),
+            blocks: Vec::new(),
+            homes: HashMap::new(),
             line: None,
             room_since: None,
         }
@@ -122,7 +140,7 @@ struct Places {
 
 fn places(ui: &Ui, e: &mut Editor) -> Places {
     let p = e.h.now();
-    let (titles, musics) = (lanes::title_lanes(p).1, lanes::music_lanes(p).1);
+    let titles = lanes::title_lanes(p).1;
     let now = ui.input(|i| i.time);
     let open = e.line.room_since.map_or(0.0, |t| ((now - t) / OPEN_SECS).clamp(0.0, 1.0) as f32);
     if open > 0.0 && open < 1.0 {
@@ -140,6 +158,10 @@ fn places(ui: &Ui, e: &mut Editor) -> Places {
     if p.all_parts().next().is_none() {
         sound.push((0, 0));
     }
+    // Sound that was detached stays where it was as long as there is room.
+    e.line.homes = lanes::homes(p, |path| e.strips.known_tracks(path).len().max(1));
+    sound.extend(e.line.homes.values());
+    let musics = lanes::music_lanes(p, &e.line.homes).1;
     sound.sort_unstable();
     sound.dedup();
     // Comes out from behind what is above it.
@@ -148,7 +170,7 @@ fn places(ui: &Ui, e: &mut Editor) -> Places {
     let video = above + lanes as f32 * (LAYER_H + GAP);
     let tracks = video + PART_H + GAP;
     let music = tracks + sound.len() as f32 * (TRACK_H + GAP);
-    Places { above, lanes, video, tracks, sound, music, end: music + musics as f32 * (MUSIC_H + GAP) }
+    Places { above, lanes, video, tracks, sound, music, end: music + musics as f32 * (MUSIC_H + GAP) + FREE }
 }
 
 pub(super) fn render(ui: &mut Ui, e: &mut Editor, r: Rect) {
@@ -159,10 +181,11 @@ pub(super) fn render(ui: &mut Ui, e: &mut Editor, r: Rect) {
     let room = Rect::from_min_max(Pos2::new(r.left(), r.top() + RULER_H + GAP), Pos2::new(r.right(), r.bottom() - BAR));
     let over = (at.end - room.height()).max(0.0);
     e.line.line = None;
+    e.line.blocks.clear();
     let axis = scale(ui, e, r, body, over);
 
     ruler(ui, &axis, body, e.h.now().total());
-    // Empty space and the ruler move the playhead.
+    // The ruler moves the playhead, empty space begins a box.
     let back = ui.interact(body.with_max_y(room.bottom()), Id::new("editor_lanes"), Sense::click_and_drag());
     let top = room.top() - e.line.down;
     {
@@ -174,17 +197,26 @@ pub(super) fn render(ui: &mut Ui, e: &mut Editor, r: Rect) {
             y: top + at.tracks + i as f32 * (TRACK_H + GAP),
         }).collect();
         let rows = Rows { above: top + at.above, lanes: at.lanes, main: top + at.video, sound };
-        lanes::items(ui, e, &axis, top, true);
-        lanes::items(ui, e, &axis, top + at.music, false);
+        lanes::items(ui, e, &axis, top, true, &rows);
+        lanes::items(ui, e, &axis, top + at.music, false, &rows);
         lanes::video(ui, e, &axis, &rows);
         drop_video(ui, e, &axis, r, &rows);
+        e.draw_box(ui, room);
     }
     make_room(ui, e, r, top + at.above);
-    if back.clicked() && back.interact_pointer_pos().is_some_and(|p| p.y > body.top() + RULER_H) {
+    let origin = ui.input(|i| i.pointer.press_origin()).or_else(|| back.interact_pointer_pos());
+    let on_ruler = origin.is_some_and(|p| p.y <= body.top() + RULER_H);
+    if back.clicked() && !on_ruler {
         e.sel = None;
     }
-    if back.drag_started_by(egui::PointerButton::Primary) || back.clicked() {
-        e.line.drag = Some(Drag::Head);
+    if back.drag_started_by(egui::PointerButton::Primary) || back.clicked() && on_ruler {
+        e.line.drag = match origin {
+            Some(from) if !on_ruler => Some(Drag::Box { from }),
+            _ => Some(Drag::Head),
+        };
+    }
+    if let (Some(Drag::Several { .. }), Some(p)) = (e.line.drag, ui.input(|i| i.pointer.interact_pos())) {
+        e.carry_several(&axis, p);
     }
     if e.line.drag == Some(Drag::Head) {
         if let Some(p) = back.interact_pointer_pos() {
@@ -196,6 +228,9 @@ pub(super) fn render(ui: &mut Ui, e: &mut Editor, r: Rect) {
         }
     }
     if ui.input(|i| !i.pointer.any_down()) {
+        if matches!(e.line.drag, Some(Drag::Several { .. })) {
+            e.drop_several();
+        }
         e.line.drag = None;
     }
     e.line.held = e.line.drag.is_some();

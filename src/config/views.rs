@@ -1,8 +1,25 @@
 //! Settings seen from one angle: for one game, after a reset, or as text.
 
-use super::{AppConfig, GameProfile};
+use crate::library::Layout;
+
+use super::{AppConfig, GameProfile, LibrarySettings};
 
 const SECS_PER_DAY: i64 = 86_400;
+
+impl LibrarySettings {
+    pub fn layout(&self) -> Layout {
+        match (self.real_files, self.by_game) {
+            (true, _) => Layout::AsInApp,
+            (_, true) => Layout::ByGame,
+            _ => Layout::Together,
+        }
+    }
+
+    pub fn set_layout(&mut self, layout: Layout) {
+        self.real_files = layout == Layout::AsInApp;
+        self.by_game = layout == Layout::ByGame;
+    }
+}
 
 impl AppConfig {
     /// The user's own settings for a game, if there are any.
@@ -35,6 +52,7 @@ impl AppConfig {
         fresh.library.folders = kept.library.folders;
         fresh.library.trashed = kept.library.trashed;
         fresh.library.real_files = kept.library.real_files;
+        fresh.library.by_game = kept.library.by_game;
         fresh.app.welcomed = kept.app.welcomed;
         fresh.app.language = kept.app.language;
         fresh.app.start_with_windows = kept.app.start_with_windows;

@@ -101,6 +101,8 @@ pub struct CleanState {
     pub drive: Option<std::sync::Arc<std::sync::OnceLock<Option<(u64, u64)>>>>,
     /// "Reset settings" waiting for a yes.
     pub confirm_reset: bool,
+    /// Another order for the clips on the disk, waiting for a yes.
+    pub new_layout: Option<rewarp::library::Layout>,
     pub projects: projects::Projects,
     pub screenshots: screenshots::Screenshots,
     /// Backups page of the settings.

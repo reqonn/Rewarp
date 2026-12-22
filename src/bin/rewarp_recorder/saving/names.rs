@@ -34,14 +34,14 @@ pub(super) fn made_up_title(game: &str, kind: Kind, unix: i64) -> String {
     format!("{game} {word} {unix}_{ms:03}_{}", next_number())
 }
 
-/// A free path for a new file, `<root>\<game>\<game> <time>.<ext>`.
-pub(super) fn claim_path(root: &Path, game: &str, kind: Kind, unix: i64, ext: &str) -> PathBuf {
+/// A free path for a new file, `<dir>\<game> <time>.<ext>`.
+pub(super) fn claim_path(dir: &Path, game: &str, kind: Kind, unix: i64, ext: &str) -> PathBuf {
     let game = sanitize_filename(game);
     let word = match kind {
         Kind::Clip => "",
         Kind::Recording => "Recording ",
     };
-    claim_free(&root.join(&game), &format!("{game} {word}{}", time_for_file(unix)), ext)
+    claim_free(dir, &format!("{game} {word}{}", time_for_file(unix)), ext)
 }
 
 fn time_for_file(unix: i64) -> String {
@@ -86,10 +86,10 @@ mod tests {
     }
 
     #[test]
-    fn files_lie_in_the_folder_of_their_game() {
+    fn files_are_named_after_game_and_time() {
         let root = Path::new("C:/no such folder");
         let clip = claim_path(root, "A:B", Kind::Clip, 1_700_000_000, "mp4");
-        assert_eq!(clip.parent().unwrap(), root.join("A_B"));
+        assert_eq!(clip.parent().unwrap(), root);
         let name = clip.file_name().unwrap().to_string_lossy().into_owned();
         // "A_B 2023-11-14 22-13-20.mp4", in local time
         assert!(name.starts_with("A_B 2023-11-1") && name.len() == 27, "{name}");

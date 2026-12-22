@@ -383,6 +383,7 @@ fn page_body(ui: &mut Ui, state: &mut RewarpUiState, cat: SettingsCategory, tab:
 
 /// Sends the config now (toggles, dropdowns, buttons).
 pub(super) use app::language_dropdown;
+pub(super) use screenshots::replace_row as replace_snipping_tool_row;
 
 fn commit(state: &mut RewarpUiState, now_secs: f64) {
     state.push_config_update(now_secs);

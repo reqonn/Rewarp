@@ -257,6 +257,44 @@ impl Project {
         n != self.titles.len() + self.music.len()
     }
 
+    /// Moves something that is not on the main track to another time.
+    pub fn set_begin(&mut self, id: u64, at: f64) {
+        let at = at.max(0.0);
+        self.layers.iter_mut().filter(|l| l.part.id == id).for_each(|l| l.at = at);
+        self.titles.iter_mut().filter(|t| t.id == id).for_each(|t| t.at = at);
+        self.music.iter_mut().filter(|m| m.id == id).for_each(|m| m.at = at);
+    }
+
+    /// Shows a picture for so long. `None`: all the time, on a track above.
+    pub fn show_for(&mut self, id: u64, secs: Option<f64>) {
+        let total = self.total();
+        if let Some(l) = self.layers.iter_mut().find(|l| l.part.id == id) {
+            if secs.is_none() {
+                l.at = 0.0;
+            }
+            l.part.end = l.part.start + secs.unwrap_or(total) * f64::from(l.part.speed);
+            self.settle_lane(id);
+        } else if let (Some(i), Some(secs)) = (self.part(id), secs) {
+            let (at, old) = (self.start_of(i), self.parts[i].len());
+            let p = &mut self.parts[i];
+            p.end = p.start + secs * f64::from(p.speed);
+            self.pull(at + old.min(secs), old - secs);
+        }
+    }
+
+    /// Shows a picture above in exactly one frame of the finished video, the one
+    /// at `t`. Returns when that is.
+    pub fn show_in_one_frame(&mut self, id: u64, t: f64) -> f64 {
+        let fps = f64::from(self.top_fps());
+        let frame = (t * fps).round();
+        self.show_for(id, Some(1.0 / fps));
+        if let Some(l) = self.layers.iter_mut().find(|l| l.part.id == id) {
+            // A little early, so that rounding cannot make it miss.
+            l.at = ((frame - 0.25) / fps).max(0.0);
+        }
+        frame / fps
+    }
+
     /// After `len` seconds went at `at` (or came, when negative): titles and
     /// music placed later move along.
     pub fn pull(&mut self, at: f64, len: f64) {

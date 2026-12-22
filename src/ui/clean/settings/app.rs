@@ -4,6 +4,7 @@ use egui::{Align, Layout, Ui, Vec2};
 use rewarp::config::AppLanguage;
 use rewarp::game_detector::normalize_game_entry;
 use rewarp::ipc::Request;
+use rewarp::library::Layout as Order;
 use rewarp::ui_kit::theme::{color, space};
 use rewarp::ui_kit::{Button, ButtonKind, ConfirmDialog, DialogOutcome, Toggle};
 
@@ -20,16 +21,7 @@ pub(super) fn folder(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "Clips folder", |ui| {
         clips_folder_row(ui, state, now);
         divider(ui);
-        row(
-            ui,
-            "Same folders on disk",
-            tr_ui("Clips are sorted by game. Turn this on to use your own folders and names."),
-            |ui| {
-                if ui.add(Toggle::new(&mut state.snapshot.config.library.real_files, color::ACCENT_DEFAULT)).changed() {
-                    commit(state, now);
-                }
-            },
-        );
+        layout_row(ui, state, now);
         divider(ui);
         row(
             ui,
@@ -44,6 +36,39 @@ pub(super) fn folder(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             },
         );
     });
+}
+
+/// How the clips lie in folders on the PC. Changing it moves them, so that all
+/// are sorted the same way.
+fn layout_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+    let layout = state.snapshot.config.library.layout();
+    let about = match layout {
+        Order::Together => "All clips are together in the clips folder.",
+        Order::ByGame => "Every game gets its own folder.",
+        Order::AsInApp => "Folders and names you make in Rewarp are the same on your PC.",
+    };
+    row(ui, "Sort clips on your PC", tr_ui(about), |ui| {
+        let all = [(Order::Together, "One folder"), (Order::ByGame, "By game"), (Order::AsInApp, "My folders")];
+        if let Some(chosen) = kit::segmented(ui, "clip_layout", &all, layout).filter(|c| *c != layout) {
+            state.clean.new_layout = Some(chosen);
+        }
+    });
+    let Some(chosen) = state.clean.new_layout else { return };
+    let ask = if state.snapshot.library.clips.is_empty() {
+        DialogOutcome::Confirmed
+    } else {
+        ConfirmDialog::new("clip_layout_ask", tr_ui("Move your clips to match?"), tr_ui("The clips you have are moved into the new order on your PC. Nothing is deleted."))
+            .confirm(tr_ui("Move clips"))
+            .cancel(tr_ui("Cancel"))
+            .show(ui.ctx())
+    };
+    if ask == DialogOutcome::Confirmed {
+        state.snapshot.config.library.set_layout(chosen);
+        commit(state, now);
+    }
+    if ask != DialogOutcome::Open {
+        state.clean.new_layout = None;
+    }
 }
 
 pub(super) fn space(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {

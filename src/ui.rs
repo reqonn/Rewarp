@@ -5,6 +5,7 @@ pub(crate) mod clean;
 pub mod editor;
 mod import;
 mod modals;
+pub mod go_to;
 pub mod let_go;
 pub(crate) mod photo;
 mod scrub_pictures;
@@ -85,6 +86,9 @@ pub fn render_photo_window(ctx: &egui::Context, state: &mut RewarpUiState) {
         return;
     }
     if !photo::render(ctx, state, now) || state.photo.is_none() {
+        if std::mem::take(&mut state.photo_back) {
+            go_to::screenshots();
+        }
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
     toast::render_toast(ctx, state, now, false);

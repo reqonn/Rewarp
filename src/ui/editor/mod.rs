@@ -16,6 +16,7 @@ use crate::state::RewarpUiState;
 
 mod clips;
 mod drafts;
+mod group;
 mod inspect;
 mod lanes;
 mod library;
@@ -81,6 +82,8 @@ pub(crate) struct Editor {
     pictures: HashMap<u64, Arc<egui::ColorImage>>,
     title_pics: HashMap<u64, stage::TitlePic>,
     sel: Option<u64>,
+    /// What is selected besides that.
+    group: group::Group,
     /// A sound track of the selected part, when that was clicked.
     sel_sound: Option<(u64, usize)>,
     panel: Option<panels::Panel>,
@@ -181,6 +184,7 @@ impl Editor {
             pictures: HashMap::new(),
             title_pics: HashMap::new(),
             sel: None,
+            group: Default::default(),
             sel_sound: None,
             panel: None,
             side: inspect::Side::default(),
@@ -247,6 +251,7 @@ impl Editor {
     }
 
     fn pick(&mut self, id: u64, sound: Option<usize>) {
+        self.group = Default::default();
         if sound.is_some() {
             self.side = inspect::Side::Sound;
         } else if self.sound().is_some() {
@@ -256,7 +261,19 @@ impl Editor {
     }
 
     fn delete(&mut self) {
-        let Some(id) = self.target() else { return };
+        if self.has_several() {
+            self.delete_several();
+        } else if let Some(id) = self.target() {
+            self.delete_one(id);
+            self.h.settle();
+        }
+        if self.h.now().is_empty() {
+            // Something to start again with.
+            self.panel = Some(panels::Panel::Clips);
+        }
+    }
+
+    fn delete_one(&mut self, id: u64) {
         let (head, p) = (self.preview.pos(), self.h.now());
         // The main track closes up; the playhead stays with what it was on.
         let head = p.part(id).map(|i| (p.start_of(i), p.parts[i].len())).filter(|(at, _)| head > *at).map(|(at, len)| (head - len).max(at));
@@ -267,14 +284,12 @@ impl Editor {
                 self.preview.seek(head);
             }
         }
-        self.h.settle();
-        if self.h.now().is_empty() {
-            // Something to start again with.
-            self.panel = Some(panels::Panel::Clips);
-        }
     }
 
     fn duplicate(&mut self) {
+        if self.has_several() {
+            return self.duplicate_several();
+        }
         let Some(id) = self.target() else { return };
         if let Some(new) = self.h.edit("duplicate", |p| p.duplicate(id)) {
             self.sel = Some(new);
@@ -530,6 +545,8 @@ impl Editor {
             self.h.redo();
         } else if hit(ctrl, Key::Z) {
             self.h.undo();
+        } else if hit(ctrl, Key::A) {
+            self.pick_everything();
         } else if hit(ctrl, Key::D) {
             self.duplicate();
         } else if hit(ctrl, Key::S) {
