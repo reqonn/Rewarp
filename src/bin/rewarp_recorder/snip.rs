@@ -1,7 +1,7 @@
 //! The screenshot key outside a game: the screen stands still and an area, a
 //! window or everything is chosen. It is copied and saved, and a card in the
-//! corner says so. In a game the key takes the picture at once, because a
-//! window on top would interrupt it.
+//! corner says so. In a game the key takes the picture at once, because the
+//! frozen screen would interrupt it.
 
 mod bar;
 mod card;
@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 use rewarp::audio::{play, Chime};
+use rewarp::config::ScreenshotCard;
 use rewarp::screenshot::{
     capture_area, local_time_now, save_png, screenshot_file_name, unique_screenshot_path, RawFrame,
 };
@@ -42,7 +43,8 @@ use super::screenshot::take_screenshot;
 /// What the screenshot key does. Returns at once.
 pub(super) fn screenshot_key(core: &Core) {
     if in_game(core) {
-        drop(take_screenshot(core));
+        card::close();
+        drop(take_screenshot(core, show_briefly));
         return;
     }
     static OPEN: AtomicBool = AtomicBool::new(false);
@@ -73,6 +75,35 @@ pub(super) fn screenshot_key(core: &Core) {
     }
 }
 
+/// A screenshot in a game: copied like any other, and shown small and only for
+/// a moment. The card never takes the keyboard or the mouse from the game.
+fn show_briefly(core: &Core, picture: RawFrame, path: PathBuf) {
+    let (lang, look) = {
+        let c = hold(core);
+        (c.config.app.language, c.config.app.screenshot_card)
+    };
+    let png = std::fs::read(&path).unwrap_or_default();
+    let copied = copy_picture_to_clipboard(picture.width, picture.height, &picture.bgra, &png);
+    if look == ScreenshotCard::Off || has_screen_to_itself() {
+        return;
+    }
+    let mut at = POINT::default();
+    // SAFETY: the out parameter outlives the call.
+    let _ = unsafe { GetCursorPos(&mut at) };
+    let (scale, room) = scale_at(at);
+    match card::Card::new(ScreenshotCard::Minimal, picture, path, copied, lang, scale) {
+        Ok(Some(card)) => card::show(card.brief(), room),
+        Ok(None) => {}
+        Err(e) => rewarp::log::warn("screenshot", &format!("no card: {e}")),
+    }
+}
+
+/// Exclusive full screen: a window on top would throw the game out of it.
+fn has_screen_to_itself() -> bool {
+    // SAFETY: only asks.
+    unsafe { SHQueryUserNotificationState() }.is_ok_and(|state| state == QUNS_RUNNING_D3D_FULL_SCREEN)
+}
+
 /// What came of it, and the screen it was on.
 enum Made {
     Shot(card::Card, RECT),
@@ -81,11 +112,11 @@ enum Made {
 
 /// Whether the game is what the user is looking at.
 fn in_game(core: &Core) -> bool {
-    // SAFETY: both only ask.
-    let (front, state) = unsafe { (GetForegroundWindow().0 as isize, SHQueryUserNotificationState()) };
+    // SAFETY: only asks.
+    let front = unsafe { GetForegroundWindow() }.0 as isize;
     let c = hold(core);
     let game = c.active_hwnd.filter(|_| c.recorded_game().is_some());
-    game == Some(front) || state.is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN)
+    game == Some(front) || has_screen_to_itself()
 }
 
 fn snip(core: &Core) -> Result<Option<Made>, String> {
@@ -253,7 +284,7 @@ fn seen(hwnd: HWND) -> Option<RECT> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rewarp::config::{AppLanguage, ScreenshotCard};
+    use rewarp::config::AppLanguage;
 
     #[test]
     fn films_have_even_sides_and_stay_on_their_screen() {

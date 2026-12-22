@@ -34,6 +34,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::super::menu::{self, Action};
 
 const STAYS: Duration = Duration::from_secs(5);
+const STAYS_IN_GAME: Duration = Duration::from_secs(3);
 /// After a click, long enough to read what came of it.
 const STAYS_AFTER: Duration = Duration::from_secs(2);
 
@@ -136,6 +137,12 @@ impl Card {
             asking: false,
             ends: Instant::now() + STAYS,
         }))
+    }
+
+    /// Goes away sooner, for in a game.
+    pub(super) fn brief(mut self) -> Self {
+        self.ends = Instant::now() + STAYS_IN_GAME;
+        self
     }
 
     fn place(&self, points: [f32; 4]) -> RECT {

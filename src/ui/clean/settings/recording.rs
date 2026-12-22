@@ -441,7 +441,7 @@ pub(super) fn hotkeys(ui: &mut Ui, state: &mut RewarpUiState) {
 
 pub(super) fn screenshots(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "Screenshots", |ui| {
-        row(ui, "Preview in the corner", tr_ui("Shows what you took. Never appears in a game."), |ui| {
+        row(ui, "Preview in the corner", tr_ui("Shows what you took. Always small in a game."), |ui| {
             let options = ScreenshotCard::ALL.map(|c| (c, c.label()));
             if let Some(chosen) = kit::segmented(ui, "screenshot_card", &options, state.snapshot.config.app.screenshot_card) {
                 state.snapshot.config.app.screenshot_card = chosen;

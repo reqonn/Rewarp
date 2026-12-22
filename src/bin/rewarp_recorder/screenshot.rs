@@ -1,6 +1,6 @@
 //! Screenshots: from the running capture if possible, else from the screen.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Mutex;
@@ -23,8 +23,9 @@ pub(super) static SCREENSHOT_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 const CAPTURE_ANSWERS_WITHIN: Duration = Duration::from_secs(1);
 
-/// Takes a screenshot on another thread. The receiver gets its file name.
-pub(super) fn take_screenshot(core: &Core) -> Receiver<Result<String, String>> {
+/// Takes a screenshot on another thread. The receiver gets its file name, and
+/// `then` the picture and its file, on that thread.
+pub(super) fn take_screenshot(core: &Core, then: fn(&Core, RawFrame, PathBuf)) -> Receiver<Result<String, String>> {
     static TAKING: AtomicBool = AtomicBool::new(false);
     let (tx, rx) = channel();
     let Some(claim) = Claim::take(&TAKING) else {
@@ -34,13 +35,16 @@ pub(super) fn take_screenshot(core: &Core) -> Receiver<Result<String, String>> {
     let shared = core.clone();
     let answer = tx.clone();
     let spawned = thread::Builder::new().name("screenshot".into()).spawn(move || {
-        let _claim = claim;
         let result = catching(|| shoot(&shared));
-        if let Err(e) = &result {
-            tell_failure(&shared, e);
-        }
+        // The next one can be taken while `then` still shows this one.
+        drop(claim);
+        let name = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         // Nobody may be waiting for the answer.
-        let _ = tx.send(result);
+        let _ = tx.send(result.as_ref().map(|(_, path)| name(path)).map_err(Clone::clone));
+        match result {
+            Ok((frame, path)) => then(&shared, frame, path),
+            Err(e) => tell_failure(&shared, &e),
+        }
     });
     if let Err(e) = spawned {
         tell_failure(core, &e.to_string());
@@ -53,7 +57,7 @@ fn tell_failure(core: &Core, error: &str) {
     hold(core).push_event(format!("Screenshot failed: {error}"));
 }
 
-fn shoot(core: &Core) -> Result<String, String> {
+fn shoot(core: &Core) -> Result<(RawFrame, PathBuf), String> {
     let (game, hwnd, dir, capturing) = {
         let c = hold(core);
         let game = c.recorded_game();
@@ -66,15 +70,15 @@ fn shoot(core: &Core) -> Result<String, String> {
         None => capture_gdi(hwnd)?,
     };
     let path = unique_screenshot_path(&dir, &screenshot_file_name(&game, local_time_now()));
-    save_png(&path, frame)?;
+    save_png(&path, RawFrame { width: frame.width, height: frame.height, bgra: frame.bgra.clone() })?;
 
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let mut c = hold(core);
-    c.last_screenshot = Some(path);
+    c.last_screenshot = Some(path.clone());
     c.push_event(format!("Screenshot saved: {name}"));
     drop(c);
     play(Chime::Screenshot);
-    Ok(name)
+    Ok((frame, path))
 }
 
 /// The next captured picture. `None` when the capture cannot give one, as
@@ -115,7 +119,7 @@ mod tests {
             c.capture_active = true;
         }
         let capture = answer_one();
-        let name = take_screenshot(&core.arc()).recv().unwrap().unwrap();
+        let name = take_screenshot(&core.arc(), |_, _, _| {}).recv().unwrap().unwrap();
         capture.join().unwrap();
         assert!(name.starts_with("Quake 20") && name.ends_with(".png"));
         assert!(core.clips_folder().join("Screenshots").join(&name).exists());
@@ -132,8 +136,11 @@ mod tests {
         core.hold().capture_active = true;
         std::fs::write(core.clips_folder(), "a file is in the way").unwrap();
         let capture = answer_one();
-        let error = take_screenshot(&core.arc()).recv().unwrap().unwrap_err();
+        let error = take_screenshot(&core.arc(), |_, _, _| {}).recv().unwrap().unwrap_err();
         capture.join().unwrap();
+        while core.events().is_empty() {
+            thread::sleep(Duration::from_millis(1));
+        }
         assert_eq!(core.events()[0], format!("Screenshot failed: {error}"));
     }
 }

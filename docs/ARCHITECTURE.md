@@ -20,7 +20,7 @@ keeps running if the daemon restarts.
 | `core` | `DaemonCore`, the state behind the lock, and the snapshot sent to the UI. |
 | `capture_loop`, `audio_loop` | Feed picture and sound into the replay buffer. Both take what to record from `Live`, which looks at the core now and then without waiting for it. |
 | `saving`, `recording`, `screenshot` | Write a clip, a full recording or a still. |
-| `snip` + `snip/` | The screenshot key outside a game: `overlay` freezes the screen to mark an area or window (`choice`), then it is copied, saved and shown in a `card`, or recorded by `filming` (`DaemonCore::begin_area`: the capture cuts that part out). In a game `screenshot` takes the whole picture at once. |
+| `snip` + `snip/` | The screenshot key outside a game: `overlay` freezes the screen to mark an area or window (`choice`), then it is copied, saved and shown in a `card`, or recorded by `filming` (`DaemonCore::begin_area`: the capture cuts that part out). In a game `screenshot` takes the whole picture at once and only the small card shows. |
 | `screen_words` | Reads the middle of the picture now and then for words like "ELIMINATED" (`auto_clip::words`, `screen_text`). |
 | `requests` + `requests/` | Answers each `IpcRequest` from the UI: `clips`, `edits`, `settings`. |
 | `upkeep` | Every few seconds, whether a window is open or not: missing files, details in clip files, the backup shortly after every change, the Trash. Uses its own database connection; slow library work belongs here, never under the core lock. |

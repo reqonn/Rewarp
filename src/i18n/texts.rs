@@ -772,7 +772,7 @@ pub(super) static TEXTS: &[(&str, &str, &str)] = &[
     ("Pick any part of the screen. In a game it takes the whole picture.", "Wähle einen Teil des Bildschirms. Im Spiel nimmt er das ganze Bild.", "Επιλέξτε ένα μέρος της οθόνης. Σε παιχνίδι παίρνει όλη την εικόνα."),
     ("Minimal", "Minimal", "Ελάχιστο"),
     ("Preview in the corner", "Vorschau in der Ecke", "Προεπισκόπηση στη γωνία"),
-    ("Shows what you took. Never appears in a game.", "Zeigt deinen Screenshot. Erscheint nie im Spiel.", "Δείχνει το στιγμιότυπο. Δεν εμφανίζεται ποτέ σε παιχνίδι."),
+    ("Shows what you took. Always small in a game.", "Zeigt deinen Screenshot. Im Spiel immer klein.", "Δείχνει το στιγμιότυπο. Σε παιχνίδι πάντα μικρό."),
     ("Photo", "Foto", "Φωτό"),
     ("Area", "Bereich", "Περιοχή"),
     ("Window", "Fenster", "Παράθυρο"),
