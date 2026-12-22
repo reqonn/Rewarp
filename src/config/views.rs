@@ -19,6 +19,7 @@ impl AppConfig {
             cfg.replay.length = own.clip_length.unwrap_or(cfg.replay.length);
             cfg.video.resolution = own.resolution.unwrap_or(cfg.video.resolution);
             cfg.video.fps = own.fps.unwrap_or(cfg.video.fps);
+            cfg.video.own_choice |= own.resolution.is_some() || own.fps.is_some();
             cfg.replay.after_secs = own.post_buffer.unwrap_or(cfg.replay.after_secs);
         }
         cfg

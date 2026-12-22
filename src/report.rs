@@ -74,6 +74,7 @@ fn summary(windows: &str, graphics: &str, log: &str) -> String {
     let problems = log.lines().filter(|l| l.contains(" ERROR ") || l.contains(" WARN ")).count();
     [
         format!("Rewarp {} report, made {}", env!("CARGO_PKG_VERSION"), crate::log::now_text()),
+        format!("Sender: {} (a random code, the same in each report of this PC)", sender_code()),
         format!("Windows: {windows}"),
         format!("Graphics: {graphics}"),
         format!("Clips folder: on {drive}, {free} free"),
@@ -216,6 +217,20 @@ fn pc_id() -> String {
     id
 }
 
+/// A short code for this PC that goes with every report, so that reports of
+/// one person can be told apart from others. Made from a random number, so it
+/// says nothing about who they are. The bot works it out in the same way.
+pub fn sender_code() -> String {
+    code_of(&pc_id())
+}
+
+fn code_of(id: &str) -> String {
+    if id.is_empty() {
+        return "?".to_owned();
+    }
+    hex(&sha256(format!("code:{id}").as_bytes()))[..6].to_uppercase()
+}
+
 fn sha256(data: &[u8]) -> [u8; 32] {
     use windows::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE};
     let mut hash = [0_u8; 32];
@@ -323,6 +338,13 @@ mod tests {
         let log = "aaaa\nbbbb\ncccc\n";
         assert_eq!(tail(log, 7), "cccc\n");
         assert_eq!(tail(log, 100), log);
+    }
+
+    /// The bot has the same test.
+    #[test]
+    fn the_code_of_a_pc_is_the_one_the_bot_shows() {
+        assert_eq!(code_of("0123456789abcdef0123456789abcdef"), "AF08AA");
+        assert_eq!(code_of(""), "?");
     }
 
     #[test]

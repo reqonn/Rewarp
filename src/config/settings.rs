@@ -58,6 +58,8 @@ group! {
     VideoSettings {
         resolution: Resolution = Resolution::P1080,
         fps: FrameRate = FrameRate::Fps60,
+        /// The user picked size and frame rate, so they are never lowered.
+        own_choice: bool = false,
         codec: VideoCodec = VideoCodec::Hevc,
         encoder: EncoderPreference = EncoderPreference::Auto,
         rate_control: RateControl = RateControl::Cqp,
@@ -201,6 +203,8 @@ group! {
         league: bool = true,
         cs2: bool = true,
         dota2: bool = true,
+        /// Other games: goes by the words in the recorded picture.
+        words: bool = true,
         keep: AutoKeep = AutoKeep::Clips,
         moments: AutoMoments = AutoMoments::default(),
     }
@@ -215,6 +219,8 @@ group! {
         /// The whole team, or five in a row.
         aces: bool = true,
         rounds: bool = false,
+        /// Matches won, and goals.
+        wins: bool = true,
         deaths: bool = false,
     }
 }

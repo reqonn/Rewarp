@@ -85,6 +85,10 @@ fn answer(request: Request, core: &Core, stop: &AtomicBool) -> Answer {
         }
         Request::Source(source) => settings::set_source(core, source),
         Request::PinGame(game) => pin_game(core, game),
+        Request::SaveClip => {
+            let message = trigger_save_clip(core)?;
+            say(&mut hold(core), &message)
+        }
         Request::Record => {
             let message = toggle_recording(core)?;
             say(&mut hold(core), &message)
@@ -346,6 +350,26 @@ mod tests {
         assert!(core.hold().records_desktop());
         ask(&core, Request::PinGame(Some("Quake".into())));
         assert!(!core.hold().records_desktop());
+    }
+
+    #[test]
+    fn the_app_can_save_a_clip_like_the_key() {
+        let _turn = one_at_a_time();
+        let core = TestCore::new();
+        core.hold().config.replay.on = false;
+        assert!(!ask(&core, Request::SaveClip).ok);
+        core.hold().config.replay.on = true;
+        core.fill_buffer(20);
+        core.hold().manual_source = Some("Desktop".into());
+        assert_eq!(message(&ask(&core, Request::SaveClip)), "Saving clip...");
+        for _ in 0..100 {
+            core.wait_for_saves();
+            if core.hold().snapshot().library.clips.len() == 1 {
+                return;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        panic!("no clip");
     }
 
     #[test]

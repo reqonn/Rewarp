@@ -63,6 +63,7 @@ use shared::*;
 
 use crate::enhance::GpuEffect;
 use crate::game_detector::{is_window_alive, monitor_for_hwnd, monitor_size_of};
+use crate::screen_text::Area;
 use crate::screenshot::{begin_readback, FrameSender, GpuReadback, ReadbackPoll};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16G16B16A16_FLOAT;
 
@@ -189,8 +190,14 @@ impl GpuCapturePipeline {
     /// Sends the next new picture to `tx`. If that cannot work `tx` is
     /// dropped, which tells the receiver to find another way.
     pub fn request_screenshot(&mut self, tx: FrameSender) {
-        if self.has_hardware_encoder() && self.stage.reading.is_none() {
-            self.stage.screenshot = Some(tx);
+        self.request_part(tx, None);
+    }
+
+    /// The same for a part of the picture.
+    pub fn request_part(&mut self, tx: FrameSender, part: Option<Area>) {
+        let waiting = self.stage.wanted.len() + self.stage.reading.len();
+        if self.has_hardware_encoder() && waiting < MOST_READINGS {
+            self.stage.wanted.push((tx, part));
         }
     }
 
@@ -203,7 +210,7 @@ impl GpuCapturePipeline {
         if self.window.is_some_and(|hwnd| !is_window_alive(hwnd)) {
             self.reinit_pending = true;
         }
-        self.stage.poll_screenshot();
+        self.stage.poll_readings();
         if let Some(picture) = self.next_picture() {
             self.encode(picture);
         }
@@ -318,6 +325,9 @@ struct Picture {
 }
 
 /// Everything that happens to a picture between the source and the encoder.
+/// A screenshot and a look at the words, and one more of each.
+const MOST_READINGS: usize = 4;
+
 struct Stage {
     pool: Option<Pool>,
     slots: Arc<Slots>,
@@ -332,8 +342,9 @@ struct Stage {
     seen_any: bool,
     /// New source size the pipeline has not heard of yet.
     resized: Option<(u32, u32)>,
-    screenshot: Option<FrameSender>,
-    reading: Option<GpuReadback>,
+    /// Who wants the next picture, or a part of it.
+    wanted: Vec<(FrameSender, Option<Area>)>,
+    reading: Vec<GpuReadback>,
     context: ID3D11DeviceContext,
     device: ID3D11Device,
 }
@@ -363,8 +374,8 @@ impl Stage {
             spare: None,
             seen_any: false,
             resized: None,
-            screenshot: None,
-            reading: None,
+            wanted: Vec::new(),
+            reading: Vec::new(),
             context,
             device,
         }
@@ -403,7 +414,7 @@ impl Stage {
             self.resized = Some(size);
             self.open_pool();
         }
-        self.start_screenshot(tex);
+        self.start_reading(tex);
         let tex = self.improve(tex, &desc);
         if let Some(spare) = &mut self.spare {
             spare.waiting = false;
@@ -504,20 +515,23 @@ impl Stage {
         self.put(&tex)
     }
 
-    fn start_screenshot(&mut self, tex: &ID3D11Texture2D) {
-        if let Some(tx) = self.screenshot.take() {
+    fn start_reading(&mut self, tex: &ID3D11Texture2D) {
+        for (tx, part) in std::mem::take(&mut self.wanted) {
             // SAFETY: `tex` is on this device and alive during the call.
-            self.reading = unsafe { begin_readback(&self.device, &self.context, tex, tx) };
+            self.reading.extend(unsafe { begin_readback(&self.device, &self.context, tex, part, tx) });
         }
     }
 
-    fn poll_screenshot(&mut self) {
-        if let Some(reading) = self.reading.take() {
-            // SAFETY: the same context it was started with.
-            if let ReadbackPoll::Pending(reading) = unsafe { reading.poll(&self.context) } {
-                self.reading = Some(reading);
-            }
+    fn poll_readings(&mut self) {
+        if self.reading.is_empty() {
+            return;
         }
+        // SAFETY: the same context they were started with.
+        let look = |reading: GpuReadback| match unsafe { reading.poll(&self.context) } {
+            ReadbackPoll::Pending(reading) => Some(reading),
+            ReadbackPoll::Done => None,
+        };
+        self.reading = std::mem::take(&mut self.reading).into_iter().filter_map(look).collect();
     }
 }
 

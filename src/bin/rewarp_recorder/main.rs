@@ -18,6 +18,7 @@ mod menu;
 mod recording;
 mod requests;
 mod saving;
+mod screen_words;
 mod screenshot;
 #[cfg(test)]
 mod testing;
@@ -81,6 +82,7 @@ use self::lifecycle::*;
 use self::recording::*;
 use self::requests::*;
 use self::saving::*;
+use self::screen_words::{ScreenWords, WORDS_PENDING, WORDS_REQUESTED};
 use self::screenshot::*;
 use self::tray::*;
 

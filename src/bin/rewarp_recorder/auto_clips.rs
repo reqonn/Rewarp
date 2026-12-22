@@ -1,5 +1,5 @@
 //! Automatic clips: saves a clip by itself after a kill, or records the whole
-//! match with the kills marked in it, going by what the game reports through its official interface (see `rewarp::auto_clip`).
+//! match with the kills marked in it, going by what the game reports through its official interface or, for other games, by the words on the screen (see `rewarp::auto_clip`).
 //! Runs on its own thread and only takes the core lock for a moment.
 
 use std::io::{Read, Write};
@@ -8,7 +8,7 @@ use std::net::{TcpListener, TcpStream};
 use rewarp::auto_clip::league::{self, LeagueTracker};
 use rewarp::auto_clip::live_client::LiveClient;
 use rewarp::auto_clip::matches::{MatchWatch, Turn};
-use rewarp::auto_clip::{gsi, gsi_files, AutoGame, Combiner, Highlight};
+use rewarp::auto_clip::{gsi, gsi_files, words, AutoGame, Combiner, Highlight};
 use rewarp::config::{AutoClipSettings, AutoKeep};
 use rewarp::win_ffi::qpc_now_100ns;
 use serde_json::Value;
@@ -30,6 +30,8 @@ struct Wanted {
     recording: bool,
     tail_ms: u64,
     game: Option<AutoGame>,
+    /// A game that tells nothing itself, while its picture is captured.
+    words: bool,
 }
 
 fn wanted(core: &Arc<Mutex<DaemonCore>>) -> Option<Wanted> {
@@ -42,6 +44,7 @@ fn wanted(core: &Arc<Mutex<DaemonCore>>) -> Option<Wanted> {
         recording: g.is_recording(),
         tail_ms: u64::from(tail.min(15)) * 1000,
         game: game.and_then(AutoGame::of),
+        words: g.capture_active && game.is_some_and(words::reads),
     })
 }
 
@@ -63,6 +66,7 @@ struct Auto {
     league: League,
     valve: Valve,
     watch: MatchWatch,
+    words: ScreenWords,
 }
 
 impl Auto {
@@ -72,6 +76,14 @@ impl Auto {
         let on = w.auto.on;
         self.valve.sync(on && w.auto.cs2, on && w.auto.dota2);
 
+        let words_now = on && w.auto.words && w.words;
+        let mut read = Vec::new();
+        if words_now {
+            read = self.words.poll(now_ms);
+        } else if !self.words.is_idle() {
+            // Gives back what the text recognition holds.
+            self.words = ScreenWords::default();
+        }
         let mut found = Vec::new();
         let league_now = on && w.auto.league && w.game == Some(AutoGame::League);
         if league_now {
@@ -87,12 +99,16 @@ impl Auto {
 
         if on {
             found.retain(|(game, h)| w.game == Some(*game) && h.wanted(&w.auto.moments));
-            for (game, h) in found {
-                rewarp::log::info("auto_clip", &format!("{game:?}: {}", h.title()));
+            read.retain(|h| h.wanted(&w.auto.moments));
+            let reported = found.into_iter().map(|(game, h)| (format!("{game:?}"), h, w.auto.keep != AutoKeep::Matches));
+            // The words do not say when a match begins, so there are only clips.
+            let seen = read.into_iter().map(|h| ("on screen".to_owned(), h, true));
+            for (by, h, clip) in reported.chain(seen) {
+                rewarp::log::info("auto_clip", &format!("{by}: {}", h.title()));
                 if let Ok(mut g) = core.lock() {
                     g.add_moment(qpc_now_100ns(), h);
                 }
-                if w.auto.keep != AutoKeep::Matches {
+                if clip {
                     self.combiner.push(h, now_ms);
                 }
             }
@@ -102,7 +118,7 @@ impl Auto {
         } else {
             self.combiner.clear();
         }
-        if league_now || self.valve.listener.is_some() { TICK } else { IDLE_TICK }
+        if league_now || words_now || self.valve.listener.is_some() { TICK } else { IDLE_TICK }
     }
 
     fn in_match(&self, game: AutoGame) -> bool {

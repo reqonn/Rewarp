@@ -72,6 +72,8 @@ pub enum Request {
     MeasureEncoder,
     Replay(bool),
     Microphone(bool),
+    /// Saves a clip, like the key does.
+    SaveClip,
     /// Starts or stops a recording.
     Record,
     /// What to capture instead of a game; `None` goes back to games.

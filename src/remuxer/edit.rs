@@ -7,7 +7,7 @@ use std::io::{BufReader, ErrorKind, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::aac::encode_aac;
+use super::aac::AacEncoder;
 use super::edit_sound::{shown_name, Silence, SoundCopy, SoundPlan, NO_SILENCE};
 use super::mp4_boxes::{build_aac_stsd, build_pcm_sowt_stsd, with_pasp, SOUND_RATE};
 use super::mp4_mux::{ClipFile, ClipTrack};
@@ -15,7 +15,9 @@ use super::mp4_parse::{
     present_samples, probe_mp4_metadata, read_movie, seconds, start_times, Mp4Metadata,
 };
 use super::pcm::FRAME_BYTES;
+use super::remade_sound::RemadeSound;
 use crate::library::Mark;
+use crate::mf::MediaFoundation;
 use super::{is_mix_track_name, MuxedSample, TempFile, WRITE_BUFFER};
 
 const SHORTEST_CLIP: f64 = 0.25;
@@ -248,8 +250,8 @@ fn write_edit(
         stsd: with_pasp(&video.stsd_box),
         samples,
     }];
-    if let Some((name, pcm)) = remade {
-        tracks.push(writer.encode(&name, pcm)?);
+    if let Some(sound) = remade {
+        tracks.push(writer.encode(sound)?);
     }
     for copy in &copies {
         tracks.push(writer.copy_sound(copy)?);
@@ -326,26 +328,39 @@ impl EditWriter<'_> {
         Ok(ClipTrack::sound(shown_name(track), on, track.timescale, stsd, samples))
     }
 
-    fn encode(&mut self, name: &str, pcm: Vec<u8>) -> Result<ClipTrack, String> {
-        check_cancelled(self.spec)?;
-        let mut samples = Vec::new();
-        let stsd = match encode_aac(&pcm, AAC_BYTES_PER_SEC) {
-            Some((packets, asc)) => {
-                for packet in packets {
-                    check_cancelled(self.spec)?;
-                    samples.push(self.out.add(&packet, AAC_PACKET_FRAMES)?);
-                }
-                build_aac_stsd(&asc)
-            }
-            None => {
+    /// Makes a track and writes it as it comes.
+    fn encode(&mut self, mut sound: RemadeSound) -> Result<ClipTrack, String> {
+        let _mf = MediaFoundation::start().ok();
+        // The encoder needs a whole packet to begin with.
+        let long_enough = sound.len() >= AAC_PACKET_FRAMES as usize;
+        let mut encoder = if long_enough { AacEncoder::new(AAC_BYTES_PER_SEC) } else { None };
+        let name = std::mem::take(&mut sound.name);
+        let (mut samples, mut packets) = (Vec::new(), Vec::new());
+        sound.stretches(|pcm| {
+            check_cancelled(self.spec)?;
+            let Some(encoder) = &mut encoder else {
                 for data in pcm.chunks(PCM_PACKET_BYTES) {
-                    check_cancelled(self.spec)?;
                     samples.push(self.out.add(data, (data.len() / FRAME_BYTES) as u32)?);
                 }
-                build_pcm_sowt_stsd()
+                return Ok(());
+            };
+            encoder.push(pcm, &mut packets);
+            for packet in packets.drain(..) {
+                samples.push(self.out.add(&packet, AAC_PACKET_FRAMES)?);
             }
+            Ok(())
+        })?;
+        let stsd = match &mut encoder {
+            Some(encoder) => {
+                encoder.finish(&mut packets);
+                for packet in packets {
+                    samples.push(self.out.add(&packet, AAC_PACKET_FRAMES)?);
+                }
+                build_aac_stsd(&encoder.config)
+            }
+            None => build_pcm_sowt_stsd(),
         };
-        Ok(ClipTrack::sound(name, true, SOUND_RATE, stsd, samples))
+        Ok(ClipTrack::sound(&name, true, SOUND_RATE, stsd, samples))
     }
 }
 

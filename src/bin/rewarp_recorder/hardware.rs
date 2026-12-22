@@ -71,7 +71,7 @@ fn limit(config: &mut AppConfig, hardware: &HardwareInfo) {
     }
 
     let budget = hardware.pixels_per_sec;
-    if !hardware.has_encoder() {
+    if !hardware.has_encoder() && !config.video.own_choice {
         limit_for_processor(config, budget);
     }
     config.downgrade_to_encode_budget(budget);
@@ -337,6 +337,17 @@ mod tests {
         };
         assert_eq!(replay_budget(&config, (0, 0)), replay_budget(&config, (1920, 1080)));
         assert!(replay_budget(&config, (3840, 2160)) > replay_budget(&config, (0, 0)));
+    }
+
+    #[test]
+    fn a_picked_size_is_recorded_whatever_was_measured() {
+        let none = Codecs { h264: false, hevc: false, ..card().codecs.clone() };
+        for speed in [0, 100_000_000] {
+            let pc = HardwareInfo { codecs: none.clone(), pixels_per_sec: speed, ..card() };
+            let mut chosen = config(Resolution::K4, FrameRate::Fps120, VideoCodec::H264);
+            chosen.video.own_choice = true;
+            assert!(same_stream(&effective_config(&chosen, None, &pc), &chosen));
+        }
     }
 
     #[test]

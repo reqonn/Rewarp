@@ -475,7 +475,6 @@ pub(super) struct ChoiceTile<'a> {
     pub warning: Option<&'a str>,
     pub recommended: bool,
     pub selected: bool,
-    pub enabled: bool,
 }
 
 impl ChoiceTile<'_> {
@@ -483,9 +482,9 @@ impl ChoiceTile<'_> {
 
     /// Text wraps, never cut off. The selected tile is lighter, with a tick.
     pub(super) fn show(&self, ui: &mut Ui, width: f32) -> Response {
-        let sense = if self.enabled { Sense::click() } else { Sense::hover() };
+        let sense = Sense::click();
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, Self::HEIGHT), sense);
-        let hovered = self.enabled && resp.hovered();
+        let hovered = resp.hovered();
         let round = Rounding::same(radius::LG);
         let p = ui.painter();
         p.rect_filled(rect, round, if self.selected { color::GREY_BUTTON } else if hovered { color::HOVER } else { color::RAISED });
@@ -494,7 +493,7 @@ impl ChoiceTile<'_> {
             p.circle_filled(c, 9.0, color::ACCENT_DEFAULT);
             icons::paint(p, c, icons::CHECK, 11.0, color::ON_PRIMARY);
         }
-        let (fg, quiet) = if self.enabled { (color::TEXT, color::TEXT_MUTED) } else { (color::TEXT_DIM, color::TEXT_DIM) };
+        let (fg, quiet) = (color::TEXT, color::TEXT_MUTED);
         let x = rect.left() + space::LG;
         let wrap = rect.width() - space::LG - space::SM;
         let y = rect.top() + space::MD;
@@ -507,11 +506,7 @@ impl ChoiceTile<'_> {
         };
         let note = p.layout(tr_ui(note).to_owned(), text::caption(), note_col, wrap);
         p.galley(Pos2::new(x, rect.bottom() - space::MD - note.size().y), note, note_col);
-        if self.enabled {
-            resp.on_hover_cursor(CursorIcon::PointingHand)
-        } else {
-            resp
-        }
+        resp.on_hover_cursor(CursorIcon::PointingHand)
     }
 }
 

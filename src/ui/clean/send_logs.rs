@@ -18,6 +18,8 @@ pub struct SendLogs {
     note: String,
     sending: Option<Receiver<Result<(), String>>>,
     failed: Option<String>,
+    /// What the report is known by. Read once, being in a file.
+    code: std::sync::OnceLock<String>,
 }
 
 impl SendLogs {
@@ -96,6 +98,13 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now:
                     show_what_is_sent();
                 }
             });
+        });
+        let code = dialog.code.get_or_init(rewarp::report::sender_code);
+        let known_by = format!("{} {code}", tr_ui("Your report code:"));
+        ui.horizontal(|ui| {
+            ui.add_space(16.0 + space::SM);
+            ui.label(RichText::new(known_by).font(text::caption()).color(color::TEXT_MUTED))
+                .on_hover_text(tr_ui("A random code, so we know which report is yours if you ask about it."));
         });
         if let Some(why) = &dialog.failed {
             ui.add_space(space::SM);

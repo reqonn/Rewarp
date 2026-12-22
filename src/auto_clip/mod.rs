@@ -2,7 +2,8 @@
 //! highlights (a kill, a triple kill, an ace...). Only the games' own,
 //! official interfaces are used: League's Live Client Data on
 //! `127.0.0.1:2999` and Valve's Game State Integration, which the game sends
-//! to us. Nothing reads or touches the game's process.
+//! to us. For other games the words in the recorded picture have to do, see
+//! `words`. Nothing reads or touches the game's process.
 //!
 //! Everything here is plain logic with tests; the recorder's `auto_clips`
 //! loop does the waiting and the saving.
@@ -13,10 +14,11 @@ pub mod league;
 pub mod live_client;
 pub mod matches;
 pub mod montage;
+pub mod words;
 
 use crate::config::AutoMoments;
 
-/// A game that can tell us about kills.
+/// A game that tells us about kills itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutoGame {
     League,
@@ -46,6 +48,8 @@ pub enum Highlight {
     Death,
     Kill,
     RoundWin,
+    Goal,
+    Win,
     /// 2 to 5 kills in a row.
     Multi(u8),
     Ace,
@@ -59,6 +63,8 @@ impl Highlight {
             Self::Death => 0,
             Self::Kill => 1,
             Self::RoundWin => 2,
+            Self::Goal => 3,
+            Self::Win => 8,
             Self::Multi(n) if n >= 5 => 7,
             Self::Multi(n) => 1 + n.max(2),
             Self::Ace => 6,
@@ -71,6 +77,8 @@ impl Highlight {
             Self::Death => "death",
             Self::Kill => "kill",
             Self::RoundWin => "round",
+            Self::Goal => "goal",
+            Self::Win => "win",
             Self::Multi(..=2) => "multi2",
             Self::Multi(3) => "multi3",
             Self::Multi(4) => "multi4",
@@ -80,7 +88,7 @@ impl Highlight {
     }
 
     pub fn from_id(id: &str) -> Option<Self> {
-        let all = [Self::Death, Self::Kill, Self::RoundWin, Self::Ace];
+        let all = [Self::Death, Self::Kill, Self::RoundWin, Self::Goal, Self::Win, Self::Ace];
         all.into_iter().chain((2..=5).map(Self::Multi)).find(|what| what.id() == id)
     }
 
@@ -90,6 +98,8 @@ impl Highlight {
             Self::Death => "Death",
             Self::Kill => "Kill",
             Self::RoundWin => "Round won",
+            Self::Goal => "Goal",
+            Self::Win => "Victory",
             Self::Multi(2) => "Double kill",
             Self::Multi(3) => "Triple kill",
             Self::Multi(4) => "Quadra kill",
@@ -100,6 +110,11 @@ impl Highlight {
 
     /// A kill of any kind.
     pub fn is_kill(self) -> bool {
+        matches!(self, Self::Kill | Self::Multi(_) | Self::Ace)
+    }
+
+    /// Good enough for a montage.
+    pub fn is_proud(self) -> bool {
         !matches!(self, Self::Death | Self::RoundWin)
     }
 
@@ -111,6 +126,7 @@ impl Highlight {
             Self::Multi(_) => moments.multikills,
             Self::Kill => moments.kills,
             Self::RoundWin => moments.rounds,
+            Self::Goal | Self::Win => moments.wins,
         }
     }
 }
@@ -211,10 +227,10 @@ mod tests {
 
     #[test]
     fn settings_pick_the_moments() {
-        let none = AutoMoments { kills: false, multikills: false, aces: false, rounds: false, deaths: false };
+        let none = AutoMoments { kills: false, multikills: false, aces: false, rounds: false, wins: false, deaths: false };
         let only_multikills = AutoMoments { multikills: true, ..none.clone() };
         let chosen = |moments: &AutoMoments| -> Vec<Highlight> {
-            let all = [Highlight::Death, Highlight::Kill, Highlight::RoundWin, Highlight::Ace];
+            let all = [Highlight::Death, Highlight::Kill, Highlight::RoundWin, Highlight::Goal, Highlight::Win, Highlight::Ace];
             let all = all.into_iter().chain((2..=5).map(Highlight::Multi));
             all.filter(|what| what.wanted(moments)).collect()
         };
@@ -227,7 +243,7 @@ mod tests {
 
     #[test]
     fn every_moment_is_found_by_its_id() {
-        let all = [Highlight::Death, Highlight::Kill, Highlight::RoundWin, Highlight::Ace];
+        let all = [Highlight::Death, Highlight::Kill, Highlight::RoundWin, Highlight::Goal, Highlight::Win, Highlight::Ace];
         for what in all.into_iter().chain((2..=5).map(Highlight::Multi)) {
             assert_eq!(Highlight::from_id(what.id()), Some(what));
         }

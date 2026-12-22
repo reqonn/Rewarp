@@ -130,6 +130,12 @@ pub(super) fn clips_popout(ctx: &egui::Context, state: &mut RewarpUiState, ancho
                 }
             });
         }
+        ui.add_space(space::XS);
+        let ready = state.snapshot.config.replay.on;
+        let save = Button::accent(tr_ui("Save clip")).icon(icons::TRIM).full_width().enabled(ready);
+        if ui.add(save).clicked() {
+            state.dispatch_ipc(Request::SaveClip, now_secs);
+        }
     });
     if manage {
         state.open_settings(SettingsCategory::Hotkeys, 0);

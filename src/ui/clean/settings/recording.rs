@@ -159,7 +159,7 @@ pub(super) fn resolution_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             let mut picked = false;
             for r in Resolution::ALL.into_iter().rev() {
                 if kit::option(ui, r.label(), res == r) {
-                    set_resolution(state, r);
+                    set_quality(state, r, state.snapshot.config.video.fps);
                     commit(state, now);
                     picked = true;
                 }
@@ -177,20 +177,16 @@ pub(super) fn fps_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     let fps_desc = if on_processor {
         tr_ui("Your processor records, so more can slow down games.")
     } else if over {
-        tr_ui("More than your GPU can keep up with. Rewarp lowers it if needed.")
+        tr_ui("More than your GPU can keep up with. Clips may stutter.")
     } else {
         tr_ui("Higher is smoother, with bigger files.")
     };
     row(ui, "Frame rate", fps_desc, |ui| {
         kit::dropdown(ui, "fps", tr_ui(fps.label()), DD_W, 230.0, |ui| {
             let mut picked = false;
-            let can_120 = state.snapshot.config.can_use_120fps();
-            let why_not = why_no_120(state);
             for f in FrameRate::ALL {
-                if !can_120 && f == FrameRate::Fps120 {
-                    kit::option_disabled(ui, f.label(), why_not);
-                } else if kit::option(ui, f.label(), fps == f) {
-                    set_fps(state, f);
+                if kit::option(ui, f.label(), fps == f) {
+                    set_quality(state, state.snapshot.config.video.resolution, f);
                     commit(state, now);
                     picked = true;
                 }
@@ -198,12 +194,6 @@ pub(super) fn fps_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             picked
         });
     });
-}
-
-/// Why 120 fps cannot be chosen. Another codec only helps if there is one.
-fn why_no_120(state: &RewarpUiState) -> &'static str {
-    let hw = &state.snapshot.hardware;
-    if hw.codecs.hevc || hw.codecs.av1 { "Needs HEVC or AV1" } else { "Too much for this PC" }
 }
 
 /// Preset tiles (resolution + frame rate).
@@ -223,25 +213,22 @@ pub(super) fn quality_tiles(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             let (res, fps) = q.parts();
             let cfg = &state.snapshot.config;
             let selected = cfg.video.resolution == res && cfg.video.fps == fps;
-            let enabled = fps != FrameRate::Fps120 || cfg.can_use_120fps();
+            let fits = fits(q) && (fps != FrameRate::Fps120 || cfg.can_use_120fps());
             let (title, detail) = q.title();
             let tile = kit::ChoiceTile {
                 title,
                 detail,
                 subtitle: q.subtitle(),
-                warning: match (enabled, fits(q)) {
-                    (false, _) => Some(why_no_120(state)),
-                    (_, false) if !state.snapshot.hardware.has_encoder() => Some("Too much for this PC"),
-                    (_, false) => Some("Heavy for this GPU"),
-                    _ => None,
+                warning: match fits {
+                    true => None,
+                    false if state.snapshot.hardware.has_encoder() => Some("Heavy for this GPU"),
+                    false => Some("Heavy for this PC"),
                 },
                 recommended: q == recommended,
                 selected,
-                enabled,
             };
             if tile.show(ui, w).clicked() && !selected {
-                state.snapshot.config.video.resolution = res;
-                state.snapshot.config.video.fps = fps;
+                set_quality(state, res, fps);
                 commit(state, now);
             }
         }
@@ -249,38 +236,10 @@ pub(super) fn quality_tiles(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     }
 }
 
-/// Sets the resolution and, if the mode no longer fits the encoder budget,
-/// lowers the frame rate.
-fn set_resolution(state: &mut RewarpUiState, res: Resolution) {
-    let budget = state.snapshot.hardware.pixels_per_sec;
-    let cfg = &mut state.snapshot.config;
-    cfg.video.resolution = res;
-    if budget > 0 && !cfg.fits_encode_budget(budget) {
-        let pick = [FrameRate::Fps120, FrameRate::Fps60, FrameRate::Fps30]
-            .into_iter()
-            .filter(|f| *f != FrameRate::Fps120 || cfg.can_use_120fps())
-            .find(|f| {
-                let mut probe = cfg.clone();
-                probe.video.fps = *f;
-                probe.fits_encode_budget(budget)
-            });
-        cfg.video.fps = pick.unwrap_or(FrameRate::Fps30);
-    }
-}
-
-/// Sets the frame rate and, if needed, lowers the resolution to fit.
-fn set_fps(state: &mut RewarpUiState, fps: FrameRate) {
-    let budget = state.snapshot.hardware.pixels_per_sec;
-    let cfg = &mut state.snapshot.config;
-    cfg.video.fps = fps;
-    if budget > 0 && !cfg.fits_encode_budget(budget) {
-        let pick = [Resolution::P1440, Resolution::P1080, Resolution::P720].into_iter().find(|r| {
-            let mut probe = cfg.clone();
-            probe.video.resolution = *r;
-            probe.fits_encode_budget(budget)
-        });
-        cfg.video.resolution = pick.unwrap_or(Resolution::P720);
-    }
+/// What people pick is what they get; the page only warns.
+fn set_quality(state: &mut RewarpUiState, resolution: Resolution, fps: FrameRate) {
+    let video = &mut state.snapshot.config.video;
+    (video.resolution, video.fps, video.own_choice) = (resolution, fps, true);
 }
 
 // ---------------------------------------------------------------------------

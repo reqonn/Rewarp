@@ -20,6 +20,7 @@ mod mp4_mux;
 mod mp4_parse;
 pub(crate) mod mp4_stream;
 mod pcm;
+mod remade_sound;
 mod sound;
 #[cfg(test)]
 mod tests;

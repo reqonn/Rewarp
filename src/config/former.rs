@@ -131,9 +131,9 @@ mod tests {
     }
 
     /// Settings there never was an old key for.
-    const NEW: [&str; 5] = [
+    const NEW: [&str; 8] = [
         "games.auto.keep", "games.auto.moments.aces", "games.auto.moments.kills", "games.auto.moments.multikills",
-        "games.auto.moments.rounds",
+        "games.auto.moments.rounds", "games.auto.moments.wins", "games.auto.words", "video.own_choice",
     ];
 
     /// Every place exists, and every other setting is reached by some old key.

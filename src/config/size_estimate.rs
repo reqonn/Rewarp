@@ -9,7 +9,7 @@ const BYTES_PER_MB: u64 = 1024 * 1024;
 const SPARE_MB: u64 = 16;
 const SMALLEST_RING_MB: u64 = 48;
 /// The ring may always grow to this, also when the PC's memory is unknown.
-const CEILING_FLOOR_MB: u64 = 4096;
+const CEILING_FLOOR_MB: u64 = 1024;
 
 impl AppConfig {
     /// Seconds in one clip, including those after the key press.
@@ -43,7 +43,8 @@ impl AppConfig {
 
     /// Quality mode can go far above its average in busy scenes, hence the
     /// larger reserve. The need beats the ceiling: with less than that the
-    /// clip would come out too short.
+    /// clip would come out too short. Only where it would choke the whole PC
+    /// is a shorter clip better.
     fn ring_budget_mb(&self, source: (u32, u32), ram_bytes: u64) -> u64 {
         let reserve_percent = match self.video.rate_control {
             RateControl::Cqp => 300,
@@ -52,7 +53,7 @@ impl AppConfig {
         let clip = u64::from(self.clip_mb(source));
         let wish = clip * reserve_percent / 100 + self.sound_mb() + SPARE_MB;
         wish.min(ring_ceiling_mb(ram_bytes))
-            .max(self.needed_mb(source))
+            .max(self.needed_mb(source).min(most_mb(ram_bytes)))
             .max(SMALLEST_RING_MB)
     }
 
@@ -84,9 +85,14 @@ impl AppConfig {
     }
 }
 
-/// Half of the PC's memory, so the game keeps the other half.
+/// Half of the PC's memory, for lengths that need so much. 0 is unknown.
+fn most_mb(ram_bytes: u64) -> u64 {
+    if ram_bytes == 0 { u64::MAX } else { ram_bytes / BYTES_PER_MB / 2 }
+}
+
+/// A quarter of the PC's memory at most; the rest is for the game.
 fn ring_ceiling_mb(ram_bytes: u64) -> u64 {
-    (ram_bytes / BYTES_PER_MB / 2).max(CEILING_FLOOR_MB)
+    (ram_bytes / BYTES_PER_MB / 4).max(CEILING_FLOOR_MB)
 }
 
 /// Bigger pictures compress better, so this grows slower than the pixels.
@@ -213,7 +219,7 @@ mod tests {
             c.replay.length = ClipLength::Custom(1800);
         });
         assert_eq!(cfg.replay_ram_estimate_mb(), 7441);
-        for (gb, ring) in [(32, 9128), (16, 8192), (8, 7441), (0, 7441)] {
+        for (gb, ring) in [(32, 8192), (16, 7441), (8, 4096), (0, 7441)] {
             assert_eq!(cfg.ring_budget_mb(FULL_HD, gb * GB), ring);
         }
     }

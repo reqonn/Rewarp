@@ -115,15 +115,128 @@ pub(super) struct TrackSpec {
 
 /// Every track of a clip by name, decoded up to `secs`.
 pub fn decode_audio_tracks_for_export(path: &Path, secs: f32) -> Vec<(String, Vec<u8>)> {
-    decode_audio_between(path, 0.0, f64::from(secs) + 1.0)
-}
-
-/// Every track of a clip by name, from one moment to another.
-pub fn decode_audio_between(path: &Path, from: f64, to: f64) -> Vec<(String, Vec<u8>)> {
     let cancel = AtomicBool::new(false);
     let specs = probe_audio_track_specs(path, &cancel);
-    let tracks = decode_audio_tracks(path, &specs, Span { from, to }, false, &cancel);
+    let span = Span { from: 0.0, to: f64::from(secs) + 1.0 };
+    let tracks = decode_audio_tracks(path, &specs, span, false, &cancel);
     tracks.into_iter().map(|t| (t.info.label, t.pcm)).collect()
+}
+
+/// One track of a clip, decoded bit by bit as it is asked for, so that hours of
+/// sound never sit in memory. Stays on the thread that opened it.
+pub struct TrackSound {
+    pub label: String,
+    reader: IMFSourceReader,
+    stream: u32,
+    /// The sample `rest` begins with.
+    at: usize,
+    /// Decoded, but not asked for yet.
+    rest: Vec<u8>,
+    /// After a jump the next sound says where it belongs.
+    jumped: bool,
+    ended: bool,
+    /// Last, so it goes after the reader.
+    _mf: MediaFoundation,
+}
+
+impl TrackSound {
+    /// The tracks of a clip without the mix. One that cannot be read is left out.
+    pub fn open_all(path: &Path) -> Vec<Self> {
+        let specs = probe_audio_track_specs(path, &AtomicBool::new(false));
+        specs.into_iter().filter_map(|spec| Self::open(path, spec)).collect()
+    }
+
+    fn open(path: &Path, spec: TrackSpec) -> Option<Self> {
+        let mf = MediaFoundation::start().ok()?;
+        let reader = open_reader(path, None).ok()?;
+        choose_pcm(&reader, spec.stream).ok()?;
+        Some(Self {
+            label: spec.label,
+            reader,
+            stream: spec.stream,
+            at: 0,
+            rest: Vec::new(),
+            jumped: false,
+            ended: false,
+            _mf: mf,
+        })
+    }
+
+    /// Whether there is any sound from this sample on, or shortly before it.
+    pub fn has_sound(&mut self, from: usize) -> bool {
+        self.go_to(from);
+        while self.rest.is_empty() && self.more() {}
+        !self.rest.is_empty()
+    }
+
+    /// Fills `out` with the sound from sample `from` on, silence where there is
+    /// none. Quick as long as each read begins where the last one ended.
+    pub fn read(&mut self, from: usize, out: &mut [u8]) {
+        out.fill(0);
+        self.go_to(from);
+        let until = from + out.len() / FRAME;
+        while self.at + self.rest.len() / FRAME < until && self.more() {
+            // What lies before is not needed any more.
+            self.drop_before(from);
+        }
+        self.drop_before(from);
+        let Some(skip) = self.at.checked_sub(from).map(|gap| gap * FRAME).filter(|gap| *gap < out.len()) else { return };
+        let len = self.rest.len().min(out.len() - skip) / FRAME * FRAME;
+        out[skip..skip + len].copy_from_slice(&self.rest[..len]);
+        self.at += len / FRAME;
+        self.rest.drain(..len);
+    }
+
+    fn drop_before(&mut self, from: usize) {
+        let old = from.saturating_sub(self.at).saturating_mul(FRAME).min(self.rest.len() / FRAME * FRAME);
+        self.rest.drain(..old);
+        self.at += old / FRAME;
+    }
+
+    /// Jumps if the place lies behind, or too far ahead to just decode up to it.
+    fn go_to(&mut self, from: usize) {
+        const WORTH_A_JUMP: usize = 20 * 48_000;
+        // The decoder needs a moment to settle after a jump.
+        const SETTLE: usize = 48_000;
+        let near = self.at + self.rest.len() / FRAME + WORTH_A_JUMP;
+        if (self.at..=near).contains(&from) {
+            return;
+        }
+        let to = from.saturating_sub(SETTLE);
+        if seek(&self.reader, (to as f64 / FRAMES_PER_SEC * 1e7) as i64).is_ok() {
+            (self.at, self.jumped, self.ended) = (to, true, false);
+            self.rest.clear();
+        }
+    }
+
+    /// Decodes a little more. False at the end.
+    fn more(&mut self) -> bool {
+        while !self.ended {
+            let (mut flags, mut at, mut sample) = (0, 0, None);
+            // SAFETY: a plain call with room for its answers.
+            let read = unsafe { self.reader.ReadSample(self.stream, 0, None, Some(&mut flags), Some(&mut at), Some(&mut sample)) };
+            if read.is_err() || flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                self.ended = true;
+                break;
+            }
+            // SAFETY: read between locking and unlocking, up to the given length.
+            unsafe {
+                let Some(Ok(buffer)) = sample.map(|s| s.ConvertToContiguousBuffer()) else { continue };
+                if std::mem::take(&mut self.jumped) {
+                    self.at = byte_at(at as f64 / 1e7) / FRAME;
+                }
+                let (mut data, mut len) = (std::ptr::null_mut(), 0);
+                if buffer.Lock(&mut data, None, Some(&mut len)).is_ok() {
+                    if !data.is_null() {
+                        self.rest.extend_from_slice(std::slice::from_raw_parts(data, len as usize));
+                    }
+                    let _ = buffer.Unlock();
+                }
+            }
+            return true;
+        }
+        false
+    }
 }
 
 /// The tracks to play. A clip with several has their mix as the first one,

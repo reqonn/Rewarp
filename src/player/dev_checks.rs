@@ -578,3 +578,38 @@ mod quick_toggles {
         }
     }
 }
+
+/// Goes through a clip the way automatic clips do and prints what they would
+/// find: `REWARP_CLIP=<mp4> cargo test --lib words_on_screen -- --ignored --nocapture`
+#[test]
+#[ignore = "needs REWARP_CLIP"]
+fn words_on_screen() {
+    use crate::auto_clip::words::{moment_in, WordWatch, PARTS, WHOLE};
+    use crate::screen_text::{Grey, TextReader};
+    let clip = std::env::var("REWARP_CLIP").unwrap();
+    let reader = TextReader::new().expect("no text recognition");
+    let mut r = VideoReader::open(Path::new(&clip)).expect("open");
+    let pool = FrameBufferPool::default();
+    let cancel = AtomicBool::new(false);
+    let (mut watch, mut at, mut looks, mut took) = (WordWatch::default(), 0.0_f32, 0, Duration::ZERO);
+    while let Ok(Some((pts, image))) = r.read_next_frame_paced(&pool, at, Duration::from_secs(5), &cancel) {
+        let [w, h] = image.size;
+        let [x0, y0, x1, y1] = WHOLE.in_pixels(w as u32, h as u32).map(|n| n as usize);
+        let bgra = (y0..y1).flat_map(|y| &image.pixels[y * w + x0..y * w + x1]).flat_map(|p| [p.b(), p.g(), p.r(), 0]).collect();
+        let frame = crate::screenshot::RawFrame { width: (x1 - x0) as u32, height: (y1 - y0) as u32, bgra };
+        let start = Instant::now();
+        looks += 1;
+        let parts = if looks % 2 == 0 { &PARTS[..] } else { &PARTS[..1] };
+        let read = |(part, height): &(_, u32)| reader.read(&Grey::of(&frame, WHOLE, *part, *height).unwrap()).unwrap();
+        let lines: Vec<String> = parts.iter().flat_map(read).collect();
+        took += start.elapsed();
+        for line in lines.iter().filter(|line| moment_in(line).is_some()) {
+            println!("{pts:6.1} said {line:?}");
+        }
+        for what in watch.update(lines.iter().map(String::as_str), (pts * 1000.0) as u64) {
+            println!("{pts:6.1} MOMENT {what:?}");
+        }
+        at = pts + 0.6;
+    }
+    println!("LOOKS {looks}: {:.1} ms each", took.as_secs_f64() * 1000.0 / f64::from(looks.max(1)));
+}

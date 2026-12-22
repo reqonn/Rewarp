@@ -10,7 +10,9 @@ use std::sync::mpsc::Sender;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ExtendedColorType, ImageEncoder};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
+use crate::screen_text::Area;
 use windows::Win32::Graphics::Direct3D11::{
+    D3D11_BOX,
     ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_CPU_ACCESS_READ,
     D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_FLAG_DO_NOT_WAIT, D3D11_MAP_READ, D3D11_TEXTURE2D_DESC,
     D3D11_USAGE_STAGING,
@@ -59,7 +61,7 @@ pub enum ReadbackPoll {
     Done,
 }
 
-/// Starts copying `src` to memory the processor can read. `None` when the
+/// Starts copying `src`, or a part of it, to memory the processor can read. `None` when the
 /// picture is not plain 8-bit BGRA (HDR) or the copy cannot be made.
 ///
 /// # Safety
@@ -69,6 +71,7 @@ pub unsafe fn begin_readback(
     device: &ID3D11Device,
     context: &ID3D11DeviceContext,
     src: &ID3D11Texture2D,
+    part: Option<Area>,
     tx: FrameSender,
 ) -> Option<GpuReadback> {
     let mut desc = D3D11_TEXTURE2D_DESC::default();
@@ -81,9 +84,16 @@ pub unsafe fn begin_readback(
     if !readable {
         return None;
     }
+    let [left, top, right, bottom] =
+        part.map_or([0, 0, desc.Width, desc.Height], |part| part.in_pixels(desc.Width, desc.Height));
+    let (width, height) = (right.saturating_sub(left), bottom.saturating_sub(top));
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let area = D3D11_BOX { left, top, front: 0, right, bottom, back: 1 };
     let copy = D3D11_TEXTURE2D_DESC {
-        Width: desc.Width,
-        Height: desc.Height,
+        Width: width,
+        Height: height,
         MipLevels: 1,
         ArraySize: 1,
         Format: desc.Format,
@@ -95,14 +105,14 @@ pub unsafe fn begin_readback(
     };
     let mut staging = None;
     // SAFETY: the caller vouches for device, context and source; both textures
-    // have the same size and format, which the copy requires.
+    // have the same format, and the area fits into both.
     unsafe {
         device.CreateTexture2D(&copy, None, Some(&mut staging)).ok()?;
         let staging = staging?;
-        context.CopySubresourceRegion(&staging, 0, 0, 0, 0, src, 0, None);
+        context.CopySubresourceRegion(&staging, 0, 0, 0, 0, src, 0, Some(&area));
         // Without this the copy may sit in the queue while the screen is still.
         context.Flush();
-        Some(GpuReadback { staging, width: desc.Width, height: desc.Height, polls: 0, tx })
+        Some(GpuReadback { staging, width, height, polls: 0, tx })
     }
 }
 

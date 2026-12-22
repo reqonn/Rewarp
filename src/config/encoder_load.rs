@@ -25,9 +25,12 @@ impl AppConfig {
         fits_encode_budget(pixel_rate(self.video.resolution, self.video.fps), budget_pixels_per_sec)
     }
 
-    /// Lowers resolution and frame rate until the card keeps up. Returns
-    /// whether anything changed.
+    /// Lowers resolution and frame rate until the card keeps up, unless the
+    /// user picked them. Returns whether anything changed.
     pub fn downgrade_to_encode_budget(&mut self, budget_pixels_per_sec: u64) -> bool {
+        if self.video.own_choice {
+            return false;
+        }
         let before = (self.video.resolution, self.video.fps);
         if budget_pixels_per_sec != 0 {
             self.avoid_untested_h264_at_120();
@@ -39,7 +42,7 @@ impl AppConfig {
         before != (self.video.resolution, self.video.fps)
     }
 
-    /// Whether 120 fps can be chosen with the current codec.
+    /// Whether 120 fps are known to work with the current codec.
     pub fn can_use_120fps(&self) -> bool {
         self.video.codec != VideoCodec::H264 || self.speed.h264_at_120
     }
@@ -134,6 +137,14 @@ mod tests {
             lowered(H264, false, from, 280_000_000),
             ((P1080, Fps60), true)
         );
+    }
+
+    #[test]
+    fn what_the_user_picked_stays() {
+        let mut cfg = AppConfig::default();
+        (cfg.video.resolution, cfg.video.fps, cfg.video.own_choice) = (K4, Fps120, true);
+        assert!(!cfg.downgrade_to_encode_budget(1_000_000));
+        assert_eq!((cfg.video.resolution, cfg.video.fps), (K4, Fps120));
     }
 
     #[test]

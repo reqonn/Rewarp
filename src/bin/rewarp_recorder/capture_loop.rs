@@ -305,6 +305,11 @@ impl Capture {
                 pipeline.request_screenshot(tx);
             }
         }
+        if WORDS_REQUESTED.swap(false, Ordering::AcqRel) {
+            if let Some(tx) = WORDS_PENDING.try_lock().ok().and_then(|mut s| s.take()) {
+                pipeline.request_part(tx, Some(rewarp::auto_clip::words::WHOLE));
+            }
+        }
         let packets = pipeline.capture_and_encode_frame();
         if !packets.is_empty() {
             self.last_video = Instant::now();

@@ -3,10 +3,12 @@
 use std::path::Path;
 
 use super::aac::silent_aac_packet;
-use super::edit::{check_cancelled, ClipEditSpec};
+use super::edit::ClipEditSpec;
+use super::mp4_boxes::SOUND_RATE;
 use super::mp4_parse::{boxes, present_samples, seconds, start_times, ParsedTrack};
-use super::pcm::{apply_volume, mix_layers, silence, take_pieces};
+use super::remade_sound::{Layer, RemadeSound};
 use super::{is_mix_track_name, MuxedSample, MIX_TRACK_NAME};
+use crate::player::TrackSound;
 
 const UNNAMED_SOUND: &str = "Rewarp Audio";
 const NO_SOUND: &str = "The clip's audio could not be read, so nothing was saved.";
@@ -97,71 +99,41 @@ impl<'a> SoundPlan<'a> {
         Ok(copies)
     }
 
-    /// Name and sound of the track that has to be made again, if any.
-    pub fn remake(
-        &self,
-        src: &Path,
-        pieces: &[(f64, f64)],
-    ) -> Result<Option<(String, Vec<u8>)>, String> {
+    /// The track that has to be made again, if any. Its sound is read while it is written.
+    pub fn remake(&self, src: &Path, pieces: &[(f64, f64)]) -> Result<Option<RemadeSound>, String> {
         let name = match self.mix {
             Some(_) if self.mix_changes() && !self.all_muted() => MIX_TRACK_NAME,
             None if self.only_track_changes() => shown_name(self.separate[0]),
             _ => return Ok(None),
         };
-        check_cancelled(self.spec)?;
-        let end = pieces.last().map_or(0.0, |(_, to)| *to);
-        // A piece of a long recording: the hours before it stay out of memory.
-        // A second more, for the decoder to settle.
-        let skipped = pieces.first().map_or(0.0, |(from, _)| (from - 1.0).floor());
-        let skipped = if skipped >= 60.0 { skipped } else { 0.0 };
-        let pieces: Vec<_> = pieces.iter().map(|(a, b)| (a - skipped, b - skipped)).collect();
-        let decoded = crate::player::decode_audio_between(src, skipped, end + 1.0);
-        if decoded.iter().all(|(_, pcm)| pcm.is_empty()) {
+        let mut sounds = TrackSound::open_all(src);
+        let begin = pieces.first().map_or(0.0, |(from, _)| *from);
+        let begin = (begin * f64::from(SOUND_RATE)) as usize;
+        // Not just `any`: each one has to be at its place.
+        if sounds.iter_mut().filter_map(|sound| sound.has_sound(begin).then_some(())).count() == 0 {
             return Err(NO_SOUND.into());
         }
-        let mut layers = Vec::new();
-        for (index, mut pcm) in self.match_tracks(decoded)? {
-            check_cancelled(self.spec)?;
+        let layers = self.match_tracks(sounds)?.into_iter().filter_map(|(index, sound)| {
             let volume = self.volume(index);
-            if self.is_muted(index) || volume == 0.0 {
-                continue;
-            }
-            for (from, to) in self.muted_parts(index) {
-                silence(&mut pcm, (from - skipped).max(0.0), (to - skipped).max(0.0));
-            }
-            layers.push((take_pieces(&pcm, &pieces), volume));
-        }
-        Ok(Some((name.to_string(), self.mixed(layers, &pieces))))
+            // Every track may be turned off; then the new one is silent.
+            let heard = !self.is_muted(index) && volume > 0.0;
+            heard.then(|| Layer::new(sound, volume, &self.muted_parts(index)))
+        });
+        Ok(Some(RemadeSound::new(name.to_string(), layers.collect(), pieces)))
     }
 
-    fn mixed(&self, mut layers: Vec<(Vec<u8>, f64)>, pieces: &[(f64, f64)]) -> Vec<u8> {
-        match layers.as_mut_slice() {
-            // Every track is turned off: silence as long as the clip.
-            [] => take_pieces(&[], pieces),
-            [(pcm, volume)] if *volume <= 1.0 => {
-                // One quiet layer cannot clip, so it needs no second copy in memory.
-                apply_volume(pcm, *volume);
-                std::mem::take(pcm)
-            }
-            _ => mix_layers(&layers),
-        }
-    }
-
-    /// Finds out which track each decoded sound belongs to. The decoder may leave out a
-    /// track it cannot read; going by position alone could then bring back a muted one.
-    fn match_tracks(
-        &self,
-        decoded: Vec<(String, Vec<u8>)>,
-    ) -> Result<Vec<(usize, Vec<u8>)>, String> {
-        if decoded.len() == self.separate.len() {
-            return Ok(decoded.into_iter().map(|(_, pcm)| pcm).enumerate().collect());
+    /// Finds out which track each sound belongs to. A track that cannot be read is left
+    /// out; going by position alone could then bring back a muted one.
+    fn match_tracks(&self, sounds: Vec<TrackSound>) -> Result<Vec<(usize, TrackSound)>, String> {
+        if sounds.len() == self.separate.len() {
+            return Ok(sounds.into_iter().enumerate().collect());
         }
         let index_of = |name: &str| {
             let mut same =
                 (0..self.separate.len()).filter(|i| self.separate[*i].handler_name == name);
             same.next().filter(|_| same.next().is_none())
         };
-        decoded.into_iter().map(|(name, pcm)| Ok((index_of(&name).ok_or(NO_SOUND)?, pcm))).collect()
+        sounds.into_iter().map(|sound| Ok((index_of(&sound.label).ok_or(NO_SOUND)?, sound))).collect()
     }
 }
 

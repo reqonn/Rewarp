@@ -1,4 +1,4 @@
-//! Uncompressed sound: lining packets up with the picture, cutting, muting and mixing.
+//! Uncompressed sound: lining packets up with the picture.
 //! Always 48 000 Hz, stereo, signed 16 bit.
 
 use std::borrow::Cow;
@@ -110,66 +110,6 @@ impl<'a> TimelineTrack<'a> {
     }
 }
 
-/// Zeroes the sound between two times in seconds.
-pub(super) fn silence(pcm: &mut [u8], from: f64, to: f64) {
-    let rate = f64::from(SOUND_RATE);
-    let len = pcm.len();
-    // Converting to `usize` cuts negative and huge numbers to the possible range.
-    let begin = ((from * rate).floor() as usize).saturating_mul(FRAME_BYTES).min(len);
-    let end = ((to * rate).ceil() as usize).saturating_mul(FRAME_BYTES).min(len);
-    if begin < end {
-        pcm[begin..end].fill(0);
-    }
-}
-
-/// Joins the given pieces (in seconds). Where the sound is too short, silence keeps the
-/// pieces behind it in their place. Lengths follow the running total, so rounding never
-/// adds up.
-pub(super) fn take_pieces(pcm: &[u8], pieces: &[(f64, f64)]) -> Vec<u8> {
-    let rate = f64::from(SOUND_RATE);
-    let mut out = Vec::new();
-    let mut total = 0.0;
-    for (from, to) in pieces {
-        total += to - from;
-        let end = (total * rate).round() as usize * FRAME_BYTES;
-        let missing = end.saturating_sub(out.len());
-        let begin = ((from * rate).round() as usize).saturating_mul(FRAME_BYTES).min(pcm.len());
-        let sound = &pcm[begin..];
-        out.extend(&sound[..missing.min(sound.len())]);
-        out.resize(end, 0);
-    }
-    out
-}
-
-pub(super) fn apply_volume(pcm: &mut [u8], volume: f64) {
-    for bytes in pcm.as_chunks_mut::<2>().0 {
-        let sample = f64::from(i16::from_le_bytes(*bytes));
-        let louder = (sample * volume).round() as i16; // the conversion stops at the limits
-        *bytes = louder.to_le_bytes();
-    }
-}
-
-/// Adds the layers, each with its volume. The result is as long as the longest one. If it
-/// would clip, all of it becomes quieter.
-pub(super) fn mix_layers(layers: &[(Vec<u8>, f64)]) -> Vec<u8> {
-    let longest = layers.iter().map(|(pcm, _)| pcm.len()).max().unwrap_or(0);
-    let samples = longest / FRAME_BYTES * 2;
-    // Summed twice instead of storing the sums, which would take as much memory as two layers.
-    let sum =
-        |i: usize| -> f64 { layers.iter().map(|(pcm, volume)| sample(pcm, i) * volume).sum() };
-    let loudest = (0..samples).map(|i| sum(i).abs()).fold(0.0, f64::max);
-    let limit = f64::from(i16::MAX);
-    let scale = if loudest > limit { limit / loudest } else { 1.0 };
-    (0..samples).flat_map(|i| ((sum(i) * scale).round() as i16).to_le_bytes()).collect()
-}
-
-fn sample(pcm: &[u8], index: usize) -> f64 {
-    match pcm.get(index * 2..index * 2 + 2) {
-        Some(bytes) => f64::from(i16::from_le_bytes([bytes[0], bytes[1]])),
-        None => 0.0,
-    }
-}
-
 #[cfg(test)]
 mod unit {
     use super::*;
@@ -244,38 +184,5 @@ mod unit {
         for start in [i64::MIN, 0, i64::MAX] {
             line(&packets, start, 100, 50);
         }
-    }
-
-    fn pcm(samples: &[i16]) -> Vec<u8> {
-        samples.iter().flat_map(|s| s.to_le_bytes()).collect()
-    }
-
-    #[test]
-    fn mixing_adds_and_never_clips() {
-        assert!(mix_layers(&[]).is_empty());
-        let mixed = mix_layers(&[(pcm(&[100, -100, 5, 5]), 1.0), (pcm(&[50, 50]), 2.0)]);
-        assert_eq!(mixed, pcm(&[200, 0, 5, 5]));
-        let loud = mix_layers(&[(pcm(&[30_000, 300]), 1.0), (pcm(&[30_000, 300]), 1.0)]);
-        assert_eq!(loud, pcm(&[32_767, 328]));
-        // Half a frame at the end is dropped.
-        assert_eq!(mix_layers(&[(pcm(&[1, 2, 3]), 1.0)]), pcm(&[1, 2]));
-    }
-
-    #[test]
-    fn pieces_keep_their_place_when_sound_is_short() {
-        let second = vec![1; SOUND_RATE as usize * FRAME_BYTES];
-        let out = take_pieces(&second, &[(0.5, 1.5), (0.25, 0.5)]);
-        assert_eq!(out.len(), 60_000 * FRAME_BYTES);
-        assert_eq!(count(&out, 0), (24_000 * FRAME_BYTES, 24_000 * FRAME_BYTES));
-    }
-
-    #[test]
-    fn silence_stays_inside_the_sound() {
-        let mut sound = vec![1; 100 * FRAME_BYTES];
-        silence(&mut sound, 50.0 / 48_000.0, 1e30);
-        assert_eq!(count(&sound, 1), (0, 50 * FRAME_BYTES));
-        silence(&mut sound, -5.0, 10.0 / 48_000.0);
-        assert_eq!(count(&sound, 1).1, 40 * FRAME_BYTES);
-        silence(&mut sound, 7.0, 3.0);
     }
 }
