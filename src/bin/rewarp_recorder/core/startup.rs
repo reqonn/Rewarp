@@ -27,7 +27,7 @@ impl DaemonCore {
         let mut hardware = detect_hardware();
         // A measurement is only worth something for the card it was made on.
         if config.speed.pixels_per_sec > 0 && config.speed.measured_on == hardware.measured_as() {
-            hardware.encode_budget_pixels_per_sec = config.speed.pixels_per_sec;
+            hardware.pixels_per_sec = config.speed.pixels_per_sec;
         }
         sanitize_config_for_hardware(&mut config, &hardware);
         log::info("hardware", &describe(&hardware, &config));
@@ -56,14 +56,20 @@ impl DaemonCore {
     /// A state for tests, with everything in `dir`.
     #[cfg(test)]
     pub(crate) fn for_tests(dir: &Path) -> Self {
-        let config = AppConfig { library: rewarp::config::LibrarySettings { folder: dir.join("clips").to_string_lossy().into_owned(), ..Default::default() }, app: rewarp::config::AppSettings { sounds: false, ..Default::default() }, replay: rewarp::config::ReplaySettings { follow_games: true, countdown_secs: 0, ..Default::default() }, ..AppConfig::default() };
+        let config = AppConfig {
+            library: rewarp::config::LibrarySettings {
+                folder: dir.join("clips").to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+            app: rewarp::config::AppSettings { sounds: false, ..Default::default() },
+            replay: rewarp::config::ReplaySettings { follow_games: true, countdown_secs: 0, ..Default::default() },
+            ..AppConfig::default()
+        };
         // Tests make no noise.
         set_sounds(&config);
         let hardware = HardwareInfo {
-            gpu_name: "Test card".into(),
-            vendor_id: 0x10DE,
-            supports_h264: true,
-            supports_hevc: true,
+            gpu: rewarp::capture::Gpu { name: "Test card".into(), vendor: 0x10DE, ..Default::default() },
+            codecs: rewarp::capture::Codecs { h264: true, hevc: true, ..Default::default() },
             ..HardwareInfo::default()
         };
         let library = ClipLibrary::open(Path::new(":memory:")).unwrap();
@@ -88,11 +94,11 @@ fn describe(hardware: &HardwareInfo, config: &AppConfig) -> String {
     let yes_no = |able: bool| if able { "yes" } else { "no" };
     format!(
         "{} ({} MB), video encoders: H.264 {}, HEVC {}, AV1 {}; capture {} at {} fps, {}",
-        hardware.gpu_name,
-        hardware.vram_mb,
-        yes_no(hardware.supports_h264),
-        yes_no(hardware.supports_hevc),
-        yes_no(hardware.supports_av1),
+        hardware.gpu.name,
+        hardware.gpu.vram_mb,
+        yes_no(hardware.codecs.h264),
+        yes_no(hardware.codecs.hevc),
+        yes_no(hardware.codecs.av1),
         config.video.resolution.label(),
         config.video.fps.as_u32(),
         config.video.codec.short_name(),

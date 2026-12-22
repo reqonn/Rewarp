@@ -10,7 +10,7 @@ use super::sound::{Sound, SoundFormat};
 use super::video_nals::ParamSets;
 use super::{flush_to_disk, save_new_file, TempFile, WRITE_BUFFER};
 use crate::config::VideoCodec;
-use crate::ring_buffer::EncodedPacket;
+use crate::ring_buffer::{EncodedPacket, StreamFormat};
 
 /// One tick is 0.1 ms: this many nanoseconds, or this many units of 100 ns.
 const TICK_NS: u64 = 100_000;
@@ -21,16 +21,14 @@ const CLUSTER_TICKS: u64 = 20_000;
 const UNKNOWN_SIZE: [u8; 8] = [0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
 const AAC_PACKET_NS: u64 = 21_333_333;
 
-pub(super) fn mux_packets_to_mkv(
+pub(super) fn save_mkv(
     path: &Path,
     packets: &[EncodedPacket],
-    width: u32,
-    height: u32,
-    fps: u32,
-    codec: VideoCodec,
+    format: StreamFormat,
     separate_audio_tracks: bool,
 ) -> Result<(), String> {
     save_new_file(path, "mkv.tmp", |temp| {
+        let StreamFormat { width, height, fps, codec } = format;
         let video = VideoSpan::of(packets)?;
         let file = File::create(temp).map_err(|e| format!("create mkv: {e}"))?;
 

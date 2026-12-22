@@ -94,7 +94,11 @@ mod tests {
         from: (Resolution, FrameRate),
         budget: u64,
     ) -> ((Resolution, FrameRate), bool) {
-        let mut cfg = AppConfig { video: crate::config::VideoSettings { codec, resolution: from.0, fps: from.1, ..Default::default() }, speed: crate::config::EncoderSpeed { h264_at_120: ok, ..Default::default() }, ..Default::default() };
+        let mut cfg = AppConfig {
+            video: crate::config::VideoSettings { codec, resolution: from.0, fps: from.1, ..Default::default() },
+            speed: crate::config::EncoderSpeed { h264_at_120: ok, ..Default::default() },
+            ..Default::default()
+        };
         let changed = cfg.downgrade_to_encode_budget(budget);
         assert_eq!(cfg.video.codec, codec);
         ((cfg.video.resolution, cfg.video.fps), changed)

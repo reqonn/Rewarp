@@ -176,7 +176,14 @@ mod tests {
     use super::*;
 
     fn clip(width: u32, height: u32, fps: u32, secs: f32, mbps: f64) -> CompressSource {
-        CompressSource { width, height, fps, secs, full_secs: secs, bytes: (mbps * 125_000.0 * f64::from(secs)) as u64 }
+        CompressSource {
+            width,
+            height,
+            fps,
+            secs,
+            full_secs: secs,
+            bytes: (mbps * 125_000.0 * f64::from(secs)) as u64,
+        }
     }
 
     fn auto(max_mb: u32) -> CompressOptions {
@@ -234,7 +241,11 @@ mod tests {
         assert_eq!((p.width, p.height, p.fps), (1920, 1080, 60));
         // 4:3, upright and ultra wide keep their shape and even sizes.
         for (w, h) in [(1440, 1080), (1080, 1920), (3440, 1440), (5120, 1440), (1366, 768)] {
-            let p = make(clip(w, h, 60, 30.0, 20.0), CompressOptions { height: 720, codec: CompressCodec::H264, ..auto(20) }, true);
+            let p = make(clip(w, h, 60, 30.0, 20.0), CompressOptions {
+                height: 720,
+                codec: CompressCodec::H264,
+                ..auto(20)
+            }, true);
             assert_eq!((p.width % 2, p.height % 2), (0, 0));
             let (a, b) = (f64::from(w) / f64::from(h), f64::from(p.width) / f64::from(p.height));
             assert!((a / b - 1.0).abs() < 0.01, "{w}x{h} -> {}x{}", p.width, p.height);

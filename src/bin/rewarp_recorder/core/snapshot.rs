@@ -85,7 +85,7 @@ impl DaemonCore {
         });
         match lists {
             Ok((active, deleted)) => {
-                self.disk_usage_bytes = active.iter().map(|clip| clip.size_bytes).sum();
+                self.disk_usage_bytes = active.iter().map(|clip| clip.bytes).sum();
                 self.clips = active;
                 self.trashed_clips = deleted;
                 self.clips_rev += 1;

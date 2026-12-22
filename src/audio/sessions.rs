@@ -279,7 +279,11 @@ mod tests {
 
     #[test]
     fn only_what_belongs_in_the_game_track_counts() {
-        let on = |pid, peak, device: &str| SessionScan { peak, device: device.to_owned(), ..SessionScan::of(pid, "") };
+        let on = |pid, peak, device: &str| SessionScan {
+            peak,
+            device: device.to_owned(),
+            ..SessionScan::of(pid, "")
+        };
         let scan = [on(1, 0.9, "a"), on(2, 0.5, "a"), on(3, 0.2, "b")];
         assert_eq!(expected_peak(&scan, &GameRoute::AllBut(1), None), 0.5);
         assert_eq!(expected_peak(&scan, &GameRoute::Only(vec![3]), None), 0.2);

@@ -8,7 +8,7 @@ use std::time::Instant;
 use rewarp::config::ContainerFormat;
 use rewarp::library::{ensure_thumbnail, free_disk_space_bytes, thumb_path_for};
 use rewarp::log;
-use rewarp::remuxer::{mux_packets_to_file, probe_mp4_metadata, Mp4Metadata};
+use rewarp::remuxer::{probe_mp4_metadata, save_packets, Mp4Metadata};
 use rewarp::ring_buffer::{FootagePart, PacketTrack};
 
 use super::names::{claim_path, made_up_title};
@@ -88,17 +88,7 @@ fn make_file(job: &ClipJob, part: &FootagePart, created_unix: i64) -> Result<(Pa
         fs::create_dir_all(dir).map_err(|e| format!("create folder: {e}"))?;
     }
     let format = part.format;
-    mux_packets_to_file(
-        &path,
-        &part.packets,
-        format.width,
-        format.height,
-        format.fps,
-        format.codec,
-        job.container,
-        job.separate_audio,
-    )
-    .inspect_err(|_| {
+    save_packets(&path, &part.packets, format, job.container, job.separate_audio).inspect_err(|_| {
         // The name was free, so a file there now is our own broken one.
         let _ = fs::remove_file(&path);
     })?;
@@ -279,8 +269,8 @@ mod tests {
             write_part(&core.arc(), &job(&core, "Quake", vec![mark]), &part, 5).unwrap();
         let clip = core.hold().snapshot().library.clips.remove(0);
         assert_eq!(written.id, Some(clip.id));
-        assert!((clip.duration_secs - 2.0).abs() < 0.05, "{}", clip.duration_secs);
-        assert_eq!((clip.created_at_unix, clip.fps), (5, 60));
-        assert_eq!(clip.bookmarks_ms, [100]);
+        assert!((clip.secs - 2.0).abs() < 0.05, "{}", clip.secs);
+        assert_eq!((clip.made_at, clip.fps), (5, 60));
+        assert_eq!(clip.marks_ms, [100]);
     }
 }

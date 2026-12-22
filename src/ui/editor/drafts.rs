@@ -167,7 +167,12 @@ pub(super) fn save(id: &str, clip: &ClipRecord, name: &str, p: &Project, media: 
             return;
         }
         let first = p.media.first().map(|m| m.path.clone()).unwrap_or_default();
-        let done = serde_json::to_vec(&Draft { stamp: stamp(&first), edit: p, name, clip: Some(clip) }).ok().and_then(|json| {
+        let done = serde_json::to_vec(&Draft {
+            stamp: stamp(&first),
+            edit: p,
+            name,
+            clip: Some(clip),
+        }).ok().and_then(|json| {
             std::fs::create_dir_all(to.parent()?).ok()?;
             let tmp = to.with_extension("tmp");
             std::fs::write(&tmp, json).ok()?;

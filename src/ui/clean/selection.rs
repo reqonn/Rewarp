@@ -186,7 +186,7 @@ fn export_selected(state: &mut RewarpUiState) {
     let files: Vec<String> = state
         .marked.ids
         .iter()
-        .filter_map(|id| state.snapshot.library.clips.iter().find(|c| c.id == *id).map(|c| c.file_path.clone()))
+        .filter_map(|id| state.snapshot.library.clips.iter().find(|c| c.id == *id).map(|c| c.file.clone()))
         .collect();
     if files.is_empty() || state.waiting.export.is_some() {
         return;

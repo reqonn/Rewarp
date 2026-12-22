@@ -51,7 +51,14 @@ fn full_settings(dir: &Path) -> AppConfig {
                 clip_ids: vec![3],
             }],
             with_clips: true,
-        }], ..Default::default() }, replay: crate::config::ReplaySettings { length: ClipLength::Custom(90), ..Default::default() }, window: crate::config::WindowSettings { x: Some(-8), page: Some("Library".into()), ..Default::default() }, games: crate::config::GameSettings { profiles: vec![GameProfile {
+        }], ..Default::default() }, replay: crate::config::ReplaySettings {
+            length: ClipLength::Custom(90),
+            ..Default::default()
+        }, window: crate::config::WindowSettings {
+            x: Some(-8),
+            page: Some("Library".into()),
+            ..Default::default()
+        }, games: crate::config::GameSettings { profiles: vec![GameProfile {
             game: "Ελλάδα \"2\"".into(),
             clip_length: Some(ClipLength::Custom(45)),
             resolution: Some(Resolution::Native),

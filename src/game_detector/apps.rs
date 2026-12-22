@@ -56,7 +56,11 @@ pub fn enumerate_running_window_apps() -> Vec<RunningWindowApp> {
                 }
                 app.is_fullscreen |= window.fullscreen;
             }
-            None => apps.push(RunningWindowApp { exe_name: exe, window_title: title, is_fullscreen: window.fullscreen }),
+            None => apps.push(RunningWindowApp {
+                exe_name: exe,
+                window_title: title,
+                is_fullscreen: window.fullscreen,
+            }),
         }
     });
     apps.sort_by_cached_key(|a| (!a.is_fullscreen, a.window_title.to_lowercase()));

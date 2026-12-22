@@ -34,7 +34,7 @@ fn records_and_saves() {
     let ready = wait_for("the capture", |s| s.capture.running);
     assert!(ready.library.clips.is_empty(), "not an empty library");
     // The first start measures the graphics card, which pauses the capture.
-    wait_for("the measurement", |s| s.hardware.encode_budget_pixels_per_sec > 0 && s.capture.running);
+    wait_for("the measurement", |s| s.hardware.pixels_per_sec > 0 && s.capture.running);
     secs(1);
 
     ask(&Request::Record);
@@ -42,7 +42,7 @@ fn records_and_saves() {
     secs(8);
     ask(&Request::Record);
     let one = wait_for("the first clip", |s| s.library.clips.len() == 1);
-    assert!((6.5..9.5).contains(&one.library.clips[0].duration_secs), "{}", one.library.clips[0].duration_secs);
+    assert!((6.5..9.5).contains(&one.library.clips[0].secs), "{}", one.library.clips[0].secs);
 
     ask(&Request::Record);
     wait_for("the recording", |s| s.recording.on);
@@ -56,7 +56,7 @@ fn records_and_saves() {
     ask(&Request::Record);
     let all = wait_for("the clips of every size", |s| !s.recording.on && s.library.clips.len() >= 5);
     for clip in &all.library.clips {
-        println!("{:.2} s {}x{} {} fps {}", clip.duration_secs, clip.width, clip.height, clip.fps, clip.file_path);
+        println!("{:.2} s {}x{} {} fps {}", clip.secs, clip.width, clip.height, clip.fps, clip.file);
     }
     for event in &all.recorder.events {
         println!("event: {}", event.message);

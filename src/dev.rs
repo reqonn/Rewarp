@@ -141,7 +141,7 @@ impl DevOverrides {
             state.banner = Some((msg, now));
         }
         if let Some(v) = var("REWARP_DEV_UPDATE") {
-            let info = rewarp::updater::ReleaseInfo { tag_name: format!("v{v}"), version: v, ..Default::default() };
+            let info = rewarp::updater::ReleaseInfo { tag: format!("v{v}"), version: v, ..Default::default() };
             state.settings.update = crate::state::UpdateStatus::Available(info);
         }
         if var("REWARP_DEV_ZOOM").is_some() {
@@ -200,7 +200,7 @@ impl DevOverrides {
         }
         if let Some(n) = self.clip {
             let mut clips: Vec<_> = state.snapshot.library.clips.iter().collect();
-            clips.sort_by_key(|c| std::cmp::Reverse(c.created_at_unix));
+            clips.sort_by_key(|c| std::cmp::Reverse(c.made_at));
             if let Some(clip) = clips.get(n).map(|c| (*c).clone()) {
                 if self.editor {
                     crate::ui::editor::open(ctx, state, &clip);
@@ -208,7 +208,7 @@ impl DevOverrides {
                 }
                 state.open_clip_modal_with_ctx(ctx, &clip, now_secs);
                 if var("REWARP_DEV_TRIM").is_some() {
-                    state.viewer.trim.from = clip.duration_secs * 0.2;
+                    state.viewer.trim.from = clip.secs * 0.2;
                 }
                 state.viewer.compress_open = self.popout.as_deref() == Some("compress");
             }

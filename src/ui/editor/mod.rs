@@ -102,9 +102,9 @@ pub(crate) struct Editor {
 
 fn media_of(clip: &ClipRecord, name: &str) -> Media {
     Media {
-        path: clip.file_path.clone(),
+        path: clip.file.clone(),
         name: name.to_owned(),
-        secs: f64::from(clip.duration_secs.max(0.2)),
+        secs: f64::from(clip.secs.max(0.2)),
         width: clip.width.max(16),
         height: clip.height.max(16),
         fps: clip.fps.max(10),
@@ -555,13 +555,13 @@ fn show(state: &mut RewarpUiState, e: Editor) {
 /// Goes on with a project.
 pub(crate) fn open_project(ctx: &egui::Context, state: &mut RewarpUiState, id: &str) {
     let now = ctx.input(|i| i.time);
-    let path_of = |clip: i64| state.snapshot.library.clips.iter().find(|c| c.id == clip).map(|c| c.file_path.clone());
+    let path_of = |clip: i64| state.snapshot.library.clips.iter().find(|c| c.id == clip).map(|c| c.file.clone());
     let Some(f) = drafts::load(id, path_of) else {
         state.banner = Some(("This project's files could not be found".to_owned(), now));
         return;
     };
     let first = f.edit.media.first().map(|m| m.path.clone()).unwrap_or_default();
-    let clip = state.snapshot.library.clips.iter().find(|c| c.file_path == first).cloned().or(f.clip);
+    let clip = state.snapshot.library.clips.iter().find(|c| c.file == first).cloned().or(f.clip);
     let clip = clip.unwrap_or_else(|| stand_in(&f.edit.media[0]));
     // With parts missing it goes on as another project. The one on disk stays
     // whole, for when the files are back.
@@ -583,21 +583,21 @@ pub(crate) fn start_project(ctx: &egui::Context, state: &mut RewarpUiState, chos
 /// For a project whose clip is no longer in the library.
 fn stand_in(m: &Media) -> ClipRecord {
     ClipRecord {
+        file: m.path.clone(),
+        picture: String::new(),
+        secs: m.secs as f32,
+        bytes: 0,
+        made_at: 0,
+        marks_ms: Vec::new(),
         id: 0,
-        file_path: m.path.clone(),
-        thumb_path: String::new(),
         title: m.name.clone(),
         game: "Desktop".to_owned(),
-        duration_secs: m.secs as f32,
         width: m.width,
         height: m.height,
         fps: m.fps,
         codec: "HEVC".to_owned(),
-        size_bytes: 0,
-        created_at_unix: 0,
         favorite: false,
         collection: None,
-        bookmarks_ms: Vec::new(),
     }
 }
 

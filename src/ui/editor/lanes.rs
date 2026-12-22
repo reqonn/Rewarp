@@ -141,7 +141,11 @@ fn selected(ui: &Ui, r: Rect) {
     let p = ui.painter();
     p.rect_stroke(r.shrink(1.0), Rounding::same(radius::SM), Stroke::new(2.0_f32, color::TEXT_BRIGHT));
     if r.width() > 26.0 {
-        for (x, round) in [(r.left(), Rounding { nw: 6.0, sw: 6.0, ..Rounding::ZERO }), (r.right() - 8.0, Rounding { ne: 6.0, se: 6.0, ..Rounding::ZERO })] {
+        for (x, round) in [(r.left(), Rounding {
+            nw: 6.0,
+            sw: 6.0,
+            ..Rounding::ZERO
+        }), (r.right() - 8.0, Rounding { ne: 6.0, se: 6.0, ..Rounding::ZERO })] {
             let grip = Rect::from_min_size(Pos2::new(x, r.top()), Vec2::new(8.0, r.height()));
             p.rect_filled(grip, round, color::TEXT_BRIGHT);
             let h = (r.height() * 0.3).min(14.0);
@@ -405,7 +409,12 @@ fn draw_part(ui: &mut Ui, e: &mut Editor, p: &Project, part: &Part, r: Rect, dim
         let Some(tex) = e.strips.picture(ui.ctx(), m, at.min(part.end)) else { continue };
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(t.width() / tile, 1.0));
         let (l, last) = (if k == 0 { radius::SM } else { 0.0 }, if t.right() >= r.right() - 0.5 { radius::SM } else { 0.0 });
-        crate::art::paint_rounded_image(&painter, tex.id(), t, Rounding { nw: l, ne: last, sw: l, se: last }, uv, white);
+        crate::art::paint_rounded_image(&painter, tex.id(), t, Rounding {
+            nw: l,
+            ne: last,
+            sw: l,
+            se: last,
+        }, uv, white);
     }
     let name = if part.speed == 1.0 { m.name.clone() } else { format!("{}×  {}", part.speed, m.name) };
     let icon = if part.volume > 0.0 || m.still || !e.has_sound(part) { icons::CLIPS } else { icons::MUTED };

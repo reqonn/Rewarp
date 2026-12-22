@@ -59,7 +59,7 @@ pub(in crate::ui) fn open_clip_menu(ctx: &egui::Context, state: &mut RewarpUiSta
 
 /// Puts the clip's file on the clipboard and says so.
 pub(in crate::ui) fn copy_clip(state: &mut RewarpUiState, clip: &ClipRecord, now_secs: f64) {
-    let ok = rewarp::win_ffi::copy_file_to_clipboard(&clip.file_path);
+    let ok = rewarp::win_ffi::copy_file_to_clipboard(&clip.file);
     let msg = if ok { "Clip copied. Paste it anywhere with Ctrl+V" } else { "Couldn't copy the clip" };
     state.banner = Some((tr_ui(msg).to_owned(), now_secs));
 }
@@ -141,7 +141,7 @@ pub(in crate::ui) fn render_clip_menu(ctx: &egui::Context, state: &mut RewarpUiS
         }
     });
     if let Some(at) = exp_at {
-        let now = crate::ui::size_now_mb(&clip, clip.duration_secs);
+        let now = crate::ui::size_now_mb(&clip, clip.secs);
         widgets::submenu(ctx, id.with("export"), at, at.x - MENU_W - 6.0, 220.0, |ui| {
             for (mb, use_for) in crate::ui::COMPRESS_SIZES {
                 let kind = if f64::from(mb) >= now { ItemKind::Disabled } else { ItemKind::Normal };
@@ -183,7 +183,7 @@ pub(in crate::ui) fn render_clip_menu(ctx: &egui::Context, state: &mut RewarpUiS
             }
             Act::Copy => copy_clip(state, &clip, now_secs),
             Act::Edit => crate::ui::editor::open(ctx, state, &clip),
-            Act::Reveal => crate::ui::reveal_clip_with_toast(state, &clip.file_path, now_secs),
+            Act::Reveal => crate::ui::reveal_clip_with_toast(state, &clip.file, now_secs),
             Act::Compress(mb) => {
                 let o = crate::ui::compress_options(state, mb);
                 state.start_compress(&clip, o, None, now_secs)

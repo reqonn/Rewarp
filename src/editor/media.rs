@@ -26,7 +26,16 @@ pub fn is_picture(path: &Path) -> bool {
 pub fn video(path: &Path, name: &str) -> Result<Media, String> {
     let _mf = MediaFoundation::start()?;
     let i = source::probe(path, 0.0)?;
-    Ok(Media { path: path.to_string_lossy().into_owned(), name: name.to_owned(), secs: f64::from(i.secs), width: i.width, height: i.height, fps: i.fps, still: false, clip: None })
+    Ok(Media {
+        path: path.to_string_lossy().into_owned(),
+        name: name.to_owned(),
+        secs: f64::from(i.secs),
+        width: i.width,
+        height: i.height,
+        fps: i.fps,
+        still: false,
+        clip: None,
+    })
 }
 
 /// Sound streams of a file and its length. Media Foundation must be running.

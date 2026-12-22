@@ -126,7 +126,12 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
         let mid = rect.center().y;
         let round = Rounding::same(radius::LG);
         let p = ui.painter().clone();
-        let shadow = Shadow { offset: Vec2::new(0.0, 8.0), blur: 28.0, spread: 0.0, color: Color32::from_black_alpha(140) };
+        let shadow = Shadow {
+            offset: Vec2::new(0.0, 8.0),
+            blur: 28.0,
+            spread: 0.0,
+            color: Color32::from_black_alpha(140),
+        };
         p.add(shadow.as_shape(rect, round));
         p.rect_filled(rect, round, color::MENU);
         if let Kind::Working(pct) | Kind::Saving(pct) = toast.kind {

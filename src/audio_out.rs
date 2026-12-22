@@ -184,7 +184,11 @@ struct Engine {
 fn engine() -> &'static Engine {
     static ENGINE: OnceLock<Engine> = OnceLock::new();
     static THREAD: OnceLock<()> = OnceLock::new();
-    let e = ENGINE.get_or_init(|| Engine { mix: Mutex::default(), wake: Condvar::new(), latency: AtomicU32::new(1_440) });
+    let e = ENGINE.get_or_init(|| Engine {
+        mix: Mutex::default(),
+        wake: Condvar::new(),
+        latency: AtomicU32::new(1_440),
+    });
     THREAD.get_or_init(|| {
         std::thread::spawn(move || device_loop(e));
     });

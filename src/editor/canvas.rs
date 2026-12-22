@@ -263,7 +263,12 @@ impl Canvas {
                     d
                 } else {
                     let mut out = vec![0; size.0 as usize * size.1 as usize * 3 / 2];
-                    let from = cpu::Picture { bytes: &d, stride: w as usize, rows: h as usize, size: (w as usize, h as usize) };
+                    let from = cpu::Picture {
+                        bytes: &d,
+                        stride: w as usize,
+                        rows: h as usize,
+                        size: (w as usize, h as usize),
+                    };
                     cpu::resize_nv12(&from, (size.0 as usize, size.1 as usize), &mut out);
                     out
                 }

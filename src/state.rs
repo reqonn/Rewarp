@@ -76,13 +76,13 @@ impl SortOrder {
 
     fn compare(self, a: &ClipRecord, b: &ClipRecord) -> Ordering {
         // The id settles equal dates, so the order never jumps between frames.
-        let newest = || (b.created_at_unix, b.id).cmp(&(a.created_at_unix, a.id));
+        let newest = || (b.made_at, b.id).cmp(&(a.made_at, a.id));
         match self {
             Self::Newest => newest(),
             Self::Oldest => newest().reverse(),
             Self::Longest => b
-                .duration_secs
-                .total_cmp(&a.duration_secs)
+                .secs
+                .total_cmp(&a.secs)
                 .then_with(newest),
         }
     }

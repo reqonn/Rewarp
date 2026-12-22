@@ -79,7 +79,15 @@ fn plain_monitors() -> Vec<Monitor> {
             let r = info.monitorInfo.rcMonitor;
             let name = String::from_utf16_lossy(&info.szDevice).trim_end_matches('\0').to_owned();
             let main = info.monitorInfo.dwFlags & 1 != 0;
-            list.push((r.left, Monitor { handle: h.0 as isize, name, width: (r.right - r.left) as u32, height: (r.bottom - r.top) as u32, main, model: None, built_in: false }));
+            list.push((r.left, Monitor {
+                handle: h.0 as isize,
+                name,
+                width: (r.right - r.left) as u32,
+                height: (r.bottom - r.top) as u32,
+                main,
+                model: None,
+                built_in: false,
+            }));
         }
         TRUE
     }

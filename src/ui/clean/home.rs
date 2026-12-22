@@ -215,8 +215,8 @@ fn storage_card(ui: &mut Ui, state: &mut RewarpUiState, cell: Rect) {
 fn clips_card(ui: &mut Ui, state: &RewarpUiState, cell: Rect) {
     let now = rewarp::win_ffi::unix_now_secs();
     let clips = &state.snapshot.library.clips;
-    let week = clips.iter().filter(|c| now - c.created_at_unix < 7 * 86_400).count();
-    let mins = (clips.iter().map(|c| c.duration_secs).sum::<f32>() / 60.0).round() as u32;
+    let week = clips.iter().filter(|c| now - c.made_at < 7 * 86_400).count();
+    let mins = (clips.iter().map(|c| c.secs).sum::<f32>() / 60.0).round() as u32;
     let time = if mins >= 60 { format!("{}h {}m", mins / 60, mins % 60) } else { format!("{mins}m") };
     let x = icon_tile(ui, cell, icons::ALL_CLIPS, false);
     let n = clips.len();
@@ -252,7 +252,7 @@ fn clip_picture(ui: &Ui, state: &mut RewarpUiState, rect: Rect, round: Rounding,
     let ctx = ui.ctx();
     let want_w = ((rect.height() * 16.0 / 9.0).max(rect.width()) * ctx.pixels_per_point()).ceil().clamp(320.0, 1920.0) as u32;
     let mut at = 0.0;
-    let mut tex = stills::of_clip(ctx, clip, want_w).or_else(|| state.get_or_load_thumbnail(ctx, &clip.thumb_path));
+    let mut tex = stills::of_clip(ctx, clip, want_w).or_else(|| state.get_or_load_thumbnail(ctx, &clip.picture));
     if over {
         let (frame, pos) = super::hover_play::frame_for(ctx, state, clip, None, want_w);
         (tex, at) = (frame.or(tex), pos);
@@ -293,7 +293,7 @@ fn latest(ui: &mut Ui, state: &mut RewarpUiState, rect: Rect, at: Pos2, clip: &C
     let big = if rect.height() > 420.0 { 32.0 } else { 24.0 };
     let font = FontId::new(big, semibold());
     let ago = clip.relative_time(rewarp::win_ffi::unix_now_secs());
-    let size = crate::ui::format_file_size(clip.size_bytes);
+    let size = crate::ui::format_file_size(clip.bytes);
     let line = format!("{}  \u{b7}  {}  \u{b7}  {}  \u{b7}  {size}", library::game_label(&clip.game), tr_ui(&ago), clip.duration_str());
     let y = row.top() - space::LG - 9.0;
     let mut x = at.x;

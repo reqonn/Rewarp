@@ -99,7 +99,7 @@ fn grid(ui: &mut Ui, state: &mut RewarpUiState) {
 fn card(ui: &mut Ui, state: &mut RewarpUiState, p: &Listed, r: Rect, pic_h: f32) {
     let resp = ui.interact(r, Id::new(("project", &p.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     ui.painter().rect_filled(r, Rounding::same(radius::MD), if resp.hovered() { color::HOVER } else { color::SURFACE });
-    let clip = state.snapshot.library.clips.iter().find(|c| c.file_path == p.path).map(|c| (c.thumb_path.clone(), editor::clip_name(c)));
+    let clip = state.snapshot.library.clips.iter().find(|c| c.file == p.path).map(|c| (c.picture.clone(), editor::clip_name(c)));
     let tex = clip.as_ref().and_then(|c| state.get_or_load_thumbnail(ui.ctx(), &c.0));
     let top = Rect::from_min_size(r.min, Vec2::new(r.width(), pic_h));
     editor::picture(ui, top, tex.as_ref(), Some(p.secs));

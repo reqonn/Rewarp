@@ -73,9 +73,9 @@ impl Player {
     /// Opens a clip in place of the one before.
     pub fn open(&mut self, clip: &ClipRecord, play: bool, ctx: &egui::Context) {
         self.close();
-        let file = Path::new(&clip.file_path);
+        let file = Path::new(&clip.file);
         self.playing = play;
-        self.decoder = VideoDecoder::open_with_ctx(file, clip.duration_secs, Some(ctx.clone())).ok();
+        self.decoder = VideoDecoder::open_with_ctx(file, clip.secs, Some(ctx.clone())).ok();
         if let Some(decoder) = &self.decoder {
             decoder.set_audio_gain(self.gain());
             decoder.set_playing(play);

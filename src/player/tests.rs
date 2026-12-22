@@ -79,7 +79,19 @@ fn record(ready: Sender<()>, measure: &AtomicBool, stop: &AtomicBool) -> Pace {
     let _period = TimerPeriodGuard::acquire_1ms();
     boost_current_thread_priority();
     let hw = detect_hardware();
-    let cfg = AppConfig { video: crate::config::VideoSettings { codec: if hw.supports_hevc { VideoCodec::Hevc } else { VideoCodec::H264 }, encoder: hw.native_encoder(), rate_control: RateControl::Cqp, quality: 20, resolution: Resolution::P1080, fps: FrameRate::Fps120, sharpen: SharpenLevel::Off, ..Default::default() }, ..Default::default() };
+    let cfg = AppConfig {
+        video: crate::config::VideoSettings {
+            codec: if hw.codecs.hevc { VideoCodec::Hevc } else { VideoCodec::H264 },
+            encoder: hw.native_encoder(),
+            rate_control: RateControl::Cqp,
+            quality: 20,
+            resolution: Resolution::P1080,
+            fps: FrameRate::Fps120,
+            sharpen: SharpenLevel::Off,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
     let mut pipeline =
         GpuCapturePipeline::open(&cfg, &hw, Default::default()).expect("recording starts");
     for _ in 0..WARM_UP_FRAMES {

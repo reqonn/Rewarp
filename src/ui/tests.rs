@@ -219,7 +219,7 @@ fn start_overlay_comes_and_goes() {
 #[test]
 fn notices_show() {
     let (ctx, mut state) = (context(), RewarpUiState::for_tests());
-    state.snapshot.hardware.encode_budget_pixels_per_sec = 1000;
+    state.snapshot.hardware.pixels_per_sec = 1000;
     frame(&ctx, &mut state, vec![]);
     hold_zoom_notice(&ctx);
     frame(&ctx, &mut state, vec![]);

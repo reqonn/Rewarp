@@ -78,7 +78,7 @@ pub(in crate::ui) fn render_clip_modal(ctx: &egui::Context, state: &mut RewarpUi
     let smooth_pos = state.player.pos_secs;
     let trashed = state.snapshot.library.trash.iter().any(|c| c.id == id);
     let around = neighbours::cached(ctx, state, id, trashed);
-    let dur = clip.duration_secs.max(0.5);
+    let dur = clip.secs.max(0.5);
     let f = ViewerFrame {
         ctx,
         clip: &clip,
@@ -152,7 +152,7 @@ fn load_thumbnails(
     }
     // Thumbnails are 16:9, so they only stand in for clips of that shape.
     let usable = f.clip.width == 0 || fit::is_16_9(f.clip.width as f32 / f.clip.height.max(1) as f32, 0.02);
-    usable.then(|| state.get_or_load_thumbnail(f.ctx, &f.clip.thumb_path)).flatten()
+    usable.then(|| state.get_or_load_thumbnail(f.ctx, &f.clip.picture)).flatten()
 }
 
 pub(in crate::ui) fn format_file_size(bytes: u64) -> String {

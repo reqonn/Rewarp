@@ -17,8 +17,8 @@ pub(super) fn updates(ui: &mut Ui, state: &mut RewarpUiState) {
             UpdateStatus::Idle => tr_ui("See if a newer version is out.").to_owned(),
             UpdateStatus::Checking => tr_ui("Checking GitHub releases…").to_owned(),
             UpdateStatus::UpToDate => tr_ui("You're up to date.").to_owned(),
-            UpdateStatus::Available(info) => format!("{} {}", info.tag_name, tr_ui("is available.")),
-            UpdateStatus::Downloading(info) => format!("{} {}…", tr_ui("Downloading"), info.tag_name),
+            UpdateStatus::Available(info) => format!("{} {}", info.tag, tr_ui("is available.")),
+            UpdateStatus::Downloading(info) => format!("{} {}…", tr_ui("Downloading"), info.tag),
             UpdateStatus::Error(_, err) => format!("{} {err}", tr_ui("Update failed:")),
             UpdateStatus::CheckFailed(err) => err.clone(),
         };
@@ -37,7 +37,7 @@ pub(super) fn updates(ui: &mut Ui, state: &mut RewarpUiState) {
         });
         if let Some(info) = offer {
             divider(ui);
-            let label = format!("{} {}", tr_ui("Update to"), info.tag_name);
+            let label = format!("{} {}", tr_ui("Update to"), info.tag);
             row(ui, &label, tr_ui("Downloads the installer and restarts Rewarp."), |ui| {
                 if ui.add(Button::primary(tr_ui("Update now"))).clicked() {
                     state.start_update_install(info.clone());

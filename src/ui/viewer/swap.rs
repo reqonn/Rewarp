@@ -27,7 +27,7 @@ pub(super) fn begin(ctx: &egui::Context, state: &mut RewarpUiState, to: i64, now
     let dir = if place(Some(to)) < place(state.viewer.clip) { -1.0 } else { 1.0 };
     let old = state.player.texture.clone().or_else(|| {
         let open = state.any_clip(state.viewer.clip?)?;
-        state.pictures.thumbs.get(&open.thumb_path).cloned().flatten()
+        state.pictures.thumbs.get(&open.picture).cloned().flatten()
     });
     let old_rect = ctx.data(|d| d.get_temp::<Rect>(Id::new(VIDEO_RECT))).unwrap_or(Rect::NOTHING);
     ctx.data_mut(|d| d.insert_temp(Id::new(NUDGE), (dir, now)));

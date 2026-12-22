@@ -75,7 +75,16 @@ pub fn render(project: &Project, out: &Path, o: Options, progress: &AtomicU32, c
     'all: for (backend, codec) in attempts(o.codec) {
         for device in [gpu.as_ref(), None] {
             progress.store(0, Ordering::Release);
-            let job = Job { project: Arc::new(project.clone()), infos: &infos, o, codec, backend, gpu: device, progress, cancel };
+            let job = Job {
+                project: Arc::new(project.clone()),
+                infos: &infos,
+                o,
+                codec,
+                backend,
+                gpu: device,
+                progress,
+                cancel,
+            };
             match job.run(&temp) {
                 Ok(bytes) => {
                     std::fs::rename(&temp, out).map_err(|e| format!("save result: {e}"))?;
@@ -269,7 +278,11 @@ impl Job<'_> {
                 let pixels = open[k].at(q.source_at(local)).map_err(Fail::Clip)?;
                 pictures.push((pixels, *q, q.level(local)));
             }
-            let mut drawn = pictures.iter().map(|(pixels, part, level)| pixels.as_ref().map(|pixels| Drawn { pixels, part, level: *level }));
+            let mut drawn = pictures.iter().map(|(pixels, part, level)| pixels.as_ref().map(|pixels| Drawn {
+                pixels,
+                part,
+                level: *level,
+            }));
             let main = main.and_then(|_| drawn.next().flatten());
             let above: Vec<Drawn> = drawn.flatten().collect();
             canvas.draw(self.gpu, main, &above, t)?;
@@ -337,7 +350,12 @@ fn still(path: &Path) -> Result<(Vec<u8>, u32, u32), String> {
         *p = [(u16::from(p[2]) * a / 255) as u8, (u16::from(p[1]) * a / 255) as u8, (u16::from(p[0]) * a / 255) as u8, 255];
     }
     let mut out = Vec::new();
-    let from = cpu::Picture { bytes: &bgra, stride: w as usize * 4, rows: h as usize, size: (w as usize, h as usize) };
+    let from = cpu::Picture {
+        bytes: &bgra,
+        stride: w as usize * 4,
+        rows: h as usize,
+        size: (w as usize, h as usize),
+    };
     cpu::nv12_from_bgra(&from, &mut out);
     Ok((out, w, h))
 }

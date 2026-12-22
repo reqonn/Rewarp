@@ -15,9 +15,9 @@ pub(in crate::ui) fn render_details(ctx: &egui::Context, state: &mut RewarpUiSta
     let mut close = false;
     let mut reveal = false;
     let mut copied = false;
-    let size = crate::ui::format_file_size(clip.size_bytes);
-    let mbps = if clip.duration_secs > 0.5 { clip.size_bytes as f64 * 8.0 / clip.duration_secs as f64 / 1_000_000.0 } else { 0.0 };
-    let when = rewarp::win_ffi::format_local_datetime(clip.created_at_unix);
+    let size = crate::ui::format_file_size(clip.bytes);
+    let mbps = if clip.secs > 0.5 { clip.bytes as f64 * 8.0 / clip.secs as f64 / 1_000_000.0 } else { 0.0 };
+    let when = rewarp::win_ffi::format_local_datetime(clip.made_at);
     let rows: Vec<(&str, String)> = vec![
         ("Length", clip.duration_str()),
         ("Resolution", format!("{} \u{d7} {}", clip.width, clip.height)),
@@ -75,11 +75,11 @@ pub(in crate::ui) fn render_details(ctx: &egui::Context, state: &mut RewarpUiSta
                         ui.set_width(ui.available_width() - 96.0);
                         ui.spacing_mut().item_spacing.y = 3.0;
                         ui.label(RichText::new(tr_ui("Location")).font(text::caption()).color(color::TEXT_MUTED));
-                        ui.add(egui::Label::new(RichText::new(&clip.file_path).font(text::caption()).color(color::TEXT)).wrap());
+                        ui.add(egui::Label::new(RichText::new(&clip.file).font(text::caption()).color(color::TEXT)).wrap());
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.add(Button::ghost(tr_ui("Copy path")).small()).clicked() {
-                            ui.ctx().copy_text(clip.file_path.clone());
+                            ui.ctx().copy_text(clip.file.clone());
                             copied = true;
                         }
                     });
@@ -102,7 +102,7 @@ pub(in crate::ui) fn render_details(ctx: &egui::Context, state: &mut RewarpUiSta
         state.banner = Some((tr_ui("Path copied").to_owned(), now_secs));
     }
     if reveal {
-        crate::ui::reveal_clip_with_toast(state, &clip.file_path, now_secs);
+        crate::ui::reveal_clip_with_toast(state, &clip.file, now_secs);
     }
     if close {
         state.clean.details = None;

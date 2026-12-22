@@ -14,9 +14,9 @@ impl ClipLibrary {
         }
         if real_files {
             let clip = self.clip(id)?;
-            let old = Path::new(&clip.file_path);
+            let old = Path::new(&clip.file);
             let dir = old.parent().unwrap_or(Path::new(""));
-            self.relocate(&clip, &unique_path(dir, &real_file_stem(title, clip.created_at_unix), extension(old), old))?;
+            self.relocate(&clip, &unique_path(dir, &real_file_stem(title, clip.made_at), extension(old), old))?;
         }
         self.change("UPDATE clips SET title = ?1 WHERE id = ?2", params![title, id])?;
         self.clip(id)
@@ -33,7 +33,7 @@ impl ClipLibrary {
         }
         let rec = self.clip(id)?;
         let dir = folder_dir(clips_root, collection.map(str::trim).filter(|s| !s.is_empty()), &rec.game);
-        let old = PathBuf::from(&rec.file_path);
+        let old = PathBuf::from(&rec.file);
         if old.parent() == Some(dir.as_path()) {
             return Ok(());
         }
@@ -52,7 +52,7 @@ impl ClipLibrary {
     pub fn write_tag(&self, id: i64) -> Result<(), String> {
         let rec = self.clip(id)?;
         let tag = crate::clip_tag::ClipTag::from(&rec);
-        crate::clip_tag::write(Path::new(&rec.file_path), &tag).map_err(|e| e.to_string())
+        crate::clip_tag::write(Path::new(&rec.file), &tag).map_err(|e| e.to_string())
     }
 
     /// Takes a clip's info from the tag in its file (a clip Rewarp did not
@@ -73,7 +73,7 @@ impl ClipLibrary {
 
     /// Moves a clip's file and picture, and records it.
     fn relocate(&self, clip: &ClipRecord, target: &Path) -> Result<(), String> {
-        let old = Path::new(&clip.file_path);
+        let old = Path::new(&clip.file);
         if old == target {
             return Ok(());
         }
@@ -81,7 +81,7 @@ impl ClipLibrary {
             return Err("Clip file is missing on disk".to_owned());
         }
         fs::rename(old, target).map_err(|e| format!("move file: {e}"))?;
-        let mut picture = PathBuf::from(&clip.thumb_path);
+        let mut picture = PathBuf::from(&clip.picture);
         if let Some(root) = picture.parent().and_then(Path::parent) {
             let moved = thumb_path_for(root, target);
             if !picture.exists() || fs::rename(&picture, &moved).is_ok() {
@@ -106,7 +106,7 @@ impl ClipLibrary {
             let Some(folder) = file.parent() else { continue };
             let dir = root.join(folder.strip_prefix(&hidden).unwrap_or(Path::new("")));
             let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("clip");
-            let clip = known.iter().find(|c| Path::new(&c.file_path).as_os_str().eq_ignore_ascii_case(&file));
+            let clip = known.iter().find(|c| Path::new(&c.file).as_os_str().eq_ignore_ascii_case(&file));
             let moved = fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|()| {
                 let target = unique_path(&dir, stem, extension(&file), &file);
                 match clip {

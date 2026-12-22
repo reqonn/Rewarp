@@ -343,7 +343,7 @@ mod tests {
         let snapshot = core.hold().snapshot();
         assert!(!snapshot.recording.on && snapshot.recording.target.is_none());
         assert_eq!(snapshot.library.clips.len(), 2);
-        assert!(snapshot.library.clips.iter().all(|c| Path::new(&c.file_path).starts_with(folder.join("Quake"))));
+        assert!(snapshot.library.clips.iter().all(|c| Path::new(&c.file).starts_with(folder.join("Quake"))));
         assert!(snapshot.library.clips[0].title.starts_with("Quake Recording "));
         assert_eq!(fs::read_dir(spool_dir(&folder)).unwrap().count(), 0);
         assert!(core.events()[0].starts_with("Recording saved: Quake Recording "));

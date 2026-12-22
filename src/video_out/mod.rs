@@ -141,7 +141,16 @@ impl Budget {
     /// `None` for clips too short to steer.
     fn new(bps: u32, fps: f64, secs: f64, depth: usize) -> Option<Self> {
         let (bps, frames) = (f64::from(bps), fps * secs);
-        (frames > depth as f64 * 4.0).then(|| Self { total: bps * secs / 8.0, frames, fps, used: 0.0, done: 0.0, base: bps, rate: bps, next: frames * 0.4 })
+        (frames > depth as f64 * 4.0).then(|| Self {
+            total: bps * secs / 8.0,
+            frames,
+            fps,
+            used: 0.0,
+            done: 0.0,
+            base: bps,
+            rate: bps,
+            next: frames * 0.4,
+        })
     }
 
     /// Counts a finished frame. `inside` are still in the encoder at the
@@ -237,7 +246,15 @@ impl VideoOut {
             if let Some(a) = &aac {
                 mp4.set_audio_config(&a.config);
             }
-            Sink::Nvenc(Box::new(NvencSink { enc, mp4, packets: Vec::new(), aac, sound: VecDeque::new(), fresh: Vec::new(), budget }))
+            Sink::Nvenc(Box::new(NvencSink {
+                enc,
+                mp4,
+                packets: Vec::new(),
+                aac,
+                sound: VecDeque::new(),
+                fresh: Vec::new(),
+                budget,
+            }))
         } else {
             Sink::Mf(mf::MfSink::open(path, &s, backend == Backend::Hardware, gpu.as_ref())?)
         };

@@ -390,7 +390,13 @@ impl MkvHead {
             if samples.is_empty() && pause > 1024 {
                 duration += pause;
             }
-            samples.push(MuxedSample { offset: b.offset, size: b.size, duration_ticks: duration as u32, cts_offset: 0, is_sync: true });
+            samples.push(MuxedSample {
+                offset: b.offset,
+                size: b.size,
+                duration_ticks: duration as u32,
+                cts_offset: 0,
+                is_sync: true,
+            });
             at += duration;
         }
         Ok(ParsedTrack {

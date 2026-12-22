@@ -117,7 +117,11 @@ impl Mask {
             line.extend_from_slice(row);
             t.run(&line, |x, v| row[x] = v);
         }
-        Self { w: self.w, h: self.h, a: d.into_iter().zip(&self.a).map(|(d, a)| (r - d.sqrt() + 0.5).clamp(0.0, 1.0).max(*a)).collect() }
+        Self {
+            w: self.w,
+            h: self.h,
+            a: d.into_iter().zip(&self.a).map(|(d, a)| (r - d.sqrt() + 0.5).clamp(0.0, 1.0).max(*a)).collect(),
+        }
     }
 
     /// The letters made thinner by `r`.

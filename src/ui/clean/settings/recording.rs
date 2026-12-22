@@ -37,9 +37,9 @@ pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "Encoding", |ui| {
         let hw = state.snapshot.hardware.clone();
         let enc_desc = if hw.has_encoder() {
-            format!("{} · {} MB VRAM", hw.gpu_name, hw.vram_mb)
+            format!("{} · {} MB VRAM", hw.gpu.name, hw.gpu.vram_mb)
         } else {
-            format!("{}: {}", hw.gpu_name, tr_ui("can't record video, so your processor does it."))
+            format!("{}: {}", hw.gpu.name, tr_ui("can't record video, so your processor does it."))
         };
         let enc = state.snapshot.config.video.encoder;
         row(ui, "Hardware encoder", &enc_desc, |ui| {
@@ -170,7 +170,7 @@ pub(super) fn resolution_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 }
 
 pub(super) fn fps_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    let budget = state.snapshot.hardware.encode_budget_pixels_per_sec;
+    let budget = state.snapshot.hardware.pixels_per_sec;
     let fps = state.snapshot.config.video.fps;
     let over = budget > 0 && !state.snapshot.config.fits_encode_budget(budget);
     let on_processor = !state.snapshot.hardware.has_encoder();
@@ -203,12 +203,12 @@ pub(super) fn fps_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 /// Why 120 fps cannot be chosen. Another codec only helps if there is one.
 fn why_no_120(state: &RewarpUiState) -> &'static str {
     let hw = &state.snapshot.hardware;
-    if hw.supports_hevc || hw.supports_av1 { "Needs HEVC or AV1" } else { "Too much for this PC" }
+    if hw.codecs.hevc || hw.codecs.av1 { "Needs HEVC or AV1" } else { "Too much for this PC" }
 }
 
 /// Preset tiles (resolution + frame rate).
 pub(super) fn quality_tiles(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    let budget = state.snapshot.hardware.encode_budget_pixels_per_sec;
+    let budget = state.snapshot.hardware.pixels_per_sec;
     let fits = |q: VideoQuality| budget == 0 || fits_encode_budget(q.pixel_rate(), budget);
     let recommended = if fits(VideoQuality::Fhd60) { VideoQuality::Fhd60 } else { VideoQuality::Hd60 };
     let gap = space::SM + 2.0;
@@ -252,7 +252,7 @@ pub(super) fn quality_tiles(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 /// Sets the resolution and, if the mode no longer fits the encoder budget,
 /// lowers the frame rate.
 fn set_resolution(state: &mut RewarpUiState, res: Resolution) {
-    let budget = state.snapshot.hardware.encode_budget_pixels_per_sec;
+    let budget = state.snapshot.hardware.pixels_per_sec;
     let cfg = &mut state.snapshot.config;
     cfg.video.resolution = res;
     if budget > 0 && !cfg.fits_encode_budget(budget) {
@@ -270,7 +270,7 @@ fn set_resolution(state: &mut RewarpUiState, res: Resolution) {
 
 /// Sets the frame rate and, if needed, lowers the resolution to fit.
 fn set_fps(state: &mut RewarpUiState, fps: FrameRate) {
-    let budget = state.snapshot.hardware.encode_budget_pixels_per_sec;
+    let budget = state.snapshot.hardware.pixels_per_sec;
     let cfg = &mut state.snapshot.config;
     cfg.video.fps = fps;
     if budget > 0 && !cfg.fits_encode_budget(budget) {

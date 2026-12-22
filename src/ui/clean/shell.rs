@@ -104,7 +104,7 @@ pub(in crate::ui) fn render_shell(
     // Warm the GPU video decoder once, so the first hover preview or clip
     // opened starts instantly (a no-op after the first call).
     if let Some(c) = state.snapshot.library.clips.last() {
-        rewarp::player::prewarm_video(std::path::Path::new(&c.file_path));
+        rewarp::player::prewarm_video(std::path::Path::new(&c.file));
     }
     // The viewer shows its own.
     if state.viewer.clip.is_none() {

@@ -286,10 +286,10 @@ impl RewarpUiState {
             return;
         }
         let job = CompressJob {
-            source: PathBuf::from(&clip.file_path),
+            source: PathBuf::from(&clip.file),
             title: clip.title.clone(),
             clip_id: clip.id,
-            duration_secs: clip.duration_secs,
+            duration_secs: clip.secs,
             options: o,
             trim: trim_range,
             muting: self.muting_for(clip.id),

@@ -22,7 +22,7 @@ pub(crate) struct ScrubPictures {
 impl ScrubPictures {
     /// `size`: the box in pixels the picture is shown in.
     pub(crate) fn open(ctx: &Context, clip: &ClipRecord, size: (u32, u32)) -> Self {
-        let path = std::path::Path::new(&clip.file_path);
+        let path = std::path::Path::new(&clip.file);
         Self {
             engine: Scrubber::open(path, clip.fps, size, ctx.clone()),
             frame_secs: 1.0 / clip.fps.clamp(10, 240) as f32,

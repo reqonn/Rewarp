@@ -41,7 +41,7 @@ impl RewarpUiState {
         self.clean.hover = None;
 
         self.viewer.trim.from = 0.0;
-        self.viewer.trim.to = clip.duration_secs.max(0.5);
+        self.viewer.trim.to = clip.secs.max(0.5);
         self.viewer.muted_tracks.clear();
         self.audio_tracks = None;
         self.viewer.scrub.clear();
@@ -115,7 +115,7 @@ impl RewarpUiState {
     pub fn open_clip_bookmarks(&self) -> Vec<f32> {
         let clip = self.viewer.clip.and_then(|id| self.any_clip(id));
         clip.map_or_else(Vec::new, |clip| {
-            clip.bookmarks_ms
+            clip.marks_ms
                 .iter()
                 .map(|&ms| ms as f32 / 1000.0)
                 .collect()

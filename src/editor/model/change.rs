@@ -116,7 +116,18 @@ impl Project {
         let video = self.all_parts().next().is_some();
         let at = if video { at.clamp(0.0, (self.total() - 1.0).max(0.0)) } else { at.max(0.0) };
         let secs = if video { (self.total() - at).clamp(MIN_LEN, 3.0) } else { 3.0 };
-        self.titles.push(Title { id, text: text.to_owned(), at, secs, pos: (0.5, 0.82), size: 0.08, style: TitleStyle::Bold, color: [255, 255, 255], turn: 0.0, lettering: None });
+        self.titles.push(Title {
+            id,
+            text: text.to_owned(),
+            at,
+            secs,
+            pos: (0.5, 0.82),
+            size: 0.08,
+            style: TitleStyle::Bold,
+            color: [255, 255, 255],
+            turn: 0.0,
+            lettering: None,
+        });
         id
     }
 
@@ -125,7 +136,21 @@ impl Project {
         let video = self.all_parts().next().is_some();
         let at = if video { at.clamp(0.0, (self.total() - MIN_LEN).max(0.0)) } else { at.max(0.0) };
         let secs = if video { total.min(self.total() - at).max(MIN_LEN) } else { total };
-        self.music.push(Music { id, path, name, total, at, start: 0.0, secs, volume: 0.5, fade_in: 0.0, fade_out: 0.5, speed: 1.0, of_clip: false, sounds: Vec::new() });
+        self.music.push(Music {
+            id,
+            path,
+            name,
+            total,
+            at,
+            start: 0.0,
+            secs,
+            volume: 0.5,
+            fade_in: 0.0,
+            fade_out: 0.5,
+            speed: 1.0,
+            of_clip: false,
+            sounds: Vec::new(),
+        });
         id
     }
 

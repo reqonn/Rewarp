@@ -54,7 +54,7 @@ pub(super) fn render(ui: &mut Ui, e: &mut Editor, state: &mut RewarpUiState) {
 fn tile(ui: &mut Ui, e: &mut Editor, state: &mut RewarpUiState, i: usize, m: &Media, at: Rect) {
     let used = e.h.now().uses(i);
     let resp = ui.interact(at.with_max_y(at.bottom() + 20.0), Id::new(("editor_media", &m.path)), Sense::click_and_drag());
-    let known = state.snapshot.library.clips.iter().find(|c| c.file_path == m.path).map(|c| c.thumb_path.clone());
+    let known = state.snapshot.library.clips.iter().find(|c| c.file == m.path).map(|c| c.picture.clone());
     let tex = match known.and_then(|t| state.get_or_load_thumbnail(ui.ctx(), &t)) {
         Some(t) => Some(t),
         None => e.strips.picture(ui.ctx(), m, m.secs / 2.0).cloned(),
@@ -125,7 +125,7 @@ impl Editor {
         let mut all = true;
         for c in chosen {
             match c {
-                Chosen::Clip(c) if std::path::Path::new(&c.file_path).exists() => {
+                Chosen::Clip(c) if std::path::Path::new(&c.file).exists() => {
                     self.h.edit("import", |p| p.import(media_of(&c, &clip_name(&c))));
                 }
                 Chosen::Clip(_) => all = false,

@@ -312,7 +312,10 @@ mod tests {
 
     #[test]
     fn a_key_another_program_holds_is_reported_until_it_is_free() {
-        let mut cfg = AppConfig { keys: rewarp::config::Hotkeys { save_clip: "Ctrl+Alt+Shift+F23".to_owned(), ..Default::default() }, ..Default::default() };
+        let mut cfg = AppConfig {
+            keys: rewarp::config::Hotkeys { save_clip: "Ctrl+Alt+Shift+F23".to_owned(), ..Default::default() },
+            ..Default::default()
+        };
         for other in [
             &mut cfg.keys.mic,
             &mut cfg.keys.bookmark,

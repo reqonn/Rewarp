@@ -85,7 +85,18 @@ fn sample(ui: &Ui, style: TitleStyle, px: u32) -> Option<TextureHandle> {
     if let Some(t) = ui.data(|d| d.get_temp::<TextureHandle>(key)) {
         return Some(t);
     }
-    let t = Title { id: 0, text: tr_ui("Text").to_owned(), at: 0.0, secs: 1.0, pos: (0.5, 0.5), size: 0.5, style, color: color_of(style), turn: 0.0, lettering: None };
+    let t = Title {
+        id: 0,
+        text: tr_ui("Text").to_owned(),
+        at: 0.0,
+        secs: 1.0,
+        pos: (0.5, 0.5),
+        size: 0.5,
+        style,
+        color: color_of(style),
+        turn: 0.0,
+        lettering: None,
+    };
     let d = titles::draw(&t, 5.0, px * 2)?;
     let img = ColorImage::from_rgba_unmultiplied([d.width as usize, d.height as usize], &d.rgba);
     let tex = ui.ctx().load_texture("editor_style", img, TextureOptions::LINEAR);

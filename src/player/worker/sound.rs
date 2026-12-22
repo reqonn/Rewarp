@@ -71,7 +71,6 @@ fn piece(at: f32, clip_secs: f64) -> Span {
 pub(super) struct Wishes {
     pub(super) muted: Vec<usize>,
     pub(super) volumes: Vec<(usize, f32)>,
-    pub(super) mute_ranges: Vec<(usize, f32, f32)>,
 }
 
 pub(super) struct Sound {
@@ -227,7 +226,6 @@ impl Sound {
                 tracks,
                 &wishes.muted,
                 &wishes.volumes,
-                &wishes.mute_ranges,
                 from,
                 to,
                 1.0,

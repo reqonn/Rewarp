@@ -39,8 +39,8 @@ impl From<&crate::library::ClipRecord> for ClipTag {
             title: clip.title.clone(),
             collection: clip.collection.clone(),
             favorite: clip.favorite,
-            created_unix: clip.created_at_unix,
-            bookmarks_ms: clip.bookmarks_ms.clone(),
+            created_unix: clip.made_at,
+            bookmarks_ms: clip.marks_ms.clone(),
         }
     }
 }
@@ -169,7 +169,14 @@ mod tests {
         fake_mp4(&p);
         let before = std::fs::metadata(&p).unwrap().len();
         assert_eq!(read(&p), None);
-        let mut t = ClipTag { game: "Valorant".into(), title: "Ace".into(), collection: Some("Aces".into()), favorite: true, created_unix: 5, bookmarks_ms: vec![1200] };
+        let mut t = ClipTag {
+            game: "Valorant".into(),
+            title: "Ace".into(),
+            collection: Some("Aces".into()),
+            favorite: true,
+            created_unix: 5,
+            bookmarks_ms: vec![1200],
+        };
         write(&p, &t).unwrap();
         assert_eq!(read(&p), Some(t.clone()));
         t.title = "Best ace".into();

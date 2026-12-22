@@ -96,7 +96,7 @@ fn update_tags(core: &Arc<Mutex<DaemonCore>>, lib: &ClipLibrary, mut ids: Vec<i6
     }
     let mut busy = Vec::new();
     for clip in ids.into_iter().filter_map(|id| lib.get_by_id(id).ok().flatten()) {
-        let file = Path::new(&clip.file_path);
+        let file = Path::new(&clip.file);
         let can_hold_one = file.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4"));
         if can_hold_one && clip_tag::read(file) != Some(ClipTag::from(&clip)) && lib.write_tag(clip.id).is_err() {
             busy.push(clip.id);

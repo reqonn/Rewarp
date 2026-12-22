@@ -1,5 +1,5 @@
 //! The playback thread behind `VideoDecoder`: commands, the play clock, keeping
-//! sound and picture together, seeking, cuts, and handing out frames on time.
+//! sound and picture together, seeking, and handing out frames on time.
 //! Must not be called from the UI thread.
 
 use std::collections::VecDeque;
@@ -55,7 +55,6 @@ struct Worker {
     opened: Instant,
     /// Where to go next, if a seek is waiting.
     seek: Option<f32>,
-    cuts: Vec<(f32, f32)>,
     /// Length of the clip; grows if more turns up than expected.
     total: f32,
 
@@ -109,7 +108,6 @@ pub(super) fn run(
         playing: true,
         opened: now,
         seek: None,
-        cuts: Vec::new(),
         total: dur_hint.max(0.1),
         queue: VecDeque::new(),
         queue_max: 0,
@@ -225,10 +223,8 @@ impl Worker {
                 self.queue_max = buffer_capacity_for_dims(w, h);
             }
             PlayerCmd::SetTrackVolumes(v) => self.sound.wishes.volumes = v,
-            PlayerCmd::SetEditState { muted_tracks, audio_mute_ranges, cut_ranges } => {
-                self.sound.wishes.muted = muted_tracks;
-                self.sound.wishes.mute_ranges = audio_mute_ranges;
-                self.cuts = cut_ranges;
+            PlayerCmd::SetMuted(tracks) => {
+                self.sound.wishes.muted = tracks;
                 self.sound.requeue(self.position());
             }
         }
@@ -301,9 +297,6 @@ impl Worker {
         }
         self.follow_sound();
         let now = self.now();
-        if let Some(&(_, end)) = self.cuts.iter().find(|&&(from, to)| now >= from && now < to - 0.03) {
-            return self.go_to(end, false);
-        }
         if now >= self.total || (self.eof && self.queue.is_empty()) {
             return self.go_to(0.0, false);
         }

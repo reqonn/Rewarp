@@ -172,7 +172,12 @@ mod export_checks {
             let (made, _) = crate::transcoder::compress(
                 &tmp,
                 &out,
-                crate::transcoder::CompressOptions { max_mb: 20, height: 0, fps: 0, codec: crate::transcoder::CompressCodec::Auto },
+                crate::transcoder::CompressOptions {
+                    max_mb: 20,
+                    height: 0,
+                    fps: 0,
+                    codec: crate::transcoder::CompressCodec::Auto,
+                },
                 None,
                 meta.duration_secs,
                 &Arc::new(AtomicU32::new(0)),
@@ -368,7 +373,14 @@ mod quality_checks {
         let o = options(what);
         let meta = crate::remuxer::probe_mp4_metadata(src).expect("probe");
         let bytes = std::fs::metadata(src).map_or(0, |m| m.len());
-        let source = crate::transcoder::CompressSource { width: meta.width, height: meta.height, fps: meta.fps, secs, bytes, full_secs: secs };
+        let source = crate::transcoder::CompressSource {
+            width: meta.width,
+            height: meta.height,
+            fps: meta.fps,
+            secs,
+            bytes,
+            full_secs: secs,
+        };
         println!("{what}: shown as {:.1} MB", crate::transcoder::preview_compress(source, o).mb);
         let out = std::env::temp_dir().join(format!("rewarp_q_{}_{}.mp4", what.replace(':', "_"), enc.replace([' ', '='], "_")));
         let t = Instant::now();

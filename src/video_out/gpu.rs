@@ -154,7 +154,14 @@ impl Converter {
             src.GetDesc(&mut d);
             // Same size and colours: copy the exact pixels.
             if d.Format == DXGI_FORMAT_NV12 && (pic.width, pic.height) == out && pic.bt709 && !pic.full_range {
-                let area = D3D11_BOX { left: pic.x, top: pic.y, front: 0, right: pic.x + out.0, bottom: pic.y + out.1, back: 1 };
+                let area = D3D11_BOX {
+                    left: pic.x,
+                    top: pic.y,
+                    front: 0,
+                    right: pic.x + out.0,
+                    bottom: pic.y + out.1,
+                    back: 1,
+                };
                 gpu.context.CopySubresourceRegion(dst, 0, 0, 0, 0, src, slice, Some(&area));
                 return Ok(());
             }
@@ -167,11 +174,17 @@ impl Converter {
             let desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
                 FourCC: 0,
                 ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
-                Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 { Texture2D: D3D11_TEX2D_VPIV { MipSlice: 0, ArraySlice: slice } },
+                Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
+                    Texture2D: D3D11_TEX2D_VPIV { MipSlice: 0, ArraySlice: slice },
+                },
             };
             let mut iv = None;
             gpu.video_device.CreateVideoProcessorInputView(src, &c.enumerator, &desc, Some(&mut iv)).map_err(err("input view"))?;
-            let mut stream = D3D11_VIDEO_PROCESSOR_STREAM { Enable: true.into(), pInputSurface: ManuallyDrop::new(iv), ..Default::default() };
+            let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
+                Enable: true.into(),
+                pInputSurface: ManuallyDrop::new(iv),
+                ..Default::default()
+            };
             let r = gpu.video_context.VideoProcessorBlt(&c.processor, &view, 0, std::slice::from_ref(&stream));
             ManuallyDrop::drop(&mut stream.pInputSurface);
             r.map_err(err("convert"))

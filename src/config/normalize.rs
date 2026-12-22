@@ -149,7 +149,22 @@ mod tests {
 
     #[test]
     fn other_values_are_left_alone() {
-        let odd = AppConfig { replay: crate::config::ReplaySettings { length: ClipLength::Custom(99_999), countdown_secs: 99, ..Default::default() }, video: crate::config::VideoSettings { mbps: 5000, ..Default::default() }, sound: crate::config::SoundSettings { mic: crate::config::MicSettings { volume: 300, ..Default::default() }, output_volume: 300, ..Default::default() }, app: crate::config::AppSettings { sound_volume: 300, ..Default::default() }, library: crate::config::LibrarySettings { trash_days: 0, ..Default::default() }, ..Default::default() };
+        let odd = AppConfig {
+            replay: crate::config::ReplaySettings {
+                length: ClipLength::Custom(99_999),
+                countdown_secs: 99,
+                ..Default::default()
+            },
+            video: crate::config::VideoSettings { mbps: 5000, ..Default::default() },
+            sound: crate::config::SoundSettings {
+                mic: crate::config::MicSettings { volume: 300, ..Default::default() },
+                output_volume: 300,
+                ..Default::default()
+            },
+            app: crate::config::AppSettings { sound_volume: 300, ..Default::default() },
+            library: crate::config::LibrarySettings { trash_days: 0, ..Default::default() },
+            ..Default::default()
+        };
         assert_eq!(normalize_loaded_config(odd.clone()), odd);
     }
 }

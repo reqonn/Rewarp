@@ -23,8 +23,8 @@ const MORE: &str = "compress_more";
 
 /// Size in MB the clip (or what is left of it after trimming) has now.
 pub(crate) fn size_now_mb(clip: &ClipRecord, secs: f32) -> f64 {
-    let part = (secs / clip.duration_secs.max(0.1)).clamp(0.0, 1.0);
-    clip.size_bytes as f64 * f64::from(part) / MB
+    let part = (secs / clip.secs.max(0.1)).clamp(0.0, 1.0);
+    clip.bytes as f64 * f64::from(part) / MB
 }
 
 /// The choices saved from last time, for a limit of `mb`.
@@ -40,8 +40,8 @@ fn plan(clip: &ClipRecord, secs: f32, o: CompressOptions) -> CompressPreview {
         height: clip.height.max(2),
         fps: clip.fps.max(1),
         secs: secs.max(0.5),
-        bytes: clip.size_bytes,
-        full_secs: clip.duration_secs.max(0.5),
+        bytes: clip.bytes,
+        full_secs: clip.secs.max(0.5),
     };
     preview_compress(source, o)
 }
@@ -99,7 +99,12 @@ fn card(ctx: &egui::Context, state: &mut RewarpUiState, f: &ViewerFrame, anchor:
                 .stroke(Stroke::new(1.0_f32, color::MENU_EDGE))
                 .rounding(Rounding::same(radius::LG))
                 .inner_margin(Margin::same(space::LG))
-                .shadow(Shadow { offset: Vec2::new(0.0, 10.0), blur: 32.0, spread: 0.0, color: Color32::from_black_alpha(150) })
+                .shadow(Shadow {
+                    offset: Vec2::new(0.0, 10.0),
+                    blur: 32.0,
+                    spread: 0.0,
+                    color: Color32::from_black_alpha(150),
+                })
                 .show(ui, |ui| {
                     ui.set_width(CARD_W - space::LG * 2.0);
                     ui.spacing_mut().item_spacing.y = 0.0;

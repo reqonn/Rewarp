@@ -194,7 +194,14 @@ impl Seen {
         let mut copy = None;
         device.CreateTexture2D(&desc, None, Some(&mut copy)).unwrap();
         let copy = copy.unwrap();
-        let part = D3D11_BOX { left: middle.0, top: middle.1, front: 0, right: middle.0 + 1, bottom: middle.1 + 1, back: 1 };
+        let part = D3D11_BOX {
+            left: middle.0,
+            top: middle.1,
+            front: 0,
+            right: middle.0 + 1,
+            bottom: middle.1 + 1,
+            back: 1,
+        };
         context.CopySubresourceRegion(&copy, 0, 0, 0, 0, src, 0, Some(&part));
         let mut map = D3D11_MAPPED_SUBRESOURCE::default();
         context.Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut map)).unwrap();
@@ -412,7 +419,10 @@ fn the_video_of_an_exclusive_game_is_not_black() {
     see_real_pixels();
     let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
     let hw = detect_hardware();
-    let cfg = AppConfig { video: crate::config::VideoSettings { pointer: true, ..Default::default() }, ..AppConfig::default() };
+    let cfg = AppConfig {
+        video: crate::config::VideoSettings { pointer: true, ..Default::default() },
+        ..AppConfig::default()
+    };
     let (_game, window) = start_game(Mode::Exclusive, screen_to_test());
     let _timer = crate::win_ffi::TimerPeriodGuard::acquire_1ms();
     let source = Source { window: Some(window.0 as isize), ..Source::default() };
@@ -428,7 +438,7 @@ fn the_video_of_an_exclusive_game_is_not_black() {
     let parts = ring.footage().parts(60);
     let f = parts[0].format;
     let file = std::env::temp_dir().join(format!("rewarp_fullscreen_{}.mp4", std::process::id()));
-    crate::remuxer::mux_packets_to_mp4(&file, &parts[0].packets, f.width, f.height, f.fps, f.codec, false).unwrap();
+    crate::remuxer::save_mp4(&file, &parts[0].packets, f, false).unwrap();
     // The switch at the start may be black.
     let (mut black, mut all, mut still, mut last) = (0, 0, 0, None);
     for i in 0..110 {

@@ -9,6 +9,7 @@ use super::mp4_boxes::{box_bytes, build_pcm_sowt_stsd, with_pasp};
 use super::mp4_parse::{boxes, read_movie, seconds, start_times, Movie, ParsedTrack};
 use super::*;
 use crate::player::decode_audio_tracks_for_export;
+use crate::config::VideoCodec;
 use crate::ring_buffer::{PacketData, PacketTrack};
 use crate::test_dir::TestDir;
 
@@ -96,7 +97,12 @@ fn recording(codec: VideoCodec) -> Vec<EncodedPacket> {
 fn save(path: &Path, packets: &[EncodedPacket], codec: VideoCodec, separate: bool) {
     let mkv = path.extension().is_some_and(|e| e == "mkv");
     let container = if mkv { ContainerFormat::Mkv } else { ContainerFormat::Mp4 };
-    mux_packets_to_file(path, packets, 640, 360, 30, codec, container, separate).unwrap();
+    save_packets(path, packets, StreamFormat {
+        width: 640,
+        height: 360,
+        fps: 30,
+        codec,
+    }, container, separate).unwrap();
 }
 
 fn saved_clip(dir: &TestDir, name: &str) -> PathBuf {
@@ -208,7 +214,12 @@ fn saving_never_overwrites_and_cleans_up() {
     fs::write(&path, b"precious").unwrap();
     let packets = video(VideoCodec::H264, 3, 30, 1);
     let put = |path: &Path, packets: &[EncodedPacket], container| {
-        mux_packets_to_file(path, packets, 64, 64, 0, VideoCodec::H264, container, true)
+        save_packets(path, packets, StreamFormat {
+            width: 64,
+            height: 64,
+            fps: 0,
+            codec: VideoCodec::H264,
+        }, container, true)
     };
     let error = put(&path, &packets, ContainerFormat::Mp4).unwrap_err();
     assert!(error.starts_with("Output file already exists: "), "{error}");

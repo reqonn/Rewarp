@@ -23,7 +23,7 @@ impl FilmCache {
         if self.clip_id != Some(clip.id) {
             self.clip_id = Some(clip.id);
             self.pictures = vec![None; COUNT];
-            self.loader = Some(Filmstrip::open(std::path::Path::new(&clip.file_path), dur, COUNT, PICTURE_W, ctx.clone()));
+            self.loader = Some(Filmstrip::open(std::path::Path::new(&clip.file), dur, COUNT, PICTURE_W, ctx.clone()));
         }
         while let Some((i, img)) = self.loader.as_ref().and_then(Filmstrip::take) {
             self.pictures[i] = Some((ctx.load_texture(format!("film_{i}"), img, TextureOptions::LINEAR), f.now_secs));

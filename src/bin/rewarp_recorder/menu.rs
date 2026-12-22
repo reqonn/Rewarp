@@ -162,7 +162,12 @@ pub(super) unsafe fn show(owner: HWND, status: &Status) -> Option<Action> {
 
 /// Where the tray icon is on the screen.
 unsafe fn icon_place(owner: HWND) -> Option<RECT> {
-    let which = NOTIFYICONIDENTIFIER { cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32, hWnd: owner, uID: TRAY_ICON_ID, ..Default::default() };
+    let which = NOTIFYICONIDENTIFIER {
+        cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32,
+        hWnd: owner,
+        uID: TRAY_ICON_ID,
+        ..Default::default()
+    };
     Shell_NotifyIconGetRect(&which).ok().filter(|r| r.right > r.left && r.bottom > r.top)
 }
 

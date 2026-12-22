@@ -55,7 +55,7 @@ fn release_file(state: &mut RewarpUiState, clip: &ClipRecord) {
     state.player.texture = None;
     state.viewer.film.clear();
     state.viewer.scrub.clear();
-    state.invalidate_thumb_cache(&clip.thumb_path);
+    state.invalidate_thumb_cache(&clip.picture);
 }
 
 pub(super) fn copy(state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLayout) {
@@ -63,7 +63,7 @@ pub(super) fn copy(state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLayout) 
         let tracks = track_count(state, l);
         let job = CopyJob {
             clip_id: f.clip.id,
-            src: f.clip.file_path.clone().into(),
+            src: f.clip.file.clone().into(),
             dir: std::env::temp_dir(),
             unix_secs: rewarp::win_ffi::unix_now_secs(),
             range: (state.viewer.trim.from, state.viewer.trim.to),
@@ -73,7 +73,7 @@ pub(super) fn copy(state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLayout) 
         let ctx = f.ctx.clone();
         state.waiting.copy = Some(job.start(move || ctx.request_repaint()));
         "Copying your edited clip..."
-    } else if rewarp::win_ffi::copy_file_to_clipboard(&f.clip.file_path) {
+    } else if rewarp::win_ffi::copy_file_to_clipboard(&f.clip.file) {
         "Copied video file to clipboard"
     } else {
         "Failed to copy video to clipboard"

@@ -62,7 +62,12 @@ impl Script {
         let (cmd, arg) = step.split_once(' ').unwrap_or((&step, ""));
         let mut wait = 30;
         let none = Modifiers::NONE;
-        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: none };
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: none,
+        };
         match cmd {
             "m" => {
                 let mut n = arg.split(' ').filter_map(|v| v.parse().ok());
@@ -71,14 +76,24 @@ impl Script {
             }
             "r" => {
                 for pressed in [true, false] {
-                    raw.events.push(Event::PointerButton { pos: self.at, button: PointerButton::Secondary, pressed, modifiers: none });
+                    raw.events.push(Event::PointerButton {
+                        pos: self.at,
+                        button: PointerButton::Secondary,
+                        pressed,
+                        modifiers: none,
+                    });
                 }
             }
             "d" => raw.events.push(button(self.at, true)),
             "u" => raw.events.push(button(self.at, false)),
             "k" => {
                 let name = arg.rsplit('+').next().unwrap_or(arg);
-                let modifiers = Modifiers { ctrl: arg.contains("Ctrl+"), command: arg.contains("Ctrl+"), shift: arg.contains("Shift+"), ..none };
+                let modifiers = Modifiers {
+                    ctrl: arg.contains("Ctrl+"),
+                    command: arg.contains("Ctrl+"),
+                    shift: arg.contains("Shift+"),
+                    ..none
+                };
                 if let Some(key) = Key::from_name(name) {
                     raw.modifiers = modifiers;
                     for pressed in [true, false] {
@@ -88,7 +103,11 @@ impl Script {
             }
             "t" => raw.events.push(Event::Text(arg.to_owned())),
             "z" => raw.events.push(Event::Zoom(arg.parse().unwrap_or(1.0))),
-            "s" => raw.events.push(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: Vec2::new(0.0, arg.parse().unwrap_or(0.0)), modifiers: none }),
+            "s" => raw.events.push(Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, arg.parse().unwrap_or(0.0)),
+                modifiers: none,
+            }),
             "f" => raw.dropped_files.push(egui::DroppedFile { path: Some(arg.into()), ..Default::default() }),
             "p" => {
                 self.picture = Some(arg.to_owned());

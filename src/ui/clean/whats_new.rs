@@ -22,15 +22,60 @@ struct News {
 
 /// Newest first. Only what somebody notices.
 const NEWS: [News; 9] = [
-    News { version: "2.1.2", icon: icons::CHAT, title: "Report a problem", text: "Tell us what went wrong. Your log goes with it." },
-    News { version: "2.1.2", icon: icons::RECORDING, title: "Records on more PCs", text: "Also on graphics cards without a video encoder." },
-    News { version: "2.1.2", icon: icons::SETTINGS, title: "A tidier setup", text: "Setup checks your PC first. Logs keep a week." },
-    News { version: "2.1.1", icon: icons::RESTORE, title: "Updates in one click", text: "Rewarp installs them and opens again by itself." },
-    News { version: "2.1.1", icon: icons::PLAY, title: "A better player", text: "Quick, sharp full screen. Play and pause follow every click." },
-    News { version: "2.1.1", icon: icons::INFO, title: "An About page", text: "Updates, news and our Discord in one place, in the settings." },
-    News { version: "2.1.0", icon: icons::QUALITY, title: "Rewind is now Rewarp", text: "New name, same app. Your clips and settings stayed." },
-    News { version: "2.1.0", icon: icons::GAMES, title: "The right game icons", text: "Also for Fortnite and other games with an anti-cheat." },
-    News { version: "2.1.0", icon: icons::FOLDER, title: "Safer folders", text: "You choose what happens to the clips when you delete one." },
+    News {
+        version: "2.1.2",
+        icon: icons::CHAT,
+        title: "Report a problem",
+        text: "Tell us what went wrong. Your log goes with it.",
+    },
+    News {
+        version: "2.1.2",
+        icon: icons::RECORDING,
+        title: "Records on more PCs",
+        text: "Also on graphics cards without a video encoder.",
+    },
+    News {
+        version: "2.1.2",
+        icon: icons::SETTINGS,
+        title: "A tidier setup",
+        text: "Setup checks your PC first. Logs keep a week.",
+    },
+    News {
+        version: "2.1.1",
+        icon: icons::RESTORE,
+        title: "Updates in one click",
+        text: "Rewarp installs them and opens again by itself.",
+    },
+    News {
+        version: "2.1.1",
+        icon: icons::PLAY,
+        title: "A better player",
+        text: "Quick, sharp full screen. Play and pause follow every click.",
+    },
+    News {
+        version: "2.1.1",
+        icon: icons::INFO,
+        title: "An About page",
+        text: "Updates, news and our Discord in one place, in the settings.",
+    },
+    News {
+        version: "2.1.0",
+        icon: icons::QUALITY,
+        title: "Rewind is now Rewarp",
+        text: "New name, same app. Your clips and settings stayed.",
+    },
+    News {
+        version: "2.1.0",
+        icon: icons::GAMES,
+        title: "The right game icons",
+        text: "Also for Fortnite and other games with an anti-cheat.",
+    },
+    News {
+        version: "2.1.0",
+        icon: icons::FOLDER,
+        title: "Safer folders",
+        text: "You choose what happens to the clips when you delete one.",
+    },
 ];
 /// More would not be read.
 const MOST: usize = 5;

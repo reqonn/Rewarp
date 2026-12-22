@@ -66,7 +66,7 @@ pub(in crate::ui) fn track_ticks(ui: &mut Ui, state: &mut RewarpUiState, tracks:
 /// Tells the player about the tracks that are left out.
 pub(in crate::ui) fn push_edit_state(state: &mut RewarpUiState, tracks: usize) {
     if let Some(d) = &state.player.decoder {
-        d.set_edit_state(state.effective_muted_tracks(tracks), Vec::new(), Vec::new());
+        d.set_muted_tracks(state.effective_muted_tracks(tracks));
         d.set_track_volumes(state.active_stem_gains_vec(tracks));
     }
 }

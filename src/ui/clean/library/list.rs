@@ -71,12 +71,12 @@ pub(in crate::ui) fn build_list(state: &RewarpUiState, key: &ListKey) -> Rc<[usi
     if src == Source::Library {
         match sort {
             SortOrder::Newest => idx.sort_by(|&a, &b| {
-                (clips[b].created_at_unix, clips[b].id).cmp(&(clips[a].created_at_unix, clips[a].id))
+                (clips[b].made_at, clips[b].id).cmp(&(clips[a].made_at, clips[a].id))
             }),
             SortOrder::Oldest => idx.sort_by(|&a, &b| {
-                (clips[a].created_at_unix, clips[a].id).cmp(&(clips[b].created_at_unix, clips[b].id))
+                (clips[a].made_at, clips[a].id).cmp(&(clips[b].made_at, clips[b].id))
             }),
-            SortOrder::Longest => idx.sort_by(|&a, &b| clips[b].duration_secs.total_cmp(&clips[a].duration_secs)),
+            SortOrder::Longest => idx.sort_by(|&a, &b| clips[b].secs.total_cmp(&clips[a].secs)),
         }
     }
     idx.into()
@@ -91,7 +91,7 @@ pub(in crate::ui) fn recent_clips(state: &mut RewarpUiState) -> Rc<[usize]> {
     // Home shows every clip, filed or not, newest first.
     let clips = &state.snapshot.library.clips;
     let mut idx: Vec<usize> = (0..clips.len()).collect();
-    idx.sort_by(|&a, &b| (clips[b].created_at_unix, clips[b].id).cmp(&(clips[a].created_at_unix, clips[a].id)));
+    idx.sort_by(|&a, &b| (clips[b].made_at, clips[b].id).cmp(&(clips[a].made_at, clips[a].id)));
     let indices: Rc<[usize]> = idx.into();
     state.clean.home_cache = ClipListCache { key: Some(key), indices: indices.clone() };
     indices
@@ -115,9 +115,9 @@ pub(in crate::ui) fn game_list(state: &RewarpUiState) -> Vec<(String, usize)> {
 pub(in crate::ui) fn build_game_list(state: &RewarpUiState) -> Vec<(String, usize)> {
     let mut map: std::collections::HashMap<&str, (usize, i64)> = Default::default();
     for c in &state.snapshot.library.clips {
-        let e = map.entry(c.game.as_str()).or_insert((0, c.created_at_unix));
+        let e = map.entry(c.game.as_str()).or_insert((0, c.made_at));
         e.0 += 1;
-        e.1 = e.1.max(c.created_at_unix);
+        e.1 = e.1.max(c.made_at);
     }
     let mut v: Vec<(&str, (usize, i64))> = map.into_iter().collect();
     v.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then(b.1 .1.cmp(&a.1 .1)));

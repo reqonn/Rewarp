@@ -63,14 +63,31 @@ mod tests {
         let app = |pid, exe: &str| SessionScan::of(pid, exe);
         let all = [app(1, "game.exe"), app(2, "Discord.exe"), app(3, "spotify.exe"), app(2, "Discord.exe")];
         let plan = |out: &[&str], music: &str, only| {
-            let cfg = AppConfig { sound: crate::config::SoundSettings { left_out: out.iter().map(|s| (*s).to_owned()).collect(), separate_tracks: true, voice: crate::config::ProgramSound { on: true, app: "Discord.exe".into(), ..Default::default() }, music: crate::config::ProgramSound { on: true, app: music.into(), ..Default::default() }, ..Default::default() }, ..AppConfig::default() };
+            let cfg = AppConfig {
+                sound: crate::config::SoundSettings {
+                    left_out: out.iter().map(|s| (*s).to_owned()).collect(),
+                    separate_tracks: true,
+                    voice: crate::config::ProgramSound { on: true, app: "Discord.exe".into(), ..Default::default() },
+                    music: crate::config::ProgramSound { on: true, app: music.into(), ..Default::default() },
+                    ..Default::default()
+                },
+                ..AppConfig::default()
+            };
             Plan::new(&all, &cfg, only)
         };
         // Chat has its own track, the rest is the game track.
         assert_eq!(plan(&[], "None", None), Plan { game: GameRoute::AllBut(2), voice: vec![2], music: vec![] });
         // Left out: on no track at all.
-        assert_eq!(plan(&["discord"], "None", None), Plan { game: GameRoute::AllBut(2), voice: vec![], music: vec![] });
-        assert_eq!(plan(&[], "Spotify", None), Plan { game: GameRoute::Only(vec![1]), voice: vec![2], music: vec![3] });
+        assert_eq!(plan(&["discord"], "None", None), Plan {
+            game: GameRoute::AllBut(2),
+            voice: vec![],
+            music: vec![],
+        });
+        assert_eq!(plan(&[], "Spotify", None), Plan {
+            game: GameRoute::Only(vec![1]),
+            voice: vec![2],
+            music: vec![3],
+        });
         assert_eq!(plan(&[], "None", Some(1)).game, GameRoute::Only(vec![1]));
     }
 }

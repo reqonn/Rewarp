@@ -22,7 +22,7 @@ const MIN_FOR_1080P120: u64 = 1920 * 1080 * 114;
 /// `(0, false)` if nothing could be measured.
 pub fn probe_encode_budget(hw: &HardwareInfo) -> (u64, bool) {
     let _fine_timer = TimerPeriodGuard::acquire_1ms();
-    let codec = if hw.supports_hevc { VideoCodec::Hevc } else { VideoCodec::H264 };
+    let codec = if hw.codecs.hevc { VideoCodec::Hevc } else { VideoCodec::H264 };
     let mut best = 0;
     for size in SIZES {
         let Some(speed) = measure(hw, codec, size, MEASURE_TIME) else {
@@ -65,7 +65,19 @@ impl Speed {
 
 /// Records the main screen for `time`; `None` if that gave nothing.
 fn measure(hw: &HardwareInfo, codec: VideoCodec, size: Resolution, time: i64) -> Option<Speed> {
-    let cfg = AppConfig { video: crate::config::VideoSettings { codec, resolution: size, fps: FrameRate::Fps120, encoder: hw.native_encoder(), rate_control: RateControl::Cqp, quality: 22, sharpen: SharpenLevel::Off, ..Default::default() }, ..AppConfig::default() };
+    let cfg = AppConfig {
+        video: crate::config::VideoSettings {
+            codec,
+            resolution: size,
+            fps: FrameRate::Fps120,
+            encoder: hw.native_encoder(),
+            rate_control: RateControl::Cqp,
+            quality: 22,
+            sharpen: SharpenLevel::Off,
+            ..Default::default()
+        },
+        ..AppConfig::default()
+    };
     let source = Source { upscale: true, ..Source::default() };
     let mut pipeline = GpuCapturePipeline::open(&cfg, hw, source)?;
     let mut pacer = Pacer::new(pipeline.fps);
@@ -129,7 +141,7 @@ mod tests {
     fn the_processor_is_measured() {
         super::encoder::FORCE_SOFTWARE.set(true);
         let mut hw = detect_hardware();
-        (hw.supports_h264, hw.supports_hevc, hw.supports_av1) = (false, false, false);
+        (hw.codecs.h264, hw.codecs.hevc, hw.codecs.av1) = (false, false, false);
         for size in [Resolution::P1080, Resolution::P1440, Resolution::K4] {
             let speed = measure(&hw, VideoCodec::H264, size, MEASURE_TIME).expect("a picture");
             println!("{}x{}: {:.0} fps", speed.width, speed.height, speed.fps);

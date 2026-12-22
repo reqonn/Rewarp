@@ -13,21 +13,21 @@ const ON_VIDEO: Pos2 = Pos2::new(640.0, 300.0);
 
 pub(in crate::ui) fn clip(id: i64) -> ClipRecord {
     ClipRecord {
+        file: format!("C:/clips/{id}.mp4"),
+        secs: 15.0,
+        bytes: 43_725_619,
+        picture: String::new(),
+        made_at: 1_700_000_000 - id,
+        marks_ms: Vec::new(),
         id,
-        file_path: format!("C:/clips/{id}.mp4"),
         title: format!("Ace {id}"),
         game: "Valorant".into(),
-        duration_secs: 15.0,
         width: 1920,
         height: 1080,
         fps: 60,
-        size_bytes: 43_725_619,
-        thumb_path: String::new(),
         codec: "h264".into(),
-        created_at_unix: 1_700_000_000 - id,
         favorite: false,
         collection: None,
-        bookmarks_ms: Vec::new(),
     }
 }
 

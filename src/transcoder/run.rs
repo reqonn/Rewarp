@@ -91,7 +91,14 @@ impl Job<'_> {
             _ => (0.0, full),
         };
         let bytes = fs::metadata(self.src).map_or(0, |m| m.len());
-        let clip = CompressSource { width: info.width, height: info.height, fps: info.fps, secs: end - start, bytes, full_secs: full };
+        let clip = CompressSource {
+            width: info.width,
+            height: info.height,
+            fps: info.fps,
+            secs: end - start,
+            bytes,
+            full_secs: full,
+        };
 
         let whole = start < 0.02 && end > full - 0.02;
         let temp = if whole && self.fits_already(&info, bytes) {

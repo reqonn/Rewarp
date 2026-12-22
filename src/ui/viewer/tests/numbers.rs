@@ -104,7 +104,7 @@ fn sizes_and_speeds_read_well() {
 #[test]
 fn details_leave_out_an_unknown_frame_rate() {
     let mut c = clip(1);
-    let now = c.created_at_unix + 19 * 3600;
+    let now = c.made_at + 19 * 3600;
     assert_eq!(header::details_text(&c, now), "Valorant  ·  19h ago  ·  1080p 60fps  ·  41.7 MB");
     c.fps = 0;
     assert_eq!(header::details_text(&c, now), "Valorant  ·  19h ago  ·  1080p  ·  41.7 MB");

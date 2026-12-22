@@ -73,7 +73,11 @@ impl Frame {
     fn mesh(&self, tex: &TextureHandle, uv: Rect, tint: Color32) -> Mesh {
         let mut m = Mesh::with_texture(tex.id());
         let uv = [uv.left_top(), uv.right_top(), uv.right_bottom(), uv.left_bottom()];
-        m.vertices.extend(self.corners().into_iter().zip(uv).map(|(pos, uv)| egui::epaint::Vertex { pos, uv, color: tint }));
+        m.vertices.extend(self.corners().into_iter().zip(uv).map(|(pos, uv)| egui::epaint::Vertex {
+            pos,
+            uv,
+            color: tint,
+        }));
         m.indices = vec![0, 1, 2, 0, 2, 3];
         m
     }
@@ -158,7 +162,11 @@ fn follow(ctx: &egui::Context, e: &mut Editor, img: &ColorImage, shape: f32) {
             s.tex.set(picture_of(&s.dots, w, h), TextureOptions::LINEAR);
             s
         }
-        None => Soft { of, tex: ctx.load_texture("editor_soft", picture_of(&new, w, h), TextureOptions::LINEAR), dots: new },
+        None => Soft {
+            of,
+            tex: ctx.load_texture("editor_soft", picture_of(&new, w, h), TextureOptions::LINEAR),
+            dots: new,
+        },
     };
     e.soft = Some(dots);
 }

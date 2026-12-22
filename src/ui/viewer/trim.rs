@@ -34,7 +34,7 @@ pub(super) fn render_quick_trim(ui: &mut Ui, state: &mut RewarpUiState, f: &View
 fn info_row(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLayout, rect: Rect) {
     let ViewerFrame { clip, dur, .. } = *f;
     let span = (state.viewer.trim.to - state.viewer.trim.from).max(0.1);
-    let size = format_file_size((clip.size_bytes as f32 * (span / dur).clamp(0.0, 1.0)).round() as u64);
+    let size = format_file_size((clip.bytes as f32 * (span / dur).clamp(0.0, 1.0)).round() as u64);
     let trimmed = f.is_trimmed(state);
     let line = if trimmed {
         format!(

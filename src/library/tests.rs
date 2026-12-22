@@ -28,21 +28,21 @@ fn add(library: &ClipLibrary, dir: &Path, name: &str, created: i64) -> ClipRecor
 
 fn sample(width: u32, height: u32, duration_secs: f32) -> ClipRecord {
     ClipRecord {
+        file: "a.mp4".to_string(),
+        picture: String::new(),
+        secs: duration_secs,
+        bytes: 1,
+        made_at: 0,
+        marks_ms: Vec::new(),
         id: 1,
-        file_path: "a.mp4".to_string(),
-        thumb_path: String::new(),
         title: String::new(),
         game: String::new(),
-        duration_secs,
         width,
         height,
         fps: 60,
         codec: String::new(),
-        size_bytes: 1,
-        created_at_unix: 0,
         favorite: false,
         collection: None,
-        bookmarks_ms: Vec::new(),
     }
 }
 
@@ -119,7 +119,7 @@ fn registering_again_keeps_what_the_user_added() {
     let first = library
         .register_clip(&file, &dir, "Old", "Hades", &meta(1920, 1080), 1)
         .unwrap();
-    assert_eq!((first.size_bytes, first.thumb_path.as_str()), (5, ""));
+    assert_eq!((first.bytes, first.picture.as_str()), (5, ""));
     assert_eq!(library.toggle_favorite(first.id), Ok(true));
     library.set_bookmarks(first.id, &[8400, 1200]).unwrap();
     library
@@ -134,9 +134,9 @@ fn registering_again_keeps_what_the_user_added() {
         .unwrap();
     assert_eq!((again.id, again.favorite), (first.id, true));
     assert_eq!(again.collection.as_deref(), Some("A/B"));
-    assert_eq!(again.bookmarks_ms, [8400, 1200]);
+    assert_eq!(again.marks_ms, [8400, 1200]);
     assert_eq!((again.title.as_str(), again.game.as_str()), ("New", "Rust"));
-    assert_eq!((again.width, again.created_at_unix), (1280, 2));
+    assert_eq!((again.width, again.made_at), (1280, 2));
     assert_eq!(library.list_active_clips().unwrap(), [again]);
 }
 
@@ -156,11 +156,11 @@ fn changes_single_things() {
         .replace_file(clip.id, Path::new("b.mp4"), Path::new("b.jpg"))
         .unwrap();
     let expected = ClipRecord {
+        bytes: 77,
+        file: "b.mp4".to_string(),
+        picture: "b.jpg".to_string(),
         width: 640,
         height: 360,
-        size_bytes: 77,
-        file_path: "b.mp4".to_string(),
-        thumb_path: "b.jpg".to_string(),
         ..clip
     };
     assert_eq!(library.get_by_path("b.mp4"), Ok(Some(expected)));
@@ -194,8 +194,8 @@ fn damaged_entries_do_not_hide_the_rest() {
         .unwrap();
     let listed = library.list_active_clips().unwrap();
     assert_eq!(listed.len(), 1);
-    assert_eq!((listed[0].size_bytes, listed[0].fps), (0, 0));
-    assert_eq!(listed[0].bookmarks_ms, [1200, 8400]);
+    assert_eq!((listed[0].bytes, listed[0].fps), (0, 0));
+    assert_eq!(listed[0].marks_ms, [1200, 8400]);
 }
 
 /// A database from before bookmarks, with one clip in it.
@@ -223,7 +223,7 @@ fn upgrades_an_old_database() {
         let clip = library.clip(7).unwrap();
         assert_eq!((clip.title.as_str(), clip.favorite), ("Ace", true));
         library.set_bookmarks(7, &[1, 2]).unwrap();
-        assert_eq!(library.clip(7).unwrap().bookmarks_ms, [1, 2]);
+        assert_eq!(library.clip(7).unwrap().marks_ms, [1, 2]);
         assert!(is_current(&library.conn).unwrap());
     }
 }
@@ -305,7 +305,7 @@ fn reads_a_copy_of_a_real_library() {
     let deleted = library.list_deleted_clips().unwrap();
     assert_eq!(active.len() + deleted.len(), before.len());
     for clip in active.iter().chain(&deleted) {
-        assert_eq!(library.get_by_id(clip.id).unwrap().unwrap().file_path, clip.file_path);
+        assert_eq!(library.get_by_id(clip.id).unwrap().unwrap().file, clip.file);
     }
     let first = active.first().expect("a clip").id;
     library.toggle_favorite(first).unwrap();
@@ -329,7 +329,7 @@ fn hidden_recordings_move_beside_the_clips() {
     library.bring_out_recordings(root);
     // The name was taken, and the clip that has it is not touched.
     let moved = library.get_by_id(clip.id).unwrap().unwrap();
-    assert_eq!(Path::new(&moved.file_path), root.join("Hades").join("a_2.mp4"));
+    assert_eq!(Path::new(&moved.file), root.join("Hades").join("a_2.mp4"));
     assert!(["a.mp4", "a_2.mp4", "b.mp4"].iter().all(|f| root.join("Hades").join(f).is_file()));
     let left: Vec<_> = scan_media_files(&crate::recorder::recording_folder(root));
     assert!(left.is_empty() && !root.join(".rewarp").exists());

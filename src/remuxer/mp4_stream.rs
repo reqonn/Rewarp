@@ -128,7 +128,13 @@ impl Mp4Writer {
 
     pub(crate) fn write_audio(&mut self, packet: &[u8]) -> Result<(), String> {
         let offset = self.put(packet)?;
-        self.audio.push(MuxedSample { offset, size: packet.len() as u32, duration_ticks: AAC_FRAME as u32, cts_offset: 0, is_sync: true });
+        self.audio.push(MuxedSample {
+            offset,
+            size: packet.len() as u32,
+            duration_ticks: AAC_FRAME as u32,
+            cts_offset: 0,
+            is_sync: true,
+        });
         Ok(())
     }
 
@@ -167,7 +173,13 @@ impl Mp4Writer {
         let mut tracks = vec![Track { kind, timescale: TIMESCALE, ticks: total, stsd: &stsd, samples: &samples }];
         if !self.audio.is_empty() {
             let kind = Kind::Sound { name: "Sound", on: true };
-            tracks.push(Track { kind, timescale: 48_000, ticks: audio_total, stsd: &sound_stsd, samples: &self.audio });
+            tracks.push(Track {
+                kind,
+                timescale: 48_000,
+                ticks: audio_total,
+                stsd: &sound_stsd,
+                samples: &self.audio,
+            });
         }
         let moov = build_moov(&tracks, true);
 

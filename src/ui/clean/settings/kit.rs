@@ -96,7 +96,12 @@ pub(super) fn card(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
     egui::Frame::none()
         .fill(color::SURFACE)
         .rounding(Rounding::same(radius::LG))
-        .inner_margin(Margin { left: space::XL, right: space::XL, top: if title.is_empty() { space::XS } else { space::LG }, bottom: space::XS })
+        .inner_margin(Margin {
+            left: space::XL,
+            right: space::XL,
+            top: if title.is_empty() { space::XS } else { space::LG },
+            bottom: space::XS,
+        })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing = Vec2::new(space::SM, 0.0);

@@ -60,7 +60,7 @@ fn more_menu(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, at: Rect) 
             return true;
         }
         if widgets::menu_item(ui, "Show in File Explorer", widgets::ItemKind::Normal, None) {
-            reveal_clip_with_toast(state, &f.clip.file_path, f.now_secs);
+            reveal_clip_with_toast(state, &f.clip.file, f.now_secs);
             return true;
         }
         false
@@ -89,7 +89,7 @@ pub(super) fn details_text(clip: &ClipRecord, unix_now: i64) -> String {
     if clip.fps > 0 {
         quality.push_str(&format!(" {}fps", clip.fps));
     }
-    let size = format_file_size(clip.size_bytes);
+    let size = format_file_size(clip.bytes);
     let parts = [tr_ui(clean::game_label(&clip.game)), tr_ui(&age), quality.trim(), &size];
     parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("  ·  ")
 }

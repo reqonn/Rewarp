@@ -15,7 +15,7 @@ use rewarp::config::{
 };
 use rewarp::library::{import_external_clips, ClipLibrary};
 use rewarp::remuxer::{
-    edit_mp4_lossless, is_mix_track_name, mux_packets_to_file, mux_packets_to_mp4,
+    edit_mp4_lossless, is_mix_track_name, save_packets,
     probe_mp4_audio_track_names, probe_mp4_metadata, ClipEditSpec, Mp4Metadata, MIX_TRACK_NAME,
 };
 use rewarp::ring_buffer::{CompressedRingBuffer, EncodedPacket, PacketTrack, StreamFormat};
@@ -27,6 +27,9 @@ use test_dir::TestDir;
 const SECOND: i64 = 10_000_000;
 const FPS: u32 = 30;
 const SIZE: (u32, u32) = (640, 360);
+
+const FORMAT: StreamFormat =
+    StreamFormat { width: SIZE.0, height: SIZE.1, fps: FPS, codec: VideoCodec::H264 };
 
 fn packet(track: PacketTrack, data: Vec<u8>, pts: i64, duration: i64, key: bool) -> EncodedPacket {
     EncodedPacket {
@@ -41,12 +44,11 @@ fn packet(track: PacketTrack, data: Vec<u8>, pts: i64, duration: i64, key: bool)
 
 fn save_mp4(packets: &[EncodedPacket], file: &Path) {
     let separate = packets.iter().any(|packet| packet.track == PacketTrack::MicAudio);
-    mux_packets_to_mp4(file, packets, SIZE.0, SIZE.1, FPS, VideoCodec::H264, separate).unwrap();
+    save_packets(file, packets, FORMAT, ContainerFormat::Mp4, separate).unwrap();
 }
 
 fn save_mkv(packets: &[EncodedPacket], file: &Path) {
-    let (width, height) = SIZE;
-    mux_packets_to_file(file, packets, width, height, FPS, VideoCodec::H264, ContainerFormat::Mkv, false).unwrap();
+    save_packets(file, packets, FORMAT, ContainerFormat::Mkv, false).unwrap();
 }
 
 fn try_trim(from: &Path, to: &Path, start: f32, end: f32, cancelled: bool) -> Result<(), String> {
@@ -331,7 +333,16 @@ fn settings_lock() -> MutexGuard<'static, ()> {
 #[test]
 fn impossible_settings_are_repaired() {
     assert_eq!(AppConfig::default().library.limit_gb, 50);
-    let settings = AppConfig { library: rewarp::config::LibrarySettings { limit_gb: 2, ..Default::default() }, replay: rewarp::config::ReplaySettings { after_secs: 7, ..Default::default() }, sound: rewarp::config::SoundSettings { voice: rewarp::config::ProgramSound { volume: 250, ..Default::default() }, music: rewarp::config::ProgramSound { volume: 999, ..Default::default() }, ..Default::default() }, ..AppConfig::default() };
+    let settings = AppConfig {
+        library: rewarp::config::LibrarySettings { limit_gb: 2, ..Default::default() },
+        replay: rewarp::config::ReplaySettings { after_secs: 7, ..Default::default() },
+        sound: rewarp::config::SoundSettings {
+            voice: rewarp::config::ProgramSound { volume: 250, ..Default::default() },
+            music: rewarp::config::ProgramSound { volume: 999, ..Default::default() },
+            ..Default::default()
+        },
+        ..AppConfig::default()
+    };
     let settings = normalize_loaded_config(settings);
     assert_eq!(settings.library.limit_gb, 10);
     assert_eq!(settings.replay.after_secs, 0);
@@ -360,7 +371,10 @@ fn damaged_settings_become_defaults_with_a_warning() {
 fn compress_size_is_kept() {
     let _lock = settings_lock();
     let folder = TestDir::new("compress");
-    let settings = AppConfig { sharing: rewarp::config::SharingSettings { mb: 50, ..Default::default() }, ..AppConfig::default() };
+    let settings = AppConfig {
+        sharing: rewarp::config::SharingSettings { mb: 50, ..Default::default() },
+        ..AppConfig::default()
+    };
     settings.save_to_dir(&folder).unwrap();
     assert_eq!(AppConfig::load_from_dir(&folder).sharing.mb, 50);
 }
@@ -369,7 +383,11 @@ fn compress_size_is_kept() {
 fn damaged_settings_come_back_from_the_second_copy() {
     let _lock = settings_lock();
     let folder = TestDir::new("copy");
-    let settings = AppConfig { sharing: rewarp::config::SharingSettings { mb: 50, ..Default::default() }, library: rewarp::config::LibrarySettings { limit_gb: 77, ..Default::default() }, ..AppConfig::default() };
+    let settings = AppConfig {
+        sharing: rewarp::config::SharingSettings { mb: 50, ..Default::default() },
+        library: rewarp::config::LibrarySettings { limit_gb: 77, ..Default::default() },
+        ..AppConfig::default()
+    };
     settings.save_to_dir(&folder).unwrap();
     std::fs::write(folder.join("settings.toml"), [0u8; 200]).unwrap();
     let loaded = AppConfig::load_from_dir(&folder);

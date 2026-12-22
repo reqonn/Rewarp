@@ -106,7 +106,10 @@ impl Strips {
         }
         let s = self.films.entry(m.path.clone()).or_insert_with(|| {
             let count = (m.secs * 1.2).round().clamp(12.0, 90.0) as usize;
-            Strip { film: Filmstrip::open(Path::new(&m.path), m.secs as f32, count, 200, ctx.clone()), pics: vec![None; count] }
+            Strip {
+                film: Filmstrip::open(Path::new(&m.path), m.secs as f32, count, 200, ctx.clone()),
+                pics: vec![None; count],
+            }
         });
         while let Some((i, img)) = s.film.take() {
             if let Some(slot) = s.pics.get_mut(i) {

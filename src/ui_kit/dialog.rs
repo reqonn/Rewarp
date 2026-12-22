@@ -50,7 +50,12 @@ pub fn modal<R>(ctx: &Context, id: Id, width: f32, add: impl FnOnce(&mut Ui) -> 
                 .fill(color::POPOVER)
                 .rounding(Rounding::same(radius::LG))
                 .inner_margin(Margin::same(space::XL))
-                .shadow(egui::epaint::Shadow { offset: Vec2::new(0.0, 14.0), blur: 40.0, spread: 0.0, color: egui::Color32::from_black_alpha(150) })
+                .shadow(egui::epaint::Shadow {
+                    offset: Vec2::new(0.0, 14.0),
+                    blur: 40.0,
+                    spread: 0.0,
+                    color: egui::Color32::from_black_alpha(150),
+                })
                 .show(ui, |ui| {
                     ui.set_width(width - space::XL * 2.0);
                     on_popover(ui);

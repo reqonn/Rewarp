@@ -49,7 +49,7 @@ pub(super) fn cached(ctx: &egui::Context, state: &mut RewarpUiState, clip_id: i6
         return kept;
     }
     let (prev, next) = neighbours(state, clip_id, trashed);
-    let thumb = |id: Option<i64>| Some(Arc::from(state.any_clip(id?)?.thumb_path.as_str()));
+    let thumb = |id: Option<i64>| Some(Arc::from(state.any_clip(id?)?.picture.as_str()));
     let around = Around { prev, next, thumbs: [thumb(prev), thumb(next)] };
     ctx.data_mut(|d| d.insert_temp(slot, (key, around.clone())));
     around

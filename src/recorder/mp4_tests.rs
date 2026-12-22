@@ -3,7 +3,7 @@
 use super::tests::{frame, meta, push_patiently};
 use super::*;
 use crate::config::VideoCodec;
-use crate::remuxer::{mux_packets_to_mp4, probe_mp4_metadata};
+use crate::remuxer::{probe_mp4_metadata, save_mp4};
 use crate::ring_buffer::{FootagePart, StreamFormat};
 use crate::test_dir::TestDir;
 
@@ -15,14 +15,9 @@ const SMALL: StreamFormat = StreamFormat {
 };
 
 fn assert_playable(dir: &TestDir, part: &FootagePart) {
-    let StreamFormat {
-        width,
-        height,
-        fps,
-        codec,
-    } = part.format;
+    let width = part.format.width;
     let path = dir.join(format!("{width}.mp4"));
-    mux_packets_to_mp4(&path, &part.packets, width, height, fps, codec, false).unwrap();
+    save_mp4(&path, &part.packets, part.format, false).unwrap();
     let made = probe_mp4_metadata(&path).unwrap();
     assert_eq!(made.width, width);
     assert!((f64::from(made.duration_secs) - part.secs()).abs() < 0.1);

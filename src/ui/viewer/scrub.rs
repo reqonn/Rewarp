@@ -155,7 +155,12 @@ pub(super) fn hover_card(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame
     let card = Rect::from_min_size(Pos2::new(cx - size.x / 2.0, line.top() - size.y - 10.0), size);
     let p = ui.ctx().layer_painter(egui::LayerId::new(Order::Tooltip, Id::new("scrub_hover_card")));
     let round = Rounding::same(radius::MD);
-    let shadow = Shadow { offset: Vec2::new(0.0, 6.0), blur: 20.0, spread: 0.0, color: Color32::from_black_alpha(140) };
+    let shadow = Shadow {
+        offset: Vec2::new(0.0, 6.0),
+        blur: 20.0,
+        spread: 0.0,
+        color: Color32::from_black_alpha(140),
+    };
     p.add(shadow.as_shape(card, round));
     p.rect_filled(card, round, color::INSET);
     if let Some(tex) = state.viewer.scrub.near(f32::INFINITY) {

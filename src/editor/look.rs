@@ -17,7 +17,13 @@ struct Sum {
 }
 
 fn sum(l: &Look) -> Sum {
-    Sum { k: 1.0 + l.contrast * 0.6, add: l.light * 60.0, sat: (1.0 + l.color).max(0.0), u: -14.0 * l.warmth, v: 11.0 * l.warmth }
+    Sum {
+        k: 1.0 + l.contrast * 0.6,
+        add: l.light * 60.0,
+        sat: (1.0 + l.color).max(0.0),
+        u: -14.0 * l.warmth,
+        v: 11.0 * l.warmth,
+    }
 }
 
 /// Packed NV12 (BT.709, TV range), `w` x `h`.

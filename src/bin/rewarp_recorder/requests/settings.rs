@@ -28,7 +28,7 @@ pub(super) fn update(core: &Core, mut new: AppConfig) -> Answer {
     new.speed.h264_at_120 = g.config.speed.h264_at_120;
     let wanted = (new.video.resolution, new.video.fps);
     sanitize_config_for_hardware(&mut new, &g.hardware);
-    let budget = g.hardware.encode_budget_pixels_per_sec;
+    let budget = g.hardware.pixels_per_sec;
     let lowered = (budget > 0 && wanted != (new.video.resolution, new.video.fps)).then(|| {
         format!(
             "Using {} {} — your GPU encoder tops out at ~{:.0} Mpix/s",
@@ -123,8 +123,8 @@ pub(super) fn measure_encoder(core: &Core) -> Answer {
     let mut g = lock(core)?;
     let recording = if measured { apply_encode_budget(&mut g, hardware) } else { None };
     let message = if measured {
-        let speed = g.hardware.encode_budget_pixels_per_sec as f64 / 1_000_000.0;
-        format!("Encoder check: ~{speed:.0} Mpix/s ({})", g.hardware.gpu_name)
+        let speed = g.hardware.pixels_per_sec as f64 / 1_000_000.0;
+        format!("Encoder check: ~{speed:.0} Mpix/s ({})", g.hardware.gpu.name)
     } else {
         "Encoder check could not capture the desktop — try again while it is visible".to_owned()
     };

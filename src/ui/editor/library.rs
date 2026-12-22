@@ -113,7 +113,7 @@ impl Picker {
                 (self.kind != Kind::Favorites || c.favorite) && self.game.as_ref().is_none_or(|g| *g == c.game) && (want.1.is_empty() || has(&c.title) || has(&c.game))
             })
             .collect();
-        v.sort_by_key(|&i| std::cmp::Reverse(clips[i].created_at_unix));
+        v.sort_by_key(|&i| std::cmp::Reverse(clips[i].made_at));
         let v = Arc::new(v);
         self.order = Some((want, v.clone()));
         v
@@ -225,8 +225,8 @@ impl Picker {
                         (Chosen::Screenshot(path.clone()), super::stem(path), path.to_string_lossy().into_owned(), Some(tex.clone()), None)
                     } else {
                         let Some(c) = order.get(n).and_then(|i| state.snapshot.library.clips.get(*i)).cloned() else { break };
-                        let tex = state.get_or_load_thumbnail(ui.ctx(), &c.thumb_path);
-                        let (name, path, secs) = (clip_name(&c), c.file_path.clone(), f64::from(c.duration_secs));
+                        let tex = state.get_or_load_thumbnail(ui.ctx(), &c.picture);
+                        let (name, path, secs) = (clip_name(&c), c.file.clone(), f64::from(c.secs));
                         (Chosen::Clip(Box::new(c)), name, path, tex, Some(secs))
                     };
                     self.tile(ui, at, item, &name, tex.as_ref(), secs, here(&path));

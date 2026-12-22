@@ -52,7 +52,10 @@ fn enter_saves_the_new_title_once() {
     v.key(Key::Enter);
     v.frame(vec![]);
     let sent = v.state.sent();
-    assert!(matches!(&sent[..], [Request::Clip { id: 2, change: ClipChange::Title(title) }] if title == "Clutch"), "{sent:?}");
+    assert!(matches!(&sent[..], [Request::Clip {
+        id: 2,
+        change: ClipChange::Title(title),
+    }] if title == "Clutch"), "{sent:?}");
 }
 
 #[test]

@@ -109,7 +109,15 @@ impl Track {
                 Ok(())
             };
             set().map_err(|e| e.to_string())?;
-            Ok(Self { reader, stream, gain, ready: Vec::new(), end: 0, start: start_100ns * RATE / 10_000_000, done: false })
+            Ok(Self {
+                reader,
+                stream,
+                gain,
+                ready: Vec::new(),
+                end: 0,
+                start: start_100ns * RATE / 10_000_000,
+                done: false,
+            })
         }
     }
 

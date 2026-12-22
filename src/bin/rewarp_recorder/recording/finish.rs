@@ -148,9 +148,9 @@ mod tests {
         let spool = make_spool(&core, "Quake", &[60, 30]);
         recover(&core);
         let clips = core.hold().snapshot().library.clips;
-        assert_eq!(clips.iter().map(|c| c.created_at_unix).collect::<Vec<_>>(), [1060, 1000]);
+        assert_eq!(clips.iter().map(|c| c.made_at).collect::<Vec<_>>(), [1060, 1000]);
         assert!(clips.iter().all(|c| c.title == RECOVERED_TITLE));
-        assert!(Path::new(&clips[0].file_path).starts_with(core.clips_folder().join("Quake")));
+        assert!(Path::new(&clips[0].file).starts_with(core.clips_folder().join("Quake")));
         assert!(!spool.exists());
         assert_eq!(core.events(), ["Recovered a recording that was interrupted"]);
     }
@@ -164,7 +164,7 @@ mod tests {
         update_spool_meta(&spool, &details);
         recover(&core);
         let clips = core.hold().snapshot().library.clips;
-        assert_eq!((clips.len(), clips[0].created_at_unix), (1, 1060));
+        assert_eq!((clips.len(), clips[0].made_at), (1, 1060));
     }
 
     #[test]

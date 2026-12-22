@@ -2,7 +2,16 @@ use crate::config::VideoCodec;
 use super::model::*;
 
 fn media(path: &str, secs: f64) -> Media {
-    Media { path: path.to_owned(), name: path.to_owned(), secs, width: 1920, height: 1080, fps: 60, still: false, clip: None }
+    Media {
+        path: path.to_owned(),
+        name: path.to_owned(),
+        secs,
+        width: 1920,
+        height: 1080,
+        fps: 60,
+        still: false,
+        clip: None,
+    }
 }
 
 fn project() -> Project {
@@ -93,7 +102,11 @@ fn undo_takes_a_drag_as_one_step() {
 #[test]
 fn pictures_are_placed_inside_the_frame() {
     let mut p = project();
-    assert_eq!(p.place(&p.parts[0], 16.0 / 9.0), Placed { from: [0.0, 0.0, 1.0, 1.0], to: [0.0, 0.0, 1.0, 1.0], turn: 0.0 });
+    assert_eq!(p.place(&p.parts[0], 16.0 / 9.0), Placed {
+        from: [0.0, 0.0, 1.0, 1.0],
+        to: [0.0, 0.0, 1.0, 1.0],
+        turn: 0.0,
+    });
     p.shape = Shape::Tall;
     assert_eq!(p.canvas(), (1080, 1920));
     let shape = 1080.0 / 1920.0;
@@ -192,7 +205,18 @@ fn each_sound_track_comes_off_as_its_own_piece() {
 #[test]
 fn titles_draw_in_every_style() {
     for style in [TitleStyle::Clean, TitleStyle::Bold, TitleStyle::Boxed, TitleStyle::Meme] {
-        let t = Title { id: 1, text: "Ace\nclutch".into(), at: 0.0, secs: 3.0, pos: (0.5, 0.5), size: 0.08, style, color: [255, 255, 255], turn: 0.0, lettering: None };
+        let t = Title {
+            id: 1,
+            text: "Ace\nclutch".into(),
+            at: 0.0,
+            secs: 3.0,
+            pos: (0.5, 0.5),
+            size: 0.08,
+            style,
+            color: [255, 255, 255],
+            turn: 0.0,
+            lettering: None,
+        };
         let p = super::titles::draw(&t, 16.0 / 9.0, 1080).unwrap();
         assert_eq!(p.rgba.len(), (p.width * p.height * 4) as usize);
         assert!(p.rgba.chunks(4).any(|c| c[3] > 250 && c[0] > 250));
@@ -202,7 +226,18 @@ fn titles_draw_in_every_style() {
 
 #[test]
 fn long_titles_break_and_stay_drawable() {
-    let t = Title { id: 1, text: "wide words ".repeat(60) + &"W".repeat(300), at: 0.0, secs: 3.0, pos: (0.5, 0.5), size: 0.4, style: TitleStyle::Plain, color: [255; 3], turn: 0.0, lettering: None };
+    let t = Title {
+        id: 1,
+        text: "wide words ".repeat(60) + &"W".repeat(300),
+        at: 0.0,
+        secs: 3.0,
+        pos: (0.5, 0.5),
+        size: 0.4,
+        style: TitleStyle::Plain,
+        color: [255; 3],
+        turn: 0.0,
+        lettering: None,
+    };
     for (aspect, h) in [(16.0 / 9.0, 2160), (9.0 / 16.0, 1920), (32.0 / 9.0, 1440)] {
         let p = super::titles::draw(&t, aspect, h).unwrap();
         assert!(p.width < 8192 && p.height < 8192, "{}x{}", p.width, p.height);
@@ -214,7 +249,18 @@ fn long_titles_break_and_stay_drawable() {
 #[ignore]
 fn title_speed() {
     for style in [TitleStyle::Plain, TitleStyle::Clean, TitleStyle::Bold, TitleStyle::Meme, TitleStyle::Boxed, TitleStyle::Neon, TitleStyle::Hollow] {
-        let t = Title { id: 1, text: "What a round\nthat was".into(), at: 0.0, secs: 3.0, pos: (0.5, 0.5), size: 0.2, style, color: [255; 3], turn: 0.0, lettering: None };
+        let t = Title {
+            id: 1,
+            text: "What a round\nthat was".into(),
+            at: 0.0,
+            secs: 3.0,
+            pos: (0.5, 0.5),
+            size: 0.2,
+            style,
+            color: [255; 3],
+            turn: 0.0,
+            lettering: None,
+        };
         let now = std::time::Instant::now();
         let p = super::titles::draw(&t, 16.0 / 9.0, 1080).unwrap();
         let sum: u64 = p.rgba.iter().map(|b| u64::from(*b)).sum();
@@ -224,7 +270,16 @@ fn title_speed() {
 
 #[test]
 fn titles_stay_with_their_moment() {
-    let m = |n: &str| Media { path: n.into(), name: n.into(), secs: 60.0, width: 1920, height: 1080, fps: 60, still: false, clip: None };
+    let m = |n: &str| Media {
+        path: n.into(),
+        name: n.into(),
+        secs: 60.0,
+        width: 1920,
+        height: 1080,
+        fps: 60,
+        still: false,
+        clip: None,
+    };
     let mut p = Project::new(m("a"));
     p.add_title("x", 50.0);
     let id = p.parts[0].id;
@@ -290,7 +345,18 @@ fn title_sheet() {
     let mut all: Vec<(TitleStyle, Option<Lettering>, &str)> = styles.into_iter().map(|s| (s, None, "Your text")).collect();
     all.extend(Lettering::ALL.map(|l| (TitleStyle::Bold, Some(l), l.name())));
     for (i, (style, lettering, text)) in all.into_iter().enumerate() {
-        let t = Title { id: 1, text: text.into(), at: 0.0, secs: 3.0, pos: (0.5, 0.5), size: 0.09, style, color: if style == TitleStyle::Neon { [77, 208, 255] } else { [255; 3] }, turn: 0.0, lettering };
+        let t = Title {
+            id: 1,
+            text: text.into(),
+            at: 0.0,
+            secs: 3.0,
+            pos: (0.5, 0.5),
+            size: 0.09,
+            style,
+            color: if style == TitleStyle::Neon { [77, 208, 255] } else { [255; 3] },
+            turn: 0.0,
+            lettering,
+        };
         let d = super::titles::draw(&t, 16.0 / 9.0, 1080).unwrap();
         let img = image::RgbaImage::from_raw(d.width, d.height, d.rgba).unwrap();
         image::imageops::overlay(&mut sheet, &img, 10 + (i as i64 % 3) * 490, 5 + (i as i64 / 3) * 165);

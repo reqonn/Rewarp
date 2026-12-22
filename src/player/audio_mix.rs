@@ -3,7 +3,6 @@
 use super::audio_decode::PreloadedAudioTrack;
 
 const FRAME_BYTES: usize = 4;
-const FRAMES_PER_SEC: f64 = 48_000.0;
 /// Length of a volume change: 20 ms.
 const FADE_FRAMES: usize = 960;
 const SILENT: f32 = 0.001;
@@ -92,14 +91,6 @@ fn track_fade(prev: &mut Vec<(usize, f32)>, track: usize, to: f32, frames: usize
     Fade { from: to, to }
 }
 
-fn in_mute_range(ranges: &[(usize, f32, f32)], track: usize, frame: usize) -> bool {
-    let to_frame = |secs: f32| (f64::from(secs) * FRAMES_PER_SEC).round();
-    let frame = frame as f64;
-    ranges.iter().any(|&(t, a, b)| {
-        t == track && frame >= to_frame(a.min(b)) && frame < to_frame(a.max(b))
-    })
-}
-
 /// Mixes the bytes `start_byte..end_byte` of all tracks.
 /// `prev_master` and `prev_tracks` carry the volumes from piece to piece.
 #[allow(clippy::too_many_arguments)]
@@ -107,7 +98,6 @@ pub(super) fn mix_tracks_slice(
     tracks: &[PreloadedAudioTrack],
     muted_tracks: &[usize],
     track_volumes: &[(usize, f32)],
-    audio_mute_ranges: &[(usize, f32, f32)],
     start_byte: usize,
     end_byte: usize,
     master_gain: f32,
@@ -139,13 +129,9 @@ pub(super) fn mix_tracks_slice(
         }
         let from = (first * FRAME_BYTES).checked_sub(track.from);
         let pcm = from.and_then(|at| track.pcm.get(at..)).unwrap_or(&[]);
-        let has_mutes = audio_mute_ranges.iter().any(|r| r.0 == id);
         let pcm = pcm.as_chunks::<FRAME_BYTES>().0;
         let sums = accum.as_chunks_mut::<2>().0;
         for (i, (sum, frame)) in sums.iter_mut().zip(pcm).enumerate() {
-            if has_mutes && in_mute_range(audio_mute_ranges, id, first + i) {
-                continue;
-            }
             let gain = fade.at(i) * FINE;
             let left = f32::from(i16::from_le_bytes([frame[0], frame[1]]));
             let right = f32::from(i16::from_le_bytes([frame[2], frame[3]]));
@@ -206,12 +192,11 @@ mod tests {
             &mut self,
             tracks: &[PreloadedAudioTrack],
             volumes: &[(usize, f32)],
-            mutes: &[(usize, f32, f32)],
             bytes: std::ops::Range<usize>,
             gain: f32,
         ) -> Vec<i16> {
             let out = mix_tracks_slice(
-                tracks, &[], volumes, mutes, bytes.start, bytes.end, gain,
+                tracks, &[], volumes, bytes.start, bytes.end, gain,
                 &mut self.master, &mut self.tracks, &mut self.accum,
             );
             to_samples(&out)
@@ -241,8 +226,8 @@ mod tests {
     fn volume_change_has_no_click() {
         let tracks = [tone(0, 20_000.0, PIECE)];
         let mut mixer = Mixer::new(1.0);
-        let mut heard = mixer.mix(&tracks, &[(0, 1.0)], &[], 0..PIECE, 1.0);
-        heard.extend(mixer.mix(&tracks, &[(0, 0.0)], &[], PIECE..2 * PIECE, 1.0));
+        let mut heard = mixer.mix(&tracks, &[(0, 1.0)], 0..PIECE, 1.0);
+        heard.extend(mixer.mix(&tracks, &[(0, 0.0)], PIECE..2 * PIECE, 1.0));
         assert!(heard.windows(2).all(|w| (i32::from(w[1]) - i32::from(w[0])).abs() < 2_000));
         assert!(heard.last().unwrap().abs() < 300);
     }
@@ -250,7 +235,7 @@ mod tests {
     #[test]
     fn two_loud_tones_do_not_flatten() {
         let tracks = [tone(0, 30_000.0, PIECE), tone(1, 30_000.0, PIECE)];
-        let heard = Mixer::new(1.0).mix(&tracks, &[], &[], 0..PIECE, 1.0);
+        let heard = Mixer::new(1.0).mix(&tracks, &[], 0..PIECE, 1.0);
         let flat = heard.windows(2).filter(|w| w[0] == w[1] && w[0].unsigned_abs() >= 32_700);
         assert!(flat.count() < 4);
     }
@@ -259,19 +244,19 @@ mod tests {
     fn length_follows_the_range_and_ended_tracks_are_silent() {
         let tracks = [steady(0, 500, 10)];
         let mut mixer = Mixer::new(1.0);
-        let heard = mixer.mix(&tracks, &[], &[], 0..83, 1.0);
+        let heard = mixer.mix(&tracks, &[], 0..83, 1.0);
         assert_eq!(heard.len(), 40);
         assert!(heard[..20].iter().all(|&s| s == 500) && heard[20..].iter().all(|&s| s == 0));
         let backwards = std::ops::Range { start: 80, end: 40 };
-        assert!(mixer.mix(&tracks, &[], &[], backwards, 1.0).is_empty());
-        assert_eq!(mixer.mix(&tracks, &[], &[], 9_000..9_008, 1.0), [0; 4]);
+        assert!(mixer.mix(&tracks, &[], backwards, 1.0).is_empty());
+        assert_eq!(mixer.mix(&tracks, &[], 9_000..9_008, 1.0), [0; 4]);
     }
 
     #[test]
     fn a_later_piece_of_a_track_plays_in_its_place() {
         let mut later = steady(0, 500, 10);
         later.from = 40;
-        let heard = Mixer::new(1.0).mix(&[later], &[], &[], 48..88, 1.0);
+        let heard = Mixer::new(1.0).mix(&[later], &[], 48..88, 1.0);
         assert!(heard[..16].iter().all(|&s| s == 500) && heard[16..].iter().all(|&s| s == 0));
     }
 
@@ -279,7 +264,7 @@ mod tests {
     fn master_fades_over_twenty_ms_then_holds() {
         let tracks = [steady(0, 10_000, 1_920)];
         let mut mixer = Mixer::new(0.0);
-        let heard = mixer.mix(&tracks, &[], &[], 0..PIECE, 0.5);
+        let heard = mixer.mix(&tracks, &[], 0..PIECE, 0.5);
         assert_eq!((heard[0], heard[960], heard[1_920], heard[3_839]), (0, 2_500, 5_000, 5_000));
         assert_eq!(mixer.master, 0.5);
     }
@@ -288,10 +273,10 @@ mod tests {
     fn short_pieces_carry_the_fade_on() {
         let tracks = [steady(0, 10_000, 1_920)];
         let mut mixer = Mixer::new(1.0);
-        mixer.mix(&tracks, &[(0, 1.0)], &[], 0..400, 1.0);
+        mixer.mix(&tracks, &[(0, 1.0)], 0..400, 1.0);
         let mut last = 10_000;
         for at in (400..4_000).step_by(400) {
-            for s in mixer.mix(&tracks, &[(0, 0.0)], &[], at..at + 400, 0.8) {
+            for s in mixer.mix(&tracks, &[(0, 0.0)], at..at + 400, 0.8) {
                 assert!((0..60).contains(&(last - s)), "{last} to {s}");
                 last = s;
             }
@@ -301,18 +286,8 @@ mod tests {
     #[test]
     fn silent_master_gives_zeros() {
         let tracks = [steady(0, 10_000, 1_920)];
-        let heard = Mixer::new(0.0).mix(&tracks, &[], &[], 0..PIECE, 0.001);
+        let heard = Mixer::new(0.0).mix(&tracks, &[], 0..PIECE, 0.001);
         assert!(heard.iter().all(|&s| s == 0));
-    }
-
-    #[test]
-    fn mute_range_cuts_at_once_in_either_order() {
-        let tracks = [steady(0, 1_000, 48_000), steady(1, 10, 48_000)];
-        let start = 4_700 * FRAME_BYTES;
-        let heard =
-            Mixer::new(1.0).mix(&tracks, &[], &[(0, 0.11, 0.1)], start..start + PIECE, 1.0);
-        let left: Vec<i16> = heard.iter().step_by(2).copied().collect();
-        assert_eq!((left[99], left[100], left[579], left[580]), (1_010, 10, 10, 1_010));
     }
 
     #[test]
@@ -320,7 +295,7 @@ mod tests {
         let tracks = [steady(3, 1_000, 100), steady(5, 100, 100)];
         let (mut master, mut seen, mut accum) = (1.0, Vec::new(), [0; 200]);
         let out = mix_tracks_slice(
-            &tracks, &[3], &[(5, 9.0)], &[], 0, 400, 1.0, &mut master, &mut seen, &mut accum,
+            &tracks, &[3], &[(5, 9.0)], 0, 400, 1.0, &mut master, &mut seen, &mut accum,
         );
         assert!(to_samples(&out).iter().all(|&s| s == 200));
         assert_eq!(seen, [(3, 0.0), (5, 2.0)]);

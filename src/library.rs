@@ -85,28 +85,34 @@ const CREATE_INDEXES: &str = "
     CREATE INDEX IF NOT EXISTS idx_clips_prune
         ON clips (deleted_at_unix, favorite, created_at_unix ASC, id ASC);";
 
-/// One clip of the list. Also sent between our programs as JSON, so the field
-/// names are fixed.
+/// One clip of the list. Also sent between our programs and kept in the drafts
+/// of the editor as JSON, so the names used there are fixed.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ClipRecord {
     pub id: i64,
-    pub file_path: String,
-    pub thumb_path: String,
+    #[serde(rename = "file_path")]
+    pub file: String,
+    #[serde(rename = "thumb_path")]
+    pub picture: String,
     pub title: String,
     pub game: String,
-    pub duration_secs: f32,
+    #[serde(rename = "duration_secs")]
+    pub secs: f32,
     pub width: u32,
     pub height: u32,
     pub fps: u32,
     pub codec: String,
-    pub size_bytes: u64,
-    pub created_at_unix: i64,
+    #[serde(rename = "size_bytes")]
+    pub bytes: u64,
+    /// Seconds since 1970.
+    #[serde(rename = "created_at_unix")]
+    pub made_at: i64,
     pub favorite: bool,
     /// Folder the user put the clip in, nested ones as `A/B`.
     pub collection: Option<String>,
     /// Milliseconds from the start.
-    #[serde(default)]
-    pub bookmarks_ms: Vec<u32>,
+    #[serde(rename = "bookmarks_ms", default)]
+    pub marks_ms: Vec<u32>,
 }
 
 impl ClipRecord {
@@ -127,7 +133,7 @@ impl ClipRecord {
     /// Length as `minutes:seconds`. Clips are short, so there are no hours.
     pub fn duration_str(&self) -> String {
         // The cast turns negative and invalid lengths into 0.
-        let secs = self.duration_secs.round() as u64;
+        let secs = self.secs.round() as u64;
         format!("{}:{:02}", secs / 60, secs % 60)
     }
 
@@ -136,7 +142,7 @@ impl ClipRecord {
         const MINUTE: i64 = 60;
         const HOUR: i64 = 60 * MINUTE;
         const DAY: i64 = 24 * HOUR;
-        match now_unix.saturating_sub(self.created_at_unix) {
+        match now_unix.saturating_sub(self.made_at) {
             ..MINUTE => "Just now".to_string(),
             age @ ..HOUR => format!("{}m ago", age / MINUTE),
             age @ ..DAY => format!("{}h ago", age / HOUR),
@@ -413,21 +419,21 @@ fn read_clip(row: &Row) -> rusqlite::Result<ClipRecord> {
     // Damaged bookmarks are no reason to hide the clip.
     let bookmarks: Option<String> = row.get(14).unwrap_or_default();
     Ok(ClipRecord {
+        file: row.get(1)?,
+        picture: row.get(2)?,
+        secs: row.get(5)?,
+        bytes: u64::try_from(row.get::<_, i64>(10)?).unwrap_or(0),
+        made_at: row.get(11)?,
+        marks_ms: parse_bookmarks(&bookmarks.unwrap_or_default()),
         id: row.get(0)?,
-        file_path: row.get(1)?,
-        thumb_path: row.get(2)?,
         title: row.get(3)?,
         game: row.get(4)?,
-        duration_secs: row.get(5)?,
         width: number(6, 16, 16384)?,
         height: number(7, 16, 16384)?,
         fps: number(8, 1, 480)?,
         codec: row.get(9)?,
-        size_bytes: u64::try_from(row.get::<_, i64>(10)?).unwrap_or(0),
-        created_at_unix: row.get(11)?,
         favorite: row.get(12)?,
         collection: row.get(13)?,
-        bookmarks_ms: parse_bookmarks(&bookmarks.unwrap_or_default()),
     })
 }
 

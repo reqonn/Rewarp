@@ -75,15 +75,50 @@ mod tests {
 
     #[test]
     fn reset_keeps_the_library_and_the_pc() {
-        let kept = AppConfig { library: crate::config::LibrarySettings { folder: r"D:\Clips".into(), folders: vec!["Best".into()], real_files: true, ..Default::default() }, app: crate::config::AppSettings { welcomed: true, language: AppLanguage::Greek, start_with_windows: true, ..Default::default() }, window: crate::config::WindowSettings { width: Some(900), height: Some(600), x: Some(-5), y: Some(7), page: Some("Library".into()) }, speed: crate::config::EncoderSpeed { pixels_per_sec: 5, measured_on: "GPU".into(), h264_at_120: true }, replay: crate::config::ReplaySettings { on: false, ..Default::default() }, ..Default::default() };
-        let changed = AppConfig { games: crate::config::GameSettings { profiles: vec![GameProfile::default()], added: vec!["x.exe".into()], ..kept.games.clone() }, keys: crate::config::Hotkeys { save_clip: "F1".into(), ..kept.keys.clone() }, library: crate::config::LibrarySettings { limit_gb: 0, ..kept.library.clone() }, ..kept.clone() };
+        let kept = AppConfig {
+            library: crate::config::LibrarySettings {
+                folder: r"D:\Clips".into(),
+                folders: vec!["Best".into()],
+                real_files: true,
+                ..Default::default()
+            },
+            app: crate::config::AppSettings {
+                welcomed: true,
+                language: AppLanguage::Greek,
+                start_with_windows: true,
+                ..Default::default()
+            },
+            window: crate::config::WindowSettings {
+                width: Some(900),
+                height: Some(600),
+                x: Some(-5),
+                y: Some(7),
+                page: Some("Library".into()),
+            },
+            speed: crate::config::EncoderSpeed { pixels_per_sec: 5, measured_on: "GPU".into(), h264_at_120: true },
+            replay: crate::config::ReplaySettings { on: false, ..Default::default() },
+            ..Default::default()
+        };
+        let changed = AppConfig {
+            games: crate::config::GameSettings {
+                profiles: vec![GameProfile::default()],
+                added: vec!["x.exe".into()],
+                ..kept.games.clone()
+            },
+            keys: crate::config::Hotkeys { save_clip: "F1".into(), ..kept.keys.clone() },
+            library: crate::config::LibrarySettings { limit_gb: 0, ..kept.library.clone() },
+            ..kept.clone()
+        };
         assert_eq!(changed.reset(), kept);
     }
 
     #[test]
     fn trash_is_kept_between_one_and_ninety_days() {
         for (days, secs) in [(5, 432_000), (0, 86_400), (400, 7_776_000)] {
-            let cfg = AppConfig { library: crate::config::LibrarySettings { trash_days: days, ..Default::default() }, ..Default::default() };
+            let cfg = AppConfig {
+                library: crate::config::LibrarySettings { trash_days: days, ..Default::default() },
+                ..Default::default()
+            };
             assert_eq!(cfg.trash_retention_secs(), secs);
         }
     }

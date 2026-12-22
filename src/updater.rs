@@ -51,16 +51,23 @@ const NO_INSTALLER: &str = "No installer .exe found on release";
 /// A published version and where to get it.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ReleaseInfo {
-    pub tag_name: String,
+    pub tag: String,
     /// The tag without its leading `v`.
     pub version: String,
-    pub html_url: String,
-    pub installer_url: Option<String>,
-    /// 64 small hexadecimal digits.
-    pub installer_sha256: Option<String>,
-    /// A list of checksums, needed if the release itself doesn't name one.
-    pub checksum_url: Option<String>,
+    /// Its page on GitHub.
+    pub page: String,
+    pub installer: Option<Installer>,
     pub notes: String,
+}
+
+/// The installer of a release, and what its file is checked against.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Installer {
+    pub url: String,
+    /// 64 small hexadecimal digits.
+    pub sha256: Option<String>,
+    /// The address of a list of checksums, for when the release names none.
+    pub checksums: Option<String>,
 }
 
 /// Whether `remote_tag` is a later version than `current`. False if either
@@ -79,7 +86,7 @@ pub fn check_latest_release() -> Result<Option<ReleaseInfo>, String> {
     let json = fetch(LATEST_RELEASE_API, 8, 0, &accept, None)
         .map_err(|_| "Unable to reach GitHub Releases")?;
     let release = parse_release(&json)?;
-    Ok(release.filter(|release| is_newer_version(&release.tag_name, CURRENT_VERSION)))
+    Ok(release.filter(|release| is_newer_version(&release.tag, CURRENT_VERSION)))
 }
 
 /// Deletes installers of earlier updates. One that still runs can't be deleted
@@ -91,8 +98,8 @@ pub fn remove_old_downloads() {
 /// Downloads the installer of `info`, checks it and starts it. Blocks until it
 /// has started. The installer then closes and reopens Rewarp by itself.
 pub fn download_and_launch_installer(info: &ReleaseInfo) -> Result<(), String> {
-    if info.installer_url.is_none() {
-        open_url(page_or_default(Some(&info.html_url)));
+    if info.installer.is_none() {
+        open_url(page_or_default(Some(&info.page)));
         return Err(format!("{NO_INSTALLER}; opened Releases page."));
     }
     let result = install(info, &updates_dir());
@@ -241,14 +248,16 @@ fn parse_release(json: &[u8]) -> Result<Option<ReleaseInfo>, String> {
         return Ok(None);
     };
     let assets = trusted_assets(&release["assets"]);
-    let installer = find_installer(&assets);
+    let installer = find_installer(&assets).map(|asset| Installer {
+        url: asset.url.to_owned(),
+        sha256: asset.digest.and_then(sha256_from_digest),
+        checksums: find_checksum_list(&assets, asset.name),
+    });
     Ok(Some(ReleaseInfo {
-        tag_name: tag.to_owned(),
+        tag: tag.to_owned(),
         version: tag.trim_start_matches(['v', 'V']).to_owned(),
-        html_url: page_or_default(release["html_url"].as_str()).to_owned(),
-        installer_url: installer.map(|asset| asset.url.to_owned()),
-        installer_sha256: installer.and_then(|asset| sha256_from_digest(asset.digest?)),
-        checksum_url: installer.and_then(|asset| find_checksum_list(&assets, asset.name)),
+        page: page_or_default(release["html_url"].as_str()).to_owned(),
+        installer,
         notes: release["body"].as_str().unwrap_or_default().to_owned(),
     }))
 }
@@ -364,14 +373,15 @@ fn download_name(version: &str) -> String {
 
 /// Downloads into `folder`, checks and starts; on any error the file goes.
 fn install(info: &ReleaseInfo, folder: &Path) -> Result<(), String> {
-    let url = info.installer_url.as_deref().ok_or(NO_INSTALLER)?;
+    let installer = info.installer.as_ref().ok_or(NO_INSTALLER)?;
+    let url = &installer.url;
     if !is_trusted(url) {
         return Err("Untrusted installer download URL".to_owned());
     }
     let name = download_name(&info.version);
     let path = folder.join(&name);
     let result = download(url, folder, &name)
-        .and_then(|()| open_checked(&path, url, info, fetch_checksum_list))
+        .and_then(|()| open_checked(&path, installer, fetch_checksum_list))
         .and_then(|file| launch(&path, file));
     if result.is_err() {
         let _ = fs::remove_file(&path);
@@ -408,8 +418,7 @@ fn fetch_checksum_list(url: &str) -> Option<String> {
 /// gets started. `fetch_list` gets the checksum list from its address.
 fn open_checked(
     path: &Path,
-    url: &str,
-    info: &ReleaseInfo,
+    installer: &Installer,
     fetch_list: impl FnOnce(&str) -> Option<String>,
 ) -> Result<File, String> {
     let mut file = OpenOptions::new()
@@ -426,7 +435,7 @@ fn open_checked(
     if !data.starts_with(b"MZ") {
         return Err("Downloaded file is not a valid Windows executable".to_owned());
     }
-    let expected = expected_sha256(url, info, fetch_list)?;
+    let expected = expected_sha256(installer, fetch_list)?;
     if sha256(&data)? != expected {
         let why = "Installer SHA-256 verification failed (corrupted or tampered download)";
         return Err(why.to_owned());
@@ -435,23 +444,18 @@ fn open_checked(
 }
 
 fn expected_sha256(
-    url: &str,
-    info: &ReleaseInfo,
+    installer: &Installer,
     fetch_list: impl FnOnce(&str) -> Option<String>,
 ) -> Result<String, String> {
-    if let Some(checksum) = info
-        .installer_sha256
-        .as_deref()
-        .and_then(sha256_from_digest)
-    {
+    if let Some(checksum) = installer.sha256.as_deref().and_then(sha256_text) {
         return Ok(checksum);
     }
-    let list_url = info
-        .checksum_url
+    let list_url = installer
+        .checksums
         .as_deref()
         .ok_or("Release has no SHA-256 checksum; download it from the Releases page.")?;
     let list = fetch_list(list_url).ok_or("Failed to download release checksum file")?;
-    checksum_in_list(&list, file_name_in(url))
+    checksum_in_list(&list, file_name_in(&installer.url))
         .ok_or_else(|| "No matching SHA-256 entry in release checksum file".to_owned())
 }
 

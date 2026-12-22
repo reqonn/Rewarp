@@ -39,7 +39,7 @@ impl ClipLibrary {
                 let _ = self.forget(clip.id);
                 purged += 1;
             } else {
-                crate::log::warn_once("library", &format!("not deleted (open or protected): {}", clip.file_path));
+                crate::log::warn_once("library", &format!("not deleted (open or protected): {}", clip.file));
             }
         }
         Ok(purged)
@@ -61,8 +61,8 @@ impl ClipLibrary {
         if !on || max_bytes == 0 {
             return Ok(0);
         }
-        let in_folder = |clip: &ClipRecord| is_inside(root, Path::new(&clip.file_path));
-        let size_of = |clip: &ClipRecord| fs::metadata(&clip.file_path).map_or(0, |m| m.len());
+        let in_folder = |clip: &ClipRecord| is_inside(root, Path::new(&clip.file));
+        let size_of = |clip: &ClipRecord| fs::metadata(&clip.file).map_or(0, |m| m.len());
         let mut used: u64 = self.clips("", [])?.iter().filter(|c| in_folder(c)).map(size_of).sum();
         if used <= max_bytes {
             return Ok(0);
@@ -90,10 +90,10 @@ impl ClipLibrary {
 /// Moves a clip's file to the Recycle Bin and deletes its picture. False when
 /// the file is still there.
 fn remove_files(clip: &ClipRecord) -> bool {
-    let file = Path::new(&clip.file_path);
+    let file = Path::new(&clip.file);
     let gone = crate::win_ffi::move_to_recycle_bin(file).is_ok() || !file.exists();
-    if gone && !clip.thumb_path.is_empty() {
-        let _ = fs::remove_file(&clip.thumb_path);
+    if gone && !clip.picture.is_empty() {
+        let _ = fs::remove_file(&clip.picture);
     }
     gone
 }

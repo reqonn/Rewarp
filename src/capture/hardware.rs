@@ -23,39 +23,50 @@ const SMALL_VRAM_MB: u32 = 2048;
 /// Below this measured speed the encoder needs the lighter settings.
 const SLOW_ENCODER_PIXELS_PER_SEC: u64 = 140_000_000;
 
-/// The recording card, as shown in the settings and sent to the window.
+/// The card that records, as shown in the settings and sent to the window.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct HardwareInfo {
-    pub gpu_name: String,
-    pub vendor_id: u32,
+pub struct Gpu {
+    pub name: String,
+    /// The maker's number, the same in every PC.
+    pub vendor: u32,
     pub vram_mb: u32,
-    pub supports_hevc: bool,
-    pub supports_av1: bool,
-    pub supports_h264: bool,
-    /// 0 = not measured yet.
-    #[serde(default)]
-    pub encode_budget_pixels_per_sec: u64,
 }
 
-impl Default for HardwareInfo {
+impl Default for Gpu {
     fn default() -> Self {
-        Self {
-            gpu_name: "Unknown GPU".to_owned(),
-            vendor_id: 0,
-            vram_mb: 0,
-            supports_hevc: false,
-            supports_av1: false,
-            // Windows brings its own H.264 encoder, so this one always works.
-            supports_h264: true,
-            encode_budget_pixels_per_sec: 0,
-        }
+        Self { name: "Unknown GPU".to_owned(), vendor: 0, vram_mb: 0 }
     }
+}
+
+/// The formats a card can record in.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Codecs {
+    pub h264: bool,
+    pub hevc: bool,
+    pub av1: bool,
+}
+
+impl Default for Codecs {
+    /// Until the card was looked at: every card with an encoder does H.264.
+    fn default() -> Self {
+        Self { h264: true, hevc: false, av1: false }
+    }
+}
+
+/// What this PC records with.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct HardwareInfo {
+    pub gpu: Gpu,
+    pub codecs: Codecs,
+    /// How fast it records at best. 0 = not measured yet.
+    pub pixels_per_sec: u64,
 }
 
 impl HardwareInfo {
     /// The encoder made by the maker of this card.
     pub fn native_encoder(&self) -> EncoderPreference {
-        match classify_vendor(self.vendor_id) {
+        match classify_vendor(self.gpu.vendor) {
             GpuVendor::Nvidia => EncoderPreference::Nvenc,
             GpuVendor::Amd => EncoderPreference::Amf,
             GpuVendor::Intel => EncoderPreference::Qsv,
@@ -65,13 +76,13 @@ impl HardwareInfo {
 
     /// Whether the card records by itself. If not, the processor does.
     pub fn has_encoder(&self) -> bool {
-        self.supports_h264 || self.supports_hevc || self.supports_av1
+        self.codecs.h264 || self.codecs.hevc || self.codecs.av1
     }
 
     /// What a speed measurement belongs to: the card, or the processor next
     /// to it. One says nothing about the other.
     pub fn measured_as(&self) -> String {
-        if self.has_encoder() { self.gpu_name.clone() } else { format!("{} (processor)", self.gpu_name) }
+        if self.has_encoder() { self.gpu.name.clone() } else { format!("{} (processor)", self.gpu.name) }
     }
 
     pub fn is_encoder_supported(&self, encoder: EncoderPreference) -> bool {
@@ -82,8 +93,8 @@ impl HardwareInfo {
         match codec {
             // Without the card's help, Windows' own encoder does it.
             VideoCodec::H264 => true,
-            VideoCodec::Hevc => self.supports_hevc,
-            VideoCodec::Av1 => self.supports_av1,
+            VideoCodec::Hevc => self.codecs.hevc,
+            VideoCodec::Av1 => self.codecs.av1,
         }
     }
 }
@@ -125,16 +136,18 @@ pub fn detect_hardware() -> HardwareInfo {
     let recording = recording_index(&cards);
     let can_encode = |format| !encoders_for(format, &cards, recording).is_empty();
     let mut info = HardwareInfo {
-        supports_h264: can_encode(MFVideoFormat_H264),
-        // Clips must also play on this PC, and Windows may lack the decoder.
-        supports_hevc: can_encode(MFVideoFormat_HEVC) && has_decoder(MFVideoFormat_HEVC),
-        supports_av1: can_encode(MFVideoFormat_AV1) && has_decoder(MFVideoFormat_AV1),
+        codecs: Codecs {
+            h264: can_encode(MFVideoFormat_H264),
+            // Clips must also play on this PC, and Windows may lack the decoder.
+            hevc: can_encode(MFVideoFormat_HEVC) && has_decoder(MFVideoFormat_HEVC),
+            av1: can_encode(MFVideoFormat_AV1) && has_decoder(MFVideoFormat_AV1),
+        },
         ..HardwareInfo::default()
     };
     if let Some(card) = recording.and_then(|i| cards.get(i)) {
-        info.gpu_name.clone_from(&card.name);
-        info.vendor_id = card.vendor;
-        info.vram_mb = card.vram_mb;
+        info.gpu.name.clone_from(&card.name);
+        info.gpu.vendor = card.vendor;
+        info.gpu.vram_mb = card.vram_mb;
     }
     info
 }
@@ -151,8 +164,8 @@ pub fn is_eco_active(cfg: &AppConfig, hw: &HardwareInfo) -> bool {
 /// Unknown values (0) never count as weak.
 fn is_weak_pc(processors: usize, hw: &HardwareInfo) -> bool {
     processors <= 4
-        || (1..=SMALL_VRAM_MB).contains(&hw.vram_mb)
-        || (1..SLOW_ENCODER_PIXELS_PER_SEC).contains(&hw.encode_budget_pixels_per_sec)
+        || (1..=SMALL_VRAM_MB).contains(&hw.gpu.vram_mb)
+        || (1..SLOW_ENCODER_PIXELS_PER_SEC).contains(&hw.pixels_per_sec)
 }
 
 // ---- Cards ----
@@ -450,7 +463,7 @@ mod tests {
     fn native_encoder_follows_the_maker() {
         let mut hw = HardwareInfo::default();
         assert_eq!(hw.native_encoder(), EncoderPreference::Auto);
-        hw.vendor_id = AMD;
+        hw.gpu.vendor = AMD;
         assert_eq!(hw.native_encoder(), EncoderPreference::Amf);
         assert!(hw.is_encoder_supported(EncoderPreference::Auto));
         assert!(hw.is_encoder_supported(EncoderPreference::Amf));
@@ -488,20 +501,23 @@ mod tests {
 
     #[test]
     fn eco_rules() {
-        let mut hw = HardwareInfo { vram_mb: 8192, ..Default::default() };
-        let mut cfg = AppConfig { video: crate::config::VideoSettings { eco: EcoMode::On, ..Default::default() }, ..Default::default() };
+        let mut hw = HardwareInfo { gpu: Gpu { vram_mb: 8192, ..Default::default() }, ..Default::default() };
+        let mut cfg = AppConfig {
+            video: crate::config::VideoSettings { eco: EcoMode::On, ..Default::default() },
+            ..Default::default()
+        };
         assert!(is_eco_active(&cfg, &hw));
         assert!(!is_weak_pc(8, &hw));
         assert!(is_weak_pc(4, &hw));
-        hw.vram_mb = 2048;
+        hw.gpu.vram_mb = 2048;
         assert!(is_weak_pc(8, &hw));
-        hw.vram_mb = 0;
+        hw.gpu.vram_mb = 0;
         assert!(!is_weak_pc(8, &hw));
-        hw.encode_budget_pixels_per_sec = 139_999_999;
+        hw.pixels_per_sec = 139_999_999;
         assert!(is_weak_pc(8, &hw));
         cfg.video.eco = EcoMode::Off;
         assert!(!is_eco_active(&cfg, &hw));
-        hw.encode_budget_pixels_per_sec = 140_000_000;
+        hw.pixels_per_sec = 140_000_000;
         assert!(!is_weak_pc(8, &hw));
     }
 

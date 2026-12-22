@@ -40,7 +40,17 @@ impl Tune {
     /// SSIM; adaptive quantisation and the quarter-size first pass cost almost
     /// nothing and lift the worst frames.
     pub fn best() -> Self {
-        Self { preset: 5, ultra: false, passes: 1, lookahead: 32, b_frames: 4, aq: 8, temporal_aq: true, vbv_secs: 4.0, peak: 3.0 }
+        Self {
+            preset: 5,
+            ultra: false,
+            passes: 1,
+            lookahead: 32,
+            b_frames: 4,
+            aq: 8,
+            temporal_aq: true,
+            vbv_secs: 4.0,
+            peak: 3.0,
+        }
     }
 }
 

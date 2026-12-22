@@ -95,7 +95,16 @@ fn every_encoder_keeps_time() {
             continue;
         }
         let path = dir.join(format!("{backend:?}_{codec:?}.mp4"));
-        let settings = Settings { width: W as u32, height: H as u32, fps: 60.0, codec, rate: Rate::Bitrate(6_000_000), audio_bps: 192_000, secs: SECS as f64, tune: None };
+        let settings = Settings {
+            width: W as u32,
+            height: H as u32,
+            fps: 60.0,
+            codec,
+            rate: Rate::Bitrate(6_000_000),
+            audio_bps: 192_000,
+            secs: SECS as f64,
+            tune: None,
+        };
         let mut out = match VideoOut::open(&path, settings, backend, None) {
             Ok(o) => o,
             Err(e) => {

@@ -46,7 +46,11 @@ fn encoder_listens() {
                 BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
                 ..Default::default()
             };
-            let data = D3D11_SUBRESOURCE_DATA { pSysMem: bgra.as_ptr().cast(), SysMemPitch: 1920 * 4, SysMemSlicePitch: 0 };
+            let data = D3D11_SUBRESOURCE_DATA {
+                pSysMem: bgra.as_ptr().cast(),
+                SysMemPitch: 1920 * 4,
+                SysMemSlicePitch: 0,
+            };
             let mut tex = None;
             device.CreateTexture2D(&desc, Some(&data), Some(&mut tex)).unwrap();
             let pool = scalers.last().map_or(1, |s| s.pool.len());
@@ -66,13 +70,33 @@ fn encoder_listens() {
             ("av1 now", VideoCodec::Av1, 20),
         ];
         for (name, codec, qp) in runs {
-            let cfg = AppConfig { video: crate::config::VideoSettings { codec: *codec, quality: *qp, rate_control: RateControl::Cqp, fps: crate::config::FrameRate::Fps60, ..Default::default() }, ..AppConfig::default() };
-            let wanted = Wanted { width: 1920, height: 1080, cfg: &cfg, vendor_id: gpu::vendor_of(&device), eco: false };
+            let cfg = AppConfig {
+                video: crate::config::VideoSettings {
+                    codec: *codec,
+                    quality: *qp,
+                    rate_control: RateControl::Cqp,
+                    fps: crate::config::FrameRate::Fps60,
+                    ..Default::default()
+                },
+                ..AppConfig::default()
+            };
+            let wanted = Wanted {
+                width: 1920,
+                height: 1080,
+                cfg: &cfg,
+                vendor_id: gpu::vendor_of(&device),
+                eco: false,
+            };
             let Some(enc) = HardwareEncoder::open(&wanted, &hw, &manager) else { continue };
             let api: ICodecAPI = enc.mft.cast().unwrap();
             let heard = api.GetValue(&CODECAPI_AVEncCommonQuality).map(|v| v.to_string());
             let start = qpc_now_100ns();
-            let quality = Quality { constant: name.ends_with("changing"), qp: base_qp(&cfg), cap_bps: 30_000_000, fps: 60 };
+            let quality = Quality {
+                constant: name.ends_with("changing"),
+                qp: base_qp(&cfg),
+                cap_bps: 30_000_000,
+                fps: 60,
+            };
             let th = EncodeThread::start(enc, Arc::new(Slots::new(0)), 8, Arc::new(AtomicBool::new(false)), quality, start);
             let (mut key, mut rest, mut n, mut all) = (Vec::new(), 0usize, 0usize, Vec::new());
             let mut count = |th: &EncodeThread| {
@@ -84,14 +108,25 @@ fn encoder_listens() {
             };
             for (i, tex) in pictures.iter().cycle().take(pictures.len() * 3).enumerate() {
                 let t = i as i64 * 166_667;
-                let _ = th.send(EncodeJob { tex: tex.clone(), slot: None, rel_pts: t, abs_pts: start + t, duration: 166_667 });
+                let _ = th.send(EncodeJob {
+                    tex: tex.clone(),
+                    slot: None,
+                    rel_pts: t,
+                    abs_pts: start + t,
+                    duration: 166_667,
+                });
                 std::thread::sleep(std::time::Duration::from_millis(16));
                 count(&th);
             }
             std::thread::sleep(std::time::Duration::from_millis(150));
             count(&th);
             let path = std::env::temp_dir().join("rewarp-quality.mp4");
-            crate::remuxer::mux_packets_to_file(&path, &all, 1920, 1080, 60, *codec, crate::config::ContainerFormat::Mp4, false).unwrap();
+            crate::remuxer::save_packets(&path, &all, crate::ring_buffer::StreamFormat {
+                width: 1920,
+                height: 1080,
+                fps: 60,
+                codec: *codec,
+            }, crate::config::ContainerFormat::Mp4, false).unwrap();
             let info = probe(&path, 1.0).unwrap();
             let mut src = Reader::open(&path, &info, None, 0.0).unwrap();
             let mut psnr = Vec::new();

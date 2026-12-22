@@ -41,7 +41,15 @@ impl Feed {
     fn read(&mut self, n: usize) -> Vec<u8> {
         let (sound, st, buf, buf_at, done, rate, ready) = match self {
             Self::Plain(s) => return s.read(n).unwrap_or_default(),
-            Self::Stretched { sound, st, buf, buf_at, done, rate, ready } => (sound, st, buf, buf_at, done, *rate, ready),
+            Self::Stretched {
+                sound,
+                st,
+                buf,
+                buf_at,
+                done,
+                rate,
+                ready,
+            } => (sound, st, buf, buf_at, done, *rate, ready),
         };
         while ready.len() < n * 4 && !(*done && st.cursor() >= *buf_at + buf.len()) {
             let piece = st.step(rate, |from, to| {
@@ -127,7 +135,15 @@ impl Mixer {
     pub fn new(project: Arc<Project>, from: f64) -> Self {
         let spans = project.starts().zip(&project.parts).map(|(at, p)| (samples(at), samples(at + p.len()))).collect();
         let end = samples(project.total());
-        Self { project, pos: samples(from).clamp(0, end), end, parts: Vec::new(), layers: Vec::new(), music: Vec::new(), spans }
+        Self {
+            project,
+            pos: samples(from).clamp(0, end),
+            end,
+            parts: Vec::new(),
+            layers: Vec::new(),
+            music: Vec::new(),
+            spans,
+        }
     }
 
     /// Seconds mixed so far, from the start of the timeline.
@@ -199,7 +215,16 @@ impl Mixer {
             let tracks = m.of_clip.then(|| self.project.sounds_of(&m.sounds));
             let secs = (m.secs - skip) * f64::from(m.speed);
             let feed = (m.volume > 0.001).then(|| Feed::open(Path::new(&m.path), m.source_at(skip), secs, m.speed, tracks.as_deref())).flatten();
-            let voice = Voice { feed, start: a, end: b, volume: m.volume, fade_in: m.fade_in, fade_out: m.fade_out, cut_in: true, cut_out: true };
+            let voice = Voice {
+                feed,
+                start: a,
+                end: b,
+                volume: m.volume,
+                fade_in: m.fade_in,
+                fade_out: m.fade_out,
+                cut_in: true,
+                cut_out: true,
+            };
             self.music.push((i, voice));
         }
     }

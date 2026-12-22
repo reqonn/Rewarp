@@ -55,7 +55,20 @@ pub(super) struct View {
 
 impl Default for View {
     fn default() -> Self {
-        Self { pps: 50.0, left: 0.0, down: 0.0, fit: true, zoom_by: 1.0, all: 50.0, width: 0.0, held: false, drag: None, near: Vec::new(), line: None, room_since: None }
+        Self {
+            pps: 50.0,
+            left: 0.0,
+            down: 0.0,
+            fit: true,
+            zoom_by: 1.0,
+            all: 50.0,
+            width: 0.0,
+            held: false,
+            drag: None,
+            near: Vec::new(),
+            line: None,
+            room_since: None,
+        }
     }
 }
 
@@ -155,7 +168,11 @@ pub(super) fn render(ui: &mut Ui, e: &mut Editor, r: Rect) {
     {
         let mut ui = child(ui, Rect::from_min_max(Pos2::new(body.left(), room.top()), Pos2::new(body.right(), room.bottom())));
         let ui = &mut ui;
-        let sound = at.sound.iter().enumerate().map(|(i, &(lane, index))| Row { lane, index, y: top + at.tracks + i as f32 * (TRACK_H + GAP) }).collect();
+        let sound = at.sound.iter().enumerate().map(|(i, &(lane, index))| Row {
+            lane,
+            index,
+            y: top + at.tracks + i as f32 * (TRACK_H + GAP),
+        }).collect();
         let rows = Rows { above: top + at.above, lanes: at.lanes, main: top + at.video, sound };
         lanes::items(ui, e, &axis, top, true);
         lanes::items(ui, e, &axis, top + at.music, false);

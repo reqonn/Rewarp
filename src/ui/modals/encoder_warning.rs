@@ -51,7 +51,7 @@ fn combination_that_is_too_much(config: &AppConfig, budget: u64) -> Option<Combi
 
 pub fn render(ctx: &egui::Context, snapshot: &RecorderState, now: f64) {
     let config = &snapshot.config;
-    let budget = snapshot.hardware.encode_budget_pixels_per_sec;
+    let budget = snapshot.hardware.pixels_per_sec;
     let too_much = combination_that_is_too_much(config, budget);
     let id = Id::new("encoder_warning");
     let hold = ctx.data(|d| d.get_temp(id.with("held"))).unwrap_or(false);

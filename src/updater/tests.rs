@@ -100,17 +100,16 @@ fn a_release_is_read() {
         asset("Rewarp-Portable.exe", "github.com"),
     ]}));
     assert_eq!(
-        (release.tag_name.as_str(), release.version.as_str()),
+        (release.tag.as_str(), release.version.as_str()),
         ("v3.0.0", "3.0.0")
     );
-    assert_eq!(release.html_url, RELEASES_PAGE_URL);
-    assert_eq!(
-        release.installer_url.as_deref(),
-        Some("https://github.com/Rewarp-Setup-x64.exe")
-    );
-    assert_eq!(release.installer_sha256, Some("ab".repeat(32)));
-    let list = "https://github.com/Rewarp-Setup-x64.exe.sha256";
-    assert_eq!(release.checksum_url.as_deref(), Some(list));
+    assert_eq!(release.page, RELEASES_PAGE_URL);
+    let installer = Installer {
+        url: "https://github.com/Rewarp-Setup-x64.exe".to_owned(),
+        sha256: Some("ab".repeat(32)),
+        checksums: Some("https://github.com/Rewarp-Setup-x64.exe.sha256".to_owned()),
+    };
+    assert_eq!(release.installer, Some(installer));
 }
 
 #[test]
@@ -120,12 +119,12 @@ fn strange_releases_do_no_harm() {
             asset("Rewarp-Setup-x64.exe", "github.com.evil.example"), 5, {},
         ]}),
     );
-    assert_eq!(release.html_url, RELEASES_PAGE_URL);
-    assert_eq!(release.installer_url, None);
+    assert_eq!(release.page, RELEASES_PAGE_URL);
+    assert_eq!(release.installer, None);
     let assets = json!([asset("a.exe", "github.com"), asset("b.EXE", "github.com")]);
     let release = parsed(json!({ "tag_name": "v3", "assets": assets }));
     assert_eq!(
-        release.installer_url.as_deref(),
+        release.installer.map(|installer| installer.url).as_deref(),
         Some("https://github.com/b.EXE")
     );
     assert_eq!(parse_release(b"{}"), Ok(None));
@@ -157,12 +156,12 @@ fn checksum_lists_are_read() {
 fn a_download_is_checked() {
     let dir = TempFolder::new("check");
     let path = dir.0.join("x.exe");
-    let check = |info: &ReleaseInfo, list: Option<String>| {
-        open_checked(&path, GOOD_URL, info, |_| list)
+    let check = |info: &Installer, list: Option<String>| {
+        open_checked(&path, info, |_| list)
             .map(drop)
             .unwrap_err()
     };
-    let mut info = ReleaseInfo::default();
+    let mut info = Installer { url: GOOD_URL.to_owned(), ..Installer::default() };
     assert!(check(&info, None).starts_with("Downloaded file missing: "));
     fs::write(&path, "MZ").unwrap();
     assert_eq!(check(&info, None), "Downloaded installer is incomplete");
@@ -175,7 +174,7 @@ fn a_download_is_checked() {
     data.resize(MIN_INSTALLER_BYTES, 7);
     fs::write(&path, &data).unwrap();
     assert!(check(&info, None).starts_with("Release has no SHA-256 checksum"));
-    info.checksum_url = Some("https://github.com/sums".to_owned());
+    info.checksums = Some("https://github.com/sums".to_owned());
     assert_eq!(
         check(&info, None),
         "Failed to download release checksum file"
@@ -185,8 +184,8 @@ fn a_download_is_checked() {
     let wrong = format!("{} Rewarp-Setup-x64.exe", "a".repeat(64));
     assert!(check(&info, Some(wrong)).starts_with("Installer SHA-256 verification failed"));
 
-    info.installer_sha256 = Some(sha256(&data).unwrap());
-    let open = open_checked(&path, GOOD_URL, &info, |_| panic!("not needed")).unwrap();
+    info.sha256 = Some(sha256(&data).unwrap());
+    let open = open_checked(&path, &info, |_| panic!("not needed")).unwrap();
     assert!(fs::write(&path, "swapped").is_err());
     assert!(fs::remove_file(&path).is_err());
     assert!(fs::rename(&path, dir.0.join("y.exe")).is_err());
@@ -200,7 +199,8 @@ fn an_untrusted_installer_is_not_even_fetched() {
     let updates = dir.0.join("updates");
     let mut info = ReleaseInfo::default();
     assert_eq!(install(&info, &updates), Err(NO_INSTALLER.to_owned()));
-    info.installer_url = Some("https://github.com.evil.example/x.exe".to_owned());
+    let url = "https://github.com.evil.example/x.exe".to_owned();
+    info.installer = Some(Installer { url, ..Installer::default() });
     assert_eq!(
         install(&info, &updates),
         Err("Untrusted installer download URL".to_owned())

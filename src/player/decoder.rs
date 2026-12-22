@@ -23,12 +23,8 @@ pub(super) enum PlayerCmd {
     SetTargetDims(u32, u32),
     /// Track number and volume.
     SetTrackVolumes(Vec<(usize, f32)>),
-    SetEditState {
-        muted_tracks: Vec<usize>,
-        /// Track number, start and end in seconds.
-        audio_mute_ranges: Vec<(usize, f32, f32)>,
-        cut_ranges: Vec<(f32, f32)>,
-    },
+    /// Numbers of the tracks to leave out.
+    SetMuted(Vec<usize>),
     Stop,
 }
 
@@ -174,13 +170,8 @@ impl VideoDecoder {
         store_f32(&self.link.gain_bits, gain, 0.0, 1.0);
     }
 
-    pub fn set_edit_state(
-        &self,
-        muted_tracks: Vec<usize>,
-        audio_mute_ranges: Vec<(usize, f32, f32)>,
-        cut_ranges: Vec<(f32, f32)>,
-    ) {
-        self.send(PlayerCmd::SetEditState { muted_tracks, audio_mute_ranges, cut_ranges });
+    pub fn set_muted_tracks(&self, tracks: Vec<usize>) {
+        self.send(PlayerCmd::SetMuted(tracks));
     }
 
     pub fn set_track_volumes(&self, volumes: Vec<(usize, f32)>) {

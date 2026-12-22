@@ -21,8 +21,8 @@ impl ClipLibrary {
         let (present, missing): (Vec<_>, Vec<_>) = self
             .clips("", [])?
             .into_iter()
-            .filter(|c| is_inside(root, Path::new(&c.file_path)))
-            .partition(|c| Path::new(&c.file_path).exists());
+            .filter(|c| is_inside(root, Path::new(&c.file)))
+            .partition(|c| Path::new(&c.file).exists());
         let (gone_from_trash, mut missing): (Vec<_>, Vec<_>) = missing.into_iter().partition(|c| trashed.contains(&c.id));
         if present.is_empty() && missing.len() >= 5 {
             let n = missing.len();
@@ -35,8 +35,8 @@ impl ClipLibrary {
         }
         missing.extend(gone_from_trash);
         for clip in &missing {
-            if !clip.thumb_path.is_empty() {
-                let _ = fs::remove_file(&clip.thumb_path);
+            if !clip.picture.is_empty() {
+                let _ = fs::remove_file(&clip.picture);
             }
             let _ = self.forget(clip.id);
         }
@@ -61,7 +61,7 @@ impl ClipLibrary {
         }
 
         // Looked up by lower-case path: Windows doesn't care about the case.
-        let known: HashSet<String> = self.clips("", [])?.iter().map(|c| c.file_path.to_lowercase()).collect();
+        let known: HashSet<String> = self.clips("", [])?.iter().map(|c| c.file.to_lowercase()).collect();
         let mut added = 0;
         for file in scan_media_files(root) {
             let path = file.to_string_lossy();
@@ -77,10 +77,10 @@ impl ClipLibrary {
 
     /// Reads what is missing about a clip from its file, and makes its picture.
     fn complete(&self, clip: &ClipRecord, root: &Path) {
-        let file = Path::new(&clip.file_path);
-        let cut_short = clip.size_bytes > 2_000_000 && clip.duration_secs < 1.5;
-        let unknown = clip.duration_secs <= 0.0 || clip.width == 0 || clip.codec.is_empty() || clip.codec == "UNKNOWN";
-        let mut secs = clip.duration_secs;
+        let file = Path::new(&clip.file);
+        let cut_short = clip.bytes > 2_000_000 && clip.secs < 1.5;
+        let unknown = clip.secs <= 0.0 || clip.width == 0 || clip.codec.is_empty() || clip.codec == "UNKNOWN";
+        let mut secs = clip.secs;
         if unknown || cut_short {
             let size = fs::metadata(file).map_or(0, |m| m.len());
             match probe_mp4_metadata(file) {
@@ -93,7 +93,7 @@ impl ClipLibrary {
         }
         // Pictures of an older kind have another name.
         let picture = thumb_path_for(root, file);
-        if Path::new(&clip.thumb_path) != picture || !picture.exists() {
+        if Path::new(&clip.picture) != picture || !picture.exists() {
             ensure_thumbnail(file, &picture, secs);
             if picture.exists() {
                 let _ = self.replace_file(clip.id, file, &picture);
@@ -129,8 +129,8 @@ impl ClipLibrary {
         crate::win_ffi::hide_path(&dir);
         let mut used = HashSet::new();
         for clip in self.clips("", [])? {
-            used.insert(thumb_path_for(root, Path::new(&clip.file_path)));
-            used.insert(PathBuf::from(clip.thumb_path));
+            used.insert(thumb_path_for(root, Path::new(&clip.file)));
+            used.insert(PathBuf::from(clip.picture));
         }
         for file in entries.flatten().map(|e| e.path()) {
             if file.is_file() && !used.contains(&file) {

@@ -306,7 +306,10 @@ impl MfSink {
         let start = Instant::now();
         let mut moved = (u32::MAX, start);
         loop {
-            let mut s = MF_SINK_WRITER_STATISTICS { cb: std::mem::size_of::<MF_SINK_WRITER_STATISTICS>() as u32, ..Default::default() };
+            let mut s = MF_SINK_WRITER_STATISTICS {
+                cb: std::mem::size_of::<MF_SINK_WRITER_STATISTICS>() as u32,
+                ..Default::default()
+            };
             // SAFETY: the struct carries its own size.
             let ok = unsafe { self.writer.GetStatistics(self.video, &mut s) }.is_ok();
             if !ok || s.dwByteCountQueued <= self.queue_limit {

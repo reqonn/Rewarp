@@ -5,8 +5,8 @@ use std::fs::{self, File};
 use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
 
-use crate::config::{ContainerFormat, VideoCodec};
-use crate::ring_buffer::EncodedPacket;
+use crate::config::ContainerFormat;
+use crate::ring_buffer::{EncodedPacket, StreamFormat};
 
 mod aac;
 mod edit;
@@ -29,7 +29,7 @@ pub(crate) use aac::AacEncoder;
 pub use edit::{
     edit_mp4_lossless, edit_mp4_with_segments, kept_bookmarks, kept_secs, ClipEditSpec,
 };
-pub use mp4_mux::mux_packets_to_mp4;
+pub use mp4_mux::save_mp4;
 pub use mp4_parse::{
     probe_mp4_audio_track_names, probe_mp4_frame_times, probe_mp4_keyframe_times,
     probe_mp4_metadata, Mp4Metadata,
@@ -71,14 +71,11 @@ pub(crate) fn is_mkv(path: &Path) -> bool {
     File::open(path).is_ok_and(|mut file| mkv_read::is_mkv(&mut file))
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn mux_packets_to_file(
+/// Makes a new file of what was recorded. Never overwrites one.
+pub fn save_packets(
     path: &Path,
     packets: &[EncodedPacket],
-    width: u32,
-    height: u32,
-    fps: u32,
-    codec: VideoCodec,
+    format: StreamFormat,
     container: ContainerFormat,
     separate_audio_tracks: bool,
 ) -> Result<(), String> {
@@ -94,10 +91,10 @@ pub fn mux_packets_to_file(
         })?;
     }
     let save = match container {
-        ContainerFormat::Mp4 => mux_packets_to_mp4,
-        ContainerFormat::Mkv => mkv::mux_packets_to_mkv,
+        ContainerFormat::Mp4 => save_mp4,
+        ContainerFormat::Mkv => mkv::save_mkv,
     };
-    save(&target, packets, width, height, fps, codec, separate_audio_tracks).map_err(|e| {
+    save(&target, packets, format, separate_audio_tracks).map_err(|e| {
         if long && e.contains("206") {
             TOO_LONG.to_string()
         } else {

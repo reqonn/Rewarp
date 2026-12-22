@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{edit_mp4_with_segments, mux_packets_to_file, probe_mp4_metadata, ClipEditSpec};
+use super::{edit_mp4_with_segments, probe_mp4_metadata, save_packets, ClipEditSpec};
 use crate::config::{ContainerFormat, VideoCodec};
 use crate::ring_buffer::{EncodedPacket, PacketTrack};
 use crate::test_dir::TestDir;
@@ -83,7 +83,12 @@ fn fingerprint() {
             for (sounds, separate) in [(&three[..0], false), (&three[..1], false), (&three[..], false), (&three[..], true)] {
                 let name = format!("{codec:?}-{end}-{}-{separate}", sounds.len());
                 let file = dir.join(format!("{name}.{end}"));
-                mux_packets_to_file(&file, &packets(codec, sounds), 640, 360, 30, codec, kind, separate).unwrap();
+                save_packets(&file, &packets(codec, sounds), crate::ring_buffer::StreamFormat {
+                    width: 640,
+                    height: 360,
+                    fps: 30,
+                    codec,
+                }, kind, separate).unwrap();
                 println!("{name}: {}", number_of(&file));
                 clips.push((name, file));
             }
@@ -105,7 +110,11 @@ fn fingerprint() {
         ("mute second", ClipEditSpec { muted_audio_tracks: &[1], ..whole.clone() }),
         ("mute all", ClipEditSpec { muted_audio_tracks: &[0, 1, 2], ..whole.clone() }),
         ("quiet part", ClipEditSpec { audio_mute_ranges: &[(0, 1.5, 2.5), (1, 3.5, 3.0)], ..whole.clone() }),
-        ("volumes", ClipEditSpec { track_volumes: &[(0, 0.5), (2, 1.7)], cut_ranges: &[(1.0, 2.0)], ..whole.clone() }),
+        ("volumes", ClipEditSpec {
+            track_volumes: &[(0, 0.5), (2, 1.7)],
+            cut_ranges: &[(1.0, 2.0)],
+            ..whole.clone()
+        }),
         ("silent volume", ClipEditSpec { track_volumes: &[(0, 0.0)], ..some.clone() }),
     ];
     for (name, clip) in &clips {

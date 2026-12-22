@@ -199,7 +199,10 @@ fn first_settings(to: &Target) {
     if AppConfig::exists_in(&data) {
         return;
     }
-    let cfg = AppConfig { app: rewarp::config::AppSettings { start_with_windows: to.start_with_windows, ..Default::default() }, ..Default::default() };
+    let cfg = AppConfig {
+        app: rewarp::config::AppSettings { start_with_windows: to.start_with_windows, ..Default::default() },
+        ..Default::default()
+    };
     if let Err(e) = cfg.save_to_dir(&data) {
         rewarp::log::warn("installer", &format!("first settings not written: {e}"));
     }
@@ -675,7 +678,13 @@ mod tests {
         // Not a folder of Rewarp yet: nothing happens.
         forget_everything(&data);
         assert!(data.exists());
-        let cfg = AppConfig { library: rewarp::config::LibrarySettings { folder: clips.to_string_lossy().into_owned(), ..Default::default() }, ..Default::default() };
+        let cfg = AppConfig {
+            library: rewarp::config::LibrarySettings {
+                folder: clips.to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
         cfg.save_to_dir(&data).unwrap();
         forget_everything(&data);
         assert!(!data.exists() && !backups.exists() && clips.join("a.mp4").exists());

@@ -151,7 +151,11 @@ pub(super) fn probe_audio_track_specs(path: &Path, cancel: &AtomicBool) -> Vec<T
     let skip = usize::from(has_mix);
     let only = streams.len() == skip + 1;
     let tracks = streams.into_iter().skip(skip).enumerate();
-    tracks.map(|(place, stream)| TrackSpec { place, stream, label: label(names.get(place + skip), place, only) }).collect()
+    tracks.map(|(place, stream)| TrackSpec {
+        place,
+        stream,
+        label: label(names.get(place + skip), place, only),
+    }).collect()
 }
 
 /// What to call a track: its name in the file, if that says something.

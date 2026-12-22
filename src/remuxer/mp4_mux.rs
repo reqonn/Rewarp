@@ -13,24 +13,22 @@ use super::sound::{Sound, SoundFormat};
 use super::video_nals::ParamSets;
 use super::{flush_to_disk, save_new_file, MuxedSample, WRITE_BUFFER};
 use crate::config::VideoCodec;
-use crate::ring_buffer::{EncodedPacket, PacketTrack};
+use crate::ring_buffer::{EncodedPacket, PacketTrack, StreamFormat};
 
 const VIDEO_TIMESCALE: u32 = 90_000;
 const SHORTEST_SPAN: i64 = 100_000;
 const SHORTEST_LAST_FRAME: i64 = 50_000;
 const SHORTEST_SOUND: i64 = 480;
 
-/// `_fps` has no effect: the packets carry their own times.
-pub fn mux_packets_to_mp4(
+/// The frame rate is not written: the packets carry their own times.
+pub fn save_mp4(
     path: &Path,
     packets: &[EncodedPacket],
-    width: u32,
-    height: u32,
-    _fps: u32,
-    codec: VideoCodec,
+    format: StreamFormat,
     separate_audio_tracks: bool,
 ) -> Result<(), String> {
     save_new_file(path, "mp4.tmp", |temp| {
+        let StreamFormat { width, height, codec, .. } = format;
         let video = VideoSpan::of(packets)?;
         let file = File::create(temp).map_err(|e| format!("create tmp mp4: {e}"))?;
         let mut out = ClipFile::new(file)?;
@@ -47,11 +45,11 @@ pub fn mux_packets_to_mp4(
         let mut sound = Sound::new(packets, video.start, video.sound_frames());
         for source in sound.tracks(separate_audio_tracks) {
             let mut samples = Vec::new();
-            let format = sound.encode(&source, |data, frames| {
+            let coded = sound.encode(&source, |data, frames| {
                 samples.push(out.add(data, frames)?);
                 Ok(())
             })?;
-            let stsd = match format {
+            let stsd = match coded {
                 SoundFormat::Aac(asc) => build_aac_stsd(&asc),
                 SoundFormat::Pcm => build_pcm_sowt_stsd(),
             };

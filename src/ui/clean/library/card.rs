@@ -49,7 +49,7 @@ pub(in crate::ui) fn clip_card(
     // The card keeps its colour on hover (a thin edge shows hover instead).
     p.rect_filled(card, Rounding::same(radius::MD), color::SURFACE);
 
-    let thumb_tex = state.get_or_load_thumbnail(ui.ctx(), &clip.thumb_path);
+    let thumb_tex = state.get_or_load_thumbnail(ui.ctx(), &clip.picture);
     if let Some(tex) = &thumb_tex {
         crate::art::paint_rounded_image(
             &p,
@@ -222,7 +222,7 @@ pub(in crate::ui) fn clip_card(
     if !unknown {
         crate::ui::paint_game_badge(ui, state, badge, &clip.game, color::TEXT_DIM);
     }
-    let size = crate::ui::format_file_size(clip.size_bytes);
+    let size = crate::ui::format_file_size(clip.bytes);
     let mut meta = format!("{}  \u{b7}  {}  \u{b7}  {size}", game_label(&clip.game), tr_ui(&clip.relative_time(now_unix)));
     if let Some(f) = &clip.collection {
         if !trash && !matches!(&state.clean.view, LibraryView::Folder(v) if v == f) {
@@ -235,7 +235,12 @@ pub(in crate::ui) fn clip_card(
     p.text(Pos2::new(mx, meta_y), Align2::LEFT_CENTER, meta, text::body(), color::TEXT_DIM);
     if dim > 0 {
         let info = Rect::from_min_max(Pos2::new(card.left(), thumb.bottom()), card.max);
-        p.rect_filled(info, Rounding { nw: 0.0, ne: 0.0, sw: radius::MD, se: radius::MD }, Color32::from_black_alpha(dim));
+        p.rect_filled(info, Rounding {
+            nw: 0.0,
+            ne: 0.0,
+            sw: radius::MD,
+            se: radius::MD,
+        }, Color32::from_black_alpha(dim));
     }
     // Selected: a lime outline. Hover: a thin, soft edge (no wash).
     if selected {
@@ -276,7 +281,7 @@ pub(in crate::ui) fn clip_card(
                     .iter()
                     .filter(|id| **id != clip.id)
                     .take(2)
-                    .filter_map(|id| state.snapshot.library.clips.iter().find(|c| c.id == *id).map(|c| c.thumb_path.clone()))
+                    .filter_map(|id| state.snapshot.library.clips.iter().find(|c| c.id == *id).map(|c| c.picture.clone()))
                     .collect()
             } else {
                 Vec::new()
@@ -285,7 +290,12 @@ pub(in crate::ui) fn clip_card(
                 let k = k as f32 + 1.0;
                 let back = r.translate(Vec2::new(12.0 * k, -9.0 * k)).shrink(3.0 * k);
                 gp.add(
-                    egui::epaint::Shadow { offset: Vec2::new(0.0, 6.0), blur: 16.0, spread: 0.0, color: Color32::from_black_alpha(120) }
+                    egui::epaint::Shadow {
+                        offset: Vec2::new(0.0, 6.0),
+                        blur: 16.0,
+                        spread: 0.0,
+                        color: Color32::from_black_alpha(120),
+                    }
                         .as_shape(back, rr),
                 );
                 match state.get_or_load_thumbnail(ui.ctx(), path) {

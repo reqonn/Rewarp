@@ -213,8 +213,8 @@ mod tests {
         let snapshot = core.hold().snapshot();
         assert_eq!((snapshot.library.clips.len(), snapshot.news.clips_saved), (1, 1));
         let clip = &snapshot.library.clips[0];
-        assert_eq!((clip.game.as_str(), clip.height, clip.duration_secs), ("Quake", 1080, 4.0));
-        assert!(Path::new(&clip.file_path).starts_with(core.clips_folder().join("Quake")));
+        assert_eq!((clip.game.as_str(), clip.height, clip.secs), ("Quake", 1080, 4.0));
+        assert!(Path::new(&clip.file).starts_with(core.clips_folder().join("Quake")));
         assert!(core.events()[0].starts_with("Saved clip: Quake Clip "));
         assert!(!SAVE_IN_FLIGHT.load(Ordering::Acquire));
     }
@@ -240,9 +240,9 @@ mod tests {
         let clips = core.hold().snapshot().library.clips;
         assert_eq!(clips.len(), 2);
         assert_eq!((clips[0].height, clips[1].height), (720, 1080));
-        assert_eq!(clips[0].created_at_unix - clips[1].created_at_unix, 3);
+        assert_eq!(clips[0].made_at - clips[1].made_at, 3);
         assert_eq!(clips[0].game, DESKTOP);
-        assert_ne!(clips[0].file_path, clips[1].file_path);
+        assert_ne!(clips[0].file, clips[1].file);
         assert!(core.events()[0].ends_with("saved as 2 clips"));
         assert!(core.events().contains(&"Saved clip: Goal".to_owned()));
     }

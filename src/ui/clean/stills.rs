@@ -49,7 +49,7 @@ fn still(ctx: &Context, id: Id, load: impl FnOnce() -> Option<ColorImage> + Send
 /// A sharp still of a clip (the library's thumbnail is too small for a big
 /// tile and looks blurry).
 pub(super) fn of_clip(ctx: &Context, clip: &ClipRecord, want_w: u32) -> Option<TextureHandle> {
-    let (path, at) = (clip.file_path.clone(), still_at(clip));
+    let (path, at) = (clip.file.clone(), still_at(clip));
     let last = Id::new(("home_poster_last", clip.id));
     match still(ctx, Id::new(("home_poster", clip.id, want_w / 256)), move || rewarp::player::decode_poster(Path::new(&path), want_w, at)) {
         Ok(t) => {
@@ -68,7 +68,7 @@ pub(super) fn of_clip(ctx: &Context, clip: &ClipRecord, want_w: u32) -> Option<T
 }
 
 fn still_at(clip: &ClipRecord) -> f32 {
-    (clip.duration_secs * 0.25).clamp(0.0, 3.0)
+    (clip.secs * 0.25).clamp(0.0, 3.0)
 }
 
 /// The part of a picture that fills `rect` without squeezing it.

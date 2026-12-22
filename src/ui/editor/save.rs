@@ -146,7 +146,7 @@ fn out_path(source: &Path) -> PathBuf {
 fn start(ctx: &egui::Context, e: &Editor) -> SaveJob {
     let (progress, cancel) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(false)));
     let (tx, rx) = mpsc::channel();
-    let out = out_path(Path::new(&e.clip.file_path));
+    let out = out_path(Path::new(&e.clip.file));
     // Empty means: named by its game, shown as "Untitled".
     let title = e.name.trim().to_owned();
     let job = SaveJob { progress: progress.clone(), cancel: cancel.clone(), rx, out: out.clone() };

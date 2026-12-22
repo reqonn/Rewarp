@@ -153,13 +153,13 @@ pub fn contents(lib: &ClipLibrary, cfg: &AppConfig, now_unix: i64) -> Result<Lib
         .list_active_clips()?
         .into_iter()
         .map(|c| BackupClip {
-            rel_path: rel(&root, &c.file_path),
+            rel_path: rel(&root, &c.file),
             title: c.title,
             game: c.game,
             favorite: c.favorite,
             collection: c.collection,
-            created_unix: c.created_at_unix,
-            size_bytes: c.size_bytes,
+            created_unix: c.made_at,
+            size_bytes: c.bytes,
         })
         .collect();
     Ok(LibraryBackup {
@@ -271,7 +271,7 @@ pub fn apply_backup(lib: &ClipLibrary, b: &LibraryBackup, clips_root: &Path) -> 
     let clips = lib.list_active_clips()?;
     let by_rel: std::collections::HashMap<String, &crate::library::ClipRecord> = clips
         .iter()
-        .map(|c| (rel(clips_root, &c.file_path).to_ascii_lowercase(), c))
+        .map(|c| (rel(clips_root, &c.file).to_ascii_lowercase(), c))
         .collect();
     let file_name = |p: &str| p.rsplit('/').next().unwrap_or(p).to_ascii_lowercase();
     let mut restored = 0;
@@ -279,7 +279,7 @@ pub fn apply_backup(lib: &ClipLibrary, b: &LibraryBackup, clips_root: &Path) -> 
     for bc in &b.clips {
         let hit = by_rel.get(&bc.rel_path.to_ascii_lowercase()).copied().or_else(|| {
             let want = file_name(&bc.rel_path);
-            clips.iter().find(|c| file_name(&c.file_path.replace('\\', "/")) == want)
+            clips.iter().find(|c| file_name(&c.file.replace('\\', "/")) == want)
         });
         let Some(c) = hit else {
             missing += 1;
@@ -317,7 +317,7 @@ pub fn preview_newest(clips_root: &Path, clips: &[crate::library::ClipRecord]) -
     let path = list_backups(clips_root).into_iter().next()?.path;
     let b = read_backup(&path).ok()?;
     let have: std::collections::HashMap<String, &crate::library::ClipRecord> =
-        clips.iter().map(|c| (rel(clips_root, &c.file_path).to_ascii_lowercase(), c)).collect();
+        clips.iter().map(|c| (rel(clips_root, &c.file).to_ascii_lowercase(), c)).collect();
     let changed: Vec<&BackupClip> = b
         .clips
         .iter()

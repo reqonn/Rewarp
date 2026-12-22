@@ -76,21 +76,21 @@ pub(super) fn wait_until(mut done: impl FnMut() -> bool) {
 
 fn clip(id: i64, created_at_unix: i64, duration_secs: f32) -> ClipRecord {
     ClipRecord {
+        file: String::new(),
+        picture: String::new(),
+        secs: duration_secs,
+        bytes: 1,
+        made_at: created_at_unix,
+        marks_ms: vec![1500],
         id,
-        file_path: String::new(),
-        thumb_path: String::new(),
         title: format!("Clip {id}"),
         game: "Some Game".into(),
-        duration_secs,
         width: 1920,
         height: 1080,
         fps: 60,
         codec: "h264".into(),
-        size_bytes: 1,
-        created_at_unix,
         favorite: false,
         collection: None,
-        bookmarks_ms: vec![1500],
     }
 }
 
@@ -293,7 +293,10 @@ fn waiting_settings_survive_a_snapshot() {
 fn settings_are_sent_once_they_settle() {
     let (mut state, recorder) = test_state();
     let ctx = egui::Context::default();
-    state.link.unsent = Some(AppConfig { app: rewarp::config::AppSettings { autoplay: true, ..Default::default() }, ..Default::default() });
+    state.link.unsent = Some(AppConfig { app: rewarp::config::AppSettings {
+        autoplay: true,
+        ..Default::default()
+    }, ..Default::default() });
     state.link.send_at = 1.0;
     state.poll_background_ipc(&ctx, 1.2);
     assert!(recorder
@@ -309,7 +312,10 @@ fn settings_are_sent_once_they_settle() {
 #[test]
 fn waiting_settings_do_not_undo_replay_or_the_folder() {
     let (mut state, recorder) = test_state();
-    state.link.unsent = Some(AppConfig { replay: rewarp::config::ReplaySettings { on: false, ..Default::default() }, ..Default::default() });
+    state.link.unsent = Some(AppConfig { replay: rewarp::config::ReplaySettings {
+        on: false,
+        ..Default::default()
+    }, ..Default::default() });
     state.dispatch_ipc(Request::Replay(true), 0.0);
     assert!(state.link.unsent.as_ref().unwrap().replay.on);
     recorder.next();

@@ -76,8 +76,8 @@ impl HardwareEncoder {
 /// What can be encoded, coming closest to what was chosen.
 pub(super) fn choose_supported_codec(requested: VideoCodec, hw: &HardwareInfo) -> VideoCodec {
     match requested {
-        VideoCodec::Av1 if hw.supports_av1 => VideoCodec::Av1,
-        VideoCodec::Av1 | VideoCodec::Hevc if hw.supports_hevc => VideoCodec::Hevc,
+        VideoCodec::Av1 if hw.codecs.av1 => VideoCodec::Av1,
+        VideoCodec::Av1 | VideoCodec::Hevc if hw.codecs.hevc => VideoCodec::Hevc,
         _ => VideoCodec::H264,
     }
 }

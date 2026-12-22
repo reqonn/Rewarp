@@ -61,7 +61,11 @@ fn hang(area: RECT, shown: &Sender<()>, lift: &Receiver<()>) {
         if let Ok(window) = window {
             let show = |alpha: u8| {
                 let at = POINT { x: area.left, y: area.top };
-                let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: alpha, ..Default::default() };
+                let blend = BLENDFUNCTION {
+                    BlendOp: AC_SRC_OVER as u8,
+                    SourceConstantAlpha: alpha,
+                    ..Default::default()
+                };
                 UpdateLayeredWindow(window, None, Some(&at), Some(&size), picture, Some(&POINT::default()), COLORREF(0), Some(&blend), ULW_ALPHA).is_ok()
             };
             if taken && show(255) {

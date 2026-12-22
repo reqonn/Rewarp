@@ -15,7 +15,7 @@ fn source_of(core: &Core, id: i64) -> Result<(Option<ClipRecord>, PathBuf), Stri
 pub(super) fn trim(core: &Core, edit: &TrimEdit) -> Answer {
     let (source, root) = source_of(core, edit.id)?;
     let source = source.ok_or("Source clip not found")?;
-    let from = PathBuf::from(&source.file_path);
+    let from = PathBuf::from(&source.file);
     let now = unix_now_secs();
     let kind = if edit.muted_audio_tracks.is_empty() && edit.cut_ranges.is_empty() && edit.audio_mute_ranges.is_empty() {
         ("trim", "Trim")
@@ -44,7 +44,7 @@ pub(super) fn trim(core: &Core, edit: &TrimEdit) -> Answer {
         }
         e
     })?;
-    let marks = kept_bookmarks(&kept, &source.bookmarks_ms);
+    let marks = kept_bookmarks(&kept, &source.marks_ms);
 
     if edit.overwrite {
         if to != from {
@@ -61,7 +61,7 @@ pub(super) fn trim(core: &Core, edit: &TrimEdit) -> Answer {
         let mut g = lock(core)?;
         if to != from {
             g.library.replace_file(edit.id, &to, &picture).map_err(|e| format!("Update clip: {e}"))?;
-            let _ = std::fs::remove_file(&source.thumb_path);
+            let _ = std::fs::remove_file(&source.picture);
         }
         g.library
             .update_clip_after_edit(edit.id, &meta, size)
