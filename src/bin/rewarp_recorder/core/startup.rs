@@ -26,7 +26,7 @@ impl DaemonCore {
 
         let mut hardware = detect_hardware();
         // A measurement is only worth something for the card it was made on.
-        if config.encode_budget_pixels_per_sec > 0 && config.encode_budget_gpu == hardware.gpu_name {
+        if config.encode_budget_pixels_per_sec > 0 && config.encode_budget_gpu == hardware.measured_as() {
             hardware.encode_budget_pixels_per_sec = config.encode_budget_pixels_per_sec;
         }
         sanitize_config_for_hardware(&mut config, &hardware);

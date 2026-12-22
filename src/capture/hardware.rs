@@ -63,13 +63,25 @@ impl HardwareInfo {
         }
     }
 
+    /// Whether the card records by itself. If not, the processor does.
+    pub fn has_encoder(&self) -> bool {
+        self.supports_h264 || self.supports_hevc || self.supports_av1
+    }
+
+    /// What a speed measurement belongs to: the card, or the processor next
+    /// to it. One says nothing about the other.
+    pub fn measured_as(&self) -> String {
+        if self.has_encoder() { self.gpu_name.clone() } else { format!("{} (processor)", self.gpu_name) }
+    }
+
     pub fn is_encoder_supported(&self, encoder: EncoderPreference) -> bool {
         encoder == EncoderPreference::Auto || encoder == self.native_encoder()
     }
 
     pub fn is_codec_supported(&self, codec: VideoCodec) -> bool {
         match codec {
-            VideoCodec::H264 => self.supports_h264,
+            // Without the card's help, Windows' own encoder does it.
+            VideoCodec::H264 => true,
             VideoCodec::Hevc => self.supports_hevc,
             VideoCodec::Av1 => self.supports_av1,
         }

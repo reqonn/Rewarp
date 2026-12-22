@@ -39,10 +39,15 @@ impl AppConfig {
         before != (self.resolution, self.fps)
     }
 
+    /// Whether 120 fps can be chosen with the current codec.
+    pub fn can_use_120fps(&self) -> bool {
+        self.codec != VideoCodec::H264 || self.h264_120fps_ok
+    }
+
     /// Many cards fall behind with H.264 at 120 fps whatever the pixel budget
     /// says, so it needs its own passed test.
     fn avoid_untested_h264_at_120(&mut self) {
-        if self.codec == VideoCodec::H264 && self.fps == Fps120 && !self.h264_120fps_ok {
+        if self.fps == Fps120 && !self.can_use_120fps() {
             self.fps = Fps60;
         }
     }

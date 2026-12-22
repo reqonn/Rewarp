@@ -37,10 +37,9 @@ pub fn probe_encode_budget(hw: &HardwareInfo) -> (u64, bool) {
 }
 
 fn h264_reaches_120(hw: &HardwareInfo, best: u64) -> bool {
-    hw.supports_h264
-        && size_for_120(best)
-            .and_then(|size| measure(hw, VideoCodec::H264, size, CHECK_TIME))
-            .is_some_and(|speed| speed.fps >= SMOOTH_120_FPS)
+    size_for_120(best)
+        .and_then(|size| measure(hw, VideoCodec::H264, size, CHECK_TIME))
+        .is_some_and(|speed| speed.fps >= SMOOTH_120_FPS)
 }
 
 /// The size to try 120 fps with; `None` if it is hopeless.
@@ -131,6 +130,22 @@ mod tests {
         assert_eq!(size_for_120(85_536_000), Some(Resolution::P720));
         assert_eq!(size_for_120(236_390_399), Some(Resolution::P720));
         assert_eq!(size_for_120(236_390_400), Some(Resolution::P1080));
+    }
+
+    /// A PC whose card has no encoder gets measured too, 120 fps included.
+    #[test]
+    #[ignore = "needs a screen"]
+    fn the_processor_is_measured() {
+        super::encoder::FORCE_SOFTWARE.set(true);
+        let mut hw = detect_hardware();
+        (hw.supports_h264, hw.supports_hevc, hw.supports_av1) = (false, false, false);
+        for size in [Resolution::P1080, Resolution::P1440, Resolution::K4] {
+            let speed = measure(&hw, VideoCodec::H264, size, MEASURE_TIME).expect("a picture");
+            println!("{}x{}: {:.0} fps", speed.width, speed.height, speed.fps);
+        }
+        let (budget, smooth_120) = probe_encode_budget(&hw);
+        println!("{} Mpix/s, 120 fps: {smooth_120}", budget / 1_000_000);
+        assert!(budget > 0);
     }
 
     #[test]

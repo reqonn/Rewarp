@@ -45,13 +45,9 @@ pub(super) fn effective_config(
 /// user's choice must survive that. `effective_config` still limits what is
 /// really captured.
 pub(super) fn sanitize_config_for_hardware(config: &mut AppConfig, hardware: &HardwareInfo) {
-    if has_encoder(hardware) {
+    if hardware.has_encoder() {
         limit(config, hardware);
     }
-}
-
-fn has_encoder(hardware: &HardwareInfo) -> bool {
-    hardware.supports_h264 || hardware.supports_hevc || hardware.supports_av1
 }
 
 fn limit(config: &mut AppConfig, hardware: &HardwareInfo) {
@@ -74,16 +70,31 @@ fn limit(config: &mut AppConfig, hardware: &HardwareInfo) {
         config.codec = if hardware.supports_hevc { VideoCodec::Hevc } else { VideoCodec::H264 };
     }
 
-    if !has_encoder(hardware) {
-        // The processor has to do it, next to a game.
+    let budget = hardware.encode_budget_pixels_per_sec;
+    if !hardware.has_encoder() {
+        limit_for_processor(config, budget);
+    }
+    config.downgrade_to_encode_budget(budget);
+}
+
+/// The processor records, next to a game. Until its speed is measured it gets
+/// no more than 1080p at 60 fps.
+fn limit_for_processor(config: &mut AppConfig, budget: u64) {
+    if budget == 0 {
         if !matches!(config.resolution, Resolution::P720 | Resolution::P1080) {
             config.resolution = Resolution::P1080;
         }
         if config.fps == FrameRate::Fps120 {
             config.fps = FrameRate::Fps60;
         }
+    } else if config.resolution == Resolution::Native {
+        // The screen may be 4K. If that is too much, 1440p is still the same
+        // picture on every screen up to that size.
+        let largest = AppConfig { resolution: Resolution::K4, ..config.clone() };
+        if !largest.fits_encode_budget(budget) {
+            config.resolution = Resolution::P1440;
+        }
     }
-    config.downgrade_to_encode_budget(hardware.encode_budget_pixels_per_sec);
 }
 
 /// Whether both settings give the same video.
@@ -123,7 +134,7 @@ fn measure(_paused: &Claim, hardware: &mut HardwareInfo, config: &mut AppConfig)
 
 fn note_budget(config: &mut AppConfig, hardware: &HardwareInfo, h264_120fps: bool) {
     config.encode_budget_pixels_per_sec = hardware.encode_budget_pixels_per_sec;
-    config.encode_budget_gpu = hardware.gpu_name.clone();
+    config.encode_budget_gpu = hardware.measured_as();
     config.h264_120fps_ok = h264_120fps;
 }
 
@@ -193,15 +204,15 @@ pub(super) fn measure_on_first_start(core: &Core, stop: &AtomicBool) {
 /// again a few times when no encoder was found.
 fn wait_for_the_driver(core: &Core, stop: &AtomicBool) {
     for secs in DRIVER_RETRIES_SECS {
-        let ready = has_encoder(&hold(core).hardware);
+        let ready = hold(core).hardware.has_encoder();
         if ready || !sleep_unless_stopped(stop, Duration::from_secs(secs)) {
             return;
         }
         let mut found = detect_hardware();
-        if has_encoder(&found) {
+        if found.has_encoder() {
             log::info("hardware", &format!("{} is ready now", found.gpu_name));
             let mut c = hold(core);
-            if c.config.encode_budget_gpu == found.gpu_name {
+            if c.config.encode_budget_gpu == found.measured_as() {
                 found.encode_budget_pixels_per_sec = c.config.encode_budget_pixels_per_sec;
             }
             c.hardware = found;
@@ -261,6 +272,37 @@ mod tests {
         let mut saved = chosen.clone();
         sanitize_config_for_hardware(&mut saved, &none);
         assert_eq!(saved, chosen);
+    }
+
+    #[test]
+    fn a_measured_processor_records_what_it_can() {
+        use {FrameRate::*, Resolution::*};
+        // Measured on a PC with an RX 6500 XT.
+        let pc = HardwareInfo {
+            supports_h264: false,
+            supports_hevc: false,
+            encode_budget_pixels_per_sec: 405_498_695,
+            ..card()
+        };
+        let live = |size, fps, ok| {
+            let chosen = AppConfig { h264_120fps_ok: ok, ..config(size, fps, VideoCodec::H264) };
+            let live = effective_config(&chosen, None, &pc);
+            (live.resolution, live.fps)
+        };
+        assert_eq!(live(P1440, Fps60, false), (P1440, Fps60));
+        assert_eq!(live(K4, Fps30, false), (K4, Fps30));
+        assert_eq!(live(K4, Fps60, false), (P1440, Fps60));
+        assert_eq!(live(Native, Fps60, false), (P1440, Fps60));
+        assert_eq!(live(Native, Fps30, false), (Native, Fps30));
+        assert_eq!(live(P1080, Fps120, true), (P1080, Fps120));
+        assert_eq!(live(P1080, Fps120, false), (P1080, Fps60));
+    }
+
+    #[test]
+    fn card_and_processor_are_measured_apart() {
+        let none = HardwareInfo { supports_h264: false, supports_hevc: false, ..card() };
+        assert_eq!(card().measured_as(), card().gpu_name);
+        assert_ne!(none.measured_as(), card().measured_as());
     }
 
     #[test]

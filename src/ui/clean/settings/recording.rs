@@ -34,14 +34,18 @@ pub(super) fn quality(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 
 pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "Encoding", |ui| {
-        let hw = &state.snapshot.hardware;
-        let enc_desc = format!("{} · {} MB VRAM", hw.gpu_name, hw.vram_mb);
+        let hw = state.snapshot.hardware.clone();
+        let enc_desc = if hw.has_encoder() {
+            format!("{} · {} MB VRAM", hw.gpu_name, hw.vram_mb)
+        } else {
+            format!("{}: {}", hw.gpu_name, tr_ui("can't record video, so your processor does it."))
+        };
         let enc = state.snapshot.config.encoder_preference;
         row(ui, "Hardware encoder", &enc_desc, |ui| {
             kit::dropdown(ui, "encoder", tr_ui(enc.label()), DD_W, 240.0, |ui| {
                 let mut picked = false;
                 for e in [EncoderPreference::Nvenc, EncoderPreference::Amf, EncoderPreference::Qsv] {
-                    if !state.snapshot.hardware.is_encoder_supported(e) {
+                    if !hw.has_encoder() || !hw.is_encoder_supported(e) {
                         kit::option_disabled(ui, e.label(), "Not on this GPU");
                     } else if kit::option(ui, e.label(), enc == e) {
                         state.snapshot.config.encoder_preference = e;
@@ -168,7 +172,10 @@ pub(super) fn fps_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     let budget = state.snapshot.hardware.encode_budget_pixels_per_sec;
     let fps = state.snapshot.config.fps;
     let over = budget > 0 && !state.snapshot.config.fits_encode_budget(budget);
-    let fps_desc = if over {
+    let on_processor = !state.snapshot.hardware.has_encoder();
+    let fps_desc = if on_processor {
+        tr_ui("Your processor records, so more can slow down games.")
+    } else if over {
         tr_ui("More than your GPU can keep up with. Rewarp lowers it if needed.")
     } else {
         tr_ui("Higher is smoother, with bigger files.")
@@ -176,10 +183,11 @@ pub(super) fn fps_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     row(ui, "Frame rate", fps_desc, |ui| {
         kit::dropdown(ui, "fps", tr_ui(fps.label()), DD_W, 230.0, |ui| {
             let mut picked = false;
-            let h264 = state.snapshot.config.codec == VideoCodec::H264;
+            let can_120 = state.snapshot.config.can_use_120fps();
+            let why_not = why_no_120(state);
             for f in FrameRate::ALL {
-                if h264 && f == FrameRate::Fps120 {
-                    kit::option_disabled(ui, f.label(), "Needs HEVC or AV1");
+                if !can_120 && f == FrameRate::Fps120 {
+                    kit::option_disabled(ui, f.label(), why_not);
                 } else if kit::option(ui, f.label(), fps == f) {
                     set_fps(state, f);
                     commit(state, now);
@@ -189,6 +197,12 @@ pub(super) fn fps_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             picked
         });
     });
+}
+
+/// Why 120 fps cannot be chosen. Another codec only helps if there is one.
+fn why_no_120(state: &RewarpUiState) -> &'static str {
+    let hw = &state.snapshot.hardware;
+    if hw.supports_hevc || hw.supports_av1 { "Needs HEVC or AV1" } else { "Too much for this PC" }
 }
 
 /// Preset tiles (resolution + frame rate).
@@ -208,14 +222,15 @@ pub(super) fn quality_tiles(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             let (res, fps) = q.parts();
             let cfg = &state.snapshot.config;
             let selected = cfg.resolution == res && cfg.fps == fps;
-            let enabled = !(cfg.codec == VideoCodec::H264 && fps == FrameRate::Fps120);
+            let enabled = fps != FrameRate::Fps120 || cfg.can_use_120fps();
             let (title, detail) = q.title();
             let tile = kit::ChoiceTile {
                 title,
                 detail,
                 subtitle: q.subtitle(),
                 warning: match (enabled, fits(q)) {
-                    (false, _) => Some("Needs HEVC or AV1"),
+                    (false, _) => Some(why_no_120(state)),
+                    (_, false) if !state.snapshot.hardware.has_encoder() => Some("Too much for this PC"),
                     (_, false) => Some("Heavy for this GPU"),
                     _ => None,
                 },
@@ -242,7 +257,7 @@ fn set_resolution(state: &mut RewarpUiState, res: Resolution) {
     if budget > 0 && !cfg.fits_encode_budget(budget) {
         let pick = [FrameRate::Fps120, FrameRate::Fps60, FrameRate::Fps30]
             .into_iter()
-            .filter(|f| !(cfg.codec == VideoCodec::H264 && *f == FrameRate::Fps120))
+            .filter(|f| *f != FrameRate::Fps120 || cfg.can_use_120fps())
             .find(|f| {
                 let mut probe = cfg.clone();
                 probe.fps = *f;
