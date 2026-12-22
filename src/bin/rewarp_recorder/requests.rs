@@ -305,6 +305,11 @@ mod tests {
     }
 
     #[test]
+    fn the_settings_of_the_user_are_left_alone() {
+        assert!(AppConfig::app_data_dir().starts_with(std::env::temp_dir()));
+    }
+
+    #[test]
     fn what_to_record_counts_at_once() {
         let core = TestCore::new();
         let set = |desktop: bool, follow_games: bool| {

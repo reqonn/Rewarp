@@ -99,7 +99,7 @@ pub(in crate::ui::clean) fn replace_row(ui: &mut Ui, state: &mut RewarpUiState, 
     switch(ui, state, now, "Replace the Windows snipping tool", "Win + Shift + S and Print Screen open Rewarp instead.", |s| &mut s.win_shift_s);
 }
 
-pub(super) fn copy_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+fn copy_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     switch(ui, state, now, "Copy to clipboard", "Paste it anywhere with Ctrl + V.", |s| &mut s.copy);
 }
 

@@ -33,7 +33,7 @@ pub fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
     Area::new(id).order(Order::Foreground).fixed_pos(screen.min).fade_in(false).show(ctx, |ui| {
         ui.allocate_rect(screen, Sense::click_and_drag());
         ui.set_opacity(alpha);
-        ui.painter().rect_filled(screen, 0.0, color::BG.gamma_multiply(0.85));
+        ui.painter().rect_filled(screen, 0.0, color::BG);
         let column = Rect::from_center_size(screen.center(), COLUMN);
         paint_column(ui.painter(), column, state.pictures.app_icon.as_ref(), waited);
     });

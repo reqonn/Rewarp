@@ -82,7 +82,7 @@ pub(in crate::ui::clean) fn screenshots(ui: &mut Ui, state: &mut RewarpUiState, 
         divider(ui);
         recording::hotkey_row(ui, state, Hotkey::Screenshot);
         divider(ui);
-        screenshots::copy_row(ui, state, now);
+        recording::hotkey_row(ui, state, Hotkey::QuickScreenshot);
         divider(ui);
         screenshots::save_row(ui, state, now);
     });

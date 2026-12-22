@@ -916,7 +916,6 @@ pub(super) static TEXTS: &[(&str, &str, &str)] = &[
     ("3 s", "3 s", "3 δ"),
     ("5 s", "5 s", "5 δ"),
     ("10 s", "10 s", "10 δ"),
-    ("Same as Windows", "Wie Windows", "Όπως τα Windows"),
     ("Moved to the Trash", "In den Papierkorb verschoben", "Μεταφέρθηκε στον κάδο"),
     ("Screenshot restored", "Screenshot wiederhergestellt", "Το στιγμιότυπο επαναφέρθηκε"),
     ("Couldn't restore the screenshot", "Screenshot konnte nicht wiederhergestellt werden", "Δεν ήταν δυνατή η επαναφορά του στιγμιότυπου"),

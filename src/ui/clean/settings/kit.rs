@@ -217,6 +217,10 @@ pub(super) fn caption(ui: &mut Ui, s: &str) {
 pub(super) fn dropdown_button(ui: &mut Ui, id: Id, label: &str, width: f32) -> (Response, bool) {
     let key = Id::new(OPEN_DROPDOWN);
     let mut open = ui.data(|d| d.get_temp::<Id>(key)) == Some(id);
+    // Room for the whole name, within reason.
+    let beside = space::MD * 2.0 + 18.0;
+    let name = ui.painter().layout_no_wrap(label.to_owned(), text::body(), color::TEXT).size().x.ceil() + 1.0;
+    let width = width.max((name + beside).min(300.0));
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, CONTROL_H), Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     if resp.clicked() {
@@ -233,7 +237,7 @@ pub(super) fn dropdown_button(ui: &mut Ui, id: Id, label: &str, width: f32) -> (
     let fill = if open || resp.hovered() { color::HOVER } else { color::RAISED };
     let p = ui.painter();
     p.rect_filled(rect, Rounding::same(radius::MD), fill);
-    let shown = cw::fit(ui, label, text::body(), width - space::MD * 2.0 - 18.0);
+    let shown = cw::fit(ui, label, text::body(), width - beside);
     p.text(
         Pos2::new(rect.left() + space::MD, rect.center().y),
         Align2::LEFT_CENTER,

@@ -15,9 +15,14 @@ pub fn tr(lang: AppLanguage, en: &'static str) -> &'static str {
 }
 
 pub fn tr_dyn(lang: AppLanguage, en: &str) -> &str {
-    let lang = if lang == AppLanguage::Windows { of_windows() } else { lang };
+    let lang = spoken(lang);
     let Some((de, el)) = (lang != AppLanguage::English).then(|| find(en)).flatten() else { return en };
     if lang == AppLanguage::Greek { el } else { de }
+}
+
+/// The language that is seen: as long as nobody chose one, that of Windows.
+pub fn spoken(lang: AppLanguage) -> AppLanguage {
+    if lang == AppLanguage::Windows { of_windows() } else { lang }
 }
 
 /// The language Windows shows itself in. Looked up once: it only changes after

@@ -80,8 +80,8 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now_
             top_corners(ui, ctx, screen, state, now_secs);
 
             let avail = screen.shrink2(Vec2::new(space::XXL, 0.0));
-            let h = COLUMN.y.min(avail.height() - 64.0);
-            let top = (avail.center().y - h * 0.5).max(avail.top() + 44.0);
+            let h = COLUMN.y.min(avail.height() - 72.0);
+            let top = (avail.center().y - h * 0.5).max(avail.top() + 54.0);
             let w = COLUMN.x.min(avail.width());
             let col = Rect::from_min_size(Pos2::new(avail.center().x - w * 0.5, top), Vec2::new(w, h));
             let mut page = ui.new_child(UiBuilder::new().max_rect(col).layout(Layout::top_down(Align::Min)));
@@ -107,6 +107,9 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now_
 fn top_corners(ui: &mut Ui, ctx: &egui::Context, screen: Rect, state: &mut RewarpUiState, now_secs: f64) {
     let bar = Rect::from_min_size(screen.min, Vec2::new(screen.width(), 48.0)).shrink2(Vec2::new(space::SM, 0.0));
     let mut left = ui.new_child(UiBuilder::new().max_rect(bar).layout(Layout::left_to_right(Align::Center)));
+    left.spacing_mut().item_spacing.x = space::SM;
+    left.add_space(space::SM);
+    left.label(RichText::new(tr_ui("Language")).font(text::body()).color(color::TEXT_MUTED));
     super::settings::language_dropdown(&mut left, "setup_language", 130.0, state, now_secs);
     let mut right = ui.new_child(UiBuilder::new().max_rect(bar).layout(Layout::right_to_left(Align::Center)));
     right.spacing_mut().item_spacing.x = 2.0;

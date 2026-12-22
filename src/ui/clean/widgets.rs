@@ -162,7 +162,17 @@ pub(crate) fn popup_menu(
     close
 }
 
+/// How wide the longest row of the menu that is being built wants to be.
+const MENU_NEEDS: &str = "clean_menu_needs";
+
+/// At least `width` wide, more where a row needs it.
 fn menu_frame(ui: &mut Ui, width: f32, build: impl FnOnce(&mut Ui)) {
+    let (key, grown) = (Id::new(MENU_NEEDS), ui.id().with("grown"));
+    let edges = (space::XS + 1.0) * 2.0;
+    let before = ui.data(|d| d.get_temp::<f32>(grown)).unwrap_or(0.0);
+    let shown = width.max(before);
+    // A submenu is built while its parent is.
+    let outer = ui.data_mut(|d| d.remove_temp::<f32>(key));
     egui::Frame::none()
         .fill(color::MENU)
         .stroke(Stroke::new(1.0_f32, color::MENU_EDGE))
@@ -175,10 +185,21 @@ fn menu_frame(ui: &mut Ui, width: f32, build: impl FnOnce(&mut Ui)) {
             color: Color32::from_black_alpha(150),
         })
         .show(ui, |ui| {
-            ui.set_width(width - (space::XS + 1.0) * 2.0);
+            ui.set_width(shown - edges);
             ui.spacing_mut().item_spacing.y = 0.0;
             build(ui);
         });
+    let needs = ui.data_mut(|d| {
+        let needs = d.remove_temp::<f32>(key).unwrap_or(0.0) + edges;
+        d.insert_temp(grown, needs);
+        if let Some(outer) = outer {
+            d.insert_temp(key, outer);
+        }
+        needs
+    });
+    if (width.max(needs) - shown).abs() > 0.5 {
+        ui.ctx().request_discard("menu width");
+    }
 }
 
 /// A name typed right where it was shown. `first`: it was clicked just now;
@@ -333,20 +354,21 @@ fn menu_row(ui: &mut Ui, label: &str, kind: ItemKind, trailing: Option<&str>, ch
         ItemKind::Danger => color::DANGER,
         ItemKind::Disabled => color::TEXT_DIM,
     };
-    ui.painter().text(
-        Pos2::new(rect.left() + space::MD - 2.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        tr_ui(label),
-        text::menu(),
-        fg,
-    );
-    let right = Pos2::new(rect.right() - space::MD + 2.0, rect.center().y);
+    let edge = space::MD - 2.0;
+    let words = ui.painter().text(Pos2::new(rect.left() + edge, rect.center().y), Align2::LEFT_CENTER, tr_ui(label), text::menu(), fg);
+    let right = Pos2::new(rect.right() - edge, rect.center().y);
+    let mut end = if chevron { 12.0 + space::LG } else { 0.0 };
     if chevron {
         icons::paint(ui.painter(), right - Vec2::new(5.0, 0.0), icons::FORWARD, 12.0, color::TEXT_MUTED);
     } else if let Some(t) = trailing {
         let font = if is_glyph(t) { icons::font(t, 14.0) } else { text::caption() };
-        ui.painter().text(right, Align2::RIGHT_CENTER, t, font, color::TEXT_MUTED);
+        end = ui.painter().text(right, Align2::RIGHT_CENTER, t, font, color::TEXT_MUTED).width() + space::LG;
     }
+    let needs = (words.width() + end + edge * 2.0).ceil();
+    ui.data_mut(|d| {
+        let most = d.get_temp_mut_or_default::<f32>(Id::new(MENU_NEEDS));
+        *most = most.max(needs);
+    });
     resp
 }
 
