@@ -45,7 +45,7 @@ impl PhotoEditor {
                     Some((mark, _)) => photo::add_mark(&mut self.shown, mark),
                     None => photo::difference(drawn, now).map(|part| {
                         let new = photo::draw_part(now, &self.base, part);
-                        image::imageops::replace(&mut self.shown, &new, part[0].into(), part[1].into());
+                        photo::put_in(&mut self.shown, &new, part[0], part[1]);
                         (part, new)
                     }),
                 };

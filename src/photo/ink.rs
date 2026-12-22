@@ -46,7 +46,7 @@ impl Ink {
 
     /// This part of the picture with the line on it.
     pub fn over(&self, picture: &RgbaImage, part: Part, m: &Mark) -> RgbaImage {
-        let mut out = image::imageops::crop_imm(picture, part[0], part[1], part[2], part[3]).to_image();
+        let mut out = super::cut(picture, part);
         self.mask.blend_part(&mut out, part, m.color, m.solid);
         out
     }

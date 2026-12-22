@@ -190,7 +190,7 @@ pub fn fade_level(at: f64, len: f64, fade_in: f32, fade_out: f32) -> f32 {
     ramp(at, fade_in).min(ramp(len - at, fade_out))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TitleStyle {
     /// White with a soft shadow.
     Clean,

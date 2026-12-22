@@ -27,7 +27,7 @@ keeps running if the daemon restarts.
 | `games` | Which game is running and in front. |
 | `hotkeys`, `tray`, `menu`, `window` | Keys, the tray icon and its menu, and opening the Rewarp window. |
 | `hardware`, `elevate`, `discord` | Encoder checks, admin start, Discord status. |
-| `auto_clips` | Automatic clips: asks League for its events, takes the game state CS2 and Dota 2 post to `127.0.0.1:3721`, and saves a clip after a kill. |
+| `auto_clips` | Automatic clips, switched off until `auto_clip::IS_OUT` is true: asks League for its events, takes the game state CS2 and Dota 2 post to `127.0.0.1:3721`, and saves a clip after a kill. |
 | `crash` | Starts the recorder again when all of it crashes; single threads are restarted by `supervised` in `main`. |
 
 ## Lib crate (`src/lib.rs`)

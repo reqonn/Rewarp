@@ -1,9 +1,10 @@
 //! Draws marks into the pixels, with soft edges.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use image::{Rgba, RgbaImage};
 
+use super::kept::Kept;
 use super::{Cover, Kind, Letters, Mark, Point};
 use crate::editor::model::{Title, TitleStyle};
 use crate::editor::titles::{self, Picture};
@@ -234,13 +235,13 @@ pub(super) fn draw(on: &mut RgbaImage, m: &Mark, size: (u32, u32)) {
         return whole(on, m, size);
     }
     let Some(mut mask) = Mask::new(on, m.bounds(size)) else { return };
-    let before = image::imageops::crop_imm(on, mask.left, mask.top, mask.width, mask.height).to_image();
+    let before = super::cut(on, [mask.left, mask.top, mask.width, mask.height]);
     whole(on, m, size);
     m.rubs.iter().for_each(|r| r.cover(&mut mask));
     let (left, top) = (mask.left, mask.top);
-    let mut now = image::imageops::crop_imm(on, left, top, mask.width, mask.height).to_image();
+    let mut now = super::cut(on, [left, top, mask.width, mask.height]);
     mask.bring_back(&mut now, &before, [0, 0]);
-    image::imageops::replace(on, &now, left.into(), top.into());
+    super::put_in(on, &now, left, top);
 }
 
 /// As if nothing had been rubbed out of it.
@@ -300,13 +301,13 @@ fn number(on: &mut RgbaImage, m: &Mark, size: (u32, u32)) {
     let ink = if light { [16; 3] } else { [255; 3] };
     let words = m.number.to_string();
     let height = m.width * if words.len() > 1 { 0.46 } else { 0.58 };
-    if let Some(letters) = letters(title(&words, ink, height, TitleStyle::Plain, size), size) {
+    if let Some(letters) = letters(&title(&words, ink, height, TitleStyle::Plain, size), size) {
         put(on, &letters, middle, m.solid);
     }
 }
 
 fn emoji(on: &mut RgbaImage, m: &Mark) {
-    if let (Some(&middle), Some(drawn)) = (m.points.first(), super::emoji::in_size(&m.text, m.width.round().max(8.0) as u32)) {
+    if let (Some(&middle), Some(drawn)) = (m.points.first(), super::emoji::picture(&m.text, m.width.round().max(8.0) as u32)) {
         put(on, &drawn, middle, m.solid);
     }
 }
@@ -390,7 +391,7 @@ fn soften(on: &mut RgbaImage, much: f32, [l, t, r, b]: [u32; 4]) {
     let (w, h) = (r - l, b - t);
     let less = (much / 3.0).clamp(1.0, 24.0);
     let side = |v: u32| ((v as f32 / less).ceil() as u32).max(1);
-    let part = image::imageops::crop_imm(on, l, t, w, h).to_image();
+    let part = super::cut(on, [l, t, w, h]);
     let small = image::imageops::thumbnail(&part, side(w), side(h));
     let small = image::imageops::fast_blur(&small, much / less);
     let most = (small.width() - 1, small.height() - 1);
@@ -469,30 +470,22 @@ fn title(text: &str, color: [u8; 3], height: f32, style: TitleStyle, size: (u32,
     }
 }
 
-/// The letters as they are put into a picture of this size. The last ones are
-/// kept: the same text is often needed several times in a row.
-fn letters(title: Title, size: (u32, u32)) -> Option<Arc<Picture>> {
-    type Known = Mutex<Vec<(Title, (u32, u32), Arc<Picture>)>>;
-    static KNOWN: Known = Mutex::new(Vec::new());
-    const KEPT: usize = 6;
-    /// Bytes; larger ones are not worth the memory.
-    const MOST: usize = 24_000_000;
-    let known = || KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((_, _, found)) = known().iter().find(|(t, s, _)| *s == size && *t == title) {
-        return Some(found.clone());
-    }
+/// Text, colour, height, style and the size of the picture.
+type Letter = (String, [u8; 3], u32, TitleStyle, (u32, u32));
+static KNOWN: Kept<Letter> = Kept::new();
+
+pub(super) fn forget() {
+    KNOWN.forget();
+}
+
+/// The letters as they are put into a picture of this size.
+fn letters(title: &Title, size: (u32, u32)) -> Option<Arc<Picture>> {
     let (w, h) = (size.0.max(1), size.1.max(1));
-    let drawn = Arc::new(titles::draw(&title, w as f32 / h as f32, h)?);
-    if drawn.rgba.len() <= MOST {
-        let mut known = known();
-        known.insert(0, (title, size, drawn.clone()));
-        known.truncate(KEPT);
-    }
-    Some(drawn)
+    KNOWN.get(&(title.text.clone(), title.color, title.size.to_bits(), title.style, size), || titles::draw(title, w as f32 / h as f32, h))
 }
 
 fn write(on: &mut RgbaImage, m: &Mark, size: (u32, u32)) {
-    if let (Some(&middle), Some(words)) = (m.points.first(), letters(title_of(m, size), size)) {
+    if let (Some(&middle), Some(words)) = (m.points.first(), letters(&title_of(m, size), size)) {
         put(on, &words, middle, m.solid);
     }
 }

@@ -2,11 +2,12 @@
 //! screenshot.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use image::imageops::FilterType;
 use image::RgbaImage;
 
+use super::kept::Kept;
 use crate::editor::titles::Picture;
 
 /// More pixels than this on one side cannot be seen on any screenshot.
@@ -15,13 +16,17 @@ const MOST: u32 = 4096;
 /// Width, height and whether the corners are round.
 type Size = (u32, u32, bool);
 
+static KNOWN: Kept<(u64, Size)> = Kept::new();
+
+pub(super) fn forget() {
+    KNOWN.forget();
+}
+
 #[derive(Clone)]
 pub struct Piece {
     /// Every one is another, so they are compared by this.
     pub id: u64,
     pub pixels: Arc<RgbaImage>,
-    /// In the size it was drawn last.
-    small: Arc<Mutex<Option<(Size, Arc<Picture>)>>>,
 }
 
 impl PartialEq for Piece {
@@ -42,7 +47,7 @@ impl Piece {
         if pixels.width().max(pixels.height()) > MOST {
             pixels = image::DynamicImage::ImageRgba8(pixels).thumbnail(MOST, MOST).into_rgba8();
         }
-        Self { id: NEXT.fetch_add(1, Ordering::Relaxed), pixels: Arc::new(pixels), small: Arc::default() }
+        Self { id: NEXT.fetch_add(1, Ordering::Relaxed), pixels: Arc::new(pixels) }
     }
 
     /// Height of one that is `width` wide.
@@ -53,22 +58,18 @@ impl Piece {
     pub(super) fn in_size(&self, width: f32, round: bool) -> Option<Arc<Picture>> {
         let side = |v: f32| (v.round() as u32).clamp(1, MOST * 4);
         let size = (side(width), side(self.height(width)), round);
-        let mut small = self.small.lock().ok()?;
-        if let Some((_, known)) = small.as_ref().filter(|(s, _)| *s == size) {
-            return Some(known.clone());
-        }
-        let (w, h, _) = size;
-        let mut pixels = if self.pixels.dimensions() == (w, h) {
-            (*self.pixels).clone()
-        } else {
-            image::imageops::resize(&*self.pixels, w, h, FilterType::Triangle)
-        };
-        if round {
-            round_off(&mut pixels);
-        }
-        let drawn = Arc::new(Picture { width: w, height: h, rgba: pixels.into_raw(), ink: [0, 0, w, h] });
-        *small = Some((size, drawn.clone()));
-        Some(drawn)
+        KNOWN.get(&(self.id, size), || {
+            let (w, h, _) = size;
+            let mut pixels = if self.pixels.dimensions() == (w, h) {
+                (*self.pixels).clone()
+            } else {
+                image::imageops::resize(&*self.pixels, w, h, FilterType::Triangle)
+            };
+            if round {
+                round_off(&mut pixels);
+            }
+            Some(Picture { width: w, height: h, rgba: pixels.into_raw(), ink: [0, 0, w, h] })
+        })
     }
 }
 

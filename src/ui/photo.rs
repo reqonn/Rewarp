@@ -137,6 +137,8 @@ pub(crate) struct PhotoEditor {
     eraser: erase::Eraser,
     /// The layers in small, and at which count of `drawings` that was.
     small: Vec<(u32, u64, TextureHandle)>,
+    /// What was on them then, and how large the picture was.
+    small_of: HashMap<u32, ((u32, u32), Vec<Mark>)>,
     /// The layer that is drawn on, see [`PhotoEditor::sheet`].
     sheet: u32,
     tail: Vec<Point>,
@@ -252,6 +254,7 @@ impl PhotoEditor {
             rubber: None,
             eraser: Default::default(),
             small: Vec::new(),
+            small_of: HashMap::new(),
             sheet: photo::FIRST,
             tail: Vec::new(),
             sel: None,
@@ -730,6 +733,7 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
         e.back = false;
     }
     if close {
+        photo::forget();
         state.photo_back = e.back;
     } else {
         state.photo = Some(e);

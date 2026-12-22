@@ -13,25 +13,26 @@ pub struct Cells {
 
 /// `size`: of the area, in pixels of a picture that is `tall`. `look` gives the
 /// colour at a place in the area, 0 to 1 across and down.
-pub fn cells(size: (f32, f32), tall: f32, how: &Hides, look: impl Fn(f32, f32) -> [f32; 3]) -> Cells {
+pub fn cells(size: (f32, f32), tall: f32, how: &Hides, look: impl Fn(f32, f32) -> [f32; 3] + Sync) -> Cells {
     const POINTS: usize = 5;
     // Blurring small dots afterwards spreads each over about this many.
     const SPREAD: f32 = 3.4;
     let each = (how.much * tall / if how.soft { SPREAD } else { 1.0 }).max(2.0);
     let count = |long: f32| ((long / each).ceil() as usize).clamp(1, 200);
     let (cols, rows) = (count(size.0), count(size.1));
-    let mut colors = Vec::with_capacity(cols * rows);
-    for row in 0..rows {
-        for col in 0..cols {
+    let mut colors = vec![[0.0_f32; 3]; cols * rows];
+    crate::threads::on_rows(&mut colors, cols, cols * rows * POINTS * POINTS * 2, |first, some| {
+        for (n, out) in some.iter_mut().enumerate() {
+            let (row, col) = (first + n / cols, n % cols);
             let mut sum = [0.0_f32; 3];
             for n in 0..POINTS * POINTS {
                 let at = |cell: usize, k: usize, all: usize| (cell as f32 + (k as f32 + 0.5) / POINTS as f32) / all as f32;
                 let c = look(at(col, n % POINTS, cols), at(row, n / POINTS, rows));
                 (0..3).for_each(|i| sum[i] += c[i]);
             }
-            colors.push(sum.map(|v| v / (POINTS * POINTS) as f32));
+            *out = sum.map(|v| v / (POINTS * POINTS) as f32);
         }
-    }
+    });
     if how.soft {
         soften(&mut colors, cols, rows);
     }

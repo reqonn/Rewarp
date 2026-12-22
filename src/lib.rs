@@ -40,6 +40,7 @@ pub mod scripted;
 pub mod standby;
 #[cfg(test)]
 mod test_dir;
+pub mod threads;
 pub mod transcoder;
 pub mod ui_kit;
 pub mod updater;

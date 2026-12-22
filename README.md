@@ -17,6 +17,7 @@ No account. No ads. No uploads.
 - **Instant clips:** save the last 15 seconds to 30 minutes, or record a whole session
 - **Any game:** full screen, borderless or windowed
 - **Light:** closing the window frees its memory. Only a small recorder stays, and your graphics card does the recording
+- **Screenshots:** an area, a window or the whole screen, with a photo editor
 - **Library:** sorted by game, with folders, favorites and search
 - **Separate sound tracks:** game, microphone and other apps
 - **Small files:** choose a size and the clip fits
@@ -24,10 +25,17 @@ No account. No ads. No uploads.
 
 ### Video editor
 
-Several tracks, text, music, pictures, speed and colors. Upright videos for
+Several tracks, text, emoji, music, pictures, drawings, speed and colors. Upright videos for
 TikTok and Shorts in one click.
 
 <img src="docs/images/editor.png" alt="The video editor" width="100%" />
+
+### Photo editor
+
+Draw on layers, add text, arrows and emoji, blur names, crop. Your original is
+kept.
+
+<img src="docs/images/photo-editor.png" alt="The photo editor" width="100%" />
 
 ### Viewer
 
@@ -53,6 +61,8 @@ and run it. You need Windows 11 and a graphics card from NVIDIA, AMD or Intel.
 | <kbd>F8</kbd> | Save a clip |
 | <kbd>F9</kbd> | Mark a moment |
 | <kbd>F10</kbd> | Start or stop recording |
+| <kbd>F7</kbd> | Take a screenshot |
+| <kbd>Ctrl</kbd> + <kbd>F7</kbd> | Take one of the whole screen at once |
 | <kbd>Ctrl</kbd> + <kbd>M</kbd> | Microphone on or off |
 
 All of them can be changed in the settings.
@@ -72,69 +82,11 @@ All of them can be changed in the settings.
 
 <sub>The free versions, as of December 2026.</sub>
 
-## Rebuilt from the ground up
+## Where it comes from
 
-<img src="docs/images/rebuilt.png" alt="Rebuilt from the ground up: 87% of the code is new or rewritten, 13% is from the original" width="100%" />
-
-Rewarp began as [BioBuch's Rewind](https://github.com/BioBuch/Rewind). Since
-then almost everything has been redesigned and rewritten.
-
-<div align="center">
-
-## Comparison to Rewind V1 by BioBuch
-
-<img src="docs/images/v1-home.png" alt="Home page: Rewind V1 by BioBuch on the left, Rewarp on the right" width="100%" />
-
-<details>
-<summary><b>Show everything</b></summary>
-<br />
-
-### Library
-
-<img src="docs/images/v1-library.png" alt="Library: Rewind V1 by BioBuch on the left, Rewarp on the right" width="100%" />
-
-### Player
-
-<img src="docs/images/v1-player.png" alt="Clip player: Rewind V1 by BioBuch on the left, Rewarp on the right" width="100%" />
-
-### Editor
-
-<img src="docs/images/v1-editor.png" alt="Editor: Rewind V1 by BioBuch on the left, Rewarp on the right" width="100%" />
-
-### Settings
-
-<img src="docs/images/v1-settings.png" alt="Video settings: Rewind V1 by BioBuch on the left, Rewarp on the right" width="100%" />
-
-<img src="docs/images/v1-audio.png" alt="Audio settings: Rewind V1 by BioBuch on the left, Rewarp on the right" width="100%" />
-
-### New in ours
-
-<img src="docs/images/v1-new-editor.png" alt="New: a video editor with text, music, speed, colors and several tracks" width="100%" />
-
-<img src="docs/images/v1-new.png" alt="New: projects, a Trash for clips and folders, settings for each game, noise reduction and push to talk" width="100%" />
-
-### Side by side
-
-| | V1 by BioBuch | Ours |
-| --- | :---: | :---: |
-| Longest clip | 5 min | 30 min |
-| Trim and cut | ✅ | ✅ |
-| Add text and music to a clip | ❌ | ✅ |
-| Slow motion and speed up | ❌ | ✅ |
-| Put several clips into one video | ❌ | ✅ |
-| Save an edit and finish it later | ❌ | ✅ |
-| Trash for deleted clips | ❌ | ✅ |
-| Game icons without any setup | ❌ | ✅ |
-| Different settings for each game | ❌ | ✅ |
-| Removes background noise from your mic | ❌ | ✅ |
-| Push to talk | ❌ | ✅ |
-| Screenshot key | ❌ | ✅ |
-| Automatic backups | ❌ | ✅ |
-| Keeps your recording after a crash | ❌ | ✅ |
-
-</details>
-
-</div>
+Rewarp began as a fork of [BioBuch's Rewind](https://github.com/BioBuch/Rewind).
+Since then we have redesigned the app and rewritten its code. Thank you, BioBuch,
+for the start.
 
 ## FAQ
 

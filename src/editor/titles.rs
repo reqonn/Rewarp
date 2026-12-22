@@ -7,6 +7,7 @@ use ab_glyph::{point, Font, FontVec, Glyph, PxScale, ScaleFont};
 
 use super::model::{Lettering, Title, TitleStyle};
 use crate::photo::emoji;
+use crate::threads::on_rows;
 
 /// Straight (not premultiplied) RGBA.
 #[derive(Debug, Clone, PartialEq)]
@@ -105,24 +106,27 @@ impl Mask {
     /// distance to the nearest letter, so thick outlines cost no more.
     fn grown(&self, r: f32) -> Self {
         const FAR: f32 = 1e12;
+        let (w, h) = (self.w, self.h);
         let mut d: Vec<f32> = self.a.iter().map(|a| if *a > 0.02 { (0.5 - a).max(0.0).powi(2) } else { FAR }).collect();
-        let mut t = Nearest::default();
-        let mut line = Vec::new();
-        for x in 0..self.w {
-            line.clear();
-            line.extend((0..self.h).map(|y| d[y * self.w + x]));
-            t.run(&line, |y, v| d[y * self.w + x] = v);
-        }
-        for row in d.chunks_exact_mut(self.w) {
-            line.clear();
-            line.extend_from_slice(row);
-            t.run(&line, |x, v| row[x] = v);
-        }
-        Self {
-            w: self.w,
-            h: self.h,
-            a: d.into_iter().zip(&self.a).map(|(d, a)| (r - d.sqrt() + 0.5).clamp(0.0, 1.0).max(*a)).collect(),
-        }
+        // The distance along each line of the picture, then across them.
+        let nearest = |_: usize, some: &mut [f32], wide: usize| {
+            let (mut t, mut line) = (Nearest::default(), Vec::new());
+            for row in some.chunks_exact_mut(wide) {
+                line.clear();
+                line.extend_from_slice(row);
+                t.run(&line, |x, v| row[x] = v);
+            }
+        };
+        let mut upright = flipped(&d, w, h);
+        on_rows(&mut upright, h, w * h * 8, |n, some| nearest(n, some, h));
+        d = flipped(&upright, h, w);
+        on_rows(&mut d, w, w * h * 8, |n, some| nearest(n, some, w));
+        on_rows(&mut d, w, w * h, |first, some| {
+            for (d, a) in some.iter_mut().zip(&self.a[first * w..]) {
+                *d = (r - d.sqrt() + 0.5).clamp(0.0, 1.0).max(*a);
+            }
+        });
+        Self { w, h, a: d }
     }
 
     /// The letters made thinner by `r`.
@@ -134,19 +138,37 @@ impl Mask {
 
     /// Softened by averaging over `r` pixels each way, twice.
     fn blurred(mut self, r: usize) -> Self {
+        let (w, h) = (self.w, self.h);
+        let soft = |some: &mut [f32], wide: usize| {
+            let mut line = Vec::new();
+            for row in some.chunks_exact_mut(wide) {
+                line.clear();
+                line.extend_from_slice(row);
+                smooth(&line, r, |x, v| row[x] = v);
+            }
+        };
         for _ in 0..2 {
-            let mut t = Self::new(self.w, self.h);
-            for y in 0..self.h {
-                let row = &self.a[y * self.w..(y + 1) * self.w];
-                smooth(row, r, |x, v| t.a[y * self.w + x] = v);
-            }
-            for x in 0..self.w {
-                let col: Vec<f32> = (0..self.h).map(|y| t.a[y * self.w + x]).collect();
-                smooth(&col, r, |y, v| self.a[y * self.w + x] = v);
-            }
+            on_rows(&mut self.a, w, w * h * 2, |_, some| soft(some, w));
+            let mut upright = flipped(&self.a, w, h);
+            on_rows(&mut upright, h, w * h * 2, |_, some| soft(some, h));
+            self.a = flipped(&upright, h, w);
         }
         self
     }
+}
+
+/// Rows become columns. Going through a picture along its rows is many times as
+/// fast as down its columns.
+fn flipped(a: &[f32], w: usize, h: usize) -> Vec<f32> {
+    let mut out = vec![0.0; w * h];
+    on_rows(&mut out, h, w * h * 2, |first, some| {
+        for (y, row) in a.chunks_exact(w).enumerate() {
+            for (n, column) in some.chunks_exact_mut(h).enumerate() {
+                column[y] = row[first + n];
+            }
+        }
+    });
+    out
 }
 
 /// Squared distances along one line (Felzenszwalb and Huttenlocher): the lower
@@ -405,22 +427,25 @@ pub fn draw(t: &Title, aspect: f32, frame_h: u32) -> Option<Picture> {
         hole.a.iter_mut().zip(&outer.a).for_each(|(i, o)| *i = (o - *i).clamp(0.0, 1.0));
         ink = hole;
     }
-    let mut rgba = Vec::with_capacity(w * h * 4);
-    for i in 0..w * h {
-        let (mut c, mut alpha) = ([0.0_f32; 3], 0.0_f32);
-        for (a, color) in under.iter().map(|(m, c)| (m.a[i], c)).chain([(ink.a[i], &letters)]) {
-            if a <= 0.0 {
-                continue;
+    let mut rgba = vec![0_u8; w * h * 4];
+    on_rows(&mut rgba, w * 4, w * h * 4, |first, some| {
+        for (n, out) in some.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let i = first * w + n;
+            let (mut c, mut alpha) = ([0.0_f32; 3], 0.0_f32);
+            for (a, color) in under.iter().map(|(m, c)| (m.a[i], c)).chain([(ink.a[i], &letters)]) {
+                if a <= 0.0 {
+                    continue;
+                }
+                let all = a + alpha * (1.0 - a);
+                (0..3).for_each(|k| c[k] = (color[k] * a + c[k] * alpha * (1.0 - a)) / all);
+                alpha = all;
             }
-            let all = a + alpha * (1.0 - a);
-            (0..3).for_each(|k| c[k] = (color[k] * a + c[k] * alpha * (1.0 - a)) / all);
-            alpha = all;
+            let [r, g, b] = c.map(|v| v.round() as u8);
+            *out = [r, g, b, (alpha * 255.0).round() as u8];
         }
-        rgba.extend(c.map(|v| v.round() as u8));
-        rgba.push((alpha * 255.0).round() as u8);
-    }
+    });
     for (face, [x, y]) in faces {
-        if let Some(face) = emoji::in_size(&face, (px * FACE).round().max(8.0) as u32) {
+        if let Some(face) = emoji::picture(&face, (px * FACE).round().max(8.0) as u32) {
             lay(&mut rgba, (w, h), &face, [x.round() as usize, y.round().max(0.0) as usize]);
         }
     }

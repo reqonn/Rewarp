@@ -1,13 +1,13 @@
-Screenshots with a photo editor, and clips that save themselves.
+Screenshots with a photo editor, and a faster video editor.
 
 ### New
 - **Screenshots:** press F7 and mark an area, a window or the whole screen. It is copied and saved right away. You can also record a part of your screen, or copy text from it (more languages are an optional download). It can wait a few seconds first, and if you like, it takes over Win + Shift + S.
 - **Photo editor:** draw on layers you can name and drag, erase, blur, crop, and add text, arrows, images and emoji. Your original is kept, so you can always go back.
 - **Pictures and drawings in videos:** add screenshots to a video, and draw on it with arrows, shapes, text and emoji.
-- **Automatic clips:** saves your kills and wins in League of Legends, Counter-Strike 2 and Dota 2, and looks for them on screen in many other games. Not in Valorant yet. Off until you turn it on under Settings > Clips.
-- **Montages:** pick the best moments of a match and put them together.
+- **Montages:** select several clips and put them into one video with a click.
 
 ### Better
+- Both editors stay fast with lots of layers, clips and text
 - The video editor plays smoothly, and nothing jumps when you delete a part
 - Cards without a video encoder can record in up to 4K when the processor is fast enough
 - Favorite screenshots are on the Favorites page with your clips, and a favorite is only deleted after you confirm it
@@ -19,6 +19,7 @@ Screenshots with a photo editor, and clips that save themselves.
 - Choose what to record, a game or one of your screens, right in the record menu
 - The top bar looks the same on every page
 - Backups are chosen by day and time, and one from a week ago is always kept
+- Emojis in your text show in color, also in videos
 - Ctrl + B splits all selected parts, or everything when nothing is selected
 - Import several files at once, and find clips by game in the editor
 - Rewarp follows the language of Windows

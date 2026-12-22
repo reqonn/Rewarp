@@ -111,22 +111,28 @@ impl PhotoEditor {
 
     /// What is on a layer, in small. Drawn anew when something changed.
     fn small(&mut self, ctx: &egui::Context, sheet: u32) -> Option<TextureHandle> {
-        let now = self.drawings;
-        if let Some((_, _, texture)) = self.small.iter().find(|s| s.0 == sheet && s.1 == now) {
-            return Some(texture.clone());
-        }
         let photo = self.h.now();
+        let on_it = || photo.marks.iter().filter(|m| m.sheet == sheet);
+        // What is blurred looks different when something below it does.
+        let now = if on_it().any(|m| m.kind == Kind::Blur) { self.drawings } else { 0 };
+        if let Some((_, _, texture)) = self.small.iter().find(|s| s.0 == sheet && s.1 == now) {
+            if self.small_of.get(&sheet).is_some_and(|(size, was)| *size == photo.size && on_it().eq(was)) || self.held().is_some() {
+                return Some(texture.clone());
+            }
+        }
         if self.shown.dimensions() != photo.size {
             return None;
         }
         let scale = (SMALL.x * 2.0 / photo.size.0 as f32).min(SMALL.y * 2.0 / photo.size.1 as f32).min(1.0);
         // A thin line would hardly be seen that small.
         let thicker = |m: &Mark| if m.kind.has_two_points() && m.kind != Kind::Blur || matches!(m.kind, Kind::Pen) { Mark { width: m.width.max(2.0 / scale), ..m.clone() } } else { m.clone() };
-        let marks: Vec<Mark> = photo.marks.iter().filter(|m| m.sheet == sheet).map(thicker).collect();
+        let marks: Vec<Mark> = on_it().map(thicker).collect();
+        let was = (photo.size, on_it().cloned().collect());
         let picture = held::mixed(&rewarp::photo::layer(&marks, &self.shown, scale));
         self.small.retain(|s| s.0 != sheet && (s.0 == GROUND || photo.sheets.iter().any(|p| p.id == s.0)));
         let texture = ctx.load_texture("photo_layer", picture, TextureOptions::LINEAR);
         self.small.push((sheet, now, texture.clone()));
+        self.small_of.insert(sheet, was);
         Some(texture)
     }
 

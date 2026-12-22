@@ -19,6 +19,7 @@ pub(super) mod setup_pages;
 pub(crate) use backups::Backups;
 pub(in crate::ui) use kit::slider as settings_slider;
 
+use rewarp::auto_clip::IS_OUT;
 use egui::{
     Align, Align2, CursorIcon, FontFamily, FontId, Id, Layout, Margin, Pos2, Rect, RichText,
     Rounding, Sense, TextEdit, Ui, UiBuilder, Vec2,
@@ -78,8 +79,8 @@ fn meta(cat: SettingsCategory) -> PageMeta {
             icons::TRIM,
             "Clips",
             "How clips are saved and played.",
-            &["Saving", "Automatic clipping", "Playback"],
-            "clipping what to record desktop screen monitor display length post tail replay buffer duration aspect stretch countdown bookmark player autoplay automatic auto kill kills highlight league legends counter strike cs2 dota ace",
+            if IS_OUT { &["Saving", "Playback", "Automatic clipping"] } else { &["Saving", "Playback"] },
+            "clipping what to record desktop screen monitor display length post tail replay buffer duration aspect stretch countdown bookmark player autoplay",
         ),
         C::Audio => (
             icons::AUDIO,
@@ -340,8 +341,8 @@ fn page_body(ui: &mut Ui, state: &mut RewarpUiState, cat: SettingsCategory, tab:
             recording::clips(ui, state, now);
             recording::full_recording(ui, state, now);
         }
-        (C::Clipping, 1) => auto_clips::auto_clips(ui, state, now),
-        (C::Clipping, _) => recording::player(ui, state, now),
+        (C::Clipping, 1) => recording::player(ui, state, now),
+        (C::Clipping, _) => auto_clips::auto_clips(ui, state, now),
         (C::Audio, 0) => audio::sources(ui, state, now),
         (C::Audio, 1) => audio::microphone(ui, state, now),
         (C::Audio, _) => audio::sound_effects(ui, state, now),

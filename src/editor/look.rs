@@ -44,9 +44,9 @@ pub(super) fn on_nv12(d: &mut [u8], w: usize, h: usize, l: &Look) {
     }
 }
 
-/// The same on a picture of the preview, on a few threads.
+/// The same on a picture of the preview, on several threads.
 pub fn on_rgb(d: &mut [Color32], l: &Look) {
-    if l.is_plain() || d.is_empty() {
+    if l.is_plain() {
         return;
     }
     let s = sum(l);
@@ -78,16 +78,12 @@ impl Sum {
 }
 
 fn on_threads<T: Send>(d: &mut [T], change: impl Fn(&mut T) + Sync) {
-    if d.is_empty() {
-        return;
-    }
-    let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 4);
-    std::thread::scope(|t| {
-        for part in d.chunks_mut(d.len().div_ceil(threads)) {
-            let change = &change;
-            t.spawn(move || part.iter_mut().for_each(change));
-        }
-    });
+    /// A picture has no rows here, so any will do.
+    const ROW: usize = 1024;
+    let whole = d.len() / ROW * ROW;
+    let (rows, rest) = d.split_at_mut(whole);
+    crate::threads::on_rows(rows, ROW, whole * 2, |_, some| some.iter_mut().for_each(&change));
+    rest.iter_mut().for_each(change);
 }
 
 #[cfg(test)]

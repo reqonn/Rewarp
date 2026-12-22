@@ -52,7 +52,7 @@ pub(super) struct Grab {
 }
 
 /// A turned box: the point it turns around, its sides from there, degrees.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct Frame {
     at: Pos2,
     pub(super) sides: Rect,
@@ -72,8 +72,11 @@ impl Frame {
     }
     /// Where in it a point is, from 0 to 1 along its sides.
     pub(super) fn share(&self, p: Pos2) -> Option<Vec2> {
-        let v = egui::emath::Rot2::from_angle(-self.turn.to_radians()) * (p - self.at);
-        self.sides.contains(v.to_pos2()).then(|| (v.to_pos2() - self.sides.min) / self.sides.size())
+        self.finder().share(p)
+    }
+    /// For looking up many points.
+    pub(super) fn finder(&self) -> Finder {
+        Finder { at: self.at, back: egui::emath::Rot2::from_angle(-self.turn.to_radians()), sides: self.sides }
     }
     pub(super) fn mesh(&self, tex: &TextureHandle, uv: Rect, tint: Color32) -> Mesh {
         let mut m = Mesh::with_texture(tex.id());
@@ -85,6 +88,20 @@ impl Frame {
         }));
         m.indices = vec![0, 1, 2, 0, 2, 3];
         m
+    }
+}
+
+/// Finds where in a frame a point is.
+pub(super) struct Finder {
+    at: Pos2,
+    back: egui::emath::Rot2,
+    sides: Rect,
+}
+
+impl Finder {
+    pub(super) fn share(&self, p: Pos2) -> Option<Vec2> {
+        let v = (self.back * (p - self.at)).to_pos2();
+        self.sides.contains(v).then(|| (v - self.sides.min) / self.sides.size())
     }
 }
 

@@ -48,18 +48,12 @@ const PAGES: [Page; 2] = [
 ];
 
 /// Newest first. Only what somebody notices.
-const NEWS: [News; 12] = [
-    News {
-        version: "2.2.0",
-        icon: icons::TRIM,
-        title: "Automatic clipping",
-        text: "Saves your kills and wins. Turn it on under Settings > Clips.",
-    },
+const NEWS: [News; 11] = [
     News {
         version: "2.2.0",
         icon: icons::PROJECTS,
         title: "A better video editor",
-        text: "Smoother, with montages, drawings and several clips at once.",
+        text: "Smoother, with drawings, pictures and several clips at once.",
     },
     News {
         version: "2.2.0",

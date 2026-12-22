@@ -171,7 +171,7 @@ impl Rubber {
 
     /// This part of the picture as it is with the stroke.
     pub fn over(&self, picture: &RgbaImage, part: Part) -> RgbaImage {
-        let cut = |of: &RgbaImage| image::imageops::crop_imm(of, part[0], part[1], part[2], part[3]).to_image();
+        let cut = |of: &RgbaImage| super::cut(of, part);
         let mut out = cut(picture);
         self.mask.bring_back(&mut out, &cut(&self.without), [part[0], part[1]]);
         out

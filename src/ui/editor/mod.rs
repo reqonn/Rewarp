@@ -29,6 +29,8 @@ mod save;
 mod stage;
 mod strips;
 mod timeline;
+#[cfg(test)]
+mod speed;
 mod split;
 mod tools;
 mod top;
@@ -108,7 +110,7 @@ pub(crate) struct Editor {
     /// The marks of drawings made since the editor was opened, by their file.
     drawings: HashMap<String, rewarp::photo::Photo>,
     /// Areas that hide something, as they look now.
-    hidden: HashMap<u64, egui::TextureHandle>,
+    hidden: HashMap<u64, hidden::Drawn>,
     /// A clip that is being cut to a piece of its picture.
     cropping: Option<crop::Cropping>,
     /// The box on the picture being moved, as it was.

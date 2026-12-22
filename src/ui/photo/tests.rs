@@ -706,3 +706,133 @@ fn how_long_opening_takes() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A large picture with twenty layers and something of everything on them.
+fn full(size: (u32, u32)) -> Run {
+    let mut run = Run::new(size);
+    let (w, h) = (size.0 as f32, size.1 as f32);
+    let e = run.editor();
+    let kinds = [Kind::Text, Kind::Emoji, Kind::Pen, Kind::Box, Kind::Arrow, Kind::Number, Kind::Marker, Kind::Oval, Kind::Image, Kind::Line];
+    let piece = photo::Piece::new(RgbaImage::from_fn(1200, 800, |x, y| Rgba([x as u8, y as u8, 120, 255])));
+    let mut marks = Vec::new();
+    for n in 0..200_usize {
+        let kind = kinds[n % kinds.len()];
+        let at = [w * (0.08 + 0.84 * ((n * 37 % 100) as f32 / 100.0)), h * (0.08 + 0.84 * ((n * 61 % 100) as f32 / 100.0))];
+        let far = |x: f32, y: f32| [at[0] + w * x, at[1] + h * y];
+        let points = match kind {
+            Kind::Pen | Kind::Marker => (0..60).map(|k| k as f32 / 60.0).map(|k| far(0.2 * k, 0.08 * (k * 9.0).sin())).collect(),
+            _ if kind.has_two_points() => vec![at, far(0.14, 0.12)],
+            _ => vec![at],
+        };
+        let mut mark = e.new_mark(kind, points);
+        mark.sheet = 1 + (n / 10) as u32;
+        match kind {
+            Kind::Text => mark.text = format!("What a game {n} 🔥"),
+            Kind::Emoji => mark.text = emoji::ALL[n % emoji::ALL.len()].into(),
+            Kind::Image => (mark.piece, mark.width) = (Some(piece.clone()), w * 0.15),
+            _ => {}
+        }
+        marks.push(mark);
+    }
+    e.h.change(|p| {
+        for n in 1..20 {
+            p.new_sheet(n);
+        }
+        marks.into_iter().for_each(|m| p.add(m));
+    });
+    run.frame(vec![]);
+    run.frame(vec![]);
+    run
+}
+
+/// How long everything takes when there is a lot on the picture.
+#[test]
+#[ignore = "measures"]
+fn how_long_a_full_picture_takes() {
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    for size in [(1920, 1080), (3840, 2160)] {
+        let from = std::time::Instant::now();
+        let mut run = full(size);
+        println!("{size:?} opened in {:.0} ms", from.elapsed().as_secs_f64() * 1000.0);
+        let timed = |name: &str, run: &mut Run, steps: Vec<Vec<Event>>| {
+            let mut all: Vec<f64> = Vec::new();
+            for events in steps {
+                let from = std::time::Instant::now();
+                run.frame(events);
+                all.push(from.elapsed().as_secs_f64() * 1000.0);
+            }
+            let (first, last) = (all[1], all[all.len() - 1]);
+            let mut way = all[2..all.len() - 1].to_vec();
+            way.sort_by(f64::total_cmp);
+            println!("{size:?} {name}: begin {first:.1}, each {:.2}, worst {:.1}, end {last:.1} ms", way[way.len() / 2], way[way.len() - 1]);
+        };
+        let place = run.place();
+        let drag = |a: Pos2, b: Pos2| {
+            let mut out = vec![vec![Event::PointerMoved(a)], vec![button(a, true)]];
+            out.extend((1..=30).map(|n| vec![Event::PointerMoved(a + (b - a) * (n as f32 / 30.0))]));
+            out.push(vec![button(b, false)]);
+            out
+        };
+        let on_screen = |p: Point| place.min + Vec2::new(p[0], p[1]) * (place.width() / size.0 as f32);
+        // One far below, one in the middle and the topmost.
+        for (name, n) in [("lowest", 5_usize), ("middle", 100), ("top", 191)] {
+            for pull in [false, true] {
+                let mark = run.editor().h.now().marks[n].clone();
+                run.editor().choose(Tool::Move);
+                run.editor().sel = Some(mark.id);
+                run.frame(vec![]);
+                let b = mark.bounds(size);
+                let what = format!("{name} {:?} {}", mark.kind, if pull { "resized" } else { "moved" });
+                if pull {
+                    let a = on_screen([b[2], b[3]]);
+                    timed(&what, &mut run, drag(a, a + Vec2::new(60.0, 60.0)));
+                } else {
+                    // Held by hand: another one may lie over it.
+                    let before = run.editor().h.now().clone();
+                    run.editor().tuning = Some(before);
+                    let id = mark.id;
+                    let mut all = Vec::new();
+                    for _ in 0..20 {
+                        run.editor().h.adjust(|p| p.mark(id).unwrap().shift([3.0, 2.0]));
+                        let from = std::time::Instant::now();
+                        run.frame(vec![button(Pos2::new(2.0, 790.0), true)]);
+                        all.push(from.elapsed().as_secs_f64() * 1000.0);
+                    }
+                    let from = std::time::Instant::now();
+                    run.frame(vec![button(Pos2::new(2.0, 790.0), false)]);
+                    let end = from.elapsed().as_secs_f64() * 1000.0;
+                    println!("{size:?} {what}: begin {:.1}, each {:.2}, end {end:.1} ms", all[0], all[10]);
+                }
+            }
+        }
+        for (kind, name) in [(Kind::Pen, "pen"), (Kind::Box, "box")] {
+            run.editor().choose(Tool::Draw(kind));
+            run.editor().sheet = 3;
+            timed(name, &mut run, drag(on_screen([size.0 as f32 * 0.1, size.1 as f32 * 0.1]), on_screen([size.0 as f32 * 0.8, size.1 as f32 * 0.7])));
+        }
+        run.editor().choose(Tool::Erase);
+        run.editor().sheet = 3;
+        timed("eraser", &mut run, drag(on_screen([size.0 as f32 * 0.1, size.1 as f32 * 0.4]), on_screen([size.0 as f32 * 0.8, size.1 as f32 * 0.4])));
+        let once = |name: &str, run: &mut Run, how: &mut dyn FnMut(&mut PhotoEditor)| {
+            how(run.editor());
+            let from = std::time::Instant::now();
+            run.frame(vec![]);
+            println!("{size:?} {name}: {:.1} ms", from.elapsed().as_secs_f64() * 1000.0);
+        };
+        once("layer hidden", &mut run, &mut |e| e.h.change(|p| p.sheets[4].hidden = true));
+        once("undo", &mut run, &mut |e| e.step(true));
+        once("layer moved", &mut run, &mut |e| e.h.change(|p| p.move_sheet(5, 15)));
+        once("turned", &mut run, &mut |e| e.turn());
+        let e = run.editor();
+        let (now, part) = (e.h.now().clone(), [0, 0, e.base.width(), e.base.height()]);
+        let step = |name: &str, job: &mut dyn FnMut()| {
+            let from = std::time::Instant::now();
+            job();
+            println!("{size:?}   {name}: {:.1} ms", from.elapsed().as_secs_f64() * 1000.0);
+        };
+        step("all drawn", &mut || drop(photo::draw_part(&now, &e.base, part)));
+        step("cut", &mut || drop(photo::cut(&e.base, part)));
+        step("for the card", &mut || drop(pixels(&e.shown)));
+        once("at rest", &mut run, &mut |_| {});
+    }
+}

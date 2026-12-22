@@ -3,6 +3,7 @@
 
 pub mod emoji;
 mod ink;
+mod kept;
 mod paint;
 mod piece;
 mod rub;
@@ -18,6 +19,14 @@ pub use paint::{smooth, text_size};
 pub use piece::{corner_of, Piece};
 pub use rub::{Rub, Rubber};
 pub use sheets::{Sheet, FIRST};
+
+/// Gives back the memory of what was kept to draw faster. For when a picture is
+/// closed.
+pub fn forget() {
+    emoji::forget();
+    paint::forget();
+    piece::forget();
+}
 
 /// Left, top, right, bottom in pixels.
 pub type Area = [f32; 4];
@@ -333,6 +342,27 @@ pub fn base(file: &RgbaImage, photo: &Photo) -> RgbaImage {
 /// Left, top, width and height in whole pixels.
 pub type Part = [u32; 4];
 
+/// A copy of one part, which lies in the picture. Whole rows at a time: many
+/// times as fast as pixel by pixel.
+pub fn cut(from: &RgbaImage, [left, top, width, height]: Part) -> RgbaImage {
+    let (row, wide) = (from.width() as usize * 4, width as usize * 4);
+    let mut out = Vec::with_capacity(wide * height as usize);
+    let start = left as usize * 4;
+    for line in from.chunks_exact(row.max(4)).skip(top as usize).take(height as usize) {
+        out.extend_from_slice(&line[start..start + wide]);
+    }
+    RgbaImage::from_raw(width, height, out).expect("the part lies in the picture")
+}
+
+/// Puts `what` in place of what is there; it has to fit.
+pub fn put_in(on: &mut RgbaImage, what: &RgbaImage, left: u32, top: u32) {
+    let (row, wide) = (on.width() as usize * 4, what.width() as usize * 4);
+    let start = left as usize * 4;
+    for (to, from) in on.chunks_exact_mut(row.max(4)).skip(top as usize).zip(what.chunks_exact(wide.max(4))) {
+        to[start..start + wide].copy_from_slice(from);
+    }
+}
+
 /// The part in which two versions with the same base look different, if any.
 pub fn difference(before: &Photo, now: &Photo) -> Option<Part> {
     if before.marks.iter().map(|m| m.id).ne(now.marks.iter().map(|m| m.id)) && before.marks.len() == now.marks.len() {
@@ -378,7 +408,7 @@ fn touch(a: Area, b: Area) -> bool {
 
 /// Puts one part of the picture together anew.
 pub fn draw_part(photo: &Photo, base: &RgbaImage, [left, top, width, height]: Part) -> RgbaImage {
-    let mut out = image::imageops::crop_imm(base, left, top, width, height).to_image();
+    let mut out = cut(base, [left, top, width, height]);
     let area = [left as f32, top as f32, (left + width) as f32, (top + height) as f32];
     draw_marks(&mut out, photo, area);
     out
@@ -386,24 +416,57 @@ pub fn draw_part(photo: &Photo, base: &RgbaImage, [left, top, width, height]: Pa
 
 /// `on` is that `area` of the picture.
 fn draw_marks(on: &mut RgbaImage, photo: &Photo, area: Area) {
-    for mark in photo.marks.iter().filter(|m| photo.is_seen(m)) {
-        if touch(area, mark.bounds(photo.size)) {
-            let mut moved = mark.clone();
-            moved.shift([-area[0], -area[1]]);
-            paint::draw(on, &moved, photo.size);
-        }
+    let marks: Vec<&Mark> = photo.marks.iter().filter(|m| photo.is_seen(m)).collect();
+    draw_all(on, &marks, photo.size, area);
+}
+
+/// Draws these from the lowest to the highest. `on` is that `area` of a picture
+/// of this `size`.
+fn draw_all(on: &mut RgbaImage, marks: &[&Mark], size: (u32, u32), area: Area) {
+    let marks: Vec<(&Mark, Area)> = marks.iter().map(|m| (*m, m.bounds(size))).filter(|(_, b)| touch(area, *b)).collect();
+    // What blurs needs all that lies below it to be finished.
+    let blurs = |m: &Mark| m.kind == Kind::Blur && m.cover != Cover::Solid;
+    for some in marks.chunk_by(|a, b| !blurs(a.0) && !blurs(b.0)) {
+        in_strips(on, some, size, area);
     }
+}
+
+/// Every processor core draws a strip of the picture.
+fn in_strips(on: &mut RgbaImage, marks: &[(&Mark, Area)], size: (u32, u32), area: Area) {
+    let draw = |on: &mut RgbaImage, top: f32| {
+        let part = [area[0], top, area[0] + on.width() as f32, top + on.height() as f32];
+        for (mark, _) in marks.iter().filter(|(_, b)| touch(part, *b)) {
+            let mut moved = (*mark).clone();
+            moved.shift([-part[0], -part[1]]);
+            paint::draw(on, &moved, size);
+        }
+    };
+    let seen = |b: &Area| (b[2].min(area[2]) - b[0].max(area[0])).max(0.0) * (b[3].min(area[3]) - b[1].max(area[1])).max(0.0);
+    let work: f32 = marks.iter().map(|(_, b)| seen(b)).sum();
+    let blurs = marks.iter().any(|(m, _)| m.kind == Kind::Blur && m.cover != Cover::Solid);
+    if blurs {
+        return draw(on, area[1]);
+    }
+    let wide = on.width();
+    let bytes: &mut [u8] = on;
+    // Mixing one pixel is worth a few steps.
+    crate::threads::on_rows(bytes, wide as usize * 4, work as usize * 3, |first, some| {
+        let tall = (some.len() / (wide as usize * 4)) as u32;
+        if let Some(mut own) = RgbaImage::from_raw(wide, tall, some.to_vec()) {
+            draw(&mut own, area[1] + first as f32);
+            some.copy_from_slice(&own);
+        }
+    });
 }
 
 /// Adds one mark on top of a picture that has all others. Returns what changed.
 pub fn add_mark(on: &mut RgbaImage, mark: &Mark) -> Option<(Part, RgbaImage)> {
     let size = on.dimensions();
     let part = whole_pixels(mark.bounds(size), size)?;
-    let mut new = image::imageops::crop_imm(on, part[0], part[1], part[2], part[3]).to_image();
-    let mut moved = mark.clone();
-    moved.shift([-(part[0] as f32), -(part[1] as f32)]);
-    paint::draw(&mut new, &moved, size);
-    image::imageops::replace(on, &new, part[0].into(), part[1].into());
+    let mut new = cut(on, part);
+    let area = [part[0], part[1], part[0] + part[2], part[1] + part[3]].map(|v| v as f32);
+    draw_all(&mut new, &[mark], size, area);
+    put_in(on, &new, part[0], part[1]);
     Some((part, new))
 }
 
@@ -442,7 +505,7 @@ pub fn sprite(mark: &Mark, size: (u32, u32), scale: f32) -> Option<Sprite> {
 /// What a covering mark makes of the picture below it, and where that is.
 pub fn covered(below: &RgbaImage, mark: &Mark) -> Option<(Part, RgbaImage)> {
     let [l, t, r, b] = paint::covers(mark, below.dimensions())?;
-    let mut part = image::imageops::crop_imm(below, l, t, r - l, b - t).to_image();
+    let mut part = cut(below, [l, t, r - l, b - t]);
     let mut moved = mark.clone();
     moved.shift([-(l as f32), -(t as f32)]);
     paint::draw(&mut part, &moved, below.dimensions());
@@ -454,11 +517,17 @@ pub fn covered(below: &RgbaImage, mark: &Mark) -> Option<(Part, RgbaImage)> {
 pub fn layer<'a>(marks: impl IntoIterator<Item = &'a Mark>, all: &RgbaImage, scale: f32) -> RgbaImage {
     let around = in_scale(all.dimensions(), scale);
     let mut out = RgbaImage::new(around.0, around.1);
-    for mark in marks {
-        if mark.kind != Kind::Blur {
-            paint::draw(&mut out, &mark.scaled(scale), around);
-        } else if let Some([l, t, r, b]) = paint::covers(mark, all.dimensions()) {
-            let part = image::imageops::crop_imm(all, l, t, r - l, b - t).to_image();
+    let marks: Vec<&Mark> = marks.into_iter().collect();
+    let whole = [0.0, 0.0, around.0 as f32, around.1 as f32];
+    for some in marks.chunk_by(|a, b| (a.kind == Kind::Blur) == (b.kind == Kind::Blur)) {
+        if some[0].kind != Kind::Blur {
+            let small: Vec<Mark> = some.iter().map(|m| m.scaled(scale)).collect();
+            draw_all(&mut out, &small.iter().collect::<Vec<_>>(), around, whole);
+            continue;
+        }
+        for mark in some {
+            let Some([l, t, r, b]) = paint::covers(mark, all.dimensions()) else { continue };
+            let part = cut(all, [l, t, r - l, b - t]);
             let to = |v: u32| (v as f32 * scale).round() as u32;
             let small = image::imageops::thumbnail(&part, (to(r) - to(l)).max(1), (to(b) - to(t)).max(1));
             image::imageops::replace(&mut out, &small, to(l).into(), to(t).into());
@@ -478,7 +547,7 @@ pub fn finish(photo: &Photo, base: &RgbaImage) -> RgbaImage {
     let mut out = base.clone();
     draw_marks(&mut out, photo, [0.0, 0.0, photo.size.0 as f32, photo.size.1 as f32]);
     if let Some([l, t, r, b]) = photo.crop {
-        out = image::imageops::crop_imm(&out, l as u32, t as u32, (r - l) as u32, (b - t) as u32).to_image();
+        out = cut(&out, [l as u32, t as u32, (r - l) as u32, (b - t) as u32]);
     }
     out
 }

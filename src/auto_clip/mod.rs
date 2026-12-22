@@ -18,6 +18,10 @@ pub mod words;
 
 use crate::config::AutoMoments;
 
+/// Not tried in enough real matches yet: until this is true nobody gets to see
+/// it, and the recorder leaves it off whatever the settings say.
+pub const IS_OUT: bool = false;
+
 /// A game that tells us about kills itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutoGame {

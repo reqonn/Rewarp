@@ -73,7 +73,7 @@ impl Auto {
     /// One look at the games. Returns how long to wait until the next.
     fn step(&mut self, core: &Arc<Mutex<DaemonCore>>, now_ms: u64) -> Duration {
         let Some(w) = wanted(core) else { return IDLE_TICK };
-        let on = w.auto.on;
+        let on = w.auto.on && (rewarp::auto_clip::IS_OUT || cfg!(test));
         self.valve.sync(on && w.auto.cs2, on && w.auto.dota2);
 
         let words_now = on && w.auto.words && w.words;

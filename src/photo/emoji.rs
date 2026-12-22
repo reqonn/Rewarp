@@ -1,6 +1,5 @@
 //! Emojis as Windows draws them, in colour and clear at any size.
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use windows::core::w;
@@ -16,6 +15,7 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
+use super::kept::Kept;
 use crate::canvas::Canvas;
 use crate::editor::titles::Picture;
 
@@ -26,49 +26,28 @@ pub const ALL: [&str; 40] = [
 
 /// Larger ones are drawn this large and stretched.
 const MOST: u32 = 1024;
-/// Pictures kept. The small ones are those to choose from; they stay.
-const KEPT: usize = 120;
-const SMALL: u32 = 96;
 /// Font size for a picture one pixel wide: as large as every one of them fits.
 const FILLS: f32 = 0.80;
+
+static KNOWN: Kept<(String, u32)> = Kept::new();
+
+pub(super) fn forget() {
+    KNOWN.forget();
+}
 
 /// A square picture of an emoji, `side` pixels wide. `None` when Windows cannot
 /// draw it.
 pub fn picture(emoji: &str, side: u32) -> Option<Arc<Picture>> {
-    type Known = Mutex<HashMap<(String, u32), Arc<Picture>>>;
-    static KNOWN: OnceLock<Known> = OnceLock::new();
-    let key = (emoji.to_owned(), side.clamp(8, MOST));
-    let known = KNOWN.get_or_init(Known::default);
-    if let Some(found) = known.lock().ok()?.get(&key) {
-        return Some(found.clone());
-    }
-    let drawn = match draw(emoji, key.1) {
-        Ok(picture) => Arc::new(picture),
-        Err(e) => {
-            crate::log::warn_once("photo", &format!("no emoji: {e}"));
-            return None;
+    let side = side.max(8);
+    KNOWN.get(&(emoji.to_owned(), side), || {
+        if side > MOST {
+            let drawn = picture(emoji, MOST)?;
+            let small = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(drawn.width, drawn.height, &drawn.rgba)?;
+            let large = image::imageops::resize(&small, side, side, image::imageops::FilterType::Triangle);
+            return Some(Picture { width: side, height: side, rgba: large.into_raw(), ink: [0, 0, side, side] });
         }
-    };
-    let mut known = known.lock().ok()?;
-    if known.len() >= KEPT {
-        known.retain(|k, _| k.1 <= SMALL);
-    }
-    if known.len() >= KEPT {
-        known.clear();
-    }
-    known.insert(key, drawn.clone());
-    Some(drawn)
-}
-
-/// The same in any size: a very large one is stretched.
-pub fn in_size(emoji: &str, side: u32) -> Option<Arc<Picture>> {
-    let drawn = picture(emoji, side)?;
-    if side <= drawn.width {
-        return Some(drawn);
-    }
-    let small = image::RgbaImage::from_raw(drawn.width, drawn.height, drawn.rgba.clone())?;
-    let large = image::imageops::resize(&small, side, side, image::imageops::FilterType::Triangle);
-    Some(Arc::new(Picture { width: side, height: side, rgba: large.into_raw(), ink: [0, 0, side, side] }))
+        draw(emoji, side).map_err(|e| crate::log::warn_once("photo", &format!("no emoji: {e}"))).ok()
+    })
 }
 
 /// Whether the emoji font draws this one, though a font for letters might not
