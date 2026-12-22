@@ -3,9 +3,10 @@
 <p><img src="docs/images/banner.png" alt="Rewarp: clip your games, cut them, share them" width="100%" /></p>
 
 <a href="https://github.com/reqonn/Rewarp/releases/latest"><img src="https://img.shields.io/github/v/release/reqonn/Rewarp?style=for-the-badge&labelColor=1c1c1f&label=Download&color=b6f03c" alt="Download the latest version" height="30" /></a>
-<a href="https://discord.gg/jTRsPrsqxh"><img src="https://img.shields.io/badge/Discord-Join-5865F2?style=for-the-badge&labelColor=1c1c1f&logo=discord&logoColor=white" alt="Join the Discord" height="30" /></a>
-<a href="https://github.com/reqonn/Rewarp"><img src="https://img.shields.io/github/stars/reqonn/Rewarp?style=for-the-badge&labelColor=1c1c1f&label=Star%20on%20GitHub&color=3a3a40&logo=github&logoColor=white" alt="Star on GitHub" height="30" /></a>
+<a href="https://rewarp.app"><img src="https://img.shields.io/badge/Website-rewarp.app-3a3a40?style=for-the-badge&labelColor=1c1c1f" alt="Website: rewarp.app" height="30" /></a>
+<a href="https://discord.gg/jTRsPrsqxh"><img src="https://img.shields.io/badge/Discord-Join-5865F2?style=for-the-badge&labelColor=1c1c1f&logo=discord&logoColor=white" alt="Join the Discord" height="30" /></a><br />
 <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL%20v3-3a3a40?style=for-the-badge&labelColor=1c1c1f" alt="License: GPL v3" height="30" /></a>
+<a href="https://github.com/reqonn/Rewarp"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.github.com%2Frepos%2Freqonn%2FRewarp&query=%24.stargazers_count&style=for-the-badge&labelColor=1c1c1f&label=Star%20on%20GitHub&color=b6f03c&logo=github&logoColor=white" alt="Star on GitHub" height="30" /></a>
 
 **A fast, lightweight game clipper for Windows, written in Rust.**<br />
 No account. No ads. No uploads.
@@ -45,7 +46,7 @@ Watch, trim and share.
 
 ## Install
 
-Download **[Rewarp-Setup-x64.exe](https://github.com/reqonn/Rewarp/releases/latest/download/Rewarp-Setup-x64.exe)**
+Get it from **[rewarp.app](https://rewarp.app)**, or download **[Rewarp-Setup-x64.exe](https://github.com/reqonn/Rewarp/releases/latest/download/Rewarp-Setup-x64.exe)**
 and run it. You need Windows 11 and a graphics card from NVIDIA, AMD or Intel.
 
 > [!NOTE]
