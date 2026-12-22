@@ -152,12 +152,12 @@ fn render_rail(ctx: &egui::Context, state: &mut RewarpUiState) {
             if widgets::rail_button(ui, icons::CLIPS, "Library", lib_active).clicked() {
                 open(state, LibraryView::All);
             }
+            if widgets::rail_button(ui, icons::SCREENSHOTS, "Screenshots", tab == NavTab::Screenshots).clicked() {
+                state.navigate(NavTab::Screenshots);
+            }
             if widgets::rail_button(ui, icons::PROJECTS, "Projects", tab == NavTab::Projects).clicked() {
                 state.clean.projects.forget();
                 state.navigate(NavTab::Projects);
-            }
-            if widgets::rail_button(ui, icons::SCREENSHOTS, "Screenshots", tab == NavTab::Screenshots).clicked() {
-                state.navigate(NavTab::Screenshots);
             }
             if widgets::rail_button(ui, icons::FAVORITE, "Favorites", on_lib && view == LibraryView::Favorites).clicked() {
                 open(state, LibraryView::Favorites);

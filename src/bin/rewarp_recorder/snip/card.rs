@@ -271,6 +271,7 @@ pub(super) fn show(card: Card, room: RECT) {
 }
 
 fn run(corner: POINT, size: RECT) -> windows::core::Result<()> {
+    super::forget_quit();
     let class = w!("RewarpSnipCard");
     // SAFETY: the strings are constant, the window procedure lives as long as
     // the program, and the window is made, used and ended on this thread.
@@ -458,10 +459,17 @@ mod tests {
     fn the_window_opens_and_can_be_closed() {
         for click in [false, true] {
             let room = RECT { left: -9000, top: -9000, right: -8000, bottom: -8000 };
-            let shown = std::thread::spawn(move || show(card(ScreenshotCard::Minimal, 40, 40), room));
+            let shown = std::thread::spawn(move || {
+                // What the frozen screen leaves behind.
+                done();
+                show(card(ScreenshotCard::Minimal, 40, 40), room);
+            });
             while WINDOW.load(Ordering::Acquire) == 0 {
+                assert!(!shown.is_finished(), "it closed by itself");
                 std::thread::sleep(Duration::from_millis(5));
             }
+            std::thread::sleep(Duration::from_millis(150));
+            assert_ne!(WINDOW.load(Ordering::Acquire), 0, "it stays open");
             if click {
                 let hwnd = HWND(WINDOW.load(Ordering::Acquire) as *mut _);
                 let x = card(ScreenshotCard::Minimal, 1, 1).area(Part::Close);

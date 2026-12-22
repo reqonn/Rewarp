@@ -30,7 +30,7 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
-    GetWindowLongW, IsIconic, IsWindowVisible, GWL_EXSTYLE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    GetWindowLongW, IsIconic, IsWindowVisible, PeekMessageW, GWL_EXSTYLE, MSG, PM_REMOVE, WM_QUIT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
     SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WS_EX_TRANSPARENT,
 };
 
@@ -105,6 +105,15 @@ fn snip(core: &Core) -> Result<Option<(card::Card, RECT)>, String> {
     play(Chime::Screenshot);
     let (scale, room) = scale_at(POINT { x: area.right - 1 + all.left, y: area.bottom - 1 + all.top });
     Ok(card::Card::new(look, picture, path, copied, lang, scale)?.map(|card| (card, room)))
+}
+
+/// Takes away an order to quit that an earlier window of this thread left
+/// behind, as it does when it loses the keyboard while closing. The next window
+/// would close at once.
+fn forget_quit() {
+    let mut message = MSG::default();
+    // SAFETY: the message outlives the call.
+    while unsafe { PeekMessageW(&mut message, None, WM_QUIT, WM_QUIT, PM_REMOVE) }.as_bool() {}
 }
 
 fn keep(dir: &Path, picture: &RawFrame) -> Result<PathBuf, String> {

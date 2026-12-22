@@ -190,6 +190,7 @@ pub(super) fn ask(overlay: Overlay, origin: POINT) -> Result<Option<RECT>, Strin
 }
 
 fn show(origin: POINT, size: RECT) -> windows::core::Result<()> {
+    super::forget_quit();
     let class = w!("RewarpSnip");
     // SAFETY: the strings are constant, the window procedure lives as long as
     // the program, and the window is made, used and ended on this thread.
