@@ -1,326 +1,493 @@
-use std::fs::{File, OpenOptions};
-use std::io::Write;
+//! The log file that the window, the recorder and the installer share.
+//!
+//! Logging is a side job: whatever goes wrong in here costs at most a log
+//! entry and is never reported to the caller.
+
+use crate::config::AppConfig;
+use crate::win_ffi;
+use std::any::Any;
+use std::cell::Cell;
+use std::collections::BTreeSet;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime};
+use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
 
-/// `rewarp.log` is today's log. On a new day, or when it gets this big, it
-/// is renamed to `rewarp-<day>.log`; those are kept for `KEEP_DAYS`, and
-/// all together never take more than `MOST_BYTES`.
-const MAX_LOG_BYTES: u64 = 4 * 1024 * 1024;
-const LOG_NAME: &str = "rewarp.log";
-const OLD_LOG_NAME: &str = "rewarp.old.log";
+/// Finished logs last changed longer ago than this many days are removed.
 pub const KEEP_DAYS: u64 = 7;
-const MOST_BYTES: u64 = 40 * 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Level {
+/// A log of this size is put away and a new one begun.
+const MAX_LOG_BYTES: u64 = 4 * 1024 * 1024;
+/// All finished logs together may take this much room.
+const MAX_FINISHED_BYTES: u64 = 40 * 1024 * 1024;
+/// How far into a log its day is looked for.
+const DAY_SEARCH_BYTES: u64 = 256 * 1024;
+/// The highest number tried when the name for a finished log is taken.
+const MAX_SAME_DAY: u32 = 99;
+
+const LOG_NAME: &str = "rewarp.log";
+const CRASH_MARK: &str = "crashed";
+/// Label of a finished log whose day can't be told.
+const UNKNOWN_DAY: &str = "old";
+
+/// Files that earlier versions left directly in the data folder.
+const LEFTOVERS: [&str; 7] = [
+    "rewarp.log",
+    "rewarp.log.old",
+    "rewind.log",
+    "rewind.log.old",
+    "audio_diag.log",
+    "encoder_diag.log",
+    "ui_panic.log",
+];
+
+static JOURNAL: Mutex<Option<Journal>> = Mutex::new(None);
+static WARNED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+thread_local! {
+    /// Set while this thread writes an entry, see [`WritingMark`].
+    static WRITING: Cell<bool> = const { Cell::new(false) };
+}
+
+#[derive(Clone, Copy)]
+enum Level {
     Error,
     Warn,
     Info,
 }
 
 impl Level {
-    fn tag(self) -> &'static str {
+    fn name(self) -> &'static str {
         match self {
-            Self::Error => "ERROR",
-            Self::Warn => "WARN",
-            Self::Info => "INFO",
+            Level::Error => "ERROR",
+            Level::Warn => "WARN",
+            Level::Info => "INFO",
         }
     }
 }
 
-struct LogState {
-    file_path: PathBuf,
-    file: Option<File>,
-    bytes_written: u64,
-    /// The day the open file is for.
-    day: String,
-}
-
-static LOG_STATE: OnceLock<Mutex<LogState>> = OnceLock::new();
-
-/// The day a log file is for, from its first line.
-/// The first dated line counts: logs of old versions start without dates.
-fn file_day(path: &Path) -> Option<String> {
-    use std::io::Read;
-    let mut head = Vec::new();
-    File::open(path).ok()?.take(256 * 1024).read_to_end(&mut head).ok()?;
-    let is_day = |d: &[u8]| d.len() == 10 && d.iter().enumerate().all(|(i, b)| if i == 4 || i == 7 { *b == b'-' } else { b.is_ascii_digit() });
-    head.split(|b| *b == b'\n').map(|line| &line[..line.len().min(10)]).find(|d| is_day(d)).map(|d| String::from_utf8_lossy(d).into_owned())
-}
-
-/// Renames a finished log to `rewarp-<day>.log` (or `-2`, `-3` … when the
-/// day already has one).
-fn retire(path: &Path) {
-    let day = file_day(path).unwrap_or_else(|| "old".to_owned());
-    let dir = path.parent().unwrap_or(Path::new("."));
-    let free = (1..100)
-        .map(|n| dir.join(if n == 1 { format!("rewarp-{day}.log") } else { format!("rewarp-{day}-{n}.log") }))
-        .find(|p| !p.exists());
-    if let Some(to) = free {
-        let _ = std::fs::rename(path, to);
-    }
-}
-
-/// The finished logs, oldest first.
-pub fn old_logs(dir: &Path) -> Vec<(PathBuf, std::time::SystemTime, u64)> {
-    let mut logs: Vec<_> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            name.starts_with("rewarp-") && name.ends_with(".log")
-        })
-        .filter_map(|e| {
-            let meta = e.metadata().ok()?;
-            Some((e.path(), meta.modified().ok()?, meta.len()))
-        })
-        .collect();
-    logs.sort_by_key(|l| l.1);
-    logs
-}
-
-/// Removes logs older than a week, and the oldest when there are too many.
-fn prune(dir: &Path) {
-    let week = std::time::Duration::from_secs(KEEP_DAYS * 24 * 3600);
-    let mut logs = old_logs(dir);
-    let mut total: u64 = logs.iter().map(|l| l.2).sum();
-    logs.retain(|(path, at, size)| {
-        let stale = at.elapsed().is_ok_and(|age| age > week);
-        if stale || total > MOST_BYTES {
-            total = total.saturating_sub(*size);
-            let _ = std::fs::remove_file(path);
-            return false;
-        }
-        true
-    });
-}
-
-fn open_log_file(path: &Path, today: &str) -> (Option<File>, u64) {
-    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    // Another program writing the same log may have done this already.
-    if size >= MAX_LOG_BYTES || (size > 0 && file_day(path).as_deref() != Some(today)) {
-        retire(path);
-        if let Some(dir) = path.parent() {
-            prune(dir);
-        }
-    }
-    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    let file = OpenOptions::new().create(true).append(true).open(path).ok();
-    (file, size)
-}
-
-fn today() -> String {
-    time_now().chars().take(10).collect()
-}
-
-/// Cargo names its test programs `name-<16 hex digits>.exe`. What they try on
-/// purpose does not belong in the log people read.
-fn is_test_program() -> bool {
-    // Nor what scripted checks of a window do.
-    if std::env::var_os("REWARP_DEV_INPUT").is_some() {
-        return true;
-    }
-    let Ok(exe) = std::env::current_exe() else { return false };
-    let name = exe.file_stem().unwrap_or_default().to_string_lossy();
-    name.rsplit_once('-').is_some_and(|(_, id)| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
-}
-
-/// The folder with the log files, the one "App log" in the settings opens.
+/// The folder of all logs, also when a test program logs elsewhere.
 pub fn log_dir() -> PathBuf {
-    crate::config::AppConfig::app_data_dir().join("logs")
+    AppConfig::app_data_dir().join("logs")
 }
 
-/// The log people send when they report a problem.
+/// Today's log.
 pub fn log_path() -> PathBuf {
     log_dir().join(LOG_NAME)
 }
 
-/// Moves the log out of the settings folder into `logs`, and removes the
-/// logs older versions left there.
-fn tidy(data: &Path, logs: &Path) {
-    let current = data.join(LOG_NAME);
-    if current.exists() && !logs.join(LOG_NAME).exists() {
-        let _ = std::fs::rename(&current, logs.join(LOG_NAME));
-    }
-    if logs.join(OLD_LOG_NAME).exists() {
-        retire(&logs.join(OLD_LOG_NAME));
-    }
-    let gone = [LOG_NAME, "rewarp.log.old", "rewind.log", "rewind.log.old", "audio_diag.log", "encoder_diag.log", "ui_panic.log"];
-    for name in gone {
-        let _ = std::fs::remove_file(data.join(name));
-    }
-    // An empty folder from an old version.
-    let _ = std::fs::remove_dir(data.join("kws"));
-}
-
-fn state() -> &'static Mutex<LogState> {
-    LOG_STATE.get_or_init(|| {
-        let dir = if is_test_program() {
-            std::env::temp_dir()
-        } else {
-            let dir = log_dir();
-            let _ = std::fs::create_dir_all(&dir);
-            if let Some(data) = dir.parent() {
-                tidy(data, &dir);
-            }
-            dir
-        };
-        let file_path = dir.join(LOG_NAME);
-        let day = today();
-        let (file, bytes_written) = open_log_file(&file_path, &day);
-        Mutex::new(LogState { file_path, file, bytes_written, day })
-    })
-}
-
-/// Local time, like `2026-12-21 17:00:38`, so a report can be matched with
-/// what the person says happened.
+/// The local time as it stands in the log: `YYYY-MM-DD HH:MM:SS`.
 pub fn now_text() -> String {
-    time_now()
+    time_text(win_ffi::unix_now_secs())
 }
 
-fn time_now() -> String {
-    let unix = crate::win_ffi::unix_now_secs();
-    match crate::win_ffi::local_datetime_parts(unix) {
-        Some((y, mo, d, h, mi, s)) => format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}"),
-        None => unix.to_string(),
-    }
-}
-
-/// `app`, `recorder` or `installer`: the logs of all three are in one file.
-fn program() -> &'static str {
-    static NAME: OnceLock<&'static str> = OnceLock::new();
-    NAME.get_or_init(|| {
-        let exe = std::env::current_exe().ok();
-        let stem = exe.as_ref().and_then(|e| e.file_stem()).map(|s| s.to_string_lossy().to_ascii_lowercase());
-        match stem.as_deref() {
-            Some(s) if s.contains("recorder") => "recorder",
-            Some(s) if s.contains("setup") || s.contains("install") => "installer",
-            _ => "app",
-        }
-    })
-}
-
-/// First line of a run: what is running, and on which Windows.
-pub fn starting() {
-    info("start", &format!("Rewarp {} {} starting on {}", env!("CARGO_PKG_VERSION"), program(), windows_name()));
-}
-
-/// Like `Windows 11 Home 24H2 build 26100`.
-pub fn windows_name() -> String {
-    use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
-    let key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
-    let read = |name| crate::win_ffi::reg_string(HKEY_LOCAL_MACHINE, key, name).unwrap_or_default();
-    let build = read("CurrentBuild");
-    let mut name = read("ProductName");
-    // Windows 11 still calls itself Windows 10 there; the build tells.
-    if build.parse::<u32>().is_ok_and(|b| b >= 22_000) {
-        name = name.replace("Windows 10", "Windows 11");
-    }
-    format!("{name} {} build {build}", read("DisplayVersion")).trim().to_owned()
-}
-
-/// Left by a crash of the app, so the next start can offer to send the log.
-fn crash_mark() -> PathBuf {
-    log_dir().join("crashed")
-}
-
-/// Whether the app crashed last time; forgets it once asked.
-pub fn take_crash_mark() -> bool {
-    std::fs::remove_file(crash_mark()).is_ok()
-}
-
-pub fn write_entry(level: Level, target: &str, msg: &str) {
-    let now = time_now();
-    let line = format!("{} {:<5} {:<8} [{}] {}\n", now, level.tag(), program(), target, msg);
-    let mut guard = state().lock().unwrap_or_else(|e| e.into_inner());
-    let new_day = !now.starts_with(guard.day.as_str());
-    if guard.file.is_none() || guard.bytes_written >= MAX_LOG_BYTES || new_day {
-        guard.file = None;
-        guard.day = now.chars().take(10).collect();
-        let (file, size) = open_log_file(&guard.file_path, &guard.day);
-        guard.file = file;
-        guard.bytes_written = size;
-    }
-    if let Some(f) = guard.file.as_mut() {
-        if f.write_all(line.as_bytes()).is_ok() {
-            let _ = f.flush();
-            guard.bytes_written = guard.bytes_written.saturating_add(line.len() as u64);
-        } else {
-            guard.file = None;
-        }
-    }
-}
-
+/// Logs something that failed.
 pub fn error(target: &str, msg: &str) {
-    write_entry(Level::Error, target, msg);
+    write(Level::Error, target, msg);
 }
 
+/// Logs something that went wrong but could be worked around.
 pub fn warn(target: &str, msg: &str) {
-    write_entry(Level::Warn, target, msg);
+    write(Level::Warn, target, msg);
 }
 
-/// A warning that would come back with every look at the same file: written
-/// once per run.
+/// Logs something worth knowing.
+pub fn info(target: &str, msg: &str) {
+    write(Level::Info, target, msg);
+}
+
+/// Like [`warn`], but each message text only once per run, for trouble that
+/// would otherwise fill the log by repeating.
 pub fn warn_once(target: &str, msg: &str) {
-    static WRITTEN: Mutex<std::collections::BTreeSet<String>> = Mutex::new(std::collections::BTreeSet::new());
-    if WRITTEN.lock().unwrap_or_else(|e| e.into_inner()).insert(msg.to_owned()) {
+    let is_new = {
+        let mut warned = lock(&WARNED);
+        !warned.contains(msg) && warned.insert(msg.to_owned())
+    };
+    if is_new {
         warn(target, msg);
     }
 }
 
-pub fn info(target: &str, msg: &str) {
-    write_entry(Level::Info, target, msg);
+/// Logs which version of which program starts on which Windows.
+pub fn starting() {
+    let version = env!("CARGO_PKG_VERSION");
+    let text = format!(
+        "Rewarp {version} {} starting on {}",
+        program_name(),
+        windows_name()
+    );
+    info("start", &text);
 }
 
+/// Edition, release and build, like `Windows 11 Home 24H2 build 26100`.
+pub fn windows_name() -> String {
+    let value = |name| {
+        let key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+        win_ffi::reg_string(HKEY_LOCAL_MACHINE, key, name).unwrap_or_default()
+    };
+    describe_windows(
+        &value("ProductName"),
+        &value("DisplayVersion"),
+        &value("CurrentBuild"),
+    )
+}
+
+/// Logs every panic from now on and leaves the crash mark, then goes on to the
+/// hook that was there before.
 pub fn install_panic_hook(component: &'static str) {
-    let prev = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        let loc = info
-            .location()
-            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
-            .unwrap_or_else(|| "unknown".to_owned());
-        let msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
-            (*s).to_owned()
-        } else if let Some(s) = info.payload().downcast_ref::<String>() {
-            s.clone()
-        } else {
-            "non-string panic payload".to_owned()
-        };
-        error(component, &format!("PANIC at {loc}: {msg}"));
+    // The standard library refuses to change the hook during a panic.
+    if std::thread::panicking() {
+        return;
+    }
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        let place = panic.location().map(ToString::to_string);
+        error(
+            component,
+            &describe_panic(place.as_deref(), panic.payload()),
+        );
         if !is_test_program() {
-            let _ = std::fs::write(crash_mark(), b"");
+            leave_crash_mark();
         }
-        prev(info);
+        previous(panic);
     }));
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn this_is_a_test_program() {
-        assert!(super::is_test_program());
-    }
+/// Whether a program crashed since this was last asked. Removing the mark is
+/// the test itself, so only one of several programs gets to see it.
+pub fn take_crash_mark() -> bool {
+    fs::remove_file(log_dir().join(CRASH_MARK)).is_ok()
+}
 
-    #[test]
-    fn each_day_gets_its_own_file() {
-        let dir = std::env::temp_dir().join(format!("rewarp_logs_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let log = dir.join(super::LOG_NAME);
-        std::fs::write(&log, "2026-12-19 10:00:00 INFO  app      [start] one\n").unwrap();
-        drop(super::open_log_file(&log, "2026-12-19"));
-        assert!(!dir.join("rewarp-2026-12-19.log").exists(), "same day: kept");
-        drop(super::open_log_file(&log, "2026-12-20"));
-        assert!(dir.join("rewarp-2026-12-19.log").exists(), "a new day: put away");
-        assert_eq!(std::fs::metadata(&log).unwrap().len(), 0);
-        std::fs::write(&log, "2026-12-19 23:59:59 INFO  app      [start] two\n").unwrap();
-        drop(super::open_log_file(&log, "2026-12-20"));
-        assert!(dir.join("rewarp-2026-12-19-2.log").exists(), "the same day again");
-        assert_eq!(super::old_logs(&dir).len(), 2);
-        std::fs::write(&log, "[1797780671][INFO][daemon] from an old version\n2026-12-20 08:00:00 INFO  app      [start] three\n").unwrap();
-        drop(super::open_log_file(&log, "2026-12-21"));
-        assert!(dir.join("rewarp-2026-12-20.log").exists(), "an old log starts without a date");
-        std::fs::remove_dir_all(&dir).unwrap();
+/// The finished logs in `dir` with last change and size, oldest change first.
+pub fn old_logs(dir: &Path) -> Vec<(PathBuf, SystemTime, u64)> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut logs: Vec<_> = entries
+        .flatten()
+        .filter(|entry| is_finished_log(&entry.file_name().to_string_lossy()))
+        .filter_map(|entry| {
+            let data = entry.metadata().ok().filter(|data| data.is_file())?;
+            Some((entry.path(), data.modified().ok()?, data.len()))
+        })
+        .collect();
+    logs.sort_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)));
+    logs
+}
+
+fn is_finished_log(name: &str) -> bool {
+    name.starts_with("rewarp-") && name.ends_with(".log")
+}
+
+fn leave_crash_mark() {
+    let dir = log_dir();
+    let _ = fs::create_dir_all(&dir);
+    let _ = File::create(dir.join(CRASH_MARK));
+}
+
+fn describe_panic(place: Option<&str>, payload: &(dyn Any + Send)) -> String {
+    let message = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("non-string panic payload");
+    format!("PANIC at {}: {message}", place.unwrap_or("unknown"))
+}
+
+/// Windows 11 still calls itself Windows 10 in the registry; the build number
+/// tells them apart.
+fn describe_windows(product: &str, release: &str, build: &str) -> String {
+    let is_eleven = build
+        .trim()
+        .parse::<u32>()
+        .is_ok_and(|number| number >= 22_000);
+    let product = if is_eleven {
+        product.replace("Windows 10", "Windows 11")
+    } else {
+        product.to_owned()
+    };
+    format!("{product} {release} build {build}")
+        .trim()
+        .to_owned()
+}
+
+/// This program's file name without folder and extension.
+fn program_stem() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| Some(path.file_stem()?.to_string_lossy().into_owned()))
+        .unwrap_or_default()
+}
+
+fn program_name() -> &'static str {
+    program_from_stem(&program_stem())
+}
+
+fn program_from_stem(stem: &str) -> &'static str {
+    let stem = stem.to_lowercase();
+    if stem.contains("recorder") {
+        "recorder"
+    } else if stem.contains("setup") || stem.contains("install") {
+        "installer"
+    } else {
+        "app"
     }
 }
+
+/// Tests and development runs must stay out of the user's log.
+fn is_test_program() -> bool {
+    std::env::var_os("REWARP_DEV_INPUT").is_some() || is_cargo_test_stem(&program_stem())
+}
+
+/// Cargo names test programs `<name>-<16 hexadecimal digits>`.
+fn is_cargo_test_stem(stem: &str) -> bool {
+    stem.rsplit_once('-')
+        .is_some_and(|(_, hash)| hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+fn time_text(unix: i64) -> String {
+    match win_ffi::local_datetime_parts(unix) {
+        Some((year, month, day, hour, minute, second)) => {
+            format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}")
+        }
+        None => unix.to_string(),
+    }
+}
+
+/// The day a line begins with, if it begins with one.
+fn leading_day(line: &[u8]) -> Option<&str> {
+    let day = line.get(..10)?;
+    let fits = day.iter().enumerate().all(|(i, b)| match i {
+        4 | 7 => *b == b'-',
+        _ => b.is_ascii_digit(),
+    });
+    if fits {
+        std::str::from_utf8(day).ok()
+    } else {
+        None
+    }
+}
+
+/// A panic elsewhere while a lock was held doesn't make the log unusable.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Marks this thread as writing an entry for as long as it lives. Should
+/// anything panic meanwhile, the panic hook logs from the same thread and would
+/// wait forever for the lock held further up; the mark makes it give up.
+struct WritingMark;
+
+impl WritingMark {
+    fn set() -> Option<Self> {
+        let was_writing = WRITING.try_with(|writing| writing.replace(true)).ok()?;
+        // Not `then_some`: it would make and drop a mark, clearing the outer one.
+        (!was_writing).then(|| Self)
+    }
+}
+
+impl Drop for WritingMark {
+    fn drop(&mut self) {
+        let _ = WRITING.try_with(|writing| writing.set(false));
+    }
+}
+
+fn write(level: Level, target: &str, msg: &str) {
+    let Some(_mark) = WritingMark::set() else {
+        return;
+    };
+    let mut journal = lock(&JOURNAL);
+    // The time is taken under the lock, so that entries stand in order and a
+    // late one of yesterday can't put today's log away.
+    let now = now_text();
+    journal
+        .get_or_insert_with(Journal::for_this_program)
+        .add(&now, level, target, msg);
+}
+
+/// The log as this program writes to it.
+struct Journal {
+    path: PathBuf,
+    program: &'static str,
+    file: Option<File>,
+    /// The file's size when opened plus what this program added.
+    size: u64,
+    /// The day the file was opened; `None` if the clock can't be read.
+    day: Option<String>,
+}
+
+impl Journal {
+    fn for_this_program() -> Self {
+        if is_test_program() {
+            return Self::at(std::env::temp_dir().join(LOG_NAME));
+        }
+        tidy(&AppConfig::app_data_dir());
+        Self::at(log_path())
+    }
+
+    fn at(path: PathBuf) -> Self {
+        Self {
+            path,
+            program: program_name(),
+            file: None,
+            size: 0,
+            day: None,
+        }
+    }
+
+    fn add(&mut self, now: &str, level: Level, target: &str, msg: &str) {
+        let today = leading_day(now.as_bytes());
+        if self.file.is_none() || self.size >= MAX_LOG_BYTES || self.day.as_deref() != today {
+            self.open(today);
+        }
+        let Some(file) = self.file.as_mut() else {
+            return;
+        };
+        let entry = format!(
+            "{now} {:<5} {:<8} [{target}] {msg}\n",
+            level.name(),
+            self.program
+        );
+        // One write of the whole entry, since other programs append as well.
+        // `File` has no buffer of its own: this is on its way to the disk.
+        match file.write_all(entry.as_bytes()) {
+            Ok(()) => self.size += entry.len() as u64,
+            Err(_) => self.file = None,
+        }
+    }
+
+    /// Opens the log, first putting away what is there if it is finished.
+    fn open(&mut self, today: Option<&str>) {
+        self.file = None;
+        self.day = today.map(str::to_owned);
+        if let Some(label) = finished_label(&self.path, today) {
+            put_away(&self.path, &label);
+        }
+        if let Some(dir) = self.path.parent() {
+            let _ = fs::create_dir_all(dir);
+        }
+        // The default sharing lets other programs write, rename and delete.
+        let Ok(file) = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(&self.path)
+        else {
+            return;
+        };
+        let size = file.metadata().map_or(0, |data| data.len());
+        // A full log that could not be put away is counted from zero, else
+        // every single entry would try again.
+        self.size = if size >= MAX_LOG_BYTES { 0 } else { size };
+        self.file = Some(file);
+    }
+}
+
+/// If the log at `path` is full or not of `today`, the day to file it under.
+fn finished_label(path: &Path, today: Option<&str>) -> Option<String> {
+    let size = fs::metadata(path).ok()?.len();
+    if size == 0 {
+        return None;
+    }
+    let day = day_of_log(path);
+    let is_other_day = match (&day, today) {
+        (Ok(day), Some(today)) => day.as_deref() != Some(today),
+        // Not knowing either day is no reason to begin a new log.
+        _ => false,
+    };
+    (size >= MAX_LOG_BYTES || is_other_day).then(|| label_for(day))
+}
+
+fn label_for(day: io::Result<Option<String>>) -> String {
+    day.ok().flatten().unwrap_or_else(|| UNKNOWN_DAY.to_owned())
+}
+
+/// The day of the first dated line. Logs of old versions begin with undated
+/// lines, and messages may span several.
+fn day_of_log(path: &Path) -> io::Result<Option<String>> {
+    let mut start = Vec::new();
+    File::open(path)?
+        .take(DAY_SEARCH_BYTES)
+        .read_to_end(&mut start)?;
+    Ok(start
+        .split(|b| *b == b'\n')
+        .find_map(leading_day)
+        .map(str::to_owned))
+}
+
+/// Renames a finished log to `rewarp-<label>.log` next to it, or a numbered
+/// name if that is taken, and then removes logs that are too old or too many.
+fn put_away(path: &Path, label: &str) {
+    let Some(dir) = path.parent() else {
+        return;
+    };
+    let Some(target) = reserve_name(dir, label) else {
+        return;
+    };
+    if fs::rename(path, &target).is_ok() {
+        remove_excess(dir, SystemTime::now());
+    } else {
+        // Most likely another program was faster. Only the empty stand-in goes.
+        let _ = fs::remove_file(&target);
+    }
+}
+
+/// Creates an empty file under the first free name. Renaming replaces whatever
+/// is at the target, so two programs must not both find the same name free.
+fn reserve_name(dir: &Path, label: &str) -> Option<PathBuf> {
+    for number in 1..=MAX_SAME_DAY {
+        let name = match number {
+            1 => format!("rewarp-{label}.log"),
+            _ => format!("rewarp-{label}-{number}.log"),
+        };
+        let path = dir.join(name);
+        match File::create_new(&path) {
+            Ok(_) => return Some(path),
+            Err(why) if why.kind() == ErrorKind::AlreadyExists => {}
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+fn remove_excess(dir: &Path, now: SystemTime) {
+    let keep = Duration::from_secs(KEEP_DAYS * 24 * 60 * 60);
+    let mut logs = old_logs(dir);
+    logs.retain(|(path, changed, _)| {
+        let is_old = now.duration_since(*changed).is_ok_and(|age| age > keep);
+        !(is_old && fs::remove_file(path).is_ok())
+    });
+    let mut total: u64 = logs.iter().map(|(_, _, size)| size).sum();
+    for (path, _, size) in logs {
+        if total <= MAX_FINISHED_BYTES {
+            break;
+        }
+        if fs::remove_file(path).is_ok() {
+            total -= size;
+        }
+    }
+}
+
+/// Brings the files of earlier versions in order.
+fn tidy(data: &Path) {
+    let logs = data.join("logs");
+    let _ = fs::create_dir_all(&logs);
+    let current = logs.join(LOG_NAME);
+    if !current.exists() {
+        let _ = fs::rename(data.join(LOG_NAME), &current);
+    }
+    let previous = logs.join("rewarp.old.log");
+    if previous.is_file() {
+        put_away(&previous, &label_for(day_of_log(&previous)));
+    }
+    for name in LEFTOVERS {
+        let _ = fs::remove_file(data.join(name));
+    }
+    // Fails if there is anything inside, as it should.
+    let _ = fs::remove_dir(data.join("kws"));
+}
+
+#[cfg(test)]
+mod tests;

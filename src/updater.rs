@@ -1,335 +1,488 @@
-//! Looks for a newer version on GitHub, downloads its installer, makes sure
-//! it is the published file and starts it.
+//! Finds a newer version on GitHub, downloads its installer, makes sure it is
+//! the published file and starts it.
+//!
+//! What is downloaded here gets run, so nothing is taken on trust: addresses
+//! must be GitHub's, and no file is started without a matching SHA-256.
 
+use crate::config::AppConfig;
+use crate::{log, win_ffi};
+use serde_json::Value;
+use std::ffi::OsStr;
+use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-use serde_json::Value;
-
+/// The version of this program.
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const RELEASES_API_URL: &str = "https://api.github.com/repos/reqonn/Rewarp/releases/latest";
+/// The project's page.
 pub const HOME_PAGE_URL: &str = "https://github.com/reqonn/Rewarp";
+/// The page with all versions, for downloading by hand.
 pub const RELEASES_PAGE_URL: &str = "https://github.com/reqonn/Rewarp/releases";
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+const LATEST_RELEASE_API: &str = "https://api.github.com/repos/reqonn/Rewarp/releases/latest";
+const TRUSTED_HOSTS: [&str; 4] = [
+    "github.com",
+    "api.github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+];
+/// What holds for every request. `--disable` must come first: it ignores the
+/// user's own curl settings, which could change any of the others.
+const CURL_RULES: &str = "--disable --proto =https --proto-redir =https --location --fail \
+    --silent --show-error --globoff --user-agent Rewarp-Updater";
 const INSTALLER_NAME: &str = "Rewarp-Setup-x64.exe";
+/// How the names of all downloaded installers begin.
+const DOWNLOAD_PREFIX: &str = "Rewarp-Setup-";
+/// Anything smaller is an error page or a broken download.
+const MIN_INSTALLER_BYTES: usize = 100_000;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// Others may read an open file, but not write, rename or delete it.
+const FILE_SHARE_READ: u32 = 1;
 
-fn is_trusted_github_url(url: &str) -> bool {
-    let trimmed = url.trim();
-    if !trimmed.starts_with("https://") || trimmed.bytes().any(|b| b <= 0x20 || b == 0x7F) {
-        return false;
-    }
-    let rest = &trimmed["https://".len()..];
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.contains('@') {
-        return false;
-    }
-    let (host_no_port, port_ok) = match authority.split_once(':') {
-        Some((h, p)) => (h, !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())),
-        None => (authority, true),
-    };
-    if !port_ok {
-        return false;
-    }
-    matches!(
-        host_no_port.to_ascii_lowercase().as_str(),
-        "github.com"
-            | "api.github.com"
-            | "objects.githubusercontent.com"
-            | "release-assets.githubusercontent.com"
-    )
-}
+const NO_INSTALLER: &str = "No installer .exe found on release";
 
+/// A published version and where to get it.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ReleaseInfo {
     pub tag_name: String,
+    /// The tag without its leading `v`.
     pub version: String,
     pub html_url: String,
     pub installer_url: Option<String>,
+    /// 64 small hexadecimal digits.
     pub installer_sha256: Option<String>,
+    /// A list of checksums, needed if the release itself doesn't name one.
     pub checksum_url: Option<String>,
     pub notes: String,
 }
 
-pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64, bool)> {
-    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
-    let without_build = trimmed.split('+').next().unwrap_or(trimmed);
-    let has_prerelease = without_build.contains('-');
-    let core = without_build.split('-').next().unwrap_or(without_build);
-    let mut parts = core.split('.');
-    let major = parts.next()?.parse::<u64>().ok()?;
-    let second = parts.next();
-    let third = parts.next();
-    let (minor, patch) = match (second, third) {
-        (Some(s), None) if s.len() > 1 && s.starts_with('0') => (0, s.parse::<u64>().ok()?),
-        (s, p) => (
-            s.unwrap_or("0").parse::<u64>().ok()?,
-            p.unwrap_or("0").parse::<u64>().ok()?,
-        ),
-    };
-    Some((major, minor, patch, !has_prerelease))
-}
-
+/// Whether `remote_tag` is a later version than `current`. False if either
+/// can't be read, so that a strange tag never offers an update.
 pub fn is_newer_version(remote_tag: &str, current: &str) -> bool {
-    match (parse_semver(remote_tag), parse_semver(current)) {
-        (Some(r), Some(c)) => r > c,
+    match (Version::parse(remote_tag), Version::parse(current)) {
+        (Some(remote), Some(current)) => remote > current,
         _ => false,
     }
 }
 
-/// Windows' own downloader, https only.
-fn curl(max_secs: u32, more: &[&str], url: &str) -> Result<Vec<u8>, String> {
-    let out = Command::new(crate::win_ffi::system_exe("curl.exe"))
-        .args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "-A", "Rewarp-Updater"])
-        .args(["--max-time", &max_secs.to_string()])
-        .args(more)
-        .args(["--", url])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("curl: {e}"))?;
-    if out.status.success() {
-        Ok(out.stdout)
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+/// Asks GitHub for the latest release; `None` if this version is up to date.
+/// Blocks for up to 8 seconds.
+pub fn check_latest_release() -> Result<Option<ReleaseInfo>, String> {
+    let accept = ["--header", "Accept: application/vnd.github+json"];
+    let json = fetch(LATEST_RELEASE_API, 8, 0, &accept, None)
+        .map_err(|_| "Unable to reach GitHub Releases")?;
+    let release = parse_release(&json)?;
+    Ok(release.filter(|release| is_newer_version(&release.tag_name, CURRENT_VERSION)))
+}
+
+/// Deletes installers of earlier updates. One that still runs can't be deleted
+/// and stays until the next time.
+pub fn remove_old_downloads() {
+    remove_downloads_in(&updates_dir());
+}
+
+/// Downloads the installer of `info`, checks it and starts it. Blocks until it
+/// has started. The installer then closes and reopens Rewarp by itself.
+pub fn download_and_launch_installer(info: &ReleaseInfo) -> Result<(), String> {
+    if info.installer_url.is_none() {
+        open_url(page_or_default(Some(&info.html_url)));
+        return Err(format!("{NO_INSTALLER}; opened Releases page."));
+    }
+    let result = install(info, &updates_dir());
+    if let Err(why) = &result {
+        log::warn("updater", why);
+    }
+    result
+}
+
+/// Opens a web page in the default browser; anything but a plain `https`
+/// address is ignored, since Windows would also start programs this way.
+pub fn open_url(url: &str) {
+    let url = url.trim();
+    if !is_plain_https(url) {
+        return;
+    }
+    // A quote is not valid in an address and could end the argument in the
+    // browser's command line. Encoded it means the same.
+    let wide = win_ffi::to_wide_null(&url.replace('"', "%22"));
+    // SAFETY: `wide` ends with a zero and outlives the call; the other
+    // pointers are constants or null, which the function allows.
+    unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(wide.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
     }
 }
 
-const RETRY: [&str; 4] = ["--retry", "3", "--retry-delay", "2"];
-
-/// The newest release, when it is newer than this version.
-pub fn check_latest_release() -> Result<Option<ReleaseInfo>, String> {
-    let body = curl(8, &["-H", "Accept: application/vnd.github+json"], RELEASES_API_URL)
-        .map_err(|_| "Unable to reach GitHub Releases".to_owned())?;
-    let json: Value = serde_json::from_slice(&body).map_err(|e| format!("Invalid release JSON: {e}"))?;
-    Ok(parse_release(&json).filter(|r| is_newer_version(&r.tag_name, CURRENT_VERSION)))
+/// Orders like the versions do: a preview is older than the finished version.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Version {
+    numbers: [u64; 3],
+    is_finished: bool,
 }
 
-fn parse_release(json: &Value) -> Option<ReleaseInfo> {
-    let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).unwrap_or("").to_owned();
-    let tag_name = json.get("tag_name")?.as_str()?.to_owned();
-
-    // Every file of the release we would download: (name, address, checksum).
-    let files: Vec<(String, String, Option<String>)> = json
-        .get("assets")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .map(|a| (text(a, "name"), text(a, "browser_download_url"), normalize_sha256_hex(&text(a, "digest"))))
-        .filter(|(_, url, _)| is_trusted_github_url(url))
-        .collect();
-    let named = |name: &str| files.iter().find(|f| f.0.eq_ignore_ascii_case(name));
-    let installer = named(INSTALLER_NAME)
-        .or_else(|| files.iter().rfind(|f| f.0.to_ascii_lowercase().ends_with(".exe")));
-    let checksums = installer
-        .and_then(|f| named(&format!("{}.sha256", f.0)))
-        .or_else(|| named("checksums.txt"))
-        .or_else(|| named("sha256sums.txt"));
-
-    let html_url = Some(text(json, "html_url")).filter(|u| is_trusted_github_url(u));
-    Some(ReleaseInfo {
-        version: tag_name.trim_start_matches(['v', 'V']).to_owned(),
-        tag_name,
-        html_url: html_url.unwrap_or_else(|| RELEASES_PAGE_URL.to_owned()),
-        installer_url: installer.map(|f| f.1.clone()),
-        installer_sha256: installer.and_then(|f| f.2.clone()),
-        checksum_url: checksums.map(|f| f.1.clone()),
-        notes: text(json, "body"),
-    })
+impl Version {
+    fn parse(text: &str) -> Option<Self> {
+        let text = text.trim().trim_start_matches(['v', 'V']);
+        let text = text.split('+').next()?;
+        let (number, is_finished) = match text.split_once('-') {
+            Some((number, _preview)) => (number, false),
+            None => (text, true),
+        };
+        let parts: Vec<&str> = number.split('.').collect();
+        let values = parts
+            .iter()
+            .map(|part| whole_number(part))
+            .collect::<Option<Vec<u64>>>()?;
+        let numbers = match (parts.as_slice(), values.as_slice()) {
+            // Tags once were written like 1.04 for what is 1.0.4.
+            ([_, second], [major, last]) if second.len() > 1 && second.starts_with('0') => {
+                [*major, 0, *last]
+            }
+            _ => std::array::from_fn(|i| values.get(i).copied().unwrap_or(0)),
+        };
+        Some(Self {
+            numbers,
+            is_finished,
+        })
+    }
 }
 
-fn normalize_sha256_hex(raw: &str) -> Option<String> {
-    let hex = raw.trim().to_ascii_lowercase();
-    let hex = hex.strip_prefix("sha256:").unwrap_or(&hex).trim();
-    (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then(|| hex.to_owned())
+/// Stricter than `parse` alone, which also takes a sign.
+fn whole_number(text: &str) -> Option<u64> {
+    text.bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| text.parse().ok())?
 }
 
-/// The checksum of `name` in a list of "checksum  file name" lines. A line
-/// with only a checksum is about the one installer.
-fn checksum_in_list(list: &str, name: &str) -> Option<String> {
-    list.lines().find_map(|line| {
-        let mut parts = line.split_whitespace();
-        let hex = normalize_sha256_hex(parts.next()?)?;
-        match parts.next() {
-            Some(file) if !file.trim_start_matches('*').eq_ignore_ascii_case(name) => None,
-            _ => Some(hex),
+fn is_plain_https(url: &str) -> bool {
+    url.strip_prefix("https://")
+        .is_some_and(|rest| !rest.is_empty())
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// Whether an address is one of GitHub's own.
+fn is_trusted(url: &str) -> bool {
+    if !is_plain_https(url) {
+        return false;
+    }
+    let rest = url.strip_prefix("https://").unwrap_or_default();
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    // An `@` (`https://github.com@evil.example`) needs no check of its own:
+    // with one, neither the name nor the port can fit.
+    let name = match host.split_once(':') {
+        Some((_, port)) if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) => {
+            return false
         }
-    })
+        Some((name, _)) => name,
+        None => host,
+    };
+    TRUSTED_HOSTS
+        .iter()
+        .any(|trusted| trusted.eq_ignore_ascii_case(name))
 }
 
-fn sha256_hex(data: &[u8]) -> Result<String, String> {
-    use windows::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE};
-    let mut hash = [0_u8; 32];
-    unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, data, &mut hash) }
-        .ok()
-        .map_err(|e| format!("SHA-256: {e}"))?;
-    Ok(hash.iter().map(|b| format!("{b:02x}")).collect())
+fn page_or_default(url: Option<&str>) -> &str {
+    url.filter(|url| is_trusted(url))
+        .unwrap_or(RELEASES_PAGE_URL)
 }
 
-/// Only the exact file that was published may start.
-fn verify_installer(data: &[u8], info: &ReleaseInfo, url: &str) -> Result<(), String> {
-    if data.len() < 100_000 {
+/// Makes one HTTPS request with the `curl.exe` that comes with Windows and
+/// returns what it printed, or its error message. The time limit is for each
+/// try; `folder` is where curl runs, for options that name a file.
+///
+/// Redirects are not held to the trusted hosts, as GitHub moves its downloads
+/// now and then; the checksum decides about the installer.
+fn fetch(
+    url: &str,
+    seconds: u32,
+    retries: u32,
+    options: &[&str],
+    folder: Option<&Path>,
+) -> Result<Vec<u8>, String> {
+    let mut command = Command::new(win_ffi::system_exe("curl.exe"));
+    command.args(CURL_RULES.split_whitespace());
+    command.args(["--max-time", &seconds.to_string()]);
+    if retries > 0 {
+        command.args(["--retry", &retries.to_string(), "--retry-delay", "2"]);
+    }
+    // After `--url` the address is a value, even if it began with a dash.
+    command.args(options).args(["--url", url]);
+    if let Some(folder) = folder {
+        command.current_dir(folder);
+    }
+    command.stdin(Stdio::null());
+    command.creation_flags(CREATE_NO_WINDOW);
+    let output = command.output().map_err(|why| why.to_string())?;
+    if output.status.success() {
+        Ok(output.stdout)
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+    }
+}
+
+/// Reads GitHub's answer; `None` if it doesn't describe a release.
+fn parse_release(json: &[u8]) -> Result<Option<ReleaseInfo>, String> {
+    let release: Value =
+        serde_json::from_slice(json).map_err(|why| format!("Invalid release JSON: {why}"))?;
+    let Some(tag) = release["tag_name"].as_str() else {
+        return Ok(None);
+    };
+    let assets = trusted_assets(&release["assets"]);
+    let installer = find_installer(&assets);
+    Ok(Some(ReleaseInfo {
+        tag_name: tag.to_owned(),
+        version: tag.trim_start_matches(['v', 'V']).to_owned(),
+        html_url: page_or_default(release["html_url"].as_str()).to_owned(),
+        installer_url: installer.map(|asset| asset.url.to_owned()),
+        installer_sha256: installer.and_then(|asset| sha256_from_digest(asset.digest?)),
+        checksum_url: installer.and_then(|asset| find_checksum_list(&assets, asset.name)),
+        notes: release["body"].as_str().unwrap_or_default().to_owned(),
+    }))
+}
+
+/// A file of a release.
+struct Asset<'a> {
+    name: &'a str,
+    url: &'a str,
+    digest: Option<&'a str>,
+}
+
+fn trusted_assets(list: &Value) -> Vec<Asset<'_>> {
+    let assets = list.as_array().into_iter().flatten().filter_map(|asset| {
+        Some(Asset {
+            name: asset["name"].as_str()?,
+            url: asset["browser_download_url"].as_str()?,
+            digest: asset["digest"].as_str(),
+        })
+    });
+    assets.filter(|asset| is_trusted(asset.url)).collect()
+}
+
+fn find_named<'a, 'b>(assets: &'b [Asset<'a>], name: &str) -> Option<&'b Asset<'a>> {
+    assets
+        .iter()
+        .find(|asset| asset.name.eq_ignore_ascii_case(name))
+}
+
+fn find_installer<'a, 'b>(assets: &'b [Asset<'a>]) -> Option<&'b Asset<'a>> {
+    let is_exe = |asset: &&Asset| asset.name.to_ascii_lowercase().ends_with(".exe");
+    find_named(assets, INSTALLER_NAME).or_else(|| assets.iter().rfind(is_exe))
+}
+
+fn find_checksum_list(assets: &[Asset], installer: &str) -> Option<String> {
+    let own = format!("{installer}.sha256");
+    [own.as_str(), "checksums.txt", "sha256sums.txt"]
+        .iter()
+        .find_map(|name| find_named(assets, name))
+        .map(|asset| asset.url.to_owned())
+}
+
+/// A checksum of 64 hexadecimal digits, in small letters.
+fn sha256_text(text: &str) -> Option<String> {
+    let is_valid = text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit());
+    is_valid.then(|| text.to_ascii_lowercase())
+}
+
+/// GitHub writes `sha256:<checksum>`.
+fn sha256_from_digest(digest: &str) -> Option<String> {
+    let digest = digest.trim();
+    match digest.split_once(':') {
+        Some((kind, checksum)) if kind.eq_ignore_ascii_case("sha256") => sha256_text(checksum),
+        Some(_) => None,
+        None => sha256_text(digest),
+    }
+}
+
+/// The checksum of `file` in a list with lines like `<checksum> *<name>`. A
+/// line without a name counts for any file.
+fn checksum_in_list(list: &str, file: &str) -> Option<String> {
+    // Some editors and PowerShell begin a text file with this mark.
+    list.trim_start_matches('\u{feff}')
+        .lines()
+        .find_map(|line| {
+            let line = line.trim();
+            let (checksum, name) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+            let checksum = sha256_text(checksum)?;
+            let name = name.trim_start();
+            let is_match = name.is_empty()
+                || name
+                    .strip_prefix('*')
+                    .unwrap_or(name)
+                    .eq_ignore_ascii_case(file);
+            is_match.then_some(checksum)
+        })
+}
+
+/// The last part of an address's path.
+fn file_name_in(url: &str) -> &str {
+    let path = url.split(['?', '#']).next().unwrap_or_default();
+    path.rsplit('/').next().unwrap_or_default()
+}
+
+fn updates_dir() -> PathBuf {
+    AppConfig::app_data_dir().join("updates")
+}
+
+fn remove_downloads_in(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let is_download = entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(DOWNLOAD_PREFIX);
+        if is_download && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// The version comes from the network: only harmless characters may get into
+/// a file name, above all no folder separators.
+fn download_name(version: &str) -> String {
+    let is_safe = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
+    let version: String = version
+        .chars()
+        .map(|c| if is_safe(c) { c } else { '_' })
+        .collect();
+    format!("{DOWNLOAD_PREFIX}{version}-{}.exe", std::process::id())
+}
+
+/// Downloads into `folder`, checks and starts; on any error the file goes.
+fn install(info: &ReleaseInfo, folder: &Path) -> Result<(), String> {
+    let url = info.installer_url.as_deref().ok_or(NO_INSTALLER)?;
+    if !is_trusted(url) {
+        return Err("Untrusted installer download URL".to_owned());
+    }
+    let name = download_name(&info.version);
+    let path = folder.join(&name);
+    let result = download(url, folder, &name)
+        .and_then(|()| open_checked(&path, url, info, fetch_checksum_list))
+        .and_then(|file| launch(&path, file));
+    if result.is_err() {
+        let _ = fs::remove_file(&path);
+    }
+    result
+}
+
+fn download(url: &str, folder: &Path, name: &str) -> Result<(), String> {
+    let failed = |why: String| {
+        format!("Installer download failed. {why}")
+            .trim_end()
+            .to_owned()
+    };
+    fs::create_dir_all(folder).map_err(|why| failed(why.to_string()))?;
+    // Removed rather than overwritten, in case it is a link to elsewhere.
+    let _ = fs::remove_file(folder.join(name));
+    // curl runs in the folder and gets the bare name, because it may not
+    // understand a path with letters outside the system's code page.
+    fetch(url, 180, 3, &["--output", name], Some(folder))
+        .map(drop)
+        .map_err(failed)
+}
+
+fn fetch_checksum_list(url: &str) -> Option<String> {
+    if !is_trusted(url) {
+        return None;
+    }
+    let list = fetch(url, 15, 3, &[], None).ok()?;
+    Some(String::from_utf8_lossy(&list).into_owned())
+}
+
+/// Checks the file at `path` and returns it still open. As long as the handle
+/// lives nobody can change or replace the file, so what was checked is what
+/// gets started. `fetch_list` gets the checksum list from its address.
+fn open_checked(
+    path: &Path,
+    url: &str,
+    info: &ReleaseInfo,
+    fetch_list: impl FnOnce(&str) -> Option<String>,
+) -> Result<File, String> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)
+        .map_err(|why| format!("Downloaded file missing: {why}"))?;
+    let mut data = Vec::new();
+    file.read_to_end(&mut data)
+        .map_err(|why| format!("Downloaded file unreadable: {why}"))?;
+    if data.len() < MIN_INSTALLER_BYTES {
         return Err("Downloaded installer is incomplete".to_owned());
     }
     if !data.starts_with(b"MZ") {
         return Err("Downloaded file is not a valid Windows executable".to_owned());
     }
-    let expected = match (&info.installer_sha256, &info.checksum_url) {
-        (Some(hex), _) => hex.clone(),
-        (None, Some(list_url)) => {
-            let list = curl(15, &RETRY, list_url)
-                .map_err(|_| "Failed to download release checksum file".to_owned())?;
-            let name = url.rsplit('/').next().unwrap_or("");
-            checksum_in_list(&String::from_utf8_lossy(&list), name)
-                .ok_or("No matching SHA-256 entry in release checksum file")?
-        }
-        (None, None) => {
-            return Err("Release has no SHA-256 checksum; download it from the Releases page.".to_owned())
-        }
-    };
-    if sha256_hex(data)? != expected {
-        return Err("Installer SHA-256 verification failed (corrupted or tampered download)".to_owned());
+    let expected = expected_sha256(url, info, fetch_list)?;
+    if sha256(&data)? != expected {
+        let why = "Installer SHA-256 verification failed (corrupted or tampered download)";
+        return Err(why.to_owned());
     }
+    Ok(file)
+}
+
+fn expected_sha256(
+    url: &str,
+    info: &ReleaseInfo,
+    fetch_list: impl FnOnce(&str) -> Option<String>,
+) -> Result<String, String> {
+    if let Some(checksum) = info
+        .installer_sha256
+        .as_deref()
+        .and_then(sha256_from_digest)
+    {
+        return Ok(checksum);
+    }
+    let list_url = info
+        .checksum_url
+        .as_deref()
+        .ok_or("Release has no SHA-256 checksum; download it from the Releases page.")?;
+    let list = fetch_list(list_url).ok_or("Failed to download release checksum file")?;
+    checksum_in_list(&list, file_name_in(url))
+        .ok_or_else(|| "No matching SHA-256 entry in release checksum file".to_owned())
+}
+
+/// SHA-256 in small hexadecimal digits, computed by Windows.
+fn sha256(data: &[u8]) -> Result<String, String> {
+    // The binding panics for lengths that don't fit into 32 bits.
+    if u32::try_from(data.len()).is_err() {
+        return Err("SHA-256: file too large".to_owned());
+    }
+    let mut hash = [0u8; 32];
+    // SAFETY: the algorithm handle is a constant of Windows 10 and later that
+    // needs no opening or closing; both slices are valid for the whole call,
+    // and `hash` has exactly the length of a SHA-256.
+    let status = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, data, &mut hash) };
+    status.ok().map_err(|why| format!("SHA-256: {why}"))?;
+    Ok(hash.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// Starts the checked installer for the folder this program runs from.
+/// `checked` is only let go once Windows has loaded the file.
+fn launch(path: &Path, checked: File) -> Result<(), String> {
+    let failed = |why: std::io::Error| format!("Failed to launch installer: {why}");
+    let program = std::env::current_exe().map_err(failed)?;
+    let folder = program.parent().unwrap_or(Path::new(""));
+    Command::new(path)
+        .args([OsStr::new("--dir"), folder.as_os_str()])
+        .spawn()
+        .map_err(failed)?;
+    drop(checked);
     Ok(())
-}
-
-/// An installer that was downloaded and is the published one. The file can't be
-/// changed by anybody as long as this exists.
-struct Installer {
-    file: PathBuf,
-    _locked: std::fs::File,
-}
-
-fn download_dir() -> PathBuf {
-    let dir = crate::config::AppConfig::app_data_dir().join("updates");
-    let _ = std::fs::create_dir_all(&dir);
-    dir
-}
-
-/// Installers of earlier updates; one that is still running stays.
-pub fn remove_old_downloads() {
-    for file in std::fs::read_dir(download_dir()).into_iter().flatten().flatten() {
-        if file.file_name().to_string_lossy().starts_with("Rewarp-Setup-") {
-            let _ = std::fs::remove_file(file.path());
-        }
-    }
-}
-
-fn download(info: &ReleaseInfo) -> Result<Installer, String> {
-    let Some(url) = &info.installer_url else {
-        return Err("No installer .exe found on release".to_owned());
-    };
-    if !is_trusted_github_url(url) {
-        return Err("Untrusted installer download URL".to_owned());
-    }
-    let safe_ver: String = info
-        .version
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || ".-_".contains(c) { c } else { '_' })
-        .collect();
-    let file = download_dir().join(format!("Rewarp-Setup-{safe_ver}-{}.exe", std::process::id()));
-    let _ = std::fs::remove_file(&file);
-    let path = file.to_string_lossy();
-    let fetched = curl(180, &[&RETRY[..], &["-o", &path]].concat(), url)
-        .map_err(|e| format!("Installer download failed. {e}").trim_end().to_owned())
-        .and_then(|_| lock_and_verify(&file, info, url));
-    match fetched {
-        Ok(locked) => Ok(Installer { file, _locked: locked }),
-        Err(e) => {
-            let _ = std::fs::remove_file(&file);
-            crate::log::warn("updater", &e);
-            Err(e)
-        }
-    }
-}
-
-fn lock_and_verify(file: &Path, info: &ReleaseInfo, url: &str) -> Result<std::fs::File, String> {
-    const OTHERS_ONLY_READ: u32 = 1;
-    let mut locked = std::fs::OpenOptions::new()
-        .read(true)
-        .share_mode(OTHERS_ONLY_READ)
-        .open(file)
-        .map_err(|e| format!("Downloaded file missing: {e}"))?;
-    let mut data = Vec::new();
-    locked.read_to_end(&mut data).map_err(|e| format!("Downloaded file unreadable: {e}"))?;
-    verify_installer(&data, info, url)?;
-    Ok(locked)
-}
-
-/// For "Install update": the installer does the rest by itself and opens the
-/// new Rewarp.
-pub fn download_and_launch_installer(info: &ReleaseInfo) -> Result<(), String> {
-    if info.installer_url.is_none() {
-        open_url(&info.html_url);
-        return Err("No installer .exe found on release; opened Releases page.".to_owned());
-    }
-    let new = download(info)?;
-    let here = std::env::current_exe().ok().and_then(|me| me.parent().map(Path::to_path_buf)).unwrap_or_default();
-    Command::new(&new.file).arg("--dir").arg(here).spawn().map_err(|e| format!("Failed to launch installer: {e}"))?;
-    Ok(())
-}
-
-pub fn open_url(url: &str) {
-    let url = url.trim();
-    if !url.starts_with("https://") || url.bytes().any(|b| b <= 0x20 || b == 0x7F) {
-        return;
-    }
-    use windows::core::{w, PCWSTR};
-    use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    let target = crate::win_ffi::to_wide_null(url);
-    unsafe {
-        ShellExecuteW(None, w!("open"), PCWSTR(target.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
-    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sha256_is_the_standard_one() {
-        assert_eq!(
-            sha256_hex(b"abc").unwrap(),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-    }
-
-    #[test]
-    fn versions_compare_by_number() {
-        assert!(is_newer_version("v2.10.0", "2.9.1"));
-        assert!(is_newer_version("v2.0.0", "2.0.0-beta"));
-        assert!(!is_newer_version("v2.0.0", "2.0.0"));
-        assert!(!is_newer_version("nonsense", "2.0.0"));
-    }
-
-    #[test]
-    fn a_checksum_only_counts_for_its_own_file() {
-        let (a, b) = ("a".repeat(64), "B".repeat(64));
-        let list = format!("{a}  other.exe\n{b} *Rewarp-Setup-x64.exe\n");
-        assert_eq!(checksum_in_list(&list, INSTALLER_NAME), Some("b".repeat(64)));
-        assert_eq!(checksum_in_list(&list, "missing.exe"), None);
-        assert_eq!(checksum_in_list(&a, INSTALLER_NAME), Some(a.clone()));
-    }
-
-    #[test]
-    fn a_release_gives_the_setup_file_from_github_only() {
-        let at = |host: &str, name: &str| {
-            serde_json::json!({"name": name, "browser_download_url": format!("https://{host}/x/{name}")})
-        };
-        let release = |assets: Vec<Value>| {
-            parse_release(&serde_json::json!({"tag_name": "v3.0.0", "body": "New", "assets": assets})).unwrap()
-        };
-        let good = release(vec![
-            at("github.com", "Rewarp-Portable.exe"),
-            at("github.com", INSTALLER_NAME),
-            at("github.com", "Rewarp-Setup-x64.exe.sha256"),
-        ]);
-        assert_eq!(good.version, "3.0.0");
-        assert!(good.installer_url.unwrap().ends_with(INSTALLER_NAME));
-        assert!(good.checksum_url.unwrap().ends_with(".sha256"));
-        assert_eq!(good.html_url, RELEASES_PAGE_URL);
-        assert!(release(vec![at("github.com.evil.example", INSTALLER_NAME)]).installer_url.is_none());
-    }
-}
+mod tests;

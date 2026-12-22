@@ -1,59 +1,8 @@
-use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
-use std::process::Command;
-use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use windows::core::{PCWSTR, PWSTR};
-use windows::Win32::Foundation::{
-    CloseHandle, BOOL, FALSE, HANDLE, HWND, LPARAM, POINT, RECT, TRUE, WPARAM,
-};
-use windows::Win32::Graphics::Gdi::{
-    CreateBitmap, CreateDIBSection, DeleteObject, GetMonitorInfoW, MonitorFromWindow, BITMAPINFO, HMONITOR,
-    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HDC, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-};
-use windows::Win32::Storage::FileSystem::{
-    GetFileAttributesW, SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN, FILE_FLAGS_AND_ATTRIBUTES,
-    INVALID_FILE_ATTRIBUTES,
-};
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
-    COINIT_APARTMENTTHREADED,
-};
-use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
-};
-use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
-use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
-use windows::Win32::System::Threading::{
-    CreateWaitableTimerExW, SetWaitableTimer, WaitForSingleObject,
-    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS,
-};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VIRTUAL_KEY, GetActiveWindow, GetAsyncKeyState, GetKeyNameTextW, MapVirtualKeyW, VkKeyScanW,
-    MAPVK_VK_TO_VSC, MOD_ALT,
-    MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, VK_ADD, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DECIMAL,
-    VK_DELETE, VK_DIVIDE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F10, VK_F11, VK_F12, VK_F13,
-    VK_F14, VK_F15, VK_F16, VK_F17, VK_F18, VK_F19, VK_F2, VK_F20, VK_F21, VK_F22, VK_F23,
-    VK_F24, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_HOME, VK_INSERT, VK_LEFT,
-    VK_MENU, VK_MULTIPLY, VK_NEXT, VK_NUMLOCK, VK_NUMPAD0, VK_NUMPAD1, VK_NUMPAD2, VK_NUMPAD3,
-    VK_NUMPAD4, VK_NUMPAD5, VK_NUMPAD6, VK_NUMPAD7, VK_NUMPAD8, VK_NUMPAD9, VK_OEM_1, VK_OEM_102,
-    VK_OEM_2, VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_OEM_8, VK_OEM_COMMA,
-    VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_PAUSE, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SCROLL,
-    VK_SHIFT, VK_SNAPSHOT, VK_SPACE, VK_SUBTRACT, VK_TAB, VK_UP,
-};
-use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-use windows::Win32::UI::Shell::{
-    FileOpenDialog, IFileOpenDialog, IShellItem, ILFree, SHCreateItemFromParsingName,
-    SHFileOperationW, SHOpenFolderAndSelectItems,
-    SHParseDisplayName, DROPFILES, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
-    FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FO_DELETE, SHFILEOPSTRUCTW, SIGDN_FILESYSPATH,
-};
-use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, IsIconic, IsZoomed,
-    SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, GWL_STYLE, HWND_NOTOPMOST, HWND_TOP,
-    SET_WINDOW_POS_FLAGS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_SHOWWINDOW, WINDOWPLACEMENT, WS_MAXIMIZE,
-};
+//! Everything Rewarp asks of Windows directly.
+//!
+//! The rest of the program calls `win_ffi::name` and never needs to know which
+//! file a helper lives in. This file holds the small process-wide helpers; the
+//! submodules hold one subject each.
 
 mod clock;
 mod curtain;
@@ -64,6 +13,7 @@ mod instance;
 mod keys;
 mod monitors;
 mod registry;
+mod startup;
 mod timer;
 mod window;
 
@@ -76,211 +26,385 @@ pub use instance::*;
 pub use keys::*;
 pub use monitors::*;
 pub use registry::*;
+pub use startup::{
+    is_start_with_windows_enabled, remove_task_of, run_startup_task, set_start_with_windows,
+    start_task_for, STARTUP_TASK_NAME,
+};
 pub use timer::*;
 pub use window::*;
 
-pub fn to_wide_null(s: &str) -> Vec<u16> {
-    std::ffi::OsStr::new(s)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect()
-}
+// `clock`, `instance` and `monitors` take their names from here with
+// `use super::*`, so some of these imports have no user in this file.
+use std::sync::OnceLock;
+use std::time::{SystemTime, UNIX_EPOCH};
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE, HWND, LPARAM, RECT, TRUE};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromWindow, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+use windows::Win32::System::Threading::WaitForSingleObject;
 
-pub fn verbatim_path(path: &Path) -> std::path::PathBuf {
-    let raw = path.to_string_lossy();
-    if raw.starts_with(r"\\?\") || !path.is_absolute() || raw.len() < 240 {
-        return path.to_path_buf();
-    }
-    if let Some(unc) = raw.strip_prefix(r"\\") {
-        std::path::PathBuf::from(format!(r"\\?\UNC\{unc}"))
-    } else {
-        std::path::PathBuf::from(format!(r"\\?\{raw}"))
-    }
-}
+use std::ffi::{c_void, OsStr, OsString};
+use std::marker::PhantomData;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::{Component, Path, PathBuf, Prefix};
+use windows::Win32::Foundation::FILETIME;
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::LibraryLoader::{
+    SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32,
+};
+use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentThread, GetProcessTimes, SetProcessWorkingSetSize,
+    SetThreadPriority, THREAD_PRIORITY, THREAD_PRIORITY_BELOW_NORMAL,
+};
+use windows::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
 
-pub fn from_wide_slice(slice: &[u16]) -> String {
-    let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
-    String::from_utf16_lossy(&slice[..end])
-}
+/// Paths of this many bytes and more get the long-path prefix. Below the real
+/// limit of 260, so a file name added by Windows (`.tmp` and the like) fits.
+const LONG_PATH_BYTES: usize = 240;
 
+/// Used when Windows does not say how many threads the processor has.
+const FALLBACK_CPU_COUNT: usize = 4;
+
+/// `PROCESS_MEMORY_COUNTERS`, declared here because the `windows` feature that
+/// has it is not enabled.
 #[repr(C)]
-struct ProcessMemoryCounters {
-    cb: u32,
-    page_fault_count: u32,
-    peak_working_set_size: usize,
-    working_set_size: usize,
-    quota_peak_paged_pool_usage: usize,
-    quota_paged_pool_usage: usize,
-    quota_peak_non_paged_pool_usage: usize,
-    quota_non_paged_pool_usage: usize,
-    pagefile_usage: usize,
-    peak_pagefile_usage: usize,
+#[derive(Default)]
+struct MemoryCounters {
+    size: u32,
+    page_faults: u32,
+    peak_working_set: usize,
+    working_set: usize,
+    /// Pool and page file numbers, which nobody here reads.
+    rest: [usize; 6],
+}
+
+/// `SYSTEM_POWER_STATUS`, declared here for the same reason.
+#[repr(C)]
+#[derive(Default)]
+struct PowerStatus {
+    ac_line: u8,
+    battery_flag: u8,
+    battery_percent: u8,
+    system_flag: u8,
+    seconds_left: u32,
+    seconds_full: u32,
 }
 
 #[link(name = "kernel32")]
 extern "system" {
-    fn GetCurrentProcess() -> isize;
-    fn K32GetProcessMemoryInfo(
-        process: isize,
-        ppsmemcounters: *mut ProcessMemoryCounters,
-        cb: u32,
-    ) -> i32;
-    fn SetProcessWorkingSetSize(
-        process: isize,
-        minimum_working_set_size: usize,
-        maximum_working_set_size: usize,
-    ) -> i32;
+    fn K32GetProcessMemoryInfo(process: *mut c_void, out: *mut MemoryCounters, size: u32) -> i32;
+    fn GetSystemPowerStatus(out: *mut PowerStatus) -> i32;
 }
 
+/// COM made ready on this thread, for as long as the value lives.
+///
+/// Shell calls need it, and they run both on threads that already have COM and
+/// on fresh ones. Only an initialisation that worked is undone, so a thread
+/// that was set up differently before is left as it was.
+struct ComApartment {
+    initialised: bool,
+    /// COM belongs to a thread, so this must not move to another one.
+    _this_thread: PhantomData<*const ()>,
+}
+
+impl ComApartment {
+    fn enter() -> Self {
+        // SAFETY: no pointers are passed; a success is balanced in `drop`.
+        let result = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        Self {
+            initialised: result.is_ok(),
+            _this_thread: PhantomData,
+        }
+    }
+}
+
+impl Drop for ComApartment {
+    fn drop(&mut self) {
+        if self.initialised {
+            // SAFETY: undoes the successful call in `enter`, on the same
+            // thread because the type cannot be sent to another.
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+/// Text as Windows wants it: UTF-16 with one closing zero.
+pub fn to_wide_null(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+/// Like [`to_wide_null`], but keeps file names that are not valid Unicode.
+fn os_to_wide_null(s: &OsStr) -> Vec<u16> {
+    s.encode_wide().chain([0]).collect()
+}
+
+/// Text from a buffer Windows filled: up to the first zero, or all of it.
+pub fn from_wide_slice(slice: &[u16]) -> String {
+    let text = slice.split(|&unit| unit == 0).next().unwrap_or_default();
+    String::from_utf16_lossy(text)
+}
+
+/// The path in a form that also works when it is longer than 260 characters.
+///
+/// Short, relative and already prefixed paths come back unchanged.
+pub fn verbatim_path(path: &Path) -> PathBuf {
+    if path.as_os_str().len() < LONG_PATH_BYTES || !path.is_absolute() {
+        return path.to_path_buf();
+    }
+    // After the prefix Windows takes the path literally, so forward slashes and
+    // `..` have to be resolved first. This does not touch the disk.
+    let Ok(clean) = std::path::absolute(path) else {
+        return path.to_path_buf();
+    };
+    let (prefix, skip) = match clean.components().next() {
+        Some(Component::Prefix(p)) => match p.kind() {
+            Prefix::Disk(_) => (r"\\?\", 0),
+            // The two backslashes in front of the server are in the prefix.
+            Prefix::UNC(..) => (r"\\?\UNC\", 2),
+            _ => return path.to_path_buf(),
+        },
+        _ => return path.to_path_buf(),
+    };
+    let wide: Vec<u16> = prefix
+        .encode_utf16()
+        .chain(clean.as_os_str().encode_wide().skip(skip))
+        .collect();
+    OsString::from_wide(&wide).into()
+}
+
+/// Hands memory this process is not using right now back to Windows.
 pub fn trim_working_set() {
-    unsafe {
-        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
-    }
+    // SAFETY: takes only our own process handle and two numbers; the maximum
+    // value for both is the documented request to empty the working set.
+    let _ = unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
 }
 
+/// Memory this process has in RAM, in MiB; 0.0 if Windows does not say.
 pub fn current_process_ram_mb() -> f32 {
-    let mut pmc = ProcessMemoryCounters {
-        cb: std::mem::size_of::<ProcessMemoryCounters>() as u32,
-        page_fault_count: 0,
-        peak_working_set_size: 0,
-        working_set_size: 0,
-        quota_peak_paged_pool_usage: 0,
-        quota_paged_pool_usage: 0,
-        quota_peak_non_paged_pool_usage: 0,
-        quota_non_paged_pool_usage: 0,
-        pagefile_usage: 0,
-        peak_pagefile_usage: 0,
+    let size = std::mem::size_of::<MemoryCounters>() as u32;
+    let mut counters = MemoryCounters {
+        size,
+        ..Default::default()
     };
-    let ok = unsafe {
-        K32GetProcessMemoryInfo(GetCurrentProcess(), &mut pmc, pmc.cb)
-    };
-    if ok != 0 {
-        pmc.working_set_size as f32 / (1024.0 * 1024.0)
-    } else {
-        0.0
+    // SAFETY: the struct has the layout Windows expects, is writable, and its
+    // true size is passed along.
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess().0, &mut counters, size) };
+    if ok == 0 {
+        return 0.0;
     }
+    (counters.working_set as f64 / (1024.0 * 1024.0)) as f32
 }
 
-#[link(name = "dwmapi")]
-extern "system" {
-    fn DwmSetWindowAttribute(
-        hwnd: isize,
-        dwattribute: u32,
-        pvattribute: *const u32,
-        cbattribute: u32,
-    ) -> i32;
-}
-
-/// Long work on this thread gives way to games and to the app itself.
+/// Lets the calling thread give way to others, such as the game's.
 pub fn lower_thread_priority() {
-    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
-    // SAFETY: the pseudo handle of this thread is always valid.
-    unsafe {
-        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-    }
+    set_current_thread_priority(THREAD_PRIORITY_BELOW_NORMAL);
 }
 
-/// The process a window belongs to.
+/// Lasts until the thread ends. Failure only costs speed, so it is ignored.
+fn set_current_thread_priority(priority: THREAD_PRIORITY) {
+    // SAFETY: the pseudo handle of the calling thread is always valid.
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), priority) };
+}
+
+/// The process a window belongs to, or `None` when there is no such window.
 pub fn window_pid(hwnd: isize) -> Option<u32> {
-    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
-    let mut pid = 0_u32;
-    unsafe { GetWindowThreadProcessId(HWND(hwnd as *mut _), Some(&mut pid)) };
+    let mut pid = 0u32;
+    // SAFETY: Windows checks the handle itself, so a stale one is harmless, and
+    // `pid` outlives the call.
+    unsafe { GetWindowThreadProcessId(HWND(hwnd as *mut c_void), Some(&mut pid)) };
     (pid != 0).then_some(pid)
 }
 
-/// Milliseconds since Windows created this process.
+/// Milliseconds since Windows created this process; 0.0 if unknown.
+///
+/// Counts the loading before `main` too, which a clock started in `main`
+/// would miss.
 pub fn process_age_ms() -> f64 {
-    use windows::Win32::Foundation::FILETIME;
-    use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
-    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
-    let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
-    let (mut born, mut a, mut b, mut c) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
-    unsafe {
-        if GetProcessTimes(GetCurrentProcess(), &mut born, &mut a, &mut b, &mut c).is_err() {
-            return 0.0;
-        }
-        ticks(GetSystemTimePreciseAsFileTime()).saturating_sub(ticks(born)) as f64 / 10_000.0
-    }
-}
-
-mod startup;
-pub use startup::{
-    is_start_with_windows_enabled, remove_task_of, run_startup_task, set_start_with_windows, start_task_for, STARTUP_TASK_NAME,
-};
-
-pub fn system_exe(name: &str) -> std::path::PathBuf {
-    let root = std::env::var_os("SystemRoot")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
-    root.join("System32").join(name)
-}
-
-pub fn harden_dll_search_order() {
-    unsafe {
-        let _ = windows::Win32::System::LibraryLoader::SetDefaultDllDirectories(
-            windows::Win32::System::LibraryLoader::LOAD_LIBRARY_SEARCH_SYSTEM32,
-        );
-    }
-}
-
-pub fn enable_per_monitor_dpi_awareness() {
-    #[link(name = "user32")]
-    extern "system" {
-        fn SetProcessDpiAwarenessContext(value: isize) -> BOOL;
-    }
-    const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
-    unsafe {
-        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    }
-}
-
-#[repr(C)]
-struct SystemPowerStatusRaw {
-    ac_line_status: u8,
-    battery_flag: u8,
-    battery_life_percent: u8,
-    system_status_flag: u8,
-    battery_life_time: u32,
-    battery_full_life_time: u32,
-}
-
-#[link(name = "kernel32")]
-extern "system" {
-    fn GetSystemPowerStatus(lp_system_power_status: *mut SystemPowerStatusRaw) -> i32;
-}
-
-pub fn is_on_battery_or_power_saver() -> bool {
-    let mut status = SystemPowerStatusRaw {
-        ac_line_status: 255,
-        battery_flag: 255,
-        battery_life_percent: 255,
-        system_status_flag: 0,
-        battery_life_time: u32::MAX,
-        battery_full_life_time: u32::MAX,
+    let Some(created) = process_creation_ticks() else {
+        return 0.0;
     };
-    let ok = unsafe { GetSystemPowerStatus(&mut status) } != 0;
-    if !ok {
-        return false;
-    }
-    status.ac_line_status == 0 || (status.system_status_flag & 1) != 0
+    let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+        return 0.0;
+    };
+    let now = now.as_nanos() as i128 / 100 + TICKS_1601_TO_1970;
+    (now - i128::from(created)).max(0) as f64 / 10_000.0
 }
 
+/// Steps of 100 ns between the start of Windows' calendar and the Unix one.
+const TICKS_1601_TO_1970: i128 = 11_644_473_600 * 10_000_000;
+
+/// When this process was created, in 100 ns steps since 1601.
+fn process_creation_ticks() -> Option<u64> {
+    let mut times = [FILETIME::default(); 4];
+    let [created, ended, kernel, user] = &mut times;
+    // SAFETY: four separate writable structs that outlive the call.
+    unsafe { GetProcessTimes(GetCurrentProcess(), created, ended, kernel, user) }.ok()?;
+    Some(u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime))
+}
+
+/// Where Windows is installed.
+fn windows_dir() -> PathBuf {
+    std::env::var_os("SystemRoot")
+        .filter(|root| !root.is_empty())
+        .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
+}
+
+/// Full path of a program that comes with Windows.
+///
+/// Starting it by full path means a program of the same name next to ours
+/// cannot take its place. Does not check that the file exists.
+pub fn system_exe(name: &str) -> PathBuf {
+    windows_dir().join("System32").join(name)
+}
+
+/// From now on, loads DLLs named without a path from System32 only.
+///
+/// Otherwise a DLL dropped next to our program, for example in the Downloads
+/// folder, would be loaded and run. Call this before anything else.
+pub fn harden_dll_search_order() {
+    // SAFETY: only sets a flag of this process.
+    let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
+}
+
+/// Makes Windows report real pixels on every screen instead of scaled ones.
+///
+/// Must run before the first window exists.
+pub fn enable_per_monitor_dpi_awareness() {
+    // SAFETY: takes one of Windows' own constants, no memory of ours.
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+}
+
+/// Whether to go easy on power: unplugged, or battery saver is on.
+///
+/// False when Windows can't tell, as on a desktop PC.
+pub fn is_on_battery_or_power_saver() -> bool {
+    let mut status = PowerStatus::default();
+    // SAFETY: the struct has the layout Windows expects and is writable.
+    let ok = unsafe { GetSystemPowerStatus(&mut status) };
+    ok != 0 && should_save_power(&status)
+}
+
+fn should_save_power(status: &PowerStatus) -> bool {
+    status.ac_line == 0 || status.system_flag & 1 != 0
+}
+
+/// Threads this process may run at the same time.
 pub fn logical_cpu_count() -> usize {
-    std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4)
+    std::thread::available_parallelism().map_or(FALLBACK_CPU_COUNT, |count| count.get())
 }
 
-/// Total physical memory in bytes (0 if Windows won't say). Read once.
+/// Built-in memory in bytes, 0 if unknown. It can't change while we run, so
+/// Windows is asked only once.
 pub fn physical_memory_bytes() -> u64 {
-    static TOTAL: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *TOTAL.get_or_init(|| unsafe {
-        use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-        let mut s = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
-        if GlobalMemoryStatusEx(&mut s).is_ok() {
-            s.ullTotalPhys
-        } else {
-            0
+    static TOTAL: OnceLock<u64> = OnceLock::new();
+    *TOTAL.get_or_init(|| {
+        let mut status = MEMORYSTATUSEX {
+            dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: the struct is writable and carries its own size.
+        match unsafe { GlobalMemoryStatusEx(&mut status) } {
+            Ok(()) => status.ullTotalPhys,
+            Err(_) => 0,
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `start` filled up with `x` to exactly `len` bytes.
+    fn padded(start: &str, len: usize) -> String {
+        format!("{start}{}", "x".repeat(len - start.len()))
+    }
+
+    #[test]
+    fn wide_text_both_ways() {
+        assert_eq!(to_wide_null("ab"), [97, 98, 0]);
+        assert_eq!(to_wide_null(""), [0]);
+        assert_eq!(from_wide_slice(&[72, 105, 0, 88]), "Hi");
+        assert_eq!(from_wide_slice(&[72, 105]), "Hi");
+        assert_eq!(from_wide_slice(&[]), "");
+        assert_eq!(from_wide_slice(&[0xD800]), "\u{FFFD}");
+    }
+
+    #[test]
+    fn only_long_absolute_paths_get_the_prefix() {
+        let short = padded(r"C:\", 239);
+        assert_eq!(verbatim_path(Path::new(&short)), Path::new(&short));
+        let long = padded(r"C:\", 240);
+        let expected = format!(r"\\?\{long}");
+        assert_eq!(verbatim_path(Path::new(&long)).to_str(), Some(&*expected));
+        for unchanged in [
+            padded("dir/", 300),
+            padded(r"\\?\C:\", 300),
+            padded(r"\\.\", 300),
+        ] {
+            assert_eq!(
+                verbatim_path(Path::new(&unchanged)).to_str(),
+                Some(&*unchanged)
+            );
+        }
+    }
+
+    #[test]
+    fn long_network_and_forward_slash_paths() {
+        let tail = "x".repeat(240);
+        let cases = [
+            (
+                format!(r"\\server\share\{tail}"),
+                format!(r"\\?\UNC\server\share\{tail}"),
+            ),
+            (
+                format!("//server/share/{tail}"),
+                format!(r"\\?\UNC\server\share\{tail}"),
+            ),
+            (
+                format!("C:/clips/a/../{tail}"),
+                format!(r"\\?\C:\clips\{tail}"),
+            ),
+        ];
+        for (given, expected) in cases {
+            assert_eq!(verbatim_path(Path::new(&given)).to_str(), Some(&*expected));
+        }
+    }
+
+    #[test]
+    fn power_status_is_read_as_documented() {
+        let status = |ac_line, system_flag| PowerStatus {
+            ac_line,
+            system_flag,
+            ..Default::default()
+        };
+        assert!(should_save_power(&status(0, 0)));
+        assert!(should_save_power(&status(1, 1)));
+        assert!(!should_save_power(&status(1, 0)));
+        assert!(!should_save_power(&status(255, 0)));
+        assert_eq!(std::mem::size_of::<PowerStatus>(), 12);
+    }
+
+    #[test]
+    fn numbers_about_this_process_and_pc_are_plausible() {
+        assert!(current_process_ram_mb() > 0.1);
+        assert!(process_age_ms() > 0.0 && process_age_ms() < 3_600_000.0);
+        assert!(physical_memory_bytes() > 256 * 1024 * 1024);
+        assert!(logical_cpu_count() >= 1);
+    }
+
+    #[test]
+    fn no_window_has_no_process() {
+        assert_eq!(window_pid(0), None);
+    }
+
+    #[test]
+    fn system_programs_are_found() {
+        assert!(system_exe("cmd.exe").is_file());
+    }
 }

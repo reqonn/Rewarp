@@ -1,149 +1,438 @@
-//! File and folder names of clips, and what can be read from them.
+//! Names and places: which folder a clip belongs in, what its files are
+//! called, and whether a title was typed by a person or made up by Rewarp.
+//!
+//! Apart from [`ensure_thumbnail`], [`unique_path`] and [`remove_empty_dirs`],
+//! everything here only looks at text and never touches the disk.
 
 use super::*;
 
-/// The folder in the clips folder with their pictures.
+/// Folder for the preview pictures. The leading dot keeps scans out of it.
 pub(super) const PICTURES: &str = ".thumbnails";
 
-/// Whether `path` is `dir` or somewhere in it, whatever the case, the kind of
-/// slash and the "\\?\" of long paths.
-pub(super) fn is_inside(dir: &Path, path: &Path) -> bool {
-    let plain = |p: &Path| {
-        let p = p.to_string_lossy().replace('/', "\\").to_lowercase();
-        let p = match p.strip_prefix(r"\\?\unc\") {
-            Some(share) => format!(r"\\{share}"),
-            None => p.trim_start_matches(r"\\?\").to_owned(),
-        };
-        p.trim_end_matches('\\').to_owned()
+/// Game name of clips that were not recorded in a game.
+const NO_GAME: &str = "Desktop";
+
+/// Most characters of a title that go into a file name, so that the whole
+/// path stays well below what Windows allows.
+const MAX_TITLE_CHARS: usize = 80;
+
+/// How many numbered names are tried before giving up.
+const MAX_NUMBERED: u32 = 9999;
+
+// ---- Paths as text -------------------------------------------------------
+
+/// A path with one kind of slash, no long-path prefix and no slash at the end,
+/// so that two spellings of one place look the same (except for case).
+fn plain_text(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('/', "\\");
+    let text = match text.strip_prefix(r"\\?\") {
+        None => text,
+        Some(rest) => match rest.get(..4) {
+            Some(unc) if unc.eq_ignore_ascii_case(r"UNC\") => format!(r"\\{}", &rest[4..]),
+            _ => rest.to_string(),
+        },
     };
-    plain(path).strip_prefix(&plain(dir)).is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
+    text.trim_end_matches('\\').to_string()
 }
 
-/// The game of a clip in "clips/Game/clip.mp4".
+/// Whether `path` is `dir` itself or somewhere below it, however the two are
+/// written. Neither has to exist.
+pub(super) fn is_inside(dir: &Path, path: &Path) -> bool {
+    let dir = plain_text(dir).to_lowercase();
+    let path = plain_text(path).to_lowercase();
+    // An empty folder name would otherwise contain every network path.
+    !dir.is_empty()
+        && path
+            .strip_prefix(&dir)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
+}
+
+/// The game a clip belongs to, judged by the first folder below the clips
+/// folder. Clips lying loose in the clips folder belong to no game.
 pub(super) fn infer_game_from_path(file: &Path, root: &Path) -> String {
-    let mut inside = file.strip_prefix(root).unwrap_or(Path::new("")).components();
-    match (inside.next(), inside.next()) {
-        (Some(folder), Some(_)) => folder.as_os_str().to_string_lossy().into_owned(),
-        _ => "Desktop".to_owned(),
+    if !is_inside(root, file) {
+        return NO_GAME.to_string();
+    }
+    let (file, root) = (plain_text(file), plain_text(root));
+    let parts = |text: &str| -> Vec<String> {
+        let named = text.split('\\').filter(|part| !part.is_empty());
+        named.map(str::to_string).collect()
+    };
+    let depth = parts(&root).len();
+    match &parts(&file)[depth..] {
+        [folder, _, ..] => folder.clone(),
+        _ => NO_GAME.to_string(),
     }
 }
 
-/// Makes the picture of a clip, unless there is one.
+/// Where a clip belongs on disk: in the folder the user put it in, else in the
+/// folder of its game.
+pub fn folder_dir(clips_root: &Path, collection: Option<&str>, game: &str) -> PathBuf {
+    let parts: Vec<String> = collection
+        .unwrap_or_default()
+        .split('/')
+        .filter(|part| !part.trim().is_empty())
+        .map(sanitize_filename)
+        .collect();
+    if !parts.is_empty() {
+        return clips_root.join(parts.iter().collect::<PathBuf>());
+    }
+    if game.trim().is_empty() {
+        return clips_root.join(NO_GAME);
+    }
+    clips_root.join(sanitize_filename(game))
+}
+
+// ---- Pictures ------------------------------------------------------------
+
+/// 32-bit FNV-1a. Written out here because the result is part of file names
+/// on people's disks and must never change.
+fn fnv1a(bytes: impl Iterator<Item = u8>) -> u32 {
+    bytes.fold(0x811c_9dc5, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    })
+}
+
+/// Where the preview picture of a clip is kept. The hash of the whole path
+/// tells apart clips of the same name in different folders.
+pub fn thumb_path_for(clips_root: &Path, video_path: &Path) -> PathBuf {
+    let stem = video_path.file_stem().and_then(|stem| stem.to_str());
+    let stem = stem.unwrap_or("clip");
+    let whole = video_path.to_string_lossy();
+    let hash = fnv1a(whole.bytes().map(|byte| byte.to_ascii_lowercase()));
+    clips_root
+        .join(PICTURES)
+        .join(format!("{stem}_{hash:08x}_v3.jpg"))
+}
+
+/// Makes the preview picture of a clip unless there is one. Slow, as it
+/// decodes video. A clip without a picture is still a clip, so failures are
+/// silent; callers look whether the file is there.
 pub fn ensure_thumbnail(clip: &Path, picture: &Path, duration_secs: f32) {
     if picture.exists() {
         return;
     }
-    if let Some(folder) = picture.parent() {
-        let _ = fs::create_dir_all(folder);
-        crate::win_ffi::hide_path(folder);
+    if let Some(dir) = picture.parent() {
+        if fs::create_dir_all(dir).is_err() {
+            return;
+        }
+        crate::win_ffi::hide_path(dir);
     }
-    let _ = extract_mp4_thumbnail_jpg(clip, picture, (duration_secs * 0.15).min(0.5));
+    // Slightly in, because the first frame is often black.
+    let seek_secs = (duration_secs * 0.15).clamp(0.0, 0.5);
+    let _ = crate::player::extract_mp4_thumbnail_jpg(clip, picture, seek_secs);
 }
 
-pub fn thumb_path_for(clips_root: &Path, video_path: &Path) -> PathBuf {
-    let stem = video_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("clip");
-    let mut hash: u32 = 0x811c_9dc5;
-    for b in video_path.to_string_lossy().to_ascii_lowercase().as_bytes() {
-        hash ^= *b as u32;
-        hash = hash.wrapping_mul(0x0100_0193);
-    }
-    clips_root
-        .join(PICTURES)
-        .join(format!("{stem}_{hash:08x}_v3.jpg")) // v3: padding rows cropped
-}
+// ---- File names ----------------------------------------------------------
 
-/// `name` without what Windows forbids in file names.
+/// Turns any text into a file or folder name that Windows accepts and keeps
+/// as it is.
 pub fn sanitize_filename(name: &str) -> String {
-    let clean: String =
-        name.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
-    let clean = clean.trim().trim_matches('.');
+    let allowed: String = name
+        .chars()
+        .map(|c| {
+            if c.is_control() || r#"<>:"/\|?*"#.contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    // Dots and spaces go together: Windows drops both from the end, and the
+    // file would then not be found under the name we remember.
+    let clean = allowed.trim_matches(|c: char| c == '.' || c.is_whitespace());
     if clean.is_empty() {
-        return "Rewarp_Clip".to_owned();
+        return "Rewarp_Clip".to_string();
     }
-    // Names of devices, with or without an ending: "CON", "com1.txt".
-    let stem = clean.split('.').next().unwrap_or("").trim().to_ascii_uppercase();
-    let numbered = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"));
-    let device = ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
-        || numbered.is_some_and(|n| n.len() == 1 && ('1'..='9').contains(&n.chars().next().unwrap_or('0')));
-    if device { format!("{clean}_clip") } else { clean.to_owned() }
+    if is_device_name(clean) {
+        return format!("{clean}_clip");
+    }
+    clean.to_string()
 }
 
-/// File name (without extension) for a renamed clip in real-files mode:
-/// the name with spaces as hyphens, then when the clip was taken, e.g.
-/// "Im-the-best_2026-12-19_14-05-33".
-pub fn real_file_stem(title: &str, created_unix: i64) -> String {
-    let words = sanitize_filename(title).split_whitespace().collect::<Vec<_>>().join("-");
-    let words: String = words.chars().take(80).collect();
-    match crate::win_ffi::local_datetime_parts(created_unix) {
-        Some((y, mo, d, h, mi, s)) => format!("{words}_{y:04}-{mo:02}-{d:02}_{h:02}-{mi:02}-{s:02}"),
-        None => format!("{words}_{created_unix}"),
-    }
-}
-
-/// `dir/stem.ext`, or `dir/stem_2.ext`, `_3`… if another file has that name
-/// (`except` is the clip's own current file, which may keep its name).
-pub(super) fn unique_path(dir: &Path, stem: &str, ext: &str, except: &Path) -> PathBuf {
-    let first = dir.join(format!("{stem}.{ext}"));
-    let free = |p: &Path| !p.exists() || p.to_string_lossy().eq_ignore_ascii_case(&except.to_string_lossy());
-    if free(&first) {
-        return first;
-    }
-    (2..10_000)
-        .map(|i| dir.join(format!("{stem}_{i}.{ext}")))
-        .find(|p| free(p))
-        .unwrap_or(first)
-}
-
-/// Where a clip lives on disk in real-files mode: its folder path under the
-/// clips folder, or its game's folder when it is in no folder.
-pub fn folder_dir(clips_root: &Path, collection: Option<&str>, game: &str) -> PathBuf {
-    match collection {
-        Some(path) => path
-            .split('/')
-            .filter(|s| !s.trim().is_empty())
-            .fold(clips_root.to_path_buf(), |acc, seg| acc.join(sanitize_filename(seg))),
-        None => clips_root.join(sanitize_filename(if game.trim().is_empty() { "Desktop" } else { game })),
-    }
-}
-
-/// Removes `dir` and its empty parents, stopping at `clips_root` (never
-/// removed) and at the first folder that still has anything in it.
-pub fn remove_empty_dirs(dir: &Path, clips_root: &Path) {
-    let mut cur = dir.to_path_buf();
-    while cur != clips_root && cur.starts_with(clips_root) {
-        if fs::remove_dir(&cur).is_err() {
-            break;
-        }
-        match cur.parent() {
-            Some(p) => cur = p.to_path_buf(),
-            None => break,
-        }
-    }
-}
-
-/// True for names Rewarp made up ("Valorant Clip", "Desktop Recording
-/// 1797599276_749_2", empty...), shown as "Untitled" until renamed.
-pub fn is_auto_title(title: &str, game: &str) -> bool {
-    let t = title.trim();
-    if t.is_empty() {
+/// Whether Windows would open a device instead of a file of this name. An
+/// extension makes no difference to it.
+fn is_device_name(name: &str) -> bool {
+    let base = name.split('.').next().unwrap_or_default();
+    let base = base.trim_end().to_ascii_uppercase();
+    if ["CON", "PRN", "AUX", "NUL"].contains(&base.as_str()) {
         return true;
     }
-    let prefixes = [format!("{game} Clip"), format!("{game} Recording"), "Desktop Clip".to_owned(), "Desktop Recording".to_owned()];
-    // Named by the file: "Valorant 2026-12-20 14-32-05".
-    let dated = t.strip_prefix(game).unwrap_or(t).trim_start_matches(" Recording").trim_start();
-    let like_a_date = |s: &[u8]| s.iter().zip(b"0000-00-00 00-00-00").all(|(c, want)| if *want == b'0' { c.is_ascii_digit() } else { c == want });
-    let is_date = dated.len() >= 19 && like_a_date(&dated.as_bytes()[..19]);
-    is_date || prefixes.iter().any(|p| {
-        t.strip_prefix(p.as_str())
-            .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit() || c == '_' || c == ' ' || c == '-'))
+    let port = base
+        .strip_prefix("COM")
+        .or_else(|| base.strip_prefix("LPT"));
+    port.is_some_and(|number| matches!(number.as_bytes(), [b'1'..=b'9']))
+}
+
+/// File name, without extension, for a clip the user gave a title. The time
+/// keeps clips of the same title apart and sorts them.
+pub(super) fn real_file_stem(title: &str, created_unix: i64) -> String {
+    let clean = sanitize_filename(title);
+    let words: Vec<&str> = clean.split_whitespace().collect();
+    let name: String = words.join("-").chars().take(MAX_TITLE_CHARS).collect();
+    match crate::win_ffi::local_datetime_parts(created_unix) {
+        Some((year, month, day, hour, minute, second)) => {
+            format!("{name}_{year:04}-{month:02}-{day:02}_{hour:02}-{minute:02}-{second:02}")
+        }
+        None => format!("{name}_{created_unix}"),
+    }
+}
+
+/// A path in `dir` that no other file has, numbered if need be. `except` is
+/// where the clip is now, so that it can keep its own name.
+///
+/// If thousands of names are taken this returns one that is in use; whoever
+/// must not overwrite anything has to check.
+pub(super) fn unique_path(dir: &Path, stem: &str, ext: &str, except: &Path) -> PathBuf {
+    let plain = dir.join(format!("{stem}.{ext}"));
+    if is_free(&plain, except) {
+        return plain;
+    }
+    (2..=MAX_NUMBERED)
+        .map(|number| dir.join(format!("{stem}_{number}.{ext}")))
+        .find(|path| is_free(path, except))
+        .unwrap_or(plain)
+}
+
+fn is_free(path: &Path, except: &Path) -> bool {
+    if path.as_os_str().eq_ignore_ascii_case(except) {
+        return true;
+    }
+    // Does not follow links, so a broken link counts as taken. So does
+    // anything we are not allowed to look at.
+    matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Clears away `dir` and the folders above it that are empty, for instance
+/// after the last clip of a game was moved. Never goes up to the clips folder
+/// or outside it, and never removes a folder with something in it.
+pub fn remove_empty_dirs(dir: &Path, clips_root: &Path) {
+    let goes_up = |part| matches!(part, std::path::Component::ParentDir);
+    if dir.components().any(goes_up) {
+        return; // the text alone does not say where this leads
+    }
+    for folder in dir.ancestors() {
+        let below = is_inside(clips_root, folder) && !is_inside(folder, clips_root);
+        // A link counts as no folder here: removing it would work even when
+        // the place it leads to is full.
+        let real = fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir());
+        // `remove_dir` itself refuses folders that are not empty.
+        if !below || !real || fs::remove_dir(folder).is_err() {
+            return;
+        }
+    }
+}
+
+// ---- Titles and games ----------------------------------------------------
+
+/// Whether Rewarp made this title up, as opposed to the user typing it.
+pub fn is_auto_title(title: &str, game: &str) -> bool {
+    let title = title.trim();
+    title.is_empty() || is_numbered_title(title, game) || is_dated_title(title, game)
+}
+
+/// `Valorant Clip`, `Desktop Recording 1797599276_749` and the like.
+fn is_numbered_title(title: &str, game: &str) -> bool {
+    let is_number = |rest: &str| {
+        rest.chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '_' | '-' | ' '))
+    };
+    [game, NO_GAME].iter().any(|name| {
+        [" Clip", " Recording"].iter().any(|kind| {
+            let rest = title.strip_prefix(name);
+            rest.and_then(|rest| rest.strip_prefix(kind))
+                .is_some_and(is_number)
+        })
     })
 }
 
-/// A clip whose game Rewarp could not tell (imported from another app).
+/// `Valorant 2026-12-20 14-32-05`, with or without the game.
+fn is_dated_title(title: &str, game: &str) -> bool {
+    let after_game = title.strip_prefix(game).unwrap_or(title);
+    // Both, since a game's name may itself begin like a date.
+    [title, after_game].iter().any(|rest| {
+        let rest = rest.strip_prefix(" Recording").unwrap_or(rest);
+        starts_with_date(rest.trim_start_matches(' '))
+    })
+}
+
+/// Whether there are digits wherever `YYYY-MM-DD HH-MM-SS` has them. What
+/// separates them has varied, so that is not looked at.
+fn starts_with_date(text: &str) -> bool {
+    let pattern = "0000-00-00 00-00-00";
+    let mut chars = text.chars();
+    pattern.chars().all(|expected| {
+        chars
+            .next()
+            .is_some_and(|c| expected != '0' || c.is_ascii_digit())
+    })
+}
+
+/// Whether a game name says nothing, so that a better one may replace it.
+/// `Desktop` is an answer, not a gap.
 pub fn is_unknown_game(game: &str) -> bool {
-    let g = game.trim();
-    g.is_empty() || g.eq_ignore_ascii_case("Imported") || g.eq_ignore_ascii_case("Unknown")
+    let game = game.trim();
+    game.is_empty() || game.eq_ignore_ascii_case("imported") || game.eq_ignore_ascii_case("unknown")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_dir::TestDir;
+
+    fn p(text: &str) -> &Path {
+        Path::new(text)
+    }
+
+    #[test]
+    fn inside_whatever_the_spelling() {
+        for (dir, path, expected) in [
+            (r"C:\Clips", "c:/clips/A/b.mp4", true),
+            (r"C:\Clips", r"\\?\C:\Clips\b.mp4", true),
+            (r"C:\Clips\", r"C:\Clips", true),
+            (r"C:\", r"C:\b.mp4", true),
+            (r"C:\Clips", r"C:\Clips2\b.mp4", false),
+            (r"C:\Clips\A", r"C:\Clips", false),
+            (r"\\srv\c", r"\\?\UNC\srv\c\b.mp4", true),
+            (r"\\?\unc\srv\c", r"\\srv\c", true),
+            ("", r"\\srv\c", false),
+        ] {
+            assert_eq!(is_inside(p(dir), p(path)), expected, "{dir} {path}");
+        }
+    }
+
+    #[test]
+    fn game_is_the_first_folder() {
+        for (file, game) in [
+            (r"C:\Clips\Valorant\a.mp4", "Valorant"),
+            (r"\\?\c:\clips\Valorant\Old\a.mp4", "Valorant"),
+            (r"C:\Clips\a.mp4", "Desktop"),
+            (r"C:\Other\Valorant\a.mp4", "Desktop"),
+            (r"C:\Clips", "Desktop"),
+        ] {
+            assert_eq!(
+                infer_game_from_path(p(file), p(r"C:\Clips")),
+                game,
+                "{file}"
+            );
+        }
+    }
+
+    #[test]
+    fn picture_names_stay_the_same() {
+        assert_eq!(
+            thumb_path_for(p(r"C:\Clips"), p(r"C:\Clips\Valorant\Ace.mp4")),
+            p(r"C:\Clips\.thumbnails\Ace_036a66bc_v3.jpg")
+        );
+        let other = thumb_path_for(p("C:/Clips"), p("C:/Clips/a.mkv"));
+        assert!(other.ends_with("a_cd0710e8_v3.jpg"));
+    }
+
+    #[test]
+    fn cleans_file_names() {
+        for (name, expected) in [
+            ("a/b:c", "a_b_c"),
+            ("  ..x.. ", "x"),
+            ("x .", "x"),
+            ("x . . ", "x"),
+            ("", "Rewarp_Clip"),
+            (" ... ", "Rewarp_Clip"),
+            ("???", "___"),
+            ("a\tb", "a_b"),
+            ("con", "con_clip"),
+            ("com1.txt", "com1.txt_clip"),
+            ("COM10", "COM10"),
+            ("COM0", "COM0"),
+            ("console", "console"),
+        ] {
+            assert_eq!(sanitize_filename(name), expected, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn stem_has_title_and_time() {
+        let stem = real_file_stem("I'm the  best", 1_797_599_276);
+        assert!(stem.starts_with("I'm-the-best_20"), "{stem}");
+        assert_eq!(stem.len(), "I'm-the-best_2026-12-19_14-05-33".len());
+        let long = real_file_stem(&"é".repeat(200), 1_797_599_276);
+        assert_eq!(long.chars().filter(|c| *c == 'é').count(), 80);
+        assert!(real_file_stem("a", i64::MAX).starts_with("a_"));
+    }
+
+    #[test]
+    fn numbers_names_that_are_taken() {
+        let dir = TestDir::new("names-unique");
+        let first = dir.join("a.mp4");
+        assert_eq!(unique_path(&dir, "a", "mp4", p("")), first);
+        fs::write(&first, "x").unwrap();
+        assert_eq!(unique_path(&dir, "a", "mp4", p("")), dir.join("a_2.mp4"));
+        fs::write(dir.join("a_2.mp4"), "x").unwrap();
+        assert_eq!(unique_path(&dir, "a", "mp4", p("")), dir.join("a_3.mp4"));
+        assert_eq!(unique_path(&dir, "a", "mp4", &dir.join("A.MP4")), first);
+    }
+
+    #[test]
+    fn finds_the_folder_of_a_clip() {
+        let root = p(r"C:\Clips");
+        for (collection, game, expected) in [
+            (Some("Aces/Best"), "x", r"C:\Clips\Aces\Best"),
+            (Some("Aces/ /../b?"), "x", r"C:\Clips\Aces\Rewarp_Clip\b_"),
+            (None, "Valorant", r"C:\Clips\Valorant"),
+            (None, " ", r"C:\Clips\Desktop"),
+        ] {
+            assert_eq!(folder_dir(root, collection, game), p(expected));
+        }
+    }
+
+    #[test]
+    fn removes_only_empty_folders_below_the_root() {
+        let dir = TestDir::new("names-empty");
+        let root = dir.join("clips");
+        let deep = root.join("keep").join("a").join("b");
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(root.join("keep").join("x.mp4"), "x").unwrap();
+        remove_empty_dirs(&deep, &root);
+        assert!(!root.join("keep").join("a").exists());
+        assert!(root.join("keep").join("x.mp4").exists());
+
+        let outside = dir.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        remove_empty_dirs(&outside, &root);
+        remove_empty_dirs(&root.join("..").join("outside"), &root);
+        assert!(outside.exists());
+
+        fs::remove_file(root.join("keep").join("x.mp4")).unwrap();
+        remove_empty_dirs(&root.join("keep"), &root);
+        assert!(!root.join("keep").exists());
+        assert!(root.exists());
+        remove_empty_dirs(&root, &root);
+        assert!(root.exists());
+    }
+
+    #[test]
+    fn tells_made_up_titles() {
+        for (title, game, expected) in [
+            ("", "Valorant", true),
+            (" Valorant Clip ", "Valorant", true),
+            ("Desktop Recording 1797599276_749_2", "Valorant", true),
+            ("Valorant 2026-12-20 14-32-05", "Valorant", true),
+            ("Valorant Recording 2026-12-20 14-32-05 x", "Valorant", true),
+            ("2026-12-20 14-32-05", "2026", true),
+            ("2026-12-20", "", false),
+            ("Valorant Clip of the year", "Valorant", false),
+            ("valorant clip", "Valorant", false),
+            ("CS2 Clip", "Valorant", false),
+            ("Ace", "Valorant", false),
+        ] {
+            assert_eq!(is_auto_title(title, game), expected, "{title:?}");
+        }
+    }
+
+    #[test]
+    fn tells_unknown_games() {
+        assert!(["", "  ", "IMPORTED", " unknown "]
+            .iter()
+            .all(|g| is_unknown_game(g)));
+        assert!(!is_unknown_game("Desktop"));
+    }
 }

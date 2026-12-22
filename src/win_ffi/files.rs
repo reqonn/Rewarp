@@ -1,166 +1,387 @@
-//! Explorer, the clipboard and the Recycle Bin.
+//! Files as the user meets them in Explorer: show, copy, hide, throw away.
 
-use super::*;
+use super::{find_own_main_hwnd, os_to_wide_null, verbatim_path, windows_dir, ComApartment};
+use std::ffi::OsString;
+use std::io::ErrorKind;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
+use windows::Win32::Storage::FileSystem::{
+    GetFileAttributesW, SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN, FILE_FLAGS_AND_ATTRIBUTES,
+    INVALID_FILE_ATTRIBUTES,
+};
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+};
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+use windows::Win32::UI::Shell::{
+    SHFileOperationW, SHOpenFolderAndSelectItems, SHParseDisplayName, FOF_ALLOWUNDO,
+    FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW,
+};
 
+/// Clipboard format for a list of files.
+const CF_HDROP: u32 = 15;
+
+/// Size of the `DROPFILES` header in front of the file list.
+const DROPFILES_BYTES: u32 = 20;
+
+/// Takes `\\?\` or `\\?\UNC\` off, because the shell does not accept them.
+///
+/// Prefixed paths without a plain form, such as `\\?\Volume{..}`, stay as they
+/// are: cut short they would name something else.
+fn plain_path(path: &Path) -> PathBuf {
+    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let verbatim: Vec<u16> = r"\\?\".encode_utf16().collect();
+    let Some(rest) = wide.strip_prefix(verbatim.as_slice()) else {
+        return path.to_path_buf();
+    };
+    let is = |at: usize, c: u8| rest.get(at).is_some_and(|&u| u == u16::from(c));
+    let is_letter = |at: usize, c: u8| is(at, c) || is(at, c.to_ascii_lowercase());
+    if is_letter(0, b'U') && is_letter(1, b'N') && is_letter(2, b'C') && is(3, b'\\') {
+        let mut network: Vec<u16> = r"\\".encode_utf16().collect();
+        network.extend_from_slice(&rest[4..]);
+        return OsString::from_wide(&network).into();
+    }
+    if is(1, b':') {
+        return OsString::from_wide(rest).into();
+    }
+    path.to_path_buf()
+}
+
+/// The path as the shell wants it: plain, full, with backslashes.
+pub(super) fn shell_path(path: &Path) -> PathBuf {
+    let plain = plain_path(path);
+    std::path::absolute(&plain).unwrap_or(plain)
+}
+
+/// Opens an Explorer window with the file selected, or its folder if the file
+/// is gone. False when there is nothing left to show.
 pub fn reveal_in_explorer(file_path: &str) -> bool {
-    let p = Path::new(file_path);
-    let v_p = verbatim_path(p);
-    let plain = file_path
-        .strip_prefix(r"\\?\UNC\")
-        .map(|s| format!(r"\\{s}"))
-        .or_else(|| file_path.strip_prefix(r"\\?\").map(str::to_owned))
-        .unwrap_or_else(|| file_path.to_owned());
-    if v_p.exists() {
-        let wide = to_wide_null(&plain);
-        let shell_ok = unsafe {
-            let hr_com = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            let mut pidl = std::ptr::null_mut();
-            let mut ok = false;
-            if SHParseDisplayName(PCWSTR(wide.as_ptr()), None, &mut pidl, 0, None).is_ok()
-                && !pidl.is_null()
-            {
-                ok = SHOpenFolderAndSelectItems(pidl, None, 0).is_ok();
-                ILFree(Some(pidl));
-            }
-            if hr_com.is_ok() {
-                CoUninitialize();
-            }
-            ok
-        };
-        if shell_ok {
-            return true;
+    let plain = plain_path(Path::new(file_path));
+    if verbatim_path(&plain).exists() {
+        let full = shell_path(&plain);
+        return select_through_shell(&full) || start_explorer(&select_argument(&full));
+    }
+    match plain.parent() {
+        Some(folder) if verbatim_path(folder).is_dir() => {
+            start_explorer(&quoted(&shell_path(folder)))
         }
-        let arg = format!("/select,\"{plain}\"");
-        Command::new("explorer.exe").raw_arg_compat(&arg).spawn().is_ok()
-    } else if let Some(parent) = p.parent() {
-        let v_parent = verbatim_path(parent);
-        if v_parent.exists() {
-            let plain_parent = Path::new(&plain)
-                .parent()
-                .map(|pp| pp.to_string_lossy().into_owned())
-                .unwrap_or(plain);
-            Command::new("explorer.exe").arg(plain_parent).spawn().is_ok()
-        } else {
-            false
-        }
-    } else {
-        false
+        _ => false,
     }
 }
 
-pub(super) trait CommandRawExt {
-    fn raw_arg_compat(&mut self, raw: &str) -> &mut Self;
-}
+/// An item id list the shell gave us, freed with the value.
+struct ItemIdList(*mut ITEMIDLIST);
 
-impl CommandRawExt for Command {
-    fn raw_arg_compat(&mut self, raw: &str) -> &mut Self {
-        use std::os::windows::process::CommandExt;
-        self.raw_arg(raw)
+impl ItemIdList {
+    fn of(path: &Path) -> Option<Self> {
+        let name = os_to_wide_null(path.as_os_str());
+        // Made first, so that whatever Windows stores is freed on every path.
+        let mut list = Self(std::ptr::null_mut());
+        // SAFETY: `name` ends in a zero and outlives the call, and the result
+        // goes into a valid pointer owned by `list`.
+        unsafe { SHParseDisplayName(PCWSTR(name.as_ptr()), None, &mut list.0, 0, None) }.ok()?;
+        (!list.0.is_null()).then_some(list)
     }
 }
 
+impl Drop for ItemIdList {
+    fn drop(&mut self) {
+        // SAFETY: the shell allocates these with the COM allocator; null is
+        // allowed and we are the only owner.
+        unsafe { CoTaskMemFree(Some(self.0 as *const _)) };
+    }
+}
+
+/// The good way: reuses an Explorer window that already shows the folder.
+fn select_through_shell(path: &Path) -> bool {
+    let _com = ComApartment::enter();
+    let Some(item) = ItemIdList::of(path) else {
+        return false;
+    };
+    // SAFETY: `item` stays alive during the call. Without a child list, the
+    // item itself is what gets selected in its folder.
+    unsafe { SHOpenFolderAndSelectItems(item.0, None, 0) }.is_ok()
+}
+
+fn quoted(path: &Path) -> OsString {
+    let mut text = OsString::from("\"");
+    text.push(path);
+    text.push("\"");
+    text
+}
+
+fn select_argument(path: &Path) -> OsString {
+    let mut text = OsString::from("/select,");
+    text.push(quoted(path));
+    text
+}
+
+/// Starts Explorer with an argument it gets letter for letter. Explorer reads
+/// its command line in its own way and does not know escaped quotes.
+fn start_explorer(argument: &OsString) -> bool {
+    Command::new(windows_dir().join("explorer.exe"))
+        .raw_arg(argument)
+        .spawn()
+        .is_ok()
+}
+
+/// Movable global memory, freed with the value unless it was given away.
+struct GlobalMemory(HGLOBAL);
+
+impl GlobalMemory {
+    fn holding(bytes: &[u8]) -> Option<Self> {
+        // SAFETY: a plain allocation; the value returned owns it.
+        let memory = Self(unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len()) }.ok()?);
+        // SAFETY: the handle is valid and nobody else knows it. The lock gives
+        // at least `bytes.len()` writable bytes until the unlock.
+        unsafe {
+            let target = GlobalLock(memory.0);
+            if target.is_null() {
+                return None;
+            }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), target.cast::<u8>(), bytes.len());
+            // Reports an "error" when the last lock is gone, which is the goal.
+            let _ = GlobalUnlock(memory.0);
+        }
+        Some(memory)
+    }
+
+    /// Hands the memory to the open clipboard, which then owns it.
+    fn give_to_clipboard(self, format: u32, _clipboard: &OpenedClipboard) -> bool {
+        // SAFETY: the clipboard is open (see the argument) and the handle is
+        // valid movable memory that is not locked.
+        let taken = unsafe { SetClipboardData(format, HANDLE(self.0 .0)) }.is_ok();
+        if taken {
+            // Windows frees it from here on.
+            std::mem::forget(self);
+        }
+        taken
+    }
+}
+
+impl Drop for GlobalMemory {
+    fn drop(&mut self) {
+        // SAFETY: we still own the handle, otherwise `drop` would not run.
+        let _ = unsafe { GlobalFree(self.0) };
+    }
+}
+
+/// The clipboard, open for us and closed with the value. Left open, no other
+/// program could use it.
+struct OpenedClipboard;
+
+impl OpenedClipboard {
+    fn open() -> Option<Self> {
+        // An owner window is what Windows asks for before new content is set,
+        // though it also works without one on a background thread.
+        let owner = find_own_main_hwnd().unwrap_or_default();
+        // SAFETY: the owner is a window of this thread or null, both allowed.
+        unsafe { OpenClipboard(owner) }.ok()?;
+        Some(Self)
+    }
+
+    fn clear(&self) -> bool {
+        // SAFETY: the clipboard is open as long as `self` lives.
+        unsafe { EmptyClipboard() }.is_ok()
+    }
+}
+
+impl Drop for OpenedClipboard {
+    fn drop(&mut self) {
+        // SAFETY: closes what `open` opened, on the same thread.
+        let _ = unsafe { CloseClipboard() };
+    }
+}
+
+/// Puts the file on the clipboard, ready to paste in Explorer or Discord.
 pub fn copy_file_to_clipboard(file_path: &str) -> bool {
-    if !Path::new(file_path).exists() {
+    if !verbatim_path(Path::new(file_path)).exists() {
         return false;
     }
-    let mut wide_path = to_wide_null(file_path);
-    wide_path.push(0);
-
-    let header_size = std::mem::size_of::<DROPFILES>();
-    let total_bytes = header_size + wide_path.len() * 2;
-    let df = DROPFILES {
-        pFiles: header_size as u32,
-        pt: POINT { x: 0, y: 0 },
-        fNC: FALSE,
-        fWide: TRUE,
+    // Made before opening, so the old content survives if memory runs out.
+    let Some(memory) = GlobalMemory::holding(&file_drop_bytes(file_path)) else {
+        return false;
     };
-
-    unsafe {
-        if OpenClipboard(HWND::default()).is_err() {
-            return false;
-        }
-        let _ = EmptyClipboard();
-        let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, total_bytes) else {
-            let _ = CloseClipboard();
-            return false;
-        };
-        let ptr = GlobalLock(hmem) as *mut u8;
-        if ptr.is_null() {
-            let _ = windows::Win32::Foundation::GlobalFree(hmem);
-            let _ = CloseClipboard();
-            return false;
-        }
-        std::ptr::copy_nonoverlapping(&df as *const DROPFILES as *const u8, ptr, header_size);
-        std::ptr::copy_nonoverlapping(
-            wide_path.as_ptr() as *const u8,
-            ptr.add(header_size),
-            wide_path.len() * 2,
-        );
-        let _ = GlobalUnlock(hmem);
-        let ok = SetClipboardData(15, HANDLE(hmem.0)).is_ok();
-        if !ok {
-            let _ = windows::Win32::Foundation::GlobalFree(hmem);
-        }
-        let _ = CloseClipboard();
-        ok
-    }
+    let Some(clipboard) = OpenedClipboard::open() else {
+        return false;
+    };
+    clipboard.clear() && memory.give_to_clipboard(CF_HDROP, &clipboard)
 }
 
+/// A `DROPFILES` header and a list with this one file.
+fn file_drop_bytes(file_path: &str) -> Vec<u8> {
+    // Offset of the list, drop point x and y, "point is outside the client
+    // area", "text is UTF-16".
+    let header: [u32; 5] = [DROPFILES_BYTES, 0, 0, 0, 1];
+    // One zero ends the path, the other one the list.
+    let list = file_path.encode_utf16().chain([0, 0]);
+    header
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .chain(list.flat_map(u16::to_le_bytes))
+        .collect()
+}
+
+/// Hides a file or folder from view in Explorer. Only cosmetic, so a failure
+/// is ignored.
 pub fn hide_path(path: &Path) {
-    let vpath = verbatim_path(path);
-    let wide: Vec<u16> = vpath
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    unsafe {
-        let attrs = GetFileAttributesW(PCWSTR(wide.as_ptr()));
-        if attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_HIDDEN.0) == 0 {
-            let _ = SetFileAttributesW(
-                PCWSTR(wide.as_ptr()),
-                FILE_FLAGS_AND_ATTRIBUTES(attrs | FILE_ATTRIBUTE_HIDDEN.0),
-            );
-        }
+    let name = os_to_wide_null(verbatim_path(path).as_os_str());
+    let name = PCWSTR(name.as_ptr());
+    // SAFETY: the name ends in a zero and lives until the end of the function.
+    let current = unsafe { GetFileAttributesW(name) };
+    if current == INVALID_FILE_ATTRIBUTES || current & FILE_ATTRIBUTE_HIDDEN.0 != 0 {
+        return;
+    }
+    let wanted = FILE_FLAGS_AND_ATTRIBUTES(current) | FILE_ATTRIBUTE_HIDDEN;
+    // SAFETY: as above.
+    let _ = unsafe { SetFileAttributesW(name, wanted) };
+}
+
+/// Whether there is nothing at this path.
+///
+/// Names that no file can have count too. That matters: the shell would take
+/// `*` as "all files", and would stop reading at a zero character.
+fn is_missing(path: &Path) -> bool {
+    match verbatim_path(path).symlink_metadata() {
+        Ok(_) => false,
+        Err(error) => matches!(
+            error.kind(),
+            ErrorKind::NotFound | ErrorKind::InvalidFilename | ErrorKind::InvalidInput
+        ),
     }
 }
 
+/// Moves a file or folder to the Recycle Bin without asking anything.
+///
+/// A path that is gone already is fine. On a drive without a Recycle Bin,
+/// Windows deletes for good.
 pub fn move_to_recycle_bin(path: &Path) -> Result<(), String> {
-    if !path.exists() {
+    if is_missing(path) {
         return Ok(());
     }
-    let abs = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map(|cwd| cwd.join(path))
-            .unwrap_or_else(|_| path.to_path_buf())
-    };
-    let raw = abs.to_string_lossy();
-    let unc_fixed;
-    let clean = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
-        unc_fixed = format!(r"\\{rest}");
-        unc_fixed.as_str()
-    } else {
-        raw.strip_prefix(r"\\?\").unwrap_or(&raw)
-    };
-    let wide: Vec<u16> = std::ffi::OsStr::new(clean)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .chain(std::iter::once(0))
-        .collect();
-    let mut op = SHFILEOPSTRUCTW {
-        hwnd: HWND::default(),
+    let (code, aborted) = shell_delete(&shell_path(path));
+    // The shell sometimes reports success and leaves the file, so look.
+    if code == 0 && !aborted && is_missing(path) {
+        return Ok(());
+    }
+    Err(format!(
+        "Failed to move {} to Recycle Bin (rc={code})",
+        path.display()
+    ))
+}
+
+/// Asks the shell to recycle one full path: its return code, and whether
+/// anything was left out.
+fn shell_delete(path: &Path) -> (i32, bool) {
+    let mut from = os_to_wide_null(path.as_os_str());
+    from.push(0); // The list of paths needs its own closing zero.
+    let flags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
+    let mut operation = SHFILEOPSTRUCTW {
         wFunc: FO_DELETE,
-        pFrom: PCWSTR(wide.as_ptr()),
-        pTo: PCWSTR::null(),
-        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI).0 as u16,
-        fAnyOperationsAborted: FALSE,
-        hNameMappings: std::ptr::null_mut(),
-        lpszProgressTitle: PCWSTR::null(),
+        pFrom: PCWSTR(from.as_ptr()),
+        fFlags: flags.0 as u16,
+        ..Default::default()
     };
-    let rc = unsafe { SHFileOperationW(&mut op) };
-    if rc == 0 && !op.fAnyOperationsAborted.as_bool() && !path.exists() {
-        return Ok(());
+    // SAFETY: `from` ends in two zeros and outlives the call; all other
+    // pointers are null, which means "not used".
+    let code = unsafe { SHFileOperationW(&mut operation) };
+    (code, operation.fAnyOperationsAborted.as_bool())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folder of its own for one test, removed afterwards.
+    struct TempFolder(PathBuf);
+
+    impl TempFolder {
+        fn new(name: &str) -> Self {
+            let folder =
+                std::env::temp_dir().join(format!("rewarp-files-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&folder).expect("temp folder");
+            Self(folder)
+        }
     }
-    Err(format!("Failed to move {} to Recycle Bin (rc={rc})", path.display()))
+
+    impl Drop for TempFolder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(verbatim_path(&self.0));
+        }
+    }
+
+    fn attributes(path: &Path) -> u32 {
+        use std::os::windows::fs::MetadataExt;
+        verbatim_path(path)
+            .metadata()
+            .expect("file")
+            .file_attributes()
+    }
+
+    #[test]
+    fn prefixes_are_taken_off_for_the_shell() {
+        let cases = [
+            (r"\\?\C:\clips\a.mp4", r"C:\clips\a.mp4"),
+            (r"\\?\UNC\server\share\a.mp4", r"\\server\share\a.mp4"),
+            (r"C:\clips\a.mp4", r"C:\clips\a.mp4"),
+            (r"\\?\Volume{1}\a.mp4", r"\\?\Volume{1}\a.mp4"),
+        ];
+        for (given, expected) in cases {
+            assert_eq!(plain_path(Path::new(given)).to_str(), Some(expected));
+        }
+        assert_eq!(shell_path(Path::new("C:/a/b")).to_str(), Some(r"C:\a\b"));
+    }
+
+    #[test]
+    fn explorer_gets_unescaped_quotes() {
+        let argument = select_argument(Path::new(r"C:\my clips\a,b.mp4"));
+        assert_eq!(argument.to_str(), Some(r#"/select,"C:\my clips\a,b.mp4""#));
+    }
+
+    #[test]
+    fn nothing_is_opened_for_paths_without_a_folder() {
+        assert!(!reveal_in_explorer(""));
+        assert!(!reveal_in_explorer(r"C:\no such folder rewarp\x\a.mp4"));
+        assert!(!copy_file_to_clipboard(r"C:\no such folder rewarp\a.mp4"));
+    }
+
+    #[test]
+    fn clipboard_data_has_header_and_closing_zeros() {
+        let bytes = file_drop_bytes("C:");
+        assert_eq!(bytes.len(), 20 + 8);
+        assert_eq!(bytes[..4], [20, 0, 0, 0]);
+        assert_eq!(bytes[16..20], [1, 0, 0, 0]);
+        assert_eq!(bytes[20..], [b'C', 0, b':', 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn hiding_keeps_other_attributes_and_handles_long_paths() {
+        let folder = TempFolder::new("hide");
+        let deep = folder.0.join("d".repeat(120)).join("e".repeat(120));
+        std::fs::create_dir_all(verbatim_path(&deep)).expect("deep folder");
+        let file = deep.join("a.txt");
+        std::fs::write(verbatim_path(&file), b"x").expect("file");
+        let before = attributes(&file);
+        hide_path(&file);
+        hide_path(&file);
+        assert_eq!(attributes(&file), before | FILE_ATTRIBUTE_HIDDEN.0);
+        hide_path(&folder.0.join("missing"));
+    }
+
+    #[test]
+    fn recycling_something_missing_is_fine() {
+        let folder = TempFolder::new("bin");
+        std::fs::write(folder.0.join("keep.txt"), b"x").expect("file");
+        assert_eq!(move_to_recycle_bin(&folder.0.join("missing.mp4")), Ok(()));
+        // Must not be read as "everything in the folder".
+        assert_eq!(move_to_recycle_bin(&folder.0.join("*")), Ok(()));
+        assert_eq!(move_to_recycle_bin(&folder.0.join("keep.txt\0")), Ok(()));
+        assert!(folder.0.join("keep.txt").exists());
+    }
 }

@@ -1,238 +1,438 @@
-//! Hotkeys as text ("Ctrl+F8"): reading, showing and catching them.
+//! Hotkeys as text, such as `Ctrl+Shift+F8`: reading, recording and showing.
+//!
+//! The text is stored in the user's settings, so every name that was ever
+//! written there has to stay readable.
 
-use super::*;
+use super::{find_own_main_hwnd, from_wide_slice};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, GetKeyNameTextW, MapVirtualKeyW, VkKeyScanW, MAPVK_VK_TO_VSC, MOD_ALT,
+    MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, VK_CONTROL, VK_ESCAPE, VK_MENU, VK_SHIFT,
+};
+use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
-/// A hotkey as Windows wants it: what is held, and the key.
+/// How "no hotkey" is written.
+const NO_HOTKEY: &str = "None";
+
+/// The plus key of the number pad. Its sign can't be used, `+` separates parts.
+const NUMPAD_ADD: &str = "NumpadAdd";
+
+/// In front of the hexadecimal number of a key without a name.
+const RAW_PREFIX: &str = "VK_0x";
+
+const VK_F1: u32 = 0x70;
+const VK_NUMPAD0: u32 = 0x60;
+
+/// Keys with a name of their own. `F1`, `Numpad0`, `A`, `0` and their like are
+/// worked out instead.
+const NAMED_KEYS: &[(&str, u32)] = &[
+    ("Backspace", 0x08),
+    ("Tab", 0x09),
+    ("Enter", 0x0D),
+    ("Pause", 0x13),
+    ("CapsLock", 0x14),
+    ("Space", 0x20),
+    ("PageUp", 0x21),
+    ("PageDown", 0x22),
+    ("End", 0x23),
+    ("Home", 0x24),
+    ("Left", 0x25),
+    ("Up", 0x26),
+    ("Right", 0x27),
+    ("Down", 0x28),
+    ("PrintScreen", 0x2C),
+    ("Insert", 0x2D),
+    ("Delete", 0x2E),
+    ("Numpad*", 0x6A),
+    (NUMPAD_ADD, 0x6B),
+    ("Numpad-", 0x6D),
+    ("Numpad.", 0x6E),
+    ("Numpad/", 0x6F),
+    ("NumLock", 0x90),
+    ("ScrollLock", 0x91),
+    ("OEM_1", 0xBA),
+    ("OEM_PLUS", 0xBB),
+    ("OEM_COMMA", 0xBC),
+    ("OEM_MINUS", 0xBD),
+    ("OEM_PERIOD", 0xBE),
+    ("OEM_2", 0xBF),
+    ("OEM_3", 0xC0),
+    ("OEM_4", 0xDB),
+    ("OEM_5", 0xDC),
+    ("OEM_6", 0xDD),
+    ("OEM_7", 0xDE),
+    ("OEM_8", 0xDF),
+    ("OEM_102", 0xE2),
+];
+
+/// Other spellings that are understood but never written.
+const ALIASES: &[(&str, u32)] = &[
+    ("Return", 0x0D),
+    ("Del", 0x2E),
+    ("PgUp", 0x21),
+    ("PgDn", 0x22),
+];
+
+/// Keys given by what they type: the name, the character, and the key it is on
+/// with a US keyboard.
+const CHARACTER_KEYS: &[(&str, char, u32)] = &[
+    ("-", '-', 0xBD),
+    ("=", '=', 0xBB),
+    ("Plus", '+', 0xBB),
+    ("[", '[', 0xDB),
+    ("]", ']', 0xDD),
+    ("\\", '\\', 0xDC),
+    (";", ';', 0xBA),
+    ("'", '\'', 0xDE),
+    (",", ',', 0xBC),
+    (".", '.', 0xBE),
+    ("/", '/', 0xBF),
+    ("`", '`', 0xC0),
+];
+
+/// Media keys. Windows' own names for them are long or missing.
+const MEDIA_LABELS: [(u32, &str); 7] = [
+    (0xAD, "Mute"),
+    (0xAE, "Vol-"),
+    (0xAF, "Vol+"),
+    (0xB0, "Next"),
+    (0xB1, "Prev"),
+    (0xB2, "Stop"),
+    (0xB3, "Play/Pause"),
+];
+
+/// The parts of a combo, trimmed and without empty ones.
+///
+/// `Numpad+`, as we show it on screen, falls apart at its own plus sign. A
+/// lone `Numpad` with nothing right after the `+` is therefore put together
+/// again as the plus key.
+fn split_combo(combo: &str) -> Vec<&str> {
+    let raw: Vec<&str> = combo.split('+').map(str::trim).collect();
+    raw.iter()
+        .enumerate()
+        .filter(|(_, part)| !part.is_empty())
+        .map(|(at, &part)| {
+            let plus_follows = raw.get(at + 1).is_some_and(|next| next.is_empty());
+            if plus_follows && part.eq_ignore_ascii_case("Numpad") {
+                NUMPAD_ADD
+            } else {
+                part
+            }
+        })
+        .collect()
+}
+
+/// Modifier bits and virtual key for `RegisterHotKey`, or `None` if the text
+/// is no usable hotkey.
+///
+/// The no-repeat bit is always set, else a held key would save clip after clip.
 pub fn parse_hotkey_combo(combo: &str) -> Option<(u32, u32)> {
-    let mut mods = MOD_NOREPEAT.0;
-    let mut main_vk: Option<u16> = None;
-
-    for part in combo.split('+').map(str::trim).filter(|s| !s.is_empty()) {
-        match part.to_ascii_uppercase().as_str() {
-            "CTRL" | "CONTROL" => mods |= MOD_CONTROL.0,
-            "ALT" => mods |= MOD_ALT.0,
-            "SHIFT" => mods |= MOD_SHIFT.0,
-            other => main_vk = Some(parse_vk(other)?),
+    let mut modifiers = MOD_NOREPEAT;
+    let mut key = None;
+    for part in split_combo(combo) {
+        match part.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => modifiers |= MOD_CONTROL,
+            "alt" => modifiers |= MOD_ALT,
+            "shift" => modifiers |= MOD_SHIFT,
+            _ => key = Some(key_from_name(part)?),
         }
     }
-
-    main_vk.map(|vk| (mods, vk as u32))
+    Some((modifiers.0, key?))
 }
 
-fn vk_from_layout_char(ch: char, fallback: u16) -> u16 {
-    let res = unsafe { VkKeyScanW(ch as u16) };
-    if res != -1 && ((res >> 8) & 0xFF) == 0 {
-        (res as u16) & 0xFF
-    } else {
-        fallback
+/// The virtual key for one name, in any case.
+fn key_from_name(name: &str) -> Option<u32> {
+    if let [letter] = name.as_bytes() {
+        if letter.is_ascii_alphanumeric() {
+            return Some(u32::from(letter.to_ascii_uppercase()));
+        }
     }
+    NAMED_KEYS
+        .iter()
+        .chain(ALIASES)
+        .find(|(known, _)| known.eq_ignore_ascii_case(name))
+        .map(|&(_, vk)| vk)
+        .or_else(|| numbered_key(name, "F", 1..=24, VK_F1))
+        .or_else(|| numbered_key(name, "Numpad", 0..=9, VK_NUMPAD0))
+        .or_else(|| raw_key(name))
+        .or_else(|| character_key(name))
 }
 
-/// Keys with a name, as they are written in a hotkey.
-const NAMED: [(&str, VIRTUAL_KEY); 71] = [
-    ("F1", VK_F1),
-    ("F2", VK_F2),
-    ("F3", VK_F3),
-    ("F4", VK_F4),
-    ("F5", VK_F5),
-    ("F6", VK_F6),
-    ("F7", VK_F7),
-    ("F8", VK_F8),
-    ("F9", VK_F9),
-    ("F10", VK_F10),
-    ("F11", VK_F11),
-    ("F12", VK_F12),
-    ("F13", VK_F13),
-    ("F14", VK_F14),
-    ("F15", VK_F15),
-    ("F16", VK_F16),
-    ("F17", VK_F17),
-    ("F18", VK_F18),
-    ("F19", VK_F19),
-    ("F20", VK_F20),
-    ("F21", VK_F21),
-    ("F22", VK_F22),
-    ("F23", VK_F23),
-    ("F24", VK_F24),
-    ("Space", VK_SPACE),
-    ("Tab", VK_TAB),
-    ("Enter", VK_RETURN),
-    ("Backspace", VK_BACK),
-    ("Insert", VK_INSERT),
-    ("Delete", VK_DELETE),
-    ("Home", VK_HOME),
-    ("End", VK_END),
-    ("PageUp", VK_PRIOR),
-    ("PageDown", VK_NEXT),
-    ("Up", VK_UP),
-    ("Down", VK_DOWN),
-    ("Left", VK_LEFT),
-    ("Right", VK_RIGHT),
-    ("Numpad0", VK_NUMPAD0),
-    ("Numpad1", VK_NUMPAD1),
-    ("Numpad2", VK_NUMPAD2),
-    ("Numpad3", VK_NUMPAD3),
-    ("Numpad4", VK_NUMPAD4),
-    ("Numpad5", VK_NUMPAD5),
-    ("Numpad6", VK_NUMPAD6),
-    ("Numpad7", VK_NUMPAD7),
-    ("Numpad8", VK_NUMPAD8),
-    ("Numpad9", VK_NUMPAD9),
-    ("Numpad*", VK_MULTIPLY),
-    ("NumpadAdd", VK_ADD),
-    ("Numpad-", VK_SUBTRACT),
-    ("Numpad.", VK_DECIMAL),
-    ("Numpad/", VK_DIVIDE),
-    ("PrintScreen", VK_SNAPSHOT),
-    ("Pause", VK_PAUSE),
-    ("ScrollLock", VK_SCROLL),
-    ("CapsLock", VK_CAPITAL),
-    ("NumLock", VK_NUMLOCK),
-    ("OEM_1", VK_OEM_1),
-    ("OEM_PLUS", VK_OEM_PLUS),
-    ("OEM_COMMA", VK_OEM_COMMA),
-    ("OEM_MINUS", VK_OEM_MINUS),
-    ("OEM_PERIOD", VK_OEM_PERIOD),
-    ("OEM_2", VK_OEM_2),
-    ("OEM_3", VK_OEM_3),
-    ("OEM_4", VK_OEM_4),
-    ("OEM_5", VK_OEM_5),
-    ("OEM_6", VK_OEM_6),
-    ("OEM_7", VK_OEM_7),
-    ("OEM_8", VK_OEM_8),
-    ("OEM_102", VK_OEM_102),
-];
-
-/// Other ways to write some of them.
-const ALSO: [(&str, VIRTUAL_KEY); 5] =
-    [("RETURN", VK_RETURN), ("DEL", VK_DELETE), ("PGUP", VK_PRIOR), ("PGDN", VK_NEXT), ("NUMPAD+", VK_ADD)];
-
-/// Keys written as their character. Where that is depends on the keyboard; the
-/// key of a US one otherwise.
-const CHARACTERS: [(&str, char, VIRTUAL_KEY); 12] = [
-    ("-", '-', VK_OEM_MINUS),
-    ("=", '=', VK_OEM_PLUS),
-    ("PLUS", '+', VK_OEM_PLUS),
-    ("[", '[', VK_OEM_4),
-    ("]", ']', VK_OEM_6),
-    ("\\", '\\', VK_OEM_5),
-    (";", ';', VK_OEM_1),
-    ("'", '\'', VK_OEM_7),
-    (",", ',', VK_OEM_COMMA),
-    (".", '.', VK_OEM_PERIOD),
-    ("/", '/', VK_OEM_2),
-    ("`", '`', VK_OEM_3),
-];
-
-/// Keys that can't be a hotkey: Shift, Ctrl, Alt, the Windows keys, and
-/// numbers no real key has.
-fn is_usable(vk: u16) -> bool {
-    !matches!(
-        vk,
-        0..=0x07 | 0x0A..=0x0B | 0x0E..=0x12 | 0x15..=0x1A | 0x1B..=0x1F | 0x3A..=0x40 | 0x5B..=0x5F
-            | 0x88..=0x8F | 0x92..=0x9F | 0xA0..=0xA5 | 0xB8..=0xB9 | 0xC1..=0xDA | 0xE0..=0xE1 | 0xE3..=0xE4 | 0xE6..=u16::MAX
-    )
+/// `name` without `prefix`, whatever its case.
+fn strip_prefix_any_case<'a>(name: &'a str, prefix: &str) -> Option<&'a str> {
+    let start = name.get(..prefix.len())?;
+    start
+        .eq_ignore_ascii_case(prefix)
+        .then(|| &name[prefix.len()..])
 }
 
-fn vk_to_token(vk: u16) -> String {
-    if let Some((name, _)) = NAMED.iter().find(|(_, key)| key.0 == vk) {
-        return (*name).to_owned();
-    }
+/// Keys numbered in a row, such as `F1` to `F24`.
+fn numbered_key(
+    name: &str,
+    prefix: &str,
+    numbers: std::ops::RangeInclusive<u32>,
+    first: u32,
+) -> Option<u32> {
+    let number: u32 = strip_prefix_any_case(name, prefix)?.parse().ok()?;
+    let start = *numbers.start();
+    numbers.contains(&number).then(|| first + number - start)
+}
+
+/// `VK_0x..`, unless the number is a mouse button, a modifier or no key at all.
+fn raw_key(name: &str) -> Option<u32> {
+    let vk = u32::from_str_radix(strip_prefix_any_case(name, RAW_PREFIX)?, 16).ok()?;
+    let refused = matches!(vk, 0x00..=0x07 | 0x10..=0x12 | 0xA0..=0xA5 | 0xFF..);
+    (!refused).then_some(vk)
+}
+
+/// The key that types a character on the user's keyboard.
+fn character_key(name: &str) -> Option<u32> {
+    let &(_, character, us_key) = CHARACTER_KEYS
+        .iter()
+        .find(|(known, ..)| known.eq_ignore_ascii_case(name))?;
+    Some(key_typing(character).unwrap_or(us_key))
+}
+
+/// The key for a character on the current keyboard, if it needs no Shift or
+/// other modifier there.
+fn key_typing(character: char) -> Option<u32> {
+    let unit = u16::try_from(u32::from(character)).ok()?;
+    // SAFETY: takes and returns plain numbers.
+    let [key, shift_state] = unsafe { VkKeyScanW(unit) }.to_le_bytes();
+    // A character that can't be typed gives 0xFF in both.
+    (shift_state == 0).then_some(u32::from(key))
+}
+
+/// How a key is written in the settings. [`key_from_name`] reads it back.
+fn name_of_key(vk: u32) -> String {
     match vk {
         0x30..=0x39 | 0x41..=0x5A => char::from(vk as u8).to_string(),
-        _ => format!("VK_0x{vk:02X}"),
+        VK_NUMPAD0..=0x69 => format!("Numpad{}", vk - VK_NUMPAD0),
+        VK_F1..=0x87 => format!("F{}", vk - VK_F1 + 1),
+        _ => match NAMED_KEYS.iter().find(|&&(_, known)| known == vk) {
+            Some((name, _)) => (*name).to_string(),
+            None => format!("{RAW_PREFIX}{vk:02X}"),
+        },
     }
 }
 
-/// The keys held down right now as a hotkey; "None" for Esc. Nothing while
-/// another program is in front.
+/// Whether a held key can be the main key of a hotkey. Leaves out mouse
+/// buttons, modifiers, Windows keys, Escape and numbers without a key.
+fn is_recordable(vk: u32) -> bool {
+    (0x08..=0xFE).contains(&vk)
+        && !matches!(
+            vk,
+            0x0A..=0x0B
+                | 0x0E..=0x12
+                | 0x15..=0x1F
+                | 0x3A..=0x40
+                | 0x5B..=0x5F
+                | 0x88..=0x8F
+                | 0x92..=0xA5
+                | 0xB8..=0xB9
+                | 0xC1..=0xDA
+                | 0xE0..=0xE1
+                | 0xE3..=0xE4
+                | 0xE6..=0xFE
+        )
+}
+
+/// The hotkey held down right now, while the user sets one.
+///
+/// `Some("None")` means Escape: the user wants no hotkey. `None` means nothing
+/// usable is held, or the keys are meant for another program.
 pub fn poll_pressed_hotkey_combo() -> Option<String> {
-    let front = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
-    if find_own_main_hwnd() != Some(front) {
+    let ours = find_own_main_hwnd()?;
+    // SAFETY: takes nothing and returns a handle that is only compared.
+    if unsafe { GetForegroundWindow() } != ours {
         return None;
     }
-    let down = |vk: u16| unsafe { GetAsyncKeyState(i32::from(vk)) < 0 };
-    let held: Vec<&str> = [("Ctrl", VK_CONTROL), ("Alt", VK_MENU), ("Shift", VK_SHIFT)]
+    combo_of_held_keys(is_key_down)
+}
+
+fn is_key_down(vk: u32) -> bool {
+    // SAFETY: takes and returns plain numbers.
+    let state = unsafe { GetAsyncKeyState(vk as i32) };
+    // The top bit is "down now", which makes the number negative.
+    state < 0
+}
+
+fn combo_of_held_keys(is_down: impl Fn(u32) -> bool) -> Option<String> {
+    let modifiers = [(VK_CONTROL, "Ctrl"), (VK_MENU, "Alt"), (VK_SHIFT, "Shift")];
+    let mut parts: Vec<String> = modifiers
         .iter()
-        .filter(|(_, key)| down(key.0))
-        .map(|(name, _)| *name)
+        .filter(|(vk, _)| is_down(u32::from(vk.0)))
+        .map(|(_, name)| name.to_string())
         .collect();
-    if held.is_empty() && down(VK_ESCAPE.0) {
-        return Some("None".to_owned());
+    if parts.is_empty() && is_down(u32::from(VK_ESCAPE.0)) {
+        return Some(NO_HOTKEY.to_string());
     }
-    let key = (0x08..=0xFE).filter(|vk| is_usable(*vk)).find(|vk| down(*vk)).map(vk_to_token)?;
-    Some([held, vec![&key]].concat().join("+"))
+    let key = (0x08..=0xFE).find(|&vk| is_recordable(vk) && is_down(vk))?;
+    parts.push(name_of_key(key));
+    Some(parts.join("+"))
 }
 
-/// A hotkey as it is shown: keys whose place depends on the keyboard get the
-/// name that is printed on them.
+/// The hotkey as shown on screen, with key names from the user's keyboard.
 pub fn hotkey_display_label(combo: &str) -> String {
-    let parts: Vec<String> = combo.split('+').map(str::trim).filter(|s| !s.is_empty()).map(shown_key).collect();
-    if parts.is_empty() { "None".to_owned() } else { parts.join("+") }
+    let labels: Vec<String> = split_combo(combo).into_iter().map(part_label).collect();
+    if labels.is_empty() {
+        return NO_HOTKEY.to_string();
+    }
+    labels.join("+")
 }
 
-fn shown_key(part: &str) -> String {
-    let upper = part.to_ascii_uppercase();
-    if upper == "NUMPADADD" {
-        return "Numpad+".to_owned();
+fn part_label(part: &str) -> String {
+    if part.eq_ignore_ascii_case(NUMPAD_ADD) {
+        return "Numpad+".to_string();
     }
-    let by_number = upper.starts_with("OEM_") || upper.starts_with("VK_0X");
-    let Some(vk) = parse_vk(&upper).filter(|_| by_number) else { return part.to_owned() };
-    let media = ["Mute", "Vol-", "Vol+", "Next", "Prev", "Stop", "Play/Pause"];
-    match usize::from(vk).checked_sub(0xAD).and_then(|i| media.get(i)) {
-        Some(name) => (*name).to_owned(),
-        None => printed_name(vk).unwrap_or_else(|| part.to_owned()),
+    let is_technical = ["OEM_", RAW_PREFIX]
+        .iter()
+        .any(|prefix| strip_prefix_any_case(part, prefix).is_some());
+    let label = is_technical
+        .then(|| key_from_name(part))
+        .flatten()
+        .and_then(technical_key_label);
+    label.unwrap_or_else(|| part.to_string())
+}
+
+fn technical_key_label(vk: u32) -> Option<String> {
+    match MEDIA_LABELS.iter().find(|&&(known, _)| known == vk) {
+        Some((_, label)) => Some((*label).to_string()),
+        None => keyboard_name(vk),
     }
 }
 
-/// What is printed on a key of the keyboard in use.
-fn printed_name(vk: u16) -> Option<String> {
-    let place = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) } as i32;
-    let extended = i32::from(matches!(vk, 0x21..=0x28 | 0x2D..=0x2E | 0x6F | 0x90 | 0xE2));
-    let mut buf = [0_u16; 32];
-    let len = unsafe { GetKeyNameTextW((place << 16) | (extended << 24), &mut buf) }.max(0) as usize;
-    let name = String::from_utf16_lossy(&buf[..len]);
-    (place != 0 && !name.trim().is_empty()).then_some(name)
-}
-
-/// The key with this name, in capitals.
-fn parse_vk(name: &str) -> Option<u16> {
-    if let Some((_, key)) = NAMED.iter().chain(&ALSO).find(|(n, _)| n.eq_ignore_ascii_case(name)) {
-        return Some(key.0);
+/// What the current keyboard calls a key, if it has a name for it.
+fn keyboard_name(vk: u32) -> Option<String> {
+    // SAFETY: takes and returns plain numbers.
+    let scan_code = unsafe { MapVirtualKeyW(vk, MAPVK_VK_TO_VSC) } & 0xFF;
+    if scan_code == 0 {
+        return None;
     }
-    if let Some((_, ch, us)) = CHARACTERS.iter().find(|(n, ..)| *n == name) {
-        return Some(vk_from_layout_char(*ch, us.0));
-    }
-    if let Some(number) = name.strip_prefix("VK_0X") {
-        return u16::from_str_radix(number, 16).ok().filter(|vk| !matches!(vk, 0..=0x07 | 0xFF..=u16::MAX | 0x10..=0x12 | 0xA0..=0xA5));
-    }
-    match name.as_bytes() {
-        [c] if c.is_ascii_alphanumeric() => Some(u16::from(*c)),
-        _ => None,
-    }
+    // These share their scan code with a key of the number pad or main block.
+    let extended = matches!(vk, 0x21..=0x28 | 0x2D..=0x2E | 0x6F | 0x90 | 0xE2);
+    let key_info = scan_code << 16 | u32::from(extended) << 24;
+    let mut buffer = [0u16; 64];
+    // SAFETY: the buffer is writable, and its length is passed with it.
+    let length = unsafe { GetKeyNameTextW(key_info as i32, &mut buffer) };
+    let text = buffer.get(..usize::try_from(length).ok()?)?;
+    Some(from_wide_slice(text)).filter(|name| !name.trim().is_empty())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const NO_REPEAT: u32 = 0x4000;
+
+    fn key(name: &str) -> Option<u32> {
+        parse_hotkey_combo(name).map(|(_, vk)| vk)
+    }
+
     #[test]
-    fn every_key_is_read_back_as_itself() {
-        for vk in (0x08..=0xFE).filter(|vk| is_usable(*vk)) {
-            let name = vk_to_token(vk);
-            assert_eq!(parse_hotkey_combo(&format!("Ctrl+{name}")).map(|c| c.1), Some(u32::from(vk)), "{name}");
+    fn reads_modifiers_and_key() {
+        assert_eq!(
+            parse_hotkey_combo(" ctrl + Shift+c"),
+            Some((NO_REPEAT | 6, 0x43))
+        );
+        assert_eq!(parse_hotkey_combo("F8"), Some((NO_REPEAT, 0x77)));
+        assert_eq!(
+            parse_hotkey_combo("Control++ALT+a+B"),
+            Some((NO_REPEAT | 3, 0x42))
+        );
+    }
+
+    #[test]
+    fn refuses_what_is_no_hotkey() {
+        let bad = [
+            "Ctrl+Shift",
+            "None",
+            "",
+            "+",
+            "Ctrl+Foo",
+            "Foo+A",
+            "VK_0x10",
+            "VK_0x07",
+            "VK_0xA5",
+            "VK_0xFF",
+            "VK_0x",
+            "VK_0xZZ",
+            "F0",
+            "F25",
+            "Numpad",
+            "Numpad10",
+            "Numpad+A",
+            "é",
+            "VK_é",
+        ];
+        for combo in bad {
+            assert_eq!(parse_hotkey_combo(combo), None, "{combo}");
         }
     }
 
     #[test]
-    fn hotkeys_are_read_and_shown() {
-        let (mods, key) = parse_hotkey_combo(" ctrl + Shift+c").unwrap();
-        assert_eq!((mods & !MOD_NOREPEAT.0, key), (MOD_CONTROL.0 | MOD_SHIFT.0, u32::from(b'C')));
-        assert_eq!(parse_hotkey_combo("Ctrl+Shift"), None, "no key");
-        assert_eq!(parse_hotkey_combo("None"), None);
-        assert_eq!(hotkey_display_label("Ctrl+NumpadAdd"), "Ctrl+Numpad+");
+    fn reads_names_in_any_case() {
+        assert_eq!(key("vk_0Xb3"), Some(0xB3));
+        assert_eq!(key("f24"), Some(0x87));
+        assert_eq!(key("oem_102"), Some(0xE2));
+        assert_eq!(key("RETURN"), Some(0x0D));
+        assert_eq!(key("PgDn"), Some(0x22));
+        assert_eq!(key("numpad9"), Some(0x69));
+    }
+
+    #[test]
+    fn numpad_plus_works_as_shown() {
+        for combo in [
+            "Ctrl+NumpadAdd",
+            "Ctrl+Numpad+",
+            "ctrl + numpad +",
+            "Numpad++Ctrl",
+        ] {
+            assert_eq!(
+                parse_hotkey_combo(combo),
+                Some((NO_REPEAT | 2, 0x6B)),
+                "{combo}"
+            );
+        }
+        assert_eq!(hotkey_display_label("Ctrl+numpadadd"), "Ctrl+Numpad+");
+        assert_eq!(hotkey_display_label("Ctrl+Numpad+"), "Ctrl+Numpad+");
+    }
+
+    #[test]
+    fn characters_always_find_a_key() {
+        // Which key it is depends on the keyboard of the PC.
+        for (name, ..) in CHARACTER_KEYS {
+            assert!(key(name).is_some_and(is_recordable), "{name}");
+        }
+    }
+
+    #[test]
+    fn every_recorded_name_reads_back() {
+        for vk in (0..=0x1FF).filter(|&vk| is_recordable(vk)) {
+            assert_eq!(key(&name_of_key(vk)), Some(vk), "{vk:#x}");
+        }
+    }
+
+    #[test]
+    fn held_keys_become_a_combo() {
+        let held = |keys: &'static [u32]| combo_of_held_keys(|vk| keys.contains(&vk));
+        assert_eq!(held(&[0x77, 0x12, 0x11]).as_deref(), Some("Ctrl+Alt+F8"));
+        assert_eq!(held(&[0x10, 0xB3]).as_deref(), Some("Shift+VK_0xB3"));
+        assert_eq!(held(&[0x42, 0x41]).as_deref(), Some("A"));
+        assert_eq!(held(&[0x1B, 0x41]).as_deref(), Some("None"));
+        assert_eq!(held(&[0x11, 0x1B]), None);
+        assert_eq!(held(&[0x11, 0xA2]), None);
+        assert_eq!(held(&[0x01, 0x5B]), None);
+        assert_eq!(held(&[]), None);
+    }
+
+    #[test]
+    fn labels_for_the_screen() {
         assert_eq!(hotkey_display_label("VK_0xB3"), "Play/Pause");
-        assert_eq!(hotkey_display_label("Alt+F10"), "Alt+F10");
+        assert_eq!(hotkey_display_label(" Alt + F10"), "Alt+F10");
+        assert_eq!(hotkey_display_label("ctrl+c"), "ctrl+c");
         assert_eq!(hotkey_display_label(""), "None");
+        assert_eq!(hotkey_display_label("OEM_99"), "OEM_99");
+        assert_eq!(hotkey_display_label("VK_0x10"), "VK_0x10");
+        assert!(!hotkey_display_label("OEM_1").is_empty());
     }
 }

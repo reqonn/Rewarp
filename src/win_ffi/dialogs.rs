@@ -1,111 +1,180 @@
-//! The windows for choosing a file or folder.
+//! The Windows pickers for files and folders.
 
-use super::*;
+use super::{os_to_wide_null, shell_path, verbatim_path, ComApartment};
+use std::path::{Path, PathBuf};
+use windows::core::{Result, HSTRING, PCWSTR, PWSTR};
+use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
+use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+use windows::Win32::UI::Shell::{
+    FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, FOS_FILEMUSTEXIST,
+    FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+};
 
-/// Shows the shell file/folder picker as a modal child of the calling thread's
-/// active window, so it opens on top of (and blocks) the app instead of
-/// floating free behind it. `initial_dir` is used when it names an existing
-/// folder, or else its nearest existing parent.
-pub(super) fn pick_path_dialog(
-    pick_folder: bool,
-    title_str: &str,
-    // What to show: a name and patterns ("*.mp4;*.mkv").
-    filter: Option<(&str, &str)>,
-    initial_dir: &str,
-) -> Option<String> {
-    unsafe {
-        let init_hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let did_init = init_hr.is_ok();
+/// A line in the picker's list of file types: its name and its patterns.
+type Filter = (&'static str, &'static str);
 
-        let result = (|| -> windows::core::Result<String> {
-            let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL)?;
-            let mut opts = dialog.GetOptions()? | FOS_FORCEFILESYSTEM;
-            if pick_folder {
-                opts |= FOS_PICKFOLDERS;
-            }
-            dialog.SetOptions(opts)?;
-            if let Some((name, patterns)) = filter {
-                let n1 = to_wide_null(name);
-                let p1 = to_wide_null(patterns);
-                let n2 = to_wide_null("All Files (*.*)");
-                let p2 = to_wide_null("*.*");
-                let specs = [
-                    COMDLG_FILTERSPEC {
-                        pszName: PCWSTR(n1.as_ptr()),
-                        pszSpec: PCWSTR(p1.as_ptr()),
-                    },
-                    COMDLG_FILTERSPEC {
-                        pszName: PCWSTR(n2.as_ptr()),
-                        pszSpec: PCWSTR(p2.as_ptr()),
-                    },
-                ];
-                let _ = dialog.SetFileTypes(&specs);
-                let _ = dialog.SetFileTypeIndex(1);
-            }
-            let title = to_wide_null(title_str);
-            dialog.SetTitle(PCWSTR(title.as_ptr()))?;
-            if let Some(dir) = existing_ancestor(initial_dir) {
-                let wide = to_wide_null(&dir.to_string_lossy());
-                if let Ok(folder) =
-                    SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide.as_ptr()), None)
-                {
-                    let _ = dialog.SetFolder(&folder);
-                }
-            }
-            // Owner = this thread's active window (null when there is none, e.g. the tray daemon).
-            dialog.Show(GetActiveWindow())?;
-            let item = dialog.GetResult()?;
-            let pwstr: PWSTR = item.GetDisplayName(SIGDN_FILESYSPATH)?;
-            let path = pwstr.to_string().unwrap_or_default();
-            CoTaskMemFree(Some(pwstr.0 as *const _));
-            Ok(path)
-        })();
+/// Follows every other filter, for files with an unusual ending.
+const ALL_FILES: Filter = ("All Files (*.*)", "*.*");
+const VIDEOS: Filter = ("Videos", "*.mp4;*.mkv;*.mov;*.m4v;*.avi;*.wmv;*.webm");
+const SOUNDS: Filter = (
+    "Music and sounds",
+    "*.mp3;*.wav;*.m4a;*.aac;*.flac;*.wma;*.ogg;*.opus;*.mp4;*.mkv;*.mov",
+);
+const PROGRAMS: Filter = ("Executable Files (*.exe)", "*.exe");
 
-        if did_init {
-            CoUninitialize();
-        }
-        result.ok().filter(|p| !p.is_empty())
-    }
+/// What the user may choose.
+#[derive(Clone, Copy)]
+enum Choice {
+    Folder,
+    File(Option<Filter>),
 }
 
-pub(super) fn existing_ancestor(path: &str) -> Option<&Path> {
-    let path = path.trim();
-    if path.is_empty() {
-        return None;
-    }
-    Path::new(path).ancestors().find(|p| p.is_dir())
-}
-
+/// Asks where clips should be stored.
 pub fn pick_folder_dialog(initial_dir: &str) -> Option<String> {
-    pick_path_dialog(true, "Select Rewarp Clips Folder", None, initial_dir)
+    pick("Select Rewarp Clips Folder", Choice::Folder, initial_dir)
 }
 
-pub fn pick_export_folder_dialog() -> Option<String> {
-    pick_path_dialog(true, "Export Selected Clips To Folder", None, "")
-}
-
+/// Asks where the installer should put Rewarp.
 pub fn pick_install_folder_dialog(initial_dir: &str) -> Option<String> {
-    pick_path_dialog(true, "Select Rewarp Install Folder", None, initial_dir)
+    pick("Select Rewarp Install Folder", Choice::Folder, initial_dir)
 }
 
-pub fn pick_image_file_dialog() -> Option<String> {
-    pick_path_dialog(false, "Choose a picture", None, "")
-}
-
-pub fn pick_video_file_dialog() -> Option<String> {
-    pick_path_dialog(false, "Choose a video", Some(("Videos", "*.mp4;*.mkv;*.mov;*.m4v;*.avi;*.wmv;*.webm")), "")
-}
-
-pub fn pick_sound_file_dialog() -> Option<String> {
-    let kinds = "*.mp3;*.wav;*.m4a;*.aac;*.flac;*.wma;*.ogg;*.opus;*.mp4;*.mkv;*.mov";
-    pick_path_dialog(false, "Choose music or a sound", Some(("Music and sounds", kinds)), "")
-}
-
-/// Picks a Rewarp backup file, starting in `initial_dir`.
+/// Asks for a backup of settings and library to restore.
 pub fn pick_backup_file_dialog(initial_dir: &str) -> Option<String> {
-    pick_path_dialog(false, "Choose a Rewarp backup", None, initial_dir)
+    pick("Choose a Rewarp backup", Choice::File(None), initial_dir)
 }
 
+/// Asks where the selected clips should be copied to.
+pub fn pick_export_folder_dialog() -> Option<String> {
+    pick("Export Selected Clips To Folder", Choice::Folder, "")
+}
+
+/// Asks for a video.
+pub fn pick_video_file_dialog() -> Option<String> {
+    pick("Choose a video", Choice::File(Some(VIDEOS)), "")
+}
+
+/// Asks for music or a sound. Videos are fine too, their sound is used.
+pub fn pick_sound_file_dialog() -> Option<String> {
+    pick("Choose music or a sound", Choice::File(Some(SOUNDS)), "")
+}
+
+/// Asks for the program of a game.
 pub fn pick_exe_file_dialog() -> Option<String> {
-    pick_path_dialog(false, "Select Game Executable (.exe)", Some(("Executable Files (*.exe)", "*.exe")), "")
+    let choice = Choice::File(Some(PROGRAMS));
+    pick("Select Game Executable (.exe)", choice, "")
+}
+
+/// Shows the picker and waits. `None` for cancel and for any failure, since
+/// the caller does the same in both cases: nothing.
+fn pick(title: &str, choice: Choice, initial_dir: &str) -> Option<String> {
+    // Declared here so that COM goes last, after every object made in `show`.
+    let _com = ComApartment::enter();
+    show(title, choice, initial_dir).ok()
+}
+
+fn show(title: &str, choice: Choice, initial_dir: &str) -> Result<String> {
+    // SAFETY: COM is ready on this thread. The strings handed over outlive
+    // their calls, and Windows copies them.
+    unsafe {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        let mut options = dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR;
+        options |= match choice {
+            Choice::Folder => FOS_PICKFOLDERS | FOS_PATHMUSTEXIST,
+            Choice::File(_) => FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST,
+        };
+        dialog.SetOptions(options)?;
+        dialog.SetTitle(&HSTRING::from(title))?;
+        if let Choice::File(Some(filter)) = choice {
+            set_filters(&dialog, [filter, ALL_FILES])?;
+        }
+        if let Some(folder) = start_folder(initial_dir).and_then(|path| shell_item(&path)) {
+            // Only a convenience, the picker is just as good without.
+            let _ = dialog.SetFolder(&folder);
+        }
+        // Null if the thread has no active window, which means "no owner".
+        dialog.Show(GetActiveWindow())?;
+        CoText(dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?).read()
+    }
+}
+
+/// Sets the list of file types, with the first one chosen.
+fn set_filters(dialog: &IFileOpenDialog, filters: [Filter; 2]) -> Result<()> {
+    let texts = filters.map(|(name, pattern)| (HSTRING::from(name), HSTRING::from(pattern)));
+    let specs = texts.each_ref().map(|(name, pattern)| COMDLG_FILTERSPEC {
+        pszName: PCWSTR(name.as_ptr()),
+        pszSpec: PCWSTR(pattern.as_ptr()),
+    });
+    // SAFETY: `specs` points into `texts`; both outlive the calls and the
+    // dialog keeps its own copy.
+    unsafe {
+        dialog.SetFileTypes(&specs)?;
+        dialog.SetFileTypeIndex(1) // Counted from 1.
+    }
+}
+
+/// Text Windows allocated for us, freed with the value.
+struct CoText(PWSTR);
+
+impl CoText {
+    fn read(&self) -> Result<String> {
+        // SAFETY: Windows gave us valid text with a closing zero, and it is not
+        // freed before `self` is dropped.
+        Ok(unsafe { self.0.to_string() }?)
+    }
+}
+
+impl Drop for CoText {
+    fn drop(&mut self) {
+        // SAFETY: the text came from the COM allocator and we are its only
+        // owner.
+        unsafe { CoTaskMemFree(Some(self.0.as_ptr() as *const _)) };
+    }
+}
+
+/// The folder to start in: the given one, else its nearest parent that exists.
+fn start_folder(initial_dir: &str) -> Option<PathBuf> {
+    Path::new(initial_dir.trim())
+        .ancestors()
+        .find(|folder| verbatim_path(folder).is_dir())
+        .map(shell_path)
+}
+
+fn shell_item(path: &Path) -> Option<IShellItem> {
+    let name = os_to_wide_null(path.as_os_str());
+    // SAFETY: the name ends in a zero and outlives the call.
+    unsafe { SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None) }.ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn starts_in_the_nearest_folder_that_exists() {
+        let temp = std::env::temp_dir();
+        let temp = temp.to_str().expect("temp folder").trim_end_matches('\\');
+        assert_eq!(start_folder(&format!("  {temp} ")), Some(temp.into()));
+        let missing = format!(r"{temp}\no such rewarp folder\deeper");
+        assert_eq!(start_folder(&missing), Some(temp.into()));
+        let slashes = temp.replace('\\', "/");
+        assert_eq!(start_folder(&slashes), Some(temp.into()));
+    }
+
+    #[test]
+    fn windows_decides_when_there_is_nothing_to_start_in() {
+        assert_eq!(start_folder(""), None);
+        assert_eq!(start_folder("   "), None);
+        assert_eq!(start_folder("no such rewarp folder"), None);
+    }
+
+    #[test]
+    fn the_shell_accepts_a_start_folder() {
+        let _com = ComApartment::enter();
+        assert!(start_folder(r"C:\")
+            .and_then(|path| shell_item(&path))
+            .is_some());
+    }
 }

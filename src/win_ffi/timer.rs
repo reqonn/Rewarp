@@ -1,70 +1,89 @@
-//! Precise waiting.
+//! Precise waiting, and priority for the threads that need it.
 
-use super::*;
+use super::set_current_thread_priority;
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod, TIMERR_NOERROR};
+use windows::Win32::System::Threading::{
+    CreateWaitableTimerExW, SetWaitableTimer, WaitForSingleObject,
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, THREAD_PRIORITY_ABOVE_NORMAL, TIMER_ALL_ACCESS,
+};
 
-pub struct TimerPeriodGuard;
+/// The resolution asked for, in milliseconds.
+const PERIOD_MS: u32 = 1;
+
+/// No wait is longer than this, so a wrong number can't hang a thread.
+const MAX_WAIT_MS: u32 = 250;
+
+const STEPS_PER_MS: i64 = 10_000;
+
+/// While it exists, Windows' timers tick every millisecond instead of about
+/// every 16. Several at once are fine, Windows counts them.
+pub struct TimerPeriodGuard {
+    /// Whether Windows agreed; only then there is something to undo.
+    active: bool,
+}
 
 impl TimerPeriodGuard {
     pub fn acquire_1ms() -> Self {
-        #[link(name = "winmm")]
-        extern "system" {
-            fn timeBeginPeriod(uPeriod: u32) -> u32;
+        // SAFETY: takes a number only; a success is balanced in `drop`.
+        let result = unsafe { timeBeginPeriod(PERIOD_MS) };
+        Self {
+            active: result == TIMERR_NOERROR,
         }
-        unsafe {
-            let _ = timeBeginPeriod(1);
-        }
-        Self
     }
 }
 
 impl Drop for TimerPeriodGuard {
     fn drop(&mut self) {
-        #[link(name = "winmm")]
-        extern "system" {
-            fn timeEndPeriod(uPeriod: u32) -> u32;
-        }
-        unsafe {
-            let _ = timeEndPeriod(1);
+        if self.active {
+            // SAFETY: undoes the successful call above with the same number.
+            unsafe { timeEndPeriod(PERIOD_MS) };
         }
     }
 }
 
+/// Lets the calling thread run on time while a game keeps the processor busy.
 pub fn boost_current_thread_priority() {
-    use windows::Win32::System::Threading::{
-        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
-    };
-    unsafe {
-        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
-    }
+    set_current_thread_priority(THREAD_PRIORITY_ABOVE_NORMAL);
 }
 
+/// A timer that waits more precisely than `thread::sleep`. For use on the
+/// thread that made it.
 pub struct HighResTimer {
-    pub(super) handle: HANDLE,
+    handle: HANDLE,
 }
 
 impl HighResTimer {
+    /// `None` if Windows has no timer for us; sleep instead then.
     pub fn new() -> Option<Self> {
-        unsafe {
-            let h = CreateWaitableTimerExW(
-                None,
-                PCWSTR::null(),
-                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-                TIMER_ALL_ACCESS.0,
-            )
-            .or_else(|_| CreateWaitableTimerExW(None, PCWSTR::null(), 0, TIMER_ALL_ACCESS.0))
-            .ok()?;
-            Some(Self { handle: h })
-        }
+        // The high resolution kind needs Windows 10 1803.
+        [CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, 0]
+            .into_iter()
+            .find_map(Self::with_flags)
     }
 
+    fn with_flags(flags: u32) -> Option<Self> {
+        // SAFETY: no name and no security settings; the handle goes straight
+        // into the value that closes it.
+        let handle =
+            unsafe { CreateWaitableTimerExW(None, PCWSTR::null(), flags, TIMER_ALL_ACCESS.0) };
+        handle.ok().map(|handle| Self { handle })
+    }
+
+    /// Blocks for this many steps of 100 ns, but never longer than 250 ms.
+    /// Returns at once for 0 or less, or if the timer can't be set.
     pub fn wait_100ns(&self, delta_100ns: i64) {
         if delta_100ns <= 0 {
             return;
         }
-        let due: i64 = -delta_100ns;
+        // Negative means "from now" to Windows.
+        let due = -delta_100ns.min(i64::from(MAX_WAIT_MS) * STEPS_PER_MS);
+        // SAFETY: the handle is ours and open, and `due` outlives the call.
+        // There is no callback.
         unsafe {
             if SetWaitableTimer(self.handle, &due, 0, None, None, false).is_ok() {
-                let _ = WaitForSingleObject(self.handle, 250);
+                WaitForSingleObject(self.handle, MAX_WAIT_MS);
             }
         }
     }
@@ -72,8 +91,43 @@ impl HighResTimer {
 
 impl Drop for HighResTimer {
     fn drop(&mut self) {
-        unsafe {
-            let _ = CloseHandle(self.handle);
-        }
+        // SAFETY: we are the only owner, and nothing uses the handle after this.
+        let _ = unsafe { CloseHandle(self.handle) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn time_of(timer: &HighResTimer, steps: i64) -> Duration {
+        let start = Instant::now();
+        timer.wait_100ns(steps);
+        start.elapsed()
+    }
+
+    #[test]
+    fn waits_as_long_as_asked() {
+        let _period = TimerPeriodGuard::acquire_1ms();
+        let timer = HighResTimer::new().expect("timer");
+        assert!(time_of(&timer, 50_000) >= Duration::from_micros(4_500));
+        assert!(time_of(&timer, 50_000) >= Duration::from_micros(4_500));
+    }
+
+    #[test]
+    fn returns_at_once_for_nothing_to_wait() {
+        let timer = HighResTimer::new().expect("timer");
+        // Generous limits, since the PC may be busy with other work.
+        assert!(time_of(&timer, -1) < Duration::from_millis(50));
+        assert!(time_of(&timer, 0) < Duration::from_millis(50));
+        assert!(time_of(&timer, i64::MIN) < Duration::from_millis(50));
+    }
+
+    #[test]
+    fn a_huge_wait_is_cut_short() {
+        let timer = HighResTimer::new().expect("timer");
+        let took = time_of(&timer, i64::MAX);
+        assert!(took >= Duration::from_millis(200) && took < Duration::from_secs(5));
     }
 }

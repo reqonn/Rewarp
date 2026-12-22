@@ -7,7 +7,7 @@ use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificL
 /// A unix time as local (year, month, day, hour, minute, second).
 pub fn local_datetime_parts(unix: i64) -> Option<(u16, u16, u16, u16, u16, u16)> {
     // Windows counts 100 ns steps since 1601.
-    let ticks = (unix.max(0) as u64 + 11_644_473_600) * 10_000_000;
+    let ticks = (unix.max(0) as u64 + 11_644_473_600).checked_mul(10_000_000)?;
     let file_time = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
     let (mut utc, mut t) = (SYSTEMTIME::default(), SYSTEMTIME::default());
     unsafe {
@@ -56,5 +56,6 @@ mod tests {
         let shown = format_local_datetime(1_700_000_000);
         assert!(shown.starts_with("14 Nov 2023, ") || shown.starts_with("15 Nov 2023, "), "{shown}");
         assert_eq!(local_datetime_parts(1_700_000_000).map(|t| t.5), Some(20));
+        assert_eq!(local_datetime_parts(i64::MAX), None);
     }
 }
