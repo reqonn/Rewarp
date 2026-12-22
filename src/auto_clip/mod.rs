@@ -11,8 +11,10 @@ pub mod gsi;
 pub mod gsi_files;
 pub mod league;
 pub mod live_client;
+pub mod matches;
+pub mod montage;
 
-use crate::config::AutoClipMoments;
+use crate::config::AutoMoments;
 
 /// A game that can tell us about kills.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,7 +41,7 @@ impl AutoGame {
 }
 
 /// Something worth a clip.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Highlight {
     Death,
     Kill,
@@ -52,7 +54,7 @@ pub enum Highlight {
 impl Highlight {
     /// Higher is better: a clip with several highlights is named after the
     /// best one.
-    fn rank(self) -> u8 {
+    pub(crate) fn rank(self) -> u8 {
         match self {
             Self::Death => 0,
             Self::Kill => 1,
@@ -61,6 +63,25 @@ impl Highlight {
             Self::Multi(n) => 1 + n.max(2),
             Self::Ace => 6,
         }
+    }
+
+    /// How it is written down beside a clip. Never change one: files have it.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Death => "death",
+            Self::Kill => "kill",
+            Self::RoundWin => "round",
+            Self::Multi(..=2) => "multi2",
+            Self::Multi(3) => "multi3",
+            Self::Multi(4) => "multi4",
+            Self::Multi(5..) => "multi5",
+            Self::Ace => "ace",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        let all = [Self::Death, Self::Kill, Self::RoundWin, Self::Ace];
+        all.into_iter().chain((2..=5).map(Self::Multi)).find(|what| what.id() == id)
     }
 
     /// The clip's name, in English (the key for the translations).
@@ -77,13 +98,19 @@ impl Highlight {
         }
     }
 
+    /// A kill of any kind.
+    pub fn is_kill(self) -> bool {
+        !matches!(self, Self::Death | Self::RoundWin)
+    }
+
     /// Whether the settings ask for a clip of this.
-    pub fn wanted(self, moments: AutoClipMoments, deaths: bool) -> bool {
+    pub fn wanted(self, moments: &AutoMoments) -> bool {
         match self {
-            Self::Death => deaths,
-            Self::Ace | Self::Multi(5..) => true,
-            Self::Multi(_) => moments != AutoClipMoments::Aces,
-            Self::Kill | Self::RoundWin => moments == AutoClipMoments::Everything,
+            Self::Death => moments.deaths,
+            Self::Ace | Self::Multi(5..) => moments.aces,
+            Self::Multi(_) => moments.multikills,
+            Self::Kill => moments.kills,
+            Self::RoundWin => moments.rounds,
         }
     }
 }
@@ -184,16 +211,27 @@ mod tests {
 
     #[test]
     fn settings_pick_the_moments() {
-        use AutoClipMoments as M;
-        assert!(Highlight::Kill.wanted(M::Everything, false));
-        assert!(!Highlight::Kill.wanted(M::Multikills, false));
-        assert!(Highlight::Multi(2).wanted(M::Multikills, false));
-        assert!(!Highlight::Multi(4).wanted(M::Aces, false));
-        assert!(Highlight::Multi(5).wanted(M::Aces, false));
-        assert!(Highlight::Ace.wanted(M::Aces, false));
-        assert!(!Highlight::Death.wanted(M::Everything, false));
-        assert!(Highlight::Death.wanted(M::Aces, true));
-        assert!(!Highlight::RoundWin.wanted(M::Multikills, false));
+        let none = AutoMoments { kills: false, multikills: false, aces: false, rounds: false, deaths: false };
+        let only_multikills = AutoMoments { multikills: true, ..none.clone() };
+        let chosen = |moments: &AutoMoments| -> Vec<Highlight> {
+            let all = [Highlight::Death, Highlight::Kill, Highlight::RoundWin, Highlight::Ace];
+            let all = all.into_iter().chain((2..=5).map(Highlight::Multi));
+            all.filter(|what| what.wanted(moments)).collect()
+        };
+        assert!(chosen(&none).is_empty());
+        assert_eq!(chosen(&only_multikills), [2, 3, 4].map(Highlight::Multi));
+        let aces = AutoMoments { aces: true, ..none };
+        assert_eq!(chosen(&aces), [Highlight::Ace, Highlight::Multi(5)]);
+        assert!(!Highlight::Death.wanted(&AutoMoments::default()));
+    }
+
+    #[test]
+    fn every_moment_is_found_by_its_id() {
+        let all = [Highlight::Death, Highlight::Kill, Highlight::RoundWin, Highlight::Ace];
+        for what in all.into_iter().chain((2..=5).map(Highlight::Multi)) {
+            assert_eq!(Highlight::from_id(what.id()), Some(what));
+        }
+        assert_eq!(Highlight::from_id(""), None);
     }
 
     #[test]

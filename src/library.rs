@@ -5,6 +5,7 @@
 mod disk;
 mod files;
 mod import;
+mod marks;
 mod names;
 mod sync;
 #[cfg(test)]
@@ -13,6 +14,7 @@ mod trash;
 
 pub use disk::*;
 pub use import::*;
+pub use marks::Mark;
 pub use names::*;
 
 // Some of these are here for the submodules, which import all of this file.
@@ -110,9 +112,8 @@ pub struct ClipRecord {
     pub favorite: bool,
     /// Folder the user put the clip in, nested ones as `A/B`.
     pub collection: Option<String>,
-    /// Milliseconds from the start.
     #[serde(rename = "bookmarks_ms", default)]
-    pub marks_ms: Vec<u32>,
+    pub marks: Vec<Mark>,
 }
 
 impl ClipRecord {
@@ -324,11 +325,10 @@ impl ClipLibrary {
     }
 
     /// Replaces all bookmarks of a clip.
-    pub fn set_bookmarks(&self, id: i64, marks_ms: &[u32]) -> Result<(), String> {
-        let marks: Vec<String> = marks_ms.iter().map(u32::to_string).collect();
+    pub fn set_bookmarks(&self, id: i64, marks: &[Mark]) -> Result<(), String> {
         self.change(
             "UPDATE clips SET bookmarks = ?2 WHERE id = ?1",
-            params![id, marks.join(",")],
+            params![id, marks::to_text(marks)],
         )
     }
 }
@@ -424,7 +424,7 @@ fn read_clip(row: &Row) -> rusqlite::Result<ClipRecord> {
         secs: row.get(5)?,
         bytes: u64::try_from(row.get::<_, i64>(10)?).unwrap_or(0),
         made_at: row.get(11)?,
-        marks_ms: parse_bookmarks(&bookmarks.unwrap_or_default()),
+        marks: marks::from_text(&bookmarks.unwrap_or_default()),
         id: row.get(0)?,
         title: row.get(3)?,
         game: row.get(4)?,
@@ -435,12 +435,6 @@ fn read_clip(row: &Row) -> rusqlite::Result<ClipRecord> {
         favorite: row.get(12)?,
         collection: row.get(13)?,
     })
-}
-
-/// Reads `1200,8400`, skipping whatever is not a number.
-fn parse_bookmarks(text: &str) -> Vec<u32> {
-    let marks = text.split(',').map(str::trim);
-    marks.filter_map(|mark| mark.parse().ok()).collect()
 }
 
 /// SQLite stores "not a number" as null, which the column refuses.

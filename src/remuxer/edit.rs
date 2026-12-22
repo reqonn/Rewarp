@@ -15,6 +15,7 @@ use super::mp4_parse::{
     present_samples, probe_mp4_metadata, read_movie, seconds, start_times, Mp4Metadata,
 };
 use super::pcm::FRAME_BYTES;
+use crate::library::Mark;
 use super::{is_mix_track_name, MuxedSample, TempFile, WRITE_BUFFER};
 
 const SHORTEST_CLIP: f64 = 0.25;
@@ -152,20 +153,20 @@ pub fn kept_secs(start: f32, end: f32, cuts: &[(f32, f32)]) -> f32 {
 }
 
 /// Where the marks are in the new clip. Marks outside the kept pieces vanish.
-pub fn kept_bookmarks(kept: &[(f32, f32)], marks_ms: &[u32]) -> Vec<u32> {
-    let place = |mark: &u32| {
-        let secs = f64::from(*mark) / 1000.0;
+pub fn kept_bookmarks(kept: &[(f32, f32)], marks: &[Mark]) -> Vec<Mark> {
+    let place = |mark: &Mark| {
+        let secs = mark.secs();
         let mut before = 0.0;
         for &(from, to) in kept {
             let (from, to) = (f64::from(from), f64::from(to));
             if (from..to).contains(&secs) {
-                return Some(((before + secs - from) * 1000.0).round() as u32);
+                return Some(Mark { ms: ((before + secs - from) * 1000.0).round() as u32, ..*mark });
             }
             before += to - from;
         }
         None
     };
-    marks_ms.iter().filter_map(place).collect()
+    marks.iter().filter_map(place).collect()
 }
 
 /// The frames of each piece, as index ranges. A piece begins with a key frame, since later
@@ -368,8 +369,8 @@ mod unit {
     fn kept_length_and_bookmarks() {
         assert_eq!(kept_secs(0.0, 10.0, &[(2.0, 5.0)]), 7.0);
         assert_eq!(kept_secs(0.0, 10.0, &[(0.0, 10.0)]), 0.0);
-        let marks = [1000, 5000, 12_000, 15_000, 29_000];
-        assert_eq!(kept_bookmarks(&[(2.0, 10.0), (14.0, 20.0)], &marks), [3000, 9000]);
+        let marks = [1000, 5000, 12_000, 15_000, 29_000].map(Mark::plain);
+        assert_eq!(kept_bookmarks(&[(2.0, 10.0), (14.0, 20.0)], &marks), [3000, 9000].map(Mark::plain));
     }
 
     fn samples(count: usize, ticks: u32, key_every: usize) -> Vec<MuxedSample> {

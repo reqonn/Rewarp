@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use rewarp::library::ClipRecord;
+use rewarp::library::{ClipRecord, Mark};
 use rewarp::player::AudioTrackInfo;
 
 use super::RewarpUiState;
@@ -111,14 +111,9 @@ impl RewarpUiState {
         }
     }
 
-    /// In seconds.
-    pub fn open_clip_bookmarks(&self) -> Vec<f32> {
+    /// The marked places of the clip that is open.
+    pub fn open_clip_marks(&self) -> &[Mark] {
         let clip = self.viewer.clip.and_then(|id| self.any_clip(id));
-        clip.map_or_else(Vec::new, |clip| {
-            clip.marks_ms
-                .iter()
-                .map(|&ms| ms as f32 / 1000.0)
-                .collect()
-        })
+        clip.map_or(&[], |clip| &clip.marks)
     }
 }

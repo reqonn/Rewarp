@@ -18,7 +18,7 @@ pub(in crate::ui) fn clip(id: i64) -> ClipRecord {
         bytes: 43_725_619,
         picture: String::new(),
         made_at: 1_700_000_000 - id,
-        marks_ms: Vec::new(),
+        marks: Vec::new(),
         id,
         title: format!("Ace {id}"),
         game: "Valorant".into(),

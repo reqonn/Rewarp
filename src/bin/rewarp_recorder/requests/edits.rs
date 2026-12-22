@@ -44,7 +44,7 @@ pub(super) fn trim(core: &Core, edit: &TrimEdit) -> Answer {
         }
         e
     })?;
-    let marks = kept_bookmarks(&kept, &source.marks_ms);
+    let marks = kept_bookmarks(&kept, &source.marks);
 
     if edit.overwrite {
         if to != from {

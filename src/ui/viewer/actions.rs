@@ -11,6 +11,7 @@ pub(super) enum Action {
     Delete,
     Open(i64),
     Edit,
+    Montage,
     Save { overwrite: bool },
     Restore,
 }
@@ -26,6 +27,7 @@ impl Action {
                 request_open(state, f, id);
             }
             Action::Edit => crate::ui::editor::open(f.ctx, state, f.clip),
+            Action::Montage => crate::ui::editor::start_montage(f.ctx, state, vec![f.clip.clone()]),
             Action::Save { overwrite } => action_row::save_edits(state, f, l, overwrite),
             Action::Restore => crate::ui::clean::trash::restore(f.ctx, state, f.clip.id, f.now_secs),
         }

@@ -82,6 +82,29 @@ pub(super) fn toggle_recording(core: &Core) -> Result<String, String> {
     Ok(format!("Recording starts in {secs}s"))
 }
 
+/// Starts a recording without a countdown, unless one runs already.
+pub(super) fn start_recording(core: &Core) -> Result<String, String> {
+    {
+        let mut c = hold(core);
+        if c.shutting_down {
+            return Err(CLOSING.into());
+        }
+        if c.is_recording() || c.phase != Phase::Idle {
+            return Err("Something is being recorded already".into());
+        }
+        c.phase = Phase::Starting;
+    }
+    start_claimed(core)
+}
+
+/// Stops the recording that runs and saves it.
+pub(super) fn stop_recording(core: &Core) {
+    let spooler = stop_recording_locked(&mut hold(core));
+    if spooler.is_some() {
+        finish_recording(core, spooler);
+    }
+}
+
 fn failed_to_start(e: &dyn Display) -> String {
     format!("Recording failed to start: {e}")
 }
@@ -366,6 +389,19 @@ mod tests {
         toggle_recording(&core.arc()).unwrap();
         assert!(core.hold().records_desktop());
         core.wait_for_saves();
+    }
+
+    #[test]
+    fn a_match_is_recorded_without_a_countdown() {
+        let core = TestCore::new();
+        core.hold().active_game = Some("Quake".into());
+        core.hold().config.replay.countdown_secs = 3;
+        assert_eq!(start_recording(&core.arc()).unwrap(), "Recording started (Quake)");
+        assert!(core.hold().is_recording());
+        assert!(start_recording(&core.arc()).is_err());
+        stop_recording(&core.arc());
+        assert!(!core.hold().is_recording());
+        stop_recording(&core.arc());
     }
 
     #[test]

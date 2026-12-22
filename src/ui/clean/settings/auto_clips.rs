@@ -1,7 +1,7 @@
 //! Automatic clips: on the Clips page, below the instant replay.
 
 use egui::Ui;
-use rewarp::config::AutoClipMoments;
+use rewarp::config::{AutoClipSettings, AutoKeep};
 use rewarp::ui_kit::theme::color;
 use rewarp::ui_kit::Toggle;
 
@@ -11,43 +11,75 @@ use super::recording::DD_W;
 use crate::state::RewarpUiState;
 use crate::ui::tr_ui;
 
+/// A switch: its name, what it does, and the setting behind it.
+type Switch = (&'static str, &'static str, fn(&mut AutoClipSettings) -> &mut bool);
+
+const ON: Switch = (
+    "Clip kills by themselves",
+    "Saves your kills without a key press, going by what the game reports.",
+    |auto| &mut auto.on,
+);
+
+const GAMES: [Switch; 3] = [
+    ("League of Legends", "Uses the match data the game shares on your PC.", |auto| &mut auto.league),
+    ("Counter-Strike 2", "Adds a small file to the game; restart it once.", |auto| &mut auto.cs2),
+    ("Dota 2", "Adds a small file to the game; restart it once.", |auto| &mut auto.dota2),
+];
+
+const MOMENTS: [Switch; 5] = [
+    ("Kills", "Every single one.", |auto| &mut auto.moments.kills),
+    ("Multikills", "Two to four in a row.", |auto| &mut auto.moments.multikills),
+    ("Aces and pentas", "The whole enemy team, or five in a row.", |auto| &mut auto.moments.aces),
+    ("Rounds won", "Only in games with rounds.", |auto| &mut auto.moments.rounds),
+    ("Deaths", "The moment you die.", |auto| &mut auto.moments.deaths),
+];
+
 pub(super) fn auto_clips(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "Automatic clips", |ui| {
-        let switch = |ui: &mut Ui, state: &mut RewarpUiState, on: fn(&mut rewarp::config::AppConfig) -> &mut bool| {
-            if ui.add(Toggle::new(on(&mut state.snapshot.config), color::ACCENT_DEFAULT)).changed() {
-                commit(state, now);
-            }
-        };
-        row(ui, "Clip kills by themselves", tr_ui("Saves a clip when you get a kill, no key needed."), |ui| {
-            switch(ui, state, |c| &mut c.games.auto.on);
-        });
+        switch(ui, state, now, ON);
         if !state.snapshot.config.games.auto.on {
             return;
         }
         divider(ui);
-        row(ui, "League of Legends", tr_ui("Uses the match data the game shares on your PC."), |ui| {
-            switch(ui, state, |c| &mut c.games.auto.league);
-        });
-        divider(ui);
-        row(ui, "Counter-Strike 2", tr_ui("Adds a small file to the game; restart it once."), |ui| {
-            switch(ui, state, |c| &mut c.games.auto.cs2);
-        });
-        divider(ui);
-        row(ui, "Dota 2", tr_ui("Adds a small file to the game; restart it once."), |ui| {
-            switch(ui, state, |c| &mut c.games.auto.dota2);
-        });
-        divider(ui);
-        row(ui, "What to clip", tr_ui("Every kill also saves rounds you win."), |ui| {
-            let options = AutoClipMoments::ALL.map(|m| (m, m.label()));
-            let current = state.snapshot.config.games.auto.moments;
-            if let Some(m) = kit::choice(ui, "auto_clip_moments", current, &options, DD_W) {
-                state.snapshot.config.games.auto.moments = m;
-                commit(state, now);
+        what_to_save(ui, state, now);
+        for game in GAMES {
+            divider(ui);
+            switch(ui, state, now, game);
+        }
+    });
+    if state.snapshot.config.games.auto.on {
+        card(ui, "Which moments", |ui| {
+            for (i, moment) in MOMENTS.into_iter().enumerate() {
+                if i > 0 {
+                    divider(ui);
+                }
+                switch(ui, state, now, moment);
             }
         });
-        divider(ui);
-        row(ui, "Clip deaths too", tr_ui("Also saves the moment you die."), |ui| {
-            switch(ui, state, |c| &mut c.games.auto.deaths);
-        });
+    }
+}
+
+fn switch(ui: &mut Ui, state: &mut RewarpUiState, now: f64, (name, about, of): Switch) {
+    row(ui, name, tr_ui(about), |ui| {
+        let on = of(&mut state.snapshot.config.games.auto);
+        if ui.add(Toggle::new(on, color::ACCENT_DEFAULT)).changed() {
+            commit(state, now);
+        }
+    });
+}
+
+fn what_to_save(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+    let current = state.snapshot.config.games.auto.keep;
+    let about = match current {
+        AutoKeep::Clips => "A clip of every moment.",
+        AutoKeep::Matches => "Records from start to end and marks the moments. Takes a lot of space.",
+        AutoKeep::Both => "A clip of every moment, and the whole match with marks. Takes a lot of space.",
+    };
+    row(ui, "What to save", tr_ui(about), |ui| {
+        let options = AutoKeep::ALL.map(|keep| (keep, keep.label()));
+        if let Some(keep) = kit::choice(ui, "auto_keep", current, &options, DD_W) {
+            state.snapshot.config.games.auto.keep = keep;
+            commit(state, now);
+        }
     });
 }

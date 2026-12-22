@@ -46,14 +46,13 @@ choices! {
 }
 
 choices! {
-    /// How special a moment has to be before it is clipped automatically.
-    AutoClipMoments {
-        /// Every kill and every round won.
-        Everything = "Every kill",
-        /// Two kills or more in a row.
-        Multikills = "Multikills",
-        /// Only aces and penta kills.
-        Aces = "Aces and pentas",
+    /// What is made by itself while a game reports its kills.
+    AutoKeep {
+        /// A clip of every moment.
+        Clips = "Clips",
+        /// One recording of the match, with the moments marked in it.
+        Matches = "Whole matches",
+        Both = "Both",
     }
 }
 

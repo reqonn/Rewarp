@@ -16,12 +16,12 @@ mod size_estimate;
 mod video;
 mod views;
 
-pub use choices::{AppLanguage, AutoClipMoments, EcoMode, Hotkey, UiSound};
+pub use choices::{AppLanguage, AutoKeep, EcoMode, Hotkey, UiSound};
 pub use clip_length::ClipLength;
 pub use encoder_load::fits_encode_budget;
 pub use normalize::normalize_loaded_config;
 pub use settings::{
-    AppConfig, AppSettings, AutoClipSettings, EncoderSpeed, GameProfile, GameSettings, Hotkeys, LibrarySettings,
+    AppConfig, AppSettings, AutoClipSettings, AutoMoments, EncoderSpeed, GameProfile, GameSettings, Hotkeys, LibrarySettings,
     MicSettings, ProgramSound, ReplaySettings, SharingSettings, SoundSettings, TrashedFolder, TrashedSubfolder,
     VideoSettings, WindowSettings, DEFAULT_DISCORD_APP_ID,
 };

@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use rewarp::audio::{play, Chime};
+use rewarp::auto_clip::Highlight;
 use rewarp::capture::HardwareInfo;
 use rewarp::config::{AppConfig, VideoCodec};
 use rewarp::game_detector::DetectedGame;
@@ -35,6 +36,8 @@ pub(super) const TICKS_PER_SEC: i64 = 10_000_000;
 
 const MAX_EVENTS: usize = 12;
 const MAX_BOOKMARKS: usize = 500;
+/// What a game reports in one go, in 100 ns.
+const SAME_MOMENT: i64 = 3_000_000;
 const MAX_BOOKMARK_LEAD_SECS: u32 = 60;
 
 /// Locks, also after a thread panicked while holding the lock. The state is a
@@ -80,12 +83,14 @@ pub(super) enum Phase {
     Starting,
 }
 
-/// A key press worth finding again.
+/// A moment worth finding again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Bookmark {
     pub(super) clock_100ns: i64,
-    /// How far before the press the mark goes.
+    /// How far before that the mark goes.
     pub(super) lead_100ns: i64,
+    /// `None`: the user pressed the key.
+    pub(super) what: Option<Highlight>,
 }
 
 pub(super) struct DaemonCore {
@@ -355,12 +360,29 @@ impl DaemonCore {
     /// Marks the moment a key was pressed, given on the capture clock.
     pub(super) fn add_bookmark(&mut self, clock_100ns: i64) {
         let lead = self.config.replay.bookmark_lead_secs.min(MAX_BOOKMARK_LEAD_SECS);
+        self.keep_mark(Bookmark { clock_100ns, lead_100ns: i64::from(lead) * TICKS_PER_SEC, what: None });
+        self.push_event("Bookmark added");
+    }
+
+    /// Marks what the game just reported. Of a kill and the double kill it
+    /// completes, only the double kill is kept.
+    pub(super) fn add_moment(&mut self, clock_100ns: i64, what: Highlight) {
+        let is_same = |last: &&mut Bookmark| {
+            let kills = last.what.is_some_and(Highlight::is_kill) && what.is_kill();
+            kills && clock_100ns - last.clock_100ns < SAME_MOMENT
+        };
+        if let Some(last) = self.bookmarks.back_mut().filter(is_same) {
+            last.what = last.what.max(Some(what));
+            return;
+        }
+        self.keep_mark(Bookmark { clock_100ns, lead_100ns: 0, what: Some(what) });
+    }
+
+    fn keep_mark(&mut self, mark: Bookmark) {
         if self.bookmarks.len() == MAX_BOOKMARKS {
             self.bookmarks.pop_front();
         }
-        let lead_100ns = i64::from(lead) * TICKS_PER_SEC;
-        self.bookmarks.push_back(Bookmark { clock_100ns, lead_100ns });
-        self.push_event("Bookmark added");
+        self.bookmarks.push_back(mark);
     }
 
     pub(super) fn set_sounds(
@@ -472,6 +494,24 @@ mod tests {
         assert!(!c.has_recent_footage() && !c.capture_active && !c.config.replay.on);
         assert_eq!(c.ring_buffer_bytes.load(Ordering::Relaxed), 0);
         assert_eq!(c.events[0].message, "Instant Replay paused");
+    }
+
+    #[test]
+    fn a_double_kill_is_one_mark() {
+        let core = TestCore::new();
+        let mut c = core.hold();
+        let second = TICKS_PER_SEC;
+        for (at, what) in [
+            (0, Highlight::Kill),
+            (0, Highlight::Multi(2)),
+            (0, Highlight::Death),
+            (0, Highlight::Kill),
+            (second, Highlight::Multi(2)),
+        ] {
+            c.add_moment(at, what);
+        }
+        let kept: Vec<_> = c.bookmarks.iter().filter_map(|mark| mark.what).collect();
+        assert_eq!(kept, [Highlight::Multi(2), Highlight::Death, Highlight::Kill, Highlight::Multi(2)]);
     }
 
     #[test]

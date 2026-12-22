@@ -1,5 +1,5 @@
-//! Automatic clips: saves a clip by itself after a kill, going by what the
-//! game reports through its official interface (see `rewarp::auto_clip`).
+//! Automatic clips: saves a clip by itself after a kill, or records the whole
+//! match with the kills marked in it, going by what the game reports through its official interface (see `rewarp::auto_clip`).
 //! Runs on its own thread and only takes the core lock for a moment.
 
 use std::io::{Read, Write};
@@ -7,8 +7,10 @@ use std::net::{TcpListener, TcpStream};
 
 use rewarp::auto_clip::league::{self, LeagueTracker};
 use rewarp::auto_clip::live_client::LiveClient;
+use rewarp::auto_clip::matches::{MatchWatch, Turn};
 use rewarp::auto_clip::{gsi, gsi_files, AutoGame, Combiner, Highlight};
-use rewarp::config::AutoClipMoments;
+use rewarp::config::{AutoClipSettings, AutoKeep};
+use rewarp::win_ffi::qpc_now_100ns;
 use serde_json::Value;
 
 use super::*;
@@ -24,12 +26,8 @@ const TRY_AGAIN: Duration = Duration::from_secs(60);
 
 /// What the settings and the game in front ask for right now.
 struct Wanted {
-    on: bool,
-    league: bool,
-    cs2: bool,
-    dota2: bool,
-    moments: AutoClipMoments,
-    deaths: bool,
+    auto: AutoClipSettings,
+    recording: bool,
     tail_ms: u64,
     game: Option<AutoGame>,
 }
@@ -40,12 +38,8 @@ fn wanted(core: &Arc<Mutex<DaemonCore>>) -> Option<Wanted> {
     let game = g.recorded_game();
     let tail = game.and_then(|n| c.profile(n)).and_then(|p| p.post_buffer).unwrap_or(c.replay.after_secs);
     Some(Wanted {
-        on: c.games.auto.on,
-        league: c.games.auto.league,
-        cs2: c.games.auto.cs2,
-        dota2: c.games.auto.dota2,
-        moments: c.games.auto.moments,
-        deaths: c.games.auto.deaths,
+        auto: c.games.auto.clone(),
+        recording: g.is_recording(),
         tail_ms: u64::from(tail.min(15)) * 1000,
         game: game.and_then(AutoGame::of),
     })
@@ -56,41 +50,80 @@ pub(super) fn run_auto_clips_loop(core: &Arc<Mutex<DaemonCore>>, stop: &AtomicBo
     // SAFETY: changes this thread only.
     let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
     let clock = Instant::now();
-    let mut combiner = Combiner::default();
-    let mut league = League::default();
-    let mut valve = Valve::default();
-
+    let mut auto = Auto::default();
     while !stop.load(Ordering::Acquire) {
-        let Some(w) = wanted(core) else {
-            thread::sleep(IDLE_TICK);
-            continue;
-        };
-        valve.sync(w.on && w.cs2, w.on && w.dota2);
+        thread::sleep(auto.step(core, clock.elapsed().as_millis() as u64));
+    }
+}
+
+/// Everything the loop remembers from one look to the next.
+#[derive(Default)]
+struct Auto {
+    combiner: Combiner,
+    league: League,
+    valve: Valve,
+    watch: MatchWatch,
+}
+
+impl Auto {
+    /// One look at the games. Returns how long to wait until the next.
+    fn step(&mut self, core: &Arc<Mutex<DaemonCore>>, now_ms: u64) -> Duration {
+        let Some(w) = wanted(core) else { return IDLE_TICK };
+        let on = w.auto.on;
+        self.valve.sync(on && w.auto.cs2, on && w.auto.dota2);
 
         let mut found = Vec::new();
-        let league_now = w.on && w.league && w.game == Some(AutoGame::League);
+        let league_now = on && w.auto.league && w.game == Some(AutoGame::League);
         if league_now {
-            found.extend(league.poll().into_iter().map(|h| (AutoGame::League, h)));
-        } else if league.client.is_some() {
-            league = League::default();
+            found.extend(self.league.poll().into_iter().map(|h| (AutoGame::League, h)));
+        } else if self.league.client.is_some() {
+            self.league = League::default();
         }
-        let now_ms = clock.elapsed().as_millis() as u64;
-        found.extend(valve.highlights(now_ms));
+        found.extend(self.valve.highlights(now_ms));
 
-        if w.on {
+        // Before the marks: a match that starts with a kill has it too.
+        let playing = w.game.filter(|game| on && w.auto.keep != AutoKeep::Clips && self.in_match(*game));
+        self.record_match(core, playing, w.recording, now_ms);
+
+        if on {
+            found.retain(|(game, h)| w.game == Some(*game) && h.wanted(&w.auto.moments));
             for (game, h) in found {
-                if w.game == Some(game) && h.wanted(w.moments, w.deaths) {
-                    rewarp::log::info("auto_clip", &format!("{game:?}: {}", h.title()));
-                    combiner.push(h, now_ms);
+                rewarp::log::info("auto_clip", &format!("{game:?}: {}", h.title()));
+                if let Ok(mut g) = core.lock() {
+                    g.add_moment(qpc_now_100ns(), h);
+                }
+                if w.auto.keep != AutoKeep::Matches {
+                    self.combiner.push(h, now_ms);
                 }
             }
-            if let Some(best) = combiner.due(now_ms, w.tail_ms) {
+            if let Some(best) = self.combiner.due(now_ms, w.tail_ms) {
                 save_auto_clip(core, best);
             }
         } else {
-            combiner.clear();
+            self.combiner.clear();
         }
-        thread::sleep(if league_now || valve.listener.is_some() { TICK } else { IDLE_TICK });
+        if league_now || self.valve.listener.is_some() { TICK } else { IDLE_TICK }
+    }
+
+    fn in_match(&self, game: AutoGame) -> bool {
+        match game {
+            AutoGame::League => self.league.in_match(),
+            AutoGame::Cs2 => self.valve.listener.is_some() && self.valve.cs2.in_match(),
+            AutoGame::Dota2 => self.valve.listener.is_some() && self.valve.dota2.in_match(),
+        }
+    }
+
+    fn record_match(&mut self, core: &Arc<Mutex<DaemonCore>>, playing: Option<AutoGame>, recording: bool, now_ms: u64) {
+        match self.watch.update(playing, recording, now_ms) {
+            Some(Turn::Start) => {
+                if let Err(e) = start_recording(core) {
+                    rewarp::log::warn("auto_clip", &format!("match not recorded: {e}"));
+                    self.watch.failed();
+                }
+            }
+            Some(Turn::Stop) => stop_recording(core),
+            None => {}
+        }
     }
 }
 
@@ -133,6 +166,11 @@ struct League {
 }
 
 impl League {
+    /// The player's name is known only while a match runs.
+    fn in_match(&self) -> bool {
+        self.me.is_some()
+    }
+
     fn poll(&mut self) -> Vec<Highlight> {
         if self.next.is_some_and(|t| Instant::now() < t) {
             return Vec::new();
@@ -264,4 +302,111 @@ fn read_state(mut stream: TcpStream) -> Option<Value> {
     };
     let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     serde_json::from_slice(&buf[start..start + len]).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::{format, game, one_at_a_time, video, TestCore};
+    use super::*;
+    use rewarp::auto_clip::matches::OVER_AFTER_MS;
+
+    /// As if CS2 were set up: our port is open and its token known.
+    fn waiting_for_cs2() -> (Auto, std::net::SocketAddr) {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let valve = Valve {
+            files: Some((true, false)),
+            tokens: vec!["t".into()],
+            listener: Some(listener),
+            ..Valve::default()
+        };
+        (Auto { valve, ..Auto::default() }, address)
+    }
+
+    /// Sends a state the way the game does.
+    fn post(address: std::net::SocketAddr, phase: &str, kills: u64, in_round: u64) {
+        let body = serde_json::json!({
+            "provider": {"appid": 730, "steamid": "7"},
+            "auth": {"token": "t"},
+            "map": {"name": "de_dust2", "mode": "competitive", "phase": phase},
+            "round": {"phase": "live"},
+            "player": {
+                "steamid": "7", "team": "CT", "state": {"round_kills": in_round},
+                "match_stats": {"kills": kills, "deaths": 0},
+            },
+        })
+        .to_string();
+        let mut stream = TcpStream::connect(address).unwrap();
+        write!(stream, "POST / HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    }
+
+    fn cs2_core(keep: AutoKeep) -> TestCore {
+        let core = TestCore::new();
+        core.hold().track_game(&game(1, "CS2"));
+        core.hold().config.games.auto = AutoClipSettings { on: true, dota2: false, keep, ..Default::default() };
+        core
+    }
+
+    #[test]
+    fn a_match_becomes_a_recording_with_its_kills_marked() {
+        let _turn = one_at_a_time();
+        let core = cs2_core(AutoKeep::Matches);
+        let (mut auto, address) = waiting_for_cs2();
+        auto.step(&core.arc(), 0);
+        assert!(!core.hold().is_recording());
+
+        post(address, "live", 0, 0);
+        auto.step(&core.arc(), 100);
+        assert!(core.hold().is_recording());
+        {
+            let c = core.hold();
+            let sink = c.packet_sink.lock().unwrap();
+            let spooler = sink.recording_spooler.as_ref().unwrap();
+            spooler.begin_stream(format(1080));
+            video(qpc_now_100ns() - 10_000_000, 6).into_iter().for_each(|picture| spooler.push(picture));
+        }
+        post(address, "live", 1, 1);
+        auto.step(&core.arc(), 200);
+        std::thread::sleep(Duration::from_millis(400));
+        post(address, "live", 2, 2);
+        auto.step(&core.arc(), 600);
+
+        post(address, "gameover", 2, 2);
+        auto.step(&core.arc(), 700);
+        assert!(core.hold().is_recording());
+        auto.step(&core.arc(), 700 + OVER_AFTER_MS);
+        assert!(!core.hold().is_recording());
+        core.wait_for_saves();
+
+        let clips = core.hold().snapshot().library.clips;
+        assert_eq!(clips.len(), 1, "only the match, no clips of its kills");
+        let what: Vec<_> = clips[0].marks.iter().map(|mark| mark.what).collect();
+        assert_eq!(what, [Some(Highlight::Kill), Some(Highlight::Multi(2))]);
+        assert!((900..2000).contains(&clips[0].marks[0].ms), "{:?}", clips[0].marks);
+    }
+
+    #[test]
+    fn a_kill_becomes_a_clip_named_after_it() {
+        let _turn = one_at_a_time();
+        let core = cs2_core(AutoKeep::Clips);
+        core.fill_buffer(20);
+        let (mut auto, address) = waiting_for_cs2();
+        post(address, "live", 0, 0);
+        auto.step(&core.arc(), 0);
+        post(address, "live", 3, 3);
+        auto.step(&core.arc(), 100);
+        assert!(!core.hold().is_recording());
+        assert!(core.hold().snapshot().library.clips.is_empty());
+        auto.step(&core.arc(), 60_000);
+        for _ in 0..100 {
+            core.wait_for_saves();
+            if !core.hold().snapshot().library.clips.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let clips = core.hold().snapshot().library.clips;
+        assert_eq!(clips.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["Triple kill"]);
+    }
 }

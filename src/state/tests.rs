@@ -1,8 +1,8 @@
 //! The tests play the recorder themselves: nothing here reaches a real one,
 //! the network, the settings folder or the clipboard.
 
-use rewarp::config::Hotkey;
-use rewarp::config::AppConfig;
+use rewarp::config::{AppConfig, Hotkey};
+use rewarp::library::Mark;
 use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant};
 
@@ -81,7 +81,7 @@ fn clip(id: i64, created_at_unix: i64, duration_secs: f32) -> ClipRecord {
         secs: duration_secs,
         bytes: 1,
         made_at: created_at_unix,
-        marks_ms: vec![1500],
+        marks: vec![Mark::plain(1500)],
         id,
         title: format!("Clip {id}"),
         game: "Some Game".into(),
@@ -510,7 +510,7 @@ fn opening_a_clip_starts_fresh() {
     let (first, second) = (clip(1, 1, 0.2), clip(2, 1, 8.0));
     state.reset_viewer_for(&first, 5.0);
     assert_eq!(state.viewer.trim.to, 0.5);
-    assert_eq!(state.open_clip_bookmarks(), [1.5]);
+    assert_eq!(state.open_clip_marks(), [Mark::plain(1500)]);
     state.viewer.muted_tracks = vec![0, 3];
     state.viewer.ask_discard = true;
     state.reset_viewer_for(&second, 6.0);
@@ -521,7 +521,7 @@ fn opening_a_clip_starts_fresh() {
     );
     assert!(state.viewer.muted_tracks.is_empty() && !state.viewer.ask_discard);
     state.viewer.clip = None;
-    assert!(state.open_clip_bookmarks().is_empty());
+    assert!(state.open_clip_marks().is_empty());
 }
 
 #[test]

@@ -63,6 +63,32 @@ impl Project {
         p
     }
 
+    /// An edit of stretches (from and to, in seconds) of videos, in that
+    /// order. `None` if there are none long enough.
+    pub fn of_stretches(videos: Vec<(Media, Vec<(f64, f64)>)>) -> Option<Self> {
+        let mut project: Option<Self> = None;
+        for (media, stretches) in videos {
+            let whole = media.whole();
+            for (from, to) in stretches {
+                let (from, to) = (from.max(0.0), to.min(whole));
+                if to - from < MIN_LEN {
+                    continue;
+                }
+                let p = match &mut project {
+                    Some(p) => {
+                        p.add_media(media.clone(), usize::MAX);
+                        p
+                    }
+                    None => project.insert(Self::new(media.clone())),
+                };
+                if let Some(part) = p.parts.last_mut() {
+                    (part.start, part.end) = (from, to);
+                }
+            }
+        }
+        project
+    }
+
     fn id(&mut self) -> u64 {
         self.next_id += 1;
         self.next_id

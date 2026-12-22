@@ -64,6 +64,10 @@ pub(in crate::ui) fn copy_clip(state: &mut RewarpUiState, clip: &ClipRecord, now
     state.banner = Some((tr_ui(msg).to_owned(), now_secs));
 }
 
+fn chosen<'a>(state: &'a RewarpUiState, ids: &'a [i64]) -> impl Iterator<Item = &'a ClipRecord> {
+    state.snapshot.library.clips.iter().filter(|c| ids.contains(&c.id))
+}
+
 pub(in crate::ui) fn render_clip_menu(ctx: &egui::Context, state: &mut RewarpUiState, now_secs: f64) {
     crate::ui::clean::trash::confirm(ctx, state, now_secs);
     let Some((clip_id, pos)) = state.clean.clip_menu else {
@@ -86,8 +90,11 @@ pub(in crate::ui) fn render_clip_menu(ctx: &egui::Context, state: &mut RewarpUiS
     let many = targets.len() > 1 && !viewing;
     let folder_names = folders::folder_list(state);
 
+    let can_montage = !viewing && crate::ui::editor::can_be_montage(chosen(state, &targets));
+
     enum Act {
         Edit,
+        Montage,
         Rename,
         Copy,
         Reveal,
@@ -107,9 +114,15 @@ pub(in crate::ui) fn render_clip_menu(ctx: &egui::Context, state: &mut RewarpUiS
     let close = widgets::popup_menu(ctx, id, pos, MENU_W, |ui| {
         if many {
             menu_heading(ui, &format!("{} {}", targets.len(), tr_ui("clips selected")));
+            if can_montage && menu_item(ui, "Make a montage", ItemKind::Primary, None) {
+                act = Some(Act::Montage);
+            }
         } else {
             if menu_item(ui, "Open in editor", ItemKind::Primary, None) {
                 act = Some(Act::Edit);
+            }
+            if can_montage && menu_item(ui, "Make a montage", ItemKind::Normal, None) {
+                act = Some(Act::Montage);
             }
             if menu_item(ui, "Rename", ItemKind::Normal, None) {
                 act = Some(Act::Rename);
@@ -183,6 +196,10 @@ pub(in crate::ui) fn render_clip_menu(ctx: &egui::Context, state: &mut RewarpUiS
             }
             Act::Copy => copy_clip(state, &clip, now_secs),
             Act::Edit => crate::ui::editor::open(ctx, state, &clip),
+            Act::Montage => {
+                let clips = chosen(state, &targets).cloned().collect();
+                crate::ui::editor::start_montage(ctx, state, clips);
+            }
             Act::Reveal => crate::ui::reveal_clip_with_toast(state, &clip.file, now_secs),
             Act::Compress(mb) => {
                 let o = crate::ui::compress_options(state, mb);

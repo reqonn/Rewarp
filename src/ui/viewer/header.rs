@@ -59,6 +59,10 @@ fn more_menu(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, at: Rect) 
             chosen = Some(Action::Edit);
             return true;
         }
+        if crate::ui::editor::can_be_montage([f.clip]) && widgets::menu_item(ui, "Make a montage", widgets::ItemKind::Normal, None) {
+            chosen = Some(Action::Montage);
+            return true;
+        }
         if widgets::menu_item(ui, "Show in File Explorer", widgets::ItemKind::Normal, None) {
             reveal_clip_with_toast(state, &f.clip.file, f.now_secs);
             return true;

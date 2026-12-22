@@ -6,7 +6,7 @@
 
 use super::paths::default_clips_folder;
 use super::{
-    AppLanguage, AutoClipMoments, ClipLength, ContainerFormat, EcoMode, EncoderPreference,
+    AppLanguage, AutoKeep, ClipLength, ContainerFormat, EcoMode, EncoderPreference,
     FrameRate, Hotkey, RateControl, Resolution, SharpenLevel, UiSound, VideoCodec,
 };
 use serde::{Deserialize, Serialize};
@@ -201,7 +201,20 @@ group! {
         league: bool = true,
         cs2: bool = true,
         dota2: bool = true,
-        moments: AutoClipMoments = AutoClipMoments::Everything,
+        keep: AutoKeep = AutoKeep::Clips,
+        moments: AutoMoments = AutoMoments::default(),
+    }
+}
+
+group! {
+    /// What is worth a clip, or a mark in the recording of a match.
+    AutoMoments {
+        kills: bool = true,
+        /// Two to four in a row.
+        multikills: bool = true,
+        /// The whole team, or five in a row.
+        aces: bool = true,
+        rounds: bool = false,
         deaths: bool = false,
     }
 }

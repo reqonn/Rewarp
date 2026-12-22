@@ -10,6 +10,7 @@ use super::mp4_parse::{boxes, read_movie, seconds, start_times, Movie, ParsedTra
 use super::*;
 use crate::player::decode_audio_tracks_for_export;
 use crate::config::VideoCodec;
+use crate::library::Mark;
 use crate::ring_buffer::{PacketData, PacketTrack};
 use crate::test_dir::TestDir;
 
@@ -311,7 +312,7 @@ fn edit_with_a_cut(source: &Path, target: &Path) {
     let (meta, kept) = edit_mp4_with_segments(source, target, &spec).unwrap();
     assert!((meta.duration_secs - 2.0).abs() < 0.6);
     assert_eq!(kept, [(2.0, 3.0), (4.0, 5.0)]);
-    assert_eq!(kept_bookmarks(&kept, &[2500]), [500]);
+    assert_eq!(kept_bookmarks(&kept, &[2500].map(Mark::plain)), [500].map(Mark::plain));
     let sound = decode_audio_tracks_for_export(target, 10.0);
     assert_eq!(sound.len(), 2);
     // Before and after the cut, where the tones may jump.

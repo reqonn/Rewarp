@@ -41,7 +41,7 @@ pub(super) fn render_player_controls_overlay(
     ui.set_clip_rect(whole);
     if let Some(at) = hover {
         // Outside the clipping: the card stands above the line.
-        scrub::hover_card(ui, state, f, at.line, at.x, at.t, state.viewer.trim.from);
+        scrub::hover_card(ui, state, f, at, state.viewer.trim.from);
     }
 }
 

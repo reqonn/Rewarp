@@ -139,9 +139,10 @@ pub(super) fn update(state: &mut RewarpUiState, f: &ViewerFrame, dragging: bool)
     }
 }
 
-/// Small picture and time above `line` at the pointer, while hovering. The
+/// Small picture and time above the line at the pointer, while hovering. The
 /// time shown counts from `zero`.
-pub(super) fn hover_card(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, line: Rect, x: f32, t: f32, zero: f32) {
+pub(super) fn hover_card(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, at: progress::Hover, zero: f32) {
+    let progress::Hover { line, x, t, what } = at;
     if state.viewer.scrub.following {
         return;
     }
@@ -166,7 +167,9 @@ pub(super) fn hover_card(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame
     if let Some(tex) = state.viewer.scrub.near(f32::INFINITY) {
         paint_rounded_image(&p, tex.id(), card, round, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
     }
-    let g = p.layout_no_wrap(exact_time((t - zero).max(0.0)), text::caption(), color::TEXT);
+    let time = exact_time((t - zero).max(0.0));
+    let words = what.map_or(time.clone(), |what| format!("{}  {time}", tr_ui(what.title())));
+    let g = p.layout_no_wrap(words, text::caption(), color::TEXT);
     let chip = Rect::from_center_size(Pos2::new(card.center().x, card.bottom() - 15.0), g.size() + Vec2::new(12.0, 4.0));
     p.rect_filled(chip, Rounding::same(radius::SM), Color32::from_black_alpha(180));
     p.galley(chip.center() - g.size() / 2.0, g, color::TEXT);

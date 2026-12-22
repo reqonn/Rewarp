@@ -65,8 +65,9 @@ impl ClipLibrary {
              WHERE id = ?6",
             params![known(&tag.game), known(&tag.title), tag.collection.as_deref().and_then(known), tag.favorite, tag.created_unix, id],
         )?;
-        if !tag.bookmarks_ms.is_empty() {
-            self.set_bookmarks(id, &tag.bookmarks_ms)?;
+        let marks = tag.marks();
+        if !marks.is_empty() {
+            self.set_bookmarks(id, &marks)?;
         }
         Ok(())
     }

@@ -49,7 +49,7 @@ const PLACES: &[(&str, &str)] = &[
     ("custom_games", "games.added"), ("ignored_games", "games.ignored"), ("game_profiles", "games.profiles"),
     ("auto_clips", "games.auto.on"), ("auto_clips_league", "games.auto.league"),
     ("auto_clips_cs2", "games.auto.cs2"), ("auto_clips_dota2", "games.auto.dota2"),
-    ("auto_clip_moments", "games.auto.moments"), ("auto_clip_deaths", "games.auto.deaths"),
+    ("auto_clip_deaths", "games.auto.moments.deaths"),
 
     ("compress_mb", "sharing.mb"), ("compress_height", "sharing.height"), ("compress_fps", "sharing.fps"),
 
@@ -130,7 +130,13 @@ mod tests {
         parsed.config
     }
 
-    /// Every place exists, and every setting is reached by some old key.
+    /// Settings there never was an old key for.
+    const NEW: [&str; 5] = [
+        "games.auto.keep", "games.auto.moments.aces", "games.auto.moments.kills", "games.auto.moments.multikills",
+        "games.auto.moments.rounds",
+    ];
+
+    /// Every place exists, and every other setting is reached by some old key.
     #[test]
     fn old_keys_and_settings_match() {
         fn leaves(at: &str, value: &Value, found: &mut Vec<String>) {
@@ -144,6 +150,7 @@ mod tests {
         let mut settings = Vec::new();
         leaves("", &serde_json::to_value(AppConfig::default()).unwrap(), &mut settings);
         let mut places: Vec<String> = PLACES.iter().map(|(_, place)| (*place).to_owned()).collect();
+        settings.retain(|setting| !NEW.contains(&setting.as_str()));
         settings.sort();
         places.sort();
         assert_eq!(places, settings);

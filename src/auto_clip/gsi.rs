@@ -80,17 +80,28 @@ pub struct Cs2Tracker {
     kills: Counter,
     deaths: Counter,
     round_phase: Option<String>,
+    /// The player at this PC took part, so this is not a match they watch.
+    took_part: bool,
+    live: bool,
 }
 
 impl Cs2Tracker {
+    /// The last state was from the middle of a match of this player's own.
+    pub fn in_match(&self) -> bool {
+        self.took_part && self.live
+    }
+
     pub fn update(&mut self, v: &Value) -> Vec<Highlight> {
-        if !is_own_player(v) {
-            return Vec::new();
-        }
+        // In the menu there is no map, and while dead the player is another.
         let map = text(v, "/map/name");
         if map != self.map {
             *self = Self { map: map.to_owned(), ..Self::default() };
         }
+        self.live = matches!(text(v, "/map/phase"), "live" | "intermission");
+        if map.is_empty() || !is_own_player(v) {
+            return Vec::new();
+        }
+        self.took_part = true;
         let mut out = Vec::new();
         let kills = self.kills.rise(number(v, "/player/match_stats/kills"));
         let deaths = self.deaths.rise(number(v, "/player/match_stats/deaths"));
@@ -133,10 +144,21 @@ pub struct Dota2Tracker {
     deaths: Counter,
     streak: u64,
     last_kill_ms: Option<u64>,
+    live: bool,
 }
 
 impl Dota2Tracker {
+    /// The last state was from the middle of a match of this player's own.
+    pub fn in_match(&self) -> bool {
+        self.live
+    }
+
     pub fn update(&mut self, v: &Value, now_ms: u64) -> Vec<Highlight> {
+        self.live = is_own_player(v)
+            && matches!(
+                text(v, "/map/game_state"),
+                "DOTA_GAMERULES_STATE_PRE_GAME" | "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS"
+            );
         if !is_own_player(v) {
             return Vec::new();
         }
@@ -177,6 +199,49 @@ mod tests {
                 "match_stats": {"kills": kills, "deaths": deaths}},
             "auth": {"token": "abc"}
         })
+    }
+
+    #[test]
+    fn a_match_runs_until_the_game_says_it_is_over() {
+        let mut t = Cs2Tracker::default();
+        assert!(!t.in_match());
+        t.update(&cs(0, 0, 0, "live", ""));
+        assert!(t.in_match());
+        // Dead, and watching a teammate.
+        let mut state = cs(0, 0, 0, "live", "");
+        state["player"]["steamid"] = "1".into();
+        t.update(&state);
+        assert!(t.in_match());
+        // Halftime goes on, the end does not.
+        for (phase, runs) in [("intermission", true), ("gameover", false)] {
+            state["map"]["phase"] = phase.into();
+            t.update(&state);
+            assert_eq!(t.in_match(), runs, "{phase}");
+        }
+        // Someone else's match, then the menu.
+        state["map"] = json!({"name": "de_nuke", "phase": "live"});
+        t.update(&state);
+        assert!(!t.in_match());
+        t.update(&json!({"provider": {"steamid": "765611"}, "player": {"steamid": "765611"}}));
+        assert!(!t.in_match());
+    }
+
+    #[test]
+    fn dota_says_when_a_match_runs() {
+        let mut t = Dota2Tracker::default();
+        for (game_state, runs) in [
+            ("DOTA_GAMERULES_STATE_HERO_SELECTION", false),
+            ("DOTA_GAMERULES_STATE_GAME_IN_PROGRESS", true),
+            ("DOTA_GAMERULES_STATE_POST_GAME", false),
+        ] {
+            let state = json!({
+                "provider": {"steamid": "7"},
+                "player": {"steamid": "7"},
+                "map": {"matchid": "1", "game_state": game_state},
+            });
+            t.update(&state, 0);
+            assert_eq!(t.in_match(), runs, "{game_state}");
+        }
     }
 
     #[test]

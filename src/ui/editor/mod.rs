@@ -580,6 +580,37 @@ pub(crate) fn start_project(ctx: &egui::Context, state: &mut RewarpUiState, chos
     show(state, e);
 }
 
+/// Whether a montage can be made of these clips: of the kills in one, or of
+/// several clips.
+pub(crate) fn can_be_montage<'a>(clips: impl IntoIterator<Item = &'a ClipRecord>) -> bool {
+    let mut clips = clips.into_iter();
+    match (clips.next(), clips.next()) {
+        (Some(only), None) => rewarp::auto_clip::montage::is_worth_it(&only.marks),
+        (first, _) => first.is_some(),
+    }
+}
+
+/// A new project with the best moments of these clips one after another, the
+/// oldest first. A clip without marked kills goes in whole.
+pub(crate) fn start_montage(ctx: &egui::Context, state: &mut RewarpUiState, mut clips: Vec<ClipRecord>) {
+    clips.retain(|c| std::path::Path::new(&c.file).exists());
+    clips.sort_by_key(|c| (c.made_at, c.id));
+    let stretches = |c: &ClipRecord| {
+        let best = rewarp::auto_clip::montage::best_stretches(&c.marks, f64::from(c.secs));
+        if best.is_empty() { vec![(0.0, f64::INFINITY)] } else { best }
+    };
+    let videos = clips.iter().map(|c| (media_of(c, &clip_name(c)), stretches(c))).collect();
+    let (Some(first), Some(project)) = (clips.first(), Project::of_stretches(videos)) else {
+        let now = ctx.input(|i| i.time);
+        state.banner = Some((crate::ui::tr_ui("The files of these clips could not be found").to_owned(), now));
+        return;
+    };
+    let mut e = Editor::open(ctx, drafts::new_id(), first, crate::ui::tr_ui("Montage").to_owned(), project, None);
+    // So that it is among the projects even if nothing is changed.
+    e.saved_rev = 0;
+    show(state, e);
+}
+
 /// For a project whose clip is no longer in the library.
 fn stand_in(m: &Media) -> ClipRecord {
     ClipRecord {
@@ -588,7 +619,7 @@ fn stand_in(m: &Media) -> ClipRecord {
         secs: m.secs as f32,
         bytes: 0,
         made_at: 0,
-        marks_ms: Vec::new(),
+        marks: Vec::new(),
         id: 0,
         title: m.name.clone(),
         game: "Desktop".to_owned(),

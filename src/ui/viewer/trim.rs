@@ -140,8 +140,8 @@ fn trim_strip(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &Modal
         p.rect_filled(h, round, frame_col);
         p.rect_filled(Rect::from_center_size(h.center(), Vec2::new(2.0, 14.0)), Rounding::same(1.0), color::ON_PRIMARY);
     }
-    for m in state.open_clip_bookmarks() {
-        p.circle_filled(Pos2::new(x_at(m), rect.top() - 5.0), 3.0, color::TEXT);
+    for mark in state.open_clip_marks() {
+        p.circle_filled(Pos2::new(x_at(mark.secs() as f32), rect.top() - 5.0), 3.0, color::TEXT);
     }
     // The playhead: a lime line with a cap, above everything else.
     p.rect_filled(
@@ -163,7 +163,8 @@ fn trim_strip(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &Modal
                 Rounding::ZERO,
                 Color32::from_white_alpha(150),
             );
-            scrub::hover_card(ui, state, f, rect, pp.x, t_at(pp.x), 0.0);
+            let at = progress::Hover { line: rect, x: pp.x, t: t_at(pp.x), what: None };
+            scrub::hover_card(ui, state, f, at, 0.0);
         }
     }
     let over_handle = resp.hover_pos().is_some_and(|pp| grab_at(state, pp.x) != Grab::Playhead);

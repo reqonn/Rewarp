@@ -33,7 +33,7 @@ fn sample(width: u32, height: u32, duration_secs: f32) -> ClipRecord {
         secs: duration_secs,
         bytes: 1,
         made_at: 0,
-        marks_ms: Vec::new(),
+        marks: Vec::new(),
         id: 1,
         title: String::new(),
         game: String::new(),
@@ -121,7 +121,7 @@ fn registering_again_keeps_what_the_user_added() {
         .unwrap();
     assert_eq!((first.bytes, first.picture.as_str()), (5, ""));
     assert_eq!(library.toggle_favorite(first.id), Ok(true));
-    library.set_bookmarks(first.id, &[8400, 1200]).unwrap();
+    library.set_bookmarks(first.id, &[8400, 1200].map(Mark::plain)).unwrap();
     library
         .change(
             "UPDATE clips SET collection = 'A/B', deleted_at_unix = 3",
@@ -134,7 +134,7 @@ fn registering_again_keeps_what_the_user_added() {
         .unwrap();
     assert_eq!((again.id, again.favorite), (first.id, true));
     assert_eq!(again.collection.as_deref(), Some("A/B"));
-    assert_eq!(again.marks_ms, [8400, 1200]);
+    assert_eq!(again.marks, [8400, 1200].map(Mark::plain));
     assert_eq!((again.title.as_str(), again.game.as_str()), ("New", "Rust"));
     assert_eq!((again.width, again.made_at), (1280, 2));
     assert_eq!(library.list_active_clips().unwrap(), [again]);
@@ -195,7 +195,7 @@ fn damaged_entries_do_not_hide_the_rest() {
     let listed = library.list_active_clips().unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!((listed[0].bytes, listed[0].fps), (0, 0));
-    assert_eq!(listed[0].marks_ms, [1200, 8400]);
+    assert_eq!(listed[0].marks, [1200, 8400].map(Mark::plain));
 }
 
 /// A database from before bookmarks, with one clip in it.
@@ -222,8 +222,8 @@ fn upgrades_an_old_database() {
         let library = ClipLibrary::open(&path).unwrap();
         let clip = library.clip(7).unwrap();
         assert_eq!((clip.title.as_str(), clip.favorite), ("Ace", true));
-        library.set_bookmarks(7, &[1, 2]).unwrap();
-        assert_eq!(library.clip(7).unwrap().marks_ms, [1, 2]);
+        library.set_bookmarks(7, &[1, 2].map(Mark::plain)).unwrap();
+        assert_eq!(library.clip(7).unwrap().marks, [1, 2].map(Mark::plain));
         assert!(is_current(&library.conn).unwrap());
     }
 }

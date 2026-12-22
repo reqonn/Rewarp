@@ -11,6 +11,8 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
+use crate::auto_clip::Highlight;
+use crate::library::Mark;
 use serde::{Deserialize, Serialize};
 
 /// Our box's 16-byte user type ("RewindClipTag v1" in ASCII).
@@ -30,6 +32,20 @@ pub struct ClipTag {
     pub created_unix: i64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bookmarks_ms: Vec<u32>,
+    /// What happened at some of them, by the id of the highlight. Apart from
+    /// the times, so that older versions still read those.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moments: Vec<(u32, String)>,
+}
+
+impl ClipTag {
+    pub fn marks(&self) -> Vec<Mark> {
+        let what = |ms: u32| {
+            let (_, id) = self.moments.iter().find(|(at, _)| *at == ms)?;
+            Highlight::from_id(id)
+        };
+        self.bookmarks_ms.iter().map(|&ms| Mark { ms, what: what(ms) }).collect()
+    }
 }
 
 impl From<&crate::library::ClipRecord> for ClipTag {
@@ -40,7 +56,8 @@ impl From<&crate::library::ClipRecord> for ClipTag {
             collection: clip.collection.clone(),
             favorite: clip.favorite,
             created_unix: clip.made_at,
-            bookmarks_ms: clip.marks_ms.clone(),
+            bookmarks_ms: clip.marks.iter().map(|mark| mark.ms).collect(),
+            moments: clip.marks.iter().filter_map(|mark| Some((mark.ms, mark.what?.id().to_owned()))).collect(),
         }
     }
 }
@@ -175,7 +192,8 @@ mod tests {
             collection: Some("Aces".into()),
             favorite: true,
             created_unix: 5,
-            bookmarks_ms: vec![1200],
+            bookmarks_ms: vec![1200, 3000],
+            moments: vec![(3000, "ace".into())],
         };
         write(&p, &t).unwrap();
         assert_eq!(read(&p), Some(t.clone()));

@@ -1,6 +1,7 @@
 //! The progress line on the upper edge of the controls.
 
 use super::*;
+use rewarp::auto_clip::Highlight;
 use rewarp::ui_kit;
 
 /// How far from the line it still reacts.
@@ -12,6 +13,8 @@ pub(super) struct Hover {
     pub line: Rect,
     pub x: f32,
     pub t: f32,
+    /// What happened there, if it is marked.
+    pub what: Option<Highlight>,
 }
 
 /// Length of the part that is kept.
@@ -37,8 +40,8 @@ pub(super) fn line(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, bar:
     let line = Rect::from_min_max(bar.left_top(), bar.right_top());
     let id = Id::new(("viewer_progress", f.clip.id));
     let resp = ui.interact(line.expand2(Vec2::new(0.0, REACH)), id, Sense::click_and_drag());
-    let mut marks = state.open_clip_bookmarks();
-    marks.retain(|t| (start..=start + len).contains(t));
+    let named: Vec<(f32, Option<Highlight>)> = state.open_clip_marks().iter().map(|mark| (mark.secs() as f32, mark.what)).collect();
+    let marks: Vec<f32> = named.iter().map(|(t, _)| *t).filter(|t| (start..=start + len).contains(t)).collect();
 
     let held = resp.is_pointer_button_down_on();
     hud::set_line_dragged(f, held);
@@ -55,7 +58,7 @@ pub(super) fn line(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, bar:
     let active = f.ctx.animate_bool_with_time(id.with("active"), hot, 0.10);
     let frac = ((state.player.pos_secs - start) / len).clamp(0.0, 1.0);
     ui_kit::progress_line(ui.painter(), line.left(), line.right(), line.top(), frac, active);
-    for t in marks {
+    for &t in &marks {
         let x = egui::lerp(line.x_range(), (t - start) / len);
         let mark = Rect::from_center_size(Pos2::new(x, line.top()), Vec2::new(3.0, 11.0));
         ui.painter().rect_filled(mark, 1.5, Color32::WHITE);
@@ -66,5 +69,7 @@ pub(super) fn line(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, bar:
     }
     f.ctx.set_cursor_icon(CursorIcon::PointingHand);
     let x = resp.hover_pos().filter(|_| !held && f.dur > 0.2)?.x;
-    Some(Hover { line, x, t: time_at(x, line, start, len) })
+    let t = seek_target(x, line, start, len, &marks);
+    let what = named.iter().find(|(at, _)| *at == t).and_then(|(_, what)| *what);
+    Some(Hover { line, x, t, what })
 }

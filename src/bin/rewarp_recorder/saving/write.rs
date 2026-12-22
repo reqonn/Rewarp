@@ -5,8 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use rewarp::auto_clip::Highlight;
 use rewarp::config::ContainerFormat;
-use rewarp::library::{ensure_thumbnail, free_disk_space_bytes, thumb_path_for};
+use rewarp::library::{ensure_thumbnail, free_disk_space_bytes, thumb_path_for, Mark};
 use rewarp::log;
 use rewarp::remuxer::{probe_mp4_metadata, save_packets, Mp4Metadata};
 use rewarp::ring_buffer::{FootagePart, PacketTrack};
@@ -137,20 +138,20 @@ fn register(
     }
 }
 
-fn marks_in(part: &FootagePart, marks: &[Bookmark], secs: f32) -> Vec<u32> {
-    let placed = marks.iter().map(|m| (part.position_of(m.clock_100ns), m.lead_100ns));
+fn marks_in(part: &FootagePart, marks: &[Bookmark], secs: f32) -> Vec<Mark> {
+    let placed = marks.iter().map(|m| (part.position_of(m.clock_100ns), m.lead_100ns, m.what));
     bookmark_times(placed, secs)
 }
 
-/// Times in ms from (when the key was pressed, how far to go back), leaving
+/// Marks from (when it happened, how far to go back, what it was), leaving
 /// out what lies outside a clip of `secs` seconds.
-fn bookmark_times(marks: impl Iterator<Item = (i64, i64)>, secs: f32) -> Vec<u32> {
+fn bookmark_times(marks: impl Iterator<Item = (i64, i64, Option<Highlight>)>, secs: f32) -> Vec<Mark> {
     let end_ms = (f64::from(secs) * 1000.0) as i64;
-    let mut times: Vec<u32> = marks
-        .filter(|(pressed, _)| *pressed >= 0)
-        .map(|(pressed, lead)| (pressed - lead).max(0) / (TICKS_PER_SEC / 1000))
-        .filter(|ms| *ms < end_ms)
-        .filter_map(|ms| u32::try_from(ms).ok())
+    let mut times: Vec<Mark> = marks
+        .filter(|(at, ..)| *at >= 0)
+        .map(|(at, lead, what)| ((at - lead).max(0) / (TICKS_PER_SEC / 1000), what))
+        .filter(|(ms, _)| *ms < end_ms)
+        .filter_map(|(ms, what)| Some(Mark { ms: u32::try_from(ms).ok()?, what }))
         .collect();
     times.sort_unstable();
     times.dedup();
@@ -239,8 +240,16 @@ mod tests {
 
     #[test]
     fn bookmarks_are_placed_in_the_clip() {
-        let marks = [(-1, 0), (3 * SEC, 5 * SEC), (8 * SEC, 5 * SEC), (10 * SEC, 0), (9 * SEC, 0)];
-        assert_eq!(bookmark_times(marks.into_iter(), 10.0), [0, 3000, 9000]);
+        let ace = Some(Highlight::Ace);
+        let marks = [
+            (-1, 0, None),
+            (3 * SEC, 5 * SEC, None),
+            (8 * SEC, 5 * SEC, None),
+            (10 * SEC, 0, None),
+            (9 * SEC, 0, ace),
+        ];
+        let expected = [Mark::plain(0), Mark::plain(3000), Mark { ms: 9000, what: ace }];
+        assert_eq!(bookmark_times(marks.into_iter(), 10.0), expected);
     }
 
     #[test]
@@ -264,13 +273,13 @@ mod tests {
     fn a_clip_gets_its_bookmarks() {
         let core = TestCore::new();
         let part = part(&core, 2);
-        let mark = Bookmark { clock_100ns: part.start_100ns + SEC / 10, lead_100ns: 0 };
+        let mark = Bookmark { clock_100ns: part.start_100ns + SEC / 10, lead_100ns: 0, what: None };
         let written =
             write_part(&core.arc(), &job(&core, "Quake", vec![mark]), &part, 5).unwrap();
         let clip = core.hold().snapshot().library.clips.remove(0);
         assert_eq!(written.id, Some(clip.id));
         assert!((clip.secs - 2.0).abs() < 0.05, "{}", clip.secs);
         assert_eq!((clip.made_at, clip.fps), (5, 60));
-        assert_eq!(clip.marks_ms, [100]);
+        assert_eq!(clip.marks, [Mark::plain(100)]);
     }
 }
