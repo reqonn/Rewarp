@@ -9,6 +9,7 @@ mod ui;
 mod window_place;
 
 use rewarp::{standby, win_ffi};
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 fn main() {
@@ -21,7 +22,12 @@ fn main() {
     if scripted {
         rewarp::audio_out::SILENT.store(true, Ordering::Relaxed);
     }
-    let Some(role) = claim_role(has(&args, standby::ARG), scripted) else {
+    let photo = photo_to_edit(&args);
+    let role = match photo {
+        Some(path) => Some(Role::Photo(path)),
+        None => claim_role(has(&args, standby::ARG), scripted),
+    };
+    let Some(role) = role else {
         return;
     };
     rewarp::log::install_panic_hook("ui");
@@ -39,6 +45,14 @@ pub(crate) enum Role {
     Window,
     /// Loads everything, then stays hidden until somebody asks for a window.
     Standby(standby::Waiting),
+    /// Only the photo editor, beside whatever else is open.
+    Photo(PathBuf),
+}
+
+/// `--photo <file>`, from the card after a screenshot.
+fn photo_to_edit(args: &[String]) -> Option<PathBuf> {
+    let at = args.iter().position(|a| a == standby::PHOTO_ARG)?;
+    args.get(at + 1).map(PathBuf::from).filter(|path| path.is_file())
 }
 
 /// `None` means another process already does the job and this one ends.
@@ -70,6 +84,15 @@ fn setup_step(args: &[String]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_photo_has_to_exist() {
+        let photo = |args: &[&str]| photo_to_edit(&args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>());
+        let here = std::env::current_exe().unwrap();
+        assert_eq!(photo(&["--photo", &here.to_string_lossy()]), Some(here));
+        assert_eq!(photo(&["--photo", "C:/no/such.png"]), None);
+        assert_eq!(photo(&["--photo"]), None);
+    }
 
     #[test]
     fn setup_argument() {

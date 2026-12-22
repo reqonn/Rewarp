@@ -42,6 +42,7 @@ pub struct Screenshots {
     newest: Option<String>,
     large: Option<Large>,
     menu: Option<(PathBuf, Pos2)>,
+    focused: bool,
     /// Only those of this game.
     game: Option<String>,
 }
@@ -153,6 +154,13 @@ fn run(job: Job) -> Done {
     }
 }
 
+/// What one is called, by its file alone.
+pub(crate) fn title_of(path: &Path) -> String {
+    let made = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let secs = made.and_then(|m| m.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+    names::read(path, &names::Games::default()).0.unwrap_or_else(|| rewarp::win_ffi::format_local_datetime(secs))
+}
+
 /// Newest first.
 fn shots_in(folder: &Path) -> Vec<Shot> {
     let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
@@ -248,7 +256,15 @@ impl Screenshots {
         let texture = |picture: Option<ColorImage>| picture.map(|p| ctx.load_texture("screenshot", p, TextureOptions::LINEAR));
         for one in done {
             match one {
-                Done::List(list) => self.list = Some(list),
+                Done::List(list) => {
+                    // Small pictures of files that changed are out of date.
+                    for old in self.list.iter().flatten() {
+                        if list.iter().any(|new| new.path == old.path && new.bytes != old.bytes) {
+                            self.small.remove(&old.path);
+                        }
+                    }
+                    self.list = Some(list);
+                }
                 Done::Small(path, picture) => {
                     if let Some(small) = self.small.get_mut(&path) {
                         small.picture = texture(picture);
@@ -305,7 +321,10 @@ pub(super) fn render(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
     let newest = state.snapshot.news.screenshot.clone();
     let page = &mut state.clean.screenshots;
     page.frame += 1;
-    if page.work.is_none() || page.newest != newest {
+    // Something may have been edited in another window meanwhile.
+    let focused = ctx.input(|i| i.focused);
+    let came_back = focused && !std::mem::replace(&mut page.focused, focused);
+    if page.work.is_none() || page.newest != newest || came_back {
         page.work.get_or_insert_with(|| Work::start(&ctx));
         page.newest = newest;
         page.ask(Job::List(folder.clone()));
@@ -448,10 +467,11 @@ fn menu(ctx: &egui::Context, state: &mut RewarpUiState) {
             }
         }
     });
+    let title = page.list.iter().flatten().find(|s| s.path == path).map(Shot::title).unwrap_or_default();
     match chosen {
         Some(0) => page.open(path),
         Some(1) => {
-            state.photo = Some(Box::new(crate::ui::photo::PhotoEditor::open(ctx, path)));
+            state.photo = Some(Box::new(crate::ui::photo::PhotoEditor::open(ctx, path, title)));
         }
         Some(2) => page.ask(Job::Copy(path)),
         Some(3) => reveal(path),
@@ -499,6 +519,7 @@ fn large(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
     let wish = still::show(ctx, state, &mut open.still, &about, picture.as_ref(), now);
     let page = &mut state.clean.screenshots;
     page.large = Some(open);
+    let title = shot.title();
     let path = shot.path;
     match wish {
         Some(Wish::Close) => page.large = None,
@@ -511,7 +532,7 @@ fn large(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
         Some(Wish::Delete) => page.delete(path),
         Some(Wish::Reveal) => reveal(path),
         Some(Wish::Name(name)) => page.ask(Job::Name(path, name, shot.game)),
-        Some(Wish::Edit) => state.photo = Some(Box::new(crate::ui::photo::PhotoEditor::open(ctx, path))),
+        Some(Wish::Edit) => state.photo = Some(Box::new(crate::ui::photo::PhotoEditor::open(ctx, path, title))),
         None => {}
     }
 }

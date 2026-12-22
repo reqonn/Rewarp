@@ -55,9 +55,7 @@ impl Run {
     fn place(&mut self) -> Rect {
         let e = self.editor();
         let all = Rect::from_min_size(Pos2::ZERO, SCREEN);
-        let stage = Rect::from_min_max(Pos2::new(8.0, TOP_H), all.max - Vec2::splat(8.0));
-        let places = bars::places(e, stage);
-        let room = Rect::from_min_max(stage.min + Vec2::splat(20.0), Pos2::new(stage.right() - 20.0, places.top() - 14.0));
+        let room = bars::places(Rect::from_min_max(Pos2::new(0.0, TOP_H), all.max)).stage.shrink(canvas::MARGIN);
         let (w, h) = e.h.now().size;
         let part = if e.tool == Tool::Crop { [0.0, 0.0, w as f32, h as f32] } else { e.h.now().visible() };
         canvas::Map::new(part, room, e.view, 1.0).rect
@@ -189,4 +187,20 @@ fn a_copy_leaves_the_original_alone() {
     assert_eq!(image::open(&one).unwrap().into_rgba8(), red);
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3, "nothing unfinished is left");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn what_was_drawn_is_there_in_the_same_frame() {
+    let mut run = Run::new((1600, 900));
+    run.drag([0.2, 0.2], [0.4, 0.4]);
+    let e = run.editor();
+    assert_eq!(e.drawn.as_ref(), Some(e.h.now()));
+    assert!(e.shown == rewarp::photo::finish(e.h.now(), &e.base));
+    // Also after the picture itself changed below it.
+    e.flip();
+    e.h.change(|p| p.look.light = 0.4);
+    run.frame(vec![]);
+    run.key(Key::Z, Modifiers::COMMAND);
+    let e = run.editor();
+    assert!(e.shown == rewarp::photo::finish(e.h.now(), &e.base));
 }

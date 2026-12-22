@@ -799,4 +799,7 @@ pub(super) static TEXTS: &[(&str, &str, &str)] = &[
     ("Screenshot saved", "Screenshot gespeichert", "Το στιγμιότυπο αποθηκεύτηκε"),
     ("The screenshot could not be saved", "Der Screenshot konnte nicht gespeichert werden", "Δεν ήταν δυνατή η αποθήκευση"),
     ("Loading...", "Lädt...", "Φόρτωση..."),
+    ("Thickness", "Dicke", "Πάχος"),
+    ("Strength", "Stärke", "Ένταση"),
+    ("Flip", "Spiegeln", "Καθρέφτης"),
 ];

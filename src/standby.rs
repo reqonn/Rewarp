@@ -17,6 +17,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 pub const ARG: &str = "--ready";
 /// Starts the program only to end at once.
 pub const SCAN_ARG: &str = "--scan";
+/// Shows only the photo editor, with the picture named after it.
+pub const PHOTO_ARG: &str = "--photo";
 /// How long a window waits before it goes away.
 pub const PATIENCE: Duration = Duration::from_secs(20);
 

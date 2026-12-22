@@ -1,7 +1,7 @@
-//! The bar at the top, the tools at the bottom, and the colours and thickness
-//! above them.
+//! Everything around the picture: the bar at the top, the tools on the left,
+//! and on the right what belongs to the tool or mark in hand.
 
-use egui::{Align, Align2, CursorIcon, Id, Key, Layout, Pos2, Rect, Rounding, Sense, Stroke, TextEdit, Ui, Vec2};
+use egui::{Align, Align2, CursorIcon, Id, Key, Layout, Pos2, Rect, RichText, Rounding, Sense, Stroke, TextEdit, Ui, Vec2};
 use rewarp::photo::Kind;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{self, icons, Button};
@@ -11,8 +11,18 @@ use crate::state::RewarpUiState;
 use crate::ui::clean::widgets;
 use crate::ui::{clean, editor, tr_ui};
 
-pub(super) const COLORS: [[u8; 3]; 8] =
-    [[255, 59, 48], [255, 149, 0], [255, 214, 10], [52, 199, 89], [10, 132, 255], [191, 90, 242], [255, 255, 255], [20, 20, 22]];
+pub(super) const COLORS: [[u8; 3]; 10] = [
+    [255, 59, 48],
+    [255, 149, 0],
+    [255, 214, 10],
+    [52, 199, 89],
+    [48, 209, 209],
+    [10, 132, 255],
+    [191, 90, 242],
+    [255, 100, 160],
+    [255, 255, 255],
+    [20, 20, 22],
+];
 
 pub(super) struct Entry {
     pub(super) tool: Tool,
@@ -38,125 +48,139 @@ pub(super) const TOOLS: [Entry; 10] = [
     entry(Tool::Draw(Kind::Blur), icons::BLUR, "Blur", Key::B),
 ];
 
-const TILE: Vec2 = Vec2::new(62.0, 50.0);
-const EDGE: f32 = 6.0;
-const GAP: f32 = 2.0;
-const OPTIONS_H: f32 = 46.0;
+/// What the cut can be held to; 0 is free.
+const SHAPES: [(&str, f32); 5] = [("Free", 0.0), ("16:9", 16.0 / 9.0), ("4:3", 4.0 / 3.0), ("1:1", 1.0), ("9:16", 9.0 / 16.0)];
+
+const GAP: f32 = 8.0;
+const RAIL_W: f32 = 74.0;
+const PANEL_W: f32 = 236.0;
 
 pub(super) struct Places {
-    tools: Rect,
-    options: Option<Rect>,
+    rail: Rect,
+    panel: Rect,
+    pub(super) stage: Rect,
 }
 
-impl Places {
-    pub(super) fn cover(&self, p: Pos2) -> bool {
-        self.tools.contains(p) || self.options.is_some_and(|r| r.contains(p))
-    }
-
-    /// What is left of the stage above them. The options come and go; the
-    /// picture must not jump because of that.
-    pub(super) fn top(&self) -> f32 {
-        self.tools.top() - OPTIONS_H - 8.0
-    }
-}
-
-/// What kind of mark the colours and the thickness are for.
-fn kind_in_hand(e: &PhotoEditor) -> Option<Kind> {
-    e.selected().map(|m| m.kind).or(match e.tool {
-        Tool::Draw(kind) => Some(kind),
-        _ => None,
-    })
-}
-
-pub(super) fn places(e: &PhotoEditor, stage: Rect) -> Places {
-    let count = TOOLS.len() as f32;
-    let width = (TILE.x * count + GAP * (count - 1.0) + EDGE * 2.0).min(stage.width() - 24.0);
-    let size = Vec2::new(width, TILE.y + EDGE * 2.0);
-    let tools = Rect::from_min_size(Pos2::new(stage.center().x - width / 2.0, stage.bottom() - size.y - 14.0), size);
-    let wide = match (e.tool, kind_in_hand(e)) {
-        (Tool::Crop, _) => Some(212.0),
-        (_, Some(Kind::Blur)) => Some(210.0),
-        (_, Some(Kind::Text)) => Some(660.0),
-        (_, Some(_)) => Some(440.0),
-        _ => None,
-    };
-    let options = wide.map(|w: f32| {
-        let w = w.min(stage.width() - 24.0);
-        Rect::from_min_size(Pos2::new(stage.center().x - w / 2.0, tools.top() - OPTIONS_H - 8.0), Vec2::new(w, OPTIONS_H))
-    });
-    Places { tools, options }
-}
-
-/// Lies on the picture and keeps clicks from it.
-fn panel(ui: &mut Ui, name: &str, r: Rect, layout: Layout) -> Ui {
-    ui.interact(r, Id::new(("photo_panel", name)), Sense::click_and_drag());
-    let shadow = egui::Shadow { offset: Vec2::new(0.0, 6.0), blur: 24.0, spread: 0.0, color: egui::Color32::from_black_alpha(130) };
-    ui.painter().add(shadow.as_shape(r, radius::LG));
-    ui.painter().rect_filled(r, Rounding::same(radius::LG), color::POPOVER);
-    let mut child = ui.new_child(egui::UiBuilder::new().id_salt(name).max_rect(r.shrink2(Vec2::new(12.0, 0.0))).layout(layout));
-    ui_kit::theme::on_popover(&mut child);
-    child
+/// `all`: what is left below the top bar.
+pub(super) fn places(all: Rect) -> Places {
+    let inner = Rect::from_min_max(Pos2::new(all.left() + GAP, all.top()), all.max - Vec2::splat(GAP));
+    let rail = Rect::from_min_size(inner.min, Vec2::new(RAIL_W, inner.height()));
+    let panel = Rect::from_min_max(Pos2::new(inner.right() - PANEL_W, inner.top()), inner.max);
+    let stage = Rect::from_min_max(Pos2::new(rail.right() + GAP, inner.top()), Pos2::new(panel.left() - GAP, inner.bottom()));
+    Places { rail, panel, stage }
 }
 
 pub(super) fn tools(ui: &mut Ui, e: &mut PhotoEditor, places: &Places) {
-    if let Some(r) = places.options {
-        options(ui, e, r);
-    }
-    drop(panel(ui, "tools", places.tools, Layout::left_to_right(Align::Center)));
-    let count = TOOLS.len() as f32;
-    let wide = (places.tools.width() - EDGE * 2.0 - GAP * (count - 1.0)) / count;
+    let rail = places.rail;
+    ui.painter().rect_filled(rail, Rounding::same(radius::LG), color::SURFACE);
+    let edge = 6.0;
+    let tall = ((rail.height() - edge * 2.0) / TOOLS.len() as f32).min(58.0);
     for (n, tool) in TOOLS.iter().enumerate() {
-        let at = places.tools.min + Vec2::new(EDGE + n as f32 * (wide + GAP), EDGE);
-        let r = Rect::from_min_size(at, Vec2::new(wide, TILE.y));
+        let at = rail.min + Vec2::new(edge, edge + n as f32 * tall);
+        let r = Rect::from_min_size(at, Vec2::new(rail.width() - edge * 2.0, tall - 4.0));
         let resp = ui.interact(r, Id::new(("photo_tool", n)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         let on = e.tool == tool.tool;
-        if on || resp.hovered() {
-            ui.painter().rect_filled(r, Rounding::same(radius::MD), if on { color::GREY_BUTTON_HOVER } else { color::GREY_BUTTON });
-        }
+        let lit = ui.ctx().animate_bool_with_time(resp.id, on || resp.hovered(), 0.10);
+        let fill = if on { color::GREY_BUTTON } else { color::HOVER };
+        ui.painter().rect_filled(r, Rounding::same(radius::MD), fill.gamma_multiply(lit));
         let ink = if on || resp.hovered() { color::TEXT_BRIGHT } else { color::TEXT_MUTED };
-        icons::paint(ui.painter(), Pos2::new(r.center().x, r.top() + 18.0), tool.icon, 18.0, ink);
-        ui.painter().text(Pos2::new(r.center().x, r.bottom() - 11.0), Align2::CENTER_CENTER, tr_ui(tool.name), text::caption(), ink);
+        icons::paint(ui.painter(), Pos2::new(r.center().x, r.center().y - 8.0), tool.icon, 19.0, ink);
+        ui.painter().text(Pos2::new(r.center().x, r.center().y + 14.0), Align2::CENTER_CENTER, tr_ui(tool.name), text::caption(), ink);
         let clicked = resp.clicked();
-        resp.on_hover_text(format!("{:?}", tool.key));
+        resp.on_hover_text(format!("{} ({:?})", tr_ui(tool.name), tool.key));
         if clicked {
             e.choose(tool.tool);
         }
     }
 }
 
-fn options(ui: &mut Ui, e: &mut PhotoEditor, r: Rect) {
-    let mut ui = panel(ui, "options", r, Layout::left_to_right(Align::Center));
-    let ui = &mut ui;
-    ui.spacing_mut().item_spacing.x = space::XS;
-    if e.tool == Tool::Crop {
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = space::SM;
-            if ui.add(Button::accent(tr_ui("Crop")).icon(icons::CHECK)).clicked() {
-                e.apply_cut();
-            }
-            if ui.add(Button::secondary(tr_ui("Cancel"))).clicked() {
-                e.choose(Tool::Move);
-            }
-        });
-        return;
+/// The panel on the right.
+pub(super) fn panel(ui: &mut Ui, e: &mut PhotoEditor, places: &Places) {
+    let r = places.panel;
+    ui.painter().rect_filled(r, Rounding::same(radius::LG), color::SURFACE);
+    let mut child = ui.new_child(egui::UiBuilder::new().id_salt("photo_side").max_rect(r.shrink(space::LG)).layout(Layout::top_down(Align::Min)));
+    child.set_clip_rect(r);
+    let ui = &mut child;
+    ui.spacing_mut().item_spacing = Vec2::new(space::SM, 0.0);
+    let in_hand = e.selected().map(|m| m.kind).or(match e.tool {
+        Tool::Draw(kind) => Some(kind),
+        _ => None,
+    });
+    match (e.tool, in_hand) {
+        (Tool::Crop, _) => cutting(ui, e),
+        (_, Some(kind)) => mark(ui, e, kind),
+        _ => picture(ui, e),
     }
-    let Some(kind) = kind_in_hand(e) else { return };
+    zoom(ui, e, r);
+}
+
+fn heading(ui: &mut Ui, words: &str) {
+    ui.label(RichText::new(tr_ui(words)).font(text::title()).color(color::TEXT));
+    ui.add_space(space::LG);
+}
+
+fn label(ui: &mut Ui, words: &str, value: &str) {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::hover());
+    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, tr_ui(words), text::body(), color::TEXT_MUTED);
+    ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, value, text::body(), color::TEXT_DIM);
+    ui.add_space(space::XS);
+}
+
+/// A button as wide as asked for, with its words in the middle.
+fn wide(ui: &mut Ui, id: &str, icon: Option<&str>, words: &str, width: f32, on: bool) -> bool {
+    let resting = if on { color::GREY_BUTTON_HOVER } else { color::HOVER };
+    let lit = if on { color::GREY_BUTTON_HOVER } else { color::GREY_BUTTON };
+    painted(ui, id, icon, words, width, [resting, lit], if on { color::TEXT_BRIGHT } else { color::TEXT })
+}
+
+/// `fills`: at rest and under the pointer.
+fn painted(ui: &mut Ui, id: &str, icon: Option<&str>, words: &str, width: f32, fills: [egui::Color32; 2], ink: egui::Color32) -> bool {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(width, 34.0), Sense::hover());
+    let resp = ui.interact(r, Id::new(("photo_wide", id)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    ui.painter().rect_filled(r, Rounding::same(radius::MD), fills[usize::from(resp.hovered())]);
+    let words = ui.painter().layout_no_wrap(words.to_owned(), text::label(), ink);
+    let sign = if icon.is_some() { 22.0 } else { 0.0 };
+    let left = r.center().x - (words.size().x + sign) / 2.0;
+    if let Some(icon) = icon {
+        icons::paint(ui.painter(), Pos2::new(left + 8.0, r.center().y), icon, 15.0, ink);
+    }
+    ui.painter().galley(Pos2::new(left + sign, r.center().y - words.size().y / 2.0), words, ink);
+    resp.clicked()
+}
+
+/// Colour and thickness of the mark in hand, or of the next one.
+fn mark(ui: &mut Ui, e: &mut PhotoEditor, kind: Kind) {
+    let name = TOOLS.iter().find(|t| t.tool == Tool::Draw(kind)).map_or("", |t| t.name);
+    heading(ui, name);
     if kind == Kind::Text {
         words(ui, e);
     }
     if kind != Kind::Blur {
+        label(ui, "Color", "");
         let now = e.selected().map_or(e.color, |m| m.color);
-        for (n, c) in COLORS.into_iter().enumerate() {
-            if swatch(ui, n, c, c == now) {
-                e.color = c;
-                if let Some(id) = e.sel {
-                    recolor(e, id, c);
+        let cell = ui.available_width() / 5.0;
+        for (row, colors) in COLORS.chunks(5).enumerate() {
+            let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::hover());
+            for (n, c) in colors.iter().enumerate() {
+                let r = Rect::from_min_size(line.min + Vec2::new(n as f32 * cell, 0.0), Vec2::new(cell, 36.0));
+                if swatch(ui, row * 5 + n, r, *c, *c == now) {
+                    e.color = *c;
+                    if let Some(id) = e.sel {
+                        recolor(e, id, *c);
+                    }
                 }
             }
         }
-        ui.add_space(space::SM);
+        ui.add_space(space::LG);
     }
     thickness(ui, e, kind);
+    if e.selected().is_some() {
+        ui.add_space(space::LG);
+        let full = ui.available_width();
+        if wide(ui, "remove", Some(icons::TRASH), tr_ui("Remove"), full, false) {
+            e.remove_selected();
+        }
+    }
 }
 
 fn recolor(e: &mut PhotoEditor, id: u64, c: [u8; 3]) {
@@ -171,18 +195,17 @@ fn recolor(e: &mut PhotoEditor, id: u64, c: [u8; 3]) {
 
 /// The field for the words of a text.
 fn words(ui: &mut Ui, e: &mut PhotoEditor) {
-    let field_w = (ui.available_width() - 400.0).max(120.0);
-    let (r, _) = ui.allocate_exact_size(Vec2::new(field_w, 32.0), Sense::hover());
-    ui.painter().rect_filled(r, Rounding::same(radius::SM), color::INSET);
+    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::hover());
+    ui.painter().rect_filled(r, Rounding::same(radius::MD), color::INSET);
+    ui.add_space(space::LG);
     let Some(mark) = e.selected().filter(|m| m.kind == Kind::Text) else {
         let hint = tr_ui("Click on the picture");
-        ui.painter().text(r.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, hint, text::body(), color::TEXT_DIM);
-        ui.add_space(space::SM);
+        ui.painter().text(r.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, hint, text::body(), color::TEXT_DIM);
         return;
     };
     let (id, mut typed) = (mark.id, mark.text.clone());
     let row = ui.fonts(|f| f.row_height(&text::body()));
-    let place = Rect::from_center_size(r.center(), Vec2::new(r.width() - 20.0, row));
+    let place = Rect::from_center_size(r.center(), Vec2::new(r.width() - 24.0, row));
     let field = ui.new_child(egui::UiBuilder::new().max_rect(place)).add(
         TextEdit::singleline(&mut typed)
             .id(Id::new("photo_words"))
@@ -193,7 +216,6 @@ fn words(ui: &mut Ui, e: &mut PhotoEditor) {
             .hint_text(tr_ui("Type here"))
             .desired_width(place.width()),
     );
-    ui.add_space(space::SM);
     if e.typing.is_some() && !field.has_focus() && !field.lost_focus() {
         field.request_focus();
     }
@@ -212,44 +234,140 @@ fn words(ui: &mut Ui, e: &mut PhotoEditor) {
     }
 }
 
+fn slider(ui: &mut Ui, level: &mut f32) -> bool {
+    let changed = ui_kit::media::level_slider(ui, level, Vec2::new(ui.available_width(), 22.0));
+    ui.add_space(space::MD);
+    changed
+}
+
 fn thickness(ui: &mut Ui, e: &mut PhotoEditor, kind: Kind) {
     let long = e.long_side();
     let slot = thickness_of(kind);
     let mut level = e.selected().map_or(e.thick[slot], |m| level_of(kind, m.width, long));
-    let dot = |ui: &mut Ui, r: f32| {
-        let (place, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-        ui.painter().circle_filled(place.center(), r, color::TEXT_MUTED);
+    let name = match kind {
+        Kind::Text => "Size",
+        Kind::Blur => "Strength",
+        _ => "Thickness",
     };
-    dot(ui, 2.0);
-    let changed = ui_kit::media::level_slider(ui, &mut level, Vec2::new((ui.available_width() - 24.0).clamp(60.0, 150.0), 24.0));
-    dot(ui, 5.5);
-    if changed {
+    label(ui, name, &format!("{:.0}", width_of(kind, level, long).max(1.0)));
+    if slider(ui, &mut level) {
         e.thick[slot] = level;
         if let Some(id) = e.sel {
-            if e.tuning.is_none() && e.typing.is_none() {
-                e.tuning = Some(e.h.now().clone());
-            }
-            e.h.adjust(|p| {
+            e.tune(|p| {
                 if let Some(mark) = p.mark(id) {
                     mark.width = width_of(kind, level, long);
                 }
             });
         }
-    } else if !ui.input(|i| i.pointer.any_down()) {
-        if let Some(before) = e.tuning.take() {
-            e.h.keep(before);
-        }
     }
 }
 
-fn swatch(ui: &mut Ui, n: usize, c: [u8; 3], on: bool) -> bool {
-    let (r, _) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
+/// Nothing in hand: what is done to the whole picture.
+fn picture(ui: &mut Ui, e: &mut PhotoEditor) {
+    heading(ui, "Picture");
+    let half = (ui.available_width() - space::SM) / 2.0;
+    ui.horizontal(|ui| {
+        if wide(ui, "turn", Some(icons::TURN), tr_ui("Rotate"), half, false) {
+            e.turn();
+        }
+        if wide(ui, "flip", Some(icons::FLIP), tr_ui("Flip"), half, false) {
+            e.flip();
+        }
+    });
+    ui.add_space(space::XL);
+    let mut look = e.h.now().look;
+    let mut changed = false;
+    for (name, value) in [
+        ("Brightness", &mut look.light),
+        ("Contrast", &mut look.contrast),
+        ("Saturation", &mut look.color),
+        ("Warmth", &mut look.warmth),
+    ] {
+        label(ui, name, &signed(*value * 100.0));
+        let mut level = (*value + 1.0) / 2.0;
+        if slider(ui, &mut level) {
+            *value = level * 2.0 - 1.0;
+            // The middle holds on a little.
+            if value.abs() < 0.04 {
+                *value = 0.0;
+            }
+            changed = true;
+        }
+    }
+    if changed {
+        e.tune(|p| p.look = look);
+    }
+    let full = ui.available_width();
+    if !e.h.now().look.is_plain() && wide(ui, "plain", Some(icons::RESTORE), tr_ui("Reset"), full, false) {
+        e.settle();
+        e.h.change(|p| p.look = Default::default());
+    }
+}
+
+/// "+12", "-7", and plain "0".
+fn signed(value: f32) -> String {
+    if value.abs() < 0.5 { "0".to_owned() } else { format!("{value:+.0}") }
+}
+
+fn cutting(ui: &mut Ui, e: &mut PhotoEditor) {
+    heading(ui, "Crop");
+    let third = (ui.available_width() - space::SM * 2.0) / 3.0;
+    for row in SHAPES.chunks(3) {
+        ui.horizontal(|ui| {
+            for (name, shape) in row {
+                if wide(ui, name, None, tr_ui(name), third, e.cut.shape == *shape) {
+                    let size = e.h.now().size;
+                    e.cut.hold(*shape, [size.0 as f32, size.1 as f32]);
+                }
+            }
+        });
+        ui.add_space(space::SM);
+    }
+    ui.add_space(space::MD);
+    let area = e.cut.area;
+    label(ui, "Size", &format!("{:.0} × {:.0}", area[2] - area[0], area[3] - area[1]));
+    ui.add_space(space::MD);
+    let half = (ui.available_width() - space::SM) / 2.0;
+    ui.horizontal(|ui| {
+        if wide(ui, "cancel", None, tr_ui("Cancel"), half, false) {
+            e.choose(Tool::Move);
+        }
+        let fills = [color::ACCENT_DEFAULT, color::ACCENT_DEFAULT.gamma_multiply(0.88)];
+        if painted(ui, "crop", None, tr_ui("Crop"), half, fills, color::ON_PRIMARY) {
+            e.apply_cut();
+        }
+    });
+}
+
+/// At the bottom of the panel: how closely one looks.
+fn zoom(ui: &mut Ui, e: &mut PhotoEditor, panel: Rect) {
+    let r = Rect::from_min_max(Pos2::new(panel.left() + space::LG, panel.bottom() - space::LG - 34.0), panel.max - Vec2::splat(space::LG));
+    ui.painter().rect_filled(r, Rounding::same(radius::MD), color::INSET);
+    let mut button = |icon: &str, x: f32, by: f32| {
+        let at = Rect::from_center_size(Pos2::new(x, r.center().y), Vec2::splat(30.0));
+        let mut place = ui.new_child(egui::UiBuilder::new().id_salt(icon).max_rect(at));
+        if ui_kit::icon_button(&mut place, icon, 30.0, 13.0, color::TEXT_MUTED).clicked() {
+            e.view.zoom_by(by);
+        }
+    };
+    button(icons::MINUS, r.left() + 19.0, 1.0 / 1.25);
+    button(icons::ADD, r.right() - 19.0, 1.25);
+    let middle = Rect::from_center_size(r.center(), Vec2::new(r.width() - 80.0, 30.0));
+    let resp = ui.interact(middle, Id::new("photo_fit"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    let ink = if resp.hovered() { color::TEXT_BRIGHT } else { color::TEXT };
+    ui.painter().text(middle.center(), Align2::CENTER_CENTER, format!("{:.0}%", e.view.zoom * 100.0), text::body(), ink);
+    if resp.on_hover_text(tr_ui("Show all of it")).clicked() {
+        e.view = Default::default();
+    }
+}
+
+fn swatch(ui: &mut Ui, n: usize, r: Rect, c: [u8; 3], on: bool) -> bool {
     let resp = ui.interact(r, Id::new(("photo_color", n)), Sense::click());
-    let size = if resp.hovered() { 9.5 } else { 8.5 };
+    let size = if resp.hovered() { 11.5 } else { 10.5 };
     // The ring keeps black visible on the dark panel.
     ui.painter().circle(r.center(), size, rgb(c), Stroke::new(1.0_f32, color::CARD_EDGE_HOVER));
     if on {
-        ui.painter().circle_stroke(r.center(), 12.0, Stroke::new(1.5_f32, color::TEXT_BRIGHT));
+        ui.painter().circle_stroke(r.center(), 14.5, Stroke::new(1.5_f32, color::TEXT_BRIGHT));
     }
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
@@ -264,21 +382,14 @@ pub(super) fn top(ui: &mut Ui, e: &mut PhotoEditor, state: &mut RewarpUiState, r
         ui_kit::icon_button(ui, icon, 34.0, 17.0, ink).on_hover_text(tr_ui(tip)).clicked() && on
     };
     let back = tool(&mut left, icons::BACK, "Back", true);
-    let name = e.path.file_stem().unwrap_or_default().to_string_lossy();
-    let name = widgets::fit(&left, &name, text::title(), (r.width() * 0.22).min(260.0));
-    left.label(egui::RichText::new(name).font(text::title()).color(color::TEXT));
+    let name = widgets::fit(&left, &e.name, text::title(), (r.width() * 0.22).min(260.0));
+    left.label(RichText::new(name).font(text::title()).color(color::TEXT));
     left.add_space(space::MD);
     if tool(&mut left, icons::UNDO, "Undo", e.h.can_undo()) {
         e.step(true);
     }
     if tool(&mut left, icons::REDO, "Redo", e.h.can_redo()) {
         e.step(false);
-    }
-    if tool(&mut left, icons::TURN, "Rotate", e.file.is_some()) {
-        e.turn();
-    }
-    if e.view.zoom != 1.0 && left.add(Button::secondary(&format!("{:.0}%", e.view.zoom * 100.0))).on_hover_text(tr_ui("Show all of it")).clicked() {
-        e.view = Default::default();
     }
     let left_end = left.cursor().left();
 

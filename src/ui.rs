@@ -75,6 +75,21 @@ pub fn render_app(ctx: &egui::Context, state: &mut RewarpUiState) {
     keys::remember_typing(ctx);
 }
 
+/// The window that has nothing but the photo editor in it. It ends with it.
+pub fn render_photo_window(ctx: &egui::Context, state: &mut RewarpUiState) {
+    helpers::set_language(state.snapshot.config.app.language);
+    let now = ctx.input(|i| i.time);
+    state.poll_background_ipc(ctx, now);
+    if closing::handle(ctx, state) == closing::Frame::Skip {
+        return;
+    }
+    if !photo::render(ctx, state, now) || state.photo.is_none() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+    toast::render_toast(ctx, state, now, false);
+    window_edges::render(ctx, state);
+}
+
 /// The full-size parts. What something opaque covers is not drawn at all.
 fn draw_pages(ctx: &egui::Context, state: &mut RewarpUiState, now: f64, setup: bool) {
     let editor_covers = !setup && (photo::render(ctx, state, now) || editor::render(ctx, state, now));

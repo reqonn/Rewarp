@@ -7,10 +7,12 @@ mod card;
 mod choice;
 mod filming;
 mod overlay;
+mod popup;
+mod sheet;
 
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::thread;
 
 use rewarp::audio::{play, Chime};
@@ -57,8 +59,8 @@ pub(super) fn screenshot_key(core: &Core) {
                 card::show(card, room);
                 Ok(())
             }
-            Some(Made::Film { area, frame, room, scale }) => {
-                catching(|| filming::run(&shared, area, frame, room, scale)).map_err(|e| format!("Recording: {e}"))
+            Some(Made::Film { area, frame, room, whole, scale }) => {
+                catching(|| filming::run(&shared, area, frame, room, whole, scale)).map_err(|e| format!("Recording: {e}"))
             }
             None => Ok(()),
         });
@@ -106,7 +108,7 @@ fn has_screen_to_itself() -> bool {
 /// What came of it, and the screen it was on.
 enum Made {
     Shot(card::Card, RECT),
-    Film { area: ScreenArea, frame: RECT, room: RECT, scale: f32 },
+    Film { area: ScreenArea, frame: RECT, room: RECT, whole: bool, scale: f32 },
 }
 
 /// Takes the whole game or screen without a question.
@@ -138,10 +140,7 @@ fn snip(core: &Core) -> Result<Option<Made>, String> {
     let from_all = |r: &RECT| RECT { left: r.left - all.left, top: r.top - all.top, right: r.right - all.left, bottom: r.bottom - all.top };
     let windows: Vec<RECT> = windows_in_front().iter().map(from_all).collect();
     let screens = screens().iter().map(from_all).collect();
-    let mut choice = choice::Choice::new(from_all(&all), &windows, screens, POINT { x: at.x - all.left, y: at.y - all.top });
-    if WINDOWS_LAST.load(Ordering::Relaxed) {
-        choice.set_shape(choice::Shape::Window);
-    }
+    let choice = choice::Choice::new(from_all(&all), &windows, screens, POINT { x: at.x - all.left, y: at.y - all.top });
     let overlay = overlay::Overlay::new(&frozen, choice, lang, scale_at(at).0)?;
     // SAFETY: only asks.
     let front = unsafe { GetForegroundWindow() };
@@ -150,7 +149,6 @@ fn snip(core: &Core) -> Result<Option<Made>, String> {
     // back to where it was, as to a game.
     let _ = unsafe { SetForegroundWindow(front) };
     let Some(taken) = taken? else { return Ok(None) };
-    WINDOWS_LAST.store(taken.shape == choice::Shape::Window, Ordering::Relaxed);
     let area = taken.area;
     if taken.video {
         return film(area, all).map(Some);
@@ -172,9 +170,6 @@ fn snip(core: &Core) -> Result<Option<Made>, String> {
     Ok(card::Card::new(look, picture, path, copied, lang, scale)?.map(|card| Made::Shot(card, room)))
 }
 
-/// Windows were marked the last time, not areas.
-static WINDOWS_LAST: AtomicBool = AtomicBool::new(false);
-
 /// `area` as the capture wants it: on one screen, with even sides.
 fn film(area: RECT, all: RECT) -> Result<Made, String> {
     let marked = RECT { left: area.left + all.left, top: area.top + all.top, right: area.right + all.left, bottom: area.bottom + all.top };
@@ -187,7 +182,9 @@ fn film(area: RECT, all: RECT) -> Result<Made, String> {
     let frame = on_screen(marked, place).ok_or("this area is too small")?;
     let rect = [frame.left - place.left, frame.top - place.top, frame.right - place.left, frame.bottom - place.top];
     let (scale, room) = scale_at(middle);
-    Ok(Made::Film { area: ScreenArea { screen: known.name, rect: rect.map(|n| n as u32) }, frame, room, scale })
+    // An odd last row or column is left out.
+    let whole = frame.left == place.left && frame.top == place.top && place.right - frame.right < 2 && place.bottom - frame.bottom < 2;
+    Ok(Made::Film { area: ScreenArea { screen: known.name, rect: rect.map(|n| n as u32) }, frame, room, whole, scale })
 }
 
 /// The part of `area` on `screen`, with even sides. `None` for next to nothing.
@@ -314,6 +311,12 @@ mod tests {
         assert_eq!(part.bgra.iter().step_by(4).copied().collect::<Vec<_>>(), [5, 6, 9, 10]);
     }
 
+    /// As Windows would show it over a lighter desktop.
+    fn on_grey((all, pixels): (RECT, Vec<u8>)) -> RawFrame {
+        let bgra = pixels.chunks_exact(4).flat_map(|p| [0, 1, 2, 3].map(|c| if c == 3 { 255 } else { p[c] + ((255 - u32::from(p[3])) * 120 / 255) as u8 })).collect();
+        RawFrame { width: all.right as u32, height: all.bottom as u32, bgra }
+    }
+
     /// Dev aid: `REWARP_PICTURE=<png> REWARP_DUMP_DIR=<dir>` saves how the
     /// frozen screen and the card look on it.
     #[test]
@@ -345,6 +348,7 @@ mod tests {
             let part = cut(&frame, whole);
             let mut card = card::Card::new(look, part, PathBuf::new(), true, AppLanguage::English, scale).unwrap().unwrap();
             save_png(&dir.join(format!("card_{look:?}_{scale}.png")), card.picture()).unwrap();
+            save_png(&dir.join(format!("sheet_{look:?}_{scale}.png")), on_grey(card.sheet_picture())).unwrap();
         }
     }
 

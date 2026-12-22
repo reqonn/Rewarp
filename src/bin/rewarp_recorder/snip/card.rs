@@ -1,5 +1,5 @@
 //! The card in the corner after a snip: the picture, and what can be done
-//! with it. It goes away by itself and never takes the keyboard.
+//! with it. It glides in, goes away by itself and never takes the keyboard.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -11,27 +11,18 @@ use rewarp::config::{AppLanguage, ScreenshotCard};
 use rewarp::i18n::tr;
 use rewarp::screenshot::RawFrame;
 use rewarp::ui_kit::icons;
-use rewarp::win_ffi::{move_to_recycle_bin, reveal_in_explorer, to_wide_null};
-use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-};
-use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, ClientToScreen, EndPaint, InvalidateRect, DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
-    PAINTSTRUCT, SRCCOPY,
-};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Shell::ShellExecuteW;
+use rewarp::win_ffi::{move_to_recycle_bin, reveal_in_explorer};
+use windows::core::w;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
-    GetWindowRect, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassW, SetTimer, SetWindowDisplayAffinity,
-    ShowWindow, IDC_HAND, MA_NOACTIVATE, MSG, SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
-    WDA_EXCLUDEFROMCAPTURE, WM_CLOSE, WM_DRAWITEM, WM_ERASEBKGND, WM_LBUTTONUP, WM_MEASUREITEM, WM_MOUSEACTIVATE, WM_PAINT,
-    WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    DefWindowProcW, DestroyWindow, GetCursorPos, PostMessageW, PostQuitMessage, SetTimer, MA_NOACTIVATE,
+    WM_CLOSE, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_RBUTTONUP, WM_TIMER,
 };
 
-use super::super::menu::{self, Action};
+use super::popup::{Choice, Popup};
+use super::sheet::{self, Motion, Sheet};
 
 const STAYS: Duration = Duration::from_secs(5);
 const STAYS_IN_GAME: Duration = Duration::from_secs(3);
@@ -51,6 +42,10 @@ enum Part {
     More,
     Close,
 }
+
+/// How far it glides, in points.
+const GLIDE: f32 = 36.0;
+const ROUND: f32 = 12.0;
 
 /// The card that is open, 0 for none.
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
@@ -92,6 +87,7 @@ const MINIMAL: Layout = Layout {
 pub(super) struct Card {
     layout: &'static Layout,
     canvas: Canvas,
+    sheet: Sheet,
     font: Font,
     thin: Font,
     signs: Font,
@@ -101,9 +97,15 @@ pub(super) struct Card {
     scale: f32,
     said: &'static str,
     under: Option<Part>,
-    /// Its menu is open: it stays.
-    asking: bool,
+    /// Open: the card stays.
+    popup: Option<Popup>,
     ends: Instant,
+    motion: Motion,
+    /// The window, and the place of the card on screen.
+    hwnd: HWND,
+    corner: POINT,
+    /// The left button was down at the last look.
+    was_down: bool,
 }
 
 impl Card {
@@ -122,9 +124,11 @@ impl Card {
             ScreenshotCard::Off => return Ok(None),
         };
         let px = |points: f32| (points * scale).round() as i32;
+        let (width, height) = (px(layout.size.0), px(layout.size.1));
         Ok(Some(Self {
             layout,
-            canvas: Canvas::new(px(layout.size.0), px(layout.size.1))?,
+            canvas: Canvas::new(width, height)?,
+            sheet: Sheet::new(width, height, ROUND * scale, scale)?,
             font: Font::new(px(13.0)),
             thin: Font::thin(px(12.0)),
             signs: Font::bold_icons(px(16.0)),
@@ -134,8 +138,12 @@ impl Card {
             scale,
             said: if copied { "Copied" } else { "Saved" },
             under: None,
-            asking: false,
+            popup: None,
             ends: Instant::now() + STAYS,
+            motion: Motion::new(),
+            hwnd: HWND::default(),
+            corner: POINT::default(),
+            was_down: false,
         }))
     }
 
@@ -172,6 +180,13 @@ impl Card {
         RawFrame { width: size.right as u32, height: size.bottom as u32, bgra: self.canvas.pixels().to_vec() }
     }
 
+    #[cfg(test)]
+    pub(super) fn sheet_picture(&mut self) -> (RECT, Vec<u8>) {
+        self.compose();
+        self.sheet.take(&mut self.canvas);
+        self.sheet.pixels()
+    }
+
     pub(super) fn compose(&mut self) {
         let whole = self.canvas.whole();
         self.canvas.fill(whole, 0.0, BACK, 1.0);
@@ -186,7 +201,7 @@ impl Card {
         }
         for (part, sign) in [(Part::More, icons::MORE), (Part::Close, icons::CLOSE)] {
             let area = self.area(part);
-            let lit = self.under == Some(part) || (part == Part::More && self.asking);
+            let lit = self.under == Some(part) || (part == Part::More && self.popup.is_some());
             if lit {
                 self.canvas.fill(area, 6.0 * self.scale, HOVER, 1.0);
             }
@@ -220,22 +235,135 @@ impl Card {
         }
     }
 
-    /// True when the card is no longer needed.
-    fn act(&mut self, action: Action) -> bool {
-        match action {
-            Action::ShowShot => {
-                reveal_in_explorer(&self.file.to_string_lossy());
+    fn act(&mut self, choice: Choice) {
+        let done = match choice {
+            Choice::Edit => {
+                edit(&self.file);
+                true
             }
-            Action::DeleteShot => {
-                if let Err(e) = move_to_recycle_bin(&self.file) {
+            Choice::Folder => {
+                let file = self.file.to_string_lossy().into_owned();
+                std::thread::spawn(move || reveal_in_explorer(&file));
+                true
+            }
+            Choice::Delete => match move_to_recycle_bin(&self.file) {
+                Ok(()) => true,
+                Err(e) => {
                     rewarp::log::warn("screenshot", &format!("not deleted: {e}"));
                     self.said = "Could not be deleted";
-                    return false;
+                    self.ends = Instant::now() + STAYS_AFTER;
+                    false
                 }
-            }
-            _ => open(&self.file),
+            },
+        };
+        if done {
+            self.motion.leave();
         }
-        true
+        self.redraw();
+    }
+
+    fn redraw(&mut self) {
+        self.compose();
+        self.sheet.take(&mut self.canvas);
+        self.show();
+    }
+
+    fn show(&self) {
+        let (there, _) = self.motion.now();
+        let aside = ((1.0 - there) * GLIDE * self.scale) as i32;
+        self.sheet.show(self.hwnd, POINT { x: self.corner.x + aside, y: self.corner.y }, there);
+    }
+
+    /// Before each picture of the screen. False when nothing moves.
+    fn step(&mut self) -> bool {
+        if self.motion.is_gone() {
+            // SAFETY: takes a number only.
+            unsafe { PostQuitMessage(0) };
+            return false;
+        }
+        let mut moves = self.motion.now().1;
+        if moves {
+            self.show();
+        }
+        if let Some(popup) = &self.popup {
+            if popup.motion.is_gone() {
+                self.popup = None;
+                self.redraw();
+            } else if popup.motion.now().1 {
+                popup.show();
+                moves = true;
+            }
+        }
+        moves
+    }
+
+    /// Some twenty times a second: what is under the pointer, and the end.
+    fn tick(&mut self) {
+        let mut at = POINT::default();
+        // SAFETY: the out parameter outlives the call; the other only asks.
+        let down = unsafe {
+            let _ = GetCursorPos(&mut at);
+            GetAsyncKeyState(i32::from(VK_LBUTTON.0)) < 0
+        };
+        let size = self.canvas.whole();
+        let own = POINT { x: at.x - self.corner.x, y: at.y - self.corner.y };
+        let over = (0..size.right).contains(&own.x) && (0..size.bottom).contains(&own.y);
+        let pressed = down && !std::mem::replace(&mut self.was_down, down);
+        if let Some(popup) = &mut self.popup {
+            popup.point(at);
+            if pressed && !over && !popup.covers(at) {
+                popup.motion.leave();
+            }
+            self.ends = self.ends.max(Instant::now() + STAYS_AFTER);
+        } else if over {
+            self.ends = self.ends.max(Instant::now() + STAYS_AFTER);
+        } else if Instant::now() >= self.ends {
+            self.motion.leave();
+        }
+        let under = if over { self.at(own) } else { None };
+        if self.under != under {
+            self.under = under;
+            self.redraw();
+        }
+    }
+
+    fn click(&mut self, at: POINT) {
+        if self.motion.is_leaving() {
+            return;
+        }
+        match self.at(at) {
+            Some(Part::Picture) => self.act(Choice::Edit),
+            Some(Part::Close) => self.motion.leave(),
+            Some(Part::More) => {
+                // Again: it goes.
+                if let Some(popup) = &mut self.popup {
+                    return popup.motion.leave();
+                }
+                let dots = self.area(Part::More);
+                let gap = (8.0 * self.scale) as i32;
+                let corner = POINT { x: self.corner.x + dots.right, y: self.corner.y + dots.top - gap };
+                match Popup::open(corner, self.lang, self.scale, Some(on_menu_message)) {
+                    Ok(popup) => self.popup = Some(popup),
+                    Err(e) => rewarp::log::warn("screenshot", &format!("no menu: {e}")),
+                }
+                self.redraw();
+            }
+            None => {}
+        }
+    }
+
+    fn choose(&mut self) {
+        let mut at = POINT::default();
+        // SAFETY: the out parameter outlives the call.
+        let _ = unsafe { GetCursorPos(&mut at) };
+        let Some(popup) = &mut self.popup else { return };
+        if popup.motion.is_leaving() {
+            return;
+        }
+        if let Some(choice) = popup.choice_at(at) {
+            popup.motion.leave();
+            self.act(choice);
+        }
     }
 }
 
@@ -245,10 +373,13 @@ fn span(n: usize, step: f32, size: usize) -> std::ops::Range<usize> {
     from..(((n + 1) as f32 * step) as usize).clamp(from + 1, size)
 }
 
-fn open(file: &std::path::Path) {
-    let file = to_wide_null(&file.to_string_lossy());
-    // SAFETY: both strings end in a zero and outlive the call.
-    unsafe { ShellExecuteW(None, w!("open"), PCWSTR(file.as_ptr()), None, None, SW_SHOWNORMAL) };
+/// Opens it in our photo editor, in a window of its own.
+fn edit(file: &std::path::Path) {
+    let exe = std::env::current_exe().ok().map(|exe| exe.with_file_name("rewarp.exe"));
+    let started = exe.map(|exe| std::process::Command::new(exe).arg(rewarp::standby::PHOTO_ARG).arg(file).spawn());
+    if !matches!(started, Some(Ok(_))) {
+        rewarp::log::warn("screenshot", "the photo editor did not open");
+    }
 }
 
 /// Closes the card that is open, if any.
@@ -265,163 +396,68 @@ thread_local! {
 }
 
 /// Shows the card in the lower right corner of `room` until it is done.
-pub(super) fn show(card: Card, room: RECT) {
+pub(super) fn show(mut card: Card, room: RECT) {
+    super::forget_quit();
     let gap = (16.0 * card.scale) as i32;
     let size = card.canvas.whole();
-    let corner = POINT { x: room.right - size.right - gap, y: room.bottom - size.bottom - gap };
+    let hwnd = match sheet::open(w!("RewarpSnipCard"), Some(on_message)) {
+        Ok(hwnd) => hwnd,
+        Err(e) => return rewarp::log::warn("screenshot", &format!("no card: {e}")),
+    };
+    card.hwnd = hwnd;
+    card.corner = POINT { x: room.right - size.right - gap, y: room.bottom - size.bottom - gap };
+    card.motion = Motion::new();
+    card.redraw();
     OPEN.set(Some(card));
-    if let Err(e) = run(corner, size) {
-        rewarp::log::warn("screenshot", &format!("no card: {e}"));
-    }
+    WINDOW.store(hwnd.0 as isize, Ordering::Release);
+    // SAFETY: the window belongs to this thread.
+    unsafe { SetTimer(hwnd, 1, 40, None) };
+    sheet::run(|| with_card(Card::step).unwrap_or(false));
+    let _ = WINDOW.compare_exchange(hwnd.0 as isize, 0, Ordering::AcqRel, Ordering::Relaxed);
     OPEN.set(None);
-}
-
-fn run(corner: POINT, size: RECT) -> windows::core::Result<()> {
-    super::forget_quit();
-    let class = w!("RewarpSnipCard");
-    // SAFETY: the strings are constant, the window procedure lives as long as
-    // the program, and the window is made, used and ended on this thread.
-    unsafe {
-        let instance = HINSTANCE::from(GetModuleHandleW(None)?);
-        let description = WNDCLASSW {
-            lpfnWndProc: Some(on_message),
-            hInstance: instance,
-            hCursor: LoadCursorW(None, IDC_HAND)?,
-            lpszClassName: class,
-            ..Default::default()
-        };
-        // Fails if the class is there already, which is fine.
-        RegisterClassW(&description);
-        let style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-        let hwnd = CreateWindowExW(style, class, w!("Rewarp"), WS_POPUP, corner.x, corner.y, size.right, size.bottom, None, None, instance, None)?;
-        let round = DWMWCP_ROUND;
-        // Windows 10 has no round corners.
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const round).cast(), size_of_val(&round) as u32);
-        let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-        WINDOW.store(hwnd.0 as isize, Ordering::Release);
-        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        SetTimer(hwnd, 1, 50, None);
-        let mut message = MSG::default();
-        while GetMessageW(&mut message, None, 0, 0).0 > 0 {
-            DispatchMessageW(&message);
-        }
-        let _ = WINDOW.compare_exchange(hwnd.0 as isize, 0, Ordering::AcqRel, Ordering::Relaxed);
-        let _ = DestroyWindow(hwnd);
-    }
-    Ok(())
-}
-
-fn done() {
-    // SAFETY: takes a number only.
-    unsafe { PostQuitMessage(0) };
-}
-
-/// Runs often: the colour under the pointer, and the end.
-fn tick(hwnd: HWND) {
-    let mut at = POINT::default();
-    let mut place = RECT::default();
-    // SAFETY: the out parameters outlive the calls.
-    unsafe {
-        let _ = GetCursorPos(&mut at);
-        let _ = GetWindowRect(hwnd, &mut place);
-    }
-    let over = (place.left..place.right).contains(&at.x) && (place.top..place.bottom).contains(&at.y);
-    OPEN.with_borrow_mut(|open| {
-        let Some(card) = open else { return };
-        if over || card.asking {
-            card.ends = card.ends.max(Instant::now() + STAYS_AFTER);
-        } else if Instant::now() >= card.ends {
-            done();
-        }
-        let under = if over { card.at(POINT { x: at.x - place.left, y: at.y - place.top }) } else { None };
-        if card.under != under {
-            card.under = under;
-            paint_anew(hwnd);
-        }
-    });
-}
-
-fn paint(hwnd: HWND) {
-    let mut job = PAINTSTRUCT::default();
-    // SAFETY: called for WM_PAINT; begin and end belong together.
-    let dc = unsafe { BeginPaint(hwnd, &mut job) };
-    OPEN.with_borrow_mut(|open| {
-        let Some(card) = open else { return };
-        card.compose();
-        let size = card.canvas.whole();
-        // SAFETY: both contexts are valid until the end of this function.
-        let _ = unsafe { BitBlt(dc, 0, 0, size.right, size.bottom, card.canvas.dc(), 0, 0, SRCCOPY) };
-    });
     // SAFETY: as above.
-    let _ = unsafe { EndPaint(hwnd, &job) };
+    let _ = unsafe { DestroyWindow(hwnd) };
 }
 
-fn clicked(hwnd: HWND, at: POINT) {
-    let part = OPEN.with_borrow(|open| open.as_ref().and_then(|card| card.at(at)));
-    let action = match part {
-        Some(Part::Picture) => Some(Action::OpenShot),
-        Some(Part::More) => ask(hwnd),
-        Some(Part::Close) => return done(),
-        None => None,
-    };
-    let Some(action) = action else { return };
-    // Taken out meanwhile: the shell may send us messages while it works.
-    let Some(mut card) = OPEN.take() else { return };
-    let over = card.act(action);
-    card.ends = Instant::now() + STAYS_AFTER;
+/// Taken out meanwhile: what it does may send us messages.
+fn with_card<T>(job: impl FnOnce(&mut Card) -> T) -> Option<T> {
+    let mut card = OPEN.take()?;
+    let result = job(&mut card);
     OPEN.set(Some(card));
-    if over {
-        done();
-    }
-    paint_anew(hwnd);
-}
-
-/// Opens the menu above the three dots and waits for a choice.
-fn ask(hwnd: HWND) -> Option<Action> {
-    let mut at = POINT::default();
-    let lang = OPEN.with_borrow_mut(|open| {
-        let card = open.as_mut()?;
-        card.asking = true;
-        let dots = card.area(Part::More);
-        at = POINT { x: dots.right, y: dots.top - (4.0 * card.scale) as i32 };
-        Some(card.lang)
-    })?;
-    paint_anew(hwnd);
-    // SAFETY: the window is ours, on this thread, and hands on the two
-    // messages the menu needs.
-    let chosen = unsafe {
-        let _ = ClientToScreen(hwnd, &mut at);
-        menu::show_for_shot(hwnd, lang, at)
-    };
-    OPEN.with_borrow_mut(|open| {
-        if let Some(card) = open {
-            card.asking = false;
-            card.ends = Instant::now() + STAYS_AFTER;
-        }
-    });
-    paint_anew(hwnd);
-    chosen
-}
-
-fn paint_anew(hwnd: HWND) {
-    // SAFETY: only asks for a new painting.
-    let _ = unsafe { InvalidateRect(hwnd, None, false) };
+    Some(result)
 }
 
 unsafe extern "system" fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
-        WM_PAINT => paint(hwnd),
-        WM_ERASEBKGND => return LRESULT(1),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
-        WM_TIMER => tick(hwnd),
-        WM_LBUTTONUP => {
-            let at = POINT { x: i32::from(lparam.0 as i16), y: i32::from((lparam.0 >> 16) as i16) };
-            clicked(hwnd, at);
+        WM_TIMER => {
+            with_card(Card::tick);
         }
-        // SAFETY: the messages come with what they say.
-        WM_MEASUREITEM => unsafe { menu::measure(lparam) },
-        WM_DRAWITEM => unsafe { menu::draw(lparam) },
-        WM_RBUTTONUP | WM_CLOSE => done(),
+        WM_LBUTTONUP => {
+            with_card(|card| {
+                // The shadow around it belongs to the window as well.
+                let [x, y] = [lparam.0 as i16, (lparam.0 >> 16) as i16].map(|n| i32::from(n) - card.sheet.margin);
+                card.click(POINT { x, y });
+            });
+        }
+        WM_RBUTTONUP => {
+            with_card(|card| card.motion.leave());
+        }
+        // Another screenshot: it has to be gone at once.
+        // SAFETY: takes a number only.
+        WM_CLOSE => unsafe { PostQuitMessage(0) },
+        // SAFETY: passes on what we got.
+        _ => return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+    }
+    LRESULT(0)
+}
+
+unsafe extern "system" fn on_menu_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match message {
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_LBUTTONUP => {
+            with_card(Card::choose);
+        }
         // SAFETY: passes on what we got.
         _ => return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
     }
@@ -467,7 +503,8 @@ mod tests {
             let room = RECT { left: -9000, top: -9000, right: -8000, bottom: -8000 };
             let shown = std::thread::spawn(move || {
                 // What the frozen screen leaves behind.
-                done();
+                // SAFETY: takes a number only.
+                unsafe { PostQuitMessage(0) };
                 show(card(ScreenshotCard::Minimal, 40, 40), room);
             });
             while WINDOW.load(Ordering::Acquire) == 0 {
@@ -478,8 +515,9 @@ mod tests {
             assert_ne!(WINDOW.load(Ordering::Acquire), 0, "it stays open");
             if click {
                 let hwnd = HWND(WINDOW.load(Ordering::Acquire) as *mut _);
-                let x = card(ScreenshotCard::Minimal, 1, 1).area(Part::Close);
-                unsafe { PostMessageW(hwnd, WM_LBUTTONUP, WPARAM(0), LPARAM(((x.top + 3) << 16 | (x.left + 3)) as isize)) }.unwrap();
+                let c = card(ScreenshotCard::Minimal, 1, 1);
+                let (x, m) = (c.area(Part::Close), c.sheet.margin);
+                unsafe { PostMessageW(hwnd, WM_LBUTTONUP, WPARAM(0), LPARAM(((x.top + m + 3) << 16 | (x.left + m + 3)) as isize)) }.unwrap();
             } else {
                 close();
             }

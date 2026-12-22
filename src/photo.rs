@@ -5,6 +5,9 @@ mod paint;
 
 use image::RgbaImage;
 
+use crate::editor::look;
+use crate::editor::model::Look;
+
 pub use paint::{arrow_head, smooth, text_picture};
 
 /// Left, top, right, bottom in pixels.
@@ -106,6 +109,9 @@ pub struct Photo {
     pub size: (u32, u32),
     /// Quarter turns clockwise.
     pub turns: u8,
+    /// Mirrored after that.
+    pub flipped: bool,
+    pub look: Look,
     pub marks: Vec<Mark>,
     /// What is left of it. `None`: everything.
     pub crop: Option<Area>,
@@ -113,7 +119,7 @@ pub struct Photo {
 
 impl Photo {
     pub fn new(size: (u32, u32)) -> Self {
-        Self { size, turns: 0, marks: Vec::new(), crop: None }
+        Self { size, turns: 0, flipped: false, look: Look::default(), marks: Vec::new(), crop: None }
     }
 
     /// The part that is left.
@@ -140,7 +146,23 @@ impl Photo {
         }
         self.crop = self.crop.map(|[l, t, r, b]| [h - b, l, h - t, r]);
         self.size = (self.size.1, self.size.0);
-        self.turns = (self.turns + 1) % 4;
+        // Turned before it is mirrored, that is the other way round.
+        self.turns = (self.turns + if self.flipped { 3 } else { 1 }) % 4;
+    }
+
+    /// Left becomes right.
+    pub fn flip(&mut self) {
+        let w = self.size.0 as f32;
+        for mark in &mut self.marks {
+            mark.points.iter_mut().for_each(|p| p[0] = w - p[0]);
+        }
+        self.crop = self.crop.map(|[l, t, r, b]| [w - r, t, w - l, b]);
+        self.flipped = !self.flipped;
+    }
+
+    /// Whether the picture below the marks is the same.
+    pub fn same_base(&self, other: &Self) -> bool {
+        (self.turns, self.flipped, self.look) == (other.turns, other.flipped, other.look)
     }
 
     /// The topmost mark at a place.
@@ -153,25 +175,75 @@ impl Photo {
     }
 }
 
-/// The file's picture turned as wanted.
-pub fn turned(file: &RgbaImage, turns: u8) -> RgbaImage {
-    match turns % 4 {
+/// The file's picture turned, mirrored and with its colours changed: what the
+/// marks are drawn on.
+pub fn base(file: &RgbaImage, photo: &Photo) -> RgbaImage {
+    let mut out = match photo.turns % 4 {
         1 => image::imageops::rotate90(file),
         2 => image::imageops::rotate180(file),
         3 => image::imageops::rotate270(file),
         _ => file.clone(),
+    };
+    if photo.flipped {
+        image::imageops::flip_horizontal_in_place(&mut out);
     }
+    look::on_rgba(&mut out, &photo.look);
+    out
 }
 
-/// Draws one mark into the picture.
-pub fn draw(on: &mut RgbaImage, mark: &Mark) {
-    paint::draw(on, mark);
+/// Left, top, width and height in whole pixels.
+pub type Part = [u32; 4];
+
+/// The part in which two versions with the same base look different, if any.
+pub fn difference(before: &Photo, now: &Photo) -> Option<Part> {
+    let gone = before.marks.iter().filter(|m| !now.marks.contains(m));
+    let new = now.marks.iter().filter(|m| !before.marks.contains(m));
+    let mut area = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for mark in gone.chain(new) {
+        grow(&mut area, mark.bounds(now.size));
+    }
+    // What is blurred depends on all that lies in it, so it is done as a whole.
+    loop {
+        let was = area;
+        for mark in before.marks.iter().chain(&now.marks).filter(|m| m.kind == Kind::Blur) {
+            if touch(area, mark.bounds(now.size)) {
+                grow(&mut area, mark.bounds(now.size));
+            }
+        }
+        if area == was {
+            break;
+        }
+    }
+    let (w, h) = (now.size.0 as f32, now.size.1 as f32);
+    let [l, t] = [(area[0] - 2.0).floor().clamp(0.0, w), (area[1] - 2.0).floor().clamp(0.0, h)];
+    let [r, b] = [(area[2] + 2.0).ceil().clamp(0.0, w), (area[3] + 2.0).ceil().clamp(0.0, h)];
+    (r > l && b > t).then_some([l as u32, t as u32, (r - l) as u32, (b - t) as u32])
 }
 
-/// The finished picture. `base` is turned already.
+fn grow(area: &mut Area, by: Area) {
+    *area = [area[0].min(by[0]), area[1].min(by[1]), area[2].max(by[2]), area[3].max(by[3])];
+}
+
+fn touch(a: Area, b: Area) -> bool {
+    a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3]
+}
+
+/// Puts one part of the picture together anew.
+pub fn draw_part(photo: &Photo, base: &RgbaImage, [left, top, width, height]: Part) -> RgbaImage {
+    let mut out = image::imageops::crop_imm(base, left, top, width, height).to_image();
+    let area = [left as f32, top as f32, (left + width) as f32, (top + height) as f32];
+    for mark in photo.marks.iter().filter(|m| touch(area, m.bounds(photo.size))) {
+        let mut moved = mark.clone();
+        moved.shift([-area[0], -area[1]]);
+        paint::draw(&mut out, &moved, photo.size);
+    }
+    out
+}
+
+/// The finished picture. `base` comes from [`base`].
 pub fn finish(photo: &Photo, base: &RgbaImage) -> RgbaImage {
     let mut out = base.clone();
-    photo.marks.iter().for_each(|m| draw(&mut out, m));
+    photo.marks.iter().for_each(|m| paint::draw(&mut out, m, photo.size));
     let Some([l, t, r, b]) = photo.crop else { return out };
     image::imageops::crop_imm(&out, l as u32, t as u32, (r - l) as u32, (b - t) as u32).to_image()
 }

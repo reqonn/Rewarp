@@ -8,25 +8,18 @@ use std::time::{Duration, Instant};
 use rewarp::canvas::{Canvas, Font, Rgb};
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-};
-use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CombineRgn, CreateRectRgn, DeleteObject, EndPaint, InvalidateRect,
-    SetWindowRgn, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, PAINTSTRUCT, RGN_DIFF, SRCCOPY,
-};
+use windows::Win32::Graphics::Gdi::{CreateSolidBrush, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
-    GetWindowRect, LoadCursorW, PostQuitMessage, RegisterClassW, SetTimer, SetWindowDisplayAffinity,
-    ShowWindow, IDC_HAND, MA_NOACTIVATE, MSG, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WM_CLOSE,
-    WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_PAINT, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, PostQuitMessage, RegisterClassW,
+    SetLayeredWindowAttributes, SetTimer, SetWindowDisplayAffinity, ShowWindow, LWA_ALPHA, MA_NOACTIVATE,
+    SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WM_CLOSE, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_TIMER, WNDCLASSW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
-use windows::Win32::UI::WindowsAndMessaging::{SetLayeredWindowAttributes, LWA_ALPHA};
 
 use super::super::core::{hold, Core, Phase, ScreenArea};
 use super::super::recording::toggle_recording;
+use super::sheet::{self, Motion, Sheet};
 
 const BACK: Rgb = [30, 30, 33];
 const HOVER: Rgb = [48, 48, 53];
@@ -43,8 +36,9 @@ const OPENS_WITHIN: Duration = Duration::from_secs(5);
 const SETTLES: Duration = Duration::from_millis(200);
 
 /// Records `area` until the user stops it, however they do. `frame` is where
-/// that is among all screens, `room` its whole screen.
-pub(super) fn run(core: &Core, area: ScreenArea, frame: RECT, room: RECT, scale: f32) -> Result<(), String> {
+/// that is among all screens, `room` its screen beside the taskbar. `whole`:
+/// everything on it is recorded.
+pub(super) fn run(core: &Core, area: ScreenArea, frame: RECT, room: RECT, whole: bool, scale: f32) -> Result<(), String> {
     hold(core).begin_area(area)?;
     let _ends = AreaEnds(core);
     let since = Instant::now();
@@ -57,7 +51,7 @@ pub(super) fn run(core: &Core, area: ScreenArea, frame: RECT, room: RECT, scale:
     thread::sleep(SETTLES);
     toggle_recording(core)?;
     OPEN.set(Some(Bar::new(core.clone(), scale)?));
-    let shown = show(frame, room, scale);
+    let shown = show(frame, room, whole, scale);
     OPEN.set(None);
     if let Err(e) = shown {
         rewarp::log::warn("screenshot", &format!("no timer for the recording: {e}"));
@@ -80,6 +74,10 @@ impl Drop for AreaEnds<'_> {
 struct Bar {
     core: Core,
     canvas: Canvas,
+    sheet: Sheet,
+    hwnd: HWND,
+    at: POINT,
+    motion: Motion,
     font: Font,
     scale: f32,
     words: String,
@@ -92,6 +90,10 @@ impl Bar {
         Ok(Self {
             core,
             canvas: Canvas::new(px(WIDTH), px(HEIGHT))?,
+            sheet: Sheet::new(px(WIDTH), px(HEIGHT), HEIGHT / 2.0 * scale, scale)?,
+            hwnd: HWND::default(),
+            at: POINT::default(),
+            motion: Motion::new(),
             font: Font::new(px(14.0)),
             scale,
             words: String::new(),
@@ -142,116 +144,143 @@ fn place_of_bar(frame: RECT, room: RECT, size: (i32, i32), gap: i32) -> POINT {
     POINT { x, y }
 }
 
-fn show(frame: RECT, room: RECT, scale: f32) -> windows::core::Result<()> {
+fn show(frame: RECT, room: RECT, whole: bool, scale: f32) -> windows::core::Result<()> {
     super::forget_quit();
     let px = |points: f32| (points * scale).round() as i32;
-    let size = (px(WIDTH), px(HEIGHT));
-    let at = place_of_bar(frame, room, size, px(10.0));
-    // SAFETY: the strings are constant, the window procedures live as long as
-    // the program, and the windows are made, used and ended on this thread.
-    unsafe {
-        let instance = HINSTANCE::from(GetModuleHandleW(None)?);
-        for (class, procedure) in [
-            (w!("RewarpFilmBar"), on_message as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT),
-            (w!("RewarpFilmFrame"), on_frame_message),
-        ] {
+    let lines = if whole { Vec::new() } else { lines_around(frame, px(FRAME).max(1)) };
+    let _lines = Lines::open(&lines)?;
+    let hwnd = sheet::open(w!("RewarpFilmBar"), Some(on_message))?;
+    with_bar(|bar| {
+        bar.hwnd = hwnd;
+        bar.at = place_of_bar(frame, room, (px(WIDTH), px(HEIGHT)), px(12.0));
+        bar.motion = Motion::new();
+        bar.tick();
+        bar.redraw();
+    });
+    // SAFETY: the window belongs to this thread.
+    unsafe { SetTimer(hwnd, 1, 80, None) };
+    sheet::run(|| with_bar(Bar::step).unwrap_or(false));
+    // SAFETY: as above.
+    let _ = unsafe { DestroyWindow(hwnd) };
+    Ok(())
+}
+
+/// Four thin strips around the area. One window as large as the screen would
+/// make Windows hide the taskbar.
+fn lines_around(f: RECT, thick: i32) -> Vec<RECT> {
+    vec![
+        RECT { left: f.left - thick, top: f.top - thick, right: f.right + thick, bottom: f.top },
+        RECT { left: f.left - thick, top: f.bottom, right: f.right + thick, bottom: f.bottom + thick },
+        RECT { left: f.left - thick, top: f.top, right: f.left, bottom: f.bottom },
+        RECT { left: f.right, top: f.top, right: f.right + thick, bottom: f.bottom },
+    ]
+}
+
+struct Lines(Vec<HWND>);
+
+impl Lines {
+    fn open(places: &[RECT]) -> windows::core::Result<Self> {
+        let mut lines = Self(Vec::new());
+        // SAFETY: the strings are constant, the window procedure lives as long
+        // as the program, and the windows are ended on this thread by `drop`.
+        unsafe {
+            let instance = HINSTANCE::from(GetModuleHandleW(None)?);
+            let class = w!("RewarpFilmFrame");
             let description = WNDCLASSW {
-                lpfnWndProc: Some(procedure),
+                lpfnWndProc: Some(on_line_message),
                 hInstance: instance,
-                hCursor: LoadCursorW(None, IDC_HAND)?,
+                hbrBackground: CreateSolidBrush(COLORREF(u32::from_le_bytes([RED[0], RED[1], RED[2], 0]))),
                 lpszClassName: class,
                 ..Default::default()
             };
             // Fails if the class is there already, which is fine.
             RegisterClassW(&description);
+            let style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED;
+            for r in places {
+                let (w, h) = (r.right - r.left, r.bottom - r.top);
+                let hwnd = CreateWindowExW(style, class, w!("Rewarp"), WS_POPUP, r.left, r.top, w, h, None, None, instance, None)?;
+                lines.0.push(hwnd);
+                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+                let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
         }
-        let style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-
-        let thick = px(FRAME).max(1);
-        let (w, h) = (frame.right - frame.left + thick * 2, frame.bottom - frame.top + thick * 2);
-        let through = style | WS_EX_TRANSPARENT | WS_EX_LAYERED;
-        let (x, y) = (frame.left - thick, frame.top - thick);
-        let outline = CreateWindowExW(through, w!("RewarpFilmFrame"), w!("Rewarp"), WS_POPUP, x, y, w, h, None, None, instance, None)?;
-        let (outer, inner) = (CreateRectRgn(0, 0, w, h), CreateRectRgn(thick, thick, w - thick, h - thick));
-        CombineRgn(outer, outer, inner, RGN_DIFF);
-        let _ = DeleteObject(inner);
-        // Belongs to the window from here on.
-        SetWindowRgn(outline, outer, false);
-        let _ = SetLayeredWindowAttributes(outline, COLORREF(0), 255, LWA_ALPHA);
-        let _ = SetWindowDisplayAffinity(outline, WDA_EXCLUDEFROMCAPTURE);
-        let _ = ShowWindow(outline, SW_SHOWNOACTIVATE);
-
-        let bar = CreateWindowExW(style, w!("RewarpFilmBar"), w!("Rewarp"), WS_POPUP, at.x, at.y, size.0, size.1, None, None, instance, None);
-        let Ok(bar) = bar else {
-            let _ = DestroyWindow(outline);
-            return bar.map(|_| ());
-        };
-        let round = DWMWCP_ROUND;
-        // Windows 10 has no round corners.
-        let _ = DwmSetWindowAttribute(bar, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const round).cast(), size_of_val(&round) as u32);
-        let _ = SetWindowDisplayAffinity(bar, WDA_EXCLUDEFROMCAPTURE);
-        tick(bar);
-        let _ = ShowWindow(bar, SW_SHOWNOACTIVATE);
-        SetTimer(bar, 1, 100, None);
-        let mut message = MSG::default();
-        while GetMessageW(&mut message, None, 0, 0).0 > 0 {
-            DispatchMessageW(&message);
-        }
-        let _ = DestroyWindow(bar);
-        let _ = DestroyWindow(outline);
+        Ok(lines)
     }
-    Ok(())
 }
 
-fn tick(hwnd: HWND) {
-    let (mut at, mut place) = (POINT::default(), RECT::default());
-    // SAFETY: the out parameters outlive the calls.
-    unsafe {
-        let _ = GetCursorPos(&mut at);
-        let _ = GetWindowRect(hwnd, &mut place);
+impl Drop for Lines {
+    fn drop(&mut self) {
+        for hwnd in &self.0 {
+            // SAFETY: made by `open` on this thread.
+            let _ = unsafe { DestroyWindow(*hwnd) };
+        }
     }
-    let under = (place.left..place.right).contains(&at.x) && (place.top..place.bottom).contains(&at.y);
-    OPEN.with_borrow_mut(|open| {
-        let Some(bar) = open else { return };
+}
+
+impl Bar {
+    fn redraw(&mut self) {
+        self.compose();
+        self.sheet.take(&mut self.canvas);
+        self.show();
+    }
+
+    fn show(&self) {
+        let (there, _) = self.motion.now();
+        let rise = ((1.0 - there) * 10.0 * self.scale) as i32;
+        self.sheet.show(self.hwnd, POINT { x: self.at.x, y: self.at.y + rise }, there);
+    }
+
+    fn step(&mut self) -> bool {
+        if self.motion.is_gone() {
+            // SAFETY: takes a number only.
+            unsafe { PostQuitMessage(0) };
+            return false;
+        }
+        let moves = self.motion.now().1;
+        if moves {
+            self.show();
+        }
+        moves
+    }
+
+    fn tick(&mut self) {
+        let mut p = POINT::default();
+        // SAFETY: the out parameter outlives the call.
+        let _ = unsafe { GetCursorPos(&mut p) };
+        let size = self.canvas.whole();
+        let under = (0..size.right).contains(&(p.x - self.at.x)) && (0..size.bottom).contains(&(p.y - self.at.y));
         let (phase, secs, wanted) = {
-            let c = hold(&bar.core);
+            let c = hold(&self.core);
             (c.phase, c.recording_secs(), c.recording_wanted())
         };
         if !wanted {
             // Stopped, with this or a key or in the app.
-            // SAFETY: takes a number only.
-            unsafe { PostQuitMessage(0) };
+            self.motion.leave();
+            return;
         }
         let words = words_for(phase, secs);
-        if (under, &words) != (bar.under, &bar.words) {
-            (bar.under, bar.words) = (under, words);
-            // SAFETY: only asks for a new painting.
-            let _ = unsafe { InvalidateRect(hwnd, None, false) };
+        if (under, &words) != (self.under, &self.words) {
+            (self.under, self.words) = (under, words);
+            self.redraw();
         }
-    });
+    }
 }
 
-fn paint(hwnd: HWND) {
-    let mut job = PAINTSTRUCT::default();
-    // SAFETY: called for WM_PAINT; begin and end belong together.
-    let dc = unsafe { BeginPaint(hwnd, &mut job) };
-    OPEN.with_borrow_mut(|open| {
-        let Some(bar) = open else { return };
-        bar.compose();
-        let size = bar.canvas.whole();
-        // SAFETY: both contexts are valid until the end of this function.
-        let _ = unsafe { BitBlt(dc, 0, 0, size.right, size.bottom, bar.canvas.dc(), 0, 0, SRCCOPY) };
-    });
-    // SAFETY: as above.
-    let _ = unsafe { EndPaint(hwnd, &job) };
+/// Taken out meanwhile: what it does may send us messages.
+fn with_bar<T>(job: impl FnOnce(&mut Bar) -> T) -> Option<T> {
+    let mut bar = OPEN.take()?;
+    let result = job(&mut bar);
+    OPEN.set(Some(bar));
+    Some(result)
 }
 
 unsafe extern "system" fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
-        WM_PAINT => paint(hwnd),
-        WM_ERASEBKGND => return LRESULT(1),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
-        WM_TIMER => tick(hwnd),
+        WM_TIMER => {
+            with_bar(Bar::tick);
+        }
         WM_LBUTTONUP => {
             let core = OPEN.with_borrow(|open| open.as_ref().map(|bar| bar.core.clone()));
             if let Some(core) = core {
@@ -266,21 +295,8 @@ unsafe extern "system" fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, l
     LRESULT(0)
 }
 
-unsafe extern "system" fn on_frame_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if message == WM_PAINT {
-        use windows::Win32::Graphics::Gdi::{CreateSolidBrush, FillRect};
-        let mut job = PAINTSTRUCT::default();
-        // SAFETY: begin and end belong together, and the brush is freed.
-        unsafe {
-            let dc = BeginPaint(hwnd, &mut job);
-            let red = CreateSolidBrush(COLORREF(u32::from_le_bytes([RED[0], RED[1], RED[2], 0])));
-            FillRect(dc, &job.rcPaint, red);
-            let _ = DeleteObject(red);
-            let _ = EndPaint(hwnd, &job);
-        }
-        return LRESULT(0);
-    }
-    // SAFETY: passes on what we got.
+unsafe extern "system" fn on_line_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // SAFETY: passes on what we got; Windows fills it with the brush.
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
 }
 
@@ -329,7 +345,7 @@ mod tests {
             let away = RECT { left: -9000, top: -9000, right: -8200, bottom: -8550 };
             let film = thread::spawn({
                 let core = core.arc();
-                move || run(&core, area, away, away, 1.0)
+                move || run(&core, area, away, away, false, 1.0)
             });
             while !core.hold().is_recording() {
                 assert!(!film.is_finished(), "{:?}", core.events());
@@ -369,6 +385,15 @@ mod tests {
         let frame = rewarp::screenshot::RawFrame { width: size.right as u32, height: size.bottom as u32, bgra: bar.canvas.pixels().to_vec() };
         let to = std::path::Path::new(&std::env::var("REWARP_DUMP_DIR").unwrap()).join("timer.png");
         rewarp::screenshot::save_png(&to, frame).unwrap();
+    }
+
+    #[test]
+    fn the_lines_lie_around_the_area() {
+        let f = RECT { left: 100, top: 100, right: 300, bottom: 200 };
+        for line in lines_around(f, 2) {
+            assert!(line.right > line.left && line.bottom > line.top);
+            assert_eq!(super::super::choice::overlap(line, f), None);
+        }
     }
 
     #[test]

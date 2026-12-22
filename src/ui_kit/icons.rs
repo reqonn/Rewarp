@@ -86,6 +86,7 @@ pub const FIT: &str = bold::ARROWS_OUT_LINE_HORIZONTAL;
 pub const TEXT: &str = bold::TEXT_T;
 pub const MUSIC: &str = glyph::MUSIC_NOTES;
 pub const FRAME: &str = bold::CROP;
+pub const FLIP: &str = bold::FLIP_HORIZONTAL;
 pub const ARROW: &str = bold::ARROW_UP_RIGHT;
 pub const LINE: &str = bold::LINE_SEGMENT;
 pub const SQUARE: &str = bold::SQUARE;
@@ -94,7 +95,7 @@ pub const POINTER: &str = glyph::CURSOR;
 pub const MARKER: &str = glyph::HIGHLIGHTER_CIRCLE;
 pub const BLUR: &str = glyph::CHECKERBOARD;
 
-const LINE_ICONS: [&str; 24] = [AREA, ARROW, LINE, SQUARE, CIRCLE, SNAP, DETACH, UNDO, REDO, TURN, FIT, TEXT, FRAME, CLOSE, ADD, MINUS, MORE, CHECK, CHEVRON_DOWN, CHEVRON_UP, BACK, FORWARD, GO, SEARCH];
+const LINE_ICONS: [&str; 25] = [FLIP, AREA, ARROW, LINE, SQUARE, CIRCLE, SNAP, DETACH, UNDO, REDO, TURN, FIT, TEXT, FRAME, CLOSE, ADD, MINUS, MORE, CHECK, CHEVRON_DOWN, CHEVRON_UP, BACK, FORWARD, GO, SEARCH];
 
 /// The font an icon must be drawn with.
 pub fn font(icon: &str, size: f32) -> FontId {

@@ -31,9 +31,10 @@ use super::bar::{Bar, Button};
 use super::choice::{overlap, Choice, Shape};
 
 /// Only a little: one has to see what one takes.
-const DIMMED: f32 = 0.7;
+const DIMMED: f32 = 0.6;
 const FADE_IN: Duration = Duration::from_millis(110);
 const FRAME: [u8; 3] = [214, 214, 219];
+const LIME: [u8; 3] = [182, 240, 60];
 const PILL: [u8; 3] = [30, 30, 33];
 const TEXT: [u8; 3] = [236, 236, 239];
 
@@ -42,7 +43,6 @@ const TEXT: [u8; 3] = [236, 236, 239];
 pub(super) struct Taken {
     pub(super) area: RECT,
     pub(super) video: bool,
-    pub(super) shape: Shape,
 }
 
 /// Everything that is painted.
@@ -112,12 +112,18 @@ impl Overlay {
     pub(super) fn compose(&mut self, area: RECT) {
         self.ready.copy(&self.dim, area);
         if let Some(marked) = self.choice.marked() {
-            if let Some(both) = overlap(marked, area) {
-                self.ready.copy(&self.bright, both);
-            }
-            self.frame(marked);
             if self.choice.is_drawing() {
+                if let Some(both) = overlap(marked, area) {
+                    self.ready.copy(&self.bright, both);
+                }
+                self.frame(marked);
                 self.size(marked);
+            } else {
+                // A window: it may fill the screen, so it must stand out by
+                // more than being brighter.
+                self.ready.fill(marked, 0.0, [255; 3], 0.07);
+                let edge = self.px(2.0);
+                self.outline(marked, edge, LIME);
             }
         }
         if !self.choice.is_drawing() {
@@ -126,14 +132,17 @@ impl Overlay {
     }
 
     fn frame(&mut self, m: RECT) {
-        let thick = self.px(1.5).max(1);
+        self.outline(m, self.px(1.5).max(1), FRAME);
+    }
+
+    fn outline(&mut self, m: RECT, thick: i32, color: [u8; 3]) {
         for side in [
             RECT { bottom: m.top + thick, ..m },
             RECT { top: m.bottom - thick, ..m },
             RECT { right: m.left + thick, ..m },
             RECT { left: m.right - thick, ..m },
         ] {
-            self.ready.fill(side, 0.0, FRAME, 1.0);
+            self.ready.fill(side, 0.0, color, 1.0);
         }
     }
 
@@ -202,7 +211,7 @@ pub(super) fn ask(overlay: Overlay, origin: POINT) -> Result<Option<Taken>, Stri
     let shown = show(origin, size);
     let overlay = OPEN.take();
     shown.map_err(|e| format!("The snipping window: {e}"))?;
-    Ok(overlay.and_then(|o| Some(Taken { area: o.result?, video: o.video, shape: o.choice.shape() })))
+    Ok(overlay.and_then(|o| Some(Taken { area: o.result?, video: o.video })))
 }
 
 fn show(origin: POINT, size: RECT) -> windows::core::Result<()> {
@@ -223,6 +232,7 @@ fn show(origin: POINT, size: RECT) -> windows::core::Result<()> {
         RegisterClassW(&description);
         let style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED;
         let hwnd = CreateWindowExW(style, class, w!("Rewarp"), WS_POPUP, origin.x, origin.y, size.right, size.bottom, None, None, instance, None)?;
+        super::sheet::leave_taskbar(hwnd);
         // It looks like the screen itself, so this fades in the dimming.
         let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 0, LWA_ALPHA);
         // A clip that is running must not show the frozen screen.
@@ -409,7 +419,7 @@ mod tests {
         o.compose(whole);
         assert_eq!(shade(&mut o, 150, 140), [200; 3]);
         assert_eq!(shade(&mut o, 100, 100), [219, 214, 214]);
-        assert_eq!(shade(&mut o, 50, 50), [140; 3]);
+        assert_eq!(shade(&mut o, 50, 50), [120; 3]);
     }
 
     fn place_of(o: &Overlay, which: Button) -> RECT {
@@ -455,7 +465,7 @@ mod tests {
     fn the_window_gives_what_was_marked() {
         let drawn = [(WM_LBUTTONDOWN, 50, 160), (WM_MOUSEMOVE, 90, 200), (WM_LBUTTONUP, 149, 259)];
         let area = RECT { left: 50, top: 160, right: 150, bottom: 260 };
-        assert_eq!(after(&drawn), Some(Taken { area, video: false, shape: Shape::Area }));
+        assert_eq!(after(&drawn), Some(Taken { area, video: false }));
         let whole = RECT { left: 0, top: 0, right: SIZE.0, bottom: SIZE.1 };
         assert_eq!(after(&[(WM_KEYDOWN, i32::from(VK_RETURN.0), 0)]).unwrap().area, whole);
         assert_eq!(after(&[(WM_KEYDOWN, i32::from(VK_ESCAPE.0), 0)]), None);
@@ -466,9 +476,9 @@ mod tests {
         };
         assert_eq!(after(&[press(Button::Close)]), None);
         let video = after(&[press(Button::Video), press(Button::Screen)]);
-        assert_eq!(video, Some(Taken { area: whole, video: true, shape: Shape::Area }));
+        assert_eq!(video, Some(Taken { area: whole, video: true }));
         let window = after(&[press(Button::Window), (WM_LBUTTONDOWN, 60, 200), (WM_LBUTTONUP, 60, 200)]);
-        assert_eq!(window, Some(Taken { area: whole, video: false, shape: Shape::Window }));
+        assert_eq!(window, Some(Taken { area: whole, video: false }));
     }
 
     #[test]
@@ -482,7 +492,7 @@ mod tests {
         for y in 0..SIZE.1 {
             for x in 0..SIZE.0 {
                 let inside = (touched.left..touched.right).contains(&x) && (touched.top..touched.bottom).contains(&y);
-                assert!(inside || shade(&mut o, x, y) == [140; 3], "{x} {y}");
+                assert!(inside || shade(&mut o, x, y) == [120; 3], "{x} {y}");
             }
         }
     }

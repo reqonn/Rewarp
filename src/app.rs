@@ -15,6 +15,9 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 pub const TITLE: &str = "Rewarp";
+/// Another one than the app's, which is looked for by its title.
+const PHOTO_TITLE: &str = "Rewarp Photo";
+const PHOTO_SIZE: [f32; 2] = [1180.0, 760.0];
 
 /// Left behind when the program ended badly in fullscreen.
 const FULLSCREEN_MARKER: &str = ".fullscreen_active";
@@ -27,18 +30,21 @@ const FRAME_MARKS: [&str; 4] =
     ["frame 1 begins", "frame 2 begins", "frame 3 begins", "frame 4 begins"];
 
 pub fn run(role: Role, scripted: bool, setup_step: Option<usize>) {
-    let place = start_place(scripted);
+    let for_photo = matches!(role, Role::Photo(_));
+    let place = if for_photo { StartPlace { size: dev::window_size().unwrap_or(PHOTO_SIZE), exact: None } } else { start_place(scripted) };
+    let title = if for_photo { PHOTO_TITLE } else { TITLE };
     dev::boot_mark("settings read");
     let icon =
         egui::IconData { rgba: rewarp::app_icon::render_icon_rgba(256), width: 256, height: 256 };
     dev::boot_mark("icon drawn");
 
     let options = eframe::NativeOptions {
-        viewport: viewport(place.size).with_icon(icon),
+        viewport: viewport(place.size).with_title(title).with_icon(icon),
+        centered: for_photo && !scripted,
         ..Default::default()
     };
     let opened = eframe::run_native(
-        TITLE,
+        title,
         options,
         Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, role, place, scripted, setup_step)))),
     );
@@ -86,6 +92,8 @@ fn viewport(size: [f32; 2]) -> egui::ViewportBuilder {
 
 struct App {
     state: RewarpUiState,
+    /// Only the photo editor: nothing of the app is kept or saved.
+    for_photo: bool,
     overrides: dev::DevOverrides,
     /// Present in a scripted run, which gets its input from here.
     script: Option<dev::Script>,
@@ -117,6 +125,7 @@ impl App {
         dev::boot_mark("fonts");
 
         let woken = matches!(role, Role::Standby(_));
+        let photo = if let Role::Photo(path) = &role { Some(path.clone()) } else { None };
         if let Role::Standby(waiting) = role {
             // Another window may have opened while this one was waiting.
             let wanted = waiting.until_shown(standby::PATIENCE);
@@ -134,12 +143,18 @@ impl App {
 
         let mut state = RewarpUiState::connect_and_init();
         dev::boot_mark("recorder answered");
+        if let Some(path) = &photo {
+            state.photo = Some(Box::new(ui::photo::PhotoEditor::open_file(ctx, path.clone())));
+        }
         let (quit, repaint) = (state.frame.quit.clone(), ctx.clone());
-        win_ffi::on_quit(move || {
-            quit.store(true, Ordering::Relaxed);
-            repaint.request_repaint();
-        });
-        if !scripted {
+        if photo.is_none() {
+            // One window hears it, and that has to be the app.
+            win_ffi::on_quit(move || {
+                quit.store(true, Ordering::Relaxed);
+                repaint.request_repaint();
+            });
+        }
+        if !scripted && photo.is_none() {
             let new_here = !state.snapshot.config.app.welcomed;
             state.clean.whats_new = WhatsNew::after_update(&AppConfig::app_data_dir(), new_here);
             state.clean.send_logs = SendLogs::after_crash();
@@ -151,6 +166,7 @@ impl App {
 
         Self {
             state,
+            for_photo: photo.is_some(),
             overrides: dev::DevOverrides::from_env(),
             script: scripted.then(dev::Script::default),
             dev_log: scripted && std::env::var_os("REWARP_DEV_LOG").is_some(),
@@ -166,7 +182,7 @@ impl App {
     }
 
     fn look_after_window(&mut self, ctx: &egui::Context) {
-        if self.woken && self.frame == 2 && self.script.is_none() {
+        if (self.woken || self.for_photo) && self.frame == 2 && self.script.is_none() {
             win_ffi::bring_own_window_to_front();
         }
         if !self.corners_done {
@@ -260,12 +276,16 @@ impl eframe::App for App {
 
         let now = ctx.input(|i| i.time);
         self.overrides.apply(ctx, &mut self.state, now);
-        ui::render_app(ctx, &mut self.state);
+        if self.for_photo {
+            ui::render_photo_window(ctx, &mut self.state);
+        } else {
+            ui::render_app(ctx, &mut self.state);
+        }
         self.give_memory_back(ctx);
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
-        if self.script.is_some() {
+        if self.script.is_some() || self.for_photo {
             return;
         }
         ui::editor::keep_draft(&self.state);

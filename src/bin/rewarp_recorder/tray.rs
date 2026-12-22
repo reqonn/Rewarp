@@ -242,8 +242,6 @@ unsafe fn show_menu(hwnd: HWND, core: &Core) {
     // SAFETY: promised by the caller.
     let Some(action) = (unsafe { menu::show(hwnd, &status) }) else { return };
     match action {
-        // Not in this menu.
-        Action::OpenShot | Action::ShowShot | Action::DeleteShot => {}
         Action::Open => window::open(),
         Action::Folder => on_thread(core, open_clips_folder),
         Action::SaveClip => on_thread(core, |core| {

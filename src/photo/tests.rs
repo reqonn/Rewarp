@@ -10,7 +10,7 @@ fn mark(kind: Kind, points: &[Point], width: f32) -> Mark {
 
 fn drawn(m: &Mark) -> RgbaImage {
     let mut on = RgbaImage::from_pixel(200, 100, GREY);
-    draw(&mut on, m);
+    paint::draw(&mut on, m, (200, 100));
     on
 }
 
@@ -58,7 +58,7 @@ fn a_tap_is_a_dot_and_marks_may_leave_the_picture() {
 #[test]
 fn a_blurred_area_has_blocks_of_one_colour() {
     let mut on = RgbaImage::from_fn(64, 64, |x, _| if x % 2 == 0 { Rgba([0, 0, 0, 255]) } else { Rgba([200, 200, 200, 255]) });
-    draw(&mut on, &mark(Kind::Blur, &[[48.0, 48.0], [16.0, 16.0]], 16.0));
+    paint::draw(&mut on, &mark(Kind::Blur, &[[48.0, 48.0], [16.0, 16.0]], 16.0), (64, 64));
     assert_eq!(on.get_pixel(20, 20), on.get_pixel(27, 30));
     assert_eq!(on.get_pixel(20, 20).0, [100, 100, 100, 255]);
     assert_ne!(on.get_pixel(2, 2), on.get_pixel(3, 2));
@@ -94,11 +94,48 @@ fn turning_takes_everything_along() {
     let upright = finish(&photo, &file);
     photo.turn();
     assert_eq!((photo.size, photo.marks[0].points[0]), ((100, 200), [80.0, 10.0]));
-    let on_its_side = finish(&photo, &turned(&file, photo.turns));
+    let on_its_side = finish(&photo, &base(&file, &photo));
     assert_eq!(on_its_side.dimensions(), (50, 100));
     assert_eq!(image::imageops::rotate90(&upright), on_its_side);
     (0..3).for_each(|_| photo.turn());
     assert_eq!(photo, before);
+}
+
+#[test]
+fn turning_and_mirroring_agree_with_the_pixels() {
+    // Every pixel is another one.
+    let file = RgbaImage::from_fn(40, 20, |x, y| Rgba([x as u8 * 6, y as u8 * 12, 77, 255]));
+    let mut photo = Photo::new((40, 20));
+    photo.marks.push(mark(Kind::Box, &[[5.0, 4.0], [20.0, 12.0]], 2.0));
+    let mut seen = finish(&photo, &file);
+    for step in [0, 1, 0, 0, 1, 1, 0, 1, 0] {
+        if step == 0 {
+            photo.turn();
+            seen = image::imageops::rotate90(&seen);
+        } else {
+            photo.flip();
+            seen = image::imageops::flip_horizontal(&seen);
+        }
+        assert_eq!(finish(&photo, &base(&file, &photo)), seen);
+    }
+}
+
+#[test]
+fn redrawing_a_part_gives_the_same_as_everything() {
+    let base = RgbaImage::from_fn(200, 100, |x, y| Rgba([x as u8, y as u8, (x * y) as u8, 255]));
+    let mut before = Photo::new((200, 100));
+    before.marks.push(mark(Kind::Blur, &[[20.0, 20.0], [90.0, 70.0]], 11.0));
+    before.marks.push(Mark { id: 2, ..mark(Kind::Marker, &[[60.0, 40.0], [180.0, 45.0]], 14.0) });
+    before.marks.push(Mark { id: 3, text: "Hey".into(), ..mark(Kind::Text, &[[120.0, 60.0]], 30.0) });
+    let mut shown = finish(&before, &base);
+    let mut now = before.clone();
+    now.marks[1].shift([-10.0, 6.0]);
+    for (from, to) in [(&before, &now), (&now, &before)] {
+        let part = difference(from, to).unwrap();
+        image::imageops::replace(&mut shown, &draw_part(to, &base, part), part[0].into(), part[1].into());
+        assert!(shown == finish(to, &base));
+    }
+    assert_eq!(difference(&now, &now), None);
 }
 
 #[test]

@@ -4,9 +4,11 @@ use egui::{Align2, Color32, CursorIcon, Id, PointerButton, Pos2, Rect, Sense, Sh
 use rewarp::photo::{arrow_head, smooth, Area, Kind, Mark, Point};
 use rewarp::ui_kit::theme::{color, text};
 
-use super::bars::Places;
 use super::{rgb, PhotoEditor, Tool};
 use crate::ui::tr_ui;
+
+/// Around the picture.
+pub(super) const MARGIN: f32 = 24.0;
 
 const WHOLE: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(1.0, 1.0) };
 
@@ -16,6 +18,17 @@ pub(super) struct View {
     /// 1 shows all of it.
     pub(super) zoom: f32,
     pan: Vec2,
+}
+
+impl View {
+    pub(super) fn zoom_by(&mut self, by: f32) {
+        let new = (self.zoom * by).clamp(1.0, 16.0);
+        self.pan *= new / self.zoom;
+        self.zoom = new;
+        if new <= 1.0 {
+            *self = Self::default();
+        }
+    }
 }
 
 impl Default for View {
@@ -57,16 +70,16 @@ impl Map {
     }
 }
 
-pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor, stage: Rect, places: &Places) {
+pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor, stage: Rect) {
     let Some(texture) = e.texture.clone() else {
         ui.painter().text(stage.center(), Align2::CENTER_CENTER, tr_ui("Loading..."), text::body(), color::TEXT_DIM);
         return;
     };
-    let room = Rect::from_min_max(stage.min + Vec2::splat(20.0), Pos2::new(stage.right() - 20.0, places.top() - 14.0));
+    let room = stage.shrink(MARGIN);
     let size = [e.h.now().size.0 as f32, e.h.now().size.1 as f32];
     let part = if e.tool == Tool::Crop { [0.0, 0.0, size[0], size[1]] } else { e.h.now().visible() };
     let resp = ui.interact(stage, Id::new("photo_stage"), Sense::click_and_drag());
-    let over = resp.contains_pointer() && resp.hover_pos().is_some_and(|p| !places.cover(p));
+    let over = resp.contains_pointer();
     look_closer(ui, e, room, part, over);
     let map = Map::new(part, room, e.view, ui.ctx().pixels_per_point());
 
@@ -141,12 +154,20 @@ fn drawing(ui: &Ui, e: &mut PhotoEditor, map: Map, kind: Kind, pressed: Option<P
     }
     let Some(live) = &mut e.live else { return };
     if let Some(p) = held {
+        // A quick hand moves several times between two pictures of the screen.
+        let moves: Vec<Point> = ui.input(|i| {
+            let at = |e: &egui::Event| if let egui::Event::PointerMoved(p) = e { Some(map.to_picture(*p)) } else { None };
+            i.events.iter().filter_map(at).collect()
+        });
         if kind.has_two_points() {
             live.points[1] = if square { straight(kind, live.points[0], p) } else { p };
-        } else if let Some(last) = live.points.last() {
-            // Closer together they only cost time.
-            if (last[0] - p[0]).hypot(last[1] - p[1]) * map.scale >= 1.5 {
-                live.points.push(p);
+        } else {
+            for p in moves {
+                let last = live.points[live.points.len() - 1];
+                // Closer together they only cost time and make it shaky.
+                if (last[0] - p[0]).hypot(last[1] - p[1]) * map.scale >= 2.5 {
+                    live.points.push(p);
+                }
             }
         }
         return;
@@ -242,7 +263,7 @@ fn paint_live(p: &egui::Painter, map: Map, m: &Mark) {
     let at = |point: &Point| map.to_screen(*point);
     match m.kind {
         Kind::Pen | Kind::Marker => {
-            let tint = if m.kind == Kind::Marker { rgb(m.color).gamma_multiply(0.42) } else { rgb(m.color) };
+            let tint = if m.kind == Kind::Marker { rgb(m.color).gamma_multiply(0.45) } else { rgb(m.color) };
             let line: Vec<Pos2> = smooth(&m.points).iter().map(at).collect();
             if m.kind == Kind::Pen || line.len() == 1 {
                 for end in line.first().into_iter().chain(line.last()) {
@@ -279,6 +300,8 @@ fn paint_live(p: &egui::Painter, map: Map, m: &Mark) {
 #[derive(Default)]
 pub(super) struct Cut {
     pub(super) area: Area,
+    /// Width by height it is held to; 0 for none.
+    pub(super) shape: f32,
     /// Which sides are dragged (-1, 0 or 1 across and down), from where, and
     /// the area before. All sides together move it.
     grab: Option<([i8; 2], Point, Area)>,
@@ -286,7 +309,21 @@ pub(super) struct Cut {
 
 impl Cut {
     pub(super) fn begin(&mut self, area: Area) {
-        *self = Self { area, grab: None };
+        *self = Self { area, shape: 0.0, grab: None };
+    }
+
+    /// The largest area of this shape in the one there is.
+    pub(super) fn hold(&mut self, shape: f32, size: Point) {
+        self.shape = shape;
+        if shape > 0.0 {
+            let [l, t, r, b] = self.area;
+            let (w, h) = (r - l, b - t);
+            let (w, h) = if w / h > shape { (h * shape, h) } else { (w, w / shape) };
+            let (x, y) = ((l + r) / 2.0, (t + b) / 2.0);
+            self.area = [x - w / 2.0, y - h / 2.0, x + w / 2.0, y + h / 2.0];
+        } else {
+            self.area = [0.0, 0.0, size[0], size[1]];
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -320,7 +357,7 @@ impl Cut {
         }
         if let (Some((side, from, before)), Some(p)) = (self.grab, held) {
             let to = map.to_picture(p);
-            self.area = dragged(before, side, [to[0] - from[0], to[1] - from[1]], size);
+            self.area = dragged(before, side, [to[0] - from[0], to[1] - from[1]], size, self.shape);
         } else if self.grab.take().is_some() && (self.area[2] - self.area[0]).min(self.area[3] - self.area[1]) < 8.0 {
             // A click is no area.
             self.area = [0.0, 0.0, size[0], size[1]];
@@ -381,23 +418,50 @@ impl Cut {
 
 /// The area with some sides moved, inside the picture. Sides may pass each
 /// other.
-fn dragged(area: Area, side: [i8; 2], by: Point, size: Point) -> Area {
+fn dragged(area: Area, mut side: [i8; 2], by: Point, size: Point, shape: f32) -> Area {
     let mut out = area;
+    let moved = side == [0, 0];
     for i in 0..2 {
         let (low, high) = (area[i], area[i + 2]);
-        let (a, b) = match side {
-            [0, 0] => {
+        let (a, b) = match side[i] {
+            _ if moved => {
                 let by = by[i].clamp(-low, size[i] - high);
                 (low + by, high + by)
             }
-            _ if side[i] < 0 => (low + by[i], high),
-            _ if side[i] > 0 => (low, high + by[i]),
-            _ => (low, high),
+            ..0 => (low + by[i], high),
+            1.. => (low, high + by[i]),
+            0 => (low, high),
         };
+        if a > b {
+            side[i] = -side[i];
+        }
         out[i] = a.min(b).clamp(0.0, size[i]);
         out[i + 2] = a.max(b).clamp(0.0, size[i]);
     }
-    out
+    if shape > 0.0 && !moved { shaped(out, side, shape, size) } else { out }
+}
+
+/// The area with the wanted shape. The sides that are not dragged stay.
+fn shaped(a: Area, side: [i8; 2], shape: f32, size: Point) -> Area {
+    let (mut w, mut h) = (a[2] - a[0], a[3] - a[1]);
+    if side[0] == 0 || (side[1] != 0 && w / shape < h) {
+        w = h * shape;
+    } else {
+        h = w / shape;
+    }
+    // Smaller when that does not fit into the picture.
+    let fits = (size[0] / w.max(1.0)).min(size[1] / h.max(1.0)).min(1.0);
+    (w, h) = (w * fits, h * fits);
+    let begin = |side: i8, low: f32, high: f32, long: f32, most: f32| {
+        let at = match side {
+            ..0 => high - long,
+            1.. => low,
+            0 => (low + high - long) / 2.0,
+        };
+        at.clamp(0.0, (most - long).max(0.0))
+    };
+    let (x, y) = (begin(side[0], a[0], a[2], w, size[0]), begin(side[1], a[1], a[3], h, size[1]));
+    [x, y, x + w, y + h]
 }
 
 #[cfg(test)]
@@ -420,10 +484,29 @@ mod tests {
     #[test]
     fn a_frame_is_dragged_by_its_sides() {
         let (area, size) = ([10.0, 10.0, 50.0, 40.0], [100.0, 80.0]);
-        assert_eq!(dragged(area, [-1, 0], [5.0, 9.0], size), [15.0, 10.0, 50.0, 40.0]);
-        assert_eq!(dragged(area, [1, 1], [500.0, 5.0], size), [10.0, 10.0, 100.0, 45.0]);
-        assert_eq!(dragged(area, [-1, -1], [60.0, 0.0], size), [50.0, 10.0, 70.0, 40.0], "past the other side");
-        assert_eq!(dragged(area, [0, 0], [500.0, -500.0], size), [60.0, 0.0, 100.0, 30.0]);
+        assert_eq!(dragged(area, [-1, 0], [5.0, 9.0], size, 0.0), [15.0, 10.0, 50.0, 40.0]);
+        assert_eq!(dragged(area, [1, 1], [500.0, 5.0], size, 0.0), [10.0, 10.0, 100.0, 45.0]);
+        assert_eq!(dragged(area, [-1, -1], [60.0, 0.0], size, 0.0), [50.0, 10.0, 70.0, 40.0], "past the other side");
+        assert_eq!(dragged(area, [0, 0], [500.0, -500.0], size, 0.0), [60.0, 0.0, 100.0, 30.0]);
+    }
+
+    #[test]
+    fn a_shape_is_kept_inside_the_picture() {
+        let size = [160.0, 90.0];
+        for side in [[1, 1], [-1, -1], [1, -1], [1, 0], [0, 1], [-1, 0]] {
+            for by in [[7.0, 3.0], [-9.0, 30.0], [500.0, 500.0], [-500.0, -500.0]] {
+                let a = dragged([40.0, 20.0, 100.0, 60.0], side, by, size, 16.0 / 9.0);
+                let (w, h) = (a[2] - a[0], a[3] - a[1]);
+                assert!((w - h * 16.0 / 9.0).abs() < 0.1, "{side:?} {by:?} {a:?}");
+                assert!(a[0] >= 0.0 && a[1] >= 0.0 && a[2] <= size[0] + 0.01 && a[3] <= size[1] + 0.01, "{a:?}");
+            }
+        }
+        let mut cut = Cut::default();
+        cut.begin([0.0, 0.0, 160.0, 90.0]);
+        cut.hold(1.0, size);
+        assert_eq!(cut.area, [35.0, 0.0, 125.0, 90.0]);
+        cut.hold(0.0, size);
+        assert_eq!(cut.area, [0.0, 0.0, 160.0, 90.0]);
     }
 
     #[test]

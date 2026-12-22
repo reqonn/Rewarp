@@ -7,7 +7,7 @@ use crate::editor::model::{Title, TitleStyle};
 use crate::editor::titles::{self, Picture};
 
 /// How solid the marker is.
-const MARKER: f32 = 0.42;
+const MARKER: f32 = 0.45;
 
 /// A line through the points without corners, for what a hand has drawn.
 pub fn smooth(points: &[Point]) -> Vec<Point> {
@@ -120,10 +120,10 @@ fn mix(under: &mut [u8; 4], color: [u8; 3], much: f32) {
     under[3] = (f32::from(under[3]) * (1.0 - much) + 255.0 * much).round() as u8;
 }
 
-pub(super) fn draw(on: &mut RgbaImage, m: &Mark) {
-    let size = on.dimensions();
+/// `size` is that of the whole picture; `on` may be a part of it.
+pub(super) fn draw(on: &mut RgbaImage, m: &Mark, size: (u32, u32)) {
     match m.kind {
-        Kind::Text => write(on, m),
+        Kind::Text => write(on, m, size),
         Kind::Blur => blocks(on, m),
         _ => {
             let line = outline(m);
@@ -216,8 +216,8 @@ pub fn text_picture(m: &Mark, size: (u32, u32)) -> Option<Picture> {
     titles::draw(&title, w / h, size.1.max(1))
 }
 
-fn write(on: &mut RgbaImage, m: &Mark) {
-    let (Some(&middle), Some(words)) = (m.points.first(), text_picture(m, on.dimensions())) else { return };
+fn write(on: &mut RgbaImage, m: &Mark, size: (u32, u32)) {
+    let (Some(&middle), Some(words)) = (m.points.first(), text_picture(m, size)) else { return };
     let left = (middle[0] - words.width as f32 / 2.0).round() as i64;
     let top = (middle[1] - words.height as f32 / 2.0).round() as i64;
     for (i, [r, g, b, a]) in words.rgba.as_chunks::<4>().0.iter().enumerate() {

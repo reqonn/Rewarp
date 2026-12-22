@@ -30,7 +30,7 @@ impl Chime {
         match self {
             // A soft two-note ding, rising.
             Self::Clip => const { &[note(0.0, 0.16, 784.0, 0.55), note(0.07, 0.26, 1174.7, 0.6)] },
-            // No tones: see `render_shutter`.
+            // Not a melody: see `SNAP`.
             Self::Screenshot => &[],
             // One light high pip.
             Self::Bookmark => const { &[note(0.0, 0.12, 1318.5, 0.45)] },
@@ -93,7 +93,7 @@ fn play_at(chime: Chime, volume_pct: u32) {
     static MADE: [OnceLock<Vec<[f32; 2]>>; 8] = [const { OnceLock::new() }; 8];
     if volume_pct > 0 {
         let sound = MADE[chime as usize].get_or_init(|| match chime {
-            Chime::Screenshot => render_shutter(),
+            Chime::Screenshot => render_rings(SNAP),
             _ => render_notes(chime.notes()),
         });
         // Loudness is heard roughly by the square of the gain.
@@ -101,45 +101,38 @@ fn play_at(chime: Chime, volume_pct: u32) {
     }
 }
 
-/// A camera shutter: it opens and closes, two short soft clicks. Each is a
-/// little noise over a low knock, gone after some hundredths of a second.
-fn render_shutter() -> Vec<[f32; 2]> {
+/// Something small that is struck and rings for a moment: when, how high, how
+/// fast it fades (seconds), how loud. Like a snap of the fingers: a few tones
+/// that do not belong together, gone in hundredths of a second. No noise.
+type Ring = [f32; 4];
+
+const SNAP: &[Ring] = &[
+    [0.0, 1180.0, 0.016, 0.55],
+    [0.0, 1960.0, 0.010, 0.32],
+    [0.0, 2870.0, 0.005, 0.16],
+    [0.0, 420.0, 0.020, 0.22],
+];
+
+fn render_rings(rings: &[Ring]) -> Vec<[f32; 2]> {
     const SR: f32 = 48_000.0;
-    // Start, how fast the noise and the knock fade, pitch of the knock, gains.
-    const CLICKS: [[f32; 6]; 2] =
-        [[0.0, 0.0045, 0.010, 240.0, 0.85, 0.30], [0.062, 0.0080, 0.014, 170.0, 1.0, 0.38]];
-    const SECS: f32 = 0.15;
-    // The same noise every time.
-    let mut seed = 0x2F6E_2B1u32;
-    let mut noise = || {
-        seed ^= seed << 13;
-        seed ^= seed >> 17;
-        seed ^= seed << 5;
-        seed as f32 / u32::MAX as f32 * 2.0 - 1.0
-    };
-    let pass = |hz: f32| 1.0 - (-TAU * hz / SR).exp();
-    let (high, low) = (pass(5_200.0), pass(1_100.0));
-    let (mut bright, mut brighter, mut dark) = (0.0_f32, 0.0_f32, 0.0_f32);
-    let frames = (SECS * SR) as usize;
+    // Eight times the fading is below what can be heard.
+    let secs = rings.iter().map(|[start, _, fades, _]| start + fades * 8.0).fold(0.0, f32::max);
+    let frames = (secs * SR) as usize;
     (0..frames)
         .map(|i| {
-            let hiss = noise();
-            let (mut air, mut knock) = (0.0, 0.0);
-            for [start, air_fades, knock_fades, hz, air_gain, knock_gain] in CLICKS {
-                let t = i as f32 / SR - start;
-                if t >= 0.0 {
-                    // Half a millisecond to begin, so it does not crackle.
-                    let begin = (t / 0.0005).min(1.0);
-                    air += hiss * begin * (-t / air_fades).exp() * air_gain;
-                    knock += (TAU * hz * t).sin() * begin * (-t / knock_fades).exp() * knock_gain;
-                }
-            }
-            // What lies between the two: neither rumble nor sizzle.
-            bright += high * (air - bright);
-            brighter += high * (bright - brighter);
-            dark += low * (brighter - dark);
-            let end = ((frames - i) as f32 / (0.01 * SR)).min(1.0);
-            [((brighter - dark * 0.8) * 0.34 + knock * 0.22) * end; 2]
+            let at = i as f32 / SR;
+            let sum: f32 = rings
+                .iter()
+                .filter(|[start, ..]| at >= *start)
+                .map(|[start, freq, fades, gain]| {
+                    let t = at - start;
+                    // A soft beginning, or it would crackle.
+                    let begins = 0.5 - 0.5 * (PI * (t / 0.0016).min(1.0)).cos();
+                    (TAU * freq * t).sin() * begins * (-t / fades).exp() * gain
+                })
+                .sum();
+            let end = ((frames - i) as f32 / (0.004 * SR)).min(1.0);
+            [sum * 0.2 * end; 2]
         })
         .collect()
 }
@@ -197,15 +190,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_shutter_is_two_soft_clicks() {
-        let sound = render_shutter();
-        let loudest = |from: f32, to: f32| {
-            let at = |secs: f32| (secs * 48_000.0) as usize;
-            sound[at(from)..at(to)].iter().fold(0.0_f32, |m, s| m.max(s[0].abs()))
-        };
-        let (open, between, close) = (loudest(0.0, 0.02), loudest(0.045, 0.06), loudest(0.062, 0.085));
-        assert!((0.05..0.25).contains(&open) && (0.05..0.25).contains(&close), "{open} {close}");
-        assert!(between < open * 0.15, "{between}");
-        assert!(sound[0][0].abs() < 0.01 && loudest(0.148, 0.15) < 0.002);
+    fn the_snap_is_short_and_soft() {
+        let sound = render_rings(SNAP);
+        let loudest = sound.iter().fold(0.0_f32, |m, s| m.max(s[0].abs()));
+        assert!((0.05..0.25).contains(&loudest), "{loudest}");
+        assert!(sound.len() < 48_000 / 4 && sound[0][0].abs() < 0.001 && sound[sound.len() - 1][0].abs() < 0.001);
+        // Nearly gone after a tenth of a second.
+        assert!(sound[4_800..].iter().all(|s| s[0].abs() < loudest * 0.05));
+    }
+
+    /// Dev aid: sounds to choose from, as files in `REWARP_DUMP_DIR`.
+    #[test]
+    #[ignore = "needs REWARP_DUMP_DIR"]
+    fn sounds_to_listen_to() {
+        let dir = std::path::PathBuf::from(std::env::var("REWARP_DUMP_DIR").unwrap());
+        let pop: Vec<Ring> = vec![[0.0, 520.0, 0.030, 0.75], [0.0, 1040.0, 0.012, 0.25]];
+        let glass: Vec<Ring> = vec![[0.0, 2093.0, 0.060, 0.32], [0.0, 3136.0, 0.040, 0.16], [0.0, 1046.5, 0.030, 0.22]];
+        let wood: Vec<Ring> = vec![[0.0, 900.0, 0.012, 0.5], [0.0, 1510.0, 0.007, 0.25], [0.055, 1320.0, 0.016, 0.55], [0.055, 2210.0, 0.008, 0.25]];
+        for (name, rings) in [("1-snap", SNAP.to_vec()), ("2-pop", pop), ("3-glass", glass), ("4-click-click", wood)] {
+            let sound = render_rings(&rings);
+            // A little silence around it, so players do not swallow the start.
+            let silence = vec![[0.0_f32; 2]; 9_600];
+            let all: Vec<u8> = silence.iter().chain(&sound).chain(&silence).flatten().flat_map(|v| ((v * 32_000.0) as i16).to_le_bytes()).collect();
+            let mut wav = Vec::new();
+            wav.extend(b"RIFF");
+            wav.extend((36 + all.len() as u32).to_le_bytes());
+            wav.extend(b"WAVEfmt ");
+            wav.extend(16_u32.to_le_bytes());
+            wav.extend([1_u16, 2].iter().flat_map(|v| v.to_le_bytes()));
+            wav.extend([48_000_u32, 192_000].iter().flat_map(|v| v.to_le_bytes()));
+            wav.extend([4_u16, 16].iter().flat_map(|v| v.to_le_bytes()));
+            wav.extend(b"data");
+            wav.extend((all.len() as u32).to_le_bytes());
+            wav.extend(all);
+            std::fs::write(dir.join(format!("{name}.wav")), wav).unwrap();
+        }
     }
 }
