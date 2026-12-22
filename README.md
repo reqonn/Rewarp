@@ -83,22 +83,71 @@ All of them can be changed in the settings.
 
 <sub>The free versions, as of December 2026.</sub>
 
-## Where it comes from
+## Rebuilt from the ground up
+
+<img src="docs/images/rebuilt.png" alt="Rebuilt from the ground up: 99% of the code is new or rewritten, 1% is from the original" width="100%" />
 
 Rewarp began as a fork of [BioBuch's Rewind](https://github.com/BioBuch/Rewind).
-Since then we have redesigned the app and rewritten its code. Thank you, BioBuch,
-for the start.
+Since then it has been redesigned and rewritten. Thank you, BioBuch, for the start.
 
-## FAQ
+<div align="center">
+
+## Comparison to Rewind V1 by BioBuch
+
+<img src="docs/images/v1-home.png" alt="Home page: Rewind V1 by BioBuch on the left, Rewarp on the right" width="100%" />
 
 <details>
-<summary><b>What happened to Rewind?</b></summary>
+<summary><b>Show everything</b></summary>
 <br />
 
-It is called Rewarp now. Already have it? Click the bell in the app to update.
-Your clips and settings stay.
+### Library
+
+<img src="docs/images/v1-library.png" alt="Library: Rewind V1 by BioBuch on the left, Rewarp on the right" width="100%" />
+
+### Player
+
+<img src="docs/images/v1-player.png" alt="Clip player: Rewind V1 by BioBuch on the left, Rewarp on the right" width="100%" />
+
+### Editor
+
+<img src="docs/images/v1-editor.png" alt="Editor: Rewind V1 by BioBuch on the left, Rewarp on the right" width="100%" />
+
+### Settings
+
+<img src="docs/images/v1-settings.png" alt="Video settings: Rewind V1 by BioBuch on the left, Rewarp on the right" width="100%" />
+
+<img src="docs/images/v1-audio.png" alt="Audio settings: Rewind V1 by BioBuch on the left, Rewarp on the right" width="100%" />
+
+### New in ours
+
+<img src="docs/images/v1-new-editor.png" alt="New: a video editor with text, emoji, music, drawings and several tracks" width="100%" />
+
+<img src="docs/images/v1-new.png" alt="New: a photo editor, screenshots, settings for each game and every sound on its own" width="100%" />
+
+### Side by side
+
+| | V1 by BioBuch | Ours |
+| --- | :---: | :---: |
+| Longest clip | 5 min | 30 min |
+| Trim and cut | ✅ | ✅ |
+| Add text and music to a clip | ❌ | ✅ |
+| Slow motion and speed up | ❌ | ✅ |
+| Put several clips into one video | ❌ | ✅ |
+| Save an edit and finish it later | ❌ | ✅ |
+| Trash for deleted clips | ❌ | ✅ |
+| Game icons without any setup | ❌ | ✅ |
+| Different settings for each game | ❌ | ✅ |
+| Removes background noise from your mic | ❌ | ✅ |
+| Push to talk | ❌ | ✅ |
+| Screenshots with a photo editor | ❌ | ✅ |
+| Automatic backups | ❌ | ✅ |
+| Keeps your recording after a crash | ❌ | ✅ |
 
 </details>
+
+</div>
+
+## FAQ
 
 <details>
 <summary><b>Is it a good alternative to Medal, ShadowPlay or Outplayed?</b></summary>

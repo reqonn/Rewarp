@@ -355,7 +355,6 @@ fn menu_row(ui: &mut Ui, label: &str, kind: ItemKind, trailing: Option<&str>, ch
         ItemKind::Disabled => color::TEXT_DIM,
     };
     let edge = space::MD - 2.0;
-    let words = ui.painter().text(Pos2::new(rect.left() + edge, rect.center().y), Align2::LEFT_CENTER, tr_ui(label), text::menu(), fg);
     let right = Pos2::new(rect.right() - edge, rect.center().y);
     let mut end = if chevron { 12.0 + space::LG } else { 0.0 };
     if chevron {
@@ -364,6 +363,10 @@ fn menu_row(ui: &mut Ui, label: &str, kind: ItemKind, trailing: Option<&str>, ch
         let font = if is_glyph(t) { icons::font(t, 14.0) } else { text::caption() };
         end = ui.painter().text(right, Align2::RIGHT_CENTER, t, font, color::TEXT_MUTED).width() + space::LG;
     }
+    /// Wider than this no menu gets; a longer name is cut.
+    const MOST: f32 = 360.0;
+    let label = fit(ui, tr_ui(label), text::menu(), rect.width().max(MOST) - end - edge * 2.0);
+    let words = ui.painter().text(Pos2::new(rect.left() + edge, rect.center().y), Align2::LEFT_CENTER, label, text::menu(), fg);
     let needs = (words.width() + end + edge * 2.0).ceil();
     ui.data_mut(|d| {
         let most = d.get_temp_mut_or_default::<f32>(Id::new(MENU_NEEDS));

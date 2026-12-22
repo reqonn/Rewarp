@@ -1,5 +1,9 @@
 //! The programs with a window open, for choosing a game by hand.
 
+use std::path::{Path, PathBuf};
+
+use windows::core::HSTRING;
+
 use super::*;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -7,6 +11,47 @@ pub struct RunningWindowApp {
     pub exe_name: String,
     pub window_title: String,
     pub is_fullscreen: bool,
+    pub file: Option<PathBuf>,
+}
+
+impl RunningWindowApp {
+    /// What people call it: as its file says, else its title if that is short,
+    /// else the file's own name.
+    pub fn name(&self) -> String {
+        const MOST: usize = 36;
+        let good = |s: &str| (2..=MOST).contains(&s.trim().chars().count());
+        let says = self.file.as_deref().and_then(described).filter(|d| good(d) && !d.to_lowercase().contains("bootstrap"));
+        let title = Some(self.window_title.clone()).filter(|t| good(t));
+        let plain = self.exe_name.rsplit_once('.').map_or(self.exe_name.as_str(), |(name, _)| name);
+        says.or(title).unwrap_or_else(|| plain.to_owned()).trim().to_owned()
+    }
+}
+
+/// The name a program's file gives itself.
+fn described(file: &Path) -> Option<String> {
+    use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+    let name = HSTRING::from(file.as_os_str());
+    // SAFETY: the buffer is as large as Windows asks for, and what is found in it
+    // is read before it goes away, no further than Windows says.
+    unsafe {
+        let size = GetFileVersionInfoSizeW(&name, None);
+        if size == 0 {
+            return None;
+        }
+        let mut info = vec![0_u8; size as usize];
+        GetFileVersionInfoW(&name, 0, size, info.as_mut_ptr().cast()).ok()?;
+        let find = |what: &str| {
+            let (mut at, mut len) = (std::ptr::null_mut(), 0_u32);
+            let found = VerQueryValueW(info.as_ptr().cast(), &HSTRING::from(what), &mut at, &mut len);
+            (found.as_bool() && !at.is_null() && len > 0).then_some((at, len as usize))
+        };
+        let (at, len) = find("\\VarFileInfo\\Translation").filter(|t| t.1 >= 4)?;
+        let _ = len;
+        let [language, page] = at.cast::<[u16; 2]>().read_unaligned();
+        let (at, len) = find(&format!("\\StringFileInfo\\{language:04x}{page:04x}\\FileDescription"))?;
+        let words = std::slice::from_raw_parts(at.cast::<u16>(), len);
+        Some(String::from_utf16_lossy(words).trim_end_matches('\0').trim().to_owned())
+    }
 }
 
 /// Windows of every store app belong to this program; the real one is inside.
@@ -43,7 +88,8 @@ pub fn enumerate_running_window_apps() -> Vec<RunningWindowApp> {
         if desktop.contains(&window.class.as_str()) || is_cloaked(hwnd) {
             return;
         }
-        let Some(exe) = program_of(hwnd) else { return };
+        let Some(file) = program_of(hwnd) else { return };
+        let Some(exe) = file.file_name().and_then(|n| n.to_str()).map(str::to_owned) else { return };
         if NOT_OFFERED.contains(&exe.to_ascii_lowercase().as_str()) {
             return;
         }
@@ -60,6 +106,7 @@ pub fn enumerate_running_window_apps() -> Vec<RunningWindowApp> {
                 exe_name: exe,
                 window_title: title,
                 is_fullscreen: window.fullscreen,
+                file: Some(file),
             }),
         }
     });
@@ -76,19 +123,20 @@ fn is_cloaked(hwnd: HWND) -> bool {
 }
 
 /// The program a window shows.
-fn program_of(hwnd: HWND) -> Option<String> {
+fn program_of(hwnd: HWND) -> Option<PathBuf> {
+    let is_store = |file: &Path| file.file_name().is_some_and(|n| n.eq_ignore_ascii_case(STORE_APPS));
     unsafe extern "system" fn look_inside(hwnd: HWND, found: LPARAM) -> BOOL {
-        let found = &mut *(found.0 as *mut Option<String>);
+        let found = &mut *(found.0 as *mut Option<PathBuf>);
         *found = window_pid(hwnd.0 as isize)
-            .and_then(resolve_pid_exe_name)
-            .filter(|exe| !exe.eq_ignore_ascii_case(STORE_APPS));
+            .and_then(program_path)
+            .filter(|f| !f.file_name().is_some_and(|n| n.eq_ignore_ascii_case(STORE_APPS)));
         BOOL::from(found.is_none())
     }
-    let exe = window_pid(hwnd.0 as isize).and_then(resolve_pid_exe_name)?;
-    if !exe.eq_ignore_ascii_case(STORE_APPS) {
-        return Some(exe);
+    let file = window_pid(hwnd.0 as isize).and_then(program_path)?;
+    if !is_store(&file) {
+        return Some(file);
     }
-    let mut inside: Option<String> = None;
+    let mut inside: Option<PathBuf> = None;
     unsafe {
         let _ = EnumChildWindows(hwnd, Some(look_inside), LPARAM(std::ptr::from_mut(&mut inside) as isize));
     }

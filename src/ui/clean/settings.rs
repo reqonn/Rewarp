@@ -11,12 +11,14 @@ mod audio;
 mod auto_clips;
 mod backups;
 mod kit;
+mod game_lists;
 mod game_profiles;
 mod recording;
 mod screenshots;
 pub(super) mod setup_pages;
 
 pub(crate) use backups::Backups;
+pub(crate) use game_lists::{GameList, OpenApps};
 pub(in crate::ui) use kit::slider as settings_slider;
 
 use rewarp::auto_clip::IS_OUT;
@@ -348,7 +350,7 @@ fn page_body(ui: &mut Ui, state: &mut RewarpUiState, cat: SettingsCategory, tab:
         (C::Audio, _) => audio::sound_effects(ui, state, now),
         (C::Hotkeys, _) => recording::hotkeys(ui, state),
         (C::Screenshots, _) => screenshots::page(ui, state, now),
-        (C::Games, 0) => app::detection(ui, state, now),
+        (C::Games, 0) => game_lists::page(ui, state, now),
         (C::Games, _) => game_profiles::profiles(ui, state, now),
         (C::Storage, 0) => {
             app::space(ui, state, now);

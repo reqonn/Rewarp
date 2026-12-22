@@ -76,6 +76,8 @@ pub enum Request {
     SaveClip,
     /// Starts or stops a recording.
     Record,
+    /// Opens the bar for screenshots, like the key does.
+    Screenshot,
     /// What to capture instead of a game; `None` goes back to games.
     Source(Option<String>),
     /// The game to prefer while several run.

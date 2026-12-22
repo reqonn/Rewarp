@@ -15,7 +15,7 @@ Screenshots with a photo editor, and a faster video editor.
 - Select several clips in the editor by drawing a box around them, and move or delete them together
 - Choose how clips are sorted on your PC: one folder, by game, or your own folders
 - Audio tracks: choose single or multiple, now also when you record the desktop
-- The settings are sorted anew, with clearer names
+- The settings are sorted anew, with clearer names, and adding a game shows your open apps with their icons
 - Choose what to record, a game or one of your screens, right in the record menu
 - The top bar looks the same on every page
 - Backups are chosen by day and time, and one from a week ago is always kept

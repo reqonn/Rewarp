@@ -1,5 +1,6 @@
 //! The parts of the window's state, one for each thing on screen.
 
+use crate::ui::clean::settings::{GameList, OpenApps};
 use rewarp::config::Hotkey;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32};
@@ -8,7 +9,6 @@ use std::sync::Arc;
 
 use egui::TextureHandle;
 use rewarp::config::AppConfig;
-use rewarp::game_detector::RunningWindowApp;
 use rewarp::library::ExternalClipSource;
 
 use super::{NavTab, SettingsCategory, SortOrder, UpdateStatus};
@@ -161,9 +161,13 @@ pub struct SettingsPage {
     pub search: String,
     /// The hotkey that waits for keys.
     pub rebind: Option<Hotkey>,
-    pub game_to_add: String,
-    pub game_to_ignore: String,
-    pub running_apps: Vec<RunningWindowApp>,
+    /// The list of games a name is typed for, and that name.
+    pub typing_in: Option<GameList>,
+    pub typed_game: String,
+    pub open_apps: OpenApps,
+    /// The game whose own settings are open, and what is searched for there.
+    pub open_profile: Option<String>,
+    pub find_profile: String,
     pub update: UpdateStatus,
 }
 
@@ -174,9 +178,11 @@ impl Default for SettingsPage {
             tab: 0,
             search: String::new(),
             rebind: None,
-            game_to_add: String::new(),
-            game_to_ignore: String::new(),
-            running_apps: Vec::new(),
+            typing_in: None,
+            typed_game: String::new(),
+            open_apps: OpenApps::default(),
+            open_profile: None,
+            find_profile: String::new(),
             update: UpdateStatus::Idle,
         }
     }

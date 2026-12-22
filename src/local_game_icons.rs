@@ -186,6 +186,11 @@ fn is_anti_cheat(program: &Path) -> bool {
     })
 }
 
+/// The icon of any program, for a list of them.
+pub fn program_icon(file: &Path, size: i32) -> Option<RgbaImage> {
+    exe_icon::read_icon(file, 0, size)
+}
+
 fn is_browser(program: &Path) -> bool {
     program_name(program).is_some_and(|name| BROWSERS.contains(&name.as_str()))
 }

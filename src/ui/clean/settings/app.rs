@@ -1,8 +1,7 @@
-//! Storage, General and the Detection tab of Games.
+//! Storage and General.
 
-use egui::{Align, Layout, Ui, Vec2};
+use egui::{Ui, Vec2};
 use rewarp::config::AppLanguage;
-use rewarp::game_detector::normalize_game_entry;
 use rewarp::ipc::Request;
 use rewarp::library::Layout as Order;
 use rewarp::ui_kit::theme::{color, space};
@@ -22,8 +21,6 @@ pub(super) fn folder(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "Clips folder", |ui| {
         clips_folder_row(ui, state, now);
         divider(ui);
-        layout_row(ui, state, now);
-        divider(ui);
         row(
             ui,
             "Import clips",
@@ -36,6 +33,8 @@ pub(super) fn folder(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
                 }
             },
         );
+        divider(ui);
+        layout_row(ui, state, now);
     });
 }
 
@@ -75,10 +74,6 @@ fn layout_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 pub(super) fn space(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "", |ui| drive(ui, state));
     card(ui, "Limits", |ui| {
-        storage_limit_row(ui, state, now);
-        divider(ui);
-        auto_delete_row(ui, state, now);
-        divider(ui);
         let days = state.snapshot.config.library.trash_days.clamp(1, 90);
         let label = |d: u32| if d == 1 { tr_ui("1 day").to_owned() } else { format!("{d} {}", tr_ui("days")) };
         row(ui, "Empty the Trash after", tr_ui("Deleted clips are kept until then."), |ui| {
@@ -94,6 +89,10 @@ pub(super) fn space(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
                 picked
             });
         });
+        divider(ui);
+        storage_limit_row(ui, state, now);
+        divider(ui);
+        auto_delete_row(ui, state, now);
     });
 }
 
@@ -220,172 +219,6 @@ fn drive(ui: &mut Ui, state: &mut RewarpUiState) {
         }
     });
     ui.add_space(space::MD);
-}
-
-// ---------------------------------------------------------------------------
-// Game detection
-// ---------------------------------------------------------------------------
-
-#[derive(Clone, Copy, PartialEq)]
-enum GameList {
-    /// `config.custom_games`: always treated as games.
-    Recognized,
-    /// `config.ignored_games`: never treated as games.
-    Ignored,
-}
-
-pub(super) fn detection(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    card(ui, "Added games", |ui| {
-        game_list(ui, state, now, GameList::Recognized);
-    });
-    card(ui, "Ignored apps", |ui| {
-        game_list(ui, state, now, GameList::Ignored);
-    });
-    kit::caption(ui, tr_ui("Rewarp only looks at window names. It never touches the game itself."));
-}
-
-fn game_list(ui: &mut Ui, state: &mut RewarpUiState, now: f64, list: GameList) {
-    let (desc, hint, add_label, salt) = match list {
-        GameList::Recognized => (
-            "Add a game Rewarp doesn't find by itself.",
-            "Game.exe or title",
-            "Add",
-            "recognized",
-        ),
-        GameList::Ignored => (
-            "Add an app that gets recorded by mistake.",
-            "App.exe",
-            "Ignore",
-            "ignored",
-        ),
-    };
-    kit::block(ui, |ui| {
-        ui.label(egui::RichText::new(tr_ui(desc)).font(kit::desc_font()).color(color::TEXT_MUTED));
-        ui.add_space(space::MD);
-
-        let mut input = std::mem::take(match list {
-            GameList::Recognized => &mut state.settings.game_to_add,
-            GameList::Ignored => &mut state.settings.game_to_ignore,
-        });
-        let mut to_add: Option<String> = None;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = space::SM;
-            let resp = kit::text_field(ui, &mut input, hint, 220.0, false);
-            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (ui.add(Button::secondary(tr_ui(add_label))).clicked() || enter) && !input.trim().is_empty() {
-                to_add = Some(input.trim().to_owned());
-                input.clear();
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = space::SM;
-                if ui.add(Button::ghost(tr_ui("Browse…"))).clicked() {
-                    if let Some(chosen) = rewarp::win_ffi::pick_exe_file_dialog() {
-                        to_add = Some(chosen);
-                    }
-                }
-                running_apps_dropdown(ui, state, now, list, salt);
-            });
-        });
-        match list {
-            GameList::Recognized => state.settings.game_to_add = input,
-            GameList::Ignored => state.settings.game_to_ignore = input,
-        }
-        if let Some(raw) = to_add {
-            add_entry(state, list, &raw, now);
-        }
-
-        ui.add_space(space::MD);
-        let entries = match list {
-            GameList::Recognized => state.snapshot.config.games.added.clone(),
-            GameList::Ignored => state.snapshot.config.games.ignored.clone(),
-        };
-        if entries.is_empty() {
-            kit::caption(ui, tr_ui("Nothing added yet."));
-        } else {
-            let mut remove: Option<usize> = None;
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(space::SM, space::SM);
-                for (i, e) in entries.iter().enumerate() {
-                    if kit::chip(ui, e) {
-                        remove = Some(i);
-                    }
-                }
-            });
-            if let Some(i) = remove {
-                let v = match list {
-                    GameList::Recognized => &mut state.snapshot.config.games.added,
-                    GameList::Ignored => &mut state.snapshot.config.games.ignored,
-                };
-                if i < v.len() {
-                    v.remove(i);
-                    commit(state, now);
-                }
-            }
-        }
-    });
-}
-
-/// The two game lists for `list`: (the list itself, the other list).
-fn lists(state: &mut RewarpUiState, list: GameList) -> (&mut Vec<String>, &mut Vec<String>) {
-    let c = &mut state.snapshot.config;
-    match list {
-        GameList::Recognized => (&mut c.games.added, &mut c.games.ignored),
-        GameList::Ignored => (&mut c.games.ignored, &mut c.games.added),
-    }
-}
-
-/// Adds an entry to `list`, removing it from the other list.
-fn add_entry(state: &mut RewarpUiState, list: GameList, raw: &str, now: f64) {
-    let entry = normalize_game_entry(raw);
-    if entry.is_empty() {
-        return;
-    }
-    let (mine, other) = lists(state, list);
-    other.retain(|x| !x.eq_ignore_ascii_case(&entry));
-    if !mine.iter().any(|x| x.eq_ignore_ascii_case(&entry)) {
-        mine.push(entry);
-    }
-    commit(state, now);
-}
-
-/// "Running apps" picker: lists open windows; picking one adds it to (or
-/// removes it from) `list`.
-fn running_apps_dropdown(ui: &mut Ui, state: &mut RewarpUiState, now: f64, list: GameList, salt: &str) {
-    let id = egui::Id::new(("clean_settings_dd", "running_apps", salt));
-    let (resp, open) = kit::dropdown_button(ui, id, tr_ui("Running apps"), 150.0);
-    if resp.clicked() && open {
-        state.settings.running_apps = rewarp::game_detector::enumerate_running_window_apps();
-    }
-    if !open {
-        return;
-    }
-    kit::dropdown_menu(ui, id, resp.rect, 320.0, |ui| {
-        if state.settings.running_apps.is_empty() {
-            kit::option_disabled(ui, "No other apps are open", "");
-            return false;
-        }
-        let mut picked = false;
-        let apps = state.settings.running_apps.clone();
-        egui::ScrollArea::vertical().id_salt(("running_apps_scroll", salt)).max_height(280.0).show(ui, |ui| {
-            for app in apps {
-                let entry = normalize_game_entry(&app.exe_name);
-                let (mine, _) = lists(state, list);
-                let sel = mine.iter().any(|x| x.eq_ignore_ascii_case(&entry));
-                let title = if app.window_title.trim().is_empty() { &app.exe_name } else { &app.window_title };
-                let label = format!("{title}  ·  {}", app.exe_name);
-                if kit::option(ui, &label, sel) {
-                    if sel {
-                        lists(state, list).0.retain(|x| !x.eq_ignore_ascii_case(&entry));
-                        commit(state, now);
-                    } else {
-                        add_entry(state, list, &app.exe_name, now);
-                    }
-                    picked = true;
-                }
-            }
-        });
-        picked
-    });
 }
 
 // ---------------------------------------------------------------------------

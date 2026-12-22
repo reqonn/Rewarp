@@ -2,13 +2,15 @@
 //! this PC had before.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 use egui::{Align2, Id, Pos2, Rect, RichText, Rounding, Sense, Ui, Vec2};
+use rewarp::ipc::Request;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{icons, Button};
 use rewarp::updater::{is_newer_version, open_url, CURRENT_VERSION, HOME_PAGE_URL, RELEASES_PAGE_URL};
 
-use crate::state::RewarpUiState;
+use crate::state::{NavTab, RewarpUiState};
 use crate::ui::tr_ui;
 
 struct News {
@@ -18,6 +20,8 @@ struct News {
     title: &'static str,
     /// One short sentence.
     text: &'static str,
+    /// Where it is; a click goes there.
+    at: Option<NavTab>,
 }
 
 /// The large ones, each on a page of its own with a picture.
@@ -28,6 +32,14 @@ struct Page {
     text: &'static str,
     /// With the switch for Win + Shift + S.
     takes_over: bool,
+    trying: Trying,
+}
+
+/// What the button for trying it out does.
+#[derive(Clone, Copy, PartialEq)]
+enum Trying {
+    Screenshot,
+    PhotoEditor,
 }
 
 const PAGES: [Page; 2] = [
@@ -37,6 +49,7 @@ const PAGES: [Page; 2] = [
         title: "Screenshots",
         text: "Press F7 to take an area, a window or a screen, record it, or copy its text.",
         takes_over: true,
+        trying: Trying::Screenshot,
     },
     Page {
         version: "2.2.0",
@@ -44,76 +57,81 @@ const PAGES: [Page; 2] = [
         title: "A photo editor",
         text: "Draw, blur, crop, and add text, arrows and pictures. It also draws on your videos.",
         takes_over: false,
+        trying: Trying::PhotoEditor,
     },
 ];
 
 /// Newest first. Only what somebody notices.
-const NEWS: [News; 11] = [
+const NEWS: [News; 10] = [
     News {
         version: "2.2.0",
         icon: icons::PROJECTS,
         title: "A better video editor",
         text: "Smoother, with drawings, pictures and several clips at once.",
+        at: Some(NavTab::Projects),
     },
     News {
         version: "2.2.0",
         icon: icons::FAVORITE,
         title: "All favorites in one place",
         text: "Starred screenshots are beside your starred clips.",
+        at: Some(NavTab::Favorites),
     },
     News {
         version: "2.1.2",
         icon: icons::CHAT,
         title: "Report a problem",
         text: "Tell us what went wrong. Your log goes with it.",
+        at: None,
     },
     News {
         version: "2.1.2",
         icon: icons::RECORDING,
         title: "Records on more PCs",
         text: "Also on graphics cards without a video encoder.",
+        at: None,
     },
     News {
         version: "2.1.2",
         icon: icons::SETTINGS,
         title: "A tidier setup",
         text: "Setup checks your PC first. Logs keep a week.",
+        at: None,
     },
     News {
         version: "2.1.1",
         icon: icons::RESTORE,
         title: "Updates in one click",
         text: "Rewarp installs them and opens again by itself.",
+        at: None,
     },
     News {
         version: "2.1.1",
         icon: icons::PLAY,
         title: "A better player",
         text: "Quick, sharp full screen. Play and pause follow every click.",
+        at: None,
     },
     News {
         version: "2.1.1",
         icon: icons::INFO,
         title: "An About page",
         text: "Updates, news and our Discord in one place, in the settings.",
-    },
-    News {
-        version: "2.1.0",
-        icon: icons::QUALITY,
-        title: "Rewind is now Rewarp",
-        text: "New name, same app. Your clips and settings stayed.",
+        at: None,
     },
     News {
         version: "2.1.0",
         icon: icons::GAMES,
         title: "The right game icons",
         text: "Also for Fortnite and other games with an anti-cheat.",
+        at: None,
     },
     News {
         version: "2.1.0",
         icon: icons::FOLDER,
         title: "Safer folders",
         text: "You choose what happens to the clips when you delete one.",
+        at: None,
     },
 ];
 /// More would not be read.
@@ -127,6 +145,9 @@ pub struct WhatsNew {
     page: usize,
     /// Of the pages, once they were shown.
     pictures: Vec<Option<egui::TextureHandle>>,
+    /// The newest screenshot, to try the photo editor with. Looked up in the
+    /// background.
+    newest: Option<Arc<OnceLock<Option<PathBuf>>>>,
 }
 
 /// What is not out yet is left out, except where the app is being tried out.
@@ -165,7 +186,7 @@ impl WhatsNew {
     }
 
     fn since(since: String) -> Self {
-        Self { since, page: 0, pictures: Vec::new() }
+        Self { since, page: 0, pictures: Vec::new(), newest: None }
     }
 
     fn picture(&mut self, ctx: &egui::Context, n: usize, page: &Page) -> Option<egui::TextureHandle> {
@@ -192,7 +213,9 @@ enum Turn {
     Stay,
     Back,
     Next,
+    Try,
     Done,
+    Go(NavTab),
 }
 
 const WIDE: f32 = 540.0;
@@ -204,6 +227,10 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState) {
     let count = pages.len() + usize::from(news_since(&new.since).next().is_some());
     let now = new.page.min(count.saturating_sub(1));
     let picture = pages.get(now).and_then(|page| new.picture(ctx, now, page));
+    if new.newest.is_none() {
+        new.newest = Some(newest_screenshot(state));
+    }
+    let mut go = None;
     let (turn, dismissed) = rewarp::ui_kit::modal(ctx, Id::new("whats_new"), WIDE, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         match pages.get(now) {
@@ -223,25 +250,51 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState) {
                     });
                 }
             }
-            None => rest(ui, state, &new.since),
+            None => go = rest(ui, state, &new.since),
         }
         ui.add_space(space::LG);
-        foot(ui, now, count)
+        let turn = foot(ui, now, count, pages.get(now).is_some());
+        go.map_or(turn, Turn::Go)
     });
     match turn {
         Turn::Back => new.page = now.saturating_sub(1),
         Turn::Next => new.page = now + 1,
+        Turn::Try => {
+            if let Some(page) = pages.get(now) {
+                try_out(ctx, state, page.trying, &new);
+            }
+        }
+        Turn::Go(tab) => state.navigate(tab),
         Turn::Stay | Turn::Done => {}
     }
-    if turn == Turn::Done || dismissed {
+    if matches!(turn, Turn::Done | Turn::Go(_)) || dismissed {
         std::thread::spawn(|| seen(&rewarp::config::AppConfig::app_data_dir(), ""));
     } else {
         state.clean.whats_new = Some(new);
     }
 }
 
-/// Everything else that is new, one line each.
-fn rest(ui: &mut Ui, state: &RewarpUiState, since: &str) {
+fn newest_screenshot(state: &RewarpUiState) -> Arc<OnceLock<Option<PathBuf>>> {
+    let found = Arc::new(OnceLock::new());
+    let (out, folder) = (found.clone(), state.snapshot.config.library.folder.clone());
+    std::thread::spawn(move || out.set(super::screenshots::listed(&folder).into_iter().next().map(|s| s.path)));
+    found
+}
+
+/// The pop-up waits behind and is there again afterwards.
+fn try_out(ctx: &egui::Context, state: &mut RewarpUiState, what: Trying, new: &WhatsNew) {
+    let picture = new.newest.as_ref().and_then(|n| n.get().cloned().flatten()).filter(|_| what == Trying::PhotoEditor);
+    match picture {
+        Some(path) => state.photo = Some(Box::new(crate::ui::photo::PhotoEditor::open_file(ctx, path))),
+        // Without a picture to edit one has to be taken first: its card opens
+        // the editor.
+        None => state.send_async(Request::Screenshot),
+    }
+}
+
+/// Everything else that is new, one line each. Returns where to go, when one
+/// was clicked.
+fn rest(ui: &mut Ui, state: &RewarpUiState, since: &str) -> Option<NavTab> {
     let logo = state.pictures.app_icon.as_ref().map(egui::TextureHandle::id);
     let (head, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 48.0), Sense::hover());
     let mut x = head.left();
@@ -257,10 +310,13 @@ fn rest(ui: &mut Ui, state: &RewarpUiState, since: &str) {
     p.text(Pos2::new(x, head.top() + 3.0), Align2::LEFT_TOP, tr_ui("What's new"), text::heading(), color::TEXT);
     p.text(Pos2::new(x, head.bottom() - 2.0), Align2::LEFT_BOTTOM, format!("Rewarp {CURRENT_VERSION}"), text::body(), color::TEXT_MUTED);
     ui.add_space(space::LG);
+    let mut go = None;
     egui::Frame::none().fill(color::INSET).rounding(Rounding::same(radius::MD)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         for news in news_since(since) {
-            row(ui, news);
+            if row(ui, news) {
+                go = news.at;
+            }
         }
     });
     ui.add_space(space::SM);
@@ -272,10 +328,11 @@ fn rest(ui: &mut Ui, state: &RewarpUiState, since: &str) {
             open_url(HOME_PAGE_URL);
         }
     });
+    go
 }
 
 /// Which page it is, and the buttons.
-fn foot(ui: &mut Ui, now: usize, count: usize) -> Turn {
+fn foot(ui: &mut Ui, now: usize, count: usize, can_try: bool) -> Turn {
     let last = now + 1 >= count;
     let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::hover());
     if count > 1 {
@@ -289,23 +346,35 @@ fn foot(ui: &mut Ui, now: usize, count: usize) -> Turn {
     if right.add(Button::accent(tr_ui(if last { "Got it" } else { "Next" }))).clicked() {
         return if last { Turn::Done } else { Turn::Next };
     }
-    if now > 0 && right.add(Button::secondary(tr_ui("Back"))).clicked() {
+    if can_try && right.add(Button::secondary(tr_ui("Try it"))).clicked() {
+        return Turn::Try;
+    }
+    if now > 0 && right.add(Button::ghost(tr_ui("Back"))).clicked() {
         return Turn::Back;
     }
     Turn::Stay
 }
 
-fn row(ui: &mut Ui, news: &News) {
-    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::hover());
+/// True when it was clicked and leads somewhere.
+fn row(ui: &mut Ui, news: &News) -> bool {
+    let leads = news.at.is_some();
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), if leads { Sense::click() } else { Sense::hover() });
+    if leads {
+        if resp.hovered() {
+            ui.painter().rect_filled(r, Rounding::same(radius::MD), color::HOVER);
+        }
+        icons::paint(ui.painter(), Pos2::new(r.right() - space::LG, r.center().y), icons::FORWARD, 12.0, color::TEXT_MUTED);
+    }
     let tile = Rect::from_center_size(Pos2::new(r.left() + space::MD + 17.0, r.center().y), Vec2::splat(34.0));
-    ui.painter().rect_filled(tile, Rounding::same(radius::MD), color::HOVER);
+    ui.painter().rect_filled(tile, Rounding::same(radius::MD), color::RAISED);
     icons::paint(ui.painter(), tile.center(), news.icon, 17.0, color::TEXT);
     let left = tile.right() + space::MD;
-    let words = Rect::from_min_max(Pos2::new(left, r.center().y - 18.0), Pos2::new(r.right() - space::MD, r.bottom()));
+    let words = Rect::from_min_max(Pos2::new(left, r.center().y - 18.0), Pos2::new(r.right() - space::XXL, r.bottom()));
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(words));
     ui.spacing_mut().item_spacing.y = 2.0;
     ui.add(egui::Label::new(RichText::new(tr_ui(news.title)).font(text::label()).color(color::TEXT)).truncate());
     ui.add(egui::Label::new(RichText::new(tr_ui(news.text)).font(text::caption()).color(color::TEXT_MUTED)).truncate());
+    if leads { resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() } else { false }
 }
 
 #[cfg(test)]

@@ -315,6 +315,30 @@ pub(super) fn option(ui: &mut Ui, label: &str, selected: bool) -> bool {
     cw::menu_item(ui, label, ItemKind::Normal, selected.then_some(icons::CHECK))
 }
 
+/// An app or game in a menu: its picture, its name and quietly its file.
+pub(super) fn app_option(ui: &mut Ui, icon: f32, name: &str, detail: &str, selected: bool, picture: impl FnOnce(&mut Ui, Rect)) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, Rounding::same(radius::SM), color::MENU_HOVER);
+    }
+    let y = rect.center().y;
+    let at = Rect::from_center_size(Pos2::new(rect.left() + space::SM + icon / 2.0, y), Vec2::splat(icon));
+    picture(ui, at);
+    let mut right = rect.right() - space::MD;
+    if selected {
+        icons::paint(ui.painter(), Pos2::new(right - 7.0, y), icons::CHECK, 14.0, color::TEXT_BRIGHT);
+        right -= 14.0 + space::SM;
+    }
+    let left = at.right() + space::MD;
+    if !detail.is_empty() {
+        let detail = cw::fit(ui, detail, text::caption(), (right - left) * 0.45);
+        right = ui.painter().text(Pos2::new(right, y), Align2::RIGHT_CENTER, detail, text::caption(), color::TEXT_DIM).left() - space::MD;
+    }
+    let name = cw::fit(ui, name, text::menu(), right - left);
+    ui.painter().text(Pos2::new(left, y), Align2::LEFT_CENTER, name, text::menu(), color::TEXT_BRIGHT);
+    resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
 /// A greyed-out option with a short reason on the right.
 pub(super) fn option_disabled(ui: &mut Ui, label: &str, reason: &str) {
     cw::menu_item(ui, label, ItemKind::Disabled, Some(tr_ui(reason)));

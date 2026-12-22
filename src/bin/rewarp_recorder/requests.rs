@@ -93,6 +93,10 @@ fn answer(request: Request, core: &Core, stop: &AtomicBool) -> Answer {
             let message = toggle_recording(core)?;
             say(&mut hold(core), &message)
         }
+        Request::Screenshot => {
+            snip::screenshot_key(core);
+            plain(&mut hold(core))
+        }
         Request::Settings(config) => settings::update(core, config),
         Request::MeasureEncoder => {
             if hold(core).recording_wanted() {
