@@ -14,7 +14,7 @@ use rewarp::library::ExternalClipSource;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{modal, Button, Toggle};
 
-const NOTHING_IN_FOLDER: &str = "No .mp4 or .mkv clips found in that folder";
+const NOTHING_IN_FOLDER: &str = "That folder has no videos Rewarp can use";
 
 enum Action {
     None,

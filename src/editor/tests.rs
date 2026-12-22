@@ -432,3 +432,17 @@ fn editor_renders() {
         assert_eq!((made.width, made.height), p.canvas());
     }
 }
+
+#[test]
+fn a_montage_holds_only_its_stretches() {
+    let videos = vec![
+        (media("a", 10.0), vec![(1.0, 3.0), (6.0, 99.0), (9.99, 10.0)]),
+        (media("b", 6.0), vec![(0.0, f64::INFINITY)]),
+        (media("unused", 6.0), Vec::new()),
+    ];
+    let p = Project::of_stretches(videos).unwrap();
+    let parts: Vec<_> = p.parts.iter().map(|part| (part.media, part.start, part.end)).collect();
+    assert_eq!(parts, [(0, 1.0, 3.0), (0, 6.0, 10.0), (1, 0.0, 6.0)]);
+    assert_eq!(p.media.len(), 2);
+    assert!(Project::of_stretches(Vec::new()).is_none());
+}

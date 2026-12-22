@@ -97,7 +97,7 @@ fn empty_state(ui: &mut Ui, state: &RewarpUiState, view: &LibraryView) {
                 "This folder is empty",
                 "Drag clips onto the folder, or right-click a clip and choose Move to folder.",
             ),
-            _ => ("No clips yet", "Play a game and press your clip key. Clips show up here."),
+            _ => ("Nothing here yet", "Play a game and press your clip key. Clips show up here."),
         }
     };
     ui.add_space(60.0);

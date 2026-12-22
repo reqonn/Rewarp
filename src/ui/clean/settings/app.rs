@@ -114,7 +114,7 @@ pub(super) fn auto_delete_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) 
 }
 
 pub(super) fn start_with_windows_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    row(ui, "Start with Windows", tr_ui("Ready to clip as soon as you sign in."), |ui| {
+    row(ui, "Open when the PC starts", tr_ui("Ready to clip as soon as you sign in."), |ui| {
         if ui.add(Toggle::new(&mut state.snapshot.config.app.start_with_windows, color::ACCENT_DEFAULT)).changed() {
             commit(state, now);
         }
@@ -335,7 +335,7 @@ fn running_apps_dropdown(ui: &mut Ui, state: &mut RewarpUiState, now: f64, list:
     }
     kit::dropdown_menu(ui, id, resp.rect, 320.0, |ui| {
         if state.settings.running_apps.is_empty() {
-            kit::option_disabled(ui, "No running apps found", "");
+            kit::option_disabled(ui, "No other apps are open", "");
             return false;
         }
         let mut picked = false;

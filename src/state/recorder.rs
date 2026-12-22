@@ -354,7 +354,7 @@ impl RewarpUiState {
             if !opened {
                 let text = rewarp::i18n::tr_dyn(
                     self.snapshot.config.app.language,
-                    "Couldn't open the folder — the file may have been moved",
+                    "This file is not where it was",
                 )
                 .to_owned();
                 self.show_banner(text, now_secs);

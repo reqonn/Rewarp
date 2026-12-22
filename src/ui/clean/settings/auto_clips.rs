@@ -15,7 +15,7 @@ use crate::ui::tr_ui;
 type Switch = (&'static str, &'static str, fn(&mut AutoClipSettings) -> &mut bool);
 
 const ON: Switch = (
-    "Clip kills by themselves",
+    "Clip kills automatically",
     "Saves your kills without a key press, going by what the game reports.",
     |auto| &mut auto.on,
 );

@@ -45,7 +45,7 @@ const STEPS: [Step; 5] = [
     },
     Step {
         name: "Ready",
-        title: "You're all set",
+        title: "Ready to play",
         hint: "Rewarp runs quietly in the background while you play.",
         body: pages::finish,
     },

@@ -137,7 +137,7 @@ impl VideoQuality {
 choices! {
     VideoCodec {
         Hevc = "HEVC / H.265",
-        Av1 = "AV1 (Hardware)",
+        Av1 = "AV1",
         H264 = "AVC / H.264",
     }
 }
@@ -152,7 +152,7 @@ impl VideoCodec {
 choices! {
     /// Which maker's hardware encoder to use.
     EncoderPreference {
-        Auto = "Auto (GPU Vendor)",
+        Auto = "Automatic",
         Nvenc = "NVIDIA NVENC",
         Amf = "AMD AMF",
         Qsv = "Intel QuickSync",
@@ -162,8 +162,8 @@ choices! {
 choices! {
     /// Whether the quality or the size of the video is held steady.
     RateControl {
-        Cqp = "CQP (Quality)",
-        Cbr = "CBR (Bitrate)",
+        Cqp = "Same quality",
+        Cbr = "Same bitrate",
     }
 }
 
@@ -241,18 +241,18 @@ mod tests {
         );
         assert_eq!(
             VideoCodec::ALL.map(VideoCodec::label),
-            ["HEVC / H.265", "AV1 (Hardware)", "AVC / H.264"]
+            ["HEVC / H.265", "AV1", "AVC / H.264"]
         );
         assert_eq!(
             VideoCodec::ALL.map(VideoCodec::short_name),
             ["HEVC", "AV1", "H.264"]
         );
-        assert_eq!(EncoderPreference::Auto.label(), "Auto (GPU Vendor)");
+        assert_eq!(EncoderPreference::Auto.label(), "Automatic");
         assert_eq!(EncoderPreference::Nvenc.label(), "NVIDIA NVENC");
         assert_eq!(EncoderPreference::Amf.label(), "AMD AMF");
         assert_eq!(EncoderPreference::Qsv.label(), "Intel QuickSync");
-        assert_eq!(RateControl::Cqp.label(), "CQP (Quality)");
-        assert_eq!(RateControl::Cbr.label(), "CBR (Bitrate)");
+        assert_eq!(RateControl::Cqp.label(), "Same quality");
+        assert_eq!(RateControl::Cbr.label(), "Same bitrate");
         assert_eq!(ContainerFormat::Mp4.ext(), "mp4");
         assert_eq!(ContainerFormat::Mp4.label(), "MP4 (.mp4)");
         assert_eq!(ContainerFormat::Mkv.ext(), "mkv");
