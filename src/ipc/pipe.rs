@@ -1,333 +1,451 @@
-//! The named pipe between the window and the recorder: one line of JSON there,
-//! one line back. Only Rewarp's own programs are answered.
+//! The named pipe between the window and the recorder: one line of JSON for
+//! each request and one for each answer.
 
-use std::path::{Path, PathBuf};
+mod access;
+
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use windows::core::{PCWSTR, PWSTR};
+use windows::core::{Error, Result as WinResult, PCWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, LocalFree, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, WAIT_OBJECT_0,
+    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GENERIC_READ,
+    GENERIC_WRITE, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
-use windows::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-};
-use windows::Win32::Security::{
-    GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
-};
+use windows::Win32::Security::SECURITY_ATTRIBUTES;
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FlushFileBuffers, ReadFile, WriteFile, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_FIRST_PIPE_INSTANCE,
-    FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
+    CreateFileW, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
+    FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION,
+    SECURITY_SQOS_PRESENT,
 };
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId, WaitNamedPipeW,
-    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, WaitNamedPipeW,
+    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
+    PIPE_WAIT,
 };
-use windows::Win32::System::Threading::{CreateEventW, GetCurrentProcess, OpenProcessToken, WaitForSingleObject};
+use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 use super::{IpcRequest, IpcResponse};
-use crate::game_detector::program_path;
-use crate::win_ffi::to_wide_null;
+use access::{is_trusted_program, own_folder, Access};
 
-/// A list of 100,000 clips fits.
-const LONGEST_LINE: usize = 64 * 1024 * 1024;
-/// How long the other side may take to read what was sent.
-const WRITE_MS: u32 = 5_000;
+const MAX_LINE: usize = 64 * 1024 * 1024;
+const PIECE: usize = 64 * 1024;
+const OUT_BUFFER: u32 = 256 * 1024;
+const IN_BUFFER: u32 = 64 * 1024;
 
-/// Closed when it goes out of scope.
-struct Handle(HANDLE);
+const MAX_CONNECTIONS: usize = 8;
+const REQUEST_WITHIN: Duration = Duration::from_secs(5);
+const WRITE_WITHIN: Duration = Duration::from_secs(5);
+const LOOK_AT_STOP: Duration = Duration::from_millis(100);
+const CREATE_AGAIN: Duration = Duration::from_millis(50);
 
-// SAFETY: handles may be used from any thread.
-unsafe impl Send for Handle {}
-unsafe impl Sync for Handle {}
+const OPEN_TRIES: u32 = 8;
+const FREE_PIPE_MS: u32 = 150;
+const OPEN_PAUSE: Duration = Duration::from_millis(30);
 
-impl Drop for Handle {
-    fn drop(&mut self) {
-        let _ = unsafe { CloseHandle(self.0) };
-    }
+/// Answers requests on the pipe `name` until `stop`, then waits for the open
+/// connections to finish.
+pub fn run_pipe_server(
+    name: &str,
+    stop: &AtomicBool,
+    answer: impl Fn(IpcRequest) -> IpcResponse + Sync,
+) {
+    let own_folder = own_folder();
+    let is_trusted = |pipe: &Pipe| {
+        pipe.client_program()
+            .is_some_and(|program| is_trusted_program(&program, own_folder.as_deref()))
+    };
+    serve(name, stop, is_trusted, answer);
 }
 
-/// One end of a connection.
-struct Pipe {
-    pipe: Handle,
-    /// Set by Windows when a read or write is done.
-    done: Handle,
-    /// Read, but not given out yet.
-    rest: Vec<u8>,
-}
-
-/// How a read, a write or the wait for somebody to connect ended.
-enum Io {
-    Done(usize),
-    /// Given up after the time allowed.
-    Late,
-    Failed,
-}
-
-impl Pipe {
-    fn new(pipe: Handle) -> Option<Self> {
-        let done = unsafe { CreateEventW(None, false, false, None) }.ok()?;
-        Some(Self { pipe, done: Handle(done), rest: Vec::new() })
-    }
-
-    /// Opens the pipe of the recorder. It may be busy for a moment.
-    fn connect(name: &str) -> Result<Self, String> {
-        const WHY: &str = "The recorder is not running";
-        let name = to_wide_null(name);
-        let name = PCWSTR(name.as_ptr());
-        let access = (FILE_GENERIC_READ | FILE_GENERIC_WRITE).0;
-        for _ in 0..8 {
-            let opened =
-                unsafe { CreateFileW(name, access, FILE_SHARE_NONE, None, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, None) };
-            match opened {
-                Ok(pipe) => return Self::new(Handle(pipe)).ok_or_else(|| WHY.to_owned()),
-                // Not merely between two connections: there is no recorder.
-                Err(e) if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() && !super::is_recorder_running() => break,
-                Err(_) => {}
-            }
-            let _ = unsafe { WaitNamedPipeW(name, 150) };
-            std::thread::sleep(Duration::from_millis(30));
-        }
-        Err(WHY.to_owned())
-    }
-
-    /// Runs something Windows does in the background and waits for it.
-    fn io(&self, at_most_ms: u32, start: impl FnOnce(*mut OVERLAPPED) -> windows::core::Result<()>) -> Io {
-        let mut state = OVERLAPPED { hEvent: self.done.0, ..Default::default() };
-        let mut bytes = 0;
-        // SAFETY: `state` is used by Windows until the work is done or given
-        // up for good; both are waited for here.
-        unsafe {
-            if let Err(e) = start(&mut state) {
-                if e.code() == ERROR_PIPE_CONNECTED.to_hresult() {
-                    return Io::Done(0);
-                }
-                if e.code() != ERROR_IO_PENDING.to_hresult() {
-                    return Io::Failed;
-                }
-                if WaitForSingleObject(self.done.0, at_most_ms) != WAIT_OBJECT_0 {
-                    let _ = CancelIoEx(self.pipe.0, Some(&state));
-                    // It may have been done just now.
-                    return match GetOverlappedResult(self.pipe.0, &state, &mut bytes, true) {
-                        Ok(()) => Io::Done(bytes as usize),
-                        Err(_) => Io::Late,
-                    };
-                }
-            }
-            match GetOverlappedResult(self.pipe.0, &state, &mut bytes, false) {
-                Ok(()) => Io::Done(bytes as usize),
-                Err(_) => Io::Failed,
-            }
-        }
-    }
-
-    fn write_line(&self, mut line: Vec<u8>) -> bool {
-        line.push(b'\n');
-        let mut left = &line[..];
-        while !left.is_empty() {
-            match self.io(WRITE_MS, |state| unsafe { WriteFile(self.pipe.0, Some(left), None, Some(state)) }) {
-                Io::Done(n) if n > 0 => left = &left[n..],
-                _ => return false,
-            }
-        }
-        true
-    }
-
-    /// `None` when nothing (whole) came in time, or the other side is gone.
-    fn read_line(&mut self, at_most: Duration) -> Option<Vec<u8>> {
-        let end = Instant::now() + at_most;
-        let mut chunk = vec![0; 64 * 1024];
-        let mut searched = 0;
-        loop {
-            if let Some(at) = self.rest[searched..].iter().position(|b| *b == b'\n') {
-                let rest = self.rest.split_off(searched + at + 1);
-                let mut line = std::mem::replace(&mut self.rest, rest);
-                line.pop();
-                return Some(line);
-            }
-            searched = self.rest.len();
-            let left = end.saturating_duration_since(Instant::now()).as_millis() as u32;
-            if left == 0 || searched > LONGEST_LINE {
-                return None;
-            }
-            match self.io(left, |state| unsafe { ReadFile(self.pipe.0, Some(&mut chunk), None, Some(state)) }) {
-                Io::Done(n) if n > 0 => self.rest.extend_from_slice(&chunk[..n]),
-                _ => return None,
-            }
-        }
-    }
-}
-
-/// Asks the recorder something.
-pub(super) fn ask(pipe_name: &str, request: &IpcRequest, at_most: Duration) -> Result<IpcResponse, String> {
-    let request = serde_json::to_vec(request).map_err(|e| e.to_string())?;
-    let mut pipe = Pipe::connect(pipe_name)?;
-    if !pipe.write_line(request) {
-        return Err("write ipc request failed".to_owned());
-    }
-    let answer = pipe.read_line(at_most).ok_or("read ipc response timed out")?;
+/// Sends one request and waits for its answer.
+pub(super) fn ask(
+    pipe_name: &str,
+    request: &IpcRequest,
+    at_most: Duration,
+) -> Result<IpcResponse, String> {
+    let pipe = Pipe::open(pipe_name).ok_or("The recorder is not running")?;
+    let mut line = serde_json::to_vec(request).map_err(|_| "write ipc request failed")?;
+    line.push(b'\n');
+    pipe.write_all(&line, WRITE_WITHIN)
+        .ok_or("write ipc request failed")?;
+    let answer = LineReader::default()
+        .next(&pipe, at_most, None)
+        .ok_or("read ipc response timed out")?;
     serde_json::from_slice(&answer).map_err(|e| format!("parse ipc response: {e}"))
 }
 
-/// Who may use the pipe: this user and Windows itself.
-struct Security(PSECURITY_DESCRIPTOR);
+// ---- Server ----
 
-impl Security {
-    fn this_user() -> Option<Self> {
-        let user = user_sid()?;
-        // The elevated recorder would label the pipe High, which makes every
-        // request from the window (medium) fail with access denied. A Medium
-        // no-write-up label lets the window use it and still keeps programs
-        // with fewer rights from writing.
-        let rules = to_wide_null(&format!("D:(A;;GA;;;SY)(A;;GA;;;{user})S:(ML;;NW;;;ME)"));
-        let mut made = PSECURITY_DESCRIPTOR::default();
-        let rules = PCWSTR(rules.as_ptr());
-        unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(rules, SDDL_REVISION_1, &mut made, None) }.ok()?;
-        Some(Self(made))
-    }
-
-    fn attributes(&self) -> SECURITY_ATTRIBUTES {
-        SECURITY_ATTRIBUTES {
-            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: self.0 .0,
-            bInheritHandle: false.into(),
-        }
-    }
-}
-
-impl Drop for Security {
-    fn drop(&mut self) {
-        let _ = unsafe { LocalFree(HLOCAL(self.0 .0)) };
-    }
-}
-
-/// The id of the user this program runs as, like "S-1-5-21-...".
-fn user_sid() -> Option<String> {
-    // SAFETY: the buffer is as long as Windows asked for, and aligned for the
-    // struct at its start.
-    unsafe {
-        let mut token = HANDLE::default();
-        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
-        let token = Handle(token);
-        let mut len = 0;
-        let _ = GetTokenInformation(token.0, TokenUser, None, 0, &mut len);
-        let mut info = vec![0_u64; (len as usize).div_ceil(8)];
-        GetTokenInformation(token.0, TokenUser, Some(info.as_mut_ptr().cast()), len, &mut len).ok()?;
-        let user = info.first().map(|first| &*std::ptr::from_ref(first).cast::<TOKEN_USER>())?;
-        let mut text = PWSTR::null();
-        ConvertSidToStringSidW(user.User.Sid, &mut text).ok()?;
-        let sid = text.to_string().ok();
-        let _ = LocalFree(HLOCAL(text.0.cast()));
-        sid
-    }
-}
-
-/// Whether the program at the other end is one of ours: from our own folder,
-/// or an installer, which runs from wherever it was downloaded to.
-fn is_trusted(pipe: &Handle) -> bool {
-    const INSTALLED: [&str; 3] = ["rewarp.exe", super::RECORDER_EXE, "rewarp-uninstall.exe"];
-    let mut pid = 0;
-    if unsafe { GetNamedPipeClientProcessId(pipe.0, &mut pid) }.is_err() {
-        return false;
-    }
-    let Some(program) = program_path(pid) else { return false };
-    let Some(name) = program.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()) else { return false };
-    let folder_of = |p: &Path| -> Option<PathBuf> { std::fs::canonicalize(p.parent()?).ok() };
-    let from_our_folder = || {
-        let ours = std::env::current_exe().ok().and_then(|me| folder_of(&me));
-        ours.is_some() && ours == folder_of(&program)
+fn serve(
+    name: &str,
+    stop: &AtomicBool,
+    is_trusted: impl Fn(&Pipe) -> bool + Sync,
+    answer: impl Fn(IpcRequest) -> IpcResponse + Sync,
+) {
+    let Some(access) = Access::this_user_only() else {
+        return;
     };
-    is_installer(&name) || (INSTALLED.contains(&name.as_str()) && from_our_folder())
-}
-
-/// Browsers add " (1)" to a second download and the updater adds the version,
-/// so only the start of the name counts.
-fn is_installer(name: &str) -> bool {
-    name.starts_with("rewarp-setup") && name.ends_with(".exe")
-}
-
-fn listen(name: &str, security: &Security, first: bool) -> Option<Pipe> {
-    let name = to_wide_null(name);
-    // The first one fails if another program has taken the name.
-    let alone = if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { FILE_FLAGS_AND_ATTRIBUTES(0) };
-    let pipe = unsafe {
-        CreateNamedPipeW(
-            PCWSTR(name.as_ptr()),
-            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | alone,
-            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-            PIPE_UNLIMITED_INSTANCES,
-            256 * 1024,
-            64 * 1024,
-            0,
-            Some(&security.attributes()),
-        )
-    };
-    if pipe.is_invalid() { None } else { Pipe::new(Handle(pipe)) }
-}
-
-/// Answers requests until `stop`, each connection on a thread of its own.
-pub fn run_pipe_server(name: &str, stop: &AtomicBool, answer: impl Fn(IpcRequest) -> IpcResponse + Sync) {
-    const MOST_AT_ONCE: usize = 8;
-    let Some(security) = Security::this_user() else { return };
-    let connected = AtomicUsize::new(0);
-    let mut first = true;
+    let open = AtomicUsize::new(0);
+    let (open, is_trusted, answer) = (&open, &is_trusted, &answer);
     std::thread::scope(|scope| {
-        while !stop.load(Ordering::Acquire) {
-            let Some(pipe) = listen(name, &security, first) else {
-                std::thread::sleep(Duration::from_millis(50));
+        let mut listening: Option<Pipe> = None;
+        while !stop.load(Ordering::Relaxed) {
+            let Some(pipe) = listening.take() else {
+                // With no pipe of ours left, the name must be claimed anew.
+                let first = open.load(Ordering::Acquire) == 0;
+                match Pipe::create(name, &access, first) {
+                    Ok(pipe) => listening = Some(pipe),
+                    Err(_) => std::thread::sleep(CREATE_AGAIN),
+                }
                 continue;
             };
-            first = false;
-            let somebody = loop {
-                match pipe.io(100, |state| unsafe { ConnectNamedPipe(pipe.pipe.0, Some(state)) }) {
-                    Io::Late if !stop.load(Ordering::Acquire) => {}
-                    Io::Done(_) => break true,
-                    _ => break false,
-                }
-            };
-            if !somebody || connected.load(Ordering::Acquire) >= MOST_AT_ONCE {
-                let _ = unsafe { DisconnectNamedPipe(pipe.pipe.0) };
-                std::thread::sleep(Duration::from_millis(10));
+            let connected = pipe.wait_for_client(stop);
+            // Listen again before letting go of this one, so the name never
+            // becomes free for others.
+            listening = Pipe::create(name, &access, false).ok();
+            if !connected {
                 continue;
             }
-            connected.fetch_add(1, Ordering::AcqRel);
-            let (answer, connected) = (&answer, &connected);
-            scope.spawn(move || {
-                // Counted down also when an answer panics.
-                let _left = OnDrop(|| {
-                    connected.fetch_sub(1, Ordering::AcqRel);
+            let Some(place) = Place::take(open) else {
+                continue;
+            };
+            let connection = Connection {
+                pipe,
+                _place: place,
+            };
+            // If no thread can be started, dropping the closure closes the pipe.
+            let _ = std::thread::Builder::new()
+                .name("ipc".to_owned())
+                .spawn_scoped(scope, move || {
+                    let _ = catch_unwind(AssertUnwindSafe(|| {
+                        connection.serve(is_trusted, stop, answer);
+                    }));
                 });
-                serve(pipe, answer);
-            });
         }
     });
 }
 
-struct OnDrop<F: Fn()>(F);
-
-impl<F: Fn()> Drop for OnDrop<F> {
-    fn drop(&mut self) {
-        (self.0)();
+fn talk(pipe: &Pipe, stop: &AtomicBool, answer: &impl Fn(IpcRequest) -> IpcResponse) {
+    let mut lines = LineReader::default();
+    while let Some(line) = lines.next(pipe, REQUEST_WITHIN, Some(stop)) {
+        let response = match serde_json::from_slice::<IpcRequest>(&line) {
+            Ok(request) => answer(request),
+            Err(e) => IpcResponse::err(format!("Invalid IPC JSON: {e}")),
+        };
+        drop(line);
+        let Ok(mut bytes) = serde_json::to_vec(&response) else {
+            return;
+        };
+        bytes.push(b'\n');
+        // A request to stop comes over this pipe too, so its answer is still
+        // written in full after `stop` is set.
+        if pipe.write_all(&bytes, WRITE_WITHIN).is_none() {
+            return;
+        }
     }
 }
 
-fn serve(mut pipe: Pipe, answer: &impl Fn(IpcRequest) -> IpcResponse) {
-    if is_trusted(&pipe.pipe) {
-        while let Some(line) = pipe.read_line(Duration::from_secs(5)) {
-            let response = match serde_json::from_slice(&line) {
-                Ok(request) => answer(request),
-                Err(e) => IpcResponse::err(format!("Invalid IPC JSON: {e}")),
+/// A counted connection. The pipe closes before the count goes down.
+struct Connection<'a> {
+    pipe: Pipe,
+    // Dropped after the pipe, since fields go in this order.
+    _place: Place<'a>,
+}
+
+impl Connection<'_> {
+    /// Strangers get no word. A method, so that a thread takes the whole
+    /// connection and not just the pipe.
+    fn serve(
+        &self,
+        is_trusted: &impl Fn(&Pipe) -> bool,
+        stop: &AtomicBool,
+        answer: &impl Fn(IpcRequest) -> IpcResponse,
+    ) {
+        if is_trusted(&self.pipe) {
+            talk(&self.pipe, stop, answer);
+        }
+    }
+}
+
+struct Place<'a>(&'a AtomicUsize);
+
+impl<'a> Place<'a> {
+    /// None if there are too many connections already.
+    fn take(open: &'a AtomicUsize) -> Option<Self> {
+        let place = Self(open);
+        (open.fetch_add(1, Ordering::AcqRel) < MAX_CONNECTIONS).then_some(place)
+    }
+}
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+// ---- Lines ----
+
+/// Cuts what arrives into lines and keeps the rest for the next one.
+#[derive(Default)]
+struct LineReader {
+    pending: Vec<u8>,
+    piece: Vec<u8>,
+}
+
+impl LineReader {
+    /// The next line without its end. None if it is not there in time, is too
+    /// long, the other side left, or `stop` was set.
+    fn next(
+        &mut self,
+        pipe: &Pipe,
+        at_most: Duration,
+        stop: Option<&AtomicBool>,
+    ) -> Option<Vec<u8>> {
+        let until = Instant::now() + at_most;
+        let mut searched = 0;
+        loop {
+            let unseen = self.pending.get(searched..)?;
+            if let Some(at) = unseen.iter().position(|byte| *byte == b'\n') {
+                let end = searched + at;
+                let rest = self.pending.split_off(end + 1);
+                let mut line = std::mem::replace(&mut self.pending, rest);
+                line.truncate(end);
+                return Some(line);
+            }
+            searched = self.pending.len();
+            if searched > MAX_LINE {
+                return None;
+            }
+            self.piece.resize(PIECE, 0);
+            let count = pipe.read(&mut self.piece, until, stop)?;
+            self.pending.extend_from_slice(self.piece.get(..count)?);
+        }
+    }
+}
+
+// ---- Pipe ----
+
+struct Owned(HANDLE);
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        // SAFETY: we own the handle and close it once.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// One end of a connection. Used by one thread at a time.
+struct Pipe {
+    handle: Owned,
+    /// Set by Windows when the running read, write or connect has ended.
+    ended: Owned,
+}
+
+// SAFETY: both handles may be used from any thread.
+unsafe impl Send for Pipe {}
+
+impl Pipe {
+    /// Closing a server end keeps what the client has not read yet, so the last
+    /// answer arrives. FlushFileBuffers would wait without limit for a client
+    /// that hangs, and only DisconnectNamedPipe throws unread data away.
+    fn create(name: &str, access: &Access, first: bool) -> WinResult<Self> {
+        let name = crate::win_ffi::to_wide_null(name);
+        let security = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: access.descriptor(),
+            bInheritHandle: false.into(),
+        };
+        let mut open = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
+        if first {
+            open |= FILE_FLAG_FIRST_PIPE_INSTANCE;
+        }
+        // SAFETY: the name ends in 0, and all pointers are valid for the call.
+        let handle = unsafe {
+            CreateNamedPipeW(
+                PCWSTR(name.as_ptr()),
+                open,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                PIPE_UNLIMITED_INSTANCES,
+                OUT_BUFFER,
+                IN_BUFFER,
+                0,
+                Some(&security),
+            )
+        };
+        if handle.is_invalid() {
+            return Err(Error::from_win32());
+        }
+        Self::from_handle(Owned(handle))
+    }
+
+    /// Opens the client end. A busy pipe is tried a few times.
+    fn open(name: &str) -> Option<Self> {
+        let wide = crate::win_ffi::to_wide_null(name);
+        let name = PCWSTR(wide.as_ptr());
+        for attempt in 0..OPEN_TRIES {
+            if attempt > 0 {
+                std::thread::sleep(OPEN_PAUSE);
+            }
+            // The other end may learn who we are, but not act as us.
+            // SAFETY: `wide` ends in 0 and outlives the calls.
+            let opened = unsafe {
+                CreateFileW(
+                    name,
+                    GENERIC_READ.0 | GENERIC_WRITE.0,
+                    FILE_SHARE_NONE,
+                    None,
+                    OPEN_EXISTING,
+                    FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+                    None,
+                )
             };
-            let Ok(response) = serde_json::to_vec(&response) else { break };
-            if !pipe.write_line(response) {
-                break;
+            match opened {
+                Ok(handle) => return Self::from_handle(Owned(handle)).ok(),
+                Err(e) => {
+                    let missing = e.code() == ERROR_FILE_NOT_FOUND.to_hresult();
+                    if missing && !super::is_recorder_running() {
+                        return None;
+                    }
+                }
+            }
+            // Returns at once if the pipe does not exist.
+            // SAFETY: as above.
+            let _ = unsafe { WaitNamedPipeW(name, FREE_PIPE_MS) };
+        }
+        None
+    }
+
+    fn from_handle(handle: Owned) -> WinResult<Self> {
+        // SAFETY: plain call; the event is owned at once.
+        let ended = Owned(unsafe { CreateEventW(None, true, false, PCWSTR::null()) }?);
+        Ok(Self { handle, ended })
+    }
+
+    /// The program at the other end.
+    fn client_program(&self) -> Option<PathBuf> {
+        let mut pid = 0u32;
+        // SAFETY: valid handle and out-pointer.
+        unsafe { GetNamedPipeClientProcessId(self.handle.0, &mut pid) }.ok()?;
+        crate::game_detector::program_path(pid)
+    }
+
+    /// True once a client is there; false after `stop` or a failure.
+    fn wait_for_client(&self, stop: &AtomicBool) -> bool {
+        self.run(None, Some(stop), |overlapped| {
+            // SAFETY: `run` keeps `overlapped` until the call has ended.
+            match unsafe { ConnectNamedPipe(self.handle.0, Some(overlapped)) } {
+                Err(e) if e.code() == ERROR_PIPE_CONNECTED.to_hresult() => Started::Finished,
+                result => Started::from(result),
+            }
+        })
+        .is_some()
+    }
+
+    /// Reads what is there, at least one byte.
+    fn read(&self, into: &mut [u8], until: Instant, stop: Option<&AtomicBool>) -> Option<usize> {
+        self.run(Some(until), stop, |overlapped| {
+            // SAFETY: `run` returns only after the read has ended, and `into`
+            // is borrowed for longer than that.
+            unsafe { ReadFile(self.handle.0, Some(into), None, Some(overlapped)) }.into()
+        })
+        .filter(|count| *count > 0)
+    }
+
+    fn write_all(&self, bytes: &[u8], within: Duration) -> Option<()> {
+        let until = Instant::now() + within;
+        for piece in bytes.chunks(PIECE) {
+            let mut left = piece;
+            while !left.is_empty() {
+                let count = self
+                    .run(Some(until), None, |overlapped| {
+                        // SAFETY: as in `read`.
+                        unsafe { WriteFile(self.handle.0, Some(left), None, Some(overlapped)) }
+                            .into()
+                    })
+                    .filter(|count| *count > 0)?;
+                left = left.get(count..)?;
+            }
+        }
+        Some(())
+    }
+
+    /// Runs one overlapped call to its end and gives the bytes it moved. When
+    /// time is up or `stop` is set it is cancelled; either way Windows is done
+    /// with its memory before this returns.
+    fn run(
+        &self,
+        until: Option<Instant>,
+        stop: Option<&AtomicBool>,
+        start: impl FnOnce(*mut OVERLAPPED) -> Started,
+    ) -> Option<usize> {
+        // SAFETY: our own event.
+        unsafe { ResetEvent(self.ended.0) }.ok()?;
+        let mut overlapped = OVERLAPPED {
+            hEvent: self.ended.0,
+            ..Default::default()
+        };
+        let overlapped = &raw mut overlapped;
+        match start(overlapped) {
+            Started::Finished => return Some(0),
+            Started::Failed => return None,
+            Started::Running => {}
+        }
+        if !self.wait_until_ended(until, stop) {
+            // SAFETY: cancels only this call. Failing means it has ended.
+            let _ = unsafe { CancelIoEx(self.handle.0, Some(overlapped)) };
+        }
+        let mut count = 0u32;
+        // Waits for the end, which is certain and near now. A call that made it
+        // before it was cancelled still counts.
+        // SAFETY: the call was started with this `overlapped`.
+        unsafe { GetOverlappedResult(self.handle.0, overlapped, &mut count, true) }.ok()?;
+        Some(count as usize)
+    }
+
+    fn wait_until_ended(&self, until: Option<Instant>, stop: Option<&AtomicBool>) -> bool {
+        loop {
+            let left = until.map_or(LOOK_AT_STOP, |until| {
+                until.saturating_duration_since(Instant::now())
+            });
+            let wait = if stop.is_some() {
+                left.min(LOOK_AT_STOP)
+            } else {
+                left
+            };
+            // Rounded up, so the last part of a millisecond is not spent spinning.
+            let millis = wait.as_micros().div_ceil(1000).min(60_000) as u32;
+            // SAFETY: our own event.
+            match unsafe { WaitForSingleObject(self.ended.0, millis) } {
+                WAIT_OBJECT_0 => return true,
+                WAIT_TIMEOUT => {}
+                _ => return false,
+            }
+            let stopped = stop.is_some_and(|stop| stop.load(Ordering::Relaxed));
+            if stopped || until.is_some_and(|until| Instant::now() >= until) {
+                return false;
             }
         }
     }
-    unsafe {
-        let _ = FlushFileBuffers(pipe.pipe.0);
-        let _ = DisconnectNamedPipe(pipe.pipe.0);
+}
+
+enum Started {
+    Running,
+    /// Done without anything to wait for.
+    Finished,
+    Failed,
+}
+
+impl From<WinResult<()>> for Started {
+    fn from(result: WinResult<()>) -> Self {
+        match result {
+            // Also signals the event, so it is waited for like the others.
+            Ok(()) => Self::Running,
+            Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => Self::Running,
+            Err(_) => Self::Failed,
+        }
     }
 }
 
@@ -335,49 +453,208 @@ fn serve(mut pipe: Pipe, answer: &impl Fn(IpcRequest) -> IpcResponse) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn every_name_an_installer_may_have_is_answered() {
-        for name in ["rewarp-setup.exe", "rewarp-setup-x64.exe", "rewarp-setup-x64 (1).exe", "rewarp-setup-2.1.0-4711.exe"] {
-            assert!(is_installer(name), "{name}");
+    fn test_name(name: &str) -> String {
+        format!(r"\\.\pipe\rewarp-test-{}-{name}", std::process::id())
+    }
+
+    /// Both ends of one connection: server, client.
+    fn pair(name: &str) -> (Pipe, Pipe) {
+        let name = test_name(name);
+        let access = Access::this_user_only().unwrap();
+        let server = Pipe::create(&name, &access, true).unwrap();
+        let client = Pipe::open(&name).unwrap();
+        assert!(server.wait_for_client(&AtomicBool::new(false)));
+        (server, client)
+    }
+
+    /// Runs `client` against a server that trusts everyone, then stops it.
+    fn with_server<T>(
+        name: &str,
+        answer: impl Fn(IpcRequest) -> IpcResponse + Send + Sync,
+        client: impl FnOnce(&str) -> T,
+    ) -> T {
+        struct StopAtEnd<'a>(&'a AtomicBool);
+        impl Drop for StopAtEnd<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
         }
-        assert!(!is_installer("rewarp.exe"));
-        assert!(!is_installer("other-rewarp-setup.exe"));
-    }
-
-    /// Both ends in this program; `is_trusted` would refuse it, so lines are
-    /// passed directly.
-    #[test]
-    fn long_lines_and_silence() {
-        let name = format!(r"\\.\pipe\RewarpTest{}", std::process::id());
-        let security = Security::this_user().unwrap();
-        let mut server = listen(&name, &security, true).unwrap();
-        assert!(listen(&name, &security, true).is_none(), "the name is taken");
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                let mut client = Pipe::connect(&name).unwrap();
-                // Far more than fits into the pipe at once.
-                assert!(client.write_line(vec![b'x'; 5_000_000]));
-                assert!(client.write_line(b"second".to_vec()));
-                assert_eq!(client.read_line(Duration::from_secs(5)).unwrap(), b"answer");
-            });
-            assert!(matches!(server.io(5_000, |s| unsafe { ConnectNamedPipe(server.pipe.0, Some(s)) }), Io::Done(_)));
-            assert_eq!(server.read_line(Duration::from_secs(5)).unwrap().len(), 5_000_000);
-            assert_eq!(server.read_line(Duration::from_secs(5)).unwrap(), b"second");
-            assert!(server.read_line(Duration::from_millis(30)).is_none());
-            assert!(server.write_line(b"answer".to_vec()));
-        });
-        assert!(server.read_line(Duration::from_secs(5)).is_none(), "the other side is gone");
-    }
-
-    #[test]
-    fn strangers_are_not_answered() {
-        let name = format!(r"\\.\pipe\RewarpTestStranger{}", std::process::id());
+        let name = test_name(name);
         let stop = AtomicBool::new(false);
         std::thread::scope(|scope| {
-            scope.spawn(|| run_pipe_server(&name, &stop, |_| IpcResponse::ok("no")));
-            std::thread::sleep(Duration::from_millis(100));
-            assert!(ask(&name, &IpcRequest::GetSnapshot, Duration::from_secs(2)).is_err());
-            stop.store(true, Ordering::Release);
+            let _stop = StopAtEnd(&stop);
+            scope.spawn(|| serve(&name, &stop, |_| true, answer));
+            client(&name)
+        })
+    }
+
+    /// The server may still be starting.
+    fn open_soon(name: &str) -> Pipe {
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(pipe) = Pipe::open(name) {
+                return pipe;
+            }
+            assert!(Instant::now() < until, "no pipe");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    const SOON: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn long_lines_arrive_whole() {
+        let (server, client) = pair("long");
+        let long: Vec<u8> = (0..5_000_000u32).map(|i| b'a' + (i % 26) as u8).collect();
+        std::thread::scope(|scope| {
+            let long = &long;
+            scope.spawn(move || {
+                let mut bytes = long.clone();
+                bytes.extend_from_slice(b"\nsecond\n");
+                client.write_all(&bytes, SOON).unwrap();
+            });
+            let mut lines = LineReader::default();
+            assert!(lines.next(&server, SOON, None).unwrap() == *long);
+            assert_eq!(lines.next(&server, SOON, None).unwrap(), b"second");
+        });
+    }
+
+    #[test]
+    fn silence_ends_in_time_and_loses_nothing() {
+        let (server, client) = pair("silence");
+        let mut lines = LineReader::default();
+        let start = Instant::now();
+        assert!(lines
+            .next(&server, Duration::from_millis(30), None)
+            .is_none());
+        assert!(start.elapsed() < Duration::from_secs(1));
+        client.write_all(b"late\n", SOON).unwrap();
+        assert_eq!(lines.next(&server, SOON, None).unwrap(), b"late");
+    }
+
+    #[test]
+    fn leaving_is_noticed() {
+        let (server, client) = pair("leaving");
+        drop(client);
+        let start = Instant::now();
+        assert!(LineReader::default().next(&server, SOON, None).is_none());
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn writing_to_someone_who_never_reads_ends() {
+        let (server, _client) = pair("deaf");
+        let start = Instant::now();
+        let bytes = vec![b'x'; 2_000_000];
+        assert!(server
+            .write_all(&bytes, Duration::from_millis(100))
+            .is_none());
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn last_answer_arrives_after_closing() {
+        let (server, client) = pair("last");
+        let mut answer = vec![b'x'; 200_000];
+        answer.push(b'\n');
+        server.write_all(&answer, SOON).unwrap();
+        drop(server);
+        std::thread::sleep(Duration::from_millis(100));
+        let line = LineReader::default().next(&client, SOON, None).unwrap();
+        assert_eq!(line.len(), 200_000);
+    }
+
+    #[test]
+    fn name_can_be_claimed_only_once() {
+        let name = test_name("claim");
+        let access = Access::this_user_only().unwrap();
+        let _held = Pipe::create(&name, &access, true).unwrap();
+        assert!(Pipe::create(&name, &access, true).is_err());
+        assert!(Pipe::create(&name, &access, false).is_ok());
+    }
+
+    #[test]
+    fn strangers_get_no_answer() {
+        let name = test_name("stranger");
+        let stop = AtomicBool::new(false);
+        let answered = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                run_pipe_server(&name, &stop, |_| {
+                    answered.store(true, Ordering::Relaxed);
+                    IpcResponse::err("answered".to_owned())
+                })
+            });
+            drop(open_soon(&name));
+            let result = ask(&name, &IpcRequest::GetSnapshot, Duration::from_secs(2));
+            stop.store(true, Ordering::Relaxed);
+            assert!(result.is_err());
+        });
+        assert!(!answered.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn asks_and_answers() {
+        let answer = |_| IpcResponse::err("hello".to_owned());
+        with_server("ask", answer, |name| {
+            drop(open_soon(name));
+            for _ in 0..20 {
+                let response = ask(name, &IpcRequest::GetSnapshot, SOON).unwrap();
+                let text = serde_json::to_string(&response).unwrap();
+                assert!(text.contains("hello"), "{text}");
+            }
+        });
+    }
+
+    #[test]
+    fn broken_json_is_answered_and_the_connection_stays() {
+        let answer = |_| IpcResponse::err("fine".to_owned());
+        with_server("broken", answer, |name| {
+            let pipe = open_soon(name);
+            let mut lines = LineReader::default();
+            pipe.write_all(b"{nonsense\n", SOON).unwrap();
+            let first = lines.next(&pipe, SOON, None).unwrap();
+            assert!(String::from_utf8_lossy(&first).contains("Invalid IPC JSON: "));
+            let mut request = serde_json::to_vec(&IpcRequest::GetSnapshot).unwrap();
+            request.push(b'\n');
+            pipe.write_all(&request, SOON).unwrap();
+            let second = lines.next(&pipe, SOON, None).unwrap();
+            assert!(String::from_utf8_lossy(&second).contains("fine"));
+        });
+    }
+
+    #[test]
+    fn panics_do_not_use_up_connections() {
+        with_server(
+            "panic",
+            |_| panic!("expected by the test"),
+            |name| {
+                drop(open_soon(name));
+                for _ in 0..MAX_CONNECTIONS + 2 {
+                    assert!(ask(name, &IpcRequest::GetSnapshot, SOON).is_err());
+                }
+                // Broken JSON never reaches the panicking part.
+                let pipe = open_soon(name);
+                pipe.write_all(b"x\n", SOON).unwrap();
+                assert!(LineReader::default().next(&pipe, SOON, None).is_some());
+            },
+        );
+    }
+
+    #[test]
+    fn too_many_connections_are_closed() {
+        let answer = |_| IpcResponse::err("fine".to_owned());
+        with_server("many", answer, |name| {
+            let mut held = Vec::new();
+            for _ in 0..MAX_CONNECTIONS {
+                let pipe = open_soon(name);
+                pipe.write_all(b"x\n", SOON).unwrap();
+                assert!(LineReader::default().next(&pipe, SOON, None).is_some());
+                held.push(pipe);
+            }
+            let extra = open_soon(name);
+            let _ = extra.write_all(b"x\n", SOON);
+            assert!(LineReader::default().next(&extra, SOON, None).is_none());
         });
     }
 }

@@ -9,6 +9,8 @@ use crate::capture::HardwareInfo;
 use crate::config::AppConfig;
 use crate::library::{ClipRecord, ExternalClipSource};
 
+#[cfg(test)]
+mod live;
 mod pipe;
 mod start;
 
@@ -18,7 +20,14 @@ pub use start::{ensure_daemon_running, is_recorder_running};
 /// The program that records, without a window.
 pub const RECORDER_EXE: &str = "rewarp-recorder.exe";
 
-pub const PIPE_NAME: &str = r"\\.\pipe\RewarpCaptureDaemonPipe";
+/// The pipe the recorder listens on.
+pub fn pipe_name() -> &'static str {
+    if crate::scripted::alone() {
+        r"\\.\pipe\RewarpTestRecorder"
+    } else {
+        r"\\.\pipe\RewarpCaptureDaemonPipe"
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DaemonEvent {
@@ -197,7 +206,7 @@ impl IpcRequest {
 
 /// Asks the recorder something and waits for the answer.
 pub fn send_request(request: &IpcRequest) -> Result<IpcResponse, String> {
-    pipe::ask(PIPE_NAME, request, request.patience())
+    pipe::ask(pipe_name(), request, request.patience())
 }
 
 /// The same, for the recorder of when this app was called Rewind.
@@ -208,6 +217,6 @@ pub fn send_request_to_old(request: &IpcRequest) -> Result<IpcResponse, String> 
 /// The state right now, for a window that opens. `None` when the recorder does
 /// not answer at once.
 pub fn current_snapshot() -> Option<DaemonSnapshot> {
-    let answer = pipe::ask(PIPE_NAME, &IpcRequest::GetSnapshot, Duration::from_secs(1)).ok()?;
+    let answer = pipe::ask(pipe_name(), &IpcRequest::GetSnapshot, Duration::from_secs(1)).ok()?;
     answer.snapshot.filter(|_| answer.ok)
 }

@@ -54,7 +54,7 @@ use rewarp::game_detector::{
     is_window_alive, take_foreground_changed,
 };
 use rewarp::ipc::{
-    run_pipe_server, DaemonEvent, DaemonSnapshot, IpcRequest, IpcResponse, PIPE_NAME,
+    run_pipe_server, DaemonEvent, DaemonSnapshot, IpcRequest, IpcResponse, pipe_name,
 };
 use rewarp::library::{
     import_external_clips, scan_external_clip_sources, total_disk_usage_bytes, ClipLibrary,
@@ -105,7 +105,9 @@ use rewarp::win_ffi::{
 fn main() {
     rewarp::win_ffi::harden_dll_search_order();
     rewarp::win_ffi::enable_per_monitor_dpi_awareness();
-    if rewarp::old_name::hand_over(is_process_elevated()) {
+    // Tests: nothing here may touch what the installed recorder uses.
+    let alone = rewarp::scripted::alone();
+    if !alone && rewarp::old_name::hand_over(is_process_elevated()) {
         return;
     }
     let is_restart = std::env::args().any(|a| a == "--restart");
@@ -118,7 +120,7 @@ fn main() {
     // Only prompt when nothing is serving the singleton yet: a redundant launch
     // must not pop UAC for the instance that is already running (and elevated).
     let mut elevation_declined = false;
-    if !is_process_elevated() && !rewarp::ipc::is_recorder_running() {
+    if !alone && !is_process_elevated() && !rewarp::ipc::is_recorder_running() {
         if relaunch_elevated() {
             return;
         }
@@ -152,10 +154,12 @@ fn main() {
         .map(|g| rewarp::recorder::leftover_spools(Path::new(&g.config.clips_folder)))
         .unwrap_or_default();
 
-    {
+    if !alone {
         let core = core.clone();
         let stop = stop.clone();
         thread::spawn(move || keep_startup_task(&core, &stop));
+        thread::spawn(window::have_it_scanned);
+        thread::spawn(rewarp::old_name::clean_up);
     }
 
     let games = supervised("foreground_poll", &core, &stop, |core, stop| run_foreground_poll_loop(core, stop));
@@ -166,12 +170,10 @@ fn main() {
         supervised("discord_rpc", &core, &stop, |core, stop| run_discord_rpc_loop(core, stop)),
         supervised("auto_clips", &core, &stop, |core, stop| auto_clips::run_auto_clips_loop(core, stop)),
         supervised("ipc_pipe", &core, &stop, |core, stop| {
-            run_pipe_server(PIPE_NAME, stop, |request| handle_ipc_request(request, core, stop));
+            run_pipe_server(pipe_name(), stop, |request| handle_ipc_request(request, core, stop));
         }),
     ];
 
-    thread::spawn(window::have_it_scanned);
-    thread::spawn(rewarp::old_name::clean_up);
     thread::spawn({
         let (core, stop) = (core.clone(), stop.clone());
         move || measure_encoder_once(&core, &stop)
@@ -284,13 +286,18 @@ struct OnlyOne(HANDLE);
 impl OnlyOne {
     /// `tries`: a restarted recorder waits for the old one to end.
     fn get(tries: u32) -> Option<Self> {
+        let name = if rewarp::scripted::alone() {
+            windows::core::w!("Local\\RewarpTestRecorder")
+        } else {
+            windows::core::w!("Local\\RewarpCaptureDaemonSingleton")
+        };
         for n in 0..tries {
             if n > 0 {
                 thread::sleep(Duration::from_millis(100));
             }
             // SAFETY: plain calls; the last error belongs to the first one.
             unsafe {
-                let held = CreateMutexW(None, false, windows::core::w!("Local\\RewarpCaptureDaemonSingleton"));
+                let held = CreateMutexW(None, false, name);
                 if GetLastError() != ERROR_ALREADY_EXISTS {
                     return held.ok().map(Self);
                 }
@@ -333,8 +340,15 @@ fn supervised(name: &'static str, core: &Arc<Mutex<DaemonCore>>, stop: &Arc<Atom
 
 /// Finds out what the graphics card can encode, if that is not known yet.
 fn measure_encoder_once(core: &Arc<Mutex<DaemonCore>>, stop: &AtomicBool) {
-    // After everything else has started.
-    thread::sleep(Duration::from_secs(2));
+    // After everything else has started, and never during a recording, which
+    // would miss its picture meanwhile.
+    loop {
+        thread::sleep(Duration::from_secs(2));
+        let busy = core.lock().is_ok_and(|g| g.recording_active.load(Ordering::Relaxed) || COUNTDOWN_LEFT.load(Ordering::Relaxed) > 0);
+        if !busy || stop.load(Ordering::Acquire) {
+            break;
+        }
+    }
     let known = core.lock().map(|g| (g.hardware.clone(), g.config.clone()));
     let Ok((mut hardware, mut config)) = known else { return };
     if hardware.encode_budget_pixels_per_sec > 0 || stop.load(Ordering::Acquire) {

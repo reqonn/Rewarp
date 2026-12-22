@@ -47,7 +47,8 @@ pub(super) fn update(core: &Core, mut new: AppConfig) -> Answer {
     }
 
     let live = effective_config(&new, g.profile_game.as_deref(), &g.hardware);
-    let recording = if same_stream(&g.live_config(), &live) { None } else { stop_recording_locked(&mut g) };
+    // A running recording goes on: its file can change format on the way, and
+    // each format becomes a clip of its own.
     if let Ok(mut sink) = g.packet_sink.lock() {
         sink.keep_replay = new.replay_on;
         // What is recorded stays: a clip saved next still has it.
@@ -95,9 +96,7 @@ pub(super) fn update(core: &Core, mut new: AppConfig) -> Answer {
             }
         }
     }
-    let answer = done(&mut *lock(core)?, lowered.unwrap_or_else(|| "Settings applied".to_owned()));
-    finish_recording(core, recording);
-    answer
+    done(&mut *lock(core)?, lowered.unwrap_or_else(|| "Settings applied".to_owned()))
 }
 
 /// Everything the registered hotkeys depend on.

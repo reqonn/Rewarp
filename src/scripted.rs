@@ -9,6 +9,13 @@ pub fn var(name: &str) -> Option<String> {
     std::env::var(name).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
 }
 
+/// `REWARP_DEV_ALONE`: a recorder for tests, beside the real one and out of its
+/// way. Put it in a folder with a `portable.flag`, for data of its own.
+pub fn alone() -> bool {
+    static ALONE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ALONE.get_or_init(|| var("REWARP_DEV_ALONE").is_some())
+}
+
 /// Window position from `REWARP_DEV_POS`, if set.
 pub fn window_pos() -> Option<[f32; 2]> {
     let v = var("REWARP_DEV_POS")?;
