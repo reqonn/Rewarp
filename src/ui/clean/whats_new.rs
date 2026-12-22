@@ -44,7 +44,7 @@ enum Trying {
 
 const PAGES: [Page; 2] = [
     Page {
-        version: "2.2.0",
+        version: "2.2.1",
         picture: include_bytes!("../../../assets/news/screenshots.jpg"),
         title: "Screenshots",
         text: "Press F7 to take an area, a window or a screen, record it, or copy its text.",
@@ -52,7 +52,7 @@ const PAGES: [Page; 2] = [
         trying: Trying::Screenshot,
     },
     Page {
-        version: "2.2.0",
+        version: "2.2.1",
         picture: include_bytes!("../../../assets/news/photo_editor.jpg"),
         title: "A photo editor",
         text: "Draw, blur, crop, and add text, arrows and pictures. It also draws on your videos.",
@@ -62,16 +62,23 @@ const PAGES: [Page; 2] = [
 ];
 
 /// Newest first. Only what somebody notices.
-const NEWS: [News; 10] = [
+const NEWS: [News; 11] = [
     News {
-        version: "2.2.0",
+        version: "2.2.1",
         icon: icons::PROJECTS,
         title: "A better video editor",
         text: "Smoother, with drawings, pictures and several clips at once.",
         at: Some(NavTab::Projects),
     },
     News {
-        version: "2.2.0",
+        version: "2.2.1",
+        icon: icons::AUDIO,
+        title: "Your own sounds",
+        text: "For saved clips, mute, unmute and more. In the audio settings.",
+        at: None,
+    },
+    News {
+        version: "2.2.1",
         icon: icons::FAVORITE,
         title: "All favorites in one place",
         text: "Starred screenshots are beside your starred clips.",

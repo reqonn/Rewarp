@@ -3,9 +3,10 @@
 
 use std::f32::consts::{PI, TAU};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
-use crate::config::UiSound;
+use super::own_sounds;
+use crate::config::{OwnSound, UiSound};
 
 /// Each sound there is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,9 +51,11 @@ impl Chime {
             Self::Clip => UiSound::Clip,
             Self::Screenshot => UiSound::Screenshot,
             Self::Bookmark => UiSound::Bookmark,
-            Self::RecordStart | Self::RecordStop => UiSound::Recording,
+            Self::RecordStart => UiSound::RecordStart,
+            Self::RecordStop => UiSound::RecordStop,
             Self::Tick => UiSound::Countdown,
-            Self::MicOn | Self::MicOff => UiSound::Microphone,
+            Self::MicOn => UiSound::MicOn,
+            Self::MicOff => UiSound::MicOff,
         }
     }
 }
@@ -62,40 +65,59 @@ static ENABLED: AtomicBool = AtomicBool::new(true);
 static OFF: AtomicU32 = AtomicU32::new(0);
 /// 0 to 100.
 static VOLUME: AtomicU32 = AtomicU32::new(100);
+static OWN: Mutex<Vec<OwnSound>> = Mutex::new(Vec::new());
 
 /// Takes over Settings > Sounds.
 pub fn set_sounds(cfg: &crate::config::AppConfig) {
     ENABLED.store(cfg.app.sounds, Relaxed);
     OFF.store(cfg.app.sounds_off.iter().fold(0, |b, s| b | 1 << *s as u32), Relaxed);
     VOLUME.store(cfg.app.sound_volume.min(100), Relaxed);
+    let mut own = OWN.lock().unwrap_or_else(PoisonError::into_inner);
+    if *own != cfg.app.own_sounds {
+        own.clone_from(&cfg.app.own_sounds);
+        let new = own.clone();
+        // Read before the first one is needed, but not while somebody waits.
+        std::thread::spawn(move || {
+            for one in &new {
+                own_sounds::get(one);
+            }
+        });
+    }
 }
 
 pub fn play(chime: Chime) {
     if ENABLED.load(Relaxed) && OFF.load(Relaxed) & (1 << chime.switch() as u32) == 0 {
-        play_at(chime, VOLUME.load(Relaxed));
+        let own = OWN.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|o| o.sound == chime.switch()).cloned();
+        play_at(chime, own.as_ref(), VOLUME.load(Relaxed));
     }
 }
 
 /// Plays a sound once to hear what it is like, even when it is off.
-pub fn preview_sound(sound: UiSound, volume_pct: u32) {
+pub fn preview_sound(sound: UiSound, own: Option<&OwnSound>, volume_pct: u32) {
     let chime = match sound {
         UiSound::Clip => Chime::Clip,
         UiSound::Screenshot => Chime::Screenshot,
         UiSound::Bookmark => Chime::Bookmark,
-        UiSound::Recording => Chime::RecordStart,
+        UiSound::Recording | UiSound::RecordStart => Chime::RecordStart,
+        UiSound::RecordStop => Chime::RecordStop,
         UiSound::Countdown => Chime::Tick,
-        UiSound::Microphone => Chime::MicOn,
+        UiSound::Microphone | UiSound::MicOn => Chime::MicOn,
+        UiSound::MicOff => Chime::MicOff,
     };
-    play_at(chime, volume_pct.min(100));
+    play_at(chime, own, volume_pct.min(100));
 }
 
-fn play_at(chime: Chime, volume_pct: u32) {
+fn play_at(chime: Chime, own: Option<&OwnSound>, volume_pct: u32) {
     static MADE: [OnceLock<Vec<[f32; 2]>>; 8] = [const { OnceLock::new() }; 8];
     if volume_pct > 0 {
-        let sound = MADE[chime as usize].get_or_init(|| match chime {
-            Chime::Screenshot => render_rings(SNAP),
-            _ => render_notes(chime.notes()),
-        });
+        let ours = || {
+            MADE[chime as usize].get_or_init(|| match chime {
+                Chime::Screenshot => render_rings(SNAP),
+                _ => render_notes(chime.notes()),
+            })
+        };
+        // One that is gone is no reason for silence.
+        let sound = own.and_then(own_sounds::get).unwrap_or_else(|| ours());
         // Loudness is heard roughly by the square of the gain.
         crate::audio_out::play(sound, (volume_pct as f32 / 100.0).powi(2));
     }

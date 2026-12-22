@@ -4,6 +4,7 @@ Screenshots with a photo editor, and a faster video editor.
 - **Screenshots:** press F7 and mark an area, a window or the whole screen. It is copied and saved right away. You can also record a part of your screen, or copy text from it (more languages are an optional download). It can wait a few seconds first, and if you like, it takes over Win + Shift + S.
 - **Photo editor:** draw on layers you can name and drag, erase, blur, crop, and add text, arrows, images and emoji. Your original is kept, so you can always go back.
 - **Pictures and drawings in videos:** add screenshots to a video, and draw on it with arrows, shapes, text and emoji.
+- **Your own sounds:** use any sound file for a saved clip, a screenshot, mute, unmute and more, under Settings > Audio > Sound effects.
 - **Montages:** select several clips and put them into one video with a click.
 
 ### Better

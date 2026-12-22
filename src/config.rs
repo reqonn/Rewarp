@@ -21,7 +21,7 @@ pub use clip_length::ClipLength;
 pub use encoder_load::fits_encode_budget;
 pub use normalize::normalize_loaded_config;
 pub use settings::{
-    AppConfig, AppSettings, AutoClipSettings, AutoMoments, EncoderSpeed, GameProfile, GameSettings, Hotkeys, LibrarySettings,
+    AppConfig, AppSettings, AutoClipSettings, AutoMoments, EncoderSpeed, GameProfile, GameSettings, OwnSound, Hotkeys, LibrarySettings,
     MicSettings, ProgramSound, ReplaySettings, ScreenshotSettings, SharingSettings, SoundSettings, TrashedFolder, TrashedSubfolder,
     VideoSettings, WindowSettings, DEFAULT_DISCORD_APP_ID,
 };

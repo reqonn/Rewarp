@@ -29,6 +29,7 @@ pub fn normalize_loaded_config(mut cfg: AppConfig) -> AppConfig {
     cfg.video.quality = limit(cfg.video.quality, &QP_RANGE);
     cfg.sharing.mb = limit(cfg.sharing.mb, &COMPRESS_MB_RANGE);
     cfg.sound.left_out = tidy_names(&cfg.sound.left_out);
+    cfg.app.sounds_off = cfg.app.sounds_off.iter().flat_map(|s| s.split()).collect();
     cfg
 }
 
@@ -76,6 +77,13 @@ fn tidy_names(names: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::UiSound;
+
+    #[test]
+    fn sounds_that_were_one_are_off_together() {
+        let cfg = normalized(|c| c.app.sounds_off = vec![UiSound::Microphone, UiSound::Clip]);
+        assert_eq!(cfg.app.sounds_off, [UiSound::MicOn, UiSound::MicOff, UiSound::Clip]);
+    }
     use crate::config::ClipLength;
 
     fn normalized(change: impl FnOnce(&mut AppConfig)) -> AppConfig {

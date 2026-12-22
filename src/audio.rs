@@ -2,6 +2,7 @@
 //! track, and copes with programs and devices that come and go.
 
 mod devices;
+pub mod own_sounds;
 mod routing;
 mod sessions;
 mod sounds;

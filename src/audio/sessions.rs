@@ -246,7 +246,7 @@ mod tests {
         let (mut peak, mut secs, mut mic, mut end, mut played) = (0, 0.0, 0.0, 0, false);
         while start.elapsed() < Duration::from_secs(4) {
             if !played && start.elapsed() > Duration::from_secs(1) {
-                crate::audio::preview_sound(crate::config::UiSound::Clip, 40);
+                crate::audio::preview_sound(crate::config::UiSound::Clip, None, 40);
                 played = true;
             }
             m.refresh(&cfg);

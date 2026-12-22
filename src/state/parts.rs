@@ -168,6 +168,8 @@ pub struct SettingsPage {
     /// The game whose own settings are open, and what is searched for there.
     pub open_profile: Option<String>,
     pub find_profile: String,
+    /// A sound file the user chose, once it was read.
+    pub own_sound: Option<Receiver<Result<rewarp::config::OwnSound, String>>>,
     pub update: UpdateStatus,
 }
 
@@ -183,6 +185,7 @@ impl Default for SettingsPage {
             open_apps: OpenApps::default(),
             open_profile: None,
             find_profile: String::new(),
+            own_sound: None,
             update: UpdateStatus::Idle,
         }
     }

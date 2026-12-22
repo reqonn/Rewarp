@@ -30,9 +30,30 @@ choices! {
         Clip = "Clip saved",
         Screenshot = "Screenshot taken",
         Bookmark = "Bookmark added",
-        Recording = "Recording started or stopped",
+        /// Only in old files: starting and stopping were one.
+        Recording = "Recording started",
+        RecordStart = "Recording started",
+        RecordStop = "Recording stopped",
         Countdown = "Countdown",
-        Microphone = "Microphone muted or unmuted",
+        /// Only in old files: unmuted and muted were one.
+        Microphone = "Microphone on",
+        MicOn = "Microphone on",
+        MicOff = "Microphone muted",
+    }
+}
+
+impl UiSound {
+    /// Those there are now, in the order they are shown in.
+    pub const NOW: [Self; 8] =
+        [Self::Clip, Self::Screenshot, Self::Bookmark, Self::MicOn, Self::MicOff, Self::RecordStart, Self::RecordStop, Self::Countdown];
+
+    /// What one from an old file stands for.
+    pub(super) fn split(self) -> Vec<Self> {
+        match self {
+            Self::Recording => vec![Self::RecordStart, Self::RecordStop],
+            Self::Microphone => vec![Self::MicOn, Self::MicOff],
+            now => vec![now],
+        }
     }
 }
 

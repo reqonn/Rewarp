@@ -256,6 +256,8 @@ group! {
         sound_volume: u32 = 100,
         /// Sounds the user has turned off one by one.
         sounds_off: Vec<UiSound> = Vec::new(),
+        /// Sounds of the user in place of ours.
+        own_sounds: Vec<OwnSound> = Vec::new(),
         discord: bool = true,
         discord_id: String = DEFAULT_DISCORD_APP_ID.to_owned(),
     }
@@ -298,6 +300,16 @@ group! {
         /// It has proven that it manages H.264 at 120 fps.
         h264_at_120: bool = false,
     }
+}
+
+/// A sound the user chose.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnSound {
+    pub sound: UiSound,
+    /// What its file was called.
+    pub name: String,
+    /// Our copy, in the folder `sounds` beside the settings.
+    pub file: String,
 }
 
 /// Settings of the user for one game; `None` = as everywhere else.

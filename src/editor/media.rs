@@ -67,6 +67,19 @@ pub fn music_secs(path: &Path) -> Result<f64, String> {
     Ok(secs)
 }
 
+/// The beginning of a sound file: 48 kHz stereo, 16 bits.
+pub fn first_seconds(path: &Path, most: f64) -> Result<Vec<u8>, String> {
+    let _mf = MediaFoundation::start()?;
+    let (streams, secs) = sound_streams(path)?;
+    let none = || "This file has no sound".to_owned();
+    let mut sound = Sound::open(path, &streams, 0, secs.min(most), None).ok_or_else(none)?;
+    let mut out = Vec::new();
+    while let Some(pcm) = sound.read(4_800) {
+        out.extend(pcm);
+    }
+    if out.is_empty() { Err(none()) } else { Ok(out) }
+}
+
 /// The loudest sample of each 1/50 second, 0 to 255, for drawing: of one
 /// separate sound track, or of everything. Stops early when `go_on` says so.
 pub fn loudness(path: &Path, track: Option<usize>, go_on: impl Fn() -> bool) -> Vec<u8> {

@@ -4,7 +4,7 @@
 use rewarp::audio::{DEFAULT_INPUT, DEFAULT_OUTPUT};
 use rewarp::config::Hotkey;
 use egui::{Align, Layout, Pos2, Rounding, Sense, Ui, UiBuilder, Vec2};
-use rewarp::config::UiSound;
+use rewarp::config::{OwnSound, UiSound};
 use rewarp::ui_kit::theme::{color, radius, space};
 use rewarp::ui_kit::{icon_button, icons, paint_tick, Button, Toggle};
 
@@ -351,19 +351,64 @@ pub(super) fn sound_effects(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             });
         });
     });
-    card(ui, "", |ui| {
+    take_chosen(state, now);
+    card(ui, "Sounds", |ui| {
         ui.add_enabled_ui(on, |ui| {
-            for (i, sound) in UiSound::ALL.into_iter().enumerate() {
+            for (i, sound) in UiSound::NOW.into_iter().enumerate() {
                 if i > 0 {
                     divider(ui);
                 }
-                row(ui, sound.label(), "", |ui| one_sound(ui, state, sound, now));
+                let own = own_sound(state, sound).map(|o| o.name.clone());
+                let from = own.map_or_else(|| tr_ui("Rewarp's sound").to_owned(), |name| widgets::fit(ui, &name, kit::desc_font(), 220.0));
+                row(ui, sound.label(), &from, |ui| one_sound(ui, state, sound, now));
             }
         });
     });
 }
 
-/// On or off, and a button to hear it.
+fn own_sound(state: &RewarpUiState, sound: UiSound) -> Option<&OwnSound> {
+    state.snapshot.config.app.own_sounds.iter().find(|o| o.sound == sound)
+}
+
+/// A file that was chosen is read in the background; this is what became of it.
+fn take_chosen(state: &mut RewarpUiState, now: f64) {
+    let Some(done) = state.settings.own_sound.as_ref().and_then(|rx| rx.try_recv().ok()) else { return };
+    state.settings.own_sound = None;
+    match done {
+        Ok(own) => {
+            rewarp::audio::preview_sound(own.sound, Some(&own), state.snapshot.config.app.sound_volume);
+            let all = &mut state.snapshot.config.app.own_sounds;
+            all.retain(|o| o.sound != own.sound);
+            state.snapshot.config.app.sounds_off.retain(|s| *s != own.sound);
+            all.push(own);
+            changed_own(state, now);
+        }
+        Err(why) => state.banner = Some((tr_ui(&why).to_owned(), now)),
+    }
+}
+
+fn changed_own(state: &mut RewarpUiState, now: f64) {
+    let used = state.snapshot.config.app.own_sounds.clone();
+    std::thread::spawn(move || rewarp::audio::own_sounds::tidy(&used));
+    commit(state, now);
+}
+
+fn choose_own(ctx: &egui::Context, state: &mut RewarpUiState, sound: UiSound) {
+    let Some(file) = rewarp::win_ffi::pick_sound_file_dialog() else { return };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let taken = rewarp::audio::own_sounds::take(sound, std::path::Path::new(&file));
+        let _ = tx.send(taken.map_err(|e| {
+            rewarp::log::warn("sounds", &format!("not taken: {e}"));
+            "This file cannot be played".to_owned()
+        }));
+        ctx.request_repaint();
+    });
+    state.settings.own_sound = Some(rx);
+}
+
+/// On or off, a button to hear it, and whose sound it is.
 fn one_sound(ui: &mut Ui, state: &mut RewarpUiState, sound: UiSound, now: f64) {
     let off = &mut state.snapshot.config.app.sounds_off;
     let mut heard = !off.contains(&sound);
@@ -374,8 +419,19 @@ fn one_sound(ui: &mut Ui, state: &mut RewarpUiState, sound: UiSound, now: f64) {
         }
         commit(state, now);
     }
+    let own = own_sound(state, sound).cloned();
+    if own.is_some() {
+        let back = icon_button(ui, icons::RESTORE, 30.0, 14.0, color::TEXT_MUTED);
+        if back.on_hover_text(tr_ui("Back to Rewarp's sound")).clicked() {
+            state.snapshot.config.app.own_sounds.retain(|o| o.sound != sound);
+            changed_own(state, now);
+        }
+    }
+    if ui.add(Button::secondary(tr_ui("Change"))).on_hover_text(tr_ui("Use your own sound, up to 5 seconds")).clicked() {
+        choose_own(ui.ctx(), state, sound);
+    }
     let play = icon_button(ui, icons::PLAY, 30.0, 13.0, color::TEXT_MUTED);
     if play.on_hover_text(tr_ui("Listen")).clicked() {
-        rewarp::audio::preview_sound(sound, state.snapshot.config.app.sound_volume);
+        rewarp::audio::preview_sound(sound, own.as_ref(), state.snapshot.config.app.sound_volume);
     }
 }
