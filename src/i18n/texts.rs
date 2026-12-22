@@ -773,7 +773,7 @@ pub(super) static TEXTS: &[(&str, &str, &str)] = &[
     ("Minimal", "Minimal", "Ελάχιστο"),
     ("Preview in the corner", "Vorschau in der Ecke", "Προεπισκόπηση στη γωνία"),
     ("Shows what you took. Never appears in a game.", "Zeigt deinen Screenshot. Erscheint nie im Spiel.", "Δείχνει το στιγμιότυπο. Δεν εμφανίζεται ποτέ σε παιχνίδι."),
-    ("Photo", "Foto", "Φωτογραφία"),
+    ("Photo", "Foto", "Φωτό"),
     ("Area", "Bereich", "Περιοχή"),
     ("Window", "Fenster", "Παράθυρο"),
 ];

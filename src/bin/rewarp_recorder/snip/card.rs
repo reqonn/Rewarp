@@ -10,6 +10,7 @@ use rewarp::canvas::{Canvas, Font, Rgb};
 use rewarp::config::{AppLanguage, ScreenshotCard};
 use rewarp::i18n::tr;
 use rewarp::screenshot::RawFrame;
+use rewarp::ui_kit::icons;
 use rewarp::win_ffi::{move_to_recycle_bin, reveal_in_explorer, to_wide_null};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -42,8 +43,6 @@ const HOVER: Rgb = [60, 60, 66];
 const TEXT: Rgb = [236, 236, 239];
 const MUTED: Rgb = [160, 160, 168];
 
-const MORE: &str = "\u{E712}";
-const CLOSE: &str = "\u{E711}";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Part {
@@ -127,7 +126,7 @@ impl Card {
             canvas: Canvas::new(px(layout.size.0), px(layout.size.1))?,
             font: Font::new(px(13.0)),
             thin: Font::thin(px(12.0)),
-            signs: Font::signs(px(12.0)),
+            signs: Font::bold_icons(px(16.0)),
             frame,
             file,
             lang,
@@ -178,7 +177,7 @@ impl Card {
             let size = format!("{} × {}", self.frame.width, self.frame.height);
             self.canvas.write(&size, &self.thin, self.place(place), line, MUTED);
         }
-        for (part, sign) in [(Part::More, MORE), (Part::Close, CLOSE)] {
+        for (part, sign) in [(Part::More, icons::MORE), (Part::Close, icons::CLOSE)] {
             let area = self.area(part);
             let lit = self.under == Some(part) || (part == Part::More && self.asking);
             if lit {

@@ -2,7 +2,7 @@
 
 use windows::Win32::Foundation::{COLORREF, HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW,
+    AddFontMemResourceEx, BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW,
     GdiFlush, GetDC, ReleaseDC, SelectObject, SetBkMode, SetTextColor, ANTIALIASED_QUALITY, 
     BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DEFAULT_CHARSET, DIB_RGB_COLORS, DRAW_TEXT_FORMAT,
     DT_CALCRECT, HBITMAP, HDC, HFONT, SRCCOPY, TRANSPARENT,
@@ -170,6 +170,19 @@ impl Drop for Canvas {
     }
 }
 
+/// Tells Windows about the icons, for this program only.
+fn load_icons() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        for set in [egui_phosphor::Variant::Fill, egui_phosphor::Variant::Bold] {
+            let font = set.font_data().font;
+            let mut found = 0;
+            // SAFETY: the bytes are read during the call; Windows makes a copy.
+            unsafe { AddFontMemResourceEx(font.as_ptr().cast(), font.len() as u32, None, &raw mut found) };
+        }
+    });
+}
+
 /// A font of Windows. `new` is half bold.
 pub struct Font(HFONT);
 
@@ -182,9 +195,16 @@ impl Font {
         Self::named(w!("Segoe UI"), 400, pixels, CLEARTYPE_NATURAL_QUALITY)
     }
 
-    /// The signs that come with Windows.
-    pub fn signs(pixels: i32) -> Self {
-        Self::named(w!("Segoe MDL2 Assets"), 400, pixels, ANTIALIASED_QUALITY.0.into())
+    /// The icons of the app (see `ui_kit::icons`), filled.
+    pub fn icons(pixels: i32) -> Self {
+        load_icons();
+        Self::named(w!("Phosphor-Fill"), 400, pixels, ANTIALIASED_QUALITY.0.into())
+    }
+
+    /// Those of the bold set.
+    pub fn bold_icons(pixels: i32) -> Self {
+        load_icons();
+        Self::named(w!("Phosphor-Bold"), 400, pixels, ANTIALIASED_QUALITY.0.into())
     }
 
     fn named(name: PCWSTR, weight: i32, pixels: i32, quality: u32) -> Self {
@@ -232,6 +252,10 @@ mod tests {
         assert_eq!(to.pixels()[..3], [3, 2, 1]);
         assert_eq!(to.pixels()[59 * 4..][..3], [0, 0, 0]);
 
+        // The icons are there: a missing font would give an empty box as wide
+        // for both.
+        let (x, dots) = (to.measure(crate::ui_kit::icons::CLOSE, &Font::bold_icons(40)), to.measure("\u{1}", &Font::new(40)));
+        assert!(x.0 >= 30 && x != dots);
         let font = Font::new(16);
         let (w, h) = to.measure("Hello", &font);
         assert!(w > 20 && h >= 16);

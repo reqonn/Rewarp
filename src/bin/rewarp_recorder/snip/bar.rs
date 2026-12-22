@@ -1,7 +1,8 @@
 //! The bar at the top while the screen stands still: photo or video, what to
-//! take, and a way out. Signs only; the one under the pointer gets its name.
+//! take, and a way out. An icon with its name below, as everywhere in the app.
 
 use rewarp::canvas::{Canvas, Font, Rgb};
+use rewarp::ui_kit::icons;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::{DT_CENTER, DT_NOCLIP, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER};
 
@@ -15,13 +16,13 @@ const TEXT: Rgb = [236, 236, 239];
 const MUTED: Rgb = [168, 168, 176];
 
 /// In points.
-const TILE: f32 = 36.0;
+const TILE: (f32, f32) = (66.0, 52.0);
+const CLOSE_W: f32 = 40.0;
 const GAP: f32 = 4.0;
 const EDGE: f32 = 6.0;
 /// Between groups, with a line in it.
 const APART: f32 = 13.0;
 const TOP: f32 = 18.0;
-pub(super) const HEIGHT: f32 = TILE + EDGE * 2.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Button {
@@ -37,6 +38,22 @@ const GROUPS: [&[Button]; 3] =
     [&[Button::Photo, Button::Video], &[Button::Area, Button::Window, Button::Screen], &[Button::Close]];
 
 impl Button {
+    fn width(self) -> f32 {
+        if self == Self::Close { CLOSE_W } else { TILE.0 }
+    }
+
+    /// The icon, and whether it is from the bold set.
+    fn icon(self) -> (&'static str, bool) {
+        match self {
+            Self::Photo => (icons::PHOTO, false),
+            Self::Video => (icons::VIDEO, false),
+            Self::Area => (icons::AREA, true),
+            Self::Window => (icons::WINDOW, false),
+            Self::Screen => (icons::DESKTOP, false),
+            Self::Close => (icons::CLOSE, true),
+        }
+    }
+
     /// English; the caller translates it.
     pub(super) fn name(self) -> &'static str {
         match self {
@@ -44,14 +61,15 @@ impl Button {
             Self::Video => "Video",
             Self::Area => "Area",
             Self::Window => "Window",
-            Self::Screen => "Whole screen",
+            Self::Screen => "Screen",
             Self::Close => "Close",
         }
     }
 }
 
 pub(super) struct Bar {
-    signs: Font,
+    icons: Font,
+    bold_icons: Font,
     font: Font,
     scale: f32,
 }
@@ -59,7 +77,12 @@ pub(super) struct Bar {
 impl Bar {
     pub(super) fn new(scale: f32) -> Self {
         let px = |points: f32| (points * scale).round() as i32;
-        Self { signs: Font::signs(px(16.0)), font: Font::thin(px(12.0)), scale }
+        Self {
+            icons: Font::icons(px(21.0)),
+            bold_icons: Font::bold_icons(px(20.0)),
+            font: Font::new(px(11.0)),
+            scale,
+        }
     }
 
     fn px(&self, points: f32) -> i32 {
@@ -68,11 +91,11 @@ impl Bar {
 
     /// The whole bar on this screen.
     pub(super) fn place(&self, screen: RECT) -> RECT {
-        let tiles: f32 = GROUPS.iter().map(|g| g.len() as f32 * (TILE + GAP) - GAP).sum();
+        let tiles: f32 = GROUPS.iter().map(|g| g.iter().map(|b| b.width() + GAP).sum::<f32>() - GAP).sum();
         let width = self.px(tiles + APART * (GROUPS.len() - 1) as f32 + EDGE * 2.0);
         let left = (screen.left + screen.right - width) / 2;
         let top = screen.top + self.px(TOP);
-        RECT { left, top, right: left + width, bottom: top + self.px(HEIGHT) }
+        RECT { left, top, right: left + width, bottom: top + self.px(TILE.1 + EDGE * 2.0) }
     }
 
     /// The buttons, and the lines between their groups.
@@ -85,12 +108,12 @@ impl Bar {
         };
         for (n, group) in GROUPS.iter().enumerate() {
             if n > 0 {
-                lines.push(at(x - GAP + APART / 2.0, EDGE + 8.0, 1.0, TILE - 16.0));
+                lines.push(at(x - GAP + APART / 2.0, EDGE + 12.0, 1.0, TILE.1 - 24.0));
                 x += APART - GAP;
             }
             for button in *group {
-                buttons.push((*button, at(x, EDGE, TILE, TILE)));
-                x += TILE + GAP;
+                buttons.push((*button, at(x, EDGE, button.width(), TILE.1)));
+                x += button.width() + GAP;
             }
         }
         (buttons, lines)
@@ -124,81 +147,30 @@ impl Bar {
                 Button::Screen | Button::Close => false,
             };
             let lit = over == Some(button);
-            let under = if chosen { CHOSEN } else if lit { LIT } else { BACK };
             if chosen || lit {
-                on.fill(tile, 8.0 * self.scale, under, 1.0);
+                on.fill(tile, 8.0 * self.scale, if chosen { CHOSEN } else { LIT }, 1.0);
             }
-            self.sign(on, button, tile, if chosen || lit { TEXT } else { MUTED }, under);
-            if lit {
-                self.name(on, name(button), tile);
+            let ink = if chosen || lit { TEXT } else { MUTED };
+            let how = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP;
+            let (icon, bold) = button.icon();
+            let font = if bold { &self.bold_icons } else { &self.icons };
+            if button == Button::Close {
+                on.write(icon, font, tile, how, ink);
+                continue;
             }
+            let split = tile.top + self.px(33.0);
+            on.write(icon, font, RECT { top: tile.top + self.px(6.0), bottom: split, ..tile }, how, ink);
+            on.write(name(button), &self.font, RECT { top: split - self.px(1.0), bottom: tile.bottom - self.px(5.0), ..tile }, how, ink);
         }
     }
 
-    fn sign(&self, on: &mut Canvas, button: Button, tile: RECT, ink: Rgb, under: Rgb) {
-        let sign = match button {
-            Button::Photo => "\u{E722}",
-            Button::Video => "\u{E714}",
-            Button::Close => "\u{E711}",
-            _ => return self.shape(on, button, tile, ink, under),
-        };
-        on.write(sign, &self.signs, tile, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX, ink);
-    }
-
-    /// An outline: broken for an area, with a title for a window, on a foot
-    /// for a screen.
-    fn shape(&self, on: &mut Canvas, button: Button, tile: RECT, ink: Rgb, under: Rgb) {
-        let thick = self.px(1.5).max(1);
-        let (w, h) = (self.px(17.0), self.px(if button == Button::Screen { 12.0 } else { 14.0 }));
-        let left = (tile.left + tile.right - w) / 2;
-        let top = (tile.top + tile.bottom - h) / 2 - if button == Button::Screen { thick } else { 0 };
-        let outer = RECT { left, top, right: left + w, bottom: top + h };
-        let inner = RECT { left: left + thick, top: top + thick, right: outer.right - thick, bottom: outer.bottom - thick };
-        let round = 3.0 * self.scale;
-        on.fill(outer, round, ink, 1.0);
-        on.fill(inner, (round - thick as f32).max(0.0), under, 1.0);
-        match button {
-            Button::Area => {
-                let (gap, middle) = (self.px(5.0), ((outer.left + outer.right) / 2, (outer.top + outer.bottom) / 2));
-                let across = RECT { left: middle.0 - gap / 2, right: middle.0 - gap / 2 + gap, ..outer };
-                let down = RECT { top: middle.1 - gap / 2, bottom: middle.1 - gap / 2 + gap, ..outer };
-                on.fill(across, 0.0, under, 1.0);
-                on.fill(down, 0.0, under, 1.0);
-            }
-            Button::Window => {
-                let title = RECT { top: top + self.px(4.0), bottom: top + self.px(4.0) + thick, ..inner };
-                on.fill(title, 0.0, ink, 1.0);
-            }
-            _ => {
-                let foot = self.px(8.0);
-                let foot_left = left + (w - foot) / 2;
-                let foot_top = outer.bottom + thick;
-                on.fill(RECT { left: foot_left, top: foot_top, right: foot_left + foot, bottom: foot_top + thick }, 0.0, ink, 1.0);
-            }
-        }
-    }
-
-    fn name(&self, on: &mut Canvas, name: &str, tile: RECT) {
-        let (width, height) = on.measure(name, &self.font);
-        let (width, height) = (width + self.px(16.0), height + self.px(8.0));
-        let left = (tile.left + tile.right - width) / 2;
-        let top = tile.bottom + self.px(EDGE + 6.0);
-        let place = RECT { left, top, right: left + width, bottom: top + height };
-        on.fill(place, 6.0 * self.scale, BACK, 1.0);
-        on.write(name, &self.font, place, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP, TEXT);
-    }
-
-    /// Everything it may draw into, names included.
-    pub(super) fn reach(&self, screen: RECT) -> RECT {
-        let bar = self.place(screen);
-        let side = self.px(60.0);
-        RECT { left: bar.left - side, top: bar.top, right: bar.right + side, bottom: bar.bottom + self.px(40.0) }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rewarp::config::AppLanguage;
+    use rewarp::i18n::tr;
 
     #[test]
     fn the_buttons_lie_inside_the_bar_one_after_the_other() {
@@ -210,6 +182,13 @@ mod tests {
             assert!(buttons.windows(2).all(|b| b[0].1.right < b[1].1.left));
             let last = buttons[5].1;
             assert!(((place.right - last.right) - (buttons[0].1.left - place.left)).abs() <= 1, "{scale}");
+            for lang in [AppLanguage::English, AppLanguage::Deutsch, AppLanguage::Greek] {
+                let canvas = Canvas::new(1, 1).unwrap();
+                for (button, tile) in &buttons {
+                    let wide = canvas.measure(tr(lang, button.name()), &bar.font).0;
+                    assert!(*button == Button::Close || wide <= tile.right - tile.left, "{button:?} {lang:?} {wide}");
+                }
+            }
             for line in lines {
                 assert!(buttons.iter().all(|(_, b)| b.right <= line.left || b.left >= line.right));
             }

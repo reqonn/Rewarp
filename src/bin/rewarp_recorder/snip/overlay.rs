@@ -262,7 +262,7 @@ fn change(hwnd: HWND, how: impl FnOnce(&mut Overlay)) {
         let now = overlay.touched();
         // The bar comes, goes, changes, or moves to another screen.
         let all = drew != overlay.choice.is_drawing() || screen != overlay.choice.screen() || kind != overlay.kind();
-        let looks = (button != overlay.button()).then(|| overlay.bar.reach(screen));
+        let looks = (button != overlay.button()).then(|| overlay.bar.place(screen));
         let areas = if all {
             [Some(overlay.ready.whole()), None, None]
         } else if was == now {
