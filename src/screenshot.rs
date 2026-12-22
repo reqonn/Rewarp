@@ -10,6 +10,7 @@ use std::sync::mpsc::Sender;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ExtendedColorType, ImageEncoder};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
+use crate::canvas::{Canvas, ScreenDc};
 use crate::screen_text::Area;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BOX,
@@ -21,11 +22,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::DXGI_ERROR_WAS_STILL_DRAWING;
-use windows::Win32::Graphics::Gdi::{
-    BitBlt, ClientToScreen, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush,
-    GetDC, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT,
-    DIB_RGB_COLORS, HBITMAP, HDC, SRCCOPY,
-};
+use windows::Win32::Graphics::Gdi::{BitBlt, ClientToScreen, CAPTUREBLT, SRCCOPY};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetSystemMetrics, IsIconic, IsWindow, SM_CXSCREEN, SM_CYSCREEN,
@@ -189,20 +186,18 @@ pub fn capture_gdi(hwnd: Option<isize>) -> Result<RawFrame, String> {
     if width <= 0 || height <= 0 {
         return Err("Nothing to capture (zero-size area)".into());
     }
+    capture_area(origin.x, origin.y, width, height)
+}
+
+/// Copies a part of the screens. Left and top may be negative: the main
+/// screen begins at 0, others lie around it.
+pub fn capture_area(left: i32, top: i32, width: i32, height: i32) -> Result<RawFrame, String> {
     let screen = ScreenDc::get()?;
-    let canvas = Canvas::new(&screen, width, height)?;
+    let mut canvas = Canvas::new(width, height)?;
     // SAFETY: both contexts are alive until the end of this function.
-    unsafe {
-        BitBlt(canvas.dc, 0, 0, width, height, screen.0, origin.x, origin.y, SRCCOPY | CAPTUREBLT)
-            .map_err(|_| CAPTURE_FAILED)?;
-        // GDI may still be drawing; the pixels are read directly below.
-        let _ = GdiFlush();
-    }
-    let size = width as usize * height as usize * BYTES_PER_PIXEL;
-    // SAFETY: a 32-bit bitmap has no row padding, so it is exactly `size`
-    // bytes, and it lives as long as `canvas`.
-    let bgra = unsafe { std::slice::from_raw_parts(canvas.pixels, size) }.to_vec();
-    Ok(RawFrame { width: width as u32, height: height as u32, bgra })
+    unsafe { BitBlt(canvas.dc(), 0, 0, width, height, screen.0, left, top, SRCCOPY | CAPTUREBLT) }
+        .map_err(|_| CAPTURE_FAILED)?;
+    Ok(RawFrame { width: width as u32, height: height as u32, bgra: canvas.pixels().to_vec() })
 }
 
 const CAPTURE_FAILED: &str = "Screen capture failed";
@@ -223,81 +218,6 @@ fn area_to_copy(hwnd: Option<isize>) -> Result<(POINT, i32, i32), String> {
                 Ok((origin, area.right - area.left, area.bottom - area.top))
             }
             None => Ok((origin, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN))),
-        }
-    }
-}
-
-/// The screen's drawing context, given back when dropped.
-struct ScreenDc(HDC);
-
-impl ScreenDc {
-    fn get() -> Result<Self, String> {
-        // SAFETY: no window means the whole screen.
-        let dc = unsafe { GetDC(HWND::default()) };
-        if dc.is_invalid() {
-            return Err("GetDC failed".into());
-        }
-        Ok(Self(dc))
-    }
-}
-
-impl Drop for ScreenDc {
-    fn drop(&mut self) {
-        // SAFETY: the context came from `GetDC` with the same window.
-        unsafe { ReleaseDC(HWND::default(), self.0) };
-    }
-}
-
-/// A bitmap in our memory with a context to draw into it.
-struct Canvas {
-    dc: HDC,
-    bitmap: HBITMAP,
-    pixels: *const u8,
-}
-
-impl Canvas {
-    fn new(screen: &ScreenDc, width: i32, height: i32) -> Result<Self, String> {
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width,
-                biHeight: -height, // negative: top row first
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        // SAFETY: the screen context is valid. `canvas` owns what was made so
-        // far, so an early return frees it.
-        unsafe {
-            let dc = CreateCompatibleDC(screen.0);
-            if dc.is_invalid() {
-                return Err(CAPTURE_FAILED.into());
-            }
-            let mut canvas = Self { dc, bitmap: HBITMAP::default(), pixels: std::ptr::null() };
-            let mut pixels = std::ptr::null_mut();
-            canvas.bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut pixels, None, 0)
-                .map_err(|_| CAPTURE_FAILED)?;
-            if pixels.is_null() || SelectObject(dc, canvas.bitmap).is_invalid() {
-                return Err(CAPTURE_FAILED.into());
-            }
-            canvas.pixels = pixels.cast::<u8>();
-            Ok(canvas)
-        }
-    }
-}
-
-impl Drop for Canvas {
-    fn drop(&mut self) {
-        // SAFETY: both were made by `new`. Deleting the context first lets go
-        // of the bitmap, which can then be deleted.
-        unsafe {
-            let _ = DeleteDC(self.dc);
-            if !self.bitmap.is_invalid() {
-                let _ = DeleteObject(self.bitmap);
-            }
         }
     }
 }

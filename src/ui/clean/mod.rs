@@ -11,6 +11,7 @@ pub mod hover_play;
 mod library;
 mod selection;
 pub(in crate::ui) mod projects;
+pub(in crate::ui) mod screenshots;
 pub(in crate::ui) use library::{open_clip_menu, render_clip_menu as show_clip_menu};
 mod settings;
 mod setup;
@@ -101,6 +102,7 @@ pub struct CleanState {
     /// "Reset settings" waiting for a yes.
     pub confirm_reset: bool,
     pub projects: projects::Projects,
+    pub screenshots: screenshots::Screenshots,
     /// Backups page of the settings.
     pub backups: settings::Backups,
     list_cache: library::ClipListCache,

@@ -28,6 +28,7 @@ pub mod recorder;
 pub mod remuxer;
 pub mod report;
 pub mod ring_buffer;
+pub mod canvas;
 pub mod screenshot;
 pub mod screen_text;
 pub mod scripted;

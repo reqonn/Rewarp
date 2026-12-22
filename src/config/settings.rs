@@ -6,7 +6,7 @@
 
 use super::paths::default_clips_folder;
 use super::{
-    AppLanguage, AutoKeep, ClipLength, ContainerFormat, EcoMode, EncoderPreference,
+    ScreenshotCard, AppLanguage, AutoKeep, ClipLength, ContainerFormat, EcoMode, EncoderPreference,
     FrameRate, Hotkey, RateControl, Resolution, SharpenLevel, UiSound, VideoCodec,
 };
 use serde::{Deserialize, Serialize};
@@ -249,6 +249,7 @@ group! {
         sound_volume: u32 = 100,
         /// Sounds the user has turned off one by one.
         sounds_off: Vec<UiSound> = Vec::new(),
+        screenshot_card: ScreenshotCard = ScreenshotCard::Picture,
         discord: bool = true,
         discord_id: String = DEFAULT_DISCORD_APP_ID.to_owned(),
     }

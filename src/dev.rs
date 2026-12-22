@@ -103,6 +103,7 @@ impl DevOverrides {
         let tab = var("REWARP_DEV_TAB").and_then(|s| match s.to_ascii_lowercase().as_str() {
             "home" => Some(NavTab::Home),
             "clips" | "library" => Some(NavTab::AllClips),
+            "screenshots" => Some(NavTab::Screenshots),
             "projects" => Some(NavTab::Projects),
             "favorites" => Some(NavTab::Favorites),
             "folders" => Some(NavTab::Folders),

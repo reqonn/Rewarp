@@ -131,7 +131,8 @@ mod tests {
     }
 
     /// Settings there never was an old key for.
-    const NEW: [&str; 8] = [
+    const NEW: [&str; 9] = [
+        "app.screenshot_card",
         "games.auto.keep", "games.auto.moments.aces", "games.auto.moments.kills", "games.auto.moments.multikills",
         "games.auto.moments.rounds", "games.auto.moments.wins", "games.auto.words", "video.own_choice",
     ];

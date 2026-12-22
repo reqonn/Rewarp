@@ -3,7 +3,7 @@
 use rewarp::config::Hotkey;
 use egui::{Ui, Vec2};
 use rewarp::config::{
-    fits_encode_budget, ClipLength, ContainerFormat, EcoMode, EncoderPreference,
+    fits_encode_budget, ClipLength, ContainerFormat, EcoMode, EncoderPreference, ScreenshotCard,
     FrameRate, RateControl, Resolution, SharpenLevel, VideoCodec, VideoQuality,
 };
 use rewarp::ui_kit::theme::{color, space};
@@ -439,6 +439,18 @@ pub(super) fn hotkeys(ui: &mut Ui, state: &mut RewarpUiState) {
     });
 }
 
+pub(super) fn screenshots(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+    card(ui, "Screenshots", |ui| {
+        row(ui, "Preview in the corner", tr_ui("Shows what you took. Never appears in a game."), |ui| {
+            let options = ScreenshotCard::ALL.map(|c| (c, c.label()));
+            if let Some(chosen) = kit::segmented(ui, "screenshot_card", &options, state.snapshot.config.app.screenshot_card) {
+                state.snapshot.config.app.screenshot_card = chosen;
+                commit(state, now);
+            }
+        });
+    });
+}
+
 /// One shortcut: what it does and the key, click to change.
 pub(super) fn hotkey_row(ui: &mut Ui, state: &mut RewarpUiState, target: Hotkey) {
     let desc = match target {
@@ -447,7 +459,7 @@ pub(super) fn hotkey_row(ui: &mut Ui, state: &mut RewarpUiState, target: Hotkey)
         Hotkey::Record => "Records until you press it again.",
         Hotkey::Bookmark => "Marks a moment to find it later.",
         Hotkey::Microphone => "Only in Rewarp, not in your game or chat.",
-        Hotkey::Screenshot => "Saves a picture of the game or screen.",
+        Hotkey::Screenshot => "Pick any part of the screen. In a game it takes the whole picture.",
         Hotkey::PushToTalk => "Until you pick a key, the microphone stays on.",
     };
     let combo = state.snapshot.config.keys[target].clone();

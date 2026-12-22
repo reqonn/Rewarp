@@ -7,7 +7,7 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use windows::core::PCWSTR;
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
 use windows::Win32::Storage::FileSystem::{
     GetFileAttributesW, SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN, FILE_FLAGS_AND_ATTRIBUTES,
@@ -15,7 +15,7 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
@@ -26,6 +26,8 @@ use windows::Win32::UI::Shell::{
 
 /// Clipboard format for a list of files.
 const CF_HDROP: u32 = 15;
+/// A bitmap without a file header.
+const CF_DIB: u32 = 8;
 
 /// Size of the `DROPFILES` header in front of the file list.
 const DROPFILES_BYTES: u32 = 20;
@@ -214,6 +216,56 @@ pub fn copy_file_to_clipboard(file_path: &str) -> bool {
     clipboard.clear() && memory.give_to_clipboard(CF_HDROP, &clipboard)
 }
 
+/// Puts a picture on the clipboard, ready to paste anywhere. `png` is the
+/// same picture as a file, which some programs like better.
+pub fn copy_picture_to_clipboard(width: u32, height: u32, bgra: &[u8], png: &[u8]) -> bool {
+    // SAFETY: a constant name. Every program that asks gets the same number.
+    let as_png = unsafe { RegisterClipboardFormatW(w!("PNG")) };
+    put_on_clipboard(&[(as_png, png), (CF_DIB, &bitmap_bytes(width, height, bgra))])
+}
+
+/// The same thing in several forms; empty ones are left out. False when none
+/// arrived.
+fn put_on_clipboard(forms: &[(u32, &[u8])]) -> bool {
+    // Made before opening, so the old content survives if memory runs out.
+    let ready: Vec<_> = forms
+        .iter()
+        .filter(|(format, bytes)| *format != 0 && !bytes.is_empty())
+        .filter_map(|(format, bytes)| Some((*format, GlobalMemory::holding(bytes)?)))
+        .collect();
+    if ready.is_empty() {
+        return false;
+    }
+    // Another program may be looking into it for a moment.
+    let Some(clipboard) = (0..10).find_map(|n| {
+        std::thread::sleep(std::time::Duration::from_millis(n * 5));
+        OpenedClipboard::open()
+    }) else {
+        return false;
+    };
+    let arrived = |(format, memory): (u32, GlobalMemory)| memory.give_to_clipboard(format, &clipboard);
+    clipboard.clear() && ready.into_iter().map(arrived).fold(false, |any, one| any | one)
+}
+
+/// A bitmap as the clipboard wants it: header, then blue, green and red from
+/// the bottom row up, each row filled to a multiple of four bytes. Without the
+/// fourth byte, which some programs would take for "see-through".
+fn bitmap_bytes(width: u32, height: u32, bgra: &[u8]) -> Vec<u8> {
+    const HEADER_BYTES: u32 = 40;
+    const PLANES_AND_BITS: u32 = 1 | (24 << 16);
+    let row = (width as usize * 3).next_multiple_of(4);
+    let size = row * height as usize;
+    let header = [HEADER_BYTES, width, height, PLANES_AND_BITS, 0, size as u32, 0, 0, 0, 0];
+    let mut out: Vec<u8> = header.into_iter().flat_map(u32::to_le_bytes).collect();
+    out.reserve_exact(size);
+    for line in bgra.chunks_exact((width as usize * 4).max(4)).rev() {
+        let begin = out.len();
+        out.extend(line.as_chunks::<4>().0.iter().flat_map(|[b, g, r, _]| [*b, *g, *r]));
+        out.resize(begin + row, 0);
+    }
+    out
+}
+
 /// A `DROPFILES` header and a list with this one file.
 fn file_drop_bytes(file_path: &str) -> Vec<u8> {
     // Offset of the list, drop point x and y, "point is outside the client
@@ -322,6 +374,15 @@ mod tests {
             .metadata()
             .expect("file")
             .file_attributes()
+    }
+
+    #[test]
+    fn a_bitmap_for_the_clipboard_is_upside_down_with_full_rows() {
+        // Two rows of one pixel.
+        let bytes = bitmap_bytes(1, 2, &[1, 2, 3, 0, 4, 5, 6, 0]);
+        assert_eq!(bytes[..4], 40_u32.to_le_bytes());
+        assert_eq!(bytes[14..16], [24, 0]);
+        assert_eq!(bytes[40..], [4, 5, 6, 0, 1, 2, 3, 0]);
     }
 
     #[test]

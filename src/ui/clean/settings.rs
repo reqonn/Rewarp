@@ -351,7 +351,10 @@ fn page_body(ui: &mut Ui, state: &mut RewarpUiState, cat: SettingsCategory, tab:
         (C::Audio, 0) => audio::sources(ui, state, now),
         (C::Audio, 1) => audio::microphone(ui, state, now),
         (C::Audio, _) => audio::sound_effects(ui, state, now),
-        (C::Hotkeys, _) => recording::hotkeys(ui, state),
+        (C::Hotkeys, _) => {
+            recording::hotkeys(ui, state);
+            recording::screenshots(ui, state, now);
+        }
         (C::Games, _) => game_profiles::profiles(ui, state, now),
         (C::Detection, _) => app::detection(ui, state, now),
         (C::Storage, 0) => {

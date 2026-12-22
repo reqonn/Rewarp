@@ -1,0 +1,260 @@
+//! The screenshot key outside a game: the screen stands still and an area, a
+//! window or everything is chosen. It is copied and saved, and a card in the
+//! corner says so. In a game the key takes the picture at once, because a
+//! window on top would interrupt it.
+
+mod card;
+mod choice;
+mod overlay;
+
+use std::mem::size_of;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::thread;
+
+use rewarp::audio::{play, Chime};
+use rewarp::i18n::tr;
+use rewarp::screenshot::{
+    capture_area, local_time_now, save_png, screenshot_file_name, unique_screenshot_path, RawFrame,
+};
+use rewarp::win_ffi::copy_picture_to_clipboard;
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT, TRUE};
+use windows::Win32::Graphics::Dwm::{
+    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+};
+use windows::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, HDC, HMONITOR, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST,
+};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetClassNameW, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
+    GetWindowLongW, IsIconic, IsWindowVisible, GWL_EXSTYLE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WS_EX_TRANSPARENT,
+};
+
+use super::core::{hold, Core, DESKTOP};
+use super::lifecycle::{catching, Claim};
+use super::screenshot::take_screenshot;
+
+/// What the screenshot key does. Returns at once.
+pub(super) fn screenshot_key(core: &Core) {
+    if in_game(core) {
+        drop(take_screenshot(core));
+        return;
+    }
+    static OPEN: AtomicBool = AtomicBool::new(false);
+    // The key again while the screen stands still.
+    let Some(claim) = Claim::take(&OPEN) else { return };
+    let shared = core.clone();
+    let spawned = thread::Builder::new().name("snip".into()).spawn(move || {
+        let made = catching(|| snip(&shared));
+        // The next one can start while the card is shown.
+        drop(claim);
+        match made {
+            Ok(Some((card, room))) => card::show(card, room),
+            Ok(None) => {}
+            Err(e) => hold(&shared).push_event(format!("Screenshot failed: {e}")),
+        }
+    });
+    if let Err(e) = spawned {
+        hold(core).push_event(format!("Screenshot failed: {e}"));
+    }
+}
+
+/// Whether the game is what the user is looking at.
+fn in_game(core: &Core) -> bool {
+    // SAFETY: both only ask.
+    let (front, state) = unsafe { (GetForegroundWindow().0 as isize, SHQueryUserNotificationState()) };
+    let c = hold(core);
+    let game = c.active_hwnd.filter(|_| c.recorded_game().is_some());
+    game == Some(front) || state.is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN)
+}
+
+fn snip(core: &Core) -> Result<Option<(card::Card, RECT)>, String> {
+    card::close();
+    let (lang, look, dir) = {
+        let c = hold(core);
+        (c.config.app.language, c.config.app.screenshot_card, Path::new(&c.config.library.folder).join("Screenshots"))
+    };
+    let all = all_screens();
+    let frozen = capture_area(all.left, all.top, all.right - all.left, all.bottom - all.top)?;
+    let mut at = POINT::default();
+    // SAFETY: the out parameter outlives the call.
+    let _ = unsafe { GetCursorPos(&mut at) };
+    let from_all = |r: &RECT| RECT { left: r.left - all.left, top: r.top - all.top, right: r.right - all.left, bottom: r.bottom - all.top };
+    let windows: Vec<RECT> = windows_in_front().iter().map(from_all).collect();
+    let screens = screens().iter().map(from_all).collect();
+    let choice = choice::Choice::new(from_all(&all), &windows, screens, POINT { x: at.x - all.left, y: at.y - all.top });
+    let words = ["Drag an area or click a window", "Whole screen", "Cancel"].map(|w| tr(lang, w).to_owned());
+    let overlay = overlay::Overlay::new(&frozen, choice, words, scale_at(at).0)?;
+    let Some(area) = overlay::ask(overlay, POINT { x: all.left, y: all.top })? else { return Ok(None) };
+
+    let picture = cut(&frozen, area);
+    drop(frozen);
+    let path = keep(&dir, &picture)?;
+    let png = std::fs::read(&path).unwrap_or_default();
+    let copied = copy_picture_to_clipboard(picture.width, picture.height, &picture.bgra, &png);
+    {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let mut c = hold(core);
+        c.last_screenshot = Some(path.clone());
+        c.push_event(format!("Screenshot saved: {name}"));
+    }
+    play(Chime::Screenshot);
+    let (scale, room) = scale_at(POINT { x: area.right - 1 + all.left, y: area.bottom - 1 + all.top });
+    Ok(card::Card::new(look, picture, path, copied, lang, scale)?.map(|card| (card, room)))
+}
+
+fn keep(dir: &Path, picture: &RawFrame) -> Result<PathBuf, String> {
+    let path = unique_screenshot_path(dir, &screenshot_file_name(DESKTOP, local_time_now()));
+    let RawFrame { width, height, bgra } = picture;
+    save_png(&path, RawFrame { width: *width, height: *height, bgra: bgra.clone() })?;
+    Ok(path)
+}
+
+/// The part of a picture. `area` lies within it.
+fn cut(frame: &RawFrame, area: RECT) -> RawFrame {
+    let [left, top, right, bottom] = [area.left, area.top, area.right, area.bottom].map(|n| n as usize);
+    let wide = frame.width as usize;
+    let bgra = (top..bottom).flat_map(|y| &frame.bgra[(y * wide + left) * 4..(y * wide + right) * 4]).copied().collect();
+    RawFrame { width: (right - left) as u32, height: (bottom - top) as u32, bgra }
+}
+
+fn all_screens() -> RECT {
+    // SAFETY: these only ask.
+    let [left, top, width, height] =
+        [SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN].map(|what| unsafe { GetSystemMetrics(what) });
+    RECT { left, top, right: left + width, bottom: top + height }
+}
+
+fn screens() -> Vec<RECT> {
+    unsafe extern "system" fn add(_: HMONITOR, _: HDC, area: *mut RECT, list: LPARAM) -> BOOL {
+        // SAFETY: Windows gives a valid area, and `list` is the one below.
+        unsafe { (*(list.0 as *mut Vec<RECT>)).push(*area) };
+        TRUE
+    }
+    let mut list = Vec::new();
+    // SAFETY: the list outlives the call, which is over when it returns.
+    let _ = unsafe { EnumDisplayMonitors(HDC::default(), None, Some(add), LPARAM(&raw mut list as isize)) };
+    list
+}
+
+/// How much larger things are on the screen with this point (1 is 100 %), and
+/// the room beside its taskbar.
+fn scale_at(at: POINT) -> (f32, RECT) {
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let (mut dpi, mut same) = (96, 96);
+    // SAFETY: the out parameters outlive the calls; there is always a nearest
+    // screen.
+    unsafe {
+        let screen = MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST);
+        let _ = GetMonitorInfoW(screen, &mut info);
+        let _ = GetDpiForMonitor(screen, MDT_EFFECTIVE_DPI, &mut dpi, &mut same);
+    }
+    (dpi as f32 / 96.0, info.rcWork)
+}
+
+/// The windows one can see, from front to back.
+fn windows_in_front() -> Vec<RECT> {
+    unsafe extern "system" fn add(hwnd: HWND, list: LPARAM) -> BOOL {
+        if let Some(area) = seen(hwnd) {
+            // SAFETY: `list` is the one below.
+            unsafe { (*(list.0 as *mut Vec<RECT>)).push(area) };
+        }
+        TRUE
+    }
+    let mut list = Vec::new();
+    // SAFETY: the list outlives the call, which is over when it returns.
+    let _ = unsafe { EnumWindows(Some(add), LPARAM(&raw mut list as isize)) };
+    list
+}
+
+fn seen(hwnd: HWND) -> Option<RECT> {
+    let (mut hidden, mut area, mut class) = (0_u32, RECT::default(), [0_u16; 32]);
+    // SAFETY: these accept any window, and the out parameters are as large as
+    // told and outlive the calls.
+    unsafe {
+        let through = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0 != 0;
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() || through {
+            return None;
+        }
+        // Apps of the Store that sleep, and windows on another desktop.
+        let _ = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&raw mut hidden).cast(), size_of::<u32>() as u32);
+        // Without the invisible border for resizing.
+        DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, (&raw mut area).cast(), size_of::<RECT>() as u32).ok()?;
+        let len = GetClassNameW(hwnd, &mut class) as usize;
+        // The desktop itself: a click there means the whole screen.
+        let desktop = ["Progman", "WorkerW"].contains(&String::from_utf16_lossy(&class[..len]).as_str());
+        let large_enough = area.right - area.left >= 16 && area.bottom - area.top >= 16;
+        (hidden == 0 && !desktop && large_enough).then_some(area)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rewarp::config::{AppLanguage, ScreenshotCard};
+
+    #[test]
+    fn the_marked_part_is_cut_out() {
+        let bgra: Vec<u8> = (0..4 * 3).flat_map(|n| [n, 0, 0, 0]).collect();
+        let frame = RawFrame { width: 4, height: 3, bgra };
+        let part = cut(&frame, RECT { left: 1, top: 1, right: 3, bottom: 3 });
+        assert_eq!((part.width, part.height), (2, 2));
+        assert_eq!(part.bgra.iter().step_by(4).copied().collect::<Vec<_>>(), [5, 6, 9, 10]);
+    }
+
+    /// Dev aid: `REWARP_PICTURE=<png> REWARP_DUMP_DIR=<dir>` saves how the
+    /// frozen screen and the card look on it.
+    #[test]
+    #[ignore = "needs REWARP_PICTURE and REWARP_DUMP_DIR"]
+    fn looks() {
+        let dir = PathBuf::from(std::env::var("REWARP_DUMP_DIR").unwrap());
+        let mut image = image::open(std::env::var("REWARP_PICTURE").unwrap()).unwrap().into_rgba8();
+        image.pixels_mut().for_each(|p| p.0.swap(0, 2));
+        let (w, h) = image.dimensions();
+        let frame = RawFrame { width: w, height: h, bgra: image.into_raw() };
+        let whole = RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 };
+        let words = ["Drag an area or click a window", "Whole screen", "Cancel"].map(str::to_owned);
+        let window = RECT { left: 200, top: 150, right: 900, bottom: 600 };
+        for (name, scale, draw) in [("window", 1.0, false), ("area", 1.0, true), ("large", 1.5, false)] {
+            let mut choice = choice::Choice::new(whole, &[window], vec![whole], POINT { x: 500, y: 300 });
+            if draw {
+                choice.press(POINT { x: 300, y: 200 });
+                choice.point(POINT { x: 1000, y: 640 });
+            }
+            let mut overlay = overlay::Overlay::new(&frame, choice, words.clone(), scale).unwrap();
+            let start = std::time::Instant::now();
+            overlay.compose(whole);
+            println!("{name}: {:?}", start.elapsed());
+            let bgra = overlay.picture().to_vec();
+            save_png(&dir.join(format!("snip_{name}.png")), RawFrame { width: w, height: h, bgra }).unwrap();
+        }
+        for (look, scale) in [(ScreenshotCard::Picture, 1.0), (ScreenshotCard::Minimal, 1.0), (ScreenshotCard::Picture, 1.5)] {
+            let part = cut(&frame, whole);
+            let mut card = card::Card::new(look, part, PathBuf::new(), true, AppLanguage::English, scale).unwrap().unwrap();
+            save_png(&dir.join(format!("card_{look:?}_{scale}.png")), card.picture()).unwrap();
+        }
+    }
+
+    #[test]
+    fn it_is_saved_beside_the_others() {
+        let core = super::super::testing::TestCore::new();
+        let dir = core.clips_folder().join("Screenshots");
+        let picture = RawFrame { width: 1, height: 1, bgra: vec![9; 4] };
+        let (one, two) = (keep(&dir, &picture).unwrap(), keep(&dir, &picture).unwrap());
+        assert!(one != two && one.exists() && two.exists());
+    }
+
+    #[test]
+    fn screens_and_windows_are_found() {
+        let all = all_screens();
+        for screen in screens() {
+            assert_eq!(choice::overlap(screen, all), Some(screen));
+        }
+        assert!(windows_in_front().iter().all(|w| w.right > w.left && w.bottom > w.top));
+        assert!(scale_at(POINT::default()).0 >= 1.0);
+    }
+}

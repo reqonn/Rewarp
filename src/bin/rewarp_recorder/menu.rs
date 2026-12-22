@@ -18,7 +18,8 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::{Shell_NotifyIconGetRect, NOTIFYICONIDENTIFIER};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, SetForegroundWindow, SetMenuInfo, TrackPopupMenu, MENUINFO,
-    MF_DISABLED, MF_OWNERDRAW, MIM_BACKGROUND, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
+    MF_DISABLED, MF_OWNERDRAW, MIM_BACKGROUND, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTALIGN,
+    TRACK_POPUP_MENU_FLAGS,
 };
 
 use super::*;
@@ -31,10 +32,23 @@ pub(super) enum Action {
     Replay,
     Folder,
     Quit,
+    // Of the card after a screenshot.
+    OpenShot,
+    ShowShot,
+    DeleteShot,
 }
 
-const ACTIONS: [Action; 6] =
-    [Action::Open, Action::SaveClip, Action::Record, Action::Replay, Action::Folder, Action::Quit];
+const ACTIONS: [Action; 9] = [
+    Action::Open,
+    Action::SaveClip,
+    Action::Record,
+    Action::Replay,
+    Action::Folder,
+    Action::Quit,
+    Action::OpenShot,
+    Action::ShowShot,
+    Action::DeleteShot,
+];
 
 /// Sign in Windows' icon font.
 #[derive(Clone, Copy)]
@@ -125,14 +139,40 @@ thread_local! {
 
 /// Opens the menu at the pointer and waits for a choice.
 pub(super) unsafe fn show(owner: HWND, status: &Status) -> Option<Action> {
-    use_dark_menus();
     // Where the click was: the pointer may be elsewhere by now.
     let place = GetMessagePos();
     let at = POINT { x: i32::from(place as i16), y: i32::from((place >> 16) as i16) };
     let at = icon_place(owner).map_or(at, |icon| at_icon(at, icon));
+    pop_up(owner, status.rows(), at, TPM_LEFTALIGN, 228.0)
+}
+
+/// What can be done with a screenshot. The lower right corner is at `at`.
+///
+/// # Safety
+/// `owner` must belong to this thread and pass WM_MEASUREITEM and WM_DRAWITEM
+/// on to [`measure`] and [`draw`].
+pub(super) unsafe fn show_for_shot(owner: HWND, language: rewarp::config::AppLanguage, at: POINT) -> Option<Action> {
+    let rows = [
+        (Action::OpenShot, '\u{E8A7}', "Open"),
+        (Action::ShowShot, '\u{E8B7}', "Show in folder"),
+        (Action::DeleteShot, '\u{E74D}', "Delete"),
+    ];
+    let rows = rows.map(|(action, sign, text)| Row::Item {
+        action,
+        sign: Sign::Font(sign),
+        text: rewarp::i18n::tr(language, text).to_owned(),
+        key: String::new(),
+        enabled: true,
+        switch: None,
+    });
+    pop_up(owner, rows.into(), at, TPM_RIGHTALIGN, 170.0)
+}
+
+unsafe fn pop_up(owner: HWND, rows: Vec<Row>, at: POINT, side: TRACK_POPUP_MENU_FLAGS, narrowest: f32) -> Option<Action> {
+    use_dark_menus();
     let (mut dpi, mut dpi_y) = (96, 96);
     let _ = GetDpiForMonitor(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST), MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
-    let look = Look::new(status.rows(), dpi as f32 / 96.0);
+    let look = Look::new(rows, dpi as f32 / 96.0, narrowest);
 
     let menu = CreatePopupMenu().ok()?;
     let back = CreateSolidBrush(gdi(color::MENU));
@@ -153,7 +193,7 @@ pub(super) unsafe fn show(owner: HWND, status: &Status) -> Option<Action> {
     OPEN.set(Some(look));
     // Without this the menu stays open when clicking elsewhere.
     let _ = SetForegroundWindow(owner);
-    let chosen = TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD, at.x, at.y, 0, owner, None);
+    let chosen = TrackPopupMenu(menu, side | TPM_BOTTOMALIGN | TPM_RETURNCMD, at.x, at.y, 0, owner, None);
     OPEN.set(None);
     let _ = DestroyMenu(menu);
     let _ = DeleteObject(back);
@@ -254,7 +294,7 @@ struct Look {
 }
 
 impl Look {
-    unsafe fn new(rows: Vec<Row>, scale: f32) -> Self {
+    unsafe fn new(rows: Vec<Row>, scale: f32, narrowest: f32) -> Self {
         let font = |name: &str, size: f32, weight: i32| {
             let name = to_wide_null(name);
             CreateFontW(
@@ -286,7 +326,7 @@ impl Look {
         let dc = CreateCompatibleDC(None);
         let widest = look.rows.iter().map(|r| look.needed(dc, r)).max().unwrap_or(0);
         let _ = DeleteDC(dc);
-        look.width = widest.clamp(look.px(228.0), look.px(360.0));
+        look.width = widest.clamp(look.px(narrowest), look.px(360.0));
         look
     }
 
@@ -513,7 +553,7 @@ mod tests {
         let mut sheet = image::RgbaImage::from_pixel(1500, 720, image::Rgba([60, 60, 64, 255]));
         for (i, m) in menus.iter().enumerate() {
             unsafe {
-                let look = Look::new(m.rows(), 1.5);
+                let look = Look::new(m.rows(), 1.5, 228.0);
                 let (x, mut y) = (30 + i as i64 * 480, 30);
                 for row in 0..look.rows.len() {
                     let mut p = look.paint(row, look.width, look.height(row), row == 2).unwrap();

@@ -47,6 +47,10 @@ pub(in crate::ui) fn render_shell(
             s.visuals.widgets.active.bg_fill = egui::Color32::from_rgb(128, 128, 136);
         });
     }
+    if state.browsing.page != NavTab::Screenshots {
+        // Its pictures take memory.
+        state.clean.screenshots = Default::default();
+    }
     // Old tabs map onto the library with a view.
     match state.browsing.page {
         NavTab::Favorites => {
@@ -95,6 +99,7 @@ pub(in crate::ui) fn render_shell(
             match state.browsing.page {
                 NavTab::Home => super::home::render(&mut c, state, now_secs),
                 NavTab::Projects => super::projects::render(&mut c, state),
+                NavTab::Screenshots => super::screenshots::render(&mut c, state, now_secs),
                 NavTab::Settings => super::settings::render(&mut c, state, now_secs),
                 _ => library::render_page(&mut c, state, now_secs),
             }
@@ -150,6 +155,9 @@ fn render_rail(ctx: &egui::Context, state: &mut RewarpUiState) {
             if widgets::rail_button(ui, icons::PROJECTS, "Projects", tab == NavTab::Projects).clicked() {
                 state.clean.projects.forget();
                 state.navigate(NavTab::Projects);
+            }
+            if widgets::rail_button(ui, icons::SCREENSHOTS, "Screenshots", tab == NavTab::Screenshots).clicked() {
+                state.navigate(NavTab::Screenshots);
             }
             if widgets::rail_button(ui, icons::FAVORITE, "Favorites", on_lib && view == LibraryView::Favorites).clicked() {
                 open(state, LibraryView::Favorites);

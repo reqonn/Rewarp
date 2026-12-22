@@ -57,6 +57,15 @@ choices! {
 }
 
 choices! {
+    /// What appears in the corner after a screenshot.
+    ScreenshotCard {
+        Picture = "Picture",
+        Minimal = "Minimal",
+        Off = "Off",
+    }
+}
+
+choices! {
     /// The languages the app is translated into, each in its own words, so
     /// that someone who cannot read the current one finds theirs.
     AppLanguage {

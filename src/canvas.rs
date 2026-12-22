@@ -1,0 +1,241 @@
+//! A picture in our memory that GDI can draw into and copy from.
+
+use windows::Win32::Foundation::{COLORREF, HWND, RECT};
+use windows::Win32::Graphics::Gdi::{
+    BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW,
+    GdiFlush, GetDC, ReleaseDC, SelectObject, SetBkMode, SetTextColor, 
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DEFAULT_CHARSET, DIB_RGB_COLORS, DRAW_TEXT_FORMAT,
+    DT_CALCRECT, HBITMAP, HDC, HFONT, SRCCOPY, TRANSPARENT,
+};
+use windows::core::{w, PCWSTR};
+
+/// The screen's drawing context, given back when dropped.
+pub struct ScreenDc(pub HDC);
+
+impl ScreenDc {
+    pub fn get() -> Result<Self, String> {
+        // SAFETY: no window means the whole screen.
+        let dc = unsafe { GetDC(HWND::default()) };
+        if dc.is_invalid() {
+            return Err("GetDC failed".into());
+        }
+        Ok(Self(dc))
+    }
+}
+
+impl Drop for ScreenDc {
+    fn drop(&mut self) {
+        // SAFETY: the context came from `GetDC` with the same window.
+        unsafe { ReleaseDC(HWND::default(), self.0) };
+    }
+}
+
+/// Smooth letters that keep their shape. Missing in the crate.
+const CLEARTYPE_NATURAL_QUALITY: u32 = 6;
+
+/// Colours are red, green, blue.
+pub type Rgb = [u8; 3];
+
+pub struct Canvas {
+    dc: HDC,
+    bitmap: HBITMAP,
+    pixels: *mut u8,
+    width: i32,
+    height: i32,
+}
+
+impl Canvas {
+    pub fn new(width: i32, height: i32) -> Result<Self, String> {
+        const FAILED: &str = "No memory for a picture";
+        if width <= 0 || height <= 0 {
+            return Err(FAILED.into());
+        }
+        let screen = ScreenDc::get()?;
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height, // negative: top row first
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // SAFETY: the screen context is valid. `canvas` owns what was made so
+        // far, so an early return frees it.
+        unsafe {
+            let dc = CreateCompatibleDC(screen.0);
+            if dc.is_invalid() {
+                return Err(FAILED.into());
+            }
+            let mut canvas = Self { dc, bitmap: HBITMAP::default(), pixels: std::ptr::null_mut(), width, height };
+            let mut pixels = std::ptr::null_mut();
+            canvas.bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut pixels, None, 0).map_err(|_| FAILED)?;
+            if pixels.is_null() || SelectObject(dc, canvas.bitmap).is_invalid() {
+                return Err(FAILED.into());
+            }
+            canvas.pixels = pixels.cast::<u8>();
+            Ok(canvas)
+        }
+    }
+
+    /// For copying into it with GDI.
+    pub fn dc(&self) -> HDC {
+        self.dc
+    }
+
+    pub fn whole(&self) -> RECT {
+        RECT { left: 0, top: 0, right: self.width, bottom: self.height }
+    }
+
+    /// The pixels: blue, green, red, unused; rows without padding.
+    pub fn pixels(&mut self) -> &mut [u8] {
+        // SAFETY: a 32-bit bitmap has no row padding, so it is exactly this
+        // long, and it lives as long as `self`. GDI is done with it after the
+        // flush, and cannot draw while the borrow lasts.
+        unsafe {
+            let _ = GdiFlush();
+            std::slice::from_raw_parts_mut(self.pixels, self.width as usize * self.height as usize * 4)
+        }
+    }
+
+    /// Copies `area` from the same place in `from`.
+    pub fn copy(&self, from: &Self, area: RECT) {
+        let (w, h) = (area.right - area.left, area.bottom - area.top);
+        // SAFETY: both contexts live; GDI keeps to the edges by itself.
+        let _ = unsafe { BitBlt(self.dc, area.left, area.top, w, h, from.dc, area.left, area.top, SRCCOPY) };
+    }
+
+    /// Fills `area` with soft round corners.
+    pub fn fill(&mut self, area: RECT, radius: f32, [r, g, b]: Rgb, opacity: f32) {
+        let (width, height) = (self.width, self.height);
+        let half = ((area.right - area.left) as f32 / 2.0, (area.bottom - area.top) as f32 / 2.0);
+        let middle = (area.left as f32 + half.0, area.top as f32 + half.1);
+        let pixels = self.pixels();
+        for y in area.top.max(0)..area.bottom.min(height) {
+            for x in area.left.max(0)..area.right.min(width) {
+                // How far outside the round shape the middle of the pixel is.
+                let dx = ((x as f32 + 0.5 - middle.0).abs() - half.0 + radius).max(0.0);
+                let dy = ((y as f32 + 0.5 - middle.1).abs() - half.1 + radius).max(0.0);
+                let covered = if radius > 0.0 { (radius + 0.5 - dx.hypot(dy)).clamp(0.0, 1.0) } else { 1.0 };
+                let much = covered * opacity;
+                let at = (y as usize * width as usize + x as usize) * 4;
+                for (old, new) in pixels[at..at + 3].iter_mut().zip([b, g, r]) {
+                    *old = (f32::from(*old) * (1.0 - much) + f32::from(new) * much).round() as u8;
+                }
+            }
+        }
+    }
+
+    /// Writes `words` into `area`.
+    pub fn write(&self, words: &str, font: &Font, area: RECT, how: DRAW_TEXT_FORMAT, [r, g, b]: Rgb) {
+        let mut words: Vec<u16> = words.encode_utf16().collect();
+        let mut area = area;
+        // SAFETY: context and font live, and the text and area outlive the call.
+        unsafe {
+            let before = SelectObject(self.dc, font.0);
+            SetBkMode(self.dc, TRANSPARENT);
+            SetTextColor(self.dc, COLORREF(u32::from_le_bytes([r, g, b, 0])));
+            DrawTextW(self.dc, &mut words, &mut area, how);
+            SelectObject(self.dc, before);
+        }
+    }
+
+    /// Width and height of a line.
+    pub fn measure(&self, words: &str, font: &Font) -> (i32, i32) {
+        let mut words: Vec<u16> = words.encode_utf16().collect();
+        let mut area = RECT::default();
+        // SAFETY: as in `write`.
+        unsafe {
+            let before = SelectObject(self.dc, font.0);
+            DrawTextW(self.dc, &mut words, &mut area, DT_CALCRECT);
+            SelectObject(self.dc, before);
+        }
+        (area.right, area.bottom)
+    }
+}
+
+impl Drop for Canvas {
+    fn drop(&mut self) {
+        // SAFETY: both were made by `new`. Deleting the context first lets go
+        // of the bitmap, which can then be deleted.
+        unsafe {
+            let _ = DeleteDC(self.dc);
+            if !self.bitmap.is_invalid() {
+                let _ = DeleteObject(self.bitmap);
+            }
+        }
+    }
+}
+
+/// A font of Windows. `new` is half bold.
+pub struct Font(HFONT);
+
+impl Font {
+    pub fn new(pixels: i32) -> Self {
+        Self::named(w!("Segoe UI"), 600, pixels)
+    }
+
+    pub fn thin(pixels: i32) -> Self {
+        Self::named(w!("Segoe UI"), 400, pixels)
+    }
+
+    /// The signs that come with Windows.
+    pub fn signs(pixels: i32) -> Self {
+        Self::named(w!("Segoe MDL2 Assets"), 400, pixels)
+    }
+
+    fn named(name: PCWSTR, weight: i32, pixels: i32) -> Self {
+        // SAFETY: only numbers and a constant name.
+        Self(unsafe {
+            CreateFontW(-pixels, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET.0.into(), 0, 0, CLEARTYPE_NATURAL_QUALITY, 0, name)
+        })
+    }
+}
+
+impl Drop for Font {
+    fn drop(&mut self) {
+        // SAFETY: ours, and selected into nothing any more.
+        unsafe {
+            let _ = DeleteObject(self.0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_corners_stay_free() {
+        let mut canvas = Canvas::new(20, 10).unwrap();
+        let whole = canvas.whole();
+        canvas.fill(whole, 5.0, [10, 20, 30], 1.0);
+        let pixel = |c: &mut Canvas, x: usize, y: usize| c.pixels()[(y * 20 + x) * 4..][..3].to_vec();
+        assert_eq!(pixel(&mut canvas, 0, 0), [0, 0, 0]);
+        assert_eq!(pixel(&mut canvas, 10, 5), [30, 20, 10]);
+        // Over the edge is fine.
+        canvas.fill(RECT { left: -5, top: -5, right: 50, bottom: 50 }, 0.0, [255; 3], 0.5);
+        assert_eq!(pixel(&mut canvas, 0, 0), [128; 3]);
+        assert!(Canvas::new(0, 5).is_err());
+    }
+
+    #[test]
+    fn copies_and_words_arrive() {
+        let mut from = Canvas::new(60, 30).unwrap();
+        let whole = from.whole();
+        from.fill(whole, 0.0, [1, 2, 3], 1.0);
+        let mut to = Canvas::new(60, 30).unwrap();
+        to.copy(&from, RECT { left: 0, top: 0, right: 30, bottom: 30 });
+        assert_eq!(to.pixels()[..3], [3, 2, 1]);
+        assert_eq!(to.pixels()[59 * 4..][..3], [0, 0, 0]);
+
+        let font = Font::new(16);
+        let (w, h) = to.measure("Hello", &font);
+        assert!(w > 20 && h >= 16);
+        to.write("Hello", &font, whole, DRAW_TEXT_FORMAT(0), [255; 3]);
+        assert!(to.pixels().iter().any(|b| *b > 200));
+    }
+}

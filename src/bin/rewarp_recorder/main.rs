@@ -20,6 +20,7 @@ mod requests;
 mod saving;
 mod screen_words;
 mod screenshot;
+mod snip;
 #[cfg(test)]
 mod testing;
 mod tray;

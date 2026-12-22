@@ -189,7 +189,7 @@ fn run(action: Hotkey, core: &'static Arc<Mutex<DaemonCore>>, at: i64) {
         }
         Hotkey::Record => drop(toggle_recording(core)),
         // Runs on its own worker; the result lands in recent_events.
-        Hotkey::Screenshot => drop(take_screenshot(core)),
+        Hotkey::Screenshot => snip::screenshot_key(core),
         Hotkey::Replay => {
             with_core(&|g| g.set_replay(!g.config.replay.on));
             play(Chime::Clip);

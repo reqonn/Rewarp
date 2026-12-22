@@ -1,0 +1,424 @@
+//! The frozen screen on which an area or a window is marked. A bare window of
+//! Windows, so it is there at once and needs next to nothing.
+
+use std::cell::RefCell;
+
+use rewarp::canvas::{Canvas, Font};
+use rewarp::screenshot::RawFrame;
+use windows::core::w;
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, BitBlt, EndPaint, InvalidateRect, DT_CENTER, DT_NOCLIP, DT_NOPREFIX, DT_SINGLELINE,
+    DT_VCENTER, PAINTSTRUCT, SRCCOPY,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, ReleaseCapture, SetCapture, VK_ESCAPE, VK_RETURN,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
+    GetMessageW, LoadCursorW, PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer,
+    SetWindowDisplayAffinity, ShowWindow, IDC_CROSS, MSG, SW_SHOW, SW_SHOWNOACTIVATE, WA_INACTIVE,
+    WDA_EXCLUDEFROMCAPTURE, WM_ACTIVATE, WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+};
+
+use super::choice::{overlap, Choice};
+
+const DIMMED: f32 = 0.45;
+const FRAME: [u8; 3] = [214, 214, 219];
+const PILL: [u8; 3] = [30, 30, 33];
+const BUTTON: [u8; 3] = [48, 48, 53];
+const HOVER: [u8; 3] = [72, 72, 79];
+const TEXT: [u8; 3] = [236, 236, 239];
+
+/// Everything that is painted.
+pub(super) struct Overlay {
+    bright: Canvas,
+    dim: Canvas,
+    /// Put together here first, so nothing flickers.
+    ready: Canvas,
+    font: Font,
+    /// The hint and the two buttons beside it.
+    words: [String; 3],
+    /// Of the screen, for the sizes: 1 is 100 %.
+    scale: f32,
+    choice: Choice,
+    result: Option<RECT>,
+}
+
+impl Overlay {
+    pub(super) fn new(frozen: &RawFrame, choice: Choice, words: [String; 3], scale: f32) -> Result<Self, String> {
+        let (width, height) = (frozen.width as i32, frozen.height as i32);
+        let (mut bright, mut dim) = (Canvas::new(width, height)?, Canvas::new(width, height)?);
+        bright.pixels().copy_from_slice(&frozen.bgra);
+        for (to, from) in dim.pixels().iter_mut().zip(&frozen.bgra) {
+            *to = (f32::from(*from) * DIMMED) as u8;
+        }
+        let font = Font::new((14.0 * scale).round() as i32);
+        let overlay = Self { bright, dim, ready: Canvas::new(width, height)?, font, words, scale, choice, result: None };
+        Ok(overlay)
+    }
+
+    fn px(&self, points: f32) -> i32 {
+        (points * self.scale).round() as i32
+    }
+
+    /// Where something other than the dim picture is, with the size beside it.
+    fn touched(&self) -> Option<RECT> {
+        let around = self.px(48.0);
+        let wide = self.px(140.0);
+        self.choice.marked().map(|m| RECT {
+            // At the right edge the size moves to the left.
+            left: m.left.min(self.ready.whole().right - wide) - 4,
+            top: m.top - around,
+            right: m.right.max(m.left + wide) + 4,
+            bottom: m.bottom + around,
+        })
+    }
+
+    /// Puts the picture together within `area`.
+    pub(super) fn compose(&mut self, area: RECT) {
+        self.ready.copy(&self.dim, area);
+        if let Some(marked) = self.choice.marked() {
+            if let Some(both) = overlap(marked, area) {
+                self.ready.copy(&self.bright, both);
+            }
+            self.frame(marked);
+            self.size(marked);
+        }
+        if !self.choice.is_drawing() {
+            self.bar();
+        }
+    }
+
+    fn frame(&mut self, m: RECT) {
+        let thick = self.px(2.0).max(1);
+        for side in [
+            RECT { bottom: m.top + thick, ..m },
+            RECT { top: m.bottom - thick, ..m },
+            RECT { right: m.left + thick, ..m },
+            RECT { left: m.right - thick, ..m },
+        ] {
+            self.ready.fill(side, 0.0, FRAME, 1.0);
+        }
+    }
+
+    /// "640 × 360" below the marked area, or inside it at the edge.
+    fn size(&mut self, m: RECT) {
+        let words = format!("{} × {}", m.right - m.left, m.bottom - m.top);
+        let whole = self.ready.whole();
+        let (width, height) = self.pill_size(&words);
+        let gap = self.px(8.0);
+        let left = m.left.min(whole.right - width - gap).max(0);
+        let top = if m.bottom + gap + height <= whole.bottom { m.bottom + gap } else { m.bottom - gap - height };
+        let left = if top < m.bottom { left + gap } else { left };
+        self.pill(&words, RECT { left, top, right: left + width, bottom: top + height });
+    }
+
+    /// Where the bar at the top of the screen is: the hint, then the buttons.
+    fn bar_places(&self) -> [RECT; 3] {
+        let widths = [0, 1, 2].map(|n| self.pill_size(&self.words[n]).0);
+        let height = self.pill_size(&self.words[0]).1;
+        let gap = self.px(6.0);
+        let screen = self.choice.screen();
+        let mut left = (screen.left + screen.right - widths.iter().sum::<i32>() - gap) / 2;
+        let top = screen.top + self.px(24.0);
+        [0, 1, 2].map(|n| {
+            let place = RECT { left, top, right: left + widths[n], bottom: top + height };
+            left = place.right + if n == 1 { gap } else { 0 };
+            place
+        })
+    }
+
+    /// The button under the pointer: 1 is the whole screen, 2 is cancel.
+    fn button(&self) -> Option<usize> {
+        let places = self.bar_places();
+        (1..3).find(|n| !self.choice.is_drawing() && self.choice.is_over(&places[*n]))
+    }
+
+    fn bar(&mut self) {
+        let places = self.bar_places();
+        let edge = self.px(6.0);
+        let round = RECT { left: places[0].left - edge, top: places[0].top - edge, right: places[2].right + edge, bottom: places[2].bottom + edge };
+        self.ready.copy(&self.dim, round);
+        self.ready.fill(round, 10.0 * self.scale, PILL, 0.97);
+        let words = self.words.clone();
+        let over = self.button();
+        for (n, place) in places.into_iter().enumerate() {
+            if n > 0 {
+                self.ready.fill(place, 6.0 * self.scale, if over == Some(n) { HOVER } else { BUTTON }, 1.0);
+            }
+            self.write(&words[n], place);
+        }
+    }
+
+    fn pill_size(&self, words: &str) -> (i32, i32) {
+        let (width, height) = self.ready.measure(words, &self.font);
+        (width + self.px(24.0), height + self.px(12.0))
+    }
+
+    fn pill(&mut self, words: &str, area: RECT) {
+        self.ready.fill(area, 8.0 * self.scale, PILL, 0.94);
+        self.write(words, area);
+    }
+
+    fn write(&self, words: &str, area: RECT) {
+        self.ready.write(words, &self.font, area, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP, TEXT);
+    }
+
+    #[cfg(test)]
+    pub(super) fn picture(&mut self) -> &[u8] {
+        self.ready.pixels()
+    }
+}
+
+thread_local! {
+    static OPEN: RefCell<Option<Overlay>> = const { RefCell::new(None) };
+}
+
+/// Shows the frozen screen at `origin` and waits for a choice. `None` when it
+/// was called off.
+pub(super) fn ask(overlay: Overlay, origin: POINT) -> Result<Option<RECT>, String> {
+    let size = overlay.ready.whole();
+    OPEN.set(Some(overlay));
+    let shown = show(origin, size);
+    let overlay = OPEN.take();
+    shown.map_err(|e| format!("The snipping window: {e}"))?;
+    Ok(overlay.and_then(|o| o.result))
+}
+
+fn show(origin: POINT, size: RECT) -> windows::core::Result<()> {
+    let class = w!("RewarpSnip");
+    // SAFETY: the strings are constant, the window procedure lives as long as
+    // the program, and the window is made, used and ended on this thread.
+    unsafe {
+        let instance = HINSTANCE::from(GetModuleHandleW(None)?);
+        let description = WNDCLASSW {
+            lpfnWndProc: Some(on_message),
+            hInstance: instance,
+            hCursor: LoadCursorW(None, IDC_CROSS)?,
+            lpszClassName: class,
+            ..Default::default()
+        };
+        // Fails if the class is there already, which is fine.
+        RegisterClassW(&description);
+        let style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+        let hwnd = CreateWindowExW(style, class, w!("Rewarp"), WS_POPUP, origin.x, origin.y, size.right, size.bottom, None, None, instance, None)?;
+        // A clip that is running must not show the frozen screen.
+        let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        // Tests keep away from what the user is doing.
+        let _ = ShowWindow(hwnd, if cfg!(test) { SW_SHOWNOACTIVATE } else { SW_SHOW });
+        if !cfg!(test) {
+            let _ = SetForegroundWindow(hwnd);
+        }
+        SetTimer(hwnd, 1, 30, None);
+        let mut message = MSG::default();
+        while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            DispatchMessageW(&message);
+        }
+        let _ = DestroyWindow(hwnd);
+    }
+    Ok(())
+}
+
+/// Ends the loop in [`show`].
+fn done() {
+    // SAFETY: takes a number only.
+    unsafe { PostQuitMessage(0) };
+}
+
+fn pointer(lparam: LPARAM) -> POINT {
+    POINT { x: i32::from(lparam.0 as i16), y: i32::from((lparam.0 >> 16) as i16) }
+}
+
+/// Changes the choice and has painted anew what looks different.
+fn change(hwnd: HWND, how: impl FnOnce(&mut Overlay)) {
+    OPEN.with_borrow_mut(|open| {
+        let Some(overlay) = open else { return };
+        let (was, drew) = (overlay.touched(), overlay.choice.is_drawing());
+        let (screen, button) = (overlay.choice.screen(), overlay.button());
+        how(overlay);
+        let now = overlay.touched();
+        // The bar comes, goes, changes, or moves to another screen.
+        let all = drew != overlay.choice.is_drawing() || screen != overlay.choice.screen() || button != overlay.button();
+        let areas = if all { [Some(overlay.ready.whole()), None] } else if was == now { [None; 2] } else { [was, now] };
+        for area in areas.iter().flatten() {
+            // SAFETY: only marks the area; the painting comes later.
+            let _ = unsafe { InvalidateRect(hwnd, Some(area), false) };
+        }
+    });
+}
+
+fn choose(area: Option<RECT>) {
+    if area.is_some() {
+        OPEN.with_borrow_mut(|open| {
+            if let Some(overlay) = open {
+                overlay.result = area;
+            }
+        });
+        done();
+    }
+}
+
+fn whole_screen() {
+    choose(OPEN.with_borrow(|open| open.as_ref().map(|o| o.choice.screen())));
+}
+
+fn press(hwnd: HWND, lparam: LPARAM) {
+    // SAFETY: the window belongs to this thread.
+    unsafe { SetCapture(hwnd) };
+    change(hwnd, |o| o.choice.press(pointer(lparam)));
+}
+
+fn paint(hwnd: HWND) {
+    let mut job = PAINTSTRUCT::default();
+    // SAFETY: called for WM_PAINT; begin and end belong together.
+    let dc = unsafe { BeginPaint(hwnd, &mut job) };
+    OPEN.with_borrow_mut(|open| {
+        let Some(overlay) = open else { return };
+        let a = job.rcPaint;
+        overlay.compose(a);
+        // SAFETY: both contexts are valid until the end of this function.
+        let _ = unsafe { BitBlt(dc, a.left, a.top, a.right - a.left, a.bottom - a.top, overlay.ready.dc(), a.left, a.top, SRCCOPY) };
+    });
+    // SAFETY: as above.
+    let _ = unsafe { EndPaint(hwnd, &job) };
+}
+
+unsafe extern "system" fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match message {
+        WM_PAINT => paint(hwnd),
+        WM_ERASEBKGND => return LRESULT(1),
+        WM_MOUSEMOVE => change(hwnd, |o| o.choice.point(pointer(lparam))),
+        WM_LBUTTONDOWN => {
+            change(hwnd, |o| o.choice.point(pointer(lparam)));
+            match OPEN.with_borrow(|open| open.as_ref().and_then(Overlay::button)) {
+                Some(1) => whole_screen(),
+                Some(_) => done(),
+                None => press(hwnd, lparam),
+            }
+        }
+        WM_LBUTTONUP => {
+            let mut chosen = None;
+            change(hwnd, |o| chosen = o.choice.release(pointer(lparam)));
+            // SAFETY: gives up what was taken above.
+            let _ = unsafe { ReleaseCapture() };
+            choose(chosen);
+        }
+        WM_RBUTTONUP | WM_DISPLAYCHANGE => done(),
+        WM_ACTIVATE if (wparam.0 & 0xffff) as u32 == WA_INACTIVE => done(),
+        WM_KEYDOWN if wparam.0 == usize::from(VK_ESCAPE.0) => done(),
+        WM_KEYDOWN if wparam.0 == usize::from(VK_RETURN.0) => whole_screen(),
+        // Windows does not always give us the keyboard.
+        // SAFETY: these only ask.
+        WM_TIMER if !cfg!(test) && unsafe { GetForegroundWindow() } != hwnd => {
+            let down = |key| unsafe { GetAsyncKeyState(i32::from(key)) } < 0;
+            if down(VK_ESCAPE.0) {
+                done();
+            } else if down(VK_RETURN.0) {
+                whole_screen();
+            }
+        }
+        WM_TIMER => {}
+        // SAFETY: passes on what we got.
+        _ => return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+    }
+    LRESULT(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIZE: (i32, i32) = (400, 300);
+
+    fn overlay() -> Overlay {
+        let whole = RECT { left: 0, top: 0, right: SIZE.0, bottom: SIZE.1 };
+        let frozen = RawFrame { width: SIZE.0 as u32, height: SIZE.1 as u32, bgra: vec![200; (SIZE.0 * SIZE.1 * 4) as usize] };
+        let choice = Choice::new(whole, &[], vec![whole], POINT { x: 5, y: 5 });
+        Overlay::new(&frozen, choice, ["Drag", "All", "No"].map(str::to_owned), 1.0).unwrap()
+    }
+
+    fn shade(o: &mut Overlay, x: i32, y: i32) -> [u8; 3] {
+        let at = ((y * SIZE.0 + x) * 4) as usize;
+        o.picture()[at..at + 3].try_into().unwrap()
+    }
+
+    #[test]
+    fn only_the_marked_area_is_bright() {
+        let mut o = overlay();
+        o.choice.press(POINT { x: 100, y: 100 });
+        o.choice.point(POINT { x: 199, y: 179 });
+        let whole = o.ready.whole();
+        o.compose(whole);
+        assert_eq!(shade(&mut o, 150, 140), [200; 3]);
+        assert_eq!(shade(&mut o, 100, 100), [219, 214, 214]);
+        assert_eq!(shade(&mut o, 50, 50), [90; 3]);
+    }
+
+    #[test]
+    fn the_buttons_are_found_unless_an_area_is_drawn() {
+        let mut o = overlay();
+        let whole = o.ready.whole();
+        for (n, place) in o.bar_places().into_iter().enumerate() {
+            let inside = POINT { x: place.left + 3, y: place.top + 3 };
+            o.choice.point(inside);
+            assert_eq!(o.button(), (n > 0).then_some(n));
+            o.compose(whole);
+        }
+        o.choice.press(POINT { x: 10, y: 200 });
+        o.choice.point(POINT { x: o.bar_places()[1].left + 3, y: o.bar_places()[1].top + 3 });
+        assert_eq!(o.button(), None);
+    }
+
+    /// Opens the real window, far away from every screen, and clicks in it.
+    fn after(messages: &[(u32, i32, i32)]) -> Option<RECT> {
+        use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _turn = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        std::thread::scope(|s| {
+            let asked = s.spawn(|| ask(overlay(), POINT { x: -9000, y: -9000 }).unwrap());
+            let hwnd = loop {
+                if let Ok(hwnd) = unsafe { FindWindowW(w!("RewarpSnip"), None) } {
+                    break hwnd;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            };
+            for (message, x, y) in messages {
+                unsafe { PostMessageW(hwnd, *message, WPARAM(*x as usize), LPARAM(((y << 16) | x) as isize)) }.unwrap();
+            }
+            asked.join().unwrap()
+        })
+    }
+
+    #[test]
+    fn the_window_gives_what_was_marked() {
+        let drawn = after(&[(WM_LBUTTONDOWN, 50, 60), (WM_MOUSEMOVE, 90, 100), (WM_LBUTTONUP, 149, 159)]);
+        assert_eq!(drawn, Some(RECT { left: 50, top: 60, right: 150, bottom: 160 }));
+        let whole = Some(RECT { left: 0, top: 0, right: SIZE.0, bottom: SIZE.1 });
+        assert_eq!(after(&[(WM_KEYDOWN, i32::from(VK_RETURN.0), 0)]), whole);
+        assert_eq!(after(&[(WM_KEYDOWN, i32::from(VK_ESCAPE.0), 0)]), None);
+        assert_eq!(after(&[(WM_RBUTTONUP, 9, 9)]), None);
+        let [_, all, cancel] = overlay().bar_places();
+        assert_eq!(after(&[(WM_LBUTTONDOWN, all.left + 4, all.top + 4)]), whole);
+        assert_eq!(after(&[(WM_LBUTTONDOWN, cancel.left + 4, cancel.top + 4)]), None);
+    }
+
+    #[test]
+    fn what_changes_is_inside_what_is_painted_anew() {
+        let mut o = overlay();
+        o.choice.press(POINT { x: 150, y: 100 });
+        o.choice.point(POINT { x: 180, y: 130 });
+        let whole = o.ready.whole();
+        o.compose(whole);
+        let touched = o.touched().unwrap();
+        for y in 0..SIZE.1 {
+            for x in 0..SIZE.0 {
+                let inside = (touched.left..touched.right).contains(&x) && (touched.top..touched.bottom).contains(&y);
+                assert!(inside || shade(&mut o, x, y) == [90; 3], "{x} {y}");
+            }
+        }
+    }
+}

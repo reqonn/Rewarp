@@ -27,6 +27,7 @@ pub const DESKTOP: &str = glyph::MONITOR;
 pub const CHAT: &str = glyph::CHAT_CIRCLE;
 pub const COLORS: &str = glyph::PALETTE;
 pub const PROJECTS: &str = glyph::FILM_SLATE;
+pub const SCREENSHOTS: &str = glyph::IMAGE;
 pub const TRASH: &str = glyph::TRASH;
 pub const FAVORITE: &str = glyph::STAR;
 /// The outlined star. Fill and Bold share code points, so the "line:" prefix
