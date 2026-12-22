@@ -391,7 +391,7 @@ fn save_spool(
     title: impl Fn(&str, &str) -> String,
 ) -> Result<Option<String>, String> {
     let mut meta: SpoolMeta = read_spool_meta(spool).ok_or("the recording's details are missing")?;
-    let folder = spool.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let folder = rewarp::recorder::clips_root_of(spool);
     let parts = read_spool_parts(spool, &meta)?;
     let safe_game = rewarp::library::sanitize_filename(&meta.target);
     let mut first_title = None;

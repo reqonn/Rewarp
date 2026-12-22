@@ -12,7 +12,7 @@ mod tests;
 mod writer;
 
 pub use files::{
-    leftover_spools, read_spool_meta, remove_spool, spool_dir, update_spool_meta, SpoolMeta,
+    clips_root_of, leftover_spools, read_spool_meta, remove_spool, spool_dir, update_spool_meta, SpoolMeta,
 };
 pub use reader::read_spool_parts;
 pub use spooler::RecordingSpooler;

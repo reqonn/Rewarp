@@ -107,6 +107,19 @@ pub fn spool_dir(clips_root: &Path) -> PathBuf {
     folder
 }
 
+/// The clips folder a spool was started for. Not asked from the settings, which
+/// may have changed while it was recording.
+pub fn clips_root_of(spool: &Path) -> PathBuf {
+    let folder = spool.parent().unwrap_or(Path::new("."));
+    // Older versions put spools right into the clips folder.
+    folder
+        .ancestors()
+        .nth(2)
+        .filter(|root| recording_folder(root) == folder)
+        .unwrap_or(folder)
+        .to_path_buf()
+}
+
 /// Spools of recordings that were never finished, by name and so by age.
 pub fn leftover_spools(clips_root: &Path) -> Vec<PathBuf> {
     // Older versions put them right into the clips folder.

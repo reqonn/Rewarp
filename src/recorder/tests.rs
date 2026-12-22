@@ -544,3 +544,12 @@ fn the_spooler_can_move_to_another_thread() {
     fn is_send<T: Send>() {}
     is_send::<RecordingSpooler>();
 }
+
+#[test]
+fn clips_go_to_the_folder_the_recording_was_started_for() {
+    let dir = TestDir::new("clips-root");
+    let root: &Path = &dir;
+    assert_eq!(clips_root_of(&new_spool(&dir)), root);
+    // Where older versions kept them.
+    assert_eq!(clips_root_of(&root.join(".recording_1_1.spool")), root);
+}

@@ -1,6 +1,4 @@
-//! From the spool to playable files. UNTESTED so far: these need the real MP4
-//! writer, which was a stub where this was written. Remove the `ignore` lines
-//! once it is there.
+//! From the spool to playable files.
 
 use super::tests::{frame, meta, push_patiently};
 use super::*;
