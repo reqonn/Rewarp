@@ -1,100 +1,52 @@
 //! The rules that tell a game from other windows, by title, class and program
 //! name. Nothing here asks Windows, so all of it can be tested.
 
+use crate::known_games;
+
 const MAX_NAME_CHARS: usize = 36;
 
-const SHELL_CLASSES: &[&str] = &[
-    "Progman",
-    "WorkerW",
-    "Shell_TrayWnd",
-    "Shell_SecondaryTrayWnd",
-    "#32770", // dialogs
-];
+/// What a window's class says about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// Part of Windows itself, or a dialog.
+    Desktop,
+    /// Made with something that only apps use.
+    App,
+    /// Made with something that games use.
+    Engine,
+}
 
-const APP_TITLES: &[&str] = &["rewarp", "rewarp setup", "rewind", "rewind setup", "steam"];
+fn kind_of(class: &str) -> Option<Kind> {
+    Some(match class.to_ascii_lowercase().as_str() {
+        "#32770" | "progman" | "workerw" | "shell_traywnd" | "shell_secondarytraywnd" => Kind::Desktop,
+        // Unreal and Unity, then Valorant and League, Source, old Roblox.
+        "unrealwindow" | "unitywndclass" => Kind::Engine,
+        "riotwindowclass" | "valve001" | "windowsclient" => Kind::Engine,
+        "sdl_app" | "glfw30" | "lwjgl" | "cryengine" => Kind::Engine,
+        // Chrome and everything built on it, Firefox.
+        "chrome_widgetwin_1" | "mozillawindowclass" => Kind::App,
+        // Explorer, both consoles, the Task Manager.
+        "cabinetwclass" | "consolewindowclass" | "cascadia_hosting_window_class" => Kind::App,
+        "taskmanagerwindow" | "applicationframewindow" | "windows.ui.core.corewindow" => Kind::App,
+        "xamlexplorerhostislandwindow" | "toplevelwindowforoverflowxamlisland" => Kind::App,
+        _ => return None,
+    })
+}
 
-const APP_TITLE_PARTS: &[&str] = &[
-    "taskbarextendeduiflyout",
-    "snipping tool",
-    "xaml explorer",
-    "program manager",
-    "notification center",
-    "visual studio",
-    "antigravity",
-    "discord",
-    "spotify",
-    "epic games launcher",
-    "riot client",
-    "obs studio",
-    "bloxstrap",
-    "fishstrap",
-];
-
-const APP_CLASSES: &[&str] = &[
-    "XamlExplorerHostIslandWindow",
-    "TopLevelWindowForOverflowXamlIsland",
-    "CabinetWClass",
-    "ConsoleWindowClass",
-    "CASCADIA_HOSTING_WINDOW_CLASS",
-    "ApplicationFrameWindow",
-    "Windows.UI.Core.CoreWindow",
-    "Chrome_WidgetWin_1",
-    "MozillaWindowClass",
-    "TaskManagerWindow",
-];
-
-/// (in the title, shown as). The first match wins.
-const KNOWN_GAMES: &[(&str, &str)] = &[
-    ("valorant", "Valorant"),
-    ("fortnite", "Fortnite"),
-    ("counter-strike 2", "CS2"),
-    ("minecraft", "Minecraft"),
-    ("spider-man", "Spider-Man"),
-    ("rocket league", "Rocket League"),
-    ("apex legends", "Apex Legends"),
-    ("overwatch", "Overwatch 2"),
-    ("league of legends", "League of Legends"),
-    ("grand theft auto v", "GTA V"),
-    ("gta v", "GTA V"),
-    ("elden ring", "Elden Ring"),
-    ("cyberpunk 2077", "Cyberpunk 2077"),
-    ("roblox", "Roblox"),
-];
-
-const ENGINE_CLASSES: &[&str] = &[
-    "UnrealWindow",
-    "UnityWndClass",
-    "RiotWindowClass",
-    "Valve001",
-    "SDL_app",
-    "GLFW30",
-    "CryENGINE",
-    "LWJGL",
-    "WINDOWSCLIENT",
-];
-
-const ROBLOX_PROGRAMS: &[&str] = &["RobloxPlayerBeta.exe", "RobloxPlayer.exe"];
-
-const BROWSERS: &[&str] = &[
-    "arc",
-    "brave",
-    "chrome",
-    "chromium",
-    "duckduckgo",
-    "firefox",
-    "floorp",
-    "iexplore",
-    "librewolf",
-    "maxthon",
-    "msedge",
-    "opera",
-    "opera_gx",
-    "palemoon",
-    "thorium",
-    "vivaldi",
-    "waterfox",
-    "zen",
-];
+/// Apps that can fill the screen or use a game's window class. `title` is in
+/// small letters.
+fn is_app_title(title: &str) -> bool {
+    let is_whole = matches!(title, "steam" | "rewarp" | "rewarp setup" | "rewind" | "rewind setup");
+    let has_part = [
+        // Launchers and what starts Roblox.
+        "riot client", "epic games launcher", "bloxstrap", "fishstrap",
+        "discord", "spotify", "obs studio", "visual studio", "antigravity",
+        // Pieces of Windows.
+        "program manager", "notification center", "snipping tool",
+        "xaml explorer", "taskbarextendeduiflyout",
+    ];
+    is_whole || has_part.iter().any(|part| title.contains(part))
+}
 
 /// Endings Unreal Engine gives its programs, longest first.
 const UNREAL_ENDINGS: &[&str] =
@@ -128,7 +80,8 @@ pub(super) fn judge_look(
     ignored: &[String],
 ) -> Verdict {
     let title = title.trim();
-    if title.is_empty() || is_one_of(class, SHELL_CLASSES) {
+    let kind = kind_of(class);
+    if title.is_empty() || kind == Some(Kind::Desktop) {
         return Verdict::Never;
     }
     let listed = |entry: &&String| entry_matches(entry, title) || entry_matches(entry, class);
@@ -143,18 +96,13 @@ pub(super) fn judge_look(
     }
 
     let lower = title.to_ascii_lowercase();
-    let app_class = is_one_of(class, APP_CLASSES) && lower != "roblox";
-    if app_class
-        || APP_TITLES.contains(&lower.as_str())
-        || APP_TITLE_PARTS.iter().any(|part| lower.contains(part))
-    {
+    // The Roblox of the Microsoft Store runs in a frame that apps use.
+    if (kind == Some(Kind::App) && lower != "roblox") || is_app_title(&lower) {
         return Verdict::No;
     }
-
-    let known = KNOWN_GAMES.iter().find(|(part, _)| lower.contains(part));
-    let display_name = match known {
-        Some((_, name)) => (*name).to_owned(),
-        None if fullscreen || is_one_of(class, ENGINE_CLASSES) => shortened(title),
+    let display_name = match known_games::by_title(title) {
+        Some(name) => name.to_owned(),
+        None if fullscreen || kind == Some(Kind::Engine) => shortened(title),
         None => return Verdict::No,
     };
     Verdict::Game(Look { exe_name: class.to_owned(), display_name })
@@ -180,16 +128,27 @@ pub(super) fn judge_program(
     if custom.iter().any(|entry| entry_matches(entry, exe)) {
         return Some(program(readable_name(exe)));
     }
-    let roblox = is_one_of(&normalize_game_entry(exe), ROBLOX_PROGRAMS)
+    let roblox = is_roblox(exe)
         && !ignored.iter().any(|entry| entry.to_ascii_lowercase().contains("roblox"));
     by_look.or_else(|| roblox.then(|| program("Roblox".to_owned())))
+}
+
+fn is_roblox(exe: &str) -> bool {
+    let name = normalize_game_entry(exe).to_ascii_lowercase();
+    matches!(name.as_str(), "robloxplayer.exe" | "robloxplayerbeta.exe")
 }
 
 /// Browsers go full screen for videos and show game names in their titles,
 /// but are never a game.
 pub(super) fn is_browser(exe: &str) -> bool {
-    let name = normalize_game_entry(exe);
-    is_one_of(without_ending(&name, &[".exe"]), BROWSERS)
+    let name = normalize_game_entry(exe).to_ascii_lowercase();
+    match name.strip_suffix(".exe").unwrap_or(&name) {
+        "chrome" | "chromium" | "msedge" | "brave" | "opera" | "opera_gx" | "vivaldi" => true,
+        "arc" | "thorium" | "duckduckgo" | "maxthon" | "iexplore" => true,
+        // Firefox and its relatives.
+        "firefox" | "zen" | "floorp" | "librewolf" | "waterfox" | "palemoon" => true,
+        _ => false,
+    }
 }
 
 /// The file name of a path, or the entry itself.
@@ -250,10 +209,6 @@ fn without_ending<'a>(text: &'a str, endings: &[&str]) -> &'a str {
 fn shortened(name: &str) -> String {
     let short: String = name.chars().take(MAX_NAME_CHARS).collect();
     short.trim().to_owned()
-}
-
-fn is_one_of(text: &str, list: &[&str]) -> bool {
-    list.iter().any(|item| item.eq_ignore_ascii_case(text))
 }
 
 #[cfg(test)]

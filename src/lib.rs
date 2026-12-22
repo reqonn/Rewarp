@@ -14,6 +14,7 @@ pub mod game_detector;
 pub mod gpu;
 pub mod i18n;
 pub mod ipc;
+pub mod known_games;
 pub mod library;
 pub mod local_game_icons;
 pub mod mf;

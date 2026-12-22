@@ -55,61 +55,30 @@ fn is_video(path: &Path) -> bool {
 
 // ---- Guessing the game ---------------------------------------------------
 
-/// Folder names that recorders use for themselves or for sorting.
-const NOT_A_GAME: &[&str] = &[
-    "videos",
-    "clips",
-    "captures",
-    "recordings",
-    "nvidia",
-    "medal",
-    "outplayed",
-    "steelseries",
-    "obs",
-    "obs studio",
-    "rewarp",
-    "rewarpclips",
-    "rewind",
-    "rewindclips",
-    "games",
-    "temp",
-    "export",
-    "exports",
-    "imported",
-];
-
-/// What people and recorders call games in file names, as [`words_of`] leaves
-/// it. The first line that matches wins.
-const GAME_WORDS: &[(&[&str], &str)] = &[
-    (&["fortnite"], "Fortnite"),
-    (&["valorant"], "Valorant"),
-    (&["counter strike 2", "cs2", "csgo"], "Counter-Strike 2"),
-    (&["minecraft"], "Minecraft"),
-    (&["roblox"], "Roblox"),
-    (&["apex legends", "apex"], "Apex Legends"),
-    (&["league of legends"], "League of Legends"),
-    (&["overwatch"], "Overwatch 2"),
-    (&["rocket league"], "Rocket League"),
-    (&["warzone", "call of duty", "mw3", "bo6"], "Call of Duty"),
-    (
-        &["grand theft auto", "gtav", "gta v", "gta5"],
-        "Grand Theft Auto V",
-    ),
-    (&["rainbow six", "r6siege"], "Rainbow Six Siege"),
-    (&["tarkov"], "Escape from Tarkov"),
-    (&["marvel rivals"], "Marvel Rivals"),
-    (&["deadlock"], "Deadlock"),
-    (&["elden ring"], "Elden Ring"),
-    (&["pubg"], "PUBG"),
-    (&["rust"], "Rust"),
-    (&["rob run"], "ROB RUN"),
-];
+/// Whether a folder is named after a recorder, or only sorts clips. `name` is
+/// in small letters.
+fn is_general_folder(name: &str) -> bool {
+    let recorder = matches!(
+        name,
+        "medal" | "nvidia" | "outplayed" | "steelseries" | "obs" | "obs studio"
+            | "rewarp" | "rewarpclips" | "rewind" | "rewindclips"
+    );
+    let sorting = matches!(
+        name,
+        "clips" | "videos" | "captures" | "recordings" | "games" | "imported"
+            | "export" | "exports" | "temp"
+    );
+    recorder || sorting
+}
 
 /// The game of a clip in `source`: by its folders if one can be a game, else
 /// by its file name.
 fn guess_game(file: &Path, source: &Path) -> String {
     game_of_folders(file, source)
-        .or_else(|| game_of_name(file).map(str::to_string))
+        .or_else(|| {
+            let stem = file.file_stem()?.to_string_lossy();
+            crate::known_games::by_file_name(&stem).map(str::to_string)
+        })
         .unwrap_or_else(|| "Imported".to_string())
 }
 
@@ -129,33 +98,7 @@ fn folder_as_game(folder: &OsStr) -> Option<String> {
     let is_date = name
         .chars()
         .all(|c| c.is_ascii_digit() || matches!(c, '-' | '_' | '.'));
-    let is_general = NOT_A_GAME.contains(&name.to_lowercase().as_str());
-    (!is_date && !is_general).then_some(name)
-}
-
-/// Only whole words count, or every "trust" would be a clip of Rust. A number
-/// may follow directly, as in "Overwatch2" or "fortnite2026".
-fn game_of_name(file: &Path) -> Option<&'static str> {
-    let words = words_of(&file.file_stem()?.to_string_lossy());
-    let is_named = |name: &&str| {
-        words.match_indices(&format!(" {name}")).any(|(at, found)| {
-            let rest = &words[at + found.len()..];
-            rest.trim_start_matches(|c: char| c.is_ascii_digit()).starts_with(' ')
-        })
-    };
-    GAME_WORDS
-        .iter()
-        .find(|(names, _)| names.iter().any(is_named))
-        .map(|(_, game)| *game)
-}
-
-/// The words of a text in small letters, with one space around each. Whatever
-/// is neither letter nor digit separates words, as file names use all sorts.
-fn words_of(text: &str) -> String {
-    let lower = text.to_lowercase();
-    let words = lower.split(|c: char| !c.is_alphanumeric());
-    let words: Vec<&str> = words.filter(|word| !word.is_empty()).collect();
-    format!(" {} ", words.join(" "))
+    (!is_date && !is_general_folder(&name.to_lowercase())).then_some(name)
 }
 
 // ---- Finding sources -----------------------------------------------------
@@ -468,15 +411,15 @@ mod tests {
         for (source, file, game) in [
             (medal, r"Clips\Hades\x.mp4", "Hades"),
             (medal, r"Hades\2026-12-01\x.mp4", "Hades"),
-            (medal, r"Clips\2026-12-01\cs2 ace.mp4", "Counter-Strike 2"),
+            (medal, r"Clips\2026-12-01\cs2 ace.mp4", "CS2"),
             (medal, "x.mp4", "Imported"),
             (medal, "trust me.mp4", "Imported"),
             (medal, "my_RUST_raid.mp4", "Rust"),
             (medal, "Overwatch2 potg.mp4", "Overwatch 2"),
             (medal, "fortnite2026-12-01.mp4", "Fortnite"),
             (medal, "rusty2.mp4", "Imported"),
-            (medal, "Counter-Strike 2.mp4", "Counter-Strike 2"),
-            (medal, "gta-v heist.mp4", "Grand Theft Auto V"),
+            (medal, "Counter-Strike 2.mp4", "CS2"),
+            (medal, "gta-v heist.mp4", "GTA V"),
             (medal, "rust in fortnite.mp4", "Fortnite"),
             (r"D:\MyStuff", "x.mp4", "MyStuff"),
         ] {
