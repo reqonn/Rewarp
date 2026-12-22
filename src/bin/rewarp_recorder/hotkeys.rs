@@ -76,7 +76,7 @@ pub(super) unsafe fn register_all_hotkeys(hwnd: HWND, cfg: &AppConfig) {
     // Without a key the microphone stays open rather than silent for good.
     rewarp::mic_fx::set_gate_open(talk.is_none());
 
-    win_shift_s::set(cfg.app.replace_snipping_tool);
+    win_shift_s::set(cfg.screenshots.win_shift_s);
 
     let mut in_use = Vec::new();
     let mut taken = Vec::new();

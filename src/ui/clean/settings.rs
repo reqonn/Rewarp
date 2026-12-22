@@ -13,6 +13,7 @@ mod backups;
 mod kit;
 mod game_profiles;
 mod recording;
+mod screenshots;
 pub(super) mod setup_pages;
 
 pub(crate) use backups::Backups;
@@ -39,6 +40,7 @@ const GROUPS: [(&str, &[SettingsCategory]); 3] = [
         &[
             SettingsCategory::Capture,
             SettingsCategory::Clipping,
+            SettingsCategory::Screenshots,
             SettingsCategory::Screen,
             SettingsCategory::Audio,
             SettingsCategory::Hotkeys,
@@ -67,6 +69,13 @@ fn meta(cat: SettingsCategory) -> PageMeta {
             "How sharp and smooth your clips are.",
             &["Quality", "Advanced"],
             "capture quality resolution fps frame rate codec hevc av1 h264 bitrate cqp cbr container mp4 mkv encoder nvenc amf qsv sharpen eco performance",
+        ),
+        C::Screenshots => (
+            icons::SCREENSHOTS,
+            "Screenshots",
+            "How screenshots are taken and kept.",
+            &[],
+            "screenshot snip snipping tool capture picture photo copy clipboard save preview card editor pointer cursor delay timer win shift s print",
         ),
         C::Clipping => (
             icons::TRIM,
@@ -351,10 +360,8 @@ fn page_body(ui: &mut Ui, state: &mut RewarpUiState, cat: SettingsCategory, tab:
         (C::Audio, 0) => audio::sources(ui, state, now),
         (C::Audio, 1) => audio::microphone(ui, state, now),
         (C::Audio, _) => audio::sound_effects(ui, state, now),
-        (C::Hotkeys, _) => {
-            recording::hotkeys(ui, state);
-            recording::screenshots(ui, state, now);
-        }
+        (C::Hotkeys, _) => recording::hotkeys(ui, state),
+        (C::Screenshots, _) => screenshots::page(ui, state, now),
         (C::Games, _) => game_profiles::profiles(ui, state, now),
         (C::Detection, _) => app::detection(ui, state, now),
         (C::Storage, 0) => {

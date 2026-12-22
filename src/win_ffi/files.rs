@@ -28,6 +28,7 @@ use windows::Win32::UI::Shell::{
 const CF_HDROP: u32 = 15;
 /// A bitmap without a file header.
 const CF_DIB: u32 = 8;
+const CF_UNICODETEXT: u32 = 13;
 
 /// Size of the `DROPFILES` header in front of the file list.
 const DROPFILES_BYTES: u32 = 20;
@@ -222,6 +223,11 @@ pub fn copy_picture_to_clipboard(width: u32, height: u32, bgra: &[u8], png: &[u8
     // SAFETY: a constant name. Every program that asks gets the same number.
     let as_png = unsafe { RegisterClipboardFormatW(w!("PNG")) };
     put_on_clipboard(&[(as_png, png), (CF_DIB, &bitmap_bytes(width, height, bgra))])
+}
+
+pub fn copy_text_to_clipboard(text: &str) -> bool {
+    let wide: Vec<u8> = text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+    put_on_clipboard(&[(CF_UNICODETEXT, &wide)])
 }
 
 /// The same thing in several forms; empty ones are left out. False when none

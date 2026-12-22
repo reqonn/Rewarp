@@ -8,9 +8,9 @@ mod files;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use egui::{Color32, ColorImage, Key, Modifiers, Pos2, Rect, TextureHandle, TextureOptions, Vec2};
+use egui::{Color32, ColorImage, Key, Modifiers, Pos2, Rect, TextureFilter, TextureHandle, TextureOptions, Vec2};
 use image::RgbaImage;
-use rewarp::photo::{self, History, Kind, Mark, Photo, Point};
+use rewarp::photo::{self, Cover, History, Kind, Letters, Mark, Photo, Point};
 use rewarp::ui_kit::theme::color;
 use rewarp::ui_kit::{ConfirmDialog, DialogOutcome};
 
@@ -23,6 +23,7 @@ const TOP_H: f32 = 52.0;
 enum Tool {
     Move,
     Crop,
+    Erase,
     Draw(Kind),
 }
 
@@ -41,19 +42,30 @@ pub(crate) struct PhotoEditor {
     shown: RgbaImage,
     drawn: Option<Photo>,
     texture: Option<TextureHandle>,
+    /// Seen from so near that single pixels are to be seen, not smoothed.
+    sharp: bool,
     files: files::Files,
     /// The file is being written.
     saving: bool,
 
     tool: Tool,
     color: [u8; 3],
-    /// Thickness, 0 to 1: of lines, of the marker, of letters, of blocks.
-    thick: [f32; 4],
+    /// Thickness, 0 to 1: of lines, of the marker, of letters, of blocks, of
+    /// numbers.
+    thick: [f32; 5],
+    letters: Letters,
+    cover: Cover,
+    filled: bool,
+    /// The next click takes a colour from the picture.
+    picking: bool,
     /// Being drawn right now.
     live: Option<Mark>,
     sel: Option<u64>,
     /// Dragging a mark: where the pointer was, and everything before.
     grab: Option<(Point, Photo)>,
+    /// Pulling a corner or end of the selected mark: the point that stays, which
+    /// of the two moves, and everything before.
+    stretch: Option<(canvas::Pull, Photo)>,
     /// Typing into the selected text, or moving a slider: everything before.
     typing: Option<Photo>,
     tuning: Option<Photo>,
@@ -64,25 +76,29 @@ pub(crate) struct PhotoEditor {
     ask: bool,
 }
 
-/// Which of the four thicknesses a mark has.
+/// Which of the thicknesses a mark has.
 fn thickness_of(kind: Kind) -> usize {
     match kind {
         Kind::Marker => 1,
         Kind::Text => 2,
         Kind::Blur => 3,
+        Kind::Number => 4,
         _ => 0,
     }
 }
 
+/// Least and most, in a picture 1920 pixels wide.
+const WIDTHS: [(f32, f32); 5] = [(2.0, 32.0), (10.0, 80.0), (18.0, 200.0), (8.0, 60.0), (28.0, 160.0)];
+
 /// Pixels for a slider at `level`, in a picture whose longer side is `long`.
 fn width_of(kind: Kind, level: f32, long: f32) -> f32 {
-    let (least, most) = [(2.0, 32.0), (10.0, 80.0), (18.0, 200.0), (8.0, 60.0)][thickness_of(kind)];
+    let (least, most) = WIDTHS[thickness_of(kind)];
     // Finer steps for the thin ones.
     (least + (most - least) * level * level) * (long / 1920.0).max(0.25)
 }
 
 fn level_of(kind: Kind, width: f32, long: f32) -> f32 {
-    let (least, most) = [(2.0, 32.0), (10.0, 80.0), (18.0, 200.0), (8.0, 60.0)][thickness_of(kind)];
+    let (least, most) = WIDTHS[thickness_of(kind)];
     ((width / (long / 1920.0).max(0.25) - least) / (most - least)).clamp(0.0, 1.0).sqrt()
 }
 
@@ -115,7 +131,13 @@ impl PhotoEditor {
             saving: false,
             tool: Tool::Draw(Kind::Pen),
             color: bars::COLORS[0],
-            thick: [0.4, 0.4, 0.4, 0.45],
+            thick: [0.4, 0.4, 0.4, 0.45, 0.35],
+            letters: Letters::default(),
+            cover: Cover::default(),
+            filled: false,
+            picking: false,
+            stretch: None,
+            sharp: false,
             live: None,
             sel: None,
             grab: None,
@@ -153,7 +175,9 @@ impl PhotoEditor {
     fn new_mark(&mut self, kind: Kind, points: Vec<Point>) -> Mark {
         self.next_id += 1;
         let width = width_of(kind, self.thick[thickness_of(kind)], self.long_side());
-        Mark { id: self.next_id, kind, points, color: self.color, width, text: String::new() }
+        let number = if kind == Kind::Number { self.h.now().next_number() } else { 0 };
+        let mark = Mark::new(self.next_id, kind, points, self.color, width);
+        Mark { letters: self.letters, cover: self.cover, filled: self.filled, number, ..mark }
     }
 
     fn selected(&self) -> Option<&Mark> {
@@ -169,6 +193,10 @@ impl PhotoEditor {
         if let Some(before) = self.tuning.take() {
             self.h.keep(before);
         }
+        if let Some((_, before)) = self.stretch.take() {
+            self.h.keep(before);
+        }
+        self.picking = false;
         self.grab = None;
         self.live = None;
         if self.selected().is_none() {
@@ -220,6 +248,28 @@ impl PhotoEditor {
         }
     }
 
+    /// The same once more, a little beside it.
+    fn duplicate(&mut self) {
+        let Some(mut mark) = self.selected().cloned() else { return };
+        self.settle();
+        self.next_id += 1;
+        mark.id = self.next_id;
+        let by = self.long_side() / 80.0;
+        mark.shift([by, by]);
+        self.sel = Some(mark.id);
+        self.h.change(|p| p.marks.push(mark));
+    }
+
+    fn nudge(&mut self, by: Point) {
+        if let Some(id) = self.sel {
+            self.h.change(|p| {
+                if let Some(mark) = p.mark(id) {
+                    mark.shift(by);
+                }
+            });
+        }
+    }
+
     /// Takes the drawn area over and goes back to moving things.
     fn apply_cut(&mut self) {
         let area = self.cut.area;
@@ -234,8 +284,15 @@ impl PhotoEditor {
         let now = self.h.now();
         let most = ctx.input(|i| i.max_texture_side) as u32;
         let (w, h) = now.size;
-        let options = TextureOptions::LINEAR;
-        if let (Some(drawn), Some(texture)) = (&self.drawn, &mut self.texture) {
+        let sharp = self.view.percent() >= 2.99;
+        let options = TextureOptions {
+            magnification: if sharp { TextureFilter::Nearest } else { TextureFilter::Linear },
+            // Smaller than it is, it stays clear as well.
+            mipmap_mode: Some(TextureFilter::Linear),
+            ..TextureOptions::LINEAR
+        };
+        let same_look = std::mem::replace(&mut self.sharp, sharp) == sharp;
+        if let (Some(drawn), Some(texture), true) = (&self.drawn, &mut self.texture, same_look) {
             if drawn.same_base(now) {
                 if drawn.marks == now.marks {
                     return;
@@ -272,6 +329,12 @@ impl PhotoEditor {
             self.step(false);
         } else if hit(command, Key::Z) {
             self.step(true);
+        } else if hit(command, Key::D) {
+            self.duplicate();
+        } else if hit(command, Key::Num0) {
+            self.view = canvas::View::default();
+        } else if hit(command, Key::Num1) {
+            self.view.show_pixels();
         } else if hit(command, Key::S) {
             self.save(false);
         } else if hit(Modifiers::NONE, Key::Delete) || hit(Modifiers::NONE, Key::Backspace) {
@@ -279,12 +342,14 @@ impl PhotoEditor {
         } else if self.tool == Tool::Crop && hit(Modifiers::NONE, Key::Enter) {
             self.apply_cut();
         } else if hit(Modifiers::NONE, Key::Escape) {
-            if self.live.take().is_some() {
+            if self.live.take().is_some() || std::mem::take(&mut self.picking) {
             } else if self.tool == Tool::Crop {
                 self.choose(Tool::Move);
             } else if self.sel.take().is_none() {
                 return true;
             }
+        } else if let Some(by) = self.sel.and_then(|_| arrow_keys(ctx)) {
+            self.nudge(by);
         } else if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy))) {
             self.copy();
         } else if let Some(tool) = bars::TOOLS.iter().find(|t| hit(Modifiers::NONE, t.key)) {
@@ -301,12 +366,30 @@ impl PhotoEditor {
         }
     }
 
+    fn copy_words(&mut self) {
+        self.settle();
+        if self.file.is_some() {
+            self.files.copy_words(self.h.now().clone(), self.base.clone());
+        }
+    }
+
     fn copy(&mut self) {
         self.settle();
         if self.file.is_some() {
             self.files.copy(self.h.now().clone(), self.base.clone());
         }
     }
+}
+
+/// One pixel at a time, with Shift ten.
+fn arrow_keys(ctx: &egui::Context) -> Option<Point> {
+    ctx.input_mut(|i| {
+        let far = if i.modifiers.shift { 10.0 } else { 1.0 };
+        let mut hit = |key| i.consume_key(Modifiers::NONE, key) || i.consume_key(Modifiers::SHIFT, key);
+        let across = f32::from(i8::from(hit(Key::ArrowRight)) - i8::from(hit(Key::ArrowLeft)));
+        let down = f32::from(i8::from(hit(Key::ArrowDown)) - i8::from(hit(Key::ArrowUp)));
+        (across != 0.0 || down != 0.0).then_some([across * far, down * far])
+    })
 }
 
 fn pixels(picture: &RgbaImage) -> ColorImage {
@@ -346,6 +429,9 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
                 e.saving = false;
                 "The screenshot could not be saved"
             }
+            files::Done::Words(None) => "No text found",
+            files::Done::Words(Some(true)) => "Text copied",
+            files::Done::Words(Some(false)) => "The clipboard is in use",
             files::Done::Copied(true) => "Copied",
             files::Done::Copied(false) => "Couldn't copy the screenshot",
         };

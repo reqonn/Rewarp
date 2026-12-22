@@ -1,33 +1,67 @@
 //! What a screenshot is called and which game it is of. Both are in the file
 //! name at first ("Fortnite 2026-12-22 05-48-01.png"). When the user gives it
-//! a name of their own, the game is written down beside the settings.
+//! a name of their own, the game is written down beside the settings, as are
+//! the favorites.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use rewarp::config::AppConfig;
 use rewarp::library::sanitize_filename;
+use serde::{Deserialize, Serialize};
 
-/// File name and game of the renamed ones.
-#[derive(Default)]
-pub(super) struct Games(BTreeMap<String, String>);
+/// What the file names do not tell.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct Notes {
+    /// File name and game of the renamed ones.
+    games: BTreeMap<String, String>,
+    favorites: BTreeSet<String>,
+}
 
-impl Games {
+impl Notes {
     fn file() -> PathBuf {
         AppConfig::app_data_dir().join("screenshots.json")
     }
 
     pub(super) fn load() -> Self {
-        let text = std::fs::read_to_string(Self::file()).unwrap_or_default();
-        Self(serde_json::from_str(&text).unwrap_or_default())
+        Self::parse(&std::fs::read_to_string(Self::file()).unwrap_or_default())
+    }
+
+    fn parse(text: &str) -> Self {
+        // At first it was only the games.
+        let games = || serde_json::from_str(text).map(|games| Self { games, ..Self::default() });
+        serde_json::from_str(text).or_else(|_| games()).unwrap_or_default()
     }
 
     fn save(&self) {
-        // Only the game's name would be missing.
-        if let Ok(text) = serde_json::to_string(&self.0) {
+        if let Ok(text) = serde_json::to_string(self) {
             let _ = std::fs::write(Self::file(), text);
         }
     }
+
+    pub(super) fn is_favorite(&self, path: &Path) -> bool {
+        self.favorites.contains(&file_name(path))
+    }
+
+    fn renamed(&mut self, from: &Path, to: &Path, game: &str) {
+        let (from, to) = (file_name(from), file_name(to));
+        self.games.remove(&from);
+        if self.favorites.remove(&from) {
+            self.favorites.insert(to.clone());
+        }
+        if !game.is_empty() {
+            self.games.insert(to, game.to_owned());
+        }
+    }
+}
+
+/// Puts one among the favorites, or takes it out.
+pub(super) fn set_favorite(path: &Path, on: bool) {
+    let mut notes = Notes::load();
+    let name = file_name(path);
+    if on { notes.favorites.insert(name) } else { notes.favorites.remove(&name) };
+    notes.save();
 }
 
 fn file_name(path: &Path) -> String {
@@ -35,11 +69,11 @@ fn file_name(path: &Path) -> String {
 }
 
 /// The name the user gave it, if any, and the game.
-pub(super) fn read(path: &Path, games: &Games) -> (Option<String>, String) {
+pub(super) fn read(path: &Path, notes: &Notes) -> (Option<String>, String) {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     match game_in(&stem) {
         Some(game) => (None, game.to_owned()),
-        None => (Some(stem.trim().to_owned()), games.0.get(&file_name(path)).cloned().unwrap_or_default()),
+        None => (Some(stem.trim().to_owned()), notes.games.get(&file_name(path)).cloned().unwrap_or_default()),
     }
 }
 
@@ -60,12 +94,9 @@ fn game_in(stem: &str) -> Option<&str> {
 /// Gives the file a name. Returns where it is now.
 pub(super) fn rename(path: &Path, name: &str, game: &str) -> std::io::Result<PathBuf> {
     let new = renamed(path, name)?;
-    let mut games = Games::load();
-    games.0.remove(&file_name(path));
-    if !game.is_empty() {
-        games.0.insert(file_name(&new), game.to_owned());
-    }
-    games.save();
+    let mut notes = Notes::load();
+    notes.renamed(path, &new, game);
+    notes.save();
     Ok(new)
 }
 
@@ -85,7 +116,7 @@ mod tests {
 
     #[test]
     fn the_file_name_tells_the_game_until_it_is_renamed() {
-        let none = Games::default();
+        let none = Notes::default();
         for (file, game) in [
             ("Fortnite 2026-12-22 05-48-01.png", "Fortnite"),
             ("Counter-Strike 2 2026-12-22 05-48-01 (2).png", "Counter-Strike 2"),
@@ -96,8 +127,14 @@ mod tests {
         for file in ["holiday", "2026-12-22", "Party 2026-12-22", "Party ñ"] {
             assert_eq!(read(Path::new(&format!("{file}.png")), &none), (Some(file.to_owned()), String::new()));
         }
-        let games = Games(BTreeMap::from([("Ace.png".to_owned(), "Valorant".to_owned())]));
-        assert_eq!(read(Path::new("Ace.png"), &games), (Some("Ace".into()), "Valorant".into()));
+        // Also from before there were favorites.
+        let mut notes = Notes::parse(r#"{"Ace.png":"Valorant"}"#);
+        assert_eq!(read(Path::new("Ace.png"), &notes), (Some("Ace".into()), "Valorant".into()));
+        notes.favorites.insert("Ace.png".into());
+        notes.renamed(Path::new("C:/a/Ace.png"), Path::new("C:/a/Best.png"), "Valorant");
+        assert!(notes.is_favorite(Path::new("Best.png")) && !notes.is_favorite(Path::new("Ace.png")));
+        assert_eq!(Notes::parse(&serde_json::to_string(&notes).unwrap()), notes);
+        assert_eq!(notes.games.len(), 1);
     }
 
     #[test]

@@ -27,7 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-use super::bar::{Bar, Button};
+use super::bar::{Bar, Button, Take};
 use super::choice::{overlap, Choice, Shape};
 
 /// Only a little: one has to see what one takes.
@@ -42,7 +42,15 @@ const TEXT: [u8; 3] = [236, 236, 239];
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Taken {
     pub(super) area: RECT,
-    pub(super) video: bool,
+    pub(super) take: Take,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Answer {
+    Nothing,
+    /// Asks again a little later.
+    Later,
+    Taken(Taken),
 }
 
 /// Everything that is painted.
@@ -54,7 +62,8 @@ pub(super) struct Overlay {
     font: Font,
     bar: Bar,
     lang: AppLanguage,
-    video: bool,
+    take: Take,
+    later: bool,
     /// Of the screen, for the sizes: 1 is 100 %.
     scale: f32,
     choice: Choice,
@@ -78,7 +87,8 @@ impl Overlay {
             font,
             bar: Bar::new(scale),
             lang,
-            video: false,
+            take: Take::Photo,
+            later: false,
             scale,
             choice,
             result: None,
@@ -87,8 +97,8 @@ impl Overlay {
     }
 
     /// What the chosen buttons show.
-    fn kind(&self) -> (bool, Shape) {
-        (self.video, self.choice.shape())
+    fn kind(&self) -> (Take, Shape) {
+        (self.take, self.choice.shape())
     }
 
     fn px(&self, points: f32) -> i32 {
@@ -176,7 +186,7 @@ impl Overlay {
         let over = self.button();
         let lang = self.lang;
         let name = |button: Button| tr(lang, button.name());
-        self.bar.paint(&mut self.ready, self.choice.screen(), self.video, self.choice.shape(), over, name);
+        self.bar.paint(&mut self.ready, self.choice.screen(), self.take, self.choice.shape(), over, name);
     }
 
     fn pill_size(&self, words: &str) -> (i32, i32) {
@@ -203,15 +213,18 @@ thread_local! {
     static OPEN: RefCell<Option<Overlay>> = const { RefCell::new(None) };
 }
 
-/// Shows the frozen screen at `origin` and waits for a choice. `None` when it
-/// was called off.
-pub(super) fn ask(overlay: Overlay, origin: POINT) -> Result<Option<Taken>, String> {
+/// Shows the frozen screen at `origin` and waits for a choice.
+pub(super) fn ask(overlay: Overlay, origin: POINT) -> Result<Answer, String> {
     let size = overlay.ready.whole();
     OPEN.set(Some(overlay));
     let shown = show(origin, size);
     let overlay = OPEN.take();
     shown.map_err(|e| format!("The snipping window: {e}"))?;
-    Ok(overlay.and_then(|o| Some(Taken { area: o.result?, video: o.video })))
+    Ok(match overlay {
+        Some(Overlay { result: Some(area), take, .. }) => Answer::Taken(Taken { area, take }),
+        Some(Overlay { later: true, .. }) => Answer::Later,
+        _ => Answer::Nothing,
+    })
 }
 
 fn show(origin: POINT, size: RECT) -> windows::core::Result<()> {
@@ -347,8 +360,13 @@ unsafe extern "system" fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, l
             change(hwnd, |o| o.choice.point(pointer(lparam)));
             let (button, on_bar) = OPEN.with_borrow(|open| open.as_ref().map_or((None, false), |o| (o.button(), o.on_bar())));
             match button {
-                Some(Button::Photo) => change(hwnd, |o| o.video = false),
-                Some(Button::Video) => change(hwnd, |o| o.video = true),
+                Some(Button::Photo) => change(hwnd, |o| o.take = Take::Photo),
+                Some(Button::Video) => change(hwnd, |o| o.take = Take::Video),
+                Some(Button::Text) => change(hwnd, |o| o.take = Take::Text),
+                Some(Button::Delay) => {
+                    change(hwnd, |o| o.later = true);
+                    done();
+                }
                 Some(Button::Area) => change(hwnd, |o| o.choice.set_shape(Shape::Area)),
                 Some(Button::Window) => change(hwnd, |o| o.choice.set_shape(Shape::Window)),
                 Some(Button::Screen) => whole_screen(),
@@ -396,7 +414,7 @@ unsafe extern "system" fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, l
 mod tests {
     use super::*;
 
-    const SIZE: (i32, i32) = (400, 300);
+    const SIZE: (i32, i32) = (800, 300);
 
     fn overlay() -> Overlay {
         let whole = RECT { left: 0, top: 0, right: SIZE.0, bottom: SIZE.1 };
@@ -442,7 +460,7 @@ mod tests {
     }
 
     /// Opens the real window, far away from every screen, and clicks in it.
-    fn after(messages: &[(u32, i32, i32)]) -> Option<Taken> {
+    fn after(messages: &[(u32, i32, i32)]) -> Answer {
         use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _turn = ONE.lock().unwrap_or_else(|e| e.into_inner());
@@ -465,20 +483,22 @@ mod tests {
     fn the_window_gives_what_was_marked() {
         let drawn = [(WM_LBUTTONDOWN, 50, 160), (WM_MOUSEMOVE, 90, 200), (WM_LBUTTONUP, 149, 259)];
         let area = RECT { left: 50, top: 160, right: 150, bottom: 260 };
-        assert_eq!(after(&drawn), Some(Taken { area, video: false }));
+        assert_eq!(after(&drawn), Answer::Taken(Taken { area, take: Take::Photo }));
         let whole = RECT { left: 0, top: 0, right: SIZE.0, bottom: SIZE.1 };
-        assert_eq!(after(&[(WM_KEYDOWN, i32::from(VK_RETURN.0), 0)]).unwrap().area, whole);
-        assert_eq!(after(&[(WM_KEYDOWN, i32::from(VK_ESCAPE.0), 0)]), None);
-        assert_eq!(after(&[(WM_RBUTTONUP, 9, 9)]), None);
+        let photo = |area| Answer::Taken(Taken { area, take: Take::Photo });
+        assert_eq!(after(&[(WM_KEYDOWN, i32::from(VK_RETURN.0), 0)]), photo(whole));
+        assert_eq!(after(&[(WM_KEYDOWN, i32::from(VK_ESCAPE.0), 0)]), Answer::Nothing);
+        assert_eq!(after(&[(WM_RBUTTONUP, 9, 9)]), Answer::Nothing);
         let press = |button| {
             let place = place_of(&overlay(), button);
             (WM_LBUTTONDOWN, place.left + 4, place.top + 4)
         };
-        assert_eq!(after(&[press(Button::Close)]), None);
+        assert_eq!(after(&[press(Button::Close)]), Answer::Nothing);
+        assert_eq!(after(&[press(Button::Delay)]), Answer::Later);
         let video = after(&[press(Button::Video), press(Button::Screen)]);
-        assert_eq!(video, Some(Taken { area: whole, video: true }));
+        assert_eq!(video, Answer::Taken(Taken { area: whole, take: Take::Video }));
         let window = after(&[press(Button::Window), (WM_LBUTTONDOWN, 60, 200), (WM_LBUTTONUP, 60, 200)]);
-        assert_eq!(window, Some(Taken { area: whole, video: false }));
+        assert_eq!(window, photo(whole));
     }
 
     #[test]

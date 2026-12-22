@@ -145,6 +145,16 @@ impl TextReader {
     }
 }
 
+/// All text in a picture, line by line. `None` when there is none.
+pub fn words_in(frame: &RawFrame) -> Option<String> {
+    let whole = Area { left: 0.0, top: 0.0, right: 1.0, bottom: 1.0 };
+    // Small letters are read better when they are larger.
+    let long = frame.width.max(frame.height);
+    let height = if long < 1_800 { frame.height * 2 } else { frame.height };
+    let lines = TextReader::new()?.read(&Grey::of(frame, whole, whole, height)?).ok()?;
+    (!lines.is_empty()).then(|| lines.join("\r\n"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

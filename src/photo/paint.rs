@@ -2,7 +2,7 @@
 
 use image::{Rgba, RgbaImage};
 
-use super::{Kind, Mark, Point};
+use super::{Cover, Kind, Letters, Mark, Point};
 use crate::editor::model::{Title, TitleStyle};
 use crate::editor::titles::{self, Picture};
 
@@ -124,10 +124,14 @@ fn mix(under: &mut [u8; 4], color: [u8; 3], much: f32) {
 pub(super) fn draw(on: &mut RgbaImage, m: &Mark, size: (u32, u32)) {
     match m.kind {
         Kind::Text => write(on, m, size),
-        Kind::Blur => blocks(on, m),
+        Kind::Blur => cover(on, m),
+        Kind::Number => number(on, m, size),
         _ => {
             let line = outline(m);
             let Some(mut mask) = Mask::new(on, m.bounds(size)) else { return };
+            if m.filled && matches!(m.kind, Kind::Box | Kind::Oval) {
+                fill(&mut mask, m);
+            }
             if m.kind == Kind::Arrow {
                 arrow(&mut mask, line[0], line[1], m.width);
             } else {
@@ -135,6 +139,34 @@ pub(super) fn draw(on: &mut RgbaImage, m: &Mark, size: (u32, u32)) {
             }
             mask.blend(on, m.color, if m.kind == Kind::Marker { MARKER } else { 1.0 });
         }
+    }
+}
+
+/// The inside of a box or circle.
+fn fill(mask: &mut Mask, m: &Mark) {
+    let a = m.area();
+    let (mx, my) = ((a[0] + a[2]) / 2.0, (a[1] + a[3]) / 2.0);
+    let (rx, ry) = (((a[2] - a[0]) / 2.0).max(0.5), ((a[3] - a[1]) / 2.0).max(0.5));
+    if m.kind == Kind::Box {
+        mask.add(a, |p| ((p[0] - mx).abs() - rx).max((p[1] - my).abs() - ry));
+    } else {
+        // Near enough: its edge lies under the line around it.
+        mask.add(a, |p| (((p[0] - mx) / rx).hypot((p[1] - my) / ry) - 1.0) * rx.min(ry));
+    }
+}
+
+/// A disc with a number in it.
+fn number(on: &mut RgbaImage, m: &Mark, size: (u32, u32)) {
+    let Some(&middle) = m.points.first() else { return };
+    let Some(mut mask) = Mask::new(on, m.bounds(size)) else { return };
+    mask.line(middle, middle, m.width);
+    mask.blend(on, m.color, 1.0);
+    let light = f32::from(m.color[0]) * 0.3 + f32::from(m.color[1]) * 0.59 + f32::from(m.color[2]) * 0.11 > 150.0;
+    let ink = if light { [16; 3] } else { [255; 3] };
+    let words = m.number.to_string();
+    let height = m.width * if words.len() > 1 { 0.46 } else { 0.58 };
+    if let Some(letters) = letters(&words, ink, height, TitleStyle::Plain, size) {
+        put(on, &letters, middle);
     }
 }
 
@@ -172,11 +204,33 @@ fn arrow(mask: &mut Mask, from: Point, to: Point, width: f32) {
     });
 }
 
-/// Large squares of one colour each: nothing can be read out of them again.
-fn blocks(on: &mut RgbaImage, m: &Mark) {
+fn cover(on: &mut RgbaImage, m: &Mark) {
     let [l, t, r, b] = m.area();
     let (w, h) = (on.width() as f32, on.height() as f32);
     let [l, t, r, b] = [l.clamp(0.0, w), t.clamp(0.0, h), r.clamp(0.0, w), b.clamp(0.0, h)].map(|v| v.round() as u32);
+    if r <= l || b <= t {
+        return;
+    }
+    match m.cover {
+        Cover::Pixels => blocks(on, m, [l, t, r, b]),
+        Cover::Soft => {
+            let part = image::imageops::crop_imm(on, l, t, r - l, b - t).to_image();
+            let soft = image::imageops::fast_blur(&part, m.width.max(4.0));
+            image::imageops::replace(on, &soft, l.into(), t.into());
+        }
+        Cover::Solid => {
+            let [red, green, blue] = m.color;
+            for y in t..b {
+                for x in l..r {
+                    on.put_pixel(x, y, Rgba([red, green, blue, 255]));
+                }
+            }
+        }
+    }
+}
+
+/// Large squares of one colour each: nothing can be read out of them again.
+fn blocks(on: &mut RgbaImage, m: &Mark, [l, t, r, b]: [u32; 4]) {
     let side = (m.width.round() as u32).max(8);
     for top in (t..b).step_by(side as usize) {
         for left in (l..r).step_by(side as usize) {
@@ -200,16 +254,26 @@ fn blocks(on: &mut RgbaImage, m: &Mark) {
 
 /// The letters of a text mark, as they are put into a picture of this size.
 pub fn text_picture(m: &Mark, size: (u32, u32)) -> Option<Picture> {
+    let style = match m.letters {
+        Letters::Shadow => TitleStyle::Clean,
+        Letters::Outline => TitleStyle::Bold,
+        Letters::Box => TitleStyle::Boxed,
+        Letters::Label => TitleStyle::Marker,
+    };
+    letters(&m.text, m.color, m.width, style, size)
+}
+
+fn letters(text: &str, color: [u8; 3], height: f32, style: TitleStyle, size: (u32, u32)) -> Option<Picture> {
     let (w, h) = (size.0.max(1) as f32, size.1.max(1) as f32);
     let title = Title {
         id: 0,
-        text: m.text.clone(),
+        text: text.to_owned(),
         at: 0.0,
         secs: 0.0,
         pos: (0.5, 0.5),
-        size: m.width / h,
-        style: TitleStyle::Clean,
-        color: m.color,
+        size: height / h,
+        style,
+        color,
         turn: 0.0,
         lettering: None,
     };
@@ -217,7 +281,13 @@ pub fn text_picture(m: &Mark, size: (u32, u32)) -> Option<Picture> {
 }
 
 fn write(on: &mut RgbaImage, m: &Mark, size: (u32, u32)) {
-    let (Some(&middle), Some(words)) = (m.points.first(), text_picture(m, size)) else { return };
+    if let (Some(&middle), Some(words)) = (m.points.first(), text_picture(m, size)) {
+        put(on, &words, middle);
+    }
+}
+
+/// Lays letters on the picture, around a point.
+fn put(on: &mut RgbaImage, words: &Picture, middle: Point) {
     let left = (middle[0] - words.width as f32 / 2.0).round() as i64;
     let top = (middle[1] - words.height as f32 / 2.0).round() as i64;
     for (i, [r, g, b, a]) in words.rgba.as_chunks::<4>().0.iter().enumerate() {

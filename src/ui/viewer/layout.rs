@@ -23,8 +23,9 @@ pub(super) struct Places {
 }
 
 impl Places {
-    /// `clip` is the clip's size in points.
-    pub(super) fn new(screen: Rect, clip: Vec2, ppp: f32, trashed: bool) -> Self {
+    /// `clip` is the clip's size in points, `most` how much larger it may be
+    /// shown.
+    pub(super) fn new(screen: Rect, clip: Vec2, ppp: f32, trashed: bool, most: f32) -> Self {
         let trim_h = if trashed { 0.0 } else { trim::PANEL_H + DOCK_GAP };
         let dock_h = trim_h + ROW_H + 2.0 * DOCK_MARGIN.y;
         let dock = Rect::from_min_max(Pos2::new(screen.left(), screen.bottom() - dock_h), screen.max);
@@ -36,7 +37,7 @@ impl Places {
             (screen.width() - 2.0 * SIDE).max(200.0),
             (screen.height() - dock_h - HEADER_H - 2.0 * EDGE).max(48.0),
         );
-        let scale = (room.x / clip.x).min(room.y / clip.y).min(1.6);
+        let scale = (room.x / clip.x).min(room.y / clip.y).min(most);
         let size = clip * scale;
         let header_w = size.x.max(room.x.min(520.0));
 
@@ -83,7 +84,7 @@ impl ModalLayout {
         if progress < 1.0 {
             f.ctx.request_repaint();
         }
-        let places = Places::new(screen, clip_pixels(state, f.clip) / ppp, ppp, f.trashed);
+        let places = Places::new(screen, clip_pixels(state, f.clip) / ppp, ppp, f.trashed, 1.6);
         Self {
             screen,
             ppp,

@@ -2,7 +2,7 @@
 //! and on the right what belongs to the tool or mark in hand.
 
 use egui::{Align, Align2, CursorIcon, Id, Key, Layout, Pos2, Rect, RichText, Rounding, Sense, Stroke, TextEdit, Ui, Vec2};
-use rewarp::photo::Kind;
+use rewarp::photo::{Cover, Kind, Letters, Mark};
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{self, icons, Button};
 
@@ -35,16 +35,18 @@ const fn entry(tool: Tool, icon: &'static str, name: &'static str, key: Key) -> 
     Entry { tool, icon, name, key }
 }
 
-pub(super) const TOOLS: [Entry; 10] = [
+pub(super) const TOOLS: [Entry; 12] = [
     entry(Tool::Move, icons::POINTER, "Move", Key::V),
     entry(Tool::Crop, icons::FRAME, "Crop", Key::C),
     entry(Tool::Draw(Kind::Pen), icons::EDIT, "Pen", Key::P),
     entry(Tool::Draw(Kind::Marker), icons::MARKER, "Marker", Key::M),
+    entry(Tool::Erase, icons::ERASER, "Eraser", Key::E),
     entry(Tool::Draw(Kind::Arrow), icons::ARROW, "Arrow", Key::A),
     entry(Tool::Draw(Kind::Line), icons::LINE, "Line", Key::L),
     entry(Tool::Draw(Kind::Box), icons::SQUARE, "Box", Key::R),
     entry(Tool::Draw(Kind::Oval), icons::CIRCLE, "Circle", Key::O),
     entry(Tool::Draw(Kind::Text), icons::TEXT, "Text", Key::T),
+    entry(Tool::Draw(Kind::Number), icons::NUMBER, "Number", Key::N),
     entry(Tool::Draw(Kind::Blur), icons::BLUR, "Blur", Key::B),
 ];
 
@@ -108,6 +110,10 @@ pub(super) fn panel(ui: &mut Ui, e: &mut PhotoEditor, places: &Places) {
     });
     match (e.tool, in_hand) {
         (Tool::Crop, _) => cutting(ui, e),
+        (Tool::Erase, _) => {
+            heading(ui, "Eraser");
+            ui.label(RichText::new(tr_ui("Click or drag over what you drew.")).font(text::body()).color(color::TEXT_MUTED));
+        }
         (_, Some(kind)) => mark(ui, e, kind),
         _ => picture(ui, e),
     }
@@ -155,7 +161,28 @@ fn mark(ui: &mut Ui, e: &mut PhotoEditor, kind: Kind) {
     if kind == Kind::Text {
         words(ui, e);
     }
-    if kind != Kind::Blur {
+    if kind == Kind::Text {
+        let now = e.selected().map_or(e.letters, |m| m.letters);
+        if let Some(new) = choice(ui, "letters", "Style", &Letters::ALL, now, 2) {
+            e.letters = new;
+            e.alter(|m| m.letters = new);
+        }
+    }
+    let cover = e.selected().map_or(e.cover, |m| m.cover);
+    if kind == Kind::Blur {
+        if let Some(new) = choice(ui, "cover", "Style", &Cover::ALL, cover, 3) {
+            e.cover = new;
+            e.alter(|m| m.cover = new);
+        }
+    }
+    if matches!(kind, Kind::Box | Kind::Oval) {
+        let now = e.selected().map_or(e.filled, |m| m.filled);
+        if let Some(new) = choice(ui, "filled", "Style", &[(false, "Outline"), (true, "Filled")], now, 2) {
+            e.filled = new;
+            e.alter(|m| m.filled = new);
+        }
+    }
+    if kind != Kind::Blur || cover == Cover::Solid {
         label(ui, "Color", "");
         let now = e.selected().map_or(e.color, |m| m.color);
         let cell = ui.available_width() / 5.0;
@@ -164,33 +191,72 @@ fn mark(ui: &mut Ui, e: &mut PhotoEditor, kind: Kind) {
             for (n, c) in colors.iter().enumerate() {
                 let r = Rect::from_min_size(line.min + Vec2::new(n as f32 * cell, 0.0), Vec2::new(cell, 36.0));
                 if swatch(ui, row * 5 + n, r, *c, *c == now) {
-                    e.color = *c;
-                    if let Some(id) = e.sel {
-                        recolor(e, id, *c);
-                    }
+                    e.take_color(*c);
                 }
             }
         }
+        ui.add_space(space::SM);
+        let full = ui.available_width();
+        if wide(ui, "pick", Some(icons::PICK), tr_ui("Pick from picture"), full, e.picking) {
+            e.picking = !e.picking;
+        }
         ui.add_space(space::LG);
     }
-    thickness(ui, e, kind);
+    if kind != Kind::Blur || cover != Cover::Solid {
+        thickness(ui, e, kind);
+    }
     if e.selected().is_some() {
         ui.add_space(space::LG);
         let full = ui.available_width();
-        if wide(ui, "remove", Some(icons::TRASH), tr_ui("Remove"), full, false) {
-            e.remove_selected();
-        }
+        let half = (full - space::SM) / 2.0;
+        ui.horizontal(|ui| {
+            if wide(ui, "again", Some(icons::COPY), tr_ui("Duplicate"), half, false) {
+                e.duplicate();
+            }
+            if wide(ui, "remove", Some(icons::TRASH), tr_ui("Remove"), half, false) {
+                e.remove_selected();
+            }
+        });
     }
 }
 
-fn recolor(e: &mut PhotoEditor, id: u64, c: [u8; 3]) {
-    let paint = |p: &mut rewarp::photo::Photo| {
-        if let Some(mark) = p.mark(id) {
-            mark.color = c;
-        }
-    };
-    // While a text is typed it all counts as one step.
-    if e.typing.is_some() { e.h.adjust(paint) } else { e.h.change(paint) }
+/// Some buttons of which one is chosen, `columns` in a row.
+fn choice<T: Copy + PartialEq>(ui: &mut Ui, id: &str, name: &str, all: &[(T, &str)], now: T, columns: usize) -> Option<T> {
+    label(ui, name, "");
+    let mut chosen = None;
+    let each = (ui.available_width() - space::SM * (columns - 1) as f32) / columns as f32;
+    for row in all.chunks(columns) {
+        ui.horizontal(|ui| {
+            for (value, words) in row {
+                if wide(ui, &format!("{id}{words}"), None, tr_ui(words), each, *value == now) && *value != now {
+                    chosen = Some(*value);
+                }
+            }
+        });
+        ui.add_space(space::SM);
+    }
+    ui.add_space(space::SM);
+    chosen
+}
+
+impl PhotoEditor {
+    /// Changes the selected mark, as one step.
+    fn alter(&mut self, how: impl FnOnce(&mut Mark)) {
+        let Some(id) = self.sel else { return };
+        let change = |p: &mut rewarp::photo::Photo| {
+            if let Some(mark) = p.mark(id) {
+                how(mark);
+            }
+        };
+        // While a text is typed it all counts as one step.
+        if self.typing.is_some() { self.h.adjust(change) } else { self.h.change(change) }
+    }
+
+    /// For what is selected, and for all that comes.
+    pub(super) fn take_color(&mut self, c: [u8; 3]) {
+        self.color = c;
+        self.alter(|m| m.color = c);
+    }
 }
 
 /// The field for the words of a text.
@@ -245,7 +311,7 @@ fn thickness(ui: &mut Ui, e: &mut PhotoEditor, kind: Kind) {
     let slot = thickness_of(kind);
     let mut level = e.selected().map_or(e.thick[slot], |m| level_of(kind, m.width, long));
     let name = match kind {
-        Kind::Text => "Size",
+        Kind::Text | Kind::Number => "Size",
         Kind::Blur => "Strength",
         _ => "Thickness",
     };
@@ -274,6 +340,11 @@ fn picture(ui: &mut Ui, e: &mut PhotoEditor) {
             e.flip();
         }
     });
+    ui.add_space(space::SM);
+    let full = ui.available_width();
+    if wide(ui, "words", Some(icons::TEXT), tr_ui("Copy text from picture"), full, false) {
+        e.copy_words();
+    }
     ui.add_space(space::XL);
     let mut look = e.h.now().look;
     let mut changed = false;
@@ -355,9 +426,10 @@ fn zoom(ui: &mut Ui, e: &mut PhotoEditor, panel: Rect) {
     let middle = Rect::from_center_size(r.center(), Vec2::new(r.width() - 80.0, 30.0));
     let resp = ui.interact(middle, Id::new("photo_fit"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     let ink = if resp.hovered() { color::TEXT_BRIGHT } else { color::TEXT };
-    ui.painter().text(middle.center(), Align2::CENTER_CENTER, format!("{:.0}%", e.view.zoom * 100.0), text::body(), ink);
-    if resp.on_hover_text(tr_ui("Show all of it")).clicked() {
-        e.view = Default::default();
+    ui.painter().text(middle.center(), Align2::CENTER_CENTER, format!("{:.0}%", e.view.percent() * 100.0), text::body(), ink);
+    let tip = if e.view.is_all() { "Real size" } else { "Show all of it" };
+    if resp.on_hover_text(tr_ui(tip)).clicked() {
+        if e.view.is_all() { e.view.show_pixels() } else { e.view = Default::default() }
     }
 }
 

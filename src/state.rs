@@ -95,6 +95,7 @@ impl SortOrder {
 pub enum SettingsCategory {
     Capture,
     Clipping,
+    Screenshots,
     Screen,
     Audio,
     Hotkeys,
@@ -106,9 +107,10 @@ pub enum SettingsCategory {
 }
 
 impl SettingsCategory {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Capture,
         Self::Clipping,
+        Self::Screenshots,
         Self::Screen,
         Self::Audio,
         Self::Hotkeys,

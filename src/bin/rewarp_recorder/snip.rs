@@ -9,6 +9,7 @@ mod filming;
 mod overlay;
 mod popup;
 mod sheet;
+mod waiting;
 
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
@@ -18,9 +19,9 @@ use std::thread;
 use rewarp::audio::{play, Chime};
 use rewarp::config::ScreenshotCard;
 use rewarp::screenshot::{
-    capture_area, local_time_now, save_png, screenshot_file_name, unique_screenshot_path, RawFrame,
+    capture_screens, local_time_now, save_png, screenshot_file_name, unique_screenshot_path, RawFrame,
 };
-use rewarp::win_ffi::copy_picture_to_clipboard;
+use rewarp::win_ffi::{copy_picture_to_clipboard, copy_text_to_clipboard};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT, TRUE};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
@@ -47,8 +48,8 @@ pub(super) fn screenshot_key(core: &Core) {
         return quick_screenshot(core);
     }
     static OPEN: AtomicBool = AtomicBool::new(false);
-    // The key again while the screen stands still.
-    let Some(claim) = Claim::take(&OPEN) else { return };
+    // The key again: the countdown has been long enough.
+    let Some(claim) = Claim::take(&OPEN) else { return waiting::end() };
     let shared = core.clone();
     let spawned = thread::Builder::new().name("snip".into()).spawn(move || {
         let made = catching(|| snip(&shared));
@@ -79,11 +80,14 @@ pub(super) fn screenshot_key(core: &Core) {
 fn show_after(core: &Core, picture: RawFrame, path: PathBuf) {
     let (lang, look) = {
         let c = hold(core);
-        (c.config.app.language, c.config.app.screenshot_card)
+        (c.config.app.language, c.config.screenshots.clone())
     };
     let png = std::fs::read(&path).unwrap_or_default();
-    let copied = copy_picture_to_clipboard(picture.width, picture.height, &picture.bgra, &png);
-    if look == ScreenshotCard::Off || has_screen_to_itself() {
+    let copied = look.copy && copy_picture_to_clipboard(picture.width, picture.height, &picture.bgra, &png);
+    if look.card == ScreenshotCard::Off || has_screen_to_itself() {
+        if !look.save {
+            let _ = std::fs::remove_file(&path);
+        }
         return;
     }
     let mut at = POINT::default();
@@ -91,9 +95,12 @@ fn show_after(core: &Core, picture: RawFrame, path: PathBuf) {
     let _ = unsafe { GetCursorPos(&mut at) };
     let (scale, room) = scale_at(at);
     let playing = in_game(core);
-    let look = if playing { ScreenshotCard::Minimal } else { look };
-    match card::Card::new(look, picture, path, copied, lang, scale) {
-        Ok(Some(card)) => card::show(if playing { card.brief() } else { card }, room),
+    let shape = if playing { ScreenshotCard::Minimal } else { look.card };
+    match card::Card::new(shape, picture, path, copied, lang, scale) {
+        Ok(Some(card)) => {
+            let card = if playing { card.brief() } else { card.stays(look.card_secs) };
+            card::show(if look.save { card } else { card.unsaved(kept_in(core)) }, room);
+        }
         Ok(None) => {}
         Err(e) => rewarp::log::warn("screenshot", &format!("no card: {e}")),
     }
@@ -127,13 +134,29 @@ fn in_game(core: &Core) -> bool {
 }
 
 fn snip(core: &Core) -> Result<Option<Made>, String> {
+    loop {
+        if let Some(made) = ask(core)? {
+            return Ok(made);
+        }
+        let mut at = POINT::default();
+        // SAFETY: the out parameter outlives the call.
+        let _ = unsafe { GetCursorPos(&mut at) };
+        let (scale, room) = scale_at(at);
+        let secs = hold(core).config.screenshots.delay_secs;
+        waiting::count_down(room, scale, secs)?;
+    }
+}
+
+/// Freezes the screen and makes what is chosen. The outer `None`: not now, but
+/// after a countdown.
+fn ask(core: &Core) -> Result<Option<Option<Made>>, String> {
     card::close();
     let (lang, look, dir) = {
         let c = hold(core);
-        (c.config.app.language, c.config.app.screenshot_card, Path::new(&c.config.library.folder).join("Screenshots"))
+        (c.config.app.language, c.config.screenshots.clone(), folder_for(&c.config))
     };
     let all = all_screens();
-    let frozen = capture_area(all.left, all.top, all.right - all.left, all.bottom - all.top)?;
+    let frozen = capture_screens(all.left, all.top, all.right - all.left, all.bottom - all.top, look.pointer)?;
     let mut at = POINT::default();
     // SAFETY: the out parameter outlives the call.
     let _ = unsafe { GetCursorPos(&mut at) };
@@ -148,26 +171,49 @@ fn snip(core: &Core) -> Result<Option<Made>, String> {
     // SAFETY: a window that is gone only gives an error. The keyboard goes
     // back to where it was, as to a game.
     let _ = unsafe { SetForegroundWindow(front) };
-    let Some(taken) = taken? else { return Ok(None) };
+    let taken = match taken? {
+        overlay::Answer::Nothing => return Ok(Some(None)),
+        overlay::Answer::Later => return Ok(None),
+        overlay::Answer::Taken(taken) => taken,
+    };
     let area = taken.area;
-    if taken.video {
-        return film(area, all).map(Some);
+    if taken.take == bar::Take::Video {
+        return film(area, all).map(|film| Some(Some(film)));
     }
 
     let picture = cut(&frozen, area);
     drop(frozen);
+    let (scale, room) = scale_at(POINT { x: area.right - 1 + all.left, y: area.bottom - 1 + all.top });
+    if taken.take == bar::Take::Text {
+        let words = rewarp::screen_text::words_in(&picture);
+        let copied = words.as_ref().is_some_and(|words| copy_text_to_clipboard(words));
+        if copied {
+            play(Chime::Screenshot);
+        }
+        let card = card::Card::for_words(picture, words, copied, lang, scale)?;
+        return Ok(Some(card.map(|card| Made::Shot(card, room))));
+    }
     let path = keep(&dir, &picture)?;
     let png = std::fs::read(&path).unwrap_or_default();
-    let copied = copy_picture_to_clipboard(picture.width, picture.height, &picture.bgra, &png);
-    {
+    let copied = look.copy && copy_picture_to_clipboard(picture.width, picture.height, &picture.bgra, &png);
+    if look.save {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let mut c = hold(core);
         c.last_screenshot = Some(path.clone());
         c.push_event(format!("Screenshot saved: {name}"));
     }
     play(Chime::Screenshot);
-    let (scale, room) = scale_at(POINT { x: area.right - 1 + all.left, y: area.bottom - 1 + all.top });
-    Ok(card::Card::new(look, picture, path, copied, lang, scale)?.map(|card| Made::Shot(card, room)))
+    if look.edit {
+        let kept = if look.save { path } else { move_to(&path, &kept_in(core))? };
+        card::edit(&kept);
+        return Ok(Some(None));
+    }
+    if look.card == ScreenshotCard::Off && !look.save {
+        let _ = std::fs::remove_file(&path);
+    }
+    let card = card::Card::new(look.card, picture, path, copied, lang, scale)?.map(|card| card.stays(look.card_secs));
+    let card = card.map(|card| if look.save { card } else { card.unsaved(kept_in(core)) });
+    Ok(Some(card.map(|card| Made::Shot(card, room))))
 }
 
 /// `area` as the capture wants it: on one screen, with even sides.
@@ -202,6 +248,26 @@ fn forget_quit() {
     let mut message = MSG::default();
     // SAFETY: the message outlives the call.
     while unsafe { PeekMessageW(&mut message, None, WM_QUIT, WM_QUIT, PM_REMOVE) }.as_bool() {}
+}
+
+/// Where a new one is written: beside the clips, or somewhere for the moment.
+pub(super) fn folder_for(config: &rewarp::config::AppConfig) -> PathBuf {
+    if config.screenshots.save { Path::new(&config.library.folder).join("Screenshots") } else { std::env::temp_dir().join("Rewarp") }
+}
+
+fn kept_in(core: &Core) -> PathBuf {
+    Path::new(&hold(core).config.library.folder).join("Screenshots")
+}
+
+/// Also to another drive.
+fn move_to(file: &Path, dir: &Path) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let to = unique_screenshot_path(dir, &file.file_name().unwrap_or_default().to_string_lossy());
+    if std::fs::rename(file, &to).is_err() {
+        std::fs::copy(file, &to).map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_file(file);
+    }
+    Ok(to)
 }
 
 fn keep(dir: &Path, picture: &RawFrame) -> Result<PathBuf, String> {
@@ -350,6 +416,18 @@ mod tests {
             save_png(&dir.join(format!("card_{look:?}_{scale}.png")), card.picture()).unwrap();
             save_png(&dir.join(format!("sheet_{look:?}_{scale}.png")), on_grey(card.sheet_picture())).unwrap();
         }
+    }
+
+    #[test]
+    fn one_that_was_not_saved_can_still_be_kept() {
+        let core = super::super::testing::TestCore::new();
+        core.hold().config.screenshots.save = false;
+        let for_now = folder_for(&core.hold().config);
+        let kept = kept_in(&core.arc());
+        assert_ne!(for_now, kept);
+        let file = keep(&for_now, &RawFrame { width: 1, height: 1, bgra: vec![9; 4] }).unwrap();
+        let moved = move_to(&file, &kept).unwrap();
+        assert!(moved.exists() && !file.exists() && moved.starts_with(&kept));
     }
 
     #[test]

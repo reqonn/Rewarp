@@ -14,7 +14,7 @@ use rewarp::ui_kit::{icons, Button};
 use rewarp::win_ffi::{copy_picture_to_clipboard, move_to_recycle_bin, reveal_in_explorer};
 
 use super::library::{dropdown, filter_button, open_dropdown};
-use super::widgets::{self, forget_menu, menu_item, popup_menu, ItemKind};
+use super::widgets::{self, forget_menu, popup_menu};
 use crate::state::RewarpUiState;
 use crate::ui::editor;
 use crate::ui::viewer::still::{self, Still, Wish};
@@ -43,8 +43,16 @@ pub struct Screenshots {
     large: Option<Large>,
     menu: Option<(PathBuf, Pos2)>,
     focused: bool,
-    /// Only those of this game.
-    game: Option<String>,
+    only: Only,
+}
+
+/// Which ones are shown.
+#[derive(Debug, Clone, Default, PartialEq)]
+enum Only {
+    #[default]
+    All,
+    Favorites,
+    Game(String),
 }
 
 #[derive(Clone)]
@@ -57,6 +65,7 @@ struct Shot {
     name: Option<String>,
     /// "Desktop" without a game; empty when it is not known.
     game: String,
+    favorite: bool,
 }
 
 impl Shot {
@@ -93,6 +102,7 @@ enum Job {
     Copy(PathBuf),
     Delete(PathBuf),
     Name(PathBuf, String, String),
+    Favorite(PathBuf, bool),
 }
 
 enum Done {
@@ -102,6 +112,7 @@ enum Done {
     /// From here to there.
     Moved(PathBuf, PathBuf),
     Say(&'static str),
+    Nothing,
 }
 
 struct Work {
@@ -143,6 +154,10 @@ fn run(job: Job) -> Done {
             Done::Large(path, large)
         }
         Job::Copy(path) => Done::Say(if copy(&path) { "Copied" } else { "Couldn't copy the screenshot" }),
+        Job::Favorite(path, on) => {
+            names::set_favorite(&path, on);
+            Done::Nothing
+        }
         Job::Name(path, name, game) => match names::rename(&path, &name, &game) {
             Ok(new) => Done::Moved(path, new),
             Err(_) => Done::Say("Couldn't rename the screenshot"),
@@ -158,17 +173,18 @@ fn run(job: Job) -> Done {
 pub(crate) fn title_of(path: &Path) -> String {
     let made = std::fs::metadata(path).and_then(|m| m.modified()).ok();
     let secs = made.and_then(|m| m.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
-    names::read(path, &names::Games::default()).0.unwrap_or_else(|| rewarp::win_ffi::format_local_datetime(secs))
+    names::read(path, &names::Notes::default()).0.unwrap_or_else(|| rewarp::win_ffi::format_local_datetime(secs))
 }
 
 /// Newest first.
 fn shots_in(folder: &Path) -> Vec<Shot> {
     let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
-    let known = names::Games::load();
+    let known = names::Notes::load();
     let shot = |path: PathBuf, meta: std::fs::Metadata| {
         let (name, game) = names::read(&path, &known);
         let size = image::image_dimensions(&path).unwrap_or_default();
-        Some(Shot { made: meta.modified().ok()?, bytes: meta.len(), size, name, game, path })
+        let favorite = known.is_favorite(&path);
+        Some(Shot { favorite, made: meta.modified().ok()?, bytes: meta.len(), size, name, game, path })
     };
     let mut list: Vec<Shot> = files
         .filter(|f| rewarp::editor::media::is_picture(&f.path()))
@@ -203,9 +219,13 @@ impl Screenshots {
         list.get(at.checked_add_signed(n)?).map(|s| s.path.clone())
     }
 
-    /// Those of the chosen game.
+    /// Those that are chosen at the top.
     fn shown(&self) -> Vec<Shot> {
-        let wanted = |s: &&Shot| self.game.as_ref().is_none_or(|g| *g == s.game);
+        let wanted = |s: &&Shot| match &self.only {
+            Only::All => true,
+            Only::Favorites => s.favorite,
+            Only::Game(game) => *game == s.game,
+        };
         self.list.iter().flatten().filter(wanted).cloned().collect()
     }
 
@@ -233,6 +253,15 @@ impl Screenshots {
         let mut still = self.large.take().map(|l| l.still).unwrap_or_default();
         still.changed();
         self.large = Some(Large { path, picture: None, still });
+    }
+
+    fn star(&mut self, path: &Path) {
+        let mut on = false;
+        if let Some(shot) = self.list.iter_mut().flatten().find(|s| s.path == path) {
+            shot.favorite = !shot.favorite;
+            on = shot.favorite;
+        }
+        self.ask(Job::Favorite(path.to_owned(), on));
     }
 
     fn delete(&mut self, path: PathBuf) {
@@ -283,11 +312,12 @@ impl Screenshots {
                         large.path.clone_from(&to);
                     }
                     for shot in self.list.iter_mut().flatten().filter(|s| s.path == from) {
-                        (shot.name, _) = names::read(&to, &names::Games::default());
+                        (shot.name, _) = names::read(&to, &names::Notes::default());
                         shot.path.clone_from(&to);
                     }
                 }
                 Done::Say(words) => says = Some(words),
+                Done::Nothing => {}
             }
         }
         says
@@ -336,6 +366,7 @@ pub(super) fn render(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
     ui.add_space(space::XL);
     let shots = state.clean.screenshots.list.is_some().then(|| state.clean.screenshots.shown());
     match shots {
+        Some(shots) if shots.is_empty() && state.clean.screenshots.only == Only::Favorites => no_favorites(ui),
         Some(shots) if shots.is_empty() => none_yet(ui, state),
         Some(shots) => widgets::page_scroll(ui, "clean_screenshots", |ui| grid(ui, state, &shots)),
         None => {}
@@ -360,29 +391,40 @@ fn header(ui: &mut Ui, state: &mut RewarpUiState, folder: &Path) {
             std::thread::spawn(move || reveal_in_explorer(&folder));
         }
         right.add_space(space::SM);
-        game_filter(&mut right, &mut state.clean.screenshots);
+        filter(&mut right, &mut state.clean.screenshots);
     });
 }
 
-/// Shown once there are pictures of more than one game.
-fn game_filter(ui: &mut Ui, page: &mut Screenshots) {
+/// Shown once there is something to choose from.
+fn filter(ui: &mut Ui, page: &mut Screenshots) {
     let mut games: Vec<&String> = page.list.iter().flatten().map(|s| &s.game).filter(|g| !g.is_empty()).collect();
     games.sort_unstable();
     games.dedup();
-    if games.len() < 2 && page.game.is_none() {
+    let any_favorite = page.list.iter().flatten().any(|s| s.favorite);
+    if games.len() < 2 && !any_favorite && page.only == Only::All {
         return;
     }
-    let label = |game: &str| tr_ui(super::game_label(game)).to_owned();
-    let shown = page.game.as_ref().map_or_else(|| tr_ui("All games").to_owned(), |g| label(g));
-    let mut items = vec![(None, tr_ui("All games").to_owned(), page.game.is_none())];
-    items.extend(games.into_iter().map(|g| (Some(g.clone()), label(g), page.game.as_ref() == Some(g))));
-    let button = filter_button(ui, &shown, page.game.is_some());
+    let label = |only: &Only| match only {
+        Only::All => tr_ui("All screenshots").to_owned(),
+        Only::Favorites => tr_ui("Favorites").to_owned(),
+        Only::Game(game) => tr_ui(super::game_label(game)).to_owned(),
+    };
+    let choices = [Only::All, Only::Favorites].into_iter().chain(games.into_iter().cloned().map(Only::Game));
+    let items: Vec<(Only, String, bool)> = choices.map(|o| (o.clone(), label(&o), page.only == o)).collect();
+    let button = filter_button(ui, &label(&page.only), page.only != Only::All);
     if button.clicked() {
-        open_dropdown(ui, "screenshot_games");
+        open_dropdown(ui, "screenshot_filter");
     }
-    if let Some(pick) = dropdown(ui, "screenshot_games", button.rect, 220.0, &items) {
-        page.game = pick;
+    if let Some(pick) = dropdown(ui, "screenshot_filter", button.rect, 220.0, &items) {
+        page.only = pick;
     }
+}
+
+fn no_favorites(ui: &mut Ui) {
+    ui.add_space(space::XXL * 4.0);
+    ui.vertical_centered(|ui| {
+        ui.label(RichText::new(tr_ui("No favorites yet")).font(text::title()).color(color::TEXT));
+    });
 }
 
 fn none_yet(ui: &mut Ui, state: &RewarpUiState) {
@@ -421,7 +463,12 @@ fn card(ui: &mut Ui, state: &mut RewarpUiState, shot: &Shot, r: Rect, pic_h: f32
     let resp = ui.interact(r, Id::new(("screenshot", &shot.path)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     ui.painter().rect_filled(r, Rounding::same(radius::MD), if resp.hovered() { color::HOVER } else { color::SURFACE });
     let picture = state.clean.screenshots.small(&shot.path);
-    editor::picture(ui, Rect::from_min_size(r.min, Vec2::new(r.width(), pic_h)), picture.as_ref(), None);
+    preview(ui, Rect::from_min_size(r.min, Vec2::new(r.width(), pic_h)), picture.as_ref(), shot.size);
+    if shot.favorite {
+        let at = Pos2::new(r.right() - 18.0, r.top() + 18.0);
+        ui.painter().circle_filled(at, 13.0, egui::Color32::from_black_alpha(150));
+        icons::paint(ui.painter(), at, icons::FAVORITE, 14.0, color::FAVORITE);
+    }
     let left = r.left() + space::MD;
     let top = r.top() + pic_h;
     let title = widgets::fit(ui, &shot.title(), text::title(), r.width() - space::MD * 2.0);
@@ -447,40 +494,69 @@ fn card(ui: &mut Ui, state: &mut RewarpUiState, shot: &Shot, r: Rect, pic_h: f32
     }
 }
 
+/// Pictures of the usual shape fill the tile. Others are shown whole, and small
+/// ones as small as they are.
+fn preview(ui: &Ui, place: Rect, picture: Option<&TextureHandle>, size: (u32, u32)) {
+    let (w, h) = (size.0.max(1) as f32, size.1.max(1) as f32);
+    let fills = ((w / h) / (place.width() / place.height()) - 1.0).abs() < 0.08 && w >= place.width();
+    let Some(texture) = picture.filter(|_| !fills) else {
+        return editor::picture(ui, place, picture, None);
+    };
+    let round = Rounding { nw: radius::MD, ne: radius::MD, sw: 0.0, se: 0.0 };
+    ui.painter().rect_filled(place, round, color::INSET);
+    let room = place.shrink(10.0);
+    let scale = (room.width() / w).min(room.height() / h).min(1.0 / ui.ctx().pixels_per_point());
+    let r = Rect::from_center_size(place.center(), Vec2::new(w, h) * scale);
+    let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    crate::art::paint_rounded_image(ui.painter(), texture.id(), r, Rounding::same(4.0), whole, egui::Color32::WHITE);
+}
+
 fn menu(ctx: &egui::Context, state: &mut RewarpUiState) {
     let page = &mut state.clean.screenshots;
     let Some((path, at)) = page.menu.clone() else { return };
-    let mut chosen = None;
-    let close = popup_menu(ctx, Id::new(MENU), at, 200.0, |ui| {
-        for (n, (label, kind)) in [
-            ("Open", ItemKind::Primary),
-            ("Edit", ItemKind::Normal),
-            ("Copy", ItemKind::Normal),
-            ("Show in folder", ItemKind::Normal),
-            ("Delete", ItemKind::Danger),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if menu_item(ui, label, kind, None) {
-                chosen = Some(n);
-            }
-        }
-    });
-    let title = page.list.iter().flatten().find(|s| s.path == path).map(Shot::title).unwrap_or_default();
-    match chosen {
-        Some(0) => page.open(path),
-        Some(1) => {
-            state.photo = Some(Box::new(crate::ui::photo::PhotoEditor::open(ctx, path, title)));
-        }
-        Some(2) => page.ask(Job::Copy(path)),
-        Some(3) => reveal(path),
-        Some(_) => page.delete(path),
-        None if close => {}
-        None => return,
+    let Some(shot) = page.list.iter().flatten().find(|s| s.path == path).cloned() else {
+        page.menu = None;
+        return;
+    };
+    let mut wish = None;
+    let close = popup_menu(ctx, Id::new(MENU), at, still::MENU_W, |ui| wish = still::menu_items(ui, shot.favorite));
+    if wish.is_none() && !close {
+        return;
     }
     forget_menu(ctx, Id::new(MENU));
-    state.clean.screenshots.menu = None;
+    page.menu = None;
+    match wish {
+        // The name is typed where the picture is shown.
+        Some(Wish::Rename) => {
+            page.open(path);
+            if let Some(large) = &mut page.large {
+                large.still.rename(shot.name.as_deref());
+            }
+        }
+        Some(wish) => fulfil(ctx, state, &shot, wish),
+        None => {}
+    }
+}
+
+/// What was chosen in a menu or with a button.
+fn fulfil(ctx: &egui::Context, state: &mut RewarpUiState, shot: &Shot, wish: Wish) {
+    let page = &mut state.clean.screenshots;
+    let path = shot.path.clone();
+    match wish {
+        Wish::Close => page.large = None,
+        Wish::Step(n) => {
+            if let Some(next) = page.beside(&path, n) {
+                page.open(next);
+            }
+        }
+        Wish::Copy => page.ask(Job::Copy(path)),
+        Wish::Delete => page.delete(path),
+        Wish::Reveal => reveal(path),
+        Wish::Favorite => page.star(&path),
+        Wish::Name(name) => page.ask(Job::Name(path, name, shot.game.clone())),
+        Wish::Edit => state.photo = Some(Box::new(crate::ui::photo::PhotoEditor::open(ctx, path, shot.title()))),
+        Wish::Rename => {}
+    }
 }
 
 fn reveal(path: PathBuf) {
@@ -515,25 +591,12 @@ fn large(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
         around: [-1, 1].map(|n| page.beside(&shot.path, n).is_some()),
         blocked: false,
         game: shot.game.clone(),
+        favorite: shot.favorite,
     };
     let wish = still::show(ctx, state, &mut open.still, &about, picture.as_ref(), now);
-    let page = &mut state.clean.screenshots;
-    page.large = Some(open);
-    let title = shot.title();
-    let path = shot.path;
-    match wish {
-        Some(Wish::Close) => page.large = None,
-        Some(Wish::Step(n)) => {
-            if let Some(next) = page.beside(&path, n) {
-                page.open(next);
-            }
-        }
-        Some(Wish::Copy) => page.ask(Job::Copy(path)),
-        Some(Wish::Delete) => page.delete(path),
-        Some(Wish::Reveal) => reveal(path),
-        Some(Wish::Name(name)) => page.ask(Job::Name(path, name, shot.game)),
-        Some(Wish::Edit) => state.photo = Some(Box::new(crate::ui::photo::PhotoEditor::open(ctx, path, title))),
-        None => {}
+    state.clean.screenshots.large = Some(open);
+    if let Some(wish) = wish {
+        fulfil(ctx, state, &shot, wish);
     }
 }
 
@@ -563,6 +626,7 @@ mod tests {
             size: (16, 9),
             name: None,
             game: if n == 2 { "Quake" } else { "Doom" }.into(),
+            favorite: false,
         };
         let mut page = Screenshots { list: Some((0..3).map(shot).collect()), ..Default::default() };
         assert_eq!(page.beside(Path::new("0.png"), 1), Some("1.png".into()));
@@ -571,8 +635,12 @@ mod tests {
         page.delete("1.png".into());
         assert_eq!(page.large.as_ref().unwrap().path, Path::new("2.png"), "the next one takes its place");
         assert_eq!(page.beside(Path::new("0.png"), 1), Some("2.png".into()));
-        page.game = Some("Doom".into());
+        page.only = Only::Game("Doom".into());
         assert_eq!(page.shown().len(), 1);
         assert_eq!(page.beside(Path::new("0.png"), 1), None);
+        page.only = Only::Favorites;
+        assert!(page.shown().is_empty());
+        page.star(Path::new("2.png"));
+        assert_eq!(page.shown()[0].path, Path::new("2.png"));
     }
 }

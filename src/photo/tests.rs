@@ -5,7 +5,7 @@ const GREY: Rgba<u8> = Rgba([100, 100, 100, 255]);
 const RED: [u8; 3] = [255, 0, 0];
 
 fn mark(kind: Kind, points: &[Point], width: f32) -> Mark {
-    Mark { id: 1, kind, points: points.to_vec(), color: RED, width, text: String::new() }
+    Mark::new(1, kind, points.to_vec(), RED, width)
 }
 
 fn drawn(m: &Mark) -> RgbaImage {
@@ -48,7 +48,7 @@ fn the_marker_lets_the_picture_shine_through_evenly() {
 #[test]
 fn a_tap_is_a_dot_and_marks_may_leave_the_picture() {
     assert!(is_red(&drawn(&mark(Kind::Pen, &[[50.0, 50.0]], 10.0)), 50, 50));
-    for kind in [Kind::Pen, Kind::Marker, Kind::Line, Kind::Arrow, Kind::Box, Kind::Oval, Kind::Blur, Kind::Text] {
+    for kind in [Kind::Pen, Kind::Marker, Kind::Line, Kind::Arrow, Kind::Box, Kind::Oval, Kind::Blur, Kind::Text, Kind::Number] {
         for points in [[[-500.0, -500.0], [900.0, 700.0]], [[-90.0, -90.0], [-50.0, -50.0]], [[7.0, 7.0], [7.0, 7.0]]] {
             drawn(&Mark { text: "Hi".into(), ..mark(kind, &points, 30.0) });
         }
@@ -62,6 +62,31 @@ fn a_blurred_area_has_blocks_of_one_colour() {
     assert_eq!(on.get_pixel(20, 20), on.get_pixel(27, 30));
     assert_eq!(on.get_pixel(20, 20).0, [100, 100, 100, 255]);
     assert_ne!(on.get_pixel(2, 2), on.get_pixel(3, 2));
+}
+
+#[test]
+fn everything_can_be_covered_or_filled() {
+    let corners = [[40.0, 20.0], [160.0, 80.0]];
+    for kind in [Kind::Box, Kind::Oval] {
+        let on = drawn(&Mark { filled: true, ..mark(kind, &corners, 4.0) });
+        assert!(is_red(&on, 100, 50) && is_red(&on, 60, 50) && on.get_pixel(20, 50) == &GREY);
+    }
+    assert!(is_red(&drawn(&Mark { cover: Cover::Solid, ..mark(Kind::Blur, &corners, 4.0) }), 41, 21));
+    let mut lines = RgbaImage::from_fn(200, 100, |x, _| if x % 2 == 0 { Rgba([0, 0, 0, 255]) } else { Rgba([200, 200, 200, 255]) });
+    paint::draw(&mut lines, &Mark { cover: Cover::Soft, ..mark(Kind::Blur, &corners, 8.0) }, (200, 100));
+    assert!(lines.get_pixel(100, 50).0[0].abs_diff(lines.get_pixel(101, 50).0[0]) < 6);
+    assert_eq!(lines.get_pixel(20, 50).0[0], 0);
+}
+
+#[test]
+fn numbers_count_up() {
+    let mut photo = Photo::new((200, 100));
+    assert_eq!(photo.next_number(), 1);
+    photo.marks.push(Mark { number: 1, ..mark(Kind::Number, &[[100.0, 50.0]], 60.0) });
+    assert_eq!(photo.next_number(), 2);
+    let on = drawn(&photo.marks[0]);
+    assert!(is_red(&on, 80, 50) && on.get_pixel(60, 50) == &GREY);
+    assert!(on.pixels().any(|p| p.0 == [255; 4]), "the number itself");
 }
 
 #[test]
@@ -195,6 +220,16 @@ fn looks() {
     add(Kind::Line, &[[60.0, 620.0], [420.0, 660.0]], 6.0, [255, 255, 255], "");
     add(Kind::Blur, &[[250.0, 680.0], [460.0, 760.0]], 16.0, RED, "");
     add(Kind::Text, &[[960.0, 620.0]], 60.0, [255, 255, 255], "Look here");
+    let mut extra = |m: Mark| photo.marks.push(m);
+    for (n, (letters, name)) in Letters::ALL.into_iter().enumerate() {
+        extra(Mark { letters, text: name.into(), ..Mark::new(9, Kind::Text, vec![[900.0 + 160.0 * n as f32, 760.0]], [255, 214, 10], 34.0) });
+    }
+    for n in 1..=3 {
+        extra(Mark { number: n * n * n, ..Mark::new(9, Kind::Number, vec![[640.0 + 90.0 * n as f32, 330.0]], [255, 59, 48], 56.0) });
+    }
+    extra(Mark { filled: true, ..Mark::new(9, Kind::Oval, vec![[60.0, 840.0], [240.0, 920.0]], [10, 132, 255], 4.0) });
+    extra(Mark { cover: Cover::Soft, ..Mark::new(9, Kind::Blur, vec![[1510.0, 340.0], [1890.0, 460.0]], RED, 12.0) });
+    extra(Mark { cover: Cover::Solid, ..Mark::new(9, Kind::Blur, vec![[1510.0, 650.0], [1890.0, 720.0]], [20, 20, 22], 12.0) });
     let start = std::time::Instant::now();
     let done = finish(&photo, &base);
     println!("drawn in {:?}", start.elapsed());

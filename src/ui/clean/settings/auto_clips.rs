@@ -15,8 +15,8 @@ use crate::ui::tr_ui;
 type Switch = (&'static str, &'static str, fn(&mut AutoClipSettings) -> &mut bool);
 
 const ON: Switch = (
-    "Clip kills automatically",
-    "Saves your kills and wins without a key press.",
+    "Automatic clipping",
+    "Clips big moments by itself, like kills, goals and wins.",
     |auto| &mut auto.on,
 );
 
@@ -37,7 +37,7 @@ const MOMENTS: [Switch; 6] = [
 ];
 
 pub(super) fn auto_clips(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    card(ui, "Automatic clips", |ui| {
+    card(ui, "Automatic clipping", |ui| {
         switch(ui, state, now, ON);
         if !state.snapshot.config.games.auto.on {
             return;

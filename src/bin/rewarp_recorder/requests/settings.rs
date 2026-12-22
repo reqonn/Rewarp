@@ -112,7 +112,7 @@ fn hotkeys(c: &AppConfig) -> ([bool; 2], [&str; 8]) {
         &c.keys.quick_screenshot,
         &c.keys.talk,
     ];
-    ([c.sound.mic.push_to_talk, c.app.replace_snipping_tool], keys.map(String::as_str))
+    ([c.sound.mic.push_to_talk, c.screenshots.win_shift_s], keys.map(String::as_str))
 }
 
 pub(super) fn measure_encoder(core: &Core) -> Answer {

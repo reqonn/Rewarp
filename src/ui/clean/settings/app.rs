@@ -124,10 +124,10 @@ pub(super) fn start_with_windows_row(ui: &mut Ui, state: &mut RewarpUiState, now
 /// Language picker, used in Settings and in setup.
 pub(in crate::ui::clean) fn language_dropdown(ui: &mut Ui, id: &str, width: f32, state: &mut RewarpUiState, now: f64) {
     let lang = state.snapshot.config.app.language;
-    kit::dropdown(ui, id, lang.label(), width, width, |ui| {
+    kit::dropdown(ui, id, tr_ui(lang.label()), width, width, |ui| {
         let mut picked = false;
         for l in AppLanguage::ALL {
-            if kit::option(ui, l.label(), lang == l) {
+            if kit::option(ui, tr_ui(l.label()), lang == l) {
                 state.snapshot.config.app.language = l;
                 commit(state, now);
                 picked = true;

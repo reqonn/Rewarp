@@ -1,5 +1,6 @@
 //! The card in the corner after a snip: the picture, and what can be done
-//! with it. It glides in, goes away by itself and never takes the keyboard.
+//! with it. It glides in, goes away by itself or with a swipe, and never takes
+//! the keyboard.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -15,10 +16,10 @@ use rewarp::win_ffi::{move_to_recycle_bin, reveal_in_explorer};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, SetCapture, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DestroyWindow, GetCursorPos, PostMessageW, PostQuitMessage, SetTimer, MA_NOACTIVATE,
-    WM_CLOSE, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_RBUTTONUP, WM_TIMER,
+    WM_CAPTURECHANGED, WM_CLOSE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER,
 };
 
 use super::popup::{Choice, Popup};
@@ -56,9 +57,8 @@ struct Layout {
     size: (f32, f32),
     picture: [f32; 4],
     round: f32,
+    /// The line beside or below the picture.
     words: [f32; 4],
-    /// Room for the size of the snip, a second line.
-    small_words: Option<[f32; 4]>,
     more: [f32; 4],
     close: [f32; 4],
 }
@@ -69,19 +69,17 @@ const LARGE: Layout = Layout {
     picture: [0.0, 0.0, 290.0, 163.0],
     round: 0.0,
     words: [14.0, 163.0, 210.0, 207.0],
-    small_words: None,
     more: [214.0, 169.0, 246.0, 201.0],
     close: [250.0, 169.0, 282.0, 201.0],
 };
 
 const MINIMAL: Layout = Layout {
-    size: (290.0, 66.0),
-    picture: [8.0, 8.0, 97.0, 58.0],
-    round: 6.0,
-    words: [109.0, 13.0, 212.0, 33.0],
-    small_words: Some([109.0, 33.0, 212.0, 52.0]),
-    more: [214.0, 17.0, 246.0, 49.0],
-    close: [250.0, 17.0, 282.0, 49.0],
+    size: (252.0, 62.0),
+    picture: [8.0, 8.0, 90.0, 54.0],
+    round: 7.0,
+    words: [102.0, 0.0, 178.0, 62.0],
+    more: [178.0, 15.0, 210.0, 47.0],
+    close: [212.0, 15.0, 244.0, 47.0],
 };
 
 pub(super) struct Card {
@@ -96,16 +94,25 @@ pub(super) struct Card {
     lang: AppLanguage,
     scale: f32,
     said: &'static str,
+    /// Words that were read instead of a picture that was kept.
+    words: Option<String>,
     under: Option<Part>,
     /// Open: the card stays.
     popup: Option<Popup>,
     ends: Instant,
+    /// The file is only for now; it goes there when it is wanted.
+    keep_in: Option<PathBuf>,
     motion: Motion,
     /// The window, and the place of the card on screen.
     hwnd: HWND,
     corner: POINT,
     /// The left button was down at the last look.
     was_down: bool,
+    /// Where it was pressed on the card, and whether that became a swipe.
+    held: Option<(i32, bool)>,
+    /// How far it is pushed to the right, and since when it glides back.
+    pushed: f32,
+    returns: Option<(Instant, f32)>,
 }
 
 impl Card {
@@ -137,14 +144,57 @@ impl Card {
             lang,
             scale,
             said: if copied { "Copied" } else { "Saved" },
+            words: None,
             under: None,
             popup: None,
             ends: Instant::now() + STAYS,
+            keep_in: None,
             motion: Motion::new(),
             hwnd: HWND::default(),
             corner: POINT::default(),
             was_down: false,
+            held: None,
+            pushed: 0.0,
+            returns: None,
         }))
+    }
+
+    /// Tells which words were read. There is no file and nothing to edit.
+    pub(super) fn for_words(frame: RawFrame, words: Option<String>, copied: bool, lang: AppLanguage, scale: f32) -> Result<Option<Self>, String> {
+        let made = Self::new(ScreenshotCard::Minimal, frame, PathBuf::new(), copied, lang, scale)?;
+        Ok(made.map(|card| Self {
+            said: match (&words, copied) {
+                (None, _) => "No text found",
+                (_, true) => "Text copied",
+                (_, false) => "The clipboard is in use",
+            },
+            words: Some(words.unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ")),
+            ..card
+        }))
+    }
+
+    pub(super) fn stays(mut self, secs: u32) -> Self {
+        self.ends = Instant::now() + Duration::from_secs(secs.clamp(1, 60).into());
+        self
+    }
+
+    /// Not saved: the file is thrown away unless the user does something with
+    /// it. Then it goes to `dir`.
+    pub(super) fn unsaved(mut self, dir: PathBuf) -> Self {
+        if self.said == "Saved" {
+            self.said = "Open it to keep it";
+        }
+        self.keep_in = Some(dir);
+        self
+    }
+
+    fn keep(&mut self) {
+        if let Some(dir) = self.keep_in.take() {
+            match super::move_to(&self.file, &dir) {
+                Ok(file) => self.file = file,
+                Err(e) => rewarp::log::warn("screenshot", &format!("not kept: {e}")),
+            }
+        }
     }
 
     /// Goes away sooner, for in a game.
@@ -194,12 +244,20 @@ impl Card {
         self.canvas.fill(picture, self.layout.round * self.scale, INSET, 1.0);
         self.small_picture(picture);
         let line = DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
-        self.canvas.write(tr(self.lang, self.said), &self.font, self.place(self.layout.words), line, TEXT);
-        if let Some(place) = self.layout.small_words {
-            let size = format!("{} × {}", self.frame.width, self.frame.height);
-            self.canvas.write(&size, &self.thin, self.place(place), line, MUTED);
+        let said = tr(self.lang, self.said);
+        if let Some(words) = &self.words {
+            // Two lines: what happened, and what was read.
+            let [left, _, _, _] = self.layout.words;
+            let right = self.layout.close[0];
+            self.canvas.write(said, &self.font, self.place([left, 12.0, right, 32.0]), line, TEXT);
+            self.canvas.write(words, &self.thin, self.place([left, 31.0, right, 50.0]), line, MUTED);
+        } else {
+            self.canvas.write(said, &self.font, self.place(self.layout.words), line, TEXT);
         }
         for (part, sign) in [(Part::More, icons::MORE), (Part::Close, icons::CLOSE)] {
+            if part == Part::More && self.words.is_some() {
+                continue;
+            }
             let area = self.area(part);
             let lit = self.under == Some(part) || (part == Part::More && self.popup.is_some());
             if lit {
@@ -236,6 +294,9 @@ impl Card {
     }
 
     fn act(&mut self, choice: Choice) {
+        if choice != Choice::Delete {
+            self.keep();
+        }
         let done = match choice {
             Choice::Edit => {
                 edit(&self.file);
@@ -270,8 +331,12 @@ impl Card {
 
     fn show(&self) {
         let (there, _) = self.motion.now();
-        let aside = ((1.0 - there) * GLIDE * self.scale) as i32;
-        self.sheet.show(self.hwnd, POINT { x: self.corner.x + aside, y: self.corner.y }, there);
+        let wide = self.canvas.whole().right as f32;
+        // Thrown away it flies on, otherwise it only glides a little.
+        let glide = if self.pushed > 1.0 { wide * 0.7 } else { GLIDE * self.scale };
+        let aside = (1.0 - there) * glide + self.pushed;
+        let faint = 1.0 - (self.pushed / (wide * 1.3)).clamp(0.0, 0.8);
+        self.sheet.show(self.hwnd, POINT { x: self.corner.x + aside as i32, y: self.corner.y }, there * faint);
     }
 
     /// Before each picture of the screen. False when nothing moves.
@@ -282,6 +347,14 @@ impl Card {
             return false;
         }
         let mut moves = self.motion.now().1;
+        if let Some((since, from)) = self.returns {
+            let back = (since.elapsed().as_secs_f32() / 0.18).min(1.0);
+            self.pushed = from * (1.0 - back).powi(3);
+            if back >= 1.0 {
+                self.returns = None;
+            }
+            moves = true;
+        }
         if moves {
             self.show();
         }
@@ -303,7 +376,8 @@ impl Card {
         // SAFETY: the out parameter outlives the call; the other only asks.
         let down = unsafe {
             let _ = GetCursorPos(&mut at);
-            GetAsyncKeyState(i32::from(VK_LBUTTON.0)) < 0
+            // Also when it went down and up again since the last look.
+            GetAsyncKeyState(i32::from(VK_LBUTTON.0)) as u16 & 0x8001 != 0
         };
         let size = self.canvas.whole();
         let own = POINT { x: at.x - self.corner.x, y: at.y - self.corner.y };
@@ -315,7 +389,7 @@ impl Card {
                 popup.motion.leave();
             }
             self.ends = self.ends.max(Instant::now() + STAYS_AFTER);
-        } else if over {
+        } else if over || self.held.is_some() {
             self.ends = self.ends.max(Instant::now() + STAYS_AFTER);
         } else if Instant::now() >= self.ends {
             self.motion.leave();
@@ -332,24 +406,70 @@ impl Card {
             return;
         }
         match self.at(at) {
+            Some(Part::Picture | Part::More) if self.words.is_some() => self.motion.leave(),
             Some(Part::Picture) => self.act(Choice::Edit),
             Some(Part::Close) => self.motion.leave(),
             Some(Part::More) => {
-                // Again: it goes.
-                if let Some(popup) = &mut self.popup {
-                    return popup.motion.leave();
-                }
                 let dots = self.area(Part::More);
                 let gap = (8.0 * self.scale) as i32;
-                let corner = POINT { x: self.corner.x + dots.right, y: self.corner.y + dots.top - gap };
-                match Popup::open(corner, self.lang, self.scale, Some(on_menu_message)) {
-                    Ok(popup) => self.popup = Some(popup),
-                    Err(e) => rewarp::log::warn("screenshot", &format!("no menu: {e}")),
-                }
-                self.redraw();
+                self.toggle_menu(POINT { x: self.corner.x + dots.right, y: self.corner.y + dots.top - gap });
             }
             None => {}
         }
+    }
+
+    /// Opens the menu with its lower right corner there. Again: it goes.
+    fn toggle_menu(&mut self, corner: POINT) {
+        if let Some(popup) = &mut self.popup {
+            return popup.motion.leave();
+        }
+        match Popup::open(corner, self.lang, self.scale, Some(on_menu_message)) {
+            Ok(popup) => self.popup = Some(popup),
+            Err(e) => rewarp::log::warn("screenshot", &format!("no menu: {e}")),
+        }
+        self.redraw();
+    }
+
+    fn right_click(&mut self) {
+        if self.motion.is_leaving() {
+        } else if self.words.is_some() {
+            self.motion.leave();
+        } else {
+            self.toggle_menu(pointer());
+        }
+    }
+
+    fn press(&mut self) {
+        self.held = Some((pointer().x, false));
+        self.returns = None;
+    }
+
+    /// Follows the hand to the right; to the left it hardly gives way.
+    fn pull(&mut self) {
+        let Some((from, swipes)) = &mut self.held else { return };
+        let by = (pointer().x - *from) as f32;
+        *swipes |= by.abs() > 5.0 * self.scale;
+        if *swipes {
+            self.pushed = if by > 0.0 { by } else { by * 0.12 };
+            if let Some(popup) = &mut self.popup {
+                popup.motion.leave();
+            }
+            self.show();
+        }
+    }
+
+    /// True when it was a click.
+    fn let_go(&mut self) -> bool {
+        let Some((_, swiped)) = self.held.take() else { return false };
+        if !swiped {
+            return true;
+        }
+        if self.pushed > 48.0 * self.scale {
+            self.motion.leave();
+        } else {
+            self.returns = Some((Instant::now(), self.pushed));
+        }
+        false
     }
 
     fn choose(&mut self) {
@@ -374,7 +494,7 @@ fn span(n: usize, step: f32, size: usize) -> std::ops::Range<usize> {
 }
 
 /// Opens it in our photo editor, in a window of its own.
-fn edit(file: &std::path::Path) {
+pub(super) fn edit(file: &std::path::Path) {
     let exe = std::env::current_exe().ok().map(|exe| exe.with_file_name("rewarp.exe"));
     let started = exe.map(|exe| std::process::Command::new(exe).arg(rewarp::standby::PHOTO_ARG).arg(file).spawn());
     if !matches!(started, Some(Ok(_))) {
@@ -414,9 +534,18 @@ pub(super) fn show(mut card: Card, room: RECT) {
     unsafe { SetTimer(hwnd, 1, 40, None) };
     sheet::run(|| with_card(Card::step).unwrap_or(false));
     let _ = WINDOW.compare_exchange(hwnd.0 as isize, 0, Ordering::AcqRel, Ordering::Relaxed);
-    OPEN.set(None);
+    if let Some(card) = OPEN.take().filter(|card| card.keep_in.is_some()) {
+        let _ = std::fs::remove_file(&card.file);
+    }
     // SAFETY: as above.
     let _ = unsafe { DestroyWindow(hwnd) };
+}
+
+fn pointer() -> POINT {
+    let mut at = POINT::default();
+    // SAFETY: the out parameter outlives the call.
+    let _ = unsafe { GetCursorPos(&mut at) };
+    at
 }
 
 /// Taken out meanwhile: what it does may send us messages.
@@ -433,15 +562,33 @@ unsafe extern "system" fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, l
         WM_TIMER => {
             with_card(Card::tick);
         }
+        WM_LBUTTONDOWN => {
+            // SAFETY: the window belongs to this thread.
+            unsafe { SetCapture(hwnd) };
+            with_card(Card::press);
+        }
+        WM_MOUSEMOVE => {
+            with_card(Card::pull);
+        }
+        WM_CAPTURECHANGED => {
+            // Taken from us in the middle of it.
+            with_card(|card| card.let_go());
+        }
         WM_LBUTTONUP => {
+            let clicked = with_card(Card::let_go).unwrap_or(false);
+            // SAFETY: gives up what was taken above.
+            let _ = unsafe { ReleaseCapture() };
             with_card(|card| {
+                if !clicked {
+                    return;
+                }
                 // The shadow around it belongs to the window as well.
                 let [x, y] = [lparam.0 as i16, (lparam.0 >> 16) as i16].map(|n| i32::from(n) - card.sheet.margin);
                 card.click(POINT { x, y });
             });
         }
         WM_RBUTTONUP => {
-            with_card(|card| card.motion.leave());
+            with_card(Card::right_click);
         }
         // Another screenshot: it has to be gone at once.
         // SAFETY: takes a number only.
@@ -491,6 +638,23 @@ mod tests {
     }
 
     #[test]
+    fn a_swipe_throws_it_away_and_a_small_push_does_not() {
+        let mut c = card(ScreenshotCard::Minimal, 10, 10);
+        c.held = Some((0, true));
+        c.pushed = 20.0;
+        assert!(!c.let_go());
+        assert!(c.returns.is_some() && !c.motion.is_leaving());
+        c.held = Some((0, true));
+        c.pushed = 90.0;
+        assert!(!c.let_go());
+        assert!(c.motion.is_leaving());
+        assert!(!c.let_go(), "nothing is held any more");
+        let mut c = card(ScreenshotCard::Minimal, 10, 10);
+        c.held = Some((0, false));
+        assert!(c.let_go() && !c.motion.is_leaving(), "a click");
+    }
+
+    #[test]
     fn it_can_be_switched_off() {
         let frame = RawFrame { width: 1, height: 1, bgra: vec![0; 4] };
         assert!(Card::new(ScreenshotCard::Off, frame, PathBuf::new(), true, AppLanguage::English, 1.0).unwrap().is_none());
@@ -517,6 +681,7 @@ mod tests {
                 let hwnd = HWND(WINDOW.load(Ordering::Acquire) as *mut _);
                 let c = card(ScreenshotCard::Minimal, 1, 1);
                 let (x, m) = (c.area(Part::Close), c.sheet.margin);
+                unsafe { PostMessageW(hwnd, WM_LBUTTONDOWN, WPARAM(0), LPARAM(0)) }.unwrap();
                 unsafe { PostMessageW(hwnd, WM_LBUTTONUP, WPARAM(0), LPARAM(((x.top + m + 3) << 16 | (x.left + m + 3)) as isize)) }.unwrap();
             } else {
                 close();
@@ -535,7 +700,7 @@ mod tests {
                 assert_eq!(c.at(POINT { x: a.left, y: a.top }), Some(part));
                 assert_eq!(c.at(POINT { x: a.right - 1, y: a.bottom - 1 }), Some(part));
             }
-            assert_eq!(c.at(POINT { x: 289, y: 65 }).filter(|_| look == ScreenshotCard::Minimal), None);
+            assert_eq!(c.at(POINT { x: 251, y: 61 }).filter(|_| look == ScreenshotCard::Minimal), None);
         }
     }
 }

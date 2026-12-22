@@ -69,6 +69,8 @@ choices! {
     /// The languages the app is translated into, each in its own words, so
     /// that someone who cannot read the current one finds theirs.
     AppLanguage {
+        /// The one Windows is in, if there is one, else English.
+        Windows = "Same as Windows",
         English = "English",
         Deutsch = "Deutsch",
         Greek = "Ελληνικά",

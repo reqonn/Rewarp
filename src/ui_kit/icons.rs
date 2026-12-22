@@ -28,6 +28,7 @@ pub const CHAT: &str = glyph::CHAT_CIRCLE;
 pub const COLORS: &str = glyph::PALETTE;
 pub const PROJECTS: &str = glyph::FILM_SLATE;
 pub const SCREENSHOTS: &str = glyph::IMAGE;
+pub const TIMER: &str = glyph::TIMER;
 pub const PHOTO: &str = glyph::CAMERA;
 pub const VIDEO: &str = glyph::VIDEO_CAMERA;
 pub const WINDOW: &str = glyph::APP_WINDOW;
@@ -94,6 +95,9 @@ pub const CIRCLE: &str = bold::CIRCLE;
 pub const POINTER: &str = glyph::CURSOR;
 pub const MARKER: &str = glyph::HIGHLIGHTER_CIRCLE;
 pub const BLUR: &str = glyph::CHECKERBOARD;
+pub const ERASER: &str = glyph::ERASER;
+pub const NUMBER: &str = glyph::NUMBER_CIRCLE_ONE;
+pub const PICK: &str = glyph::EYEDROPPER;
 
 const LINE_ICONS: [&str; 25] = [FLIP, AREA, ARROW, LINE, SQUARE, CIRCLE, SNAP, DETACH, UNDO, REDO, TURN, FIT, TEXT, FRAME, CLOSE, ADD, MINUS, MORE, CHECK, CHEVRON_DOWN, CHEVRON_UP, BACK, FORWARD, GO, SEARCH];
 

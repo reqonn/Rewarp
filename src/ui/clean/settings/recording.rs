@@ -3,7 +3,7 @@
 use rewarp::config::Hotkey;
 use egui::{Ui, Vec2};
 use rewarp::config::{
-    fits_encode_budget, ClipLength, ContainerFormat, EcoMode, EncoderPreference, ScreenshotCard,
+    fits_encode_budget, ClipLength, ContainerFormat, EcoMode, EncoderPreference,
     FrameRate, RateControl, Resolution, SharpenLevel, VideoCodec, VideoQuality,
 };
 use rewarp::ui_kit::theme::{color, space};
@@ -436,24 +436,6 @@ pub(super) fn hotkeys(ui: &mut Ui, state: &mut RewarpUiState) {
             }
             hotkey_row(ui, state, target);
         }
-    });
-}
-
-pub(super) fn screenshots(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    card(ui, "Screenshots", |ui| {
-        row(ui, "Use for Win + Shift + S", tr_ui("Opens Rewarp instead of the Windows tool."), |ui| {
-            if ui.add(Toggle::new(&mut state.snapshot.config.app.replace_snipping_tool, color::ACCENT_DEFAULT)).changed() {
-                commit(state, now);
-            }
-        });
-        divider(ui);
-        row(ui, "Preview in the corner", tr_ui("Shows what you took."), |ui| {
-            let options = ScreenshotCard::ALL.map(|c| (c, c.label()));
-            if let Some(chosen) = kit::segmented(ui, "screenshot_card", &options, state.snapshot.config.app.screenshot_card) {
-                state.snapshot.config.app.screenshot_card = chosen;
-                commit(state, now);
-            }
-        });
     });
 }
 

@@ -10,7 +10,7 @@ fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Rect {
 }
 
 fn places(w: f32, h: f32, clip: (f32, f32), trashed: bool) -> Places {
-    Places::new(rect(0.0, 0.0, w, h), Vec2::new(clip.0, clip.1), 1.0, trashed)
+    Places::new(rect(0.0, 0.0, w, h), Vec2::new(clip.0, clip.1), 1.0, trashed, 1.6)
 }
 
 #[test]

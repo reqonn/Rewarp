@@ -9,6 +9,9 @@ use rewarp::ui_kit::{self, icons, Button};
 const BUTTON: f32 = 32.0;
 const PAD: f32 = 16.0;
 const MENU: &str = "still_menu";
+pub(crate) const MENU_W: f32 = 230.0;
+/// The card is no smaller than this around a small picture.
+const LEAST: Vec2 = Vec2::new(560.0, 280.0);
 
 /// What is known about the picture.
 pub(crate) struct About {
@@ -22,6 +25,7 @@ pub(crate) struct About {
     pub around: [bool; 2],
     /// Something else is on top and gets the keys.
     pub blocked: bool,
+    pub favorite: bool,
 }
 
 /// An open picture between frames.
@@ -45,12 +49,19 @@ pub(crate) enum Wish {
     Delete,
     Reveal,
     Name(String),
+    Favorite,
+    /// To type a new name.
+    Rename,
 }
 
 impl Still {
     /// Another picture in the same place.
     pub(crate) fn changed(&mut self) {
         (self.typing, self.menu) = (None, None);
+    }
+
+    pub(crate) fn rename(&mut self, name: Option<&str>) {
+        self.typing = Some((name.unwrap_or_default().to_owned(), true));
     }
 
     /// The app behind it. True while its picture is awaited: nothing may be
@@ -94,7 +105,11 @@ pub(crate) fn show(
     let opened = ease_out_cubic(progress as f32);
     let (screen, ppp) = (ctx.screen_rect(), ctx.pixels_per_point());
     let size = Vec2::new(about.size.0.max(1) as f32, about.size.1.max(1) as f32) / ppp;
-    let places = layout::Places::new(screen, size, ppp, true);
+    let around = size.max(LEAST);
+    // Never larger than it is.
+    let places = layout::Places::new(screen, around, ppp, true, 1.0);
+    let shown = Rect::from_center_size(places.video.center(), size * (places.video.width() / around.x));
+    let shown = fit::snap_rect(shown, ppp);
 
     let by_key = if about.blocked || still.typing.is_some() || still.menu.is_some() { None } else { key(ctx) };
     let area = egui::Area::new(Id::new("still_overlay")).order(Order::Foreground).fixed_pos(screen.min).constrain(false).fade_in(false);
@@ -110,8 +125,11 @@ pub(crate) fn show(
             window::paint_card(ui, card);
             if let Some(texture) = picture {
                 let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-                let low = Rounding { nw: 0.0, ne: 0.0, sw: VIDEO_RADIUS, se: VIDEO_RADIUS };
-                crate::art::paint_rounded_image(ui.painter(), texture.id(), places.video, low, uv, Color32::WHITE);
+                // Round only where the picture reaches the corners of the card.
+                let fills = (shown.width() - card.width()).abs() < 2.0 && (shown.bottom() - card.bottom()).abs() < 2.0;
+                let low = if fills { VIDEO_RADIUS } else { 0.0 };
+                let round = Rounding { nw: 0.0, ne: 0.0, sw: low, se: low };
+                crate::art::paint_rounded_image(ui.painter(), texture.id(), shown, round, uv, Color32::WHITE);
             }
             wish = wish.or(header(ui, state, still, about, places.header));
 
@@ -122,6 +140,10 @@ pub(crate) fn show(
             wish = wish.or(buttons(ui, places.row.translate(slide)));
             ctx.data_mut(|d| d.insert_temp(Id::new(crate::ui::toast::CLEAR_BOTTOM), dock.top() - 12.0));
 
+            if let Some(at) = widgets::right_click(ctx).filter(|p| !about.blocked && card.contains(*p)) {
+                widgets::forget_menu(ctx, Id::new(MENU));
+                still.menu = Some(at);
+            }
             let taken = [card, dock].into_iter().chain(arrows::places(screen));
             let outside = beside.clicked() && beside.interact_pointer_pos().is_some_and(|p| !taken.into_iter().any(|r| r.contains(p)));
             if wish.is_none() && progress >= 1.0 && outside && still.typing.is_none() {
@@ -130,7 +152,7 @@ pub(crate) fn show(
             wish
         })
         .inner;
-    by_mouse.or(menu(ctx, still)).or(by_key)
+    by_mouse.or(menu(ctx, still, about)).or(by_key)
 }
 
 fn key(ctx: &egui::Context) -> Option<Wish> {
@@ -159,12 +181,22 @@ fn header(ui: &mut Ui, state: &mut RewarpUiState, still: &mut Still, about: &Abo
         Rect::from_min_size(Pos2::new(right - BUTTON, rect.top() + edge), Vec2::splat(BUTTON))
     };
     let mut wish = ui_kit::close_button(&mut window::part(ui, "still_close", slot(0), 1.0), BUTTON).clicked().then_some(Wish::Close);
+    let star = slot(2);
+    let (icon, tint, tip) = if about.favorite {
+        (icons::FAVORITE, color::FAVORITE, "Remove from favorites")
+    } else {
+        (icons::FAVORITE_OUTLINE, color::TEXT_MUTED, "Add to favorites")
+    };
+    let starred = ui_kit::icon_button(&mut window::part(ui, "still_star", star, 1.0), icon, BUTTON, 18.0, tint);
+    if starred.on_hover_text(tr_ui(tip)).clicked() {
+        wish = Some(Wish::Favorite);
+    }
     let more = slot(1);
     if ui_kit::icon_button(&mut window::part(ui, "still_more", more, 1.0), icons::MORE, BUTTON, 18.0, color::TEXT_MUTED).clicked() {
         widgets::forget_menu(ui.ctx(), Id::new(MENU));
-        still.menu = Some(Pos2::new(more.right() - 210.0, more.bottom() + 4.0));
+        still.menu = Some(Pos2::new(more.right() - MENU_W, more.bottom() + 4.0));
     }
-    let words = Rect::from_min_max(Pos2::new(rect.left() + PAD, rect.top()), Pos2::new((more.left() - PAD).max(rect.left() + PAD), rect.bottom()));
+    let words = Rect::from_min_max(Pos2::new(rect.left() + PAD, rect.top()), Pos2::new((star.left() - PAD).max(rect.left() + PAD), rect.bottom()));
     let line = |top: f32, height: f32| Rect::from_min_max(Pos2::new(words.left(), top), Pos2::new(words.right(), top + height));
     let middle = rect.center().y;
     wish = wish.or(name(ui, still, about, line(middle - 22.0, 22.0)));
@@ -232,20 +264,41 @@ fn buttons(ui: &mut Ui, row: Rect) -> Option<Wish> {
     }
 }
 
-fn menu(ctx: &egui::Context, still: &mut Still) -> Option<Wish> {
+/// The menu of a right click, here and on the page. The same as for a clip.
+pub(crate) fn menu_items(ui: &mut Ui, favorite: bool) -> Option<Wish> {
+    let mut wish = None;
+    let mut item = |ui: &mut Ui, words: &str, kind: ItemKind, meant: Wish| {
+        if widgets::menu_item(ui, words, kind, None) {
+            wish = Some(meant);
+        }
+    };
+    item(ui, "Open in editor", ItemKind::Primary, Wish::Edit);
+    item(ui, "Rename", ItemKind::Normal, Wish::Rename);
+    item(ui, "Show in File Explorer", ItemKind::Normal, Wish::Reveal);
+    widgets::menu_divider(ui);
+    item(ui, "Copy to clipboard", ItemKind::Normal, Wish::Copy);
+    widgets::menu_divider(ui);
+    if widgets::menu_star_item(ui, if favorite { "Unfavorite" } else { "Favorite" }, favorite) {
+        wish = Some(Wish::Favorite);
+    }
+    widgets::menu_divider(ui);
+    if widgets::menu_item(ui, "Delete", ItemKind::Danger, None) {
+        wish = Some(Wish::Delete);
+    }
+    wish
+}
+
+fn menu(ctx: &egui::Context, still: &mut Still, about: &About) -> Option<Wish> {
     let at = still.menu?;
     let mut wish = None;
-    let close = widgets::popup_menu(ctx, Id::new(MENU), at, 210.0, |ui| {
-        if widgets::menu_item(ui, "Rename", ItemKind::Normal, None) {
-            still.typing = Some((String::new(), true));
-        }
-        if widgets::menu_item(ui, "Show in File Explorer", ItemKind::Normal, None) {
-            wish = Some(Wish::Reveal);
-        }
-    });
-    if close || wish.is_some() || still.typing.is_some() {
+    let close = widgets::popup_menu(ctx, Id::new(MENU), at, MENU_W, |ui| wish = menu_items(ui, about.favorite));
+    if close || wish.is_some() {
         widgets::forget_menu(ctx, Id::new(MENU));
         still.menu = None;
+    }
+    if wish == Some(Wish::Rename) {
+        still.rename(about.name.as_deref());
+        return None;
     }
     wish
 }

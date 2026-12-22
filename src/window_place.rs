@@ -97,6 +97,22 @@ impl StartPlace {
         Self::restore(size, corner, monitors)
     }
 
+    /// In the middle of the screen with this point, a little smaller where that
+    /// is needed.
+    pub fn in_the_middle(points: [f32; 2], of: (i32, i32), monitors: &[Monitor]) -> Self {
+        let has = |m: &&Monitor| {
+            let b = m.bounds;
+            (b.left..b.right()).contains(&of.0) && (b.top..b.bottom()).contains(&of.1)
+        };
+        let main = monitors.iter().find(|m| m.primary).or(monitors.first());
+        let Some((home, main)) = monitors.iter().find(has).or(main).zip(main) else { return Self { size: points, exact: None } };
+        let long = |points: f32, most: i32| ((points * home.scale) as i32).min(most * 9 / 10);
+        let (width, height) = (long(points[0], home.work.width), long(points[1], home.work.height));
+        let left = home.work.left + (home.work.width - width) / 2;
+        let top = home.work.top + (home.work.height - height) / 2;
+        Self { size: [width as f32 / main.scale, height as f32 / main.scale], exact: Some(PxRect { left, top, width, height }) }
+    }
+
     /// For a window that waited a long time: a screen may be gone since.
     pub fn checked_again(self) -> Self {
         let Some(rect) = self.exact else { return self };

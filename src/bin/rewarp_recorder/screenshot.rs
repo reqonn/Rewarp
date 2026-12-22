@@ -15,6 +15,7 @@ use rewarp::screenshot::{
 
 use super::core::{hold, Core, DESKTOP};
 use super::lifecycle::{catching, Claim};
+use super::snip;
 
 /// Where the capture loop sends the next picture.
 pub(super) static SCREENSHOT_PENDING: Mutex<Option<FrameSender>> = Mutex::new(None);
@@ -62,7 +63,7 @@ fn shoot(core: &Core) -> Result<(RawFrame, PathBuf), String> {
         let c = hold(core);
         let game = c.recorded_game();
         let hwnd = c.active_hwnd.filter(|_| game.is_some());
-        let dir = Path::new(&c.config.library.folder).join("Screenshots");
+        let dir = snip::folder_for(&c.config);
         (game.unwrap_or(DESKTOP).to_owned(), hwnd, dir, c.capture_active)
     };
     let frame = match capturing.then(ask_capture).flatten() {
@@ -74,8 +75,10 @@ fn shoot(core: &Core) -> Result<(RawFrame, PathBuf), String> {
 
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let mut c = hold(core);
-    c.last_screenshot = Some(path.clone());
-    c.push_event(format!("Screenshot saved: {name}"));
+    if c.config.screenshots.save {
+        c.last_screenshot = Some(path.clone());
+        c.push_event(format!("Screenshot saved: {name}"));
+    }
     drop(c);
     play(Chime::Screenshot);
     Ok((frame, path))

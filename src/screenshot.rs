@@ -22,10 +22,10 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::DXGI_ERROR_WAS_STILL_DRAWING;
-use windows::Win32::Graphics::Gdi::{BitBlt, ClientToScreen, CAPTUREBLT, SRCCOPY};
+use windows::Win32::Graphics::Gdi::{BitBlt, ClientToScreen, DeleteObject, CAPTUREBLT, SRCCOPY};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetSystemMetrics, IsIconic, IsWindow, SM_CXSCREEN, SM_CYSCREEN,
+    DrawIconEx, GetClientRect, GetCursorInfo, GetIconInfo, GetSystemMetrics, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, ICONINFO, IsIconic, IsWindow, SM_CXSCREEN, SM_CYSCREEN,
 };
 
 /// Give up on a picture the card has not finished after this many looks.
@@ -192,12 +192,37 @@ pub fn capture_gdi(hwnd: Option<isize>) -> Result<RawFrame, String> {
 /// Copies a part of the screens. Left and top may be negative: the main
 /// screen begins at 0, others lie around it.
 pub fn capture_area(left: i32, top: i32, width: i32, height: i32) -> Result<RawFrame, String> {
+    capture_screens(left, top, width, height, false)
+}
+
+/// The same, with the mouse pointer if wanted.
+pub fn capture_screens(left: i32, top: i32, width: i32, height: i32, pointer: bool) -> Result<RawFrame, String> {
     let screen = ScreenDc::get()?;
     let mut canvas = Canvas::new(width, height)?;
     // SAFETY: both contexts are alive until the end of this function.
     unsafe { BitBlt(canvas.dc(), 0, 0, width, height, screen.0, left, top, SRCCOPY | CAPTUREBLT) }
         .map_err(|_| CAPTURE_FAILED)?;
+    if pointer {
+        draw_pointer(&canvas, left, top);
+    }
     Ok(RawFrame { width: width as u32, height: height as u32, bgra: canvas.pixels().to_vec() })
+}
+
+/// Windows leaves the pointer out of copies of the screen.
+fn draw_pointer(on: &Canvas, left: i32, top: i32) {
+    let mut now = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
+    let mut icon = ICONINFO::default();
+    // SAFETY: the out parameters are as large as told; the two bitmaps that
+    // come with the icon are ours to free.
+    unsafe {
+        if GetCursorInfo(&mut now).is_err() || now.flags != CURSOR_SHOWING || GetIconInfo(now.hCursor, &mut icon).is_err() {
+            return;
+        }
+        let (x, y) = (now.ptScreenPos.x - left - icon.xHotspot as i32, now.ptScreenPos.y - top - icon.yHotspot as i32);
+        let _ = DrawIconEx(on.dc(), x, y, now.hCursor, 0, 0, 0, None, DI_NORMAL);
+        let _ = DeleteObject(icon.hbmMask);
+        let _ = DeleteObject(icon.hbmColor);
+    }
 }
 
 const CAPTURE_FAILED: &str = "Screen capture failed";

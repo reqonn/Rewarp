@@ -15,8 +15,27 @@ pub fn tr(lang: AppLanguage, en: &'static str) -> &'static str {
 }
 
 pub fn tr_dyn(lang: AppLanguage, en: &str) -> &str {
+    let lang = if lang == AppLanguage::Windows { of_windows() } else { lang };
     let Some((de, el)) = (lang != AppLanguage::English).then(|| find(en)).flatten() else { return en };
     if lang == AppLanguage::Greek { el } else { de }
+}
+
+/// The language Windows shows itself in. Looked up once: it only changes after
+/// signing in again.
+fn of_windows() -> AppLanguage {
+    static FOUND: OnceLock<AppLanguage> = OnceLock::new();
+    // SAFETY: only asks.
+    *FOUND.get_or_init(|| from_windows(unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() }))
+}
+
+/// The lower ten bits of Windows' number say which language it is, the others
+/// of which country.
+fn from_windows(id: u16) -> AppLanguage {
+    match id & 0x3FF {
+        0x07 => AppLanguage::Deutsch,
+        0x08 => AppLanguage::Greek,
+        _ => AppLanguage::English,
+    }
 }
 
 /// German and Greek.
@@ -27,7 +46,8 @@ fn find(en: &str) -> Option<(&'static str, &'static str)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{find, TEXTS};
+    use super::{find, from_windows, TEXTS};
+    use crate::config::AppLanguage;
     use std::path::{Path, PathBuf};
 
     fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -63,6 +83,14 @@ mod tests {
             }
         }
         None
+    }
+
+    #[test]
+    fn windows_tells_the_language() {
+        // Germany, Austria, Greece, the United States, France.
+        for (id, want) in [(0x0407, AppLanguage::Deutsch), (0x0C07, AppLanguage::Deutsch), (0x0408, AppLanguage::Greek), (0x0409, AppLanguage::English), (0x040C, AppLanguage::English)] {
+            assert_eq!(from_windows(id), want, "{id:x}");
+        }
     }
 
     #[test]

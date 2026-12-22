@@ -257,7 +257,7 @@ pub(crate) fn menu_item(ui: &mut Ui, label: &str, kind: ItemKind, trailing: Opti
 }
 
 /// "Favorite" row with a star on the right: outlined, or filled when `on`.
-pub(super) fn menu_star_item(ui: &mut Ui, label: &str, on: bool) -> bool {
+pub(crate) fn menu_star_item(ui: &mut Ui, label: &str, on: bool) -> bool {
     let resp = menu_row(ui, label, ItemKind::Normal, None, false, false);
     if resp.hovered() {
         hover_closes_submenu(ui);

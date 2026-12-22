@@ -26,7 +26,7 @@ pub(super) enum Choice {
     Delete,
 }
 
-const ROWS: [(Choice, &str); 3] = [(Choice::Edit, "Edit"), (Choice::Folder, "Show in folder"), (Choice::Delete, "Delete")];
+const ROWS: [(Choice, &str); 3] = [(Choice::Edit, "Open"), (Choice::Folder, "Show in File Explorer"), (Choice::Delete, "Delete")];
 
 pub(super) struct Popup {
     pub(super) hwnd: HWND,

@@ -6,13 +6,15 @@ use std::sync::Arc;
 
 use image::RgbaImage;
 use rewarp::photo::{self, Photo};
-use rewarp::win_ffi::{copy_picture_to_clipboard, move_to_recycle_bin};
+use rewarp::win_ffi::{copy_picture_to_clipboard, copy_text_to_clipboard, move_to_recycle_bin};
 
 pub(super) enum Done {
     Read(Option<RgbaImage>),
     /// Where it is now.
     Saved(Option<PathBuf>),
     Copied(bool),
+    /// `None`: there are none.
+    Words(Option<bool>),
 }
 
 pub(super) struct Files {
@@ -53,6 +55,16 @@ impl Files {
                 rewarp::log::warn("screenshot", &format!("not saved: {e}"));
             }
             Done::Saved(saved.ok())
+        });
+    }
+
+    /// Puts the words in the picture on the clipboard.
+    pub(super) fn copy_words(&self, photo: Photo, base: Arc<RgbaImage>) {
+        self.run(move || {
+            let mut picture = photo::finish(&photo, &base);
+            picture.pixels_mut().for_each(|p| p.0.swap(0, 2));
+            let frame = rewarp::screenshot::RawFrame { width: picture.width(), height: picture.height(), bgra: picture.into_raw() };
+            Done::Words(rewarp::screen_text::words_in(&frame).map(|words| copy_text_to_clipboard(&words)))
         });
     }
 

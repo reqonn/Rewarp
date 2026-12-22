@@ -118,3 +118,16 @@ fn screens_of_this_pc_make_sense() {
         assert!(m.scale >= 1.0 && m.bounds.width > 0 && m.work.height <= m.bounds.height);
     }
 }
+
+#[test]
+fn a_window_goes_to_the_middle_of_the_screen_in_use() {
+    for (at, n) in [((-500, 300), None), ((10, 10), Some(true))] {
+        let screens = two();
+        let place = StartPlace::in_the_middle([1180.0, 760.0], at, &screens).exact.unwrap();
+        let home = screens.iter().find(|m| (m.bounds.left..m.bounds.right()).contains(&at.0) && (m.bounds.top..m.bounds.bottom()).contains(&at.1));
+        let home = home.or(screens.iter().find(|m| m.primary)).unwrap().work;
+        assert!(((place.left - home.left) - (home.right() - place.right())).abs() <= 1, "{at:?} {n:?}");
+        assert!(((place.top - home.top) - (home.bottom() - place.bottom())).abs() <= 1);
+    }
+    assert_eq!(StartPlace::in_the_middle([1180.0, 760.0], (0, 0), &[]).exact, None);
+}

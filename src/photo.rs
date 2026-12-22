@@ -26,12 +26,42 @@ pub enum Kind {
     /// Makes an area unreadable.
     Blur,
     Text,
+    /// A round label that counts up: step 1, step 2.
+    Number,
+}
+
+/// How letters stand out from the picture.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Letters {
+    #[default]
+    Shadow,
+    Outline,
+    Box,
+    Label,
+}
+
+impl Letters {
+    pub const ALL: [(Self, &'static str); 4] =
+        [(Self::Shadow, "Shadow"), (Self::Outline, "Outline"), (Self::Box, "Box"), (Self::Label, "Label")];
+}
+
+/// How an area is made unreadable.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Cover {
+    #[default]
+    Pixels,
+    Soft,
+    Solid,
+}
+
+impl Cover {
+    pub const ALL: [(Self, &'static str); 3] = [(Self::Pixels, "Pixels"), (Self::Soft, "Soft"), (Self::Solid, "Solid")];
 }
 
 impl Kind {
     /// Drawn from one corner or end to the other.
     pub fn has_two_points(self) -> bool {
-        !matches!(self, Self::Pen | Self::Marker | Self::Text)
+        !matches!(self, Self::Pen | Self::Marker | Self::Text | Self::Number)
     }
 }
 
@@ -46,9 +76,19 @@ pub struct Mark {
     /// Thickness of a line, or the height of letters.
     pub width: f32,
     pub text: String,
+    pub letters: Letters,
+    pub cover: Cover,
+    /// Boxes and circles: full of colour.
+    pub filled: bool,
+    pub number: u32,
 }
 
 impl Mark {
+    pub fn new(id: u64, kind: Kind, points: Vec<Point>, color: [u8; 3], width: f32) -> Self {
+        let (letters, cover) = Default::default();
+        Self { id, kind, points, color, width, text: String::new(), letters, cover, filled: false, number: 0 }
+    }
+
     /// The area between two corners.
     pub fn area(&self) -> Area {
         let mut a = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
@@ -77,7 +117,7 @@ impl Mark {
     /// counts.
     pub fn is_at(&self, p: Point, near: f32, size: (u32, u32)) -> bool {
         let inside = |a: Area| p[0] >= a[0] - near && p[0] <= a[2] + near && p[1] >= a[1] - near && p[1] <= a[3] + near;
-        if matches!(self.kind, Kind::Blur | Kind::Text) {
+        if matches!(self.kind, Kind::Blur | Kind::Text | Kind::Number) || self.filled {
             return inside(self.bounds(size));
         }
         inside(self.bounds(size)) && paint::outline(self).windows(2).any(|l| paint::distance(p, l[0], l[1]) <= self.width / 2.0 + near)
@@ -93,7 +133,7 @@ impl Mark {
     pub fn is_nothing(&self) -> bool {
         match self.kind {
             Kind::Text => self.text.trim().is_empty(),
-            Kind::Pen | Kind::Marker => self.points.is_empty(),
+            Kind::Pen | Kind::Marker | Kind::Number => self.points.is_empty(),
             _ => {
                 let a = self.area();
                 (a[2] - a[0]).max(a[3] - a[1]) < 3.0
@@ -163,6 +203,11 @@ impl Photo {
     /// Whether the picture below the marks is the same.
     pub fn same_base(&self, other: &Self) -> bool {
         (self.turns, self.flipped, self.look) == (other.turns, other.flipped, other.look)
+    }
+
+    /// What the next label counts.
+    pub fn next_number(&self) -> u32 {
+        self.marks.iter().map(|m| m.number).max().unwrap_or(0) + 1
     }
 
     /// The topmost mark at a place.

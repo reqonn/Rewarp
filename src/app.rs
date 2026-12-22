@@ -31,7 +31,11 @@ const FRAME_MARKS: [&str; 4] =
 
 pub fn run(role: Role, scripted: bool, setup_step: Option<usize>) {
     let for_photo = matches!(role, Role::Photo(_));
-    let place = if for_photo { StartPlace { size: dev::window_size().unwrap_or(PHOTO_SIZE), exact: None } } else { start_place(scripted) };
+    let place = match for_photo {
+        true if scripted => StartPlace { size: dev::window_size().unwrap_or(PHOTO_SIZE), exact: None },
+        true => StartPlace::in_the_middle(PHOTO_SIZE, win_ffi::pointer_place(), &window_place::present_monitors()),
+        false => start_place(scripted),
+    };
     let title = if for_photo { PHOTO_TITLE } else { TITLE };
     dev::boot_mark("settings read");
     let icon =
@@ -40,7 +44,6 @@ pub fn run(role: Role, scripted: bool, setup_step: Option<usize>) {
 
     let options = eframe::NativeOptions {
         viewport: viewport(place.size).with_title(title).with_icon(icon),
-        centered: for_photo && !scripted,
         ..Default::default()
     };
     let opened = eframe::run_native(

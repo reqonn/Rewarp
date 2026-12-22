@@ -16,24 +16,39 @@ const WHOLE: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(1.0, 1.0) };
 #[derive(Clone, Copy)]
 pub(super) struct View {
     /// 1 shows all of it.
-    pub(super) zoom: f32,
+    zoom: f32,
     pan: Vec2,
+    /// Pixels on screen for one of the picture when all of it is shown.
+    fit: f32,
 }
 
+const MOST: f32 = 32.0;
+
 impl View {
+    /// Pixels on screen for one of the picture: 1 is its real size.
+    pub(super) fn percent(&self) -> f32 {
+        self.fit * self.zoom
+    }
+
+    pub(super) fn is_all(&self) -> bool {
+        self.zoom == 1.0 && self.pan == Vec2::ZERO
+    }
+
     pub(super) fn zoom_by(&mut self, by: f32) {
-        let new = (self.zoom * by).clamp(1.0, 16.0);
+        let new = (self.zoom * by).clamp(0.25, (MOST / self.fit).max(1.0));
         self.pan *= new / self.zoom;
         self.zoom = new;
-        if new <= 1.0 {
-            *self = Self::default();
-        }
+    }
+
+    /// In its real size.
+    pub(super) fn show_pixels(&mut self) {
+        (self.zoom, self.pan) = (1.0 / self.fit, Vec2::ZERO);
     }
 }
 
 impl Default for View {
     fn default() -> Self {
-        Self { zoom: 1.0, pan: Vec2::ZERO }
+        Self { zoom: 1.0, pan: Vec2::ZERO, fit: 1.0 }
     }
 }
 
@@ -51,8 +66,12 @@ impl Map {
     pub(super) fn new(part: Area, room: Rect, view: View, ppp: f32) -> Self {
         let size = Vec2::new((part[2] - part[0]).max(1.0), (part[3] - part[1]).max(1.0));
         let fits = (room.width() / size.x).min(room.height() / size.y);
-        let scale = fits.min(3.0 / ppp).max(0.001) * view.zoom;
-        let rect = Rect::from_center_size(room.center() + view.pan, size * scale);
+        // Never blown up by itself: that only makes it blurry.
+        let scale = fits.min(1.0 / ppp).max(0.001) * view.zoom;
+        let mut rect = Rect::from_center_size(room.center() + view.pan, size * scale);
+        // On whole pixels, or it would be a little blurred in its real size.
+        let min = (rect.min.to_vec2() * ppp).round() / ppp;
+        rect = Rect::from_min_size(min.to_pos2(), rect.size());
         Self { rect, from: Pos2::new(part[0], part[1]), scale }
     }
 
@@ -81,25 +100,46 @@ pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor, stage: Rect) {
     let resp = ui.interact(stage, Id::new("photo_stage"), Sense::click_and_drag());
     let over = resp.contains_pointer();
     look_closer(ui, e, room, part, over);
-    let map = Map::new(part, room, e.view, ui.ctx().pixels_per_point());
+    let ppp = ui.ctx().pixels_per_point();
+    e.view.fit = Map::new(part, room, View::default(), ppp).scale * ppp;
+    let map = Map::new(part, room, e.view, ppp);
 
     let painter = ui.painter().with_clip_rect(stage);
     let uv = Rect::from_min_max(Pos2::new(part[0] / size[0], part[1] / size[1]), Pos2::new(part[2] / size[0], part[3] / size[1]));
+    // Its edge must be seen also where it has the colour of what is around it.
+    let shadow = egui::Shadow { offset: Vec2::new(0.0, 8.0), blur: 30.0, spread: 0.0, color: Color32::from_black_alpha(140) };
+    painter.add(shadow.as_shape(map.rect, 0.0));
+    painter.rect_filled(map.rect, 0.0, color::SURFACE);
     painter.image(texture.id(), map.rect, if e.tool == Tool::Crop { WHOLE } else { uv }, Color32::WHITE);
 
+    painter.rect_stroke(map.rect.expand(0.5), 0.0, Stroke::new(1.0_f32, color::GREY_BUTTON_HOVER));
     let pointer = ui.input(|i| i.pointer.latest_pos());
     let pressed = over && ui.input(|i| i.pointer.primary_pressed());
     let held = ui.input(|i| i.pointer.primary_down());
     let square = ui.input(|i| i.modifiers.shift);
     let at = pointer.map(|p| map.to_picture(p));
+    // The space bar turns every tool into a hand.
+    let hand = !ui.ctx().wants_keyboard_input() && ui.input(|i| i.key_down(egui::Key::Space));
+    if hand {
+        ui.ctx().set_cursor_icon(if held { CursorIcon::Grabbing } else { CursorIcon::Grab });
+        if held && over {
+            e.view.pan += ui.input(|i| i.pointer.delta());
+        }
+    } else if e.picking {
+        pick(ui, e, &painter, pointer.filter(|_| over), at, pressed);
+    } else if e.tool != Tool::Crop && stretching(ui, e, map, pointer.filter(|_| pressed), at.filter(|_| held), over) {
+    } else {
     match e.tool {
         Tool::Crop => e.cut.drag(ui, &painter, map, size, pointer.filter(|_| pressed), pointer.filter(|_| held), over),
         Tool::Move => {
             let twice = over && resp.double_clicked();
             moving(ui, e, map, at.filter(|_| pressed), at.filter(|_| held), over, twice);
         }
+        Tool::Erase => erasing(ui, e, map, at.filter(|_| held && over), over),
+        Tool::Draw(Kind::Number) => counting(ui, e, map, at.filter(|_| pressed), at.filter(|_| held), over),
         Tool::Draw(Kind::Text) => writing(ui, e, map, at.filter(|_| pressed), over),
         Tool::Draw(kind) => drawing(ui, e, map, kind, at.filter(|_| pressed), at.filter(|_| held), square, over),
+    }
     }
     let on_picture = painter.with_clip_rect(stage.intersect(map.rect.expand(1.0)));
     if let Some(live) = &e.live {
@@ -109,34 +149,144 @@ pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor, stage: Rect) {
         let r = map.area(mark.bounds(e.h.now().size)).expand(4.0);
         painter.rect_stroke(r, 4.0, Stroke::new(1.0_f32, Color32::from_black_alpha(160)));
         painter.extend(Shape::dashed_line(&[r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()], Stroke::new(1.0_f32, Color32::WHITE), 5.0, 4.0));
+        for (at, _) in handles(mark) {
+            let at = map.to_screen(at);
+            painter.circle(at, 5.5, Color32::WHITE, Stroke::new(1.0_f32, Color32::from_black_alpha(160)));
+        }
     }
 }
 
-/// Ctrl and the wheel zoom at the pointer; the wheel alone, or dragging with
-/// the middle button, moves the picture.
+/// The wheel zooms at the pointer; dragging with the middle button moves the
+/// picture.
 fn look_closer(ui: &Ui, e: &mut PhotoEditor, room: Rect, part: Area, over: bool) {
     if !over {
         return;
     }
-    let (zoom, scroll, middle, at) = ui.input(|i| {
+    let (zoom, middle, at) = ui.input(|i| {
         let middle = if i.pointer.button_down(PointerButton::Middle) { i.pointer.delta() } else { Vec2::ZERO };
-        (i.zoom_delta(), i.smooth_scroll_delta, middle, i.pointer.latest_pos())
+        (i.zoom_delta() * (i.smooth_scroll_delta.y / 260.0).exp(), middle, i.pointer.latest_pos())
     });
     if let Some(at) = at.filter(|_| zoom != 1.0) {
         let ppp = ui.ctx().pixels_per_point();
         let point = Map::new(part, room, e.view, ppp).to_picture(at);
-        e.view.zoom = (e.view.zoom * zoom).clamp(1.0, 16.0);
+        e.view.zoom_by(zoom);
         // The point under the pointer stays there.
         e.view.pan += at - Map::new(part, room, e.view, ppp).to_screen(point);
     }
     e.view.pan += middle;
-    if e.view.zoom <= 1.0 {
-        e.view = View::default();
-    } else {
-        e.view.pan += scroll;
-        // Some of it always stays in sight.
-        let most = room.size() * e.view.zoom / 2.0;
-        e.view.pan = e.view.pan.clamp(-most, most);
+    // Some of it always stays in sight.
+    let size = Map::new(part, room, e.view, ui.ctx().pixels_per_point()).rect.size();
+    let most = (room.size() + size) / 2.0 - Vec2::splat(60.0);
+    e.view.pan = e.view.pan.clamp(-most.max(Vec2::ZERO), most.max(Vec2::ZERO));
+}
+
+/// Pulling a corner or end: the other one, which stays, and whether the first
+/// of the two points is the one that moves.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Pull {
+    stays: Point,
+    first: bool,
+}
+
+/// Where the selected mark can be pulled.
+fn handles(mark: &Mark) -> Vec<(Point, Pull)> {
+    let [Some(&a), Some(&b)] = [mark.points.first(), mark.points.get(1)] else { return Vec::new() };
+    match mark.kind {
+        Kind::Line | Kind::Arrow => vec![(a, Pull { stays: b, first: true }), (b, Pull { stays: a, first: false })],
+        Kind::Box | Kind::Oval | Kind::Blur => {
+            let [l, t, r, b] = mark.area();
+            let corner = |p: Point, stays: Point| (p, Pull { stays, first: false });
+            vec![corner([l, t], [r, b]), corner([r, t], [l, b]), corner([r, b], [l, t]), corner([l, b], [r, t])]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// True while a handle is pulled or about to be.
+fn stretching(ui: &Ui, e: &mut PhotoEditor, map: Map, pressed: Option<Pos2>, held: Option<Point>, over: bool) -> bool {
+    if e.live.is_some() || e.grab.is_some() {
+        return false;
+    }
+    let all = e.selected().map(handles).unwrap_or_default();
+    let near = |p: Pos2| {
+        all.iter().copied().find(|(at, _)| map.to_screen(*at).distance(p) <= 10.0).map(|(_, pull)| pull)
+    };
+    if let Some(pull) = pressed.and_then(near) {
+        e.stretch = Some((pull, e.h.now().clone()));
+    }
+    if let Some((pull, _)) = e.stretch {
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        if let (Some(p), Some(id)) = (held, e.sel) {
+            let kind = e.selected().map_or(Kind::Line, |m| m.kind);
+            let p = if ui.input(|i| i.modifiers.shift) { straight(kind, pull.stays, p) } else { p };
+            e.h.adjust(|photo| {
+                if let Some(mark) = photo.mark(id) {
+                    mark.points = if pull.first { vec![p, pull.stays] } else { vec![pull.stays, p] };
+                }
+            });
+        } else if let Some((_, before)) = e.stretch.take() {
+            e.h.keep(before);
+        }
+        return true;
+    }
+    let hot = over && ui.input(|i| i.pointer.hover_pos()).and_then(near).is_some();
+    if hot {
+        ui.ctx().set_cursor_icon(CursorIcon::Grab);
+    }
+    hot
+}
+
+/// Takes a colour from the picture, which is shown beside the pointer.
+fn pick(ui: &Ui, e: &mut PhotoEditor, painter: &egui::Painter, pointer: Option<Pos2>, at: Option<Point>, pressed: bool) {
+    let (Some(pointer), Some([x, y])) = (pointer, at) else { return };
+    ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+    if x < 0.0 || y < 0.0 || x >= e.shown.width() as f32 || y >= e.shown.height() as f32 {
+        return;
+    }
+    let [r, g, b, _] = e.shown.get_pixel(x as u32, y as u32).0;
+    let c = pointer + Vec2::new(24.0, -24.0);
+    painter.circle(c, 15.0, rgb([r, g, b]), Stroke::new(3.0_f32, Color32::WHITE));
+    painter.circle_stroke(c, 17.0, Stroke::new(1.0_f32, Color32::from_black_alpha(160)));
+    if pressed {
+        e.picking = false;
+        e.take_color([r, g, b]);
+    }
+}
+
+/// Everything the pointer goes over disappears; all of it is one step.
+fn erasing(ui: &Ui, e: &mut PhotoEditor, map: Map, held: Option<Point>, over: bool) {
+    if over {
+        ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+    }
+    let Some(p) = held else { return };
+    // All the way since the last picture of the screen: a quick hand would
+    // otherwise jump over things.
+    let (by, just) = ui.input(|i| (i.pointer.delta(), i.pointer.primary_pressed()));
+    let by = if just { Vec2::ZERO } else { by };
+    let steps = (by.length() / 4.0).ceil().max(1.0) as usize;
+    for n in 0..=steps {
+        let back = by * (n as f32 / steps as f32) / map.scale;
+        while let Some(id) = e.h.now().mark_at([p[0] - back.x, p[1] - back.y], 6.0 / map.scale) {
+            e.sel = None;
+            e.tune(|photo| photo.marks.retain(|m| m.id != id));
+        }
+    }
+}
+
+/// A click puts down the next number; it can be dragged into place at once.
+fn counting(ui: &Ui, e: &mut PhotoEditor, map: Map, pressed: Option<Point>, held: Option<Point>, over: bool) {
+    if let Some(p) = pressed.filter(|p| e.h.now().mark_at(*p, 0.0).is_none_or(|id| e.h.now().marks.iter().any(|m| m.id == id && m.kind != Kind::Number))) {
+        e.settle();
+        let before = e.h.now().clone();
+        let mark = e.new_mark(Kind::Number, vec![p]);
+        e.sel = Some(mark.id);
+        e.h.adjust(|photo| photo.marks.push(mark));
+        e.grab = Some((p, before));
+        return;
+    }
+    moving(ui, e, map, pressed, held, over, false);
+    if over && e.grab.is_none() {
+        ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
     }
 }
 
@@ -174,6 +324,8 @@ fn drawing(ui: &Ui, e: &mut PhotoEditor, map: Map, kind: Kind, pressed: Option<P
     }
     let Some(live) = e.live.take() else { return };
     if !live.is_nothing() {
+        // Selected, so it can be pulled into shape right away.
+        e.sel = kind.has_two_points().then_some(live.id);
         e.h.change(|p| p.marks.push(live));
     } else if let Some(id) = e.h.now().mark_at(live.points[0], 6.0 / map.scale) {
         // A click on something that is there already is for that.
@@ -250,8 +402,9 @@ fn moving(ui: &Ui, e: &mut PhotoEditor, map: Map, pressed: Option<Point>, held: 
         let hover = ui.input(|i| i.pointer.hover_pos()).map(|p| map.to_picture(p));
         if hover.is_some_and(|p| e.h.now().mark_at(p, near).is_some()) {
             ui.ctx().set_cursor_icon(CursorIcon::Grab);
-        } else if held.is_some() && e.view.zoom > 1.0 {
+        } else if held.is_some() {
             // Nothing there: the picture itself is moved.
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
             e.view.pan += ui.input(|i| i.pointer.delta());
         }
     }
@@ -280,6 +433,13 @@ fn paint_live(p: &egui::Painter, map: Map, m: &Mark) {
             p.line_segment([at(&m.points[0]), at(&end)], stroke);
             p.add(Shape::convex_polygon(head.iter().map(at).collect(), rgb(m.color), Stroke::NONE));
         }
+        Kind::Box if m.filled => {
+            p.rect_filled(map.area(m.area()).expand(stroke.width / 2.0), stroke.width / 2.0, rgb(m.color));
+        }
+        Kind::Oval if m.filled => {
+            let r = map.area(m.area()).expand(stroke.width / 2.0);
+            p.add(egui::epaint::EllipseShape::filled(r.center(), r.size() / 2.0, rgb(m.color)));
+        }
         Kind::Box => {
             p.rect_stroke(map.area(m.area()), 0.0, stroke);
         }
@@ -292,7 +452,7 @@ fn paint_live(p: &egui::Painter, map: Map, m: &Mark) {
             p.rect_filled(r, 0.0, Color32::from_black_alpha(110));
             p.rect_stroke(r, 0.0, Stroke::new(1.0_f32, Color32::WHITE));
         }
-        Kind::Text => {}
+        Kind::Text | Kind::Number => {}
     }
 }
 
@@ -471,7 +631,7 @@ mod tests {
     #[test]
     fn places_go_there_and_back() {
         let room = Rect::from_min_size(Pos2::new(50.0, 80.0), Vec2::new(800.0, 400.0));
-        let view = View { zoom: 2.5, pan: Vec2::new(13.0, -7.0) };
+        let view = View { zoom: 2.5, pan: Vec2::new(13.0, -7.0), fit: 1.0 };
         let map = Map::new([100.0, 50.0, 1100.0, 550.0], room, view, 1.25);
         let p = [321.0, 222.0];
         let back = map.to_picture(map.to_screen(p));
@@ -479,6 +639,19 @@ mod tests {
         // All of it is seen at first.
         let all = Map::new([0.0, 0.0, 1920.0, 1080.0], room, View::default(), 1.0);
         assert!(room.expand(0.1).contains_rect(all.rect));
+    }
+
+    #[test]
+    fn small_pictures_are_not_blown_up() {
+        let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0));
+        for ppp in [1.0, 1.25, 1.5] {
+            let map = Map::new([0.0, 0.0, 200.0, 120.0], room, View::default(), ppp);
+            assert!((map.scale * ppp - 1.0).abs() < 0.001, "one pixel is one pixel");
+            let edge = map.rect.min.to_vec2() * ppp;
+            assert!((edge - edge.round()).length() < 0.01);
+            // In the middle, to within a pixel.
+            assert!(map.rect.center().distance(room.center()) < 1.0);
+        }
     }
 
     #[test]

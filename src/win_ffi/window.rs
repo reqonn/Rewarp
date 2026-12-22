@@ -479,3 +479,11 @@ mod tests {
         assert_eq!(fullscreen_pad_px(), NO_PAD);
     }
 }
+
+/// Where the pointer is on the screens.
+pub fn pointer_place() -> (i32, i32) {
+    let mut at = windows::Win32::Foundation::POINT::default();
+    // SAFETY: the out parameter outlives the call.
+    let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut at) };
+    (at.x, at.y)
+}

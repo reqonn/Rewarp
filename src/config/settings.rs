@@ -47,6 +47,7 @@ group! {
         library: LibrarySettings = LibrarySettings::default(),
         games: GameSettings = GameSettings::default(),
         sharing: SharingSettings = SharingSettings::default(),
+        screenshots: ScreenshotSettings = ScreenshotSettings::default(),
         app: AppSettings = AppSettings::default(),
         window: WindowSettings = WindowSettings::default(),
         speed: EncoderSpeed = EncoderSpeed::default(),
@@ -240,7 +241,7 @@ group! {
 
 group! {
     AppSettings {
-        language: AppLanguage = AppLanguage::English,
+        language: AppLanguage = AppLanguage::Windows,
         start_with_windows: bool = false,
         close_for_games: bool = false,
         /// The first run is over.
@@ -252,11 +253,24 @@ group! {
         sound_volume: u32 = 100,
         /// Sounds the user has turned off one by one.
         sounds_off: Vec<UiSound> = Vec::new(),
-        screenshot_card: ScreenshotCard = ScreenshotCard::Picture,
-        /// Win+Shift+S is for us.
-        replace_snipping_tool: bool = false,
         discord: bool = true,
         discord_id: String = DEFAULT_DISCORD_APP_ID.to_owned(),
+    }
+}
+
+group! {
+    ScreenshotSettings {
+        card: ScreenshotCard = ScreenshotCard::Picture,
+        card_secs: u32 = 5,
+        copy: bool = true,
+        /// When off, the picture is only kept once it is opened.
+        save: bool = true,
+        /// Opens the editor right away instead of the card.
+        edit: bool = false,
+        pointer: bool = false,
+        delay_secs: u32 = 5,
+        /// Win+Shift+S is for us.
+        win_shift_s: bool = false,
     }
 }
 

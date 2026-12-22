@@ -28,14 +28,28 @@ const TOP: f32 = 18.0;
 pub(super) enum Button {
     Photo,
     Video,
+    Text,
     Area,
     Window,
     Screen,
+    Delay,
     Close,
 }
 
-const GROUPS: [&[Button]; 3] =
-    [&[Button::Photo, Button::Video], &[Button::Area, Button::Window, Button::Screen], &[Button::Close]];
+/// What is made of the marked part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Take {
+    Photo,
+    Video,
+    Text,
+}
+
+const GROUPS: [&[Button]; 4] = [
+    &[Button::Photo, Button::Video, Button::Text],
+    &[Button::Area, Button::Window, Button::Screen],
+    &[Button::Delay],
+    &[Button::Close],
+];
 
 impl Button {
     fn width(self) -> f32 {
@@ -47,6 +61,8 @@ impl Button {
         match self {
             Self::Photo => (icons::PHOTO, false),
             Self::Video => (icons::VIDEO, false),
+            Self::Text => (icons::TEXT, true),
+            Self::Delay => (icons::TIMER, false),
             Self::Area => (icons::AREA, true),
             Self::Window => (icons::WINDOW, false),
             Self::Screen => (icons::DESKTOP, false),
@@ -59,6 +75,8 @@ impl Button {
         match self {
             Self::Photo => "Photo",
             Self::Video => "Video",
+            Self::Text => "Text",
+            Self::Delay => "Delay",
             Self::Area => "Area",
             Self::Window => "Window",
             Self::Screen => "Screen",
@@ -128,7 +146,7 @@ impl Bar {
         &self,
         on: &mut Canvas,
         screen: RECT,
-        video: bool,
+        take: Take,
         shape: Shape,
         over: Option<Button>,
         name: impl Fn(Button) -> &'static str,
@@ -140,11 +158,12 @@ impl Bar {
         }
         for (button, tile) in buttons {
             let chosen = match button {
-                Button::Photo => !video,
-                Button::Video => video,
+                Button::Photo => take == Take::Photo,
+                Button::Video => take == Take::Video,
+                Button::Text => take == Take::Text,
                 Button::Area => shape == Shape::Area,
                 Button::Window => shape == Shape::Window,
-                Button::Screen | Button::Close => false,
+                Button::Screen | Button::Delay | Button::Close => false,
             };
             let lit = over == Some(button);
             if chosen || lit {
@@ -178,9 +197,9 @@ mod tests {
         for scale in [1.0, 1.25, 1.5, 2.0] {
             let bar = Bar::new(scale);
             let (place, (buttons, lines)) = (bar.place(screen), bar.parts(screen));
-            assert_eq!((buttons.len(), lines.len()), (6, 2));
+            assert_eq!((buttons.len(), lines.len()), (8, 3));
             assert!(buttons.windows(2).all(|b| b[0].1.right < b[1].1.left));
-            let last = buttons[5].1;
+            let last = buttons[7].1;
             assert!(((place.right - last.right) - (buttons[0].1.left - place.left)).abs() <= 1, "{scale}");
             for lang in [AppLanguage::English, AppLanguage::Deutsch, AppLanguage::Greek] {
                 let canvas = Canvas::new(1, 1).unwrap();

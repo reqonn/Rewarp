@@ -204,3 +204,70 @@ fn what_was_drawn_is_there_in_the_same_frame() {
     let e = run.editor();
     assert!(e.shown == rewarp::photo::finish(e.h.now(), &e.base));
 }
+
+#[test]
+fn handles_pull_a_mark_into_shape() {
+    let mut run = Run::new((1600, 900));
+    run.editor().choose(Tool::Draw(Kind::Box));
+    run.drag([0.2, 0.2], [0.4, 0.4]);
+    // Its lower right corner, still with the same tool.
+    run.drag([0.4, 0.4], [0.6, 0.7]);
+    let marks = run.editor().h.now().marks.clone();
+    assert_eq!(marks.len(), 1);
+    let [l, t, r, b] = marks[0].area();
+    assert!((l - 320.0).abs() < 6.0 && (t - 180.0).abs() < 6.0 && (r - 960.0).abs() < 8.0 && (b - 630.0).abs() < 8.0, "{:?}", [l, t, r, b]);
+    run.key(Key::Z, Modifiers::COMMAND);
+    assert!((run.editor().h.now().marks[0].area()[2] - 640.0).abs() < 6.0, "one step back");
+}
+
+#[test]
+fn numbers_erasing_and_copies() {
+    let mut run = Run::new((1600, 900));
+    run.editor().choose(Tool::Draw(Kind::Number));
+    for x in [0.2, 0.5, 0.8] {
+        run.drag([x, 0.5], [x, 0.5]);
+    }
+    let numbers: Vec<u32> = run.editor().h.now().marks.iter().map(|m| m.number).collect();
+    assert_eq!(numbers, [1, 2, 3]);
+    run.key(Key::D, Modifiers::COMMAND);
+    assert_eq!(run.editor().h.now().marks.len(), 4);
+    run.key(Key::Z, Modifiers::COMMAND);
+    run.editor().choose(Tool::Erase);
+    run.drag([0.1, 0.5], [0.6, 0.5]);
+    assert_eq!(run.editor().h.now().marks.len(), 1, "only the last is left");
+    run.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(run.editor().h.now().marks.len(), 3, "erasing is one step");
+}
+
+#[test]
+fn the_wheel_zooms_at_the_pointer_and_dragging_moves() {
+    let mut run = Run::new((1600, 900));
+    run.editor().choose(Tool::Move);
+    run.frame(vec![]);
+    let before = run.place();
+    let at = before.min + before.size() * 0.25;
+    run.frame(vec![Event::PointerMoved(at)]);
+    let wheel = Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: Vec2::new(0.0, 4.0), modifiers: Modifiers::NONE };
+    run.frame(vec![wheel]);
+    (0..20).for_each(|_| run.frame(vec![]));
+    let after = run.place();
+    assert!(after.width() > before.width() * 1.2);
+    let same = after.min + after.size() * 0.25;
+    assert!(same.distance(at) < 3.0, "{same:?} {at:?}");
+    run.drag([0.25, 0.25], [0.35, 0.25]);
+    assert!(run.place().left() > after.left() + 20.0);
+    // To real size and back.
+    run.key(Key::Num1, Modifiers::COMMAND);
+    assert!((run.editor().view.percent() - 1.0).abs() < 0.01);
+    run.key(Key::Num0, Modifiers::COMMAND);
+    assert!(run.place().center().distance(before.center()) < 1.5);
+}
+
+#[test]
+fn a_colour_is_taken_from_the_picture() {
+    let mut run = Run::new((1600, 900));
+    run.editor().picking = true;
+    run.drag([0.5, 0.5], [0.5, 0.5]);
+    assert_eq!(run.editor().color, [90, 90, 90]);
+    assert!(!run.editor().picking && run.editor().h.now().marks.is_empty());
+}
