@@ -1,106 +1,70 @@
-//! Desktop duplication, and the GPU step that scales the picture and turns it
-//! into the encoder's colour format.
+//! Copying a screen, and scaling pictures on the graphics card.
 
 use super::*;
+use windows::core::{Error, Result};
+use windows::Win32::Foundation::{BOOL, E_INVALIDARG};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709, DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_FORMAT,
+    DXGI_FORMAT_NV12, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_RATIONAL,
+};
+use windows::Win32::Graphics::Dxgi::{IDXGIOutput, IDXGIOutput1, IDXGIOutput5, IDXGIOutput6};
 
-/// How many pictures of this size the encoder gets to work with.
-pub(super) fn nv12_pool_size_for(w: u32, h: u32) -> usize {
-    const BUDGET: u64 = 96 * 1024 * 1024;
-    let picture = u64::from(w.max(1)) * u64::from(h.max(1)) * 3 / 2;
-    (BUDGET / picture.max(1)).clamp(6, 12) as usize
-}
+// ---- Screens ----
 
-/// The output of the main graphics card that shows this screen, or its first.
-unsafe fn output_for(device: &ID3D11Device, monitor: Option<HMONITOR>) -> windows::core::Result<IDXGIOutput> {
-    let card = device.cast::<IDXGIDevice>()?.GetAdapter()?;
-    for i in 0.. {
-        let output = card.EnumOutputs(i)?;
-        let desc = output.GetDesc()?;
-        if monitor.is_none_or(|m| m == desc.Monitor) {
-            return Ok(output);
+/// The output showing `monitor`, or the first one of the card if none is given.
+///
+/// A screen on another card is an error: showing a different screen instead
+/// could record something the user never chose.
+fn output_of(device: &ID3D11Device, monitor: Option<HMONITOR>) -> Result<IDXGIOutput> {
+    // SAFETY: calls on live objects; every result is owned. `EnumOutputs`
+    // fails past the last output, which ends the loop.
+    unsafe {
+        let card = device.cast::<IDXGIDevice>()?.GetAdapter()?;
+        for i in 0.. {
+            let output = card.EnumOutputs(i)?;
+            if monitor.is_none_or(|m| output.GetDesc().is_ok_and(|d| d.Monitor == m)) {
+                return Ok(output);
+            }
         }
     }
-    Err(windows::Win32::Foundation::E_FAIL.into())
+    Err(Error::from(E_INVALIDARG))
 }
 
-pub(super) unsafe fn detect_output_hdr(device: &ID3D11Device, monitor: Option<HMONITOR>) -> bool {
-    let colours = output_for(device, monitor).and_then(|o| o.cast::<IDXGIOutput6>()?.GetDesc1());
-    colours.is_ok_and(|d| {
-        [DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709].contains(&d.ColorSpace)
+/// Whether the screen shows HDR now. Anything unclear counts as no.
+pub(super) fn is_hdr(device: &ID3D11Device, monitor: Option<HMONITOR>) -> bool {
+    let read = || {
+        let output: IDXGIOutput6 = output_of(device, monitor)?.cast()?;
+        // SAFETY: `output` is live.
+        unsafe { output.GetDesc1() }
+    };
+    read().is_ok_and(|desc| {
+        [DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709]
+            .contains(&desc.ColorSpace)
     })
 }
 
-/// Desktop duplication of a screen. An error when it is on another graphics
-/// card: better another way to capture it than the wrong screen.
+/// Starts copying a screen. With `hdr` the pictures come as float if possible.
+///
+/// Safety: `device` must be a live device; all calls are plain COM calls.
 pub(super) unsafe fn duplicate_monitor(
     device: &ID3D11Device,
     monitor: Option<HMONITOR>,
     hdr: bool,
-) -> windows::core::Result<IDXGIOutputDuplication> {
-    let output = output_for(device, monitor)?;
-    // Windows hands out HDR pictures only when asked for them.
-    let formats = [DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_B8G8R8A8_UNORM];
-    let hdr_able = if hdr { output.cast::<IDXGIOutput5>().ok() } else { None };
-    match hdr_able.and_then(|o| o.DuplicateOutput1(device, 0, &formats).ok()) {
-        Some(copy) => Ok(copy),
-        None => output.cast::<IDXGIOutput1>()?.DuplicateOutput(device),
+) -> Result<IDXGIOutputDuplication> {
+    let output = output_of(device, monitor)?;
+    if hdr {
+        let formats = [DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_B8G8R8A8_UNORM];
+        let copy =
+            output.cast::<IDXGIOutput5>().and_then(|output| output.DuplicateOutput1(device, 0, &formats));
+        if copy.is_ok() {
+            return copy;
+        }
     }
+    output.cast::<IDXGIOutput1>()?.DuplicateOutput(device)
 }
 
-/// Scales pictures and turns them into the encoder's colour format, all on the
-/// graphics card. Draws into a pool of pictures the encoder reads from.
-pub(super) struct Scaler {
-    device: ID3D11VideoDevice,
-    context: ID3D11VideoContext,
-    kind: ID3D11VideoProcessorEnumerator,
-    processor: ID3D11VideoProcessor,
-    pub(super) pool: Vec<(ID3D11Texture2D, ID3D11VideoProcessorOutputView)>,
-}
+// ---- Textures ----
 
-/// What the scaler makes of what.
-#[derive(Clone, Copy)]
-pub(super) struct Scaling {
-    pub(super) from: (u32, u32),
-    pub(super) to: (u32, u32),
-    pub(super) fps: u32,
-    pub(super) nv12: bool,
-    pub(super) full_range: bool,
-}
-
-impl Scaler {
-    pub(super) unsafe fn new(
-        device: &ID3D11Device,
-        context: &ID3D11DeviceContext,
-        scaling: Scaling,
-    ) -> windows::core::Result<Self> {
-        let (vdev, vctx) = (device.cast()?, context.cast()?);
-        create_scaler(device, vdev, vctx, scaling)
-    }
-
-    /// Draws `src` into a picture of the pool.
-    pub(super) unsafe fn draw(&self, src: &ID3D11Texture2D, index: usize) -> windows::core::Result<ID3D11Texture2D> {
-        let desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
-            FourCC: 0,
-            ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
-            Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
-                Texture2D: D3D11_TEX2D_VPIV { MipSlice: 0, ArraySlice: 0 },
-            },
-        };
-        let mut view = None;
-        self.device.CreateVideoProcessorInputView(src, &self.kind, &desc, Some(&mut view))?;
-        let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
-            Enable: true.into(),
-            pInputSurface: ManuallyDrop::new(view),
-            ..Default::default()
-        };
-        let (tex, target) = &self.pool[index];
-        let res = self.context.VideoProcessorBlt(&self.processor, target, 0, std::slice::from_ref(&stream));
-        ManuallyDrop::drop(&mut stream.pInputSurface);
-        res.map(|()| tex.clone())
-    }
-}
-
-/// Width and height of a picture, and its format.
 pub(super) fn desc_of(tex: &ID3D11Texture2D) -> D3D11_TEXTURE2D_DESC {
     let mut desc = D3D11_TEXTURE2D_DESC::default();
     // SAFETY: only fills in `desc`.
@@ -108,71 +72,482 @@ pub(super) fn desc_of(tex: &ID3D11Texture2D) -> D3D11_TEXTURE2D_DESC {
     desc
 }
 
-unsafe fn create_scaler(
+/// A plain picture on the card that shaders can read and draw into.
+pub(super) fn picture_desc(size: (u32, u32), format: DXGI_FORMAT) -> D3D11_TEXTURE2D_DESC {
+    D3D11_TEXTURE2D_DESC {
+        Width: size.0,
+        Height: size.1,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: format,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    }
+}
+
+pub(super) fn new_texture(device: &ID3D11Device, desc: &D3D11_TEXTURE2D_DESC) -> Result<ID3D11Texture2D> {
+    let mut tex = None;
+    // SAFETY: `desc` and `tex` outlive the call; the result is owned.
+    unsafe { device.CreateTexture2D(desc, None, Some(&mut tex))? };
+    tex.ok_or_else(Error::empty)
+}
+
+/// A black picture, for the time before the first real one.
+pub(super) fn black_picture(
     device: &ID3D11Device,
-    vdev: ID3D11VideoDevice,
-    vctx: ID3D11VideoContext,
-    scaling: Scaling,
-) -> windows::core::Result<Scaler> {
-    let Scaling { from, to, fps, nv12, full_range } = scaling;
-    // A window with an odd size only loses its last row or column.
-    let seen = if (from.0 & !1, from.1 & !1) == to { to } else { from };
-    let rate = DXGI_RATIONAL { Numerator: fps, Denominator: 1 };
-    let kind = vdev.CreateVideoProcessorEnumerator(&D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
+    context: &ID3D11DeviceContext,
+    size: (u32, u32),
+) -> Result<ID3D11Texture2D> {
+    let tex = new_texture(device, &picture_desc(size, DXGI_FORMAT_B8G8R8A8_UNORM))?;
+    let mut view = None;
+    // SAFETY: `tex` was made as a render target just above.
+    unsafe {
+        device.CreateRenderTargetView(&tex, None, Some(&mut view))?;
+        context.ClearRenderTargetView(view.as_ref(), &[0.0, 0.0, 0.0, 1.0]);
+    }
+    Ok(tex)
+}
+
+/// Pictures between capturing and encoding. More of them survive a longer
+/// hiccup of the encoder, but at 4K they would eat the game's video memory.
+pub(super) fn pool_size(width: u32, height: u32) -> usize {
+    const MEMORY: u64 = 96 << 20;
+    let picture = (u64::from(width) * u64::from(height) * 3 / 2).max(1);
+    (MEMORY / picture).clamp(6, 12) as usize
+}
+
+// ---- Scaler ----
+
+#[derive(Clone, Copy)]
+pub(super) struct Scaling {
+    pub from: (u32, u32),
+    pub to: (u32, u32),
+    pub fps: u32,
+    pub nv12: bool,
+    /// Colours 0-255 in the video instead of the usual 16-235.
+    pub full_range: bool,
+}
+
+/// The part of the source that is read. If only an odd last row or column is
+/// too much, it is left out: that keeps the picture sharp instead of
+/// squeezing 1081 lines into 1080.
+fn read_area(from: (u32, u32), to: (u32, u32)) -> (u32, u32) {
+    if (from.0 & !1, from.1 & !1) == to {
+        to
+    } else {
+        from
+    }
+}
+
+/// Bits of `D3D11_VIDEO_PROCESSOR_COLOR_SPACE`: video processing, BT.709.
+fn colour_bits(full_range: bool) -> u32 {
+    const VIDEO_PROCESSING: u32 = 1;
+    const BT709: u32 = 1 << 2;
+    let nominal_range = if full_range { 2 } else { 1 };
+    VIDEO_PROCESSING | BT709 | nominal_range << 4
+}
+
+/// Resizes and converts pictures with the card's video processor, into a
+/// fixed set of numbered textures.
+pub(super) struct Scaler {
+    pub pool: Vec<(ID3D11Texture2D, ID3D11VideoProcessorOutputView)>,
+    processor: ID3D11VideoProcessor,
+    shapes: ID3D11VideoProcessorEnumerator,
+    video: ID3D11VideoDevice,
+    commands: ID3D11VideoContext,
+}
+
+impl Scaler {
+    /// Safety: `context` must belong to `device`.
+    pub(super) unsafe fn new(
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        scaling: Scaling,
+    ) -> Result<Self> {
+        let video: ID3D11VideoDevice = device.cast()?;
+        let commands: ID3D11VideoContext = context.cast()?;
+        let shapes = video.CreateVideoProcessorEnumerator(&content_desc(&scaling))?;
+        let processor = video.CreateVideoProcessor(&shapes, 0)?;
+        set_up(&commands, &processor, &scaling);
+
+        let format = if scaling.nv12 { DXGI_FORMAT_NV12 } else { DXGI_FORMAT_B8G8R8A8_UNORM };
+        let desc = D3D11_TEXTURE2D_DESC {
+            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+            ..picture_desc(scaling.to, format)
+        };
+        let pool = (0..pool_size(scaling.to.0, scaling.to.1))
+            .map(|_| {
+                let tex = new_texture(device, &desc)?;
+                let view = output_view(&video, &shapes, &tex)?;
+                Ok((tex, view))
+            })
+            .collect::<Result<_>>()?;
+        Ok(Self { pool, processor, shapes, video, commands })
+    }
+
+    /// Draws `src` into pool picture `index` and returns that picture.
+    ///
+    /// Safety: `src` must be on the scaler's device, and nothing else may use
+    /// pool picture `index` now.
+    pub(super) unsafe fn draw(&self, src: &ID3D11Texture2D, index: usize) -> Result<ID3D11Texture2D> {
+        let (tex, target) = self.pool.get(index).ok_or_else(|| Error::from(E_INVALIDARG))?;
+        let desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
+            ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
+            ..Default::default()
+        };
+        let mut view = None;
+        self.video.CreateVideoProcessorInputView(src, &self.shapes, &desc, Some(&mut view))?;
+
+        let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
+            Enable: BOOL(1),
+            pInputSurface: ManuallyDrop::new(view),
+            ..Default::default()
+        };
+        let drawn =
+            self.commands.VideoProcessorBlt(&self.processor, target, 0, std::slice::from_ref(&stream));
+        // Windows' struct never releases the view itself.
+        ManuallyDrop::drop(&mut stream.pInputSurface);
+        drawn.map(|()| tex.clone())
+    }
+}
+
+fn content_desc(scaling: &Scaling) -> D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
+    let rate = DXGI_RATIONAL { Numerator: scaling.fps.max(1), Denominator: 1 };
+    let same_size = read_area(scaling.from, scaling.to) == scaling.to;
+    D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
         InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
         InputFrameRate: rate,
-        InputWidth: from.0,
-        InputHeight: from.1,
+        InputWidth: scaling.from.0,
+        InputHeight: scaling.from.1,
         OutputFrameRate: rate,
-        OutputWidth: to.0,
-        OutputHeight: to.1,
-        Usage: if seen == to { D3D11_VIDEO_USAGE_OPTIMAL_SPEED } else { D3D11_VIDEO_USAGE_OPTIMAL_QUALITY },
-    })?;
-    let processor = vdev.CreateVideoProcessor(&kind, 0)?;
+        OutputWidth: scaling.to.0,
+        OutputHeight: scaling.to.1,
+        Usage: if same_size { D3D11_VIDEO_USAGE_OPTIMAL_SPEED } else { D3D11_VIDEO_USAGE_OPTIMAL_QUALITY },
+    }
+}
 
-    let whole = |(w, h): (u32, u32)| RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 };
-    vctx.VideoProcessorSetStreamSourceRect(&processor, 0, true, Some(&whole(seen)));
-    vctx.VideoProcessorSetStreamDestRect(&processor, 0, true, Some(&whole(to)));
-    vctx.VideoProcessorSetOutputTargetRect(&processor, true, Some(&whole(to)));
-    // Bit 0: for processing, not for showing. Bit 2: BT.709. Bits 4 and 5:
-    // 1 = TV range, 2 = full.
-    let colours = |range: u32| D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 1 | 1 << 2 | range << 4 };
-    vctx.VideoProcessorSetStreamColorSpace(&processor, 0, &colours(2));
-    vctx.VideoProcessorSetOutputColorSpace(&processor, &colours(if full_range { 2 } else { 1 }));
-    // None of the driver's "improvements".
-    vctx.VideoProcessorSetStreamAutoProcessingMode(&processor, 0, false);
+/// Fixed settings of the processor: areas, colours, and no "improvements".
+///
+/// Safety: `processor` must belong to the device of `commands`.
+unsafe fn set_up(commands: &ID3D11VideoContext, processor: &ID3D11VideoProcessor, scaling: &Scaling) {
+    let source = whole(read_area(scaling.from, scaling.to));
+    let target = whole(scaling.to);
+    commands.VideoProcessorSetStreamFrameFormat(processor, 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
+    commands.VideoProcessorSetStreamSourceRect(processor, 0, true, Some(&source));
+    commands.VideoProcessorSetStreamDestRect(processor, 0, true, Some(&target));
+    commands.VideoProcessorSetOutputTargetRect(processor, true, Some(&target));
+
+    let screen = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: colour_bits(true) };
+    let video = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: colour_bits(scaling.full_range) };
+    commands.VideoProcessorSetStreamColorSpace(processor, 0, &screen);
+    commands.VideoProcessorSetOutputColorSpace(processor, &video);
+
+    // The driver's control panel must not change how recordings look.
+    commands.VideoProcessorSetStreamAutoProcessingMode(processor, 0, false);
     for filter in [
         D3D11_VIDEO_PROCESSOR_FILTER_NOISE_REDUCTION,
         D3D11_VIDEO_PROCESSOR_FILTER_EDGE_ENHANCEMENT,
         D3D11_VIDEO_PROCESSOR_FILTER_ANAMORPHIC_SCALING,
     ] {
-        vctx.VideoProcessorSetStreamFilter(&processor, 0, filter, false, 0);
+        commands.VideoProcessorSetStreamFilter(processor, 0, filter, false, 0);
     }
+}
 
-    let picture = D3D11_TEXTURE2D_DESC {
-        Width: to.0,
-        Height: to.1,
-        MipLevels: 1,
-        ArraySize: 1,
-        Format: if nv12 { DXGI_FORMAT_NV12 } else { DXGI_FORMAT_B8G8R8A8_UNORM },
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-        Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+fn whole(size: (u32, u32)) -> RECT {
+    RECT { left: 0, top: 0, right: size.0 as i32, bottom: size.1 as i32 }
+}
+
+/// Safety: all three must belong to the same device.
+unsafe fn output_view(
+    video: &ID3D11VideoDevice,
+    shapes: &ID3D11VideoProcessorEnumerator,
+    tex: &ID3D11Texture2D,
+) -> Result<ID3D11VideoProcessorOutputView> {
+    let desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
+        ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
         ..Default::default()
     };
-    let target = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
-        ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
-        Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 { Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 } },
-    };
-    let failed = windows::Win32::Foundation::E_FAIL;
-    let pool = (0..nv12_pool_size_for(to.0, to.1))
-        .map(|_| {
-            let (mut texture, mut view) = (None, None);
-            device.CreateTexture2D(&picture, None, Some(&mut texture))?;
-            let texture: ID3D11Texture2D = texture.ok_or(failed)?;
-            vdev.CreateVideoProcessorOutputView(&texture, &kind, &target, Some(&mut view))?;
-            Ok((texture, view.ok_or(failed)?))
-        })
-        .collect::<windows::core::Result<Vec<_>>>()?;
-    Ok(Scaler { device: vdev, context: vctx, kind, processor, pool })
+    let mut view = None;
+    video.CreateVideoProcessorOutputView(tex, shapes, &desc, Some(&mut view))?;
+    view.ok_or_else(Error::empty)
+}
+
+// ---- Pool ----
+
+/// The numbered pictures the encoder reads, and the way to fill them.
+pub(super) enum Pool {
+    Scaled(Scaler),
+    /// Encoder takes the source as it is: a plain copy is enough.
+    Copied(Vec<ID3D11Texture2D>),
+}
+
+impl Pool {
+    pub(super) fn new(
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        scaling: Scaling,
+    ) -> Result<Self> {
+        if scaling.nv12 || scaling.from != scaling.to {
+            // SAFETY: the pipeline makes both from the same card.
+            return unsafe { Scaler::new(device, context, scaling) }.map(Self::Scaled);
+        }
+        let desc = picture_desc(scaling.to, DXGI_FORMAT_B8G8R8A8_UNORM);
+        (0..pool_size(scaling.to.0, scaling.to.1))
+            .map(|_| new_texture(device, &desc))
+            .collect::<Result<_>>()
+            .map(Self::Copied)
+    }
+
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Scaled(scaler) => scaler.pool.len(),
+            Self::Copied(pool) => pool.len(),
+        }
+    }
+
+    pub(super) fn picture(&self, index: usize) -> Option<&ID3D11Texture2D> {
+        match self {
+            Self::Scaled(scaler) => scaler.pool.get(index).map(|(tex, _)| tex),
+            Self::Copied(pool) => pool.get(index),
+        }
+    }
+
+    /// Puts `src` into picture `index`, which must be free.
+    pub(super) fn fill(
+        &self,
+        context: &ID3D11DeviceContext,
+        src: &ID3D11Texture2D,
+        index: usize,
+    ) -> Result<ID3D11Texture2D> {
+        if let Self::Scaled(scaler) = self {
+            // SAFETY: same device, and the caller holds the slot of `index`.
+            return unsafe { scaler.draw(src, index) };
+        }
+        let target = self.picture(index).ok_or_else(|| Error::from(E_INVALIDARG))?;
+        let (from, to) = (desc_of(src), desc_of(target));
+        if from.Format != to.Format {
+            return Err(Error::from(E_INVALIDARG));
+        }
+        let area = D3D11_BOX {
+            left: 0,
+            top: 0,
+            front: 0,
+            right: from.Width.min(to.Width),
+            bottom: from.Height.min(to.Height),
+            back: 1,
+        };
+        // SAFETY: same format, and `area` lies inside both pictures.
+        unsafe { context.CopySubresourceRegion(target, 0, 0, 0, 0, src, 0, Some(&area)) };
+        Ok(target.clone())
+    }
+}
+
+// ---- Black pictures ----
+
+const GRID: u32 = 5;
+const POINTS: usize = (GRID * GRID) as usize;
+
+/// Looks at a few points of a picture without ever waiting for the card.
+#[derive(Default)]
+pub(super) struct BlackCheck {
+    points: Option<(ID3D11Texture2D, ID3D11DeviceContext)>,
+    in_flight: bool,
+}
+
+impl BlackCheck {
+    /// Safety: `tex` must be on `device`.
+    pub(super) unsafe fn start(&mut self, device: &ID3D11Device, tex: &ID3D11Texture2D) {
+        let desc = desc_of(tex);
+        if self.in_flight || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
+            return;
+        }
+        if self.points.is_none() {
+            self.points = Self::prepare(device).ok();
+        }
+        let Some((points, context)) = &self.points else {
+            return;
+        };
+        for (i, (x, y)) in (0..).zip(grid_points(desc.Width, desc.Height)) {
+            let point = D3D11_BOX { left: x, top: y, front: 0, right: x + 1, bottom: y + 1, back: 1 };
+            context.CopySubresourceRegion(points, 0, i % GRID, i / GRID, 0, tex, 0, Some(&point));
+        }
+        // Without this the copies could sit in the queue and never be done.
+        context.Flush();
+        self.in_flight = true;
+    }
+
+    /// Safety: as for `start`.
+    unsafe fn prepare(device: &ID3D11Device) -> Result<(ID3D11Texture2D, ID3D11DeviceContext)> {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            ..picture_desc((GRID, GRID), DXGI_FORMAT_B8G8R8A8_UNORM)
+        };
+        Ok((new_texture(device, &desc)?, device.GetImmediateContext()?))
+    }
+
+    /// Whether the checked picture was black; `None` while there is no answer.
+    ///
+    /// Safety: as for `start`.
+    pub(super) unsafe fn result(&mut self) -> Option<bool> {
+        if !self.in_flight {
+            return None;
+        }
+        let (points, context) = self.points.as_ref()?;
+        let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+        let no_wait = D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32;
+        if let Err(error) = context.Map(points, 0, D3D11_MAP_READ, no_wait, Some(&mut map)) {
+            // Anything but "not yet" will not get better by asking again.
+            self.in_flight = error.code() == DXGI_ERROR_WAS_STILL_DRAWING;
+            return None;
+        }
+        let mut colours = [[0u8; 4]; POINTS];
+        for (row, line) in colours.as_chunks_mut::<{ GRID as usize }>().0.iter_mut().enumerate() {
+            // The mapped picture has GRID rows of GRID pixels, RowPitch apart.
+            let start = map.pData.cast::<u8>().add(row * map.RowPitch as usize);
+            line.copy_from_slice(std::slice::from_raw_parts(start.cast::<[u8; 4]>(), GRID as usize));
+        }
+        context.Unmap(points, 0);
+        self.in_flight = false;
+        Some(is_black(&colours))
+    }
+}
+
+/// The centres of the cells of an evenly spread grid.
+fn grid_points(width: u32, height: u32) -> impl Iterator<Item = (u32, u32)> {
+    let centre = |i: u32, size: u32| (2 * i + 1) * size / (2 * GRID);
+    (0..GRID * GRID).map(move |i| (centre(i % GRID, width), centre(i / GRID, height)))
+}
+
+/// One lit point is allowed: it can be the mouse pointer.
+fn is_black(colours: &[[u8; 4]]) -> bool {
+    let lit = |colour: &&[u8; 4]| colour[..3].iter().any(|&c| c > 2);
+    colours.iter().filter(lit).count() <= 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pool_sizes() {
+        assert_eq!(pool_size(1920, 1080), 12);
+        assert_eq!(pool_size(3840, 2160), 8);
+        assert_eq!(pool_size(7680, 4320), 6);
+        assert_eq!(pool_size(0, 0), 12);
+    }
+
+    #[test]
+    fn odd_sizes_are_cut_not_scaled() {
+        assert_eq!(read_area((1921, 1081), (1920, 1080)), (1920, 1080));
+        assert_eq!(read_area((1920, 1080), (1920, 1080)), (1920, 1080));
+        assert_eq!(read_area((2561, 1441), (1920, 1080)), (2561, 1441));
+    }
+
+    #[test]
+    fn colour_settings() {
+        assert_eq!(colour_bits(true), 0b10_0101);
+        assert_eq!(colour_bits(false), 0b01_0101);
+    }
+
+    /// One pixel of an NV12 or BGRA picture, read back.
+    fn first_bytes(device: &ID3D11Device, context: &ID3D11DeviceContext, tex: &ID3D11Texture2D) -> [u8; 4] {
+        let staging = D3D11_TEXTURE2D_DESC {
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            ..desc_of(tex)
+        };
+        let copy = new_texture(device, &staging).unwrap();
+        // SAFETY: test only; the mapped row holds at least four bytes.
+        unsafe {
+            context.CopyResource(&copy, tex);
+            let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+            context.Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut map)).unwrap();
+            let bytes = map.pData.cast::<[u8; 4]>().read();
+            context.Unmap(&copy, 0);
+            bytes
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn scaler_gives_the_right_colours() {
+        let (device, context) = gpu::create_device(None).unwrap();
+        let src = new_texture(&device, &picture_desc((2561, 1441), DXGI_FORMAT_B8G8R8A8_UNORM)).unwrap();
+        let mut view = None;
+        // SAFETY: test only, live objects.
+        unsafe {
+            device.CreateRenderTargetView(&src, None, Some(&mut view)).unwrap();
+            context.ClearRenderTargetView(view.as_ref(), &[1.0; 4]);
+        }
+        let mut scaling =
+            Scaling { from: (2561, 1441), to: (1280, 720), fps: 60, nv12: true, full_range: false };
+        for (full_range, white) in [(false, 235), (true, 255)] {
+            scaling.full_range = full_range;
+            let pool = Pool::new(&device, &context, scaling).unwrap();
+            let last = pool.len() - 1;
+            let tex = pool.fill(&context, &src, last).unwrap();
+            let y = first_bytes(&device, &context, &tex)[0];
+            assert!(y.abs_diff(white) <= 1, "white became {y}, wanted {white}");
+            assert!(pool.fill(&context, &src, last + 1).is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn plain_copy_keeps_the_picture() {
+        let (device, context) = gpu::create_device(None).unwrap();
+        let scaling = Scaling { from: (640, 480), to: (640, 480), fps: 60, nv12: false, full_range: true };
+        let pool = Pool::new(&device, &context, scaling).unwrap();
+        assert!(matches!(pool, Pool::Copied(_)));
+        // Larger than the pool, as in the moment of a resize.
+        let black = black_picture(&device, &context, (800, 600)).unwrap();
+        let tex = pool.fill(&context, &black, 0).unwrap();
+        assert_eq!(first_bytes(&device, &context, &tex), [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn black_is_told_from_dark() {
+        let mut colours = [[2, 2, 2, 255]; POINTS];
+        assert!(is_black(&colours));
+        colours[7] = [255, 255, 255, 255];
+        assert!(is_black(&colours));
+        colours[8] = [0, 3, 0, 255];
+        assert!(!is_black(&colours));
+    }
+
+    #[test]
+    fn grid_lies_inside_the_picture() {
+        let points: Vec<_> = grid_points(1920, 1080).collect();
+        assert_eq!(points.len(), POINTS);
+        assert_eq!((points[0], points[12], points[24]), ((192, 108), (960, 540), (1728, 972)));
+        assert!(grid_points(1, 1).all(|p| p == (0, 0)));
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn black_check_reads_the_card() {
+        let (device, context) = gpu::create_device(None).unwrap();
+        let tex = black_picture(&device, &context, (640, 480)).unwrap();
+        let mut view = None;
+        let mut check = BlackCheck::default();
+        // SAFETY: test only, live objects.
+        unsafe {
+            device.CreateRenderTargetView(&tex, None, Some(&mut view)).unwrap();
+            for (grey, black) in [(0.0, true), (0.5, false)] {
+                context.ClearRenderTargetView(view.as_ref(), &[grey; 4]);
+                check.start(&device, &tex);
+                let answer = (0..500).find_map(|_| {
+                    thread::sleep(std::time::Duration::from_millis(1));
+                    check.result()
+                });
+                assert_eq!(answer, Some(black));
+            }
+        }
+    }
 }

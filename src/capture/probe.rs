@@ -1,58 +1,148 @@
-//! Measures once how many pixels per second the encoder can take.
-
-use std::time::{Duration, Instant};
+//! Measures once how fast this PC can encode, by really recording for a moment.
 
 use super::*;
+use crate::config::{FrameRate, Resolution, SharpenLevel};
 use crate::pace::Pacer;
+use crate::win_ffi::TimerPeriodGuard;
 
-/// What the encoder managed in pixels per second, and whether it can do
-/// 120 fps in H.264.
+/// Largest first: the first size that is fast enough ends the search.
+const SIZES: [Resolution; 4] = [Resolution::K4, Resolution::P1440, Resolution::P1080, Resolution::P720];
+const SECOND: i64 = 10_000_000;
+const MEASURE_TIME: i64 = SECOND * 12 / 10;
+const CHECK_TIME: i64 = SECOND * 6 / 10;
+const FAST_ENOUGH_FPS: f64 = 100.0;
+/// A bit under 120, because the measurement itself is not perfect.
+const SMOOTH_120_FPS: f64 = 110.0;
+/// Below this not even 720p can reach 120 fps.
+const MIN_FOR_120: u64 = 85_536_000;
+/// From here on 1080p should reach 120 fps.
+const MIN_FOR_1080P120: u64 = 1920 * 1080 * 114;
+
+/// Pixels per second this PC can encode, and whether H.264 at 120 fps works.
+/// `(0, false)` if nothing could be measured.
 pub fn probe_encode_budget(hw: &HardwareInfo) -> (u64, bool) {
-    let _timer = crate::win_ffi::TimerPeriodGuard::acquire_1ms();
+    let _fine_timer = TimerPeriodGuard::acquire_1ms();
     let codec = if hw.supports_hevc { VideoCodec::Hevc } else { VideoCodec::H264 };
     let mut best = 0;
-    for res in [Resolution::K4, Resolution::P1440, Resolution::P1080, Resolution::P720] {
-        let Some(fps) = frames_per_sec(hw, codec, res, Duration::from_millis(1200)) else {
+    for size in SIZES {
+        let Some(speed) = measure(hw, codec, size, MEASURE_TIME) else {
             continue;
         };
-        let (w, h) = res.dimensions().unwrap_or((1920, 1080));
-        best = best.max((fps * w as f64 * h as f64).round() as u64);
-        if fps >= 100.0 {
+        best = best.max(speed.pixels_per_sec());
+        if speed.fps >= FAST_ENOUGH_FPS {
             break;
         }
     }
-    if !hw.supports_h264 || best < 1080 * 720 * 110 {
-        return (best, false);
-    }
-    let res = if best >= 1920 * 1080 * 114 { Resolution::P1080 } else { Resolution::P720 };
-    let h264 = frames_per_sec(hw, VideoCodec::H264, res, Duration::from_millis(600));
-    (best, h264.is_some_and(|fps| fps >= 110.0))
+    (best, h264_reaches_120(hw, best))
 }
 
-pub(super) fn probe_config(hw: &HardwareInfo, codec: VideoCodec, resolution: Resolution) -> AppConfig {
-    AppConfig {
+fn h264_reaches_120(hw: &HardwareInfo, best: u64) -> bool {
+    hw.supports_h264
+        && size_for_120(best)
+            .and_then(|size| measure(hw, VideoCodec::H264, size, CHECK_TIME))
+            .is_some_and(|speed| speed.fps >= SMOOTH_120_FPS)
+}
+
+/// The size to try 120 fps with; `None` if it is hopeless.
+fn size_for_120(best: u64) -> Option<Resolution> {
+    match best {
+        0..MIN_FOR_120 => None,
+        MIN_FOR_120..MIN_FOR_1080P120 => Some(Resolution::P720),
+        _ => Some(Resolution::P1080),
+    }
+}
+
+struct Speed {
+    fps: f64,
+    width: u32,
+    height: u32,
+}
+
+impl Speed {
+    fn pixels_per_sec(&self) -> u64 {
+        (self.fps * f64::from(self.width) * f64::from(self.height)).round() as u64
+    }
+}
+
+/// Records the main screen for `time`; `None` if that gave nothing.
+fn measure(hw: &HardwareInfo, codec: VideoCodec, size: Resolution, time: i64) -> Option<Speed> {
+    let cfg = AppConfig {
         codec,
+        resolution: size,
+        fps: FrameRate::Fps120,
         encoder_preference: hw.native_encoder(),
         rate_control: RateControl::Cqp,
         cqp_qp: 22,
-        resolution,
-        fps: FrameRate::Fps120,
-        capture_sharpen: crate::config::SharpenLevel::Off,
+        capture_sharpen: SharpenLevel::Off,
         ..AppConfig::default()
+    };
+    let source = Source { upscale: true, ..Source::default() };
+    let mut pipeline = GpuCapturePipeline::open(&cfg, hw, source)?;
+    let mut pacer = Pacer::new(pipeline.fps);
+    let mut arrivals = Arrivals::default();
+    let end = qpc_now_100ns() + time;
+    while pipeline.has_hardware_encoder() && qpc_now_100ns() < end {
+        let packets = pipeline.capture_and_encode_frame().len();
+        arrivals.add(packets, qpc_now_100ns());
+        pacer.wait();
+    }
+    // Black pictures are easy to encode and would flatter the card.
+    if !pipeline.has_seen_picture() {
+        return None;
+    }
+    Some(Speed { fps: arrivals.fps()?, width: pipeline.width, height: pipeline.height })
+}
+
+/// Counts packets from the first one on, so the encoder's start does not count.
+#[derive(Default)]
+struct Arrivals {
+    first: Option<i64>,
+    last: i64,
+    after_first: usize,
+}
+
+impl Arrivals {
+    fn add(&mut self, packets: usize, now: i64) {
+        if packets == 0 {
+            return;
+        }
+        if self.first.is_some() {
+            self.after_first += packets;
+        } else {
+            self.first = Some(now);
+        }
+        self.last = now;
+    }
+
+    fn fps(&self) -> Option<f64> {
+        let time = self.last - self.first?;
+        (time > 0).then(|| self.after_first as f64 * SECOND as f64 / time as f64)
     }
 }
 
-/// Encodes at 120 fps for a while and counts what comes out.
-fn frames_per_sec(hw: &HardwareInfo, codec: VideoCodec, res: Resolution, time: Duration) -> Option<f64> {
-    let source = Source { upscale: true, ..Source::default() };
-    let mut pipe = GpuCapturePipeline::open(&probe_config(hw, codec, res), hw, source)?;
-    let _ = pipe.capture_and_encode_frame();
-    let mut pace = Pacer::new(120);
-    let start = Instant::now();
-    let mut frames = 0;
-    while start.elapsed() < time {
-        frames += pipe.capture_and_encode_frame().len();
-        pace.wait();
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn size_for_the_120_check() {
+        assert_eq!(size_for_120(0), None);
+        assert_eq!(size_for_120(85_535_999), None);
+        assert_eq!(size_for_120(85_536_000), Some(Resolution::P720));
+        assert_eq!(size_for_120(236_390_399), Some(Resolution::P720));
+        assert_eq!(size_for_120(236_390_400), Some(Resolution::P1080));
     }
-    (frames > 0).then(|| frames as f64 / start.elapsed().as_secs_f64())
+
+    #[test]
+    fn speed_is_counted_from_the_first_packet() {
+        let mut arrivals = Arrivals::default();
+        assert_eq!(arrivals.fps(), None);
+        arrivals.add(0, 5 * SECOND);
+        arrivals.add(3, 6 * SECOND);
+        assert_eq!(arrivals.fps(), None);
+        arrivals.add(60, 6 * SECOND + SECOND / 2);
+        assert_eq!(arrivals.fps(), Some(120.0));
+        let speed = Speed { fps: 119.9996, width: 1920, height: 1080 };
+        assert_eq!(speed.pixels_per_sec(), 248_831_171);
+    }
 }

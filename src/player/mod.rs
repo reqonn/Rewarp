@@ -30,11 +30,3 @@ pub(crate) use reel::Reel;
 pub use scrub::Scrubber;
 pub(crate) use stretch::Stretch;
 pub use stills::{decode_poster, extract_mp4_thumbnail_jpg, prewarm_device, prewarm_video};
-
-/// Frames a clip decodes to from start to end (developer checks only).
-#[cfg(test)]
-pub(crate) fn count_frames_for_test(path: &std::path::Path) -> usize {
-    let mut reader = video_reader::VideoReader::open_cpu(path).expect("open");
-    let (pool, go_on) = (frame_pool::FrameBufferPool::new(), std::sync::atomic::AtomicBool::new(false));
-    std::iter::from_fn(|| reader.next_frame_at(0.0, &pool, &go_on)).count()
-}

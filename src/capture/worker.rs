@@ -155,8 +155,28 @@ impl Worker {
             }
             w.collect(job.duration);
         }
+        w.close_encoder();
         while let Some(slot) = w.in_flight.pop_front() {
             w.give_back(slot);
+        }
+    }
+
+    /// Ends the encoder in an orderly way. NVIDIA's keeps a thread that is
+    /// still busy just after the last packet, and crashes the program if the
+    /// encoder goes away under it.
+    fn close_encoder(&self) {
+        const LAST_WORK: Duration = Duration::from_millis(50);
+        let mft = &self.encoder.mft;
+        // SAFETY: plain calls; nobody else uses the encoder any more.
+        unsafe {
+            let _ = mft.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+            let _ = mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+        }
+        if self.encoder.events.is_some() {
+            thread::sleep(LAST_WORK);
+            if let Ok(encoder) = mft.cast::<IMFShutdown>() {
+                let _ = unsafe { encoder.Shutdown() };
+            }
         }
     }
 
