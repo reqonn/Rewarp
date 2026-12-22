@@ -460,20 +460,7 @@ fn close_old() {
 type Ask = fn(&IpcRequest) -> Result<rewarp::ipc::IpcResponse, String>;
 
 fn close(title: &str, app_exe: &str, ask: Ask) {
-    match ask(&IpcRequest::ShutdownDaemon) {
-        Ok(answer) if !answer.ok => sleep(Duration::from_millis(500)),
-        Ok(_) => {
-            // It finishes what it is saving first: 12 s at most.
-            for _ in 0..120 {
-                if ask(&IpcRequest::GetSnapshot).is_err() {
-                    break;
-                }
-                sleep(Duration::from_millis(100));
-            }
-        }
-        // Not running.
-        Err(_) => {}
-    }
+    end_recorder(ask, Duration::from_millis(100));
     let title = to_wide_null(title);
     // SAFETY: plain calls; the window is only asked to close.
     unsafe {
@@ -484,6 +471,38 @@ fn close(title: &str, app_exe: &str, ask: Ask) {
         }
     }
     sleep(Duration::from_millis(450));
+}
+
+/// Up to 2.1.2 the graphics driver could crash the recorder while it closed,
+/// and a crashed recorder starts again. Without a second look the new one would
+/// be in the way of the setup. It does not come back twice.
+fn end_recorder(ask: Ask, step: Duration) {
+    const ROUNDS: usize = 3;
+    /// Until one that crashed answers again.
+    const COMES_BACK: u32 = 25;
+    for _ in 0..ROUNDS {
+        match ask(&IpcRequest::ShutdownDaemon) {
+            Ok(answer) if !answer.ok => return sleep(step * 5),
+            Ok(_) => {}
+            // Not running.
+            Err(_) => return,
+        }
+        let answers = || ask(&IpcRequest::GetSnapshot).is_ok();
+        // It finishes what it is saving first: 12 s at most.
+        for _ in 0..120 {
+            if !answers() {
+                break;
+            }
+            sleep(step);
+        }
+        let back = (0..COMES_BACK).any(|_| {
+            sleep(step);
+            answers()
+        });
+        if !back {
+            return;
+        }
+    }
 }
 
 fn kill_rewarp() {
@@ -524,6 +543,28 @@ fn run_hidden(program: &str, args: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A recorder that crashes while closing, and is back after a moment.
+    #[test]
+    fn a_recorder_that_comes_back_is_closed_again() {
+        use std::sync::atomic::{AtomicI32, AtomicU32, Ordering::SeqCst};
+        static ASKED_TO_CLOSE: AtomicU32 = AtomicU32::new(0);
+        static GONE_FOR: AtomicI32 = AtomicI32::new(0);
+        fn ask(request: &IpcRequest) -> Result<rewarp::ipc::IpcResponse, String> {
+            if matches!(request, IpcRequest::ShutdownDaemon) {
+                let first = ASKED_TO_CLOSE.fetch_add(1, SeqCst) == 0;
+                GONE_FOR.store(if first { 5 } else { i32::MAX }, SeqCst);
+                return Ok(rewarp::ipc::IpcResponse::ok("closing"));
+            }
+            if GONE_FOR.fetch_sub(1, SeqCst) > 0 {
+                return Err("not there".to_owned());
+            }
+            Ok(rewarp::ipc::IpcResponse::ok("here"))
+        }
+        end_recorder(ask, Duration::ZERO);
+        assert_eq!(ASKED_TO_CLOSE.load(SeqCst), 2);
+        assert!(GONE_FOR.load(SeqCst) > 0);
+    }
 
     #[test]
     fn a_shortcut_points_to_the_program() {
