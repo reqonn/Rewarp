@@ -48,7 +48,7 @@ fn the_marker_lets_the_picture_shine_through_evenly() {
 #[test]
 fn a_tap_is_a_dot_and_marks_may_leave_the_picture() {
     assert!(is_red(&drawn(&mark(Kind::Pen, &[[50.0, 50.0]], 10.0)), 50, 50));
-    for kind in [Kind::Pen, Kind::Marker, Kind::Line, Kind::Arrow, Kind::Box, Kind::Oval, Kind::Blur, Kind::Text, Kind::Number] {
+    for kind in [Kind::Pen, Kind::Marker, Kind::Line, Kind::Arrow, Kind::Box, Kind::Oval, Kind::Blur, Kind::Text, Kind::Number, Kind::Emoji, Kind::Focus] {
         for points in [[[-500.0, -500.0], [900.0, 700.0]], [[-90.0, -90.0], [-50.0, -50.0]], [[7.0, 7.0], [7.0, 7.0]]] {
             drawn(&Mark { text: "Hi".into(), ..mark(kind, &points, 30.0) });
         }
@@ -161,6 +161,70 @@ fn redrawing_a_part_gives_the_same_as_everything() {
         assert!(shown == finish(to, &base));
     }
     assert_eq!(difference(&now, &now), None);
+}
+
+#[test]
+fn a_line_looks_the_same_while_it_is_drawn() {
+    let base = RgbaImage::from_fn(300, 200, |x, y| Rgba([x as u8, y as u8, 90, 255]));
+    for kind in [Kind::Pen, Kind::Marker] {
+        let mut m = mark(kind, &[], 9.0);
+        let (mut ink, mut shown) = (Ink::new((300, 200)), base.clone());
+        for i in 0..60 {
+            let t = i as f32 * 0.17;
+            m.points.push([20.0 + i as f32 * 4.0, 100.0 + t.sin() * 60.0]);
+            if let (Some(part), _) = ink.follow(&m) {
+                image::imageops::replace(&mut shown, &ink.over(&base, part, &m), part[0].into(), part[1].into());
+            }
+        }
+        let mut photo = Photo::new((300, 200));
+        photo.marks.push(m);
+        let done = finish(&photo, &base);
+        // Only the very end may still be missing.
+        for (x, y, p) in done.enumerate_pixels().filter(|(x, ..)| *x < 235) {
+            let seen = shown.get_pixel(x, y).0;
+            assert!((0..3).all(|c| seen[c].abs_diff(p.0[c]) <= 2), "{kind:?} {x} {y} {seen:?} {p:?}");
+        }
+    }
+}
+
+#[test]
+fn focus_darkens_only_what_is_beside() {
+    let base = RgbaImage::from_pixel(200, 100, GREY);
+    let mut photo = Photo::new((200, 100));
+    photo.marks.push(mark(Kind::Focus, &[[20.0, 20.0], [80.0, 80.0]], 4.0));
+    photo.marks.push(Mark { id: 2, ..mark(Kind::Focus, &[[120.0, 20.0], [180.0, 80.0]], 4.0) });
+    let on = finish(&photo, &base);
+    assert!(on.get_pixel(50, 50) == &GREY && on.get_pixel(150, 50) == &GREY);
+    assert!(on.get_pixel(100, 50).0[0] < 50, "between them");
+    let part = [90, 10, 60, 60];
+    assert_eq!(draw_part(&photo, &base, part), image::imageops::crop_imm(&on, 90, 10, 60, 60).to_image());
+}
+
+#[test]
+fn dashes_both_heads_and_round_corners() {
+    let ends = [[20.0, 50.0], [180.0, 50.0]];
+    let gaps = |on: &RgbaImage| (50..150).filter(|x| on.get_pixel(*x, 50) == &GREY).count();
+    assert!((20..80).contains(&gaps(&drawn(&Mark { dashed: true, ..mark(Kind::Line, &ends, 6.0) }))));
+    let both = drawn(&Mark { both: true, ..mark(Kind::Arrow, &ends, 6.0) });
+    assert!(is_red(&both, 38, 57) && is_red(&both, 162, 57) && gaps(&both) == 0);
+    let round = drawn(&Mark { round: true, ..mark(Kind::Box, &[[40.0, 20.0], [160.0, 80.0]], 4.0) });
+    assert!(is_red(&round, 100, 20) && is_red(&round, 40, 50) && round.get_pixel(40, 20) == &GREY);
+    let half = drawn(&Mark { solid: 0.5, ..mark(Kind::Line, &ends, 6.0) });
+    assert!((170..190).contains(&half.get_pixel(100, 50).0[0]));
+}
+
+#[test]
+fn a_backdrop_adds_room_and_keeps_the_picture() {
+    let base = RgbaImage::from_pixel(200, 100, GREY);
+    let mut photo = Photo::new((200, 100));
+    photo.back.colors = Some(BACKDROPS[0]);
+    let on = finish(&photo, &base);
+    let room = photo.back.margin([200.0, 100.0]) as u32;
+    assert_eq!(on.dimensions(), (200 + room * 2, 100 + room * 2));
+    assert!(on.get_pixel(room + 100, room + 50) == &GREY && on.get_pixel(room, room) != &GREY);
+    assert_eq!(on.get_pixel(0, 0).0[..3], BACKDROPS[0][0]);
+    photo.back.colors = None;
+    assert_eq!(finish(&photo, &base), base);
 }
 
 #[test]

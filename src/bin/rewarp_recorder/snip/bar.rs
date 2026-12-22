@@ -93,6 +93,9 @@ pub(super) struct Bar {
 }
 
 impl Bar {
+    /// Width of a screen on which it has some room, in points.
+    pub(super) const NEEDS: f32 = 620.0;
+
     pub(super) fn new(scale: f32) -> Self {
         let px = |points: f32| (points * scale).round() as i32;
         Self {

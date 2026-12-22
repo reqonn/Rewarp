@@ -9,7 +9,7 @@ use rewarp::ui_kit::{icons, Button, ConfirmDialog, DialogOutcome};
 
 use super::library::{TILE_H, TILE_W};
 use super::widgets::{self, menu_divider, menu_item, ItemKind};
-use super::{folders, library, LibraryView};
+use super::{folders, library, screenshots, LibraryView};
 use crate::state::RewarpUiState;
 use crate::ui::tr_ui;
 
@@ -18,11 +18,14 @@ use crate::ui::tr_ui;
 pub enum Forever {
     Clip(i64),
     Folder(String),
+    Screenshot(std::path::PathBuf),
 }
 
 pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
+    screenshots::deleted::tend(ui.ctx(), state, now_secs);
     let list = library::visible_clips(state);
     let total = state.snapshot.library.trash.len();
+    let pictures = state.clean.screenshots.deleted().len();
     let now_unix = rewarp::win_ffi::unix_now_secs();
     let trashed_folders: Vec<rewarp::config::TrashedFolder> = state
         .snapshot
@@ -37,14 +40,14 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
             ui.spacing_mut().item_spacing.y = 2.0;
             ui.label(RichText::new(tr_ui("Trash")).font(text::heading()).color(color::TEXT));
             ui.label(
-                RichText::new(tr_ui("Deleted clips wait here for a while. Click one to watch it."))
+                RichText::new(tr_ui("Deleted clips and screenshots wait here for a while."))
                     .font(text::body())
                     .color(color::TEXT_MUTED),
             );
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = space::SM;
-            if (total > 0 || !trashed_folders.is_empty()) && ui.add(Button::danger(tr_ui("Empty trash"))).clicked() {
+            if (total + pictures > 0 || !trashed_folders.is_empty()) && ui.add(Button::danger(tr_ui("Empty trash"))).clicked() {
                 state.clean.confirm_empty_trash = true;
             }
             trash_days_control(ui, state, now_secs);
@@ -67,8 +70,12 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
                     ui.add_space(space::MD);
                 }
             }
-            if list.is_empty() && !trashed_folders.is_empty() {
-                // Folders only; nothing more to show.
+            if pictures > 0 && trashed_folders.is_empty() && !list.is_empty() {
+                ui.label(RichText::new(tr_ui("Clips")).font(text::title()).color(color::TEXT));
+                ui.add_space(space::MD);
+            }
+            if list.is_empty() && (pictures > 0 || !trashed_folders.is_empty()) {
+                // No clips; the rest is shown.
             } else if list.is_empty() {
                 ui.add_space(80.0);
                 ui.vertical_centered(|ui| {
@@ -79,12 +86,22 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
             } else {
                 library::clip_grid(ui, state, &list, library::Source::Trash, None, now_secs);
             }
+            if pictures > 0 {
+                if !list.is_empty() {
+                    ui.add_space(space::XL);
+                }
+                ui.label(RichText::new(tr_ui("Screenshots")).font(text::title()).color(color::TEXT));
+                ui.add_space(space::MD);
+                screenshots::deleted::tiles(ui, state);
+            }
         });
 
     folder_menu(ui.ctx(), state, now_secs);
 
     if state.clean.confirm_empty_trash {
-        let msg = if total == 0 {
+        let msg = if pictures > 0 {
+            tr_ui("Everything in it will be deleted from your PC. This can't be undone.").to_owned()
+        } else if total == 0 {
             tr_ui("The folders in the Trash will be removed for good. Their clips stay in your library.").to_owned()
         } else {
             format!("{total} {}", tr_ui("clips will be deleted from your PC. This can't be undone."))
@@ -97,6 +114,10 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
         {
             DialogOutcome::Confirmed => {
                 state.clean.confirm_empty_trash = false;
+                let pictures = state.clean.screenshots.deleted().iter().map(screenshots::Shot::place).collect::<Vec<_>>();
+                if !pictures.is_empty() {
+                    state.clean.screenshots.delete_forever(pictures);
+                }
                 if !state.snapshot.config.library.trashed.is_empty() {
                     state.snapshot.config.library.trashed.clear();
                     state.push_config_update(now_secs);
@@ -259,6 +280,7 @@ pub(super) fn confirm(ctx: &egui::Context, state: &mut RewarpUiState, now_secs: 
     let Some(what) = state.clean.forever.clone() else { return };
     let with_clips = |name: &str| state.snapshot.config.library.trashed.iter().any(|t| t.name == name && t.with_clips);
     let (title, text) = match &what {
+        Forever::Screenshot(_) => ("Delete this screenshot forever?", "It is removed from your PC. This can't be undone."),
         Forever::Clip(_) => ("Delete this clip forever?", "It is removed from your PC. This can't be undone."),
         Forever::Folder(name) if with_clips(name) => ("Delete this folder forever?", "Its clips stay in the Trash."),
         Forever::Folder(_) => ("Delete this folder forever?", "Its clips stay in your library."),
@@ -275,6 +297,7 @@ pub(super) fn confirm(ctx: &egui::Context, state: &mut RewarpUiState, now_secs: 
         return;
     }
     match what {
+        Forever::Screenshot(path) => state.clean.screenshots.delete_forever(vec![path]),
         Forever::Folder(name) => folders::delete_forever(state, &name, now_secs),
         Forever::Clip(id) => {
             let next = neighbour(state, id);

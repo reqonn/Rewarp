@@ -30,7 +30,7 @@ impl Chime {
         match self {
             // A soft two-note ding, rising.
             Self::Clip => const { &[note(0.0, 0.16, 784.0, 0.55), note(0.07, 0.26, 1174.7, 0.6)] },
-            // Not a melody: see `LATCH`.
+            // Not a melody: see `SNAP`.
             Self::Screenshot => &[],
             // One light high pip.
             Self::Bookmark => const { &[note(0.0, 0.12, 1318.5, 0.45)] },
@@ -93,7 +93,7 @@ fn play_at(chime: Chime, volume_pct: u32) {
     static MADE: [OnceLock<Vec<[f32; 2]>>; 8] = [const { OnceLock::new() }; 8];
     if volume_pct > 0 {
         let sound = MADE[chime as usize].get_or_init(|| match chime {
-            Chime::Screenshot => render_strikes(&LATCH, LATCH_MS, LATCH_PEAK),
+            Chime::Screenshot => render_rings(SNAP),
             _ => render_notes(chime.notes()),
         });
         // Loudness is heard roughly by the square of the gain.
@@ -101,57 +101,40 @@ fn play_at(chime: Chime, volume_pct: u32) {
     }
 }
 
-/// A tone that slides to its pitch while it fades. Times in milliseconds:
-/// start, pitch at first and in the end (Hz), how fast it slides, begins and
-/// fades, how loud, and how far to the right (-1 to 1).
-type Strike = [f32; 8];
+/// Something small that is struck and rings for a moment: when, how high, how
+/// fast it fades (seconds), how loud. Like a snap of the fingers: a few tones
+/// that do not belong together, gone in hundredths of a second. No noise.
+type Ring = [f32; 4];
 
-/// A small latch that snaps shut: a bright tick, its body, and a faint rebound.
-const LATCH: [Strike; 4] = [
-    [0.0, 2580.0, 1550.0, 1.6, 0.48, 3.2, 0.46, -0.09],
-    [0.25, 1480.0, 930.0, 3.4, 0.85, 10.5, 0.82, 0.02],
-    [0.75, 725.0, 510.0, 4.8, 1.35, 15.0, 0.56, 0.0],
-    [6.5, 1760.0, 1280.0, 1.8, 0.65, 3.8, 0.23, 0.12],
+const SNAP: &[Ring] = &[
+    [0.0, 1180.0, 0.016, 0.55],
+    [0.0, 1960.0, 0.010, 0.32],
+    [0.0, 2870.0, 0.005, 0.16],
+    [0.0, 420.0, 0.020, 0.22],
 ];
-const LATCH_MS: f32 = 88.0;
-/// -13.6 dB, about as loud as the other sounds.
-const LATCH_PEAK: f32 = 0.209;
 
-fn render_strikes(strikes: &[Strike], ms: f32, peak: f32) -> Vec<[f32; 2]> {
-    const PER_MS: f32 = 48.0;
-    let ramp = |x: f32| 0.5 - 0.5 * (PI * x.clamp(0.0, 1.0)).cos();
-    let frames = (ms * PER_MS) as usize;
-    let mut out: Vec<[f32; 2]> = (0..frames)
+fn render_rings(rings: &[Ring]) -> Vec<[f32; 2]> {
+    const SR: f32 = 48_000.0;
+    // Eight times the fading is below what can be heard.
+    let secs = rings.iter().map(|[start, _, fades, _]| start + fades * 8.0).fold(0.0, f32::max);
+    let frames = (secs * SR) as usize;
+    (0..frames)
         .map(|i| {
-            let now = i as f32 / PER_MS;
-            let mut both = [0.0_f32; 2];
-            for [start, first, last, slides, begins, fades, gain, pan] in strikes {
-                let t = now - start;
-                if t > 0.0 {
-                    // The sliding pitch added up, so the wave never jumps.
-                    let turns = (last * t + (first - last) * slides * (1.0 - (-t / slides).exp())) / 1000.0;
-                    let v = gain * ramp(t / begins) * (-t / fades).exp() * (TAU * turns).sin();
-                    both[0] += v * (1.0 - pan);
-                    both[1] += v * (1.0 + pan);
-                }
-            }
-            let ends = ramp((ms - now) / 10.0);
-            both.map(|v| v * ends)
+            let at = i as f32 / SR;
+            let sum: f32 = rings
+                .iter()
+                .filter(|[start, ..]| at >= *start)
+                .map(|[start, freq, fades, gain]| {
+                    let t = at - start;
+                    // A soft beginning, or it would crackle.
+                    let begins = 0.5 - 0.5 * (PI * (t / 0.0016).min(1.0)).cos();
+                    (TAU * freq * t).sin() * begins * (-t / fades).exp() * gain
+                })
+                .sum();
+            let end = ((frames - i) as f32 / (0.004 * SR)).min(1.0);
+            [sum * 0.2 * end; 2]
         })
-        .collect();
-    // Around zero, or the start and the end would be heard as clicks.
-    let window = |i: usize| {
-        let now = i as f32 / PER_MS;
-        ramp(now / 4.0) * ramp((ms - now) / 4.0)
-    };
-    let weight: f32 = (0..frames).map(window).sum::<f32>().max(1.0);
-    for side in 0..2 {
-        let off = out.iter().map(|v| v[side]).sum::<f32>() / weight;
-        out.iter_mut().enumerate().for_each(|(i, v)| v[side] -= off * window(i));
-    }
-    let loudest = out.iter().flatten().fold(0.0_f32, |m, v| m.max(v.abs())).max(0.001);
-    out.iter_mut().flatten().for_each(|v| *v *= peak / loudest);
-    out
+        .collect()
 }
 
 /// One tone: `len` seconds long, `start` seconds in.
@@ -207,29 +190,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_latch_is_short_and_clean() {
-        let sound = render_strikes(&LATCH, LATCH_MS, LATCH_PEAK);
-        let loudest = sound.iter().flatten().fold(0.0_f32, |m, v| m.max(v.abs()));
-        assert!((loudest - LATCH_PEAK).abs() < 0.001);
-        for side in 0..2 {
-            let mean = sound.iter().map(|v| v[side]).sum::<f32>() / sound.len() as f32;
-            assert!(mean.abs() < 0.0001 && sound[0][side].abs() < 0.0001 && sound[sound.len() - 1][side].abs() < 0.0001);
-        }
-        // Nearly all of it is over after a twentieth of a second.
-        let energy = |part: &[[f32; 2]]| part.iter().flatten().map(|v| v * v).sum::<f32>();
-        assert!(energy(&sound[..2_400]) > energy(&sound) * 0.99);
+    fn the_snap_is_short_and_soft() {
+        let sound = render_rings(SNAP);
+        let loudest = sound.iter().fold(0.0_f32, |m, s| m.max(s[0].abs()));
+        assert!((0.05..0.25).contains(&loudest), "{loudest}");
+        assert!(sound.len() < 48_000 / 4 && sound[0][0].abs() < 0.001 && sound[sound.len() - 1][0].abs() < 0.001);
+        // Nearly gone after a tenth of a second.
+        assert!(sound[4_800..].iter().all(|s| s[0].abs() < loudest * 0.05));
     }
 
-    /// Dev aid: `REWARP_COMPARE=<wav>` says how far that file is from ours.
+    /// Dev aid: sounds to choose from, as files in `REWARP_DUMP_DIR`.
     #[test]
-    #[ignore = "needs REWARP_COMPARE"]
-    fn it_is_the_chosen_file() {
-        let file = std::fs::read(std::env::var("REWARP_COMPARE").unwrap()).unwrap();
-        let at = file.windows(4).position(|w| w == b"data").unwrap() + 8 + 9_600 * 4;
-        let theirs = file[at..].as_chunks::<2>().0.iter().map(|b| f32::from(i16::from_le_bytes(*b)) / 32_768.0);
-        let ours = render_strikes(&LATCH, LATCH_MS, LATCH_PEAK);
-        let worst = ours.iter().flatten().zip(theirs).fold(0.0_f32, |m, (a, b)| m.max((a - b).abs()));
-        println!("differs by {worst} at most");
-        assert!(worst < 0.002);
+    #[ignore = "needs REWARP_DUMP_DIR"]
+    fn sounds_to_listen_to() {
+        let dir = std::path::PathBuf::from(std::env::var("REWARP_DUMP_DIR").unwrap());
+        let pop: Vec<Ring> = vec![[0.0, 520.0, 0.030, 0.75], [0.0, 1040.0, 0.012, 0.25]];
+        let glass: Vec<Ring> = vec![[0.0, 2093.0, 0.060, 0.32], [0.0, 3136.0, 0.040, 0.16], [0.0, 1046.5, 0.030, 0.22]];
+        let wood: Vec<Ring> = vec![[0.0, 900.0, 0.012, 0.5], [0.0, 1510.0, 0.007, 0.25], [0.055, 1320.0, 0.016, 0.55], [0.055, 2210.0, 0.008, 0.25]];
+        for (name, rings) in [("1-snap", SNAP.to_vec()), ("2-pop", pop), ("3-glass", glass), ("4-click-click", wood)] {
+            let sound = render_rings(&rings);
+            // A little silence around it, so players do not swallow the start.
+            let silence = vec![[0.0_f32; 2]; 9_600];
+            let all: Vec<u8> = silence.iter().chain(&sound).chain(&silence).flatten().flat_map(|v| ((v * 32_000.0) as i16).to_le_bytes()).collect();
+            let mut wav = Vec::new();
+            wav.extend(b"RIFF");
+            wav.extend((36 + all.len() as u32).to_le_bytes());
+            wav.extend(b"WAVEfmt ");
+            wav.extend(16_u32.to_le_bytes());
+            wav.extend([1_u16, 2].iter().flat_map(|v| v.to_le_bytes()));
+            wav.extend([48_000_u32, 192_000].iter().flat_map(|v| v.to_le_bytes()));
+            wav.extend([4_u16, 16].iter().flat_map(|v| v.to_le_bytes()));
+            wav.extend(b"data");
+            wav.extend((all.len() as u32).to_le_bytes());
+            wav.extend(all);
+            std::fs::write(dir.join(format!("{name}.wav")), wav).unwrap();
+        }
     }
 }

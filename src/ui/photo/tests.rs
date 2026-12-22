@@ -57,7 +57,7 @@ impl Run {
         let all = Rect::from_min_size(Pos2::ZERO, SCREEN);
         let room = bars::places(Rect::from_min_max(Pos2::new(0.0, TOP_H), all.max)).stage.shrink(canvas::MARGIN);
         let (w, h) = e.h.now().size;
-        let part = if e.tool == Tool::Crop { [0.0, 0.0, w as f32, h as f32] } else { e.h.now().visible() };
+        let part = if e.tool == Tool::Crop { [0.0, 0.0, w as f32, h as f32] } else { e.h.now().with_room() };
         canvas::Map::new(part, room, e.view, 1.0).rect
     }
 
@@ -71,7 +71,7 @@ impl Run {
 #[test]
 fn every_tool_draws_what_it_says_and_can_be_undone() {
     let mut run = Run::new((1600, 900));
-    let kinds = [Kind::Pen, Kind::Marker, Kind::Arrow, Kind::Line, Kind::Box, Kind::Oval, Kind::Blur];
+    let kinds = [Kind::Pen, Kind::Marker, Kind::Arrow, Kind::Line, Kind::Box, Kind::Oval, Kind::Blur, Kind::Focus];
     for (n, kind) in kinds.into_iter().enumerate() {
         run.editor().choose(Tool::Draw(kind));
         run.drag([0.2, 0.2], [0.6, 0.6]);
@@ -218,6 +218,51 @@ fn handles_pull_a_mark_into_shape() {
     assert!((l - 320.0).abs() < 6.0 && (t - 180.0).abs() < 6.0 && (r - 960.0).abs() < 8.0 && (b - 630.0).abs() < 8.0, "{:?}", [l, t, r, b]);
     run.key(Key::Z, Modifiers::COMMAND);
     assert!((run.editor().h.now().marks[0].area()[2] - 640.0).abs() < 6.0, "one step back");
+}
+
+#[test]
+fn a_given_up_line_leaves_nothing_behind() {
+    let mut run = Run::new((1600, 900));
+    run.frame(vec![]);
+    let e = run.editor();
+    e.live = Some(e.next_mark(Kind::Pen, (0..20).map(|n| [n as f32 * 20.0, 300.0]).collect()));
+    e.ink = Some(Ink::new((1600, 900)));
+    e.follow_ink();
+    assert!(!e.tail.is_empty());
+    e.settle();
+    run.frame(vec![]);
+    let e = run.editor();
+    assert!(e.ink.is_none() && e.h.now().marks.is_empty() && e.drawn.as_ref() == Some(e.h.now()));
+}
+
+#[test]
+fn emojis_are_put_down_and_pulled_larger() {
+    let mut run = Run::new((1600, 900));
+    run.editor().choose(Tool::Draw(Kind::Emoji));
+    run.frame(vec![]);
+    run.drag([0.5, 0.5], [0.5, 0.5]);
+    let mark = run.editor().h.now().marks[0].clone();
+    assert_eq!(mark.text, emoji::ALL[0]);
+    // Its lower right corner.
+    let half = mark.width / 2.0;
+    run.drag([0.5 + half / 1600.0, 0.5 + half / 900.0], [0.5 + half / 800.0, 0.5 + half / 450.0]);
+    let now = run.editor().h.now().marks.clone();
+    assert_eq!(now.len(), 1);
+    assert!((now[0].width / mark.width - 2.0).abs() < 0.1, "{} {}", now[0].width, mark.width);
+}
+
+#[test]
+fn a_backdrop_is_seen_around_the_picture() {
+    let mut run = Run::new((1600, 900));
+    run.editor().choose(Tool::Back);
+    run.editor().h.change(|p| p.back.colors = Some(rewarp::photo::BACKDROPS[2]));
+    run.frame(vec![]);
+    let e = run.editor();
+    let [l, t, r, b] = e.h.now().with_room();
+    let saved = rewarp::photo::finish(e.h.now(), &e.base);
+    assert_eq!(saved.dimensions(), ((r - l) as u32, (b - t) as u32));
+    run.key(Key::Z, Modifiers::COMMAND);
+    assert!(!run.editor().is_changed());
 }
 
 #[test]

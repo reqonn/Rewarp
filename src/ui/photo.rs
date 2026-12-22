@@ -3,14 +3,19 @@
 
 mod bars;
 mod canvas;
+mod colors;
+mod cut;
 mod files;
+mod sample;
+mod side;
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use egui::{Color32, ColorImage, Key, Modifiers, Pos2, Rect, TextureFilter, TextureHandle, TextureOptions, Vec2};
 use image::RgbaImage;
-use rewarp::photo::{self, Cover, History, Kind, Letters, Mark, Photo, Point};
+use rewarp::photo::{self, emoji, Cover, History, Ink, Kind, Letters, Mark, Photo, Point};
 use rewarp::ui_kit::theme::color;
 use rewarp::ui_kit::{ConfirmDialog, DialogOutcome};
 
@@ -23,8 +28,23 @@ const TOP_H: f32 = 52.0;
 enum Tool {
     Move,
     Crop,
+    /// Brightness and colours of the picture.
+    Look,
+    /// What is behind it.
+    Back,
     Erase,
     Draw(Kind),
+}
+
+/// How the next marks look, besides colour and thickness.
+#[derive(Default)]
+struct Style {
+    letters: Letters,
+    cover: Cover,
+    filled: bool,
+    dashed: bool,
+    round: bool,
+    both: bool,
 }
 
 pub(crate) struct PhotoEditor {
@@ -50,16 +70,30 @@ pub(crate) struct PhotoEditor {
 
     tool: Tool,
     color: [u8; 3],
+    /// The colour in the field for any colour, and whether that is open.
+    hsv: colors::Hsv,
+    mixing: bool,
+    /// The code of a colour while it is typed.
+    code: Option<String>,
     /// Thickness, 0 to 1: of lines, of the marker, of letters, of blocks, of
-    /// numbers.
-    thick: [f32; 5],
-    letters: Letters,
-    cover: Cover,
-    filled: bool,
+    /// numbers, of emojis.
+    thick: [f32; 6],
+    /// How solid, 0 to 1: everything, and the marker.
+    solid: [f32; 2],
+    style: Style,
+    emoji: &'static str,
+    /// Small pictures of the emojis to choose from.
+    faces: Vec<TextureHandle>,
+    /// How the mark in hand looks.
+    sample: Option<(Mark, [u32; 2], TextureHandle)>,
     /// The next click takes a colour from the picture.
     picking: bool,
     /// Being drawn right now.
     live: Option<Mark>,
+    /// For a line of pen or marker: what of it is in the picture on screen, and
+    /// its end that is not.
+    ink: Option<Ink>,
+    tail: Vec<Point>,
     sel: Option<u64>,
     /// Dragging a mark: where the pointer was, and everything before.
     grab: Option<(Point, Photo)>,
@@ -69,7 +103,7 @@ pub(crate) struct PhotoEditor {
     /// Typing into the selected text, or moving a slider: everything before.
     typing: Option<Photo>,
     tuning: Option<Photo>,
-    cut: canvas::Cut,
+    cut: cut::Cut,
     view: canvas::View,
     next_id: u64,
     /// Asks whether to throw the changes away.
@@ -83,12 +117,13 @@ fn thickness_of(kind: Kind) -> usize {
         Kind::Text => 2,
         Kind::Blur => 3,
         Kind::Number => 4,
+        Kind::Emoji => 5,
         _ => 0,
     }
 }
 
 /// Least and most, in a picture 1920 pixels wide.
-const WIDTHS: [(f32, f32); 5] = [(2.0, 32.0), (10.0, 80.0), (18.0, 200.0), (8.0, 60.0), (28.0, 160.0)];
+const WIDTHS: [(f32, f32); 6] = [(2.0, 60.0), (10.0, 120.0), (18.0, 240.0), (8.0, 60.0), (28.0, 200.0), (40.0, 600.0)];
 
 /// Pixels for a slider at `level`, in a picture whose longer side is `long`.
 fn width_of(kind: Kind, level: f32, long: f32) -> f32 {
@@ -130,20 +165,27 @@ impl PhotoEditor {
             files,
             saving: false,
             tool: Tool::Draw(Kind::Pen),
-            color: bars::COLORS[0],
-            thick: [0.4, 0.4, 0.4, 0.45, 0.35],
-            letters: Letters::default(),
-            cover: Cover::default(),
-            filled: false,
+            color: colors::READY[0],
+            hsv: [0.0, 1.0, 1.0],
+            mixing: false,
+            code: None,
+            thick: [0.3, 0.35, 0.38, 0.45, 0.35, 0.4],
+            solid: [Kind::Pen, Kind::Marker].map(Kind::solid),
+            style: Style::default(),
+            emoji: emoji::ALL[0],
+            faces: Vec::new(),
+            sample: None,
             picking: false,
             stretch: None,
             sharp: false,
             live: None,
+            ink: None,
+            tail: Vec::new(),
             sel: None,
             grab: None,
             typing: None,
             tuning: None,
-            cut: canvas::Cut::default(),
+            cut: cut::Cut::default(),
             view: canvas::View::default(),
             next_id: 1,
             ask: false,
@@ -174,10 +216,32 @@ impl PhotoEditor {
 
     fn new_mark(&mut self, kind: Kind, points: Vec<Point>) -> Mark {
         self.next_id += 1;
+        self.next_mark(kind, points)
+    }
+
+    fn next_mark(&self, kind: Kind, points: Vec<Point>) -> Mark {
         let width = width_of(kind, self.thick[thickness_of(kind)], self.long_side());
         let number = if kind == Kind::Number { self.h.now().next_number() } else { 0 };
+        let text = if kind == Kind::Emoji { self.emoji.to_owned() } else { String::new() };
+        let Style { letters, cover, filled, dashed, round, both } = self.style;
+        let solid = self.solid[usize::from(kind == Kind::Marker)];
         let mark = Mark::new(self.next_id, kind, points, self.color, width);
-        Mark { letters: self.letters, cover: self.cover, filled: self.filled, number, ..mark }
+        Mark { letters, cover, filled, dashed, round, both, solid, number, text, ..mark }
+    }
+
+    /// Puts what is new of the line into the picture on screen.
+    fn follow_ink(&mut self) {
+        let (Some(ink), Some(live), Some(texture)) = (&mut self.ink, &self.live, &mut self.texture) else { return };
+        // A picture that is too large for the graphics card is shown smaller.
+        if texture.size() != [self.shown.width() as usize, self.shown.height() as usize] {
+            self.tail = photo::smooth(&live.points);
+            return;
+        }
+        let (part, tail) = ink.follow(live);
+        self.tail = tail;
+        if let Some(part) = part {
+            texture.set_partial([part[0] as usize, part[1] as usize], pixels(&ink.over(&self.shown, part, live)), look_of(self.sharp));
+        }
     }
 
     fn selected(&self) -> Option<&Mark> {
@@ -281,16 +345,25 @@ impl PhotoEditor {
     /// Brings the picture on screen up to date, only where it changed.
     fn redraw(&mut self, ctx: &egui::Context) {
         let Some(file) = &self.file else { return };
-        let now = self.h.now();
+        // Shapes are in the picture while they are drawn, so they look the same.
+        let live = self.live.as_ref().filter(|m| m.kind.has_two_points());
+        let now = match live {
+            Some(live) => {
+                let mut with = self.h.now().clone();
+                with.marks.push(live.clone());
+                Cow::Owned(with)
+            }
+            None => Cow::Borrowed(self.h.now()),
+        };
+        let now = now.as_ref();
+        if self.live.is_none() && self.ink.take().is_some() && self.drawn.as_ref().is_some_and(|d| d.marks == now.marks) {
+            // It was given up: away with what is there of it.
+            self.drawn = None;
+        }
         let most = ctx.input(|i| i.max_texture_side) as u32;
         let (w, h) = now.size;
         let sharp = self.view.percent() >= 2.99;
-        let options = TextureOptions {
-            magnification: if sharp { TextureFilter::Nearest } else { TextureFilter::Linear },
-            // Smaller than it is, it stays clear as well.
-            mipmap_mode: Some(TextureFilter::Linear),
-            ..TextureOptions::LINEAR
-        };
+        let options = look_of(sharp);
         let same_look = std::mem::replace(&mut self.sharp, sharp) == sharp;
         if let (Some(drawn), Some(texture), true) = (&self.drawn, &mut self.texture, same_look) {
             if drawn.same_base(now) {
@@ -381,6 +454,16 @@ impl PhotoEditor {
     }
 }
 
+/// `sharp`: single pixels are to be seen.
+fn look_of(sharp: bool) -> TextureOptions {
+    TextureOptions {
+        magnification: if sharp { TextureFilter::Nearest } else { TextureFilter::Linear },
+        // Smaller than it is, it stays clear as well.
+        mipmap_mode: Some(TextureFilter::Linear),
+        ..TextureOptions::LINEAR
+    }
+}
+
 /// One pixel at a time, with Shift ten.
 fn arrow_keys(ctx: &egui::Context) -> Option<Point> {
     ctx.input_mut(|i| {
@@ -448,7 +531,7 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
         ui.painter().rect_filled(places.stage, rewarp::ui_kit::theme::radius::LG, color::BG);
         canvas::show(ui, &mut e, places.stage);
         bars::tools(ui, &mut e, &places);
-        bars::panel(ui, &mut e, &places);
+        side::panel(ui, &mut e, &places);
     });
     if !ctx.input(|i| i.pointer.any_down()) {
         if let Some(before) = e.tuning.take() {

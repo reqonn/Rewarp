@@ -288,6 +288,15 @@ pub(crate) fn menu_items(ui: &mut Ui, favorite: bool) -> Option<Wish> {
     wish
 }
 
+/// The same for several at once.
+pub(crate) fn menu_for_many(ui: &mut Ui, count: usize, favorites: bool) -> Option<Wish> {
+    widgets::menu_heading(ui, &format!("{count} {}", tr_ui("screenshots selected")));
+    let star = widgets::menu_star_item(ui, if favorites { "Unfavorite" } else { "Favorite" }, favorites);
+    widgets::menu_divider(ui);
+    let delete = widgets::menu_item(ui, "Delete", ItemKind::Danger, None);
+    if delete { Some(Wish::Delete) } else { star.then_some(Wish::Favorite) }
+}
+
 fn menu(ctx: &egui::Context, still: &mut Still, about: &About) -> Option<Wish> {
     let at = still.menu?;
     let mut wish = None;

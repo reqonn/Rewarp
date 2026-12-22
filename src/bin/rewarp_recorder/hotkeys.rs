@@ -76,8 +76,6 @@ pub(super) unsafe fn register_all_hotkeys(hwnd: HWND, cfg: &AppConfig) {
     // Without a key the microphone stays open rather than silent for good.
     rewarp::mic_fx::set_gate_open(talk.is_none());
 
-    win_shift_s::set(cfg.screenshots.win_shift_s);
-
     let mut in_use = Vec::new();
     let mut taken = Vec::new();
     let held = MODIFIERS.iter().fold(0, |all, (bit, _)| all | bit);
@@ -94,6 +92,8 @@ pub(super) unsafe fn register_all_hotkeys(hwnd: HWND, cfg: &AppConfig) {
             taken.push(combo.to_owned());
         }
     }
+    let print_is_used = in_use.iter().any(|(_, mods, vk)| *mods == 0 && *vk == win_shift_s::PRINT);
+    win_shift_s::set(cfg.screenshots.win_shift_s, print_is_used);
     if let Ok(mut hotkeys) = HOTKEYS.lock() {
         *hotkeys = in_use;
     }

@@ -64,8 +64,10 @@ pub(super) struct Overlay {
     lang: AppLanguage,
     take: Take,
     later: bool,
-    /// Of the screen, for the sizes: 1 is 100 %.
+    /// Of the screen with the pointer, for the sizes: 1 is 100 %.
     scale: f32,
+    /// That of every screen.
+    scales: Vec<(RECT, f32)>,
     choice: Choice,
     result: Option<RECT>,
     since: Instant,
@@ -90,10 +92,31 @@ impl Overlay {
             take: Take::Photo,
             later: false,
             scale,
+            scales: Vec::new(),
             choice,
             result: None,
             since: Instant::now(),
         })
+    }
+
+    /// Every screen has its own scale.
+    pub(super) fn with_scales(mut self, scales: Vec<(RECT, f32)>) -> Self {
+        self.scales = scales;
+        self.fit_screen();
+        self
+    }
+
+    /// Bar and sizes as large as things are on the screen with the pointer.
+    fn fit_screen(&mut self) {
+        let here = self.choice.screen();
+        let Some(&(_, scale)) = self.scales.iter().find(|(screen, _)| *screen == here) else { return };
+        // On a very narrow screen it still has to fit.
+        let scale = scale.min((here.right - here.left) as f32 / Bar::NEEDS);
+        if scale != self.scale {
+            self.scale = scale;
+            self.font = Font::new((12.0 * scale).round() as i32);
+            self.bar = Bar::new(scale);
+        }
     }
 
     /// What the chosen buttons show.
@@ -287,11 +310,14 @@ fn change(hwnd: HWND, how: impl FnOnce(&mut Overlay)) {
         let Some(overlay) = open else { return };
         let (was, drew) = (overlay.touched(), overlay.choice.is_drawing());
         let (screen, button, kind) = (overlay.choice.screen(), overlay.button(), overlay.kind());
+        // Where the bar is now, in the size it has there.
+        let old_bar = overlay.bar.place(screen);
         how(overlay);
+        overlay.fit_screen();
         let now = overlay.touched();
         // The bar comes, goes, changes, or moves to another screen.
         let all = drew != overlay.choice.is_drawing() || screen != overlay.choice.screen() || kind != overlay.kind();
-        let looks = (button != overlay.button()).then(|| overlay.bar.place(screen));
+        let looks = (button != overlay.button()).then_some(old_bar);
         let areas = if all {
             [Some(overlay.ready.whole()), None, None]
         } else if was == now {
@@ -457,6 +483,25 @@ mod tests {
         o.choice.press(POINT { x: 10, y: 200 });
         o.choice.point(POINT { x: window.left + 3, y: window.top + 3 });
         assert_eq!((o.button(), o.on_bar()), (None, false));
+    }
+
+    #[test]
+    fn the_bar_has_the_size_of_the_screen_it_is_on() {
+        let (left, right) = (RECT { left: 0, top: 0, right: 1400, bottom: 300 }, RECT { left: 1400, top: 0, right: 2800, bottom: 300 });
+        let whole = RECT { right: 2800, ..left };
+        let frozen = RawFrame { width: 2800, height: 300, bgra: vec![200; 2800 * 300 * 4] };
+        let choice = Choice::new(whole, &[], vec![left, right], POINT { x: 5, y: 250 });
+        // Opened on the small one of the two.
+        let mut o = Overlay::new(&frozen, choice, AppLanguage::English, 2.0).unwrap().with_scales(vec![(left, 1.0), (right, 2.0)]);
+        let wide = |o: &Overlay| { let p = o.bar.place(o.choice.screen()); p.right - p.left };
+        let small = wide(&o);
+        o.choice.point(POINT { x: 1500, y: 250 });
+        o.fit_screen();
+        assert!((wide(&o) - small * 2).abs() <= 2);
+        o.compose(whole);
+        o.choice.point(POINT { x: 5, y: 250 });
+        o.fit_screen();
+        assert_eq!(wide(&o), small);
     }
 
     /// Opens the real window, far away from every screen, and clicks in it.

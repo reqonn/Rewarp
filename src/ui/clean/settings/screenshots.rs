@@ -22,7 +22,7 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         divider(ui);
         hotkey_row(ui, state, Hotkey::QuickScreenshot);
         divider(ui);
-        switch(ui, state, now, "Use for Win + Shift + S", "Opens Rewarp instead of the Windows tool.", |s| &mut s.win_shift_s);
+        switch(ui, state, now, "Replace the Windows snipping tool", "Win + Shift + S and Print Screen open Rewarp.", |s| &mut s.win_shift_s);
     });
     card(ui, "After a screenshot", |ui| {
         switch(ui, state, now, "Copy it", "Ready to paste right away.", |s| &mut s.copy);

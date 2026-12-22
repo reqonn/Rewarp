@@ -756,3 +756,25 @@ pub(super) fn above_scroll<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R 
     ui.advance_cursor_after_rect(child.min_rect());
     out
 }
+
+/// The box for choosing a card: no background, just a clean outline, filled
+/// lime with a tick when chosen. A faint shadow keeps it readable on a picture.
+pub(in crate::ui) fn tick_box(p: &egui::Painter, center: Pos2, on: bool, hot: bool) {
+    let (r, round) = (Rect::from_center_size(center, Vec2::splat(22.0)), Rounding::same(6.0));
+    if on {
+        p.rect_filled(r, round, color::ACCENT_DEFAULT);
+        icons::paint(p, center, icons::CHECK, 15.0, color::ON_PRIMARY);
+    } else {
+        p.rect_stroke(r.translate(Vec2::new(0.0, 1.0)), round, Stroke::new(2.0_f32, Color32::from_black_alpha(110)));
+        p.rect_stroke(r, round, Stroke::new(2.0_f32, Color32::from_white_alpha(if hot { 255 } else { 215 })));
+    }
+}
+
+/// The star on a card, as large as the [`tick_box`] opposite it.
+pub(in crate::ui) fn card_star(p: &egui::Painter, center: Pos2, on: bool, hot: bool) {
+    let family = if on { egui::FontFamily::Proportional } else { egui::FontFamily::Name(icons::BOLD_FAMILY.into()) };
+    let font = egui::FontId::new(26.0, family);
+    let tint = if on { color::FAVORITE } else { Color32::from_white_alpha(if hot { 255 } else { 220 }) };
+    p.text(center + Vec2::new(0.0, 1.0), Align2::CENTER_CENTER, icons::FAVORITE, font.clone(), Color32::from_black_alpha(120));
+    p.text(center, Align2::CENTER_CENTER, icons::FAVORITE, font, tint);
+}

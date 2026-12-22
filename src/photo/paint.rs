@@ -6,27 +6,39 @@ use super::{Cover, Kind, Letters, Mark, Point};
 use crate::editor::model::{Title, TitleStyle};
 use crate::editor::titles::{self, Picture};
 
-/// How solid the marker is.
-const MARKER: f32 = 0.45;
-
 /// A line through the points without corners, for what a hand has drawn.
 pub fn smooth(points: &[Point]) -> Vec<Point> {
-    let mut line = points.to_vec();
-    if line.len() < 3 {
-        return line;
+    let even = evened(points);
+    if even.len() < 3 {
+        return even;
     }
-    // Cuts every corner twice; both ends stay.
-    for _ in 0..2 {
-        let mut next = Vec::with_capacity(line.len() * 2);
-        next.push(line[0]);
-        for pair in line.windows(2) {
-            let at = |k: f32| [pair[0][0] + (pair[1][0] - pair[0][0]) * k, pair[0][1] + (pair[1][1] - pair[0][1]) * k];
-            next.extend([at(0.25), at(0.75)]);
-        }
-        next.extend(line.last());
-        line = next;
+    let bends = (1..even.len() - 1).flat_map(|n| bend(&even, n));
+    std::iter::once(even[0]).chain(bends).collect()
+}
+
+/// Takes the shaking out: a mouse only knows whole pixels. Both ends stay, and
+/// so do sharp turns.
+pub(super) fn evened(points: &[Point]) -> Vec<Point> {
+    let mut out = points.to_vec();
+    for (n, w) in points.windows(3).enumerate() {
+        const MOST: f32 = 2.0;
+        let by = [0, 1].map(|i| (w[0][i] + w[2][i] - w[1][i] * 2.0) / 4.0);
+        let less = (MOST / by[0].hypot(by[1]).max(0.001)).min(1.0);
+        out[n + 1] = [0, 1].map(|i| w[1][i] + by[i] * less);
     }
-    line
+    out
+}
+
+/// The line around point `n`, from the middle before it to the middle after it.
+/// So one bend goes over into the next without a corner.
+pub(super) fn bend(p: &[Point], n: usize) -> Vec<Point> {
+    let middle = |a: Point, b: Point| [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+    let from = if n == 1 { p[0] } else { middle(p[n - 1], p[n]) };
+    let to = if n + 2 == p.len() { p[n + 1] } else { middle(p[n], p[n + 1]) };
+    let long = (to[0] - from[0]).hypot(to[1] - from[1]);
+    let steps = ((long / 3.0) as usize).clamp(2, 24);
+    let at = |k: f32| [0, 1].map(|i| from[i] * (1.0 - k) * (1.0 - k) + p[n][i] * 2.0 * k * (1.0 - k) + to[i] * k * k);
+    (0..=steps).map(|i| at(i as f32 / steps as f32)).collect()
 }
 
 /// The line along which a mark is drawn.
@@ -36,7 +48,19 @@ pub(super) fn outline(m: &Mark) -> Vec<Point> {
         // One tap is a dot.
         Kind::Pen | Kind::Marker if m.points.len() == 1 => vec![a, a],
         Kind::Pen | Kind::Marker => smooth(&m.points),
-        Kind::Box => vec![a, [b[0], a[1]], b, [a[0], b[1]], a],
+        Kind::Box if m.round => {
+            let [l, t, r, b] = m.area();
+            let c = corner(m);
+            let turn = |x: f32, y: f32, from: f32| {
+                (0..=12).map(move |i| {
+                    let angle = (from + i as f32 / 12.0 * 90.0).to_radians();
+                    [x + c * angle.cos(), y + c * angle.sin()]
+                })
+            };
+            let corners = turn(r - c, t + c, -90.0).chain(turn(r - c, b - c, 0.0)).chain(turn(l + c, b - c, 90.0)).chain(turn(l + c, t + c, 180.0));
+            corners.chain([[r - c, t]]).collect()
+        }
+        Kind::Box | Kind::Focus => vec![a, [b[0], a[1]], b, [a[0], b[1]], a],
         Kind::Oval => {
             let (mx, my) = ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0);
             let (rx, ry) = ((b[0] - a[0]).abs() / 2.0, (b[1] - a[1]).abs() / 2.0);
@@ -48,6 +72,35 @@ pub(super) fn outline(m: &Mark) -> Vec<Point> {
     }
 }
 
+/// Radius of the corners of a round box.
+fn corner(m: &Mark) -> f32 {
+    let a = m.area();
+    let short = (a[2] - a[0]).min(a[3] - a[1]);
+    (short * 0.18).max(m.width * 1.5).min(short / 2.0)
+}
+
+/// The pieces of a line, of which each gets round ends.
+fn dashes(line: &[Point], width: f32) -> Vec<[Point; 2]> {
+    let (on, off) = (width * 2.2, width * 2.4 + 2.0);
+    let (mut out, mut at) = (Vec::new(), 0.0_f32);
+    for l in line.windows(2) {
+        let (dx, dy) = (l[1][0] - l[0][0], l[1][1] - l[0][1]);
+        let long = dx.hypot(dy);
+        let mut along = 0.0;
+        while along < long {
+            let (drawn, left) = if at < on { (true, on - at) } else { (false, on + off - at) };
+            let step = left.min(long - along).max(0.01);
+            if drawn {
+                let p = |k: f32| [l[0][0] + dx * k / long, l[0][1] + dy * k / long];
+                out.push([p(along), p(along + step)]);
+            }
+            along += step;
+            at = (at + step) % (on + off);
+        }
+    }
+    out
+}
+
 /// From a point to the nearest place on a line.
 pub(super) fn distance(p: Point, a: Point, b: Point) -> f32 {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
@@ -57,7 +110,7 @@ pub(super) fn distance(p: Point, a: Point, b: Point) -> f32 {
 }
 
 /// How much of each pixel is covered, for a part of the picture.
-struct Mask {
+pub(super) struct Mask {
     left: u32,
     top: u32,
     width: u32,
@@ -66,6 +119,25 @@ struct Mask {
 }
 
 impl Mask {
+    /// For a whole picture.
+    pub(super) fn empty((width, height): (u32, u32)) -> Self {
+        Self { left: 0, top: 0, width, height, cover: vec![0; width as usize * height as usize] }
+    }
+
+    pub(super) fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// `on` is that part of the picture this mask is for.
+    pub(super) fn blend_part(&self, on: &mut RgbaImage, part: super::Part, color: [u8; 3], solid: f32) {
+        for (x, y, under) in on.enumerate_pixels_mut() {
+            let cover = self.cover[((part[1] + y) * self.width + part[0] + x) as usize];
+            if cover > 0 {
+                mix(&mut under.0, color, f32::from(cover) / 255.0 * solid);
+            }
+        }
+    }
+
     /// `None` when nothing of the area is in the picture.
     fn new(on: &RgbaImage, area: [f32; 4]) -> Option<Self> {
         let edge = |v: f32, most: u32| (v.max(0.0) as u32).min(most);
@@ -94,7 +166,7 @@ impl Mask {
         }
     }
 
-    fn line(&mut self, a: Point, b: Point, width: f32) {
+    pub(super) fn line(&mut self, a: Point, b: Point, width: f32) {
         let r = (width / 2.0).max(0.5);
         let area = [a[0].min(b[0]) - r, a[1].min(b[1]) - r, a[0].max(b[0]) + r, a[1].max(b[1]) + r];
         self.add(area, |p| distance(p, a, b) - r);
@@ -126,6 +198,9 @@ pub(super) fn draw(on: &mut RgbaImage, m: &Mark, size: (u32, u32)) {
         Kind::Text => write(on, m, size),
         Kind::Blur => cover(on, m),
         Kind::Number => number(on, m, size),
+        Kind::Emoji => emoji(on, m),
+        // Done for all of them together.
+        Kind::Focus => {}
         _ => {
             let line = outline(m);
             let Some(mut mask) = Mask::new(on, m.bounds(size)) else { return };
@@ -133,11 +208,13 @@ pub(super) fn draw(on: &mut RgbaImage, m: &Mark, size: (u32, u32)) {
                 fill(&mut mask, m);
             }
             if m.kind == Kind::Arrow {
-                arrow(&mut mask, line[0], line[1], m.width);
+                arrow(&mut mask, m, line[0], line[1]);
+            } else if m.dashed && !m.filled {
+                dashes(&line, m.width).iter().for_each(|l| mask.line(l[0], l[1], m.width));
             } else {
                 line.windows(2).for_each(|l| mask.line(l[0], l[1], m.width));
             }
-            mask.blend(on, m.color, if m.kind == Kind::Marker { MARKER } else { 1.0 });
+            mask.blend(on, m.color, m.solid);
         }
     }
 }
@@ -148,7 +225,11 @@ fn fill(mask: &mut Mask, m: &Mark) {
     let (mx, my) = ((a[0] + a[2]) / 2.0, (a[1] + a[3]) / 2.0);
     let (rx, ry) = (((a[2] - a[0]) / 2.0).max(0.5), ((a[3] - a[1]) / 2.0).max(0.5));
     if m.kind == Kind::Box {
-        mask.add(a, |p| ((p[0] - mx).abs() - rx).max((p[1] - my).abs() - ry));
+        let c = if m.round { corner(m) } else { 0.0 };
+        mask.add(a, |p| {
+            let (dx, dy) = ((p[0] - mx).abs() - rx + c, (p[1] - my).abs() - ry + c);
+            dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - c
+        });
     } else {
         // Near enough: its edge lies under the line around it.
         mask.add(a, |p| (((p[0] - mx) / rx).hypot((p[1] - my) / ry) - 1.0) * rx.min(ry));
@@ -160,18 +241,46 @@ fn number(on: &mut RgbaImage, m: &Mark, size: (u32, u32)) {
     let Some(&middle) = m.points.first() else { return };
     let Some(mut mask) = Mask::new(on, m.bounds(size)) else { return };
     mask.line(middle, middle, m.width);
-    mask.blend(on, m.color, 1.0);
+    mask.blend(on, m.color, m.solid);
     let light = f32::from(m.color[0]) * 0.3 + f32::from(m.color[1]) * 0.59 + f32::from(m.color[2]) * 0.11 > 150.0;
     let ink = if light { [16; 3] } else { [255; 3] };
     let words = m.number.to_string();
     let height = m.width * if words.len() > 1 { 0.46 } else { 0.58 };
     if let Some(letters) = letters(&words, ink, height, TitleStyle::Plain, size) {
-        put(on, &letters, middle);
+        put(on, &letters, middle, m.solid);
+    }
+}
+
+fn emoji(on: &mut RgbaImage, m: &Mark) {
+    let side = m.width.round().max(8.0) as u32;
+    let (Some(&middle), Some(drawn)) = (m.points.first(), super::emoji::picture(&m.text, side)) else { return };
+    if drawn.width == side {
+        return put(on, &drawn, middle, m.solid);
+    }
+    let Some(small) = RgbaImage::from_raw(drawn.width, drawn.height, drawn.rgba.clone()) else { return };
+    let large = image::imageops::resize(&small, side, side, image::imageops::FilterType::Triangle);
+    put(on, &Picture { width: side, height: side, rgba: large.into_raw(), ink: [0, 0, side, side] }, middle, m.solid);
+}
+
+/// Darkens everything that is not in one of the areas.
+pub(super) fn dim_beside(on: &mut RgbaImage, bright: &[super::Area], much: f32, size: (u32, u32)) {
+    let round = size.0.max(size.1) as f32 / 160.0;
+    for (x, y, under) in on.enumerate_pixels_mut() {
+        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+        let mut beside = 1.0_f32;
+        for [l, t, r, b] in bright {
+            let c = round.min((r - l) / 2.0).min((b - t) / 2.0).max(0.0);
+            let (dx, dy) = ((px - (l + r) / 2.0).abs() - (r - l) / 2.0 + c, (py - (t + b) / 2.0).abs() - (b - t) / 2.0 + c);
+            beside = beside.min((dx.max(0.0).hypot(dy.max(0.0)) - c + 0.5).clamp(0.0, 1.0));
+        }
+        if beside > 0.0 {
+            mix(&mut under.0, [0; 3], beside * much * 0.65);
+        }
     }
 }
 
 /// Corners of an arrow's head, the tip first, and where its line ends.
-pub fn arrow_head(from: Point, to: Point, width: f32) -> ([Point; 3], Point) {
+fn arrow_head(from: Point, to: Point, width: f32) -> ([Point; 3], Point) {
     let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
     let long = dx.hypot(dy).max(0.001);
     let (dx, dy) = (dx / long, dy / long);
@@ -183,9 +292,24 @@ pub fn arrow_head(from: Point, to: Point, width: f32) -> ([Point; 3], Point) {
     ([to, side(1.0), side(-1.0)], [to[0] - dx * head * 0.7, to[1] - dy * head * 0.7])
 }
 
-fn arrow(mask: &mut Mask, from: Point, to: Point, width: f32) {
-    let (head, end) = arrow_head(from, to, width);
-    mask.line(from, end, width);
+fn arrow(mask: &mut Mask, m: &Mark, from: Point, to: Point) {
+    let (head, end) = arrow_head(from, to, m.width);
+    let start = if m.both {
+        let (other, start) = arrow_head(to, from, m.width);
+        triangle(mask, other);
+        start
+    } else {
+        from
+    };
+    if m.dashed {
+        dashes(&[start, end], m.width).iter().for_each(|l| mask.line(l[0], l[1], m.width));
+    } else {
+        mask.line(start, end, m.width);
+    }
+    triangle(mask, head);
+}
+
+fn triangle(mask: &mut Mask, head: [Point; 3]) {
     let xs = head.map(|p| p[0]);
     let ys = head.map(|p| p[1]);
     let min = |v: [f32; 3]| v.into_iter().fold(f32::MAX, f32::min);
@@ -282,19 +406,19 @@ fn letters(text: &str, color: [u8; 3], height: f32, style: TitleStyle, size: (u3
 
 fn write(on: &mut RgbaImage, m: &Mark, size: (u32, u32)) {
     if let (Some(&middle), Some(words)) = (m.points.first(), text_picture(m, size)) {
-        put(on, &words, middle);
+        put(on, &words, middle, m.solid);
     }
 }
 
 /// Lays letters on the picture, around a point.
-fn put(on: &mut RgbaImage, words: &Picture, middle: Point) {
+fn put(on: &mut RgbaImage, words: &Picture, middle: Point, solid: f32) {
     let left = (middle[0] - words.width as f32 / 2.0).round() as i64;
     let top = (middle[1] - words.height as f32 / 2.0).round() as i64;
     for (i, [r, g, b, a]) in words.rgba.as_chunks::<4>().0.iter().enumerate() {
         let (x, y) = (left + i as i64 % i64::from(words.width), top + i as i64 / i64::from(words.width));
         let inside = x >= 0 && y >= 0 && x < i64::from(on.width()) && y < i64::from(on.height());
         if inside && *a > 0 {
-            mix(&mut on.get_pixel_mut(x as u32, y as u32).0, [*r, *g, *b], f32::from(*a) / 255.0);
+            mix(&mut on.get_pixel_mut(x as u32, y as u32).0, [*r, *g, *b], f32::from(*a) / 255.0 * solid);
         }
     }
 }

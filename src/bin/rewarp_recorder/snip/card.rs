@@ -12,7 +12,8 @@ use rewarp::config::{AppLanguage, ScreenshotCard};
 use rewarp::i18n::tr;
 use rewarp::screenshot::RawFrame;
 use rewarp::ui_kit::icons;
-use rewarp::win_ffi::{move_to_recycle_bin, reveal_in_explorer};
+use rewarp::shot_trash;
+use rewarp::win_ffi::reveal_in_explorer;
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER};
@@ -307,8 +308,10 @@ impl Card {
                 std::thread::spawn(move || reveal_in_explorer(&file));
                 true
             }
-            Choice::Delete => match move_to_recycle_bin(&self.file) {
-                Ok(()) => true,
+            // It is thrown away with the card.
+            Choice::Delete if self.keep_in.is_some() => true,
+            Choice::Delete => match shot_trash::discard(&self.file) {
+                Ok(_) => true,
                 Err(e) => {
                     rewarp::log::warn("screenshot", &format!("not deleted: {e}"));
                     self.said = "Could not be deleted";

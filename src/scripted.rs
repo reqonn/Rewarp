@@ -25,7 +25,7 @@ pub fn window_pos() -> Option<[f32; 2]> {
 
 /// Made-up input, so that dragging and typing can be tried without the mouse
 /// and keyboard of the PC. Steps, one per frame: `m x y` moves the pointer,
-/// `d` / `u` press and release it, `k S` or `k Ctrl+Z` is a key, `t text`
+/// `d` / `u` press and release it (`d Ctrl`: with that key held), `k S` or `k Ctrl+Z` is a key, `t text`
 /// types, `z 1.5` is a wheel zoom, `s -40` scrolls, `f path` drops a file, `w 500` waits,
 /// `p path` saves a picture of the window (works with the screen asleep).
 #[derive(Default)]
@@ -62,11 +62,12 @@ impl Script {
         let (cmd, arg) = step.split_once(' ').unwrap_or((&step, ""));
         let mut wait = 30;
         let none = Modifiers::NONE;
+        let held = Modifiers { ctrl: arg == "Ctrl", command: arg == "Ctrl", shift: arg == "Shift", ..none };
         let button = |pos, pressed| Event::PointerButton {
             pos,
             button: PointerButton::Primary,
             pressed,
-            modifiers: none,
+            modifiers: held,
         };
         match cmd {
             "m" => {
@@ -84,8 +85,10 @@ impl Script {
                     });
                 }
             }
-            "d" => raw.events.push(button(self.at, true)),
-            "u" => raw.events.push(button(self.at, false)),
+            "d" | "u" => {
+                raw.modifiers = held;
+                raw.events.push(button(self.at, cmd == "d"));
+            }
             "k" => {
                 let name = arg.rsplit('+').next().unwrap_or(arg);
                 let modifiers = Modifiers {

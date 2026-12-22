@@ -1,6 +1,9 @@
 //! Editing a picture: marks drawn on it, cutting it to size and turning it.
 //! Everything stays changeable until the file is written.
 
+mod backdrop;
+pub mod emoji;
+mod ink;
 mod paint;
 
 use image::RgbaImage;
@@ -8,7 +11,9 @@ use image::RgbaImage;
 use crate::editor::look;
 use crate::editor::model::Look;
 
-pub use paint::{arrow_head, smooth, text_picture};
+pub use backdrop::{Backdrop, Colors, COLORS as BACKDROPS};
+pub use ink::Ink;
+pub use paint::{smooth, text_picture};
 
 /// Left, top, right, bottom in pixels.
 pub type Area = [f32; 4];
@@ -28,6 +33,10 @@ pub enum Kind {
     Text,
     /// A round label that counts up: step 1, step 2.
     Number,
+    /// Its `text` is the emoji.
+    Emoji,
+    /// Everything else is darkened.
+    Focus,
 }
 
 /// How letters stand out from the picture.
@@ -61,7 +70,12 @@ impl Cover {
 impl Kind {
     /// Drawn from one corner or end to the other.
     pub fn has_two_points(self) -> bool {
-        !matches!(self, Self::Pen | Self::Marker | Self::Text | Self::Number)
+        !matches!(self, Self::Pen | Self::Marker | Self::Text | Self::Number | Self::Emoji)
+    }
+
+    /// How solid it is unless the user says otherwise.
+    pub fn solid(self) -> f32 {
+        if self == Self::Marker { 0.45 } else { 1.0 }
     }
 }
 
@@ -80,13 +94,21 @@ pub struct Mark {
     pub cover: Cover,
     /// Boxes and circles: full of colour.
     pub filled: bool,
+    /// Lines and shapes: in pieces.
+    pub dashed: bool,
+    /// Boxes: with round corners.
+    pub round: bool,
+    /// Arrows: a head at both ends.
+    pub both: bool,
+    /// 1 hides what is below.
+    pub solid: f32,
     pub number: u32,
 }
 
 impl Mark {
     pub fn new(id: u64, kind: Kind, points: Vec<Point>, color: [u8; 3], width: f32) -> Self {
         let (letters, cover) = Default::default();
-        Self { id, kind, points, color, width, text: String::new(), letters, cover, filled: false, number: 0 }
+        Self { id, kind, points, color, width, text: String::new(), letters, cover, filled: false, dashed: false, round: false, both: false, solid: kind.solid(), number: 0 }
     }
 
     /// The area between two corners.
@@ -106,7 +128,7 @@ impl Mark {
             return [a[0] - half[0], a[1] - half[1], a[0] + half[0], a[1] + half[1]];
         }
         let r = match self.kind {
-            Kind::Blur => 0.0,
+            Kind::Blur | Kind::Focus => 0.0,
             Kind::Arrow => self.width * 2.5,
             _ => self.width / 2.0,
         };
@@ -117,7 +139,7 @@ impl Mark {
     /// counts.
     pub fn is_at(&self, p: Point, near: f32, size: (u32, u32)) -> bool {
         let inside = |a: Area| p[0] >= a[0] - near && p[0] <= a[2] + near && p[1] >= a[1] - near && p[1] <= a[3] + near;
-        if matches!(self.kind, Kind::Blur | Kind::Text | Kind::Number) || self.filled {
+        if matches!(self.kind, Kind::Blur | Kind::Text | Kind::Number | Kind::Emoji) || self.filled {
             return inside(self.bounds(size));
         }
         inside(self.bounds(size)) && paint::outline(self).windows(2).any(|l| paint::distance(p, l[0], l[1]) <= self.width / 2.0 + near)
@@ -133,7 +155,7 @@ impl Mark {
     pub fn is_nothing(&self) -> bool {
         match self.kind {
             Kind::Text => self.text.trim().is_empty(),
-            Kind::Pen | Kind::Marker | Kind::Number => self.points.is_empty(),
+            Kind::Pen | Kind::Marker | Kind::Number | Kind::Emoji => self.points.is_empty(),
             _ => {
                 let a = self.area();
                 (a[2] - a[0]).max(a[3] - a[1]) < 3.0
@@ -155,16 +177,24 @@ pub struct Photo {
     pub marks: Vec<Mark>,
     /// What is left of it. `None`: everything.
     pub crop: Option<Area>,
+    pub back: Backdrop,
 }
 
 impl Photo {
     pub fn new(size: (u32, u32)) -> Self {
-        Self { size, turns: 0, flipped: false, look: Look::default(), marks: Vec::new(), crop: None }
+        Self { size, turns: 0, flipped: false, look: Look::default(), marks: Vec::new(), crop: None, back: Backdrop::default() }
     }
 
     /// The part that is left.
     pub fn visible(&self) -> Area {
         self.crop.unwrap_or([0.0, 0.0, self.size.0 as f32, self.size.1 as f32])
+    }
+
+    /// The part that is left with the room around it.
+    pub fn with_room(&self) -> Area {
+        let [l, t, r, b] = self.visible();
+        let m = self.back.margin([r - l, b - t]);
+        [l - m, t - m, r + m, b + m]
     }
 
     /// Cuts to `area`; whole pixels, inside the picture, not next to nothing.
@@ -245,7 +275,8 @@ pub fn difference(before: &Photo, now: &Photo) -> Option<Part> {
     let new = now.marks.iter().filter(|m| !before.marks.contains(m));
     let mut area = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
     for mark in gone.chain(new) {
-        grow(&mut area, mark.bounds(now.size));
+        let whole = [0.0, 0.0, now.size.0 as f32, now.size.1 as f32];
+        grow(&mut area, if mark.kind == Kind::Focus { whole } else { mark.bounds(now.size) });
     }
     // What is blurred depends on all that lies in it, so it is done as a whole.
     loop {
@@ -259,7 +290,12 @@ pub fn difference(before: &Photo, now: &Photo) -> Option<Part> {
             break;
         }
     }
-    let (w, h) = (now.size.0 as f32, now.size.1 as f32);
+    whole_pixels(area, now.size)
+}
+
+/// The pixels an area touches, and a little around it.
+fn whole_pixels(area: Area, size: (u32, u32)) -> Option<Part> {
+    let (w, h) = (size.0 as f32, size.1 as f32);
     let [l, t] = [(area[0] - 2.0).floor().clamp(0.0, w), (area[1] - 2.0).floor().clamp(0.0, h)];
     let [r, b] = [(area[2] + 2.0).ceil().clamp(0.0, w), (area[3] + 2.0).ceil().clamp(0.0, h)];
     (r > l && b > t).then_some([l as u32, t as u32, (r - l) as u32, (b - t) as u32])
@@ -277,20 +313,37 @@ fn touch(a: Area, b: Area) -> bool {
 pub fn draw_part(photo: &Photo, base: &RgbaImage, [left, top, width, height]: Part) -> RgbaImage {
     let mut out = image::imageops::crop_imm(base, left, top, width, height).to_image();
     let area = [left as f32, top as f32, (left + width) as f32, (top + height) as f32];
-    for mark in photo.marks.iter().filter(|m| touch(area, m.bounds(photo.size))) {
-        let mut moved = mark.clone();
-        moved.shift([-area[0], -area[1]]);
-        paint::draw(&mut out, &moved, photo.size);
-    }
+    draw_marks(&mut out, photo, area);
     out
+}
+
+/// `on` is that `area` of the picture.
+fn draw_marks(on: &mut RgbaImage, photo: &Photo, area: Area) {
+    let mut dimmed = false;
+    for mark in &photo.marks {
+        if mark.kind == Kind::Focus {
+            // All of them together, or each would darken the others.
+            if !std::mem::replace(&mut dimmed, true) {
+                let bright = photo.marks.iter().filter(|m| m.kind == Kind::Focus).map(Mark::area);
+                let moved = bright.map(|a| [a[0] - area[0], a[1] - area[1], a[2] - area[0], a[3] - area[1]]);
+                paint::dim_beside(on, &moved.collect::<Vec<_>>(), mark.solid, photo.size);
+            }
+        } else if touch(area, mark.bounds(photo.size)) {
+            let mut moved = mark.clone();
+            moved.shift([-area[0], -area[1]]);
+            paint::draw(on, &moved, photo.size);
+        }
+    }
 }
 
 /// The finished picture. `base` comes from [`base`].
 pub fn finish(photo: &Photo, base: &RgbaImage) -> RgbaImage {
     let mut out = base.clone();
-    photo.marks.iter().for_each(|m| paint::draw(&mut out, m, photo.size));
-    let Some([l, t, r, b]) = photo.crop else { return out };
-    image::imageops::crop_imm(&out, l as u32, t as u32, (r - l) as u32, (b - t) as u32).to_image()
+    draw_marks(&mut out, photo, [0.0, 0.0, photo.size.0 as f32, photo.size.1 as f32]);
+    if let Some([l, t, r, b]) = photo.crop {
+        out = image::imageops::crop_imm(&out, l as u32, t as u32, (r - l) as u32, (b - t) as u32).to_image();
+    }
+    backdrop::put_behind(photo, out)
 }
 
 /// What was done, to go back and forth in.

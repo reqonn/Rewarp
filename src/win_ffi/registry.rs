@@ -2,7 +2,7 @@
 
 use windows::core::PCWSTR;
 use windows::Win32::System::Registry::{
-    RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW, RegSetKeyValueW, HKEY, REG_DWORD, REG_SZ, RRF_RT_REG_BINARY,
+    RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW, RegSetKeyValueW, HKEY, REG_DWORD, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD,
     RRF_RT_REG_SZ,
 };
 
@@ -25,6 +25,15 @@ pub fn reg_string(hive: HKEY, key: &str, name: &str) -> Option<String> {
     let text = String::from_utf16_lossy(&buf[..(bytes as usize / 2).min(buf.len())]);
     let text = text.trim_end_matches('\0').trim();
     (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// A number. `None` when it is not there.
+pub fn reg_number(hive: HKEY, key: &str, name: &str) -> Option<u32> {
+    let (key, name) = (to_wide_null(key), to_wide_null(name));
+    let (mut number, mut bytes) = (0_u32, 4_u32);
+    // SAFETY: `bytes` is the size of `number`, and all live through the call.
+    let read = unsafe { RegGetValueW(hive, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()), RRF_RT_REG_DWORD, None, Some((&raw mut number).cast()), Some(&mut bytes)) };
+    read.is_ok().then_some(number)
 }
 
 /// Writes a text; the key is made if needed.

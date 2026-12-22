@@ -143,33 +143,16 @@ pub(in crate::ui) fn clip_card(
             None => {}
         }
     } else {
-        // Select box: no background, just a clean outlined box (filled lime
-        // with a tick when selected). A faint shadow keeps it readable.
         let tick_hit = Rect::from_min_size(thumb.min + Vec2::splat(6.0), Vec2::splat(32.0));
-        let tick = Rect::from_center_size(tick_hit.center(), Vec2::splat(22.0));
         let tick_resp = ui.interact(tick_hit, Id::new(("clean_tick", clip.id)), Sense::click());
         if hovered || !state.marked.ids.is_empty() || tick_resp.hovered() {
-            let r = Rounding::same(6.0);
-            if selected {
-                p.rect_filled(tick, r, color::ACCENT_DEFAULT);
-                icons::paint(&p, tick.center(), icons::CHECK, 15.0, color::ON_PRIMARY);
-            } else {
-                p.rect_stroke(tick.translate(Vec2::new(0.0, 1.0)), r, Stroke::new(2.0_f32, Color32::from_black_alpha(110)));
-                let a = if tick_resp.hovered() { 255 } else { 215 };
-                p.rect_stroke(tick, r, Stroke::new(2.0_f32, Color32::from_white_alpha(a)));
-            }
+            widgets::tick_box(&p, tick_hit.center(), selected, tick_resp.hovered());
         }
         // Favourite star: bigger, no background; outlined until favourited.
         let star = Rect::from_min_size(Pos2::new(thumb.right() - 38.0, thumb.top() + 6.0), Vec2::splat(32.0));
         let star_resp = ui.interact(star, Id::new(("clean_star", clip.id)), Sense::click());
         if clip.favorite || hovered || star_resp.hovered() {
-            // Sized to look as big as the 22 px select box opposite.
-            let fill = egui::FontId::new(26.0, egui::FontFamily::Proportional);
-            let outline = egui::FontId::new(26.0, egui::FontFamily::Name(icons::BOLD_FAMILY.into()));
-            let font = if clip.favorite { fill } else { outline };
-            let col = if clip.favorite { color::FAVORITE } else { Color32::from_white_alpha(if star_resp.hovered() { 255 } else { 220 }) };
-            p.text(star.center() + Vec2::new(0.0, 1.0), Align2::CENTER_CENTER, icons::FAVORITE, font.clone(), Color32::from_black_alpha(120));
-            p.text(star.center(), Align2::CENTER_CENTER, icons::FAVORITE, font, col);
+            widgets::card_star(&p, star.center(), clip.favorite, star_resp.hovered());
         }
         if tick_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             clicked = true;
@@ -183,7 +166,7 @@ pub(in crate::ui) fn clip_card(
         // with the select box above it. No background; a soft shadow keeps
         // it readable.
         if hovered && !selection_mode {
-            let r = Rect::from_center_size(Pos2::new(tick.center().x, thumb.bottom() - (tick.center().y - thumb.top())), Vec2::splat(28.0));
+            let r = Rect::from_center_size(Pos2::new(tick_hit.center().x, thumb.bottom() - (tick_hit.center().y - thumb.top())), Vec2::splat(28.0));
             clicked |= sound_toggle(ui, state, r, Id::new(("clean_card_sound", clip.id)));
         }
     }

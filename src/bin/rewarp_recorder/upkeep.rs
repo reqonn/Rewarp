@@ -190,6 +190,8 @@ impl Backups {
 
 fn empty_trash(core: &Arc<Mutex<DaemonCore>>, lib: &ClipLibrary, cfg: &AppConfig) {
     let now = unix_now_secs();
+    let screenshots = Path::new(&cfg.library.folder).join("Screenshots");
+    rewarp::shot_trash::throw_away(&screenshots, Duration::from_secs(cfg.trash_retention_secs().unsigned_abs()));
     let gone = lib.purge_expired_deletes(now, cfg.trash_retention_secs()).unwrap_or(0);
     if let Ok(mut g) = core.lock() {
         g.clips_dirty |= gone > 0;

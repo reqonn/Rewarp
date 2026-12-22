@@ -15,112 +15,62 @@ const BAR_H: f32 = 56.0;
 
 pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now_secs: f64, blocked: bool) {
     let active = state.should_show_bulk_action_bar(blocked);
-    let t = ctx.animate_bool_with_time(Id::new("clean_sel_bar"), active, 0.16);
-    if t <= 0.001 {
-        ctx.data_mut(|d| d.insert_temp(Id::new("bulk_bar_rect"), Rect::NOTHING));
-        return;
-    }
-    let ease = 1.0 - (1.0 - t) * (1.0 - t);
-    let count = if active {
-        let c = state.marked.ids.len();
-        ctx.data_mut(|d| d.insert_temp(Id::new("clean_sel_count"), c));
-        c
-    } else {
-        ctx.data(|d| d.get_temp::<usize>(Id::new("clean_sel_count")).unwrap_or(0))
-    };
-
-    let screen = ctx.screen_rect();
-    let w = 600.0_f32.min(screen.width() - 32.0);
-    let y = screen.bottom() - 24.0 - BAR_H + (1.0 - ease) * 24.0;
-    let rect = Rect::from_min_size(Pos2::new(screen.center().x - w / 2.0, y), Vec2::new(w, BAR_H));
-    ctx.data_mut(|d| d.insert_temp(Id::new("bulk_bar_rect"), rect));
-
+    let count = state.marked.ids.len();
     let mut menu_at: Option<Pos2> = None;
-    egui::Area::new(Id::new("clean_sel_bar_area"))
-        .order(Order::Foreground)
-        .fixed_pos(rect.min)
-        .show(ctx, |ui| {
-            ui.set_opacity(ease);
-            let p = ui.painter();
-            p.add(
-                egui::epaint::Shadow {
-                    offset: Vec2::new(0.0, 10.0),
-                    blur: 30.0,
-                    spread: 0.0,
-                    color: Color32::from_black_alpha(150),
-                }
-                .as_shape(rect, Rounding::same(radius::MD)),
-            );
-            p.rect_filled(rect, Rounding::same(radius::MD), color::POPOVER);
-            p.rect_stroke(rect, Rounding::same(radius::MD), Stroke::new(1.0_f32, color::LINE));
-
-            let mut row = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(rect.shrink2(Vec2::new(space::MD, 0.0)))
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-            );
-            row.spacing_mut().item_spacing.x = space::XS;
-
-            // Count badge + label, both centred on the bar's middle line.
-            let lbl = tr_ui(if count == 1 { "clip selected" } else { "clips selected" });
-            let g = row.painter().layout_no_wrap(lbl.to_owned(), text::label(), color::TEXT);
-            let (lr, _) = row.allocate_exact_size(Vec2::new(24.0 + space::SM + g.size().x, 36.0), Sense::hover());
-            let badge = Pos2::new(lr.left() + 12.0, lr.center().y);
-            row.painter().circle_filled(badge, 12.0, color::ACCENT_DEFAULT);
-            row.painter().text(badge, Align2::CENTER_CENTER, count.to_string(), text::label(), color::ON_PRIMARY);
-            row.painter().galley(Pos2::new(lr.left() + 24.0 + space::SM, lr.center().y - g.size().y / 2.0), g, color::TEXT);
-            row.add_space(space::MD);
-
-            if bar_button(&mut row, icons::FOLDER, "Move to folder", false).clicked() {
-                menu_at = row.ctx().pointer_interact_pos();
-            }
-            // Remembered while the bar fades out, so the label does not flip to
-            // "Unfavorite" for a frame when the selection is cleared.
-            let fav_key = Id::new("clean_sel_all_fav");
-            let all_fav = if active {
-                let v = !state.marked.ids.is_empty()
-                    && state.marked.ids.iter().all(|id| state.snapshot.library.clips.iter().any(|c| c.id == *id && c.favorite));
-                row.ctx().data_mut(|d| d.insert_temp(fav_key, v));
-                v
-            } else {
-                row.ctx().data(|d| d.get_temp::<bool>(fav_key)).unwrap_or(false)
-            };
-            if bar_button(&mut row, icons::FAVORITE, if all_fav { "Unfavorite" } else { "Favorite" }, false)
-                .on_hover_text(tr_ui("Shortcut: F"))
-                .clicked()
-            {
-                for id in state.marked.ids.clone() {
-                    let fav = state.snapshot.library.clips.iter().any(|c| c.id == id && c.favorite);
-                    if fav == all_fav {
-                        state.dispatch_ipc(Request::Clip { id, change: ClipChange::Star }, now_secs);
-                    }
+    let rect = bar(ctx, "clips", 600.0, active, count, ["clip selected", "clips selected"], |row| {
+        if bar_button(row, icons::FOLDER, "Move to folder", false).clicked() {
+            menu_at = row.ctx().pointer_interact_pos();
+        }
+        // Remembered while the bar fades out, so the label does not flip to
+        // "Unfavorite" for a frame when the selection is cleared.
+        let fav_key = Id::new("clean_sel_all_fav");
+        let all_fav = if active {
+            let v = !state.marked.ids.is_empty()
+                && state.marked.ids.iter().all(|id| state.snapshot.library.clips.iter().any(|c| c.id == *id && c.favorite));
+            row.ctx().data_mut(|d| d.insert_temp(fav_key, v));
+            v
+        } else {
+            row.ctx().data(|d| d.get_temp::<bool>(fav_key)).unwrap_or(false)
+        };
+        if bar_button(row, icons::FAVORITE, if all_fav { "Unfavorite" } else { "Favorite" }, false)
+            .on_hover_text(tr_ui("Shortcut: F"))
+            .clicked()
+        {
+            for id in state.marked.ids.clone() {
+                let fav = state.snapshot.library.clips.iter().any(|c| c.id == id && c.favorite);
+                if fav == all_fav {
+                    state.dispatch_ipc(Request::Clip { id, change: ClipChange::Star }, now_secs);
                 }
             }
-            if bar_button(&mut row, icons::EXPORT, "Export", false)
-                .on_hover_text(tr_ui("Copy the selected clips to a folder"))
-                .clicked()
-            {
-                export_selected(state);
-            }
-            if bar_button(&mut row, icons::TRASH, "Delete", true)
-                .on_hover_text(tr_ui("Moves to the Trash. Shortcut: Delete"))
-                .clicked()
-            {
-                for id in state.marked.ids.clone() {
-                    if let Some(c) = state.snapshot.library.clips.iter().find(|c| c.id == id).cloned() {
-                        state.snapshot.library.trash.insert(0, c);
-                    }
-                    state.dispatch_ipc(Request::Clip { id, change: ClipChange::ToTrash }, now_secs);
+        }
+        if bar_button(row, icons::EXPORT, "Export", false)
+            .on_hover_text(tr_ui("Copy the selected clips to a folder"))
+            .clicked()
+        {
+            export_selected(state);
+        }
+        if bar_button(row, icons::TRASH, "Delete", true)
+            .on_hover_text(tr_ui("Moves to the Trash. Shortcut: Delete"))
+            .clicked()
+        {
+            for id in state.marked.ids.clone() {
+                if let Some(c) = state.snapshot.library.clips.iter().find(|c| c.id == id).cloned() {
+                    state.snapshot.library.trash.insert(0, c);
                 }
+                state.dispatch_ipc(Request::Clip { id, change: ClipChange::ToTrash }, now_secs);
+            }
+            state.marked.clear();
+        }
+        row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if rewarp::ui_kit::close_button(ui, 32.0).on_hover_text(tr_ui("Clear selection (Esc)")).clicked() {
                 state.marked.clear();
             }
-            row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if rewarp::ui_kit::close_button(ui, 32.0).on_hover_text(tr_ui("Clear selection (Esc)")).clicked() {
-                    state.marked.clear();
-                }
-            });
         });
-
+    });
+    ctx.data_mut(|d| d.insert_temp(Id::new("bulk_bar_rect"), rect));
+    if rect == Rect::NOTHING {
+        return;
+    }
     if let Some(p) = menu_at {
         ctx.data_mut(|d| d.insert_temp(Id::new("clean_sel_menu_at"), p));
     }
@@ -166,7 +116,64 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now_
     }
 }
 
-fn bar_button(ui: &mut Ui, icon: &str, label: &str, danger: bool) -> egui::Response {
+/// A bar that slides up while `active`: how many are chosen (`words` for one and
+/// for more), and buttons. Returns where it is, or `NOTHING`.
+pub(super) fn bar(ctx: &egui::Context, name: &str, width: f32, active: bool, count: usize, words: [&'static str; 2], buttons: impl FnOnce(&mut Ui)) -> Rect {
+    let id = Id::new(("selection_bar", name));
+    let t = ctx.animate_bool_with_time(id, active, 0.16);
+    if t <= 0.001 {
+        return Rect::NOTHING;
+    }
+    let ease = 1.0 - (1.0 - t) * (1.0 - t);
+    // It fades out with the last number, not with none.
+    let count = if active { count } else { ctx.data(|d| d.get_temp::<usize>(id)).unwrap_or(0) };
+    ctx.data_mut(|d| d.insert_temp(id, count));
+
+    let screen = ctx.screen_rect();
+    let w = width.min(screen.width() - 32.0);
+    let y = screen.bottom() - 24.0 - BAR_H + (1.0 - ease) * 24.0;
+    let rect = Rect::from_min_size(Pos2::new(screen.center().x - w / 2.0, y), Vec2::new(w, BAR_H));
+    egui::Area::new(id.with("area"))
+        .order(Order::Foreground)
+        .fixed_pos(rect.min)
+        .show(ctx, |ui| {
+            ui.set_opacity(ease);
+            let p = ui.painter();
+            p.add(
+                egui::epaint::Shadow {
+                    offset: Vec2::new(0.0, 10.0),
+                    blur: 30.0,
+                    spread: 0.0,
+                    color: Color32::from_black_alpha(150),
+                }
+                .as_shape(rect, Rounding::same(radius::MD)),
+            );
+            p.rect_filled(rect, Rounding::same(radius::MD), color::POPOVER);
+            p.rect_stroke(rect, Rounding::same(radius::MD), Stroke::new(1.0_f32, color::LINE));
+
+            let mut row = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(rect.shrink2(Vec2::new(space::MD, 0.0)))
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            row.spacing_mut().item_spacing.x = space::XS;
+
+            // Count badge + label, both centred on the bar's middle line.
+            let lbl = tr_ui(words[usize::from(count != 1)]);
+            let g = row.painter().layout_no_wrap(lbl.to_owned(), text::label(), color::TEXT);
+            let (lr, _) = row.allocate_exact_size(Vec2::new(24.0 + space::SM + g.size().x, 36.0), Sense::hover());
+            let badge = Pos2::new(lr.left() + 12.0, lr.center().y);
+            row.painter().circle_filled(badge, 12.0, color::ACCENT_DEFAULT);
+            row.painter().text(badge, Align2::CENTER_CENTER, count.to_string(), text::label(), color::ON_PRIMARY);
+            row.painter().galley(Pos2::new(lr.left() + 24.0 + space::SM, lr.center().y - g.size().y / 2.0), g, color::TEXT);
+            row.add_space(space::MD);
+
+            buttons(&mut row);
+        });
+    rect
+}
+
+pub(super) fn bar_button(ui: &mut Ui, icon: &str, label: &str, danger: bool) -> egui::Response {
     let g = ui.painter().layout_no_wrap(tr_ui(label).to_owned(), text::label(), color::TEXT);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(g.size().x + 40.0, 36.0), Sense::click());
     let hov = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.10);

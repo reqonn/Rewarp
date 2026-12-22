@@ -17,7 +17,7 @@ use std::time::Duration;
 pub const TITLE: &str = "Rewarp";
 /// Another one than the app's, which is looked for by its title.
 const PHOTO_TITLE: &str = "Rewarp Photo";
-const PHOTO_SIZE: [f32; 2] = [1180.0, 760.0];
+const PHOTO_SIZE: [f32; 2] = [1320.0, 840.0];
 
 /// Left behind when the program ended badly in fullscreen.
 const FULLSCREEN_MARKER: &str = ".fullscreen_active";
