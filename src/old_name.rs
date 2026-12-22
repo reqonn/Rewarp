@@ -102,6 +102,7 @@ pub fn hand_over(elevated: bool) -> bool {
 /// recorder; waits until that should be over.
 pub fn clean_up() {
     let Some(dir) = std::env::current_exe().ok().and_then(|me| me.parent().map(Path::to_path_buf)) else { return };
+    remove_replaced(&dir);
     let old_dir = dir.with_file_name(NAME);
     let beside = old_dir != dir && dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Rewarp"));
     let dirs: Vec<&Path> = if beside { vec![&dir, &old_dir] } else { vec![&dir] };
@@ -117,6 +118,23 @@ pub fn clean_up() {
     if !data.join("config.toml").exists() && !data.join("config.json").exists() {
         remove_downloads(&data.join("updates"));
         let _ = fs::remove_dir(&data);
+    }
+}
+
+const REPLACED: &str = ".replaced";
+
+/// Where an update puts a program file that still runs.
+pub fn replaced_name(exe: &Path) -> PathBuf {
+    let name = exe.file_name().unwrap_or_default().to_string_lossy();
+    (0..).map(|n| exe.with_file_name(format!("{name}.{n}{REPLACED}"))).find(|p| !p.exists()).unwrap_or_default()
+}
+
+/// Removes those that no longer run.
+pub fn remove_replaced(dir: &Path) {
+    for file in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if file.file_name().to_string_lossy().ends_with(REPLACED) {
+            let _ = fs::remove_file(file.path());
+        }
     }
 }
 

@@ -124,6 +124,7 @@ pub fn install(to: &Target, progress: &AtomicU32, open: bool) -> Result<(), Stri
         None => dir,
     };
     step(45);
+    old_name::remove_replaced(&dir);
     let (app_exe, recorder_exe) = (dir.join("rewarp.exe"), dir.join(RECORDER_EXE));
     replace(&app_exe, APP)?;
     step(60);
@@ -174,10 +175,16 @@ pub fn install(to: &Target, progress: &AtomicU32, open: bool) -> Result<(), Stri
         start_by_old_task(old)
     });
     step(95);
-    if !by_old_task {
+    // The task gives the recorder the administrator rights it had before.
+    if !by_old_task && !start_task_for(STARTUP_TASK_NAME, &recorder_exe) {
         let _ = Command::new(&recorder_exe).current_dir(&dir).spawn();
     }
     if open {
+        if running("rewarp.exe") {
+            // Still the old window: Windows asks before it is closed.
+            end_as_admin(&["/F", "/IM", "rewarp.exe"]);
+            old_name::remove_replaced(&dir);
+        }
         let _ = Command::new(&app_exe).current_dir(&dir).spawn();
     }
     step(100);
@@ -295,6 +302,7 @@ pub fn uninstall(keep: bool, progress: &AtomicU32) -> Result<(), String> {
     }
     reg_delete_key(HKEY_CURRENT_USER, APP_KEY);
     let _ = fs::remove_file(dir.join("rewarp.ico"));
+    old_name::remove_replaced(&dir);
     if !(keep && target.portable) {
         let _ = fs::remove_file(dir.join(PORTABLE));
     }
@@ -353,7 +361,21 @@ fn replace(exe: &Path, with: &[u8]) -> Result<(), String> {
     }
     kill_rewarp();
     let name = exe.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    write_patiently(exe, with).map_err(|e| format!("{name} could not be replaced: {e}"))
+    write_patiently(exe, with).or_else(|e| write_beside(exe, with).map_err(|_| e)).map_err(|e| format!("{name} could not be replaced: {e}"))
+}
+
+/// Windows lets a program that runs change its name, but not its content. That
+/// helps with a window that runs as administrator and so cannot be closed from
+/// here. It goes on until it is closed; its file is removed later.
+fn write_beside(exe: &Path, with: &[u8]) -> io::Result<()> {
+    let away = old_name::replaced_name(exe);
+    fs::rename(exe, &away)?;
+    let written = write_patiently(exe, with);
+    if written.is_err() {
+        let _ = fs::remove_file(exe);
+        let _ = fs::rename(&away, exe);
+    }
+    written
 }
 
 /// A virus scanner or a program that is just closing may hold the file a moment.
@@ -530,15 +552,19 @@ fn kill(programs: &[&str]) {
     sleep(Duration::from_millis(250));
     // The recorder may run as administrator; then Windows has to ask.
     if recorder_runs() {
-        let (verb, exe) = (to_wide_null("runas"), to_wide_null(&system_exe("taskkill.exe").to_string_lossy()));
-        let args = to_wide_null(&args.join(" "));
-        // SAFETY: the texts live until the call returns.
-        unsafe {
-            let (verb, exe, args) = (PCWSTR(verb.as_ptr()), PCWSTR(exe.as_ptr()), PCWSTR(args.as_ptr()));
-            ShellExecuteW(None, verb, exe, args, PCWSTR::null(), SW_HIDE);
-        }
-        sleep(Duration::from_millis(850));
+        end_as_admin(&args);
     }
+}
+
+fn end_as_admin(args: &[&str]) {
+    let (verb, exe) = (to_wide_null("runas"), to_wide_null(&system_exe("taskkill.exe").to_string_lossy()));
+    let args = to_wide_null(&args.join(" "));
+    // SAFETY: the texts live until the call returns.
+    unsafe {
+        let (verb, exe, args) = (PCWSTR(verb.as_ptr()), PCWSTR(exe.as_ptr()), PCWSTR(args.as_ptr()));
+        ShellExecuteW(None, verb, exe, args, PCWSTR::null(), SW_HIDE);
+    }
+    sleep(Duration::from_millis(850));
 }
 
 fn run_hidden(program: &str, args: &[&str]) -> bool {
@@ -597,6 +623,33 @@ mod tests {
             Ok(rewarp::ipc::IpcResponse::err("Cannot shut down while a recording is in progress".to_owned()))
         }
         assert_eq!(end_recorder(ask, || true, Duration::ZERO), Err(RECORDING.to_owned()));
+    }
+
+    /// Its window may run as administrator, so it cannot be closed from here.
+    #[test]
+    fn a_program_that_runs_can_be_replaced() {
+        let dir = std::env::temp_dir().join(format!("rewarp_replace_test_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("waits.exe");
+        fs::copy(system_exe("PING.EXE"), &exe).unwrap();
+        let mut runs = Command::new(&exe).args(["-n", "30", "127.0.0.1"]).creation_flags(NO_WINDOW).stdout(std::process::Stdio::null()).spawn().unwrap();
+        assert!(fs::write(&exe, "new").is_err());
+        write_beside(&exe, b"new").unwrap();
+        write_beside(&exe, b"newer").unwrap();
+        assert_eq!(fs::read(&exe).unwrap(), b"newer");
+        old_name::remove_replaced(&dir);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2, "the one that runs is still there");
+        runs.kill().unwrap();
+        runs.wait().unwrap();
+        for _ in 0..20 {
+            old_name::remove_replaced(&dir);
+            if fs::read_dir(&dir).unwrap().count() == 1 {
+                break;
+            }
+            sleep(Duration::from_millis(100));
+        }
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

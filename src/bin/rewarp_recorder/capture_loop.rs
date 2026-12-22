@@ -149,6 +149,17 @@ struct Capture {
     pace: Pacer,
 }
 
+/// Ends the sound thread together with the capture, also after a crash. The
+/// capture is then started again and would otherwise record all sound twice.
+#[derive(Default)]
+struct Over(Arc<AtomicBool>);
+
+impl Drop for Over {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 pub(super) fn run_capture_loop(core: &Arc<Mutex<DaemonCore>>, stop: &Arc<AtomicBool>) {
     rewarp::win_ffi::boost_current_thread_priority();
     rewarp::log::info("capture", "video capture thread priority=ABOVE_NORMAL");
@@ -158,8 +169,10 @@ pub(super) fn run_capture_loop(core: &Arc<Mutex<DaemonCore>>, stop: &Arc<AtomicB
         let sink = sink.clone();
         move || run_packet_sink(&sink, &received)
     });
+    let over = Over::default();
     let audio_thread = thread::spawn({
-        let (core, stop, packets) = (core.clone(), stop.clone(), packets.clone());
+        let (core, stop, packets, over) = (core.clone(), stop.clone(), packets.clone(), over.0.clone());
+        let stop = move || stop.load(Ordering::Acquire) || over.load(Ordering::Acquire);
         move || run_audio_capture_loop(&core, &stop, &packets)
     });
 

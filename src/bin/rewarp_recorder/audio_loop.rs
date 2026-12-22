@@ -26,14 +26,14 @@ impl Drop for ProAudio {
     }
 }
 
-pub(super) fn run_audio_capture_loop(core: &Arc<Mutex<DaemonCore>>, stop: &AtomicBool, packets: &SyncSender<SinkMsg>) {
+pub(super) fn run_audio_capture_loop(core: &Arc<Mutex<DaemonCore>>, stop: &impl Fn() -> bool, packets: &SyncSender<SinkMsg>) {
     /// How often the settings learn what can be chosen there.
     const LIST: Duration = Duration::from_secs(4);
     let _priority = ProAudio::start();
     let mut sounds = AudioCaptureManager::new();
     let mut live: Option<Live> = None;
     let mut listed: Option<Instant> = None;
-    while !stop.load(Ordering::Acquire) {
+    while !stop() {
         if Live::refresh(&mut live, core) {
             let game = live.as_ref().and_then(|l| l.window.filter(|_| l.cfg.only_game_audio));
             sounds.set_only_game(game.and_then(rewarp::win_ffi::window_pid));
