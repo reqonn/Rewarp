@@ -16,7 +16,7 @@ mod size_estimate;
 mod video;
 mod views;
 
-pub use choices::{AppLanguage, AutoClipMoments, EcoMode, UiSound};
+pub use choices::{AppLanguage, AutoClipMoments, EcoMode, Hotkey, UiSound};
 pub use clip_length::ClipLength;
 pub use encoder_load::fits_encode_budget;
 pub use normalize::normalize_loaded_config;

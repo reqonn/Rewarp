@@ -201,9 +201,9 @@ fn damaged_entries_do_not_hide_the_rest() {
 /// A database from before bookmarks, with one clip in it.
 fn old_database(path: &Path) -> Connection {
     let conn = Connection::open(path).unwrap();
-    let table = CREATE_TABLE.replace("deleted_at_unix INTEGER,", "deleted_at_unix INTEGER");
-    conn.execute_batch(&table.replace("bookmarks TEXT", ""))
-        .unwrap();
+    let table = create_table();
+    assert!(table.contains("bookmarks TEXT, "));
+    conn.execute_batch(&table.replace("bookmarks TEXT, ", "")).unwrap();
     assert!(!has_bookmarks(&conn).unwrap());
     conn.execute_batch(
         "INSERT INTO clips VALUES

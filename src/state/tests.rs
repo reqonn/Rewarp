@@ -1,6 +1,7 @@
 //! The tests play the recorder themselves: nothing here reaches a real one,
 //! the network, the settings folder or the clipboard.
 
+use rewarp::config::Hotkey;
 use rewarp::config::AppConfig;
 use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant};
@@ -487,9 +488,9 @@ fn rebinding_stores_and_sends_the_hotkey() {
     let (mut state, recorder) = test_state();
     state.apply_rebind("F9".into(), 0.0);
     assert!(recorder.requests.try_recv().is_err());
-    state.settings.rebind = RebindTarget::Screenshot;
+    state.settings.rebind = Some(Hotkey::Screenshot);
     state.apply_rebind("F9".into(), 0.0);
-    assert_eq!(state.settings.rebind, RebindTarget::None);
+    assert_eq!(state.settings.rebind, None);
     let sent = recorder.next().request;
     assert!(matches!(sent, Request::Settings(c) if c.keys.screenshot == "F9"));
     state.snapshot.recorder.taken_keys = vec!["F9".into()];
@@ -659,9 +660,9 @@ fn an_install_waits_for_the_editor() {
 fn a_page_change_ends_waiting_for_a_hotkey() {
     let (mut state, _recorder) = test_state();
     state.navigate(NavTab::Settings);
-    state.settings.rebind = RebindTarget::SaveClip;
+    state.settings.rebind = Some(Hotkey::SaveClip);
     state.go_back();
-    assert_eq!(state.settings.rebind, RebindTarget::None);
+    assert_eq!(state.settings.rebind, None);
 }
 
 #[test]
@@ -669,11 +670,11 @@ fn esc_leaves_a_hotkey_alone_in_a_pop_out() {
     let (mut state, _recorder) = test_state();
     let key = state.snapshot.config.keys.save_clip.clone();
     state.clean.clips_open = true;
-    state.settings.rebind = RebindTarget::SaveClip;
+    state.settings.rebind = Some(Hotkey::SaveClip);
     state.escape_rebind(0.0);
-    assert_eq!((state.settings.rebind, &state.snapshot.config.keys.save_clip), (RebindTarget::None, &key));
+    assert_eq!((state.settings.rebind, &state.snapshot.config.keys.save_clip), (None, &key));
     state.clean.clips_open = false;
-    state.settings.rebind = RebindTarget::SaveClip;
+    state.settings.rebind = Some(Hotkey::SaveClip);
     state.escape_rebind(0.0);
     assert_eq!(state.snapshot.config.keys.save_clip, "None");
 }

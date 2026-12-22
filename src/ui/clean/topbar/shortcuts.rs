@@ -1,5 +1,6 @@
 //! The clip and record shortcuts, the quality, and their pop-outs.
 
+use rewarp::config::Hotkey;
 use super::*;
 
 /// Keycaps followed by a label, in a chip.
@@ -90,9 +91,9 @@ pub(super) fn clips_popout(ctx: &egui::Context, state: &mut RewarpUiState, ancho
         ui.horizontal(|ui| {
             let total = ui.available_width();
             let combo = state.snapshot.config.keys.save_clip.clone();
-            let rebinding = state.settings.rebind == RebindTarget::SaveClip;
+            let rebinding = state.settings.rebind == Some(Hotkey::SaveClip);
             if widgets::hotkey_box(ui, Id::new("clean_clip_hotkey"), &combo, rebinding, Vec2::new(total * 0.6, 44.0)).clicked() {
-                state.settings.rebind = if rebinding { RebindTarget::None } else { RebindTarget::SaveClip };
+                state.settings.rebind = if rebinding { None } else { Some(Hotkey::SaveClip) };
             }
             let cur = state.snapshot.config.replay.length;
             let mut options: Vec<(&str, bool)> = ClipLength::ALL.iter().map(|l| (tr_ui(l.settings_label()), *l == cur)).collect();
@@ -134,7 +135,7 @@ pub(super) fn clips_popout(ctx: &egui::Context, state: &mut RewarpUiState, ancho
         state.open_settings(SettingsCategory::Hotkeys, 0);
         state.clean.clips_open = false;
         ctx.data_mut(|d| d.remove::<f64>(id.with("t0")));
-    } else if close && state.settings.rebind != RebindTarget::SaveClip {
+    } else if close && state.settings.rebind != Some(Hotkey::SaveClip) {
         state.clean.clips_open = false;
     }
     if !state.clean.clips_open {
@@ -168,9 +169,9 @@ pub(super) fn record_popout(ctx: &egui::Context, state: &mut RewarpUiState, anch
         );
         let active = state.snapshot.recording.on;
         let combo = state.snapshot.config.keys.record.clone();
-        let rebinding = state.settings.rebind == RebindTarget::ToggleRecording;
+        let rebinding = state.settings.rebind == Some(Hotkey::Record);
         if widgets::hotkey_box(ui, Id::new("clean_record_hotkey"), &combo, rebinding, Vec2::new(ui.available_width(), 44.0)).clicked() {
-            state.settings.rebind = if rebinding { RebindTarget::None } else { RebindTarget::ToggleRecording };
+            state.settings.rebind = if rebinding { None } else { Some(Hotkey::Record) };
         }
         if state.hotkey_taken(&combo) {
             taken_note(ui);
@@ -201,7 +202,7 @@ pub(super) fn record_popout(ctx: &egui::Context, state: &mut RewarpUiState, anch
         state.open_settings(SettingsCategory::Hotkeys, 0);
         state.clean.record_open = false;
         ctx.data_mut(|d| d.remove::<f64>(id.with("t0")));
-    } else if close && state.settings.rebind != RebindTarget::ToggleRecording {
+    } else if close && state.settings.rebind != Some(Hotkey::Record) {
         state.clean.record_open = false;
     }
 }

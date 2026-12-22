@@ -1,5 +1,6 @@
 //! The parts of the window's state, one for each thing on screen.
 
+use rewarp::config::Hotkey;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::mpsc::Receiver;
@@ -10,7 +11,7 @@ use rewarp::config::AppConfig;
 use rewarp::game_detector::RunningWindowApp;
 use rewarp::library::ExternalClipSource;
 
-use super::{NavTab, RebindTarget, SettingsCategory, SortOrder, UpdateStatus};
+use super::{NavTab, SettingsCategory, SortOrder, UpdateStatus};
 
 /// How things stand between the window and the recorder.
 #[derive(Default)]
@@ -159,7 +160,7 @@ pub struct SettingsPage {
     pub tab: usize,
     pub search: String,
     /// The hotkey that waits for keys.
-    pub rebind: RebindTarget,
+    pub rebind: Option<Hotkey>,
     pub game_to_add: String,
     pub game_to_ignore: String,
     pub running_apps: Vec<RunningWindowApp>,
@@ -172,7 +173,7 @@ impl Default for SettingsPage {
             category: SettingsCategory::Capture,
             tab: 0,
             search: String::new(),
-            rebind: RebindTarget::None,
+            rebind: None,
             game_to_add: String::new(),
             game_to_ignore: String::new(),
             running_apps: Vec::new(),

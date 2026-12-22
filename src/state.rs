@@ -88,19 +88,6 @@ impl SortOrder {
     }
 }
 
-/// The hotkey that waits for a new key combination.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RebindTarget {
-    None,
-    SaveClip,
-    ToggleMic,
-    AddBookmark,
-    ToggleRecording,
-    ToggleReplay,
-    Screenshot,
-    PushToTalk,
-}
-
 /// The `Debug` names are matched against a developer switch: do not rename.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsCategory {
@@ -296,19 +283,8 @@ impl RewarpUiState {
 
     /// Stores the pressed combination in the hotkey that waits for one.
     pub fn apply_rebind(&mut self, combo: String, now_secs: f64) {
-        let config = &mut self.snapshot.config;
-        let hotkey = match self.settings.rebind {
-            RebindTarget::None => return,
-            RebindTarget::SaveClip => &mut config.keys.save_clip,
-            RebindTarget::ToggleMic => &mut config.keys.mic,
-            RebindTarget::AddBookmark => &mut config.keys.bookmark,
-            RebindTarget::ToggleRecording => &mut config.keys.record,
-            RebindTarget::ToggleReplay => &mut config.keys.replay,
-            RebindTarget::Screenshot => &mut config.keys.screenshot,
-            RebindTarget::PushToTalk => &mut config.keys.talk,
-        };
-        *hotkey = combo;
-        self.settings.rebind = RebindTarget::None;
+        let Some(hotkey) = self.settings.rebind.take() else { return };
+        self.snapshot.config.keys.set(hotkey, combo);
         self.push_config_update(now_secs);
     }
 
@@ -316,7 +292,7 @@ impl RewarpUiState {
     /// stays as it was, anywhere else it switches the hotkey off.
     pub fn escape_rebind(&mut self, now_secs: f64) {
         if self.clean.clips_open || self.clean.record_open {
-            self.settings.rebind = RebindTarget::None;
+            self.settings.rebind = None;
         } else {
             self.apply_rebind("None".to_owned(), now_secs);
         }

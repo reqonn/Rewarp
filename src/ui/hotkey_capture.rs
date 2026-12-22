@@ -1,13 +1,13 @@
 //! Choosing a new hotkey: waits for the keys and gives them to the state.
 
-use crate::state::{RebindTarget, RewarpUiState};
+use crate::state::{RewarpUiState};
 use eframe::egui::{self, Event, Key, Modifiers};
 use rewarp::win_ffi::ESC_HOTKEY;
 use std::time::Duration;
 
 /// True while keys belong to the new hotkey, also in the frame that ends it.
 pub fn run(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -> bool {
-    if state.settings.rebind == RebindTarget::None {
+    if state.settings.rebind.is_none() {
         return false;
     }
     let combo = rewarp::win_ffi::poll_pressed_hotkey_combo()
@@ -49,42 +49,17 @@ fn combo(held: Modifiers, key: &str) -> String {
     text
 }
 
+/// Keys that egui calls by a word and we by their sign.
+const SIGNS: [(Key, &str); 11] = [
+    (Key::Backslash, "\\"), (Key::Backtick, "`"), (Key::OpenBracket, "["), (Key::CloseBracket, "]"),
+    (Key::Comma, ","), (Key::Period, "."), (Key::Slash, "/"), (Key::Semicolon, ";"), (Key::Quote, "'"),
+    (Key::Equals, "="), (Key::Minus, "-"),
+];
+
+/// The name a hotkey is saved with; nothing for keys that cannot be one.
 fn key_name(key: Key) -> Option<&'static str> {
-    Some(match key {
-        Key::Space => "Space",
-        Key::Tab => "Tab",
-        Key::Enter => "Enter",
-        Key::Backspace => "Backspace",
-        Key::Insert => "Insert",
-        Key::Delete => "Delete",
-        Key::Home => "Home",
-        Key::End => "End",
-        Key::PageUp => "PageUp",
-        Key::PageDown => "PageDown",
-        Key::ArrowUp => "Up",
-        Key::ArrowDown => "Down",
-        Key::ArrowLeft => "Left",
-        Key::ArrowRight => "Right",
-        Key::Minus => "-",
-        Key::Equals => "=",
-        Key::Plus => "Plus",
-        Key::OpenBracket => "[",
-        Key::CloseBracket => "]",
-        Key::Backslash => "\\",
-        Key::Semicolon => ";",
-        Key::Quote => "'",
-        Key::Comma => ",",
-        Key::Period => ".",
-        Key::Slash => "/",
-        Key::Backtick => "`",
-        // Letters, digits and F1 to F24 are called the same in egui.
-        other => {
-            let name = other.name();
-            let function = name.strip_prefix('F').and_then(|n| n.parse::<u8>().ok());
-            let plain = name.len() == 1 && name.as_bytes()[0].is_ascii_alphanumeric();
-            return (plain || function.is_some_and(|n| n <= 24)).then_some(name);
-        }
-    })
+    let sign = SIGNS.iter().find(|(signed, _)| *signed == key).map(|(_, sign)| *sign);
+    sign.or(Some(key.name())).filter(|name| rewarp::win_ffi::parse_hotkey_combo(name).is_some())
 }
 
 #[cfg(test)]

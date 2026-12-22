@@ -1,6 +1,7 @@
 //! Settings > Audio: the list of everything that can be recorded with its
 //! volume, the microphone, and the sound effects.
 
+use rewarp::config::Hotkey;
 use egui::{Align, Layout, Pos2, Rounding, Sense, Ui, UiBuilder, Vec2};
 use rewarp::config::UiSound;
 use rewarp::ui_kit::theme::{color, radius, space};
@@ -9,7 +10,7 @@ use rewarp::ui_kit::{icon_button, icons, paint_tick, Button, Toggle};
 use super::kit::{self, card, divider, row};
 use super::recording::{hotkey_row, DD_W, DEVICE_DD_W, SLIDER_W};
 use super::{commit, commit_soon};
-use crate::state::{RebindTarget, RewarpUiState};
+use crate::state::{RewarpUiState};
 use crate::ui::clean::widgets;
 use crate::ui::tr_ui;
 
@@ -305,7 +306,7 @@ pub(super) fn microphone(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         });
         if state.snapshot.config.sound.mic.push_to_talk {
             divider(ui);
-            hotkey_row(ui, state, RebindTarget::PushToTalk);
+            hotkey_row(ui, state, Hotkey::PushToTalk);
         }
     });
 }

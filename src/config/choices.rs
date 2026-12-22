@@ -1,132 +1,81 @@
-//! Small pick-one settings that have nothing to do with the picture.
-//!
-//! The labels are translation keys, so they must not be reworded casually.
+//! Settings where one of a few things is picked, that have nothing to do
+//! with the picture.
 
-use serde::{Deserialize, Serialize};
+/// Declares things to pick from, each with the text it is shown as. The texts
+/// are translation keys, and the names are what the settings file holds, so
+/// neither may be changed casually.
+macro_rules! choices {
+    (
+        $(#[$about:meta])*
+        $name:ident { $( $(#[$note:meta])* $choice:ident = $label:literal, )* }
+    ) => {
+        $(#[$about])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+        pub enum $name { $( $(#[$note])* $choice, )* }
 
-/// The moments Rewarp can play a sound for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum UiSound {
-    Clip,
-    Screenshot,
-    Bookmark,
-    Recording,
-    Countdown,
-    Microphone,
-}
+        impl $name {
+            pub const ALL: [Self; [$($label),*].len()] = [$(Self::$choice),*];
 
-impl UiSound {
-    pub const ALL: [Self; 6] = [
-        Self::Clip,
-        Self::Screenshot,
-        Self::Bookmark,
-        Self::Recording,
-        Self::Countdown,
-        Self::Microphone,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Clip => "Clip saved",
-            Self::Screenshot => "Screenshot taken",
-            Self::Bookmark => "Bookmark added",
-            Self::Recording => "Recording started or stopped",
-            Self::Countdown => "Countdown",
-            Self::Microphone => "Microphone muted or unmuted",
+            pub fn label(self) -> &'static str {
+                match self { $( Self::$choice => $label, )* }
+            }
         }
+    };
+}
+pub(super) use choices;
+
+choices! {
+    /// The moments Rewarp can play a sound for.
+    UiSound {
+        Clip = "Clip saved",
+        Screenshot = "Screenshot taken",
+        Bookmark = "Bookmark added",
+        Recording = "Recording started or stopped",
+        Countdown = "Countdown",
+        Microphone = "Microphone muted or unmuted",
     }
 }
 
-/// Whether the app saves power; `Auto` leaves the decision to the app.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum EcoMode {
-    Auto,
-    On,
-    Off,
-}
-
-impl EcoMode {
-    pub const ALL: [Self; 3] = [Self::Auto, Self::On, Self::Off];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Auto => "Auto",
-            Self::On => "On",
-            Self::Off => "Off",
-        }
+choices! {
+    /// Whether the app saves power; `Auto` leaves the decision to the app.
+    EcoMode {
+        Auto = "Auto",
+        On = "On",
+        Off = "Off",
     }
 }
 
-/// How special a moment has to be before it is clipped automatically.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AutoClipMoments {
-    /// Every kill and every round won.
-    Everything,
-    /// Two kills or more in a row.
-    Multikills,
-    /// Only aces and penta kills.
-    Aces,
-}
-
-impl AutoClipMoments {
-    pub const ALL: [Self; 3] = [Self::Everything, Self::Multikills, Self::Aces];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Everything => "Every kill",
-            Self::Multikills => "Multikills",
-            Self::Aces => "Aces and pentas",
-        }
+choices! {
+    /// How special a moment has to be before it is clipped automatically.
+    AutoClipMoments {
+        /// Every kill and every round won.
+        Everything = "Every kill",
+        /// Two kills or more in a row.
+        Multikills = "Multikills",
+        /// Only aces and penta kills.
+        Aces = "Aces and pentas",
     }
 }
 
-/// The languages the app is translated into.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AppLanguage {
-    English,
-    Deutsch,
-    Greek,
-}
-
-impl AppLanguage {
-    pub const ALL: [Self; 3] = [Self::English, Self::Deutsch, Self::Greek];
-
-    /// Each language in its own words, so it can be found by someone who
-    /// cannot read the current one.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::English => "English",
-            Self::Deutsch => "Deutsch",
-            Self::Greek => "Ελληνικά",
-        }
+choices! {
+    /// The languages the app is translated into, each in its own words, so
+    /// that someone who cannot read the current one finds theirs.
+    AppLanguage {
+        English = "English",
+        Deutsch = "Deutsch",
+        Greek = "Ελληνικά",
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn labels_match_the_translation_keys() {
-        assert_eq!(
-            UiSound::ALL.map(UiSound::label),
-            [
-                "Clip saved",
-                "Screenshot taken",
-                "Bookmark added",
-                "Recording started or stopped",
-                "Countdown",
-                "Microphone muted or unmuted"
-            ]
-        );
-        assert_eq!(EcoMode::ALL.map(EcoMode::label), ["Auto", "On", "Off"]);
-        assert_eq!(
-            AutoClipMoments::ALL.map(AutoClipMoments::label),
-            ["Every kill", "Multikills", "Aces and pentas"]
-        );
-        assert_eq!(
-            AppLanguage::ALL.map(AppLanguage::label),
-            ["English", "Deutsch", "Ελληνικά"]
-        );
+choices! {
+    /// Everything a hotkey can be set for.
+    Hotkey {
+        SaveClip = "Save clip",
+        Replay = "Instant replay on or off",
+        Record = "Start or stop recording",
+        Bookmark = "Add bookmark",
+        Microphone = "Mute microphone",
+        Screenshot = "Take screenshot",
+        PushToTalk = "Push to talk key",
     }
 }

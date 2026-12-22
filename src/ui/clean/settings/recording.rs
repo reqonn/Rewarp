@@ -1,5 +1,6 @@
 //! Recording group: Video, Clips, Screen and Hotkeys. Sound is in `audio`.
 
+use rewarp::config::Hotkey;
 use egui::{Ui, Vec2};
 use rewarp::config::{
     fits_encode_budget, ClipLength, ContainerFormat, EcoMode, EncoderPreference,
@@ -10,7 +11,7 @@ use rewarp::ui_kit::Toggle;
 
 use super::kit::{self, card, divider, row};
 use super::{commit, commit_soon};
-use crate::state::{RebindTarget, RewarpUiState};
+use crate::state::{RewarpUiState};
 use crate::ui::tr_ui;
 
 pub(super) const SLIDER_W: f32 = 220.0;
@@ -468,15 +469,9 @@ pub(super) fn player(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 
 pub(super) fn hotkeys(ui: &mut Ui, state: &mut RewarpUiState) {
     card(ui, "", |ui| {
-        let targets = [
-            RebindTarget::SaveClip,
-            RebindTarget::ToggleReplay,
-            RebindTarget::ToggleRecording,
-            RebindTarget::AddBookmark,
-            RebindTarget::ToggleMic,
-            RebindTarget::Screenshot,
-        ];
-        for (i, target) in targets.into_iter().enumerate() {
+        // Push to talk is set where the microphone is.
+        let shown = Hotkey::ALL.into_iter().filter(|key| *key != Hotkey::PushToTalk);
+        for (i, target) in shown.enumerate() {
             if i > 0 {
                 divider(ui);
             }
@@ -486,28 +481,22 @@ pub(super) fn hotkeys(ui: &mut Ui, state: &mut RewarpUiState) {
 }
 
 /// One shortcut: what it does and the key, click to change.
-pub(super) fn hotkey_row(ui: &mut Ui, state: &mut RewarpUiState, target: RebindTarget) {
-    let cfg = &state.snapshot.config;
-    let (label, desc, combo) = match target {
-        RebindTarget::SaveClip => ("Save clip", "Saves what just happened.", &cfg.keys.save_clip),
-        RebindTarget::ToggleReplay => ("Instant replay on or off", "Pauses clipping until you turn it back on.", &cfg.keys.replay),
-        RebindTarget::ToggleRecording => {
-            ("Start or stop recording", "Records until you press it again.", &cfg.keys.record)
-        }
-        RebindTarget::AddBookmark => ("Add bookmark", "Marks a moment to find it later.", &cfg.keys.bookmark),
-        RebindTarget::ToggleMic => ("Mute microphone", "Only in Rewarp, not in your game or chat.", &cfg.keys.mic),
-        RebindTarget::Screenshot => ("Take screenshot", "Saves a picture of the game or screen.", &cfg.keys.screenshot),
-        RebindTarget::PushToTalk => {
-            ("Push to talk key", "Until you pick a key, the microphone stays on.", &cfg.keys.talk)
-        }
-        RebindTarget::None => return,
+pub(super) fn hotkey_row(ui: &mut Ui, state: &mut RewarpUiState, target: Hotkey) {
+    let desc = match target {
+        Hotkey::SaveClip => "Saves what just happened.",
+        Hotkey::Replay => "Pauses clipping until you turn it back on.",
+        Hotkey::Record => "Records until you press it again.",
+        Hotkey::Bookmark => "Marks a moment to find it later.",
+        Hotkey::Microphone => "Only in Rewarp, not in your game or chat.",
+        Hotkey::Screenshot => "Saves a picture of the game or screen.",
+        Hotkey::PushToTalk => "Until you pick a key, the microphone stays on.",
     };
-    let combo = combo.clone();
-    let rebinding = state.settings.rebind == target;
+    let combo = state.snapshot.config.keys[target].clone();
+    let rebinding = state.settings.rebind == Some(target);
     let desc = if state.hotkey_taken(&combo) { tr_ui("Another app uses this key too.") } else { tr_ui(desc) };
-    row(ui, label, desc, |ui| {
+    row(ui, target.label(), desc, |ui| {
         if kit::hotkey_field(ui, &combo, rebinding).clicked() {
-            state.settings.rebind = if rebinding { RebindTarget::None } else { target };
+            state.settings.rebind = (!rebinding).then_some(target);
         }
     });
 }

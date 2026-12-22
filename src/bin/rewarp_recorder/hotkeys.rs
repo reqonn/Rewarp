@@ -7,42 +7,22 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VIRTUAL_KEY}
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::UI::WindowsAndMessaging::GetMessageTime;
 
+use rewarp::config::Hotkey;
+
 use super::*;
 
 pub(super) const WM_REBIND_HOTKEYS: u32 = WM_APP + 3;
 /// Try again for the hotkeys that another program held.
 pub(super) const WM_RETRY_HOTKEYS: u32 = WM_APP + 4;
 
-/// What a hotkey does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Action {
-    SaveClip,
-    Microphone,
-    Bookmark,
-    Record,
-    Replay,
-    Screenshot,
+/// The hotkeys that do something once when pressed. Push to talk is held.
+fn actions() -> impl Iterator<Item = Hotkey> {
+    Hotkey::ALL.into_iter().filter(|key| *key != Hotkey::PushToTalk)
 }
 
-const ACTIONS: [Action; 6] =
-    [Action::SaveClip, Action::Microphone, Action::Bookmark, Action::Record, Action::Replay, Action::Screenshot];
-
-impl Action {
-    fn combo(self, cfg: &AppConfig) -> &str {
-        match self {
-            Self::SaveClip => &cfg.keys.save_clip,
-            Self::Microphone => &cfg.keys.mic,
-            Self::Bookmark => &cfg.keys.bookmark,
-            Self::Record => &cfg.keys.record,
-            Self::Replay => &cfg.keys.replay,
-            Self::Screenshot => &cfg.keys.screenshot,
-        }
-    }
-
-    /// The number Windows knows it by.
-    fn id(self) -> i32 {
-        self as i32 + 1
-    }
+/// The number Windows knows it by.
+fn id(key: Hotkey) -> i32 {
+    key as i32 + 1
 }
 
 /// Keys that are held down with others, and all the ways they come in.
@@ -63,7 +43,7 @@ fn key_is_down(vk: u16) -> bool {
 }
 
 /// The hotkeys in use: modifiers and key.
-static HOTKEYS: Mutex<Vec<(Action, u32, u32)>> = Mutex::new(Vec::new());
+static HOTKEYS: Mutex<Vec<(Hotkey, u32, u32)>> = Mutex::new(Vec::new());
 
 /// Hotkeys that another program already holds, as they are in the settings.
 static TAKEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -79,8 +59,8 @@ pub(super) unsafe fn register_raw_keyboard_input(hwnd: HWND) {
 }
 
 pub(super) unsafe fn unregister_all_hotkeys(hwnd: HWND) {
-    for action in ACTIONS {
-        let _ = UnregisterHotKey(hwnd, action.id());
+    for action in actions() {
+        let _ = UnregisterHotKey(hwnd, id(action));
     }
 }
 
@@ -95,15 +75,15 @@ pub(super) unsafe fn register_all_hotkeys(hwnd: HWND, cfg: &AppConfig) {
     let mut in_use = Vec::new();
     let mut taken = Vec::new();
     let held = MODIFIERS.iter().fold(0, |all, (bit, _)| all | bit);
-    for action in ACTIONS {
-        let combo = action.combo(cfg);
+    for action in actions() {
+        let combo = &cfg.keys[action];
         let Some((mods, vk)) = parse_hotkey_combo(combo) else { continue };
         // Two of our own on one key: the first one gets it.
         if in_use.iter().any(|(_, m, k)| (*m, *k) == (mods & held, vk)) {
             continue;
         }
         in_use.push((action, mods & held, vk));
-        if let Err(e) = RegisterHotKey(hwnd, action.id(), HOT_KEY_MODIFIERS(mods), vk) {
+        if let Err(e) = RegisterHotKey(hwnd, id(action), HOT_KEY_MODIFIERS(mods), vk) {
             rewarp::log::warn("hotkeys", &format!("\"{combo}\" failed to register: {e}"));
             taken.push(combo.to_owned());
         }
@@ -120,9 +100,9 @@ pub(super) unsafe fn register_all_hotkeys(hwnd: HWND, cfg: &AppConfig) {
 pub(super) unsafe fn retry_taken_hotkeys(hwnd: HWND, cfg: &AppConfig) {
     let Ok(mut taken) = TAKEN.lock() else { return };
     taken.retain(|combo| {
-        let action = ACTIONS.into_iter().find(|a| a.combo(cfg) == combo);
+        let action = actions().find(|a| cfg.keys[*a] == *combo);
         let Some((action, (mods, vk))) = action.zip(parse_hotkey_combo(combo)) else { return false };
-        RegisterHotKey(hwnd, action.id(), HOT_KEY_MODIFIERS(mods), vk).is_err()
+        RegisterHotKey(hwnd, id(action), HOT_KEY_MODIFIERS(mods), vk).is_err()
     });
 }
 
@@ -156,7 +136,7 @@ fn push_to_talk_pressed(vk: u16) {
 
 /// Windows says a registered hotkey was pressed.
 pub(super) fn hotkey_message(id: i32) {
-    if let Some(action) = ACTIONS.into_iter().find(|a| a.id() == id) {
+    if let Some(action) = actions().find(|key| self::id(*key) == id) {
         pressed(action, unsafe { GetMessageTime() } as u32);
     }
 }
@@ -165,8 +145,8 @@ pub(super) fn hotkey_message(id: i32) {
 /// the time of the press (`time`, ms since Windows started), which tells them apart from a second press even when this thread was
 /// held up in between. The action runs on its own thread: the message loop must
 /// never wait, or keys get lost.
-fn pressed(action: Action, time: u32) {
-    static LAST: Mutex<[Option<u32>; ACTIONS.len()]> = Mutex::new([None; ACTIONS.len()]);
+fn pressed(action: Hotkey, time: u32) {
+    static LAST: Mutex<[Option<u32>; Hotkey::ALL.len()]> = Mutex::new([None; Hotkey::ALL.len()]);
     if let Ok(mut last) = LAST.lock() {
         let last = &mut last[action as usize];
         if last.is_some_and(|prev| same_press(prev, time)) {
@@ -186,34 +166,36 @@ fn same_press(prev: u32, time: u32) -> bool {
 }
 
 /// `at`: capture clock when the key went down.
-fn run(action: Action, core: &'static Arc<Mutex<DaemonCore>>, at: i64) {
+fn run(action: Hotkey, core: &'static Arc<Mutex<DaemonCore>>, at: i64) {
     let with_core = |change: &dyn Fn(&mut DaemonCore)| {
         if let Ok(mut g) = core.lock() {
             change(&mut g);
         }
     };
     match action {
-        Action::SaveClip => {
+        Hotkey::SaveClip => {
             if let Err(e) = trigger_save_clip(core) {
                 with_core(&|g| g.push_event(format!("Clip not saved: {e}")));
             }
         }
-        Action::Microphone => with_core(&|g| {
+        Hotkey::Microphone => with_core(&|g| {
             let on = !g.config.sound.mic.on;
             g.set_microphone(on);
             g.push_event(if on { "Microphone unmuted" } else { "Microphone muted" });
         }),
-        Action::Bookmark => {
+        Hotkey::Bookmark => {
             with_core(&|g| g.add_bookmark(at));
             play(Chime::Bookmark);
         }
-        Action::Record => drop(toggle_recording(core)),
+        Hotkey::Record => drop(toggle_recording(core)),
         // Runs on its own worker; the result lands in recent_events.
-        Action::Screenshot => drop(take_screenshot(core)),
-        Action::Replay => {
+        Hotkey::Screenshot => drop(take_screenshot(core)),
+        Hotkey::Replay => {
             with_core(&|g| g.set_replay(!g.config.replay.on));
             play(Chime::Clip);
         }
+        // Held, not pressed; see the gate of the microphone.
+        Hotkey::PushToTalk => {}
     }
 }
 

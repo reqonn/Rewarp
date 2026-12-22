@@ -30,35 +30,60 @@ const BUSY_WAIT: Duration = Duration::from_millis(5000);
 
 const NOT_FOUND: &str = "Clip not found";
 
-const CREATE_TABLE: &str = "
-    CREATE TABLE IF NOT EXISTS clips (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        file_path TEXT NOT NULL UNIQUE,
-        thumb_path TEXT NOT NULL DEFAULT '',
-        title TEXT NOT NULL,
-        game TEXT NOT NULL,
-        duration_secs REAL NOT NULL,
-        width INTEGER NOT NULL,
-        height INTEGER NOT NULL,
-        fps INTEGER NOT NULL,
-        codec TEXT NOT NULL,
-        size_bytes INTEGER NOT NULL,
-        created_at_unix INTEGER NOT NULL,
-        favorite INTEGER NOT NULL DEFAULT 0,
-        collection TEXT,
-        deleted_at_unix INTEGER,
-        bookmarks TEXT
-    );";
+/// Every column of the table with its type, in the order [`read_clip`] reads
+/// them. All statements that name them one by one are made from this.
+const COLUMNS: [(&str, &str); 16] = [
+    ("id", "INTEGER PRIMARY KEY AUTOINCREMENT"),
+    // What is known about the file. [`FILE_COLUMNS`] says where this ends.
+    ("file_path", "TEXT NOT NULL UNIQUE"),
+    ("thumb_path", "TEXT NOT NULL DEFAULT ''"),
+    ("title", "TEXT NOT NULL"),
+    ("game", "TEXT NOT NULL"),
+    ("duration_secs", "REAL NOT NULL"),
+    ("width", "INTEGER NOT NULL"),
+    ("height", "INTEGER NOT NULL"),
+    ("fps", "INTEGER NOT NULL"),
+    ("codec", "TEXT NOT NULL"),
+    ("size_bytes", "INTEGER NOT NULL"),
+    ("created_at_unix", "INTEGER NOT NULL"),
+    // What the user added, which finding the file again must not touch.
+    ("favorite", "INTEGER NOT NULL DEFAULT 0"),
+    ("collection", "TEXT"),
+    ("bookmarks", "TEXT"),
+    ("deleted_at_unix", "INTEGER"),
+];
+const FILE_COLUMNS: std::ops::Range<usize> = 1..12;
+
+/// Column names with a comma between them, each put in place of `{}`.
+fn list(columns: &[(&str, &str)], each: &str) -> String {
+    columns.iter().map(|(name, _)| each.replace("{}", name)).collect::<Vec<_>>().join(", ")
+}
+
+fn create_table() -> String {
+    let columns: Vec<String> = COLUMNS.iter().map(|(name, kind)| format!("{name} {kind}")).collect();
+    format!("CREATE TABLE IF NOT EXISTS clips ({});", columns.join(", "))
+}
+
+/// Enters a file. If it is there already, only what is known about the file
+/// is replaced, and it comes out of the Trash.
+fn enter_file() -> &'static str {
+    static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let about = &COLUMNS[FILE_COLUMNS];
+        format!(
+            "INSERT INTO clips ({}) VALUES ({}) ON CONFLICT (file_path) DO UPDATE SET {}, deleted_at_unix = NULL",
+            list(about, "{}"),
+            list(about, "?"),
+            list(&about[1..], "{} = excluded.{}"),
+        )
+    });
+    &SQL
+}
 
 const CREATE_INDEXES: &str = "
     CREATE INDEX IF NOT EXISTS idx_clips_active_created
         ON clips (deleted_at_unix, created_at_unix DESC, id DESC);
     CREATE INDEX IF NOT EXISTS idx_clips_prune
         ON clips (deleted_at_unix, favorite, created_at_unix ASC, id ASC);";
-
-/// The columns [`read_clip`] expects, in its order.
-const COLUMNS: &str = "id, file_path, thumb_path, title, game, duration_secs, width, height, \
-    fps, codec, size_bytes, created_at_unix, favorite, collection, bookmarks";
 
 /// One clip of the list. Also sent between our programs as JSON, so the field
 /// names are fixed.
@@ -150,7 +175,7 @@ impl ClipLibrary {
     /// can't be read is left out, so that one bad one doesn't hide the rest.
     fn clips(&self, which: &str, args: impl rusqlite::Params) -> Result<Vec<ClipRecord>, String> {
         let query = || -> rusqlite::Result<Vec<ClipRecord>> {
-            let sql = format!("SELECT {COLUMNS} FROM clips {which}");
+            let sql = format!("SELECT {} FROM clips {which}", list(&COLUMNS, "{}"));
             let mut statement = self.conn.prepare_cached(&sql)?;
             let mut rows = statement.query(args)?;
             let mut clips = Vec::new();
@@ -226,21 +251,7 @@ impl ClipLibrary {
 
         // One statement, so that a clip is never lost halfway through.
         self.change(
-            "INSERT INTO clips (file_path, thumb_path, title, game, duration_secs,
-                                width, height, fps, codec, size_bytes, created_at_unix)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-             ON CONFLICT (file_path) DO UPDATE SET
-                thumb_path = excluded.thumb_path,
-                title = excluded.title,
-                game = excluded.game,
-                duration_secs = excluded.duration_secs,
-                width = excluded.width,
-                height = excluded.height,
-                fps = excluded.fps,
-                codec = excluded.codec,
-                size_bytes = excluded.size_bytes,
-                created_at_unix = excluded.created_at_unix,
-                deleted_at_unix = NULL",
+            enter_file(),
             params![
                 path,
                 picture,
@@ -372,7 +383,7 @@ fn has_bookmarks(conn: &Connection) -> rusqlite::Result<bool> {
 /// write lock from the start keeps two programs from upgrading at once.
 fn set_up_tables(conn: &mut Connection) -> rusqlite::Result<()> {
     let change = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    change.execute_batch(CREATE_TABLE)?;
+    change.execute_batch(&create_table())?;
     if !has_bookmarks(&change)? {
         change.execute_batch("ALTER TABLE clips ADD COLUMN bookmarks TEXT")?;
     }

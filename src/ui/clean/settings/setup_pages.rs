@@ -3,6 +3,7 @@
 //! frame around them. Every page must fit without scrolling in the smallest
 //! window (960 × 600): at most four rows, or one row of tiles plus three.
 
+use rewarp::config::Hotkey;
 use egui::{Align2, Margin, Pos2, RichText, Rounding, Sense, Ui, Vec2};
 use rewarp::config::ClipLength;
 use rewarp::ui_kit::theme::{color, radius, space, text};
@@ -10,7 +11,7 @@ use rewarp::ui_kit::Button;
 
 use super::kit::{self, divider, row};
 use super::{app, audio, commit, recording};
-use crate::state::{RebindTarget, RewarpUiState};
+use crate::state::{RewarpUiState};
 use crate::ui::clean::widgets;
 use crate::ui::tr_ui;
 
@@ -57,11 +58,11 @@ pub(in crate::ui::clean) fn clips(ui: &mut Ui, state: &mut RewarpUiState, now: f
             recording::custom_length_row(ui, state, now);
             divider(ui);
         }
-        recording::hotkey_row(ui, state, RebindTarget::SaveClip);
+        recording::hotkey_row(ui, state, Hotkey::SaveClip);
         divider(ui);
-        recording::hotkey_row(ui, state, RebindTarget::ToggleRecording);
+        recording::hotkey_row(ui, state, Hotkey::Record);
         divider(ui);
-        recording::hotkey_row(ui, state, RebindTarget::ToggleMic);
+        recording::hotkey_row(ui, state, Hotkey::Microphone);
     });
     ui.add_space(space::MD);
     note(ui, &format!("{} {} {}", tr_ui("The replay buffer uses"), recording::ram_label(state), tr_ui("of RAM.")));

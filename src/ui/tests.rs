@@ -1,8 +1,8 @@
 //! Whole frames without a window. The helpers are used by other tests too.
 
+use rewarp::config::Hotkey;
 use super::*;
 use crate::ui::viewer::tests::clip;
-use crate::state::RebindTarget;
 use eframe::egui::{Event, FullOutput, Modifiers, PointerButton, RawInput, Shape};
 use rewarp::ipc::{ClipChange, Request};
 
@@ -138,9 +138,9 @@ fn esc_in_a_text_field_belongs_to_the_field() {
 fn hotkey_capture_takes_esc() {
     let (ctx, mut state) = (context(), RewarpUiState::for_tests());
     state.frame.fullscreen = true;
-    state.settings.rebind = RebindTarget::SaveClip;
+    state.settings.rebind = Some(Hotkey::SaveClip);
     frame(&ctx, &mut state, key(Key::Escape));
-    assert_eq!(state.settings.rebind, RebindTarget::None);
+    assert_eq!(state.settings.rebind, None);
     assert_eq!(state.snapshot.config.keys.save_clip, "None");
     assert!(state.frame.fullscreen);
 }

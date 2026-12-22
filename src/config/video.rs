@@ -2,40 +2,29 @@
 //!
 //! Variant names are what the settings file holds. Renaming one needs an alias.
 
-use serde::{Deserialize, Serialize};
+use super::choices::choices;
 
-/// Picture size of a recording.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Resolution {
-    #[serde(alias = "720p")]
-    P720,
-    #[serde(alias = "1080p")]
-    P1080,
-    #[serde(alias = "1440p")]
-    P1440,
-    #[serde(alias = "4K", alias = "2160p")]
-    K4,
-    /// Whatever size the game or screen has.
-    #[serde(alias = "InGame", alias = "In-Game", alias = "native")]
-    Native,
+choices! {
+    /// Picture size of a recording.
+    Resolution {
+        #[serde(alias = "720p")]
+        P720 = "720p",
+        #[serde(alias = "1080p")]
+        P1080 = "1080p",
+        #[serde(alias = "1440p")]
+        P1440 = "1440p",
+        #[serde(alias = "4K", alias = "2160p")]
+        K4 = "4K",
+        /// Whatever size the game or screen has.
+        #[serde(alias = "InGame", alias = "In-Game", alias = "native")]
+        Native = "Native",
+    }
 }
 
 /// Stands in for a source whose size is not known.
 pub(super) const FULL_HD: (u32, u32) = (1920, 1080);
 
 impl Resolution {
-    pub const ALL: [Self; 5] = [Self::P720, Self::P1080, Self::P1440, Self::K4, Self::Native];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::P720 => "720p",
-            Self::P1080 => "1080p",
-            Self::P1440 => "1440p",
-            Self::K4 => "4K",
-            Self::Native => "Native",
-        }
-    }
-
     pub fn is_native(self) -> bool {
         self == Self::Native
     }
@@ -76,40 +65,23 @@ pub(super) fn pixels((width, height): (u32, u32)) -> u64 {
     u64::from(width) * u64::from(height)
 }
 
-/// Frames per second of a recording.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FrameRate {
-    Fps30,
-    Fps60,
-    Fps120,
+choices! {
+    /// Frames per second of a recording.
+    FrameRate {
+        Fps30 = "30 fps",
+        Fps60 = "60 fps",
+        Fps120 = "120 fps",
+    }
 }
 
 impl FrameRate {
-    pub const ALL: [Self; 3] = [Self::Fps30, Self::Fps60, Self::Fps120];
-
     pub fn as_u32(self) -> u32 {
-        match self {
-            Self::Fps30 => 30,
-            Self::Fps60 => 60,
-            Self::Fps120 => 120,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Fps30 => "30 fps",
-            Self::Fps60 => "60 fps",
-            Self::Fps120 => "120 fps",
-        }
+        [30, 60, 120][self as usize]
     }
 
     /// For places where the frame rate follows a resolution.
     pub fn compact_label(self) -> &'static str {
-        match self {
-            Self::Fps30 => "30fps",
-            Self::Fps60 => "60fps",
-            Self::Fps120 => "120fps",
-        }
+        ["30fps", "60fps", "120fps"][self as usize]
     }
 }
 
@@ -162,118 +134,65 @@ impl VideoQuality {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum VideoCodec {
-    Hevc,
-    Av1,
-    H264,
+choices! {
+    VideoCodec {
+        Hevc = "HEVC / H.265",
+        Av1 = "AV1 (Hardware)",
+        H264 = "AVC / H.264",
+    }
 }
 
 impl VideoCodec {
-    pub const ALL: [Self; 3] = [Self::Hevc, Self::Av1, Self::H264];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Hevc => "HEVC / H.265",
-            Self::Av1 => "AV1 (Hardware)",
-            Self::H264 => "AVC / H.264",
-        }
-    }
-
     /// Stored with every clip in the library, so it must stay stable.
     pub fn short_name(self) -> &'static str {
-        match self {
-            Self::Hevc => "HEVC",
-            Self::Av1 => "AV1",
-            Self::H264 => "H.264",
-        }
+        ["HEVC", "AV1", "H.264"][self as usize]
     }
 }
 
-/// Which maker's hardware encoder to use.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum EncoderPreference {
-    Auto,
-    Nvenc,
-    Amf,
-    Qsv,
-}
-
-impl EncoderPreference {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Auto => "Auto (GPU Vendor)",
-            Self::Nvenc => "NVIDIA NVENC",
-            Self::Amf => "AMD AMF",
-            Self::Qsv => "Intel QuickSync",
-        }
+choices! {
+    /// Which maker's hardware encoder to use.
+    EncoderPreference {
+        Auto = "Auto (GPU Vendor)",
+        Nvenc = "NVIDIA NVENC",
+        Amf = "AMD AMF",
+        Qsv = "Intel QuickSync",
     }
 }
 
-/// Whether the quality or the size of the video is held steady.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum RateControl {
-    Cqp,
-    Cbr,
-}
-
-impl RateControl {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Cqp => "CQP (Quality)",
-            Self::Cbr => "CBR (Bitrate)",
-        }
+choices! {
+    /// Whether the quality or the size of the video is held steady.
+    RateControl {
+        Cqp = "CQP (Quality)",
+        Cbr = "CBR (Bitrate)",
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ContainerFormat {
-    Mp4,
-    Mkv,
+choices! {
+    ContainerFormat {
+        Mp4 = "MP4 (.mp4)",
+        Mkv = "MKV (.mkv)",
+    }
 }
 
 impl ContainerFormat {
     /// File extension without the dot.
     pub fn ext(self) -> &'static str {
-        match self {
-            Self::Mp4 => "mp4",
-            Self::Mkv => "mkv",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Mp4 => "MP4 (.mp4)",
-            Self::Mkv => "MKV (.mkv)",
-        }
+        ["mp4", "mkv"][self as usize]
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SharpenLevel {
-    Off,
-    Light,
-    Medium,
+choices! {
+    SharpenLevel {
+        Off = "Off",
+        Light = "Light",
+        Medium = "Medium",
+    }
 }
 
 impl SharpenLevel {
-    pub const ALL: [Self; 3] = [Self::Off, Self::Light, Self::Medium];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Off => "Off",
-            Self::Light => "Light",
-            Self::Medium => "Medium",
-        }
-    }
-
     /// Strength handed to the sharpening filter, 0 being none.
     pub fn strength(self) -> f32 {
-        match self {
-            Self::Off => 0.0,
-            Self::Light => 0.42,
-            Self::Medium => 0.72,
-        }
+        [0.0, 0.42, 0.72][self as usize]
     }
 }
 

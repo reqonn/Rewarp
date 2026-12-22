@@ -7,7 +7,7 @@
 use super::paths::default_clips_folder;
 use super::{
     AppLanguage, AutoClipMoments, ClipLength, ContainerFormat, EcoMode, EncoderPreference,
-    FrameRate, RateControl, Resolution, SharpenLevel, UiSound, VideoCodec,
+    FrameRate, Hotkey, RateControl, Resolution, SharpenLevel, UiSound, VideoCodec,
 };
 use serde::{Deserialize, Serialize};
 
@@ -134,6 +134,37 @@ group! {
         mic: String = "Ctrl+M".to_owned(),
         replay: String = NO_HOTKEY.to_owned(),
         talk: String = NO_HOTKEY.to_owned(),
+    }
+}
+
+impl std::ops::Index<Hotkey> for Hotkeys {
+    type Output = String;
+
+    fn index(&self, what: Hotkey) -> &String {
+        match what {
+            Hotkey::SaveClip => &self.save_clip,
+            Hotkey::Replay => &self.replay,
+            Hotkey::Record => &self.record,
+            Hotkey::Bookmark => &self.bookmark,
+            Hotkey::Microphone => &self.mic,
+            Hotkey::Screenshot => &self.screenshot,
+            Hotkey::PushToTalk => &self.talk,
+        }
+    }
+}
+
+impl Hotkeys {
+    pub fn set(&mut self, what: Hotkey, keys: String) {
+        let place = match what {
+            Hotkey::SaveClip => &mut self.save_clip,
+            Hotkey::Replay => &mut self.replay,
+            Hotkey::Record => &mut self.record,
+            Hotkey::Bookmark => &mut self.bookmark,
+            Hotkey::Microphone => &mut self.mic,
+            Hotkey::Screenshot => &mut self.screenshot,
+            Hotkey::PushToTalk => &mut self.talk,
+        };
+        *place = keys;
     }
 }
 

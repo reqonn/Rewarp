@@ -7,7 +7,7 @@ use rewarp::ui_kit::theme::{color, space, text};
 use rewarp::ui_kit::Button;
 
 use super::settings::setup_pages as pages;
-use crate::state::{RebindTarget, RewarpUiState};
+use crate::state::{RewarpUiState};
 use crate::ui::tr_ui;
 
 struct Step {
@@ -162,7 +162,7 @@ fn footer(ui: &mut Ui, state: &mut RewarpUiState, step: usize, now_secs: f64) {
 }
 
 fn go_to(state: &mut RewarpUiState, step: usize) {
-    state.settings.rebind = RebindTarget::None;
+    state.settings.rebind = None;
     state.clean.mic_test = None;
     state.first_run.step = step;
 }

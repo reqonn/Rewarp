@@ -13,7 +13,7 @@ use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{icons, Button, Toggle};
 
 use super::widgets::{self, popout_heading, popout_row};
-use crate::state::{NavTab, RebindTarget, RewarpUiState, SettingsCategory, UpdateStatus};
+use crate::state::{NavTab, RewarpUiState, SettingsCategory, UpdateStatus};
 use crate::ui::{paint_game_badge, tr_ui, window_ctrl_button, WindowButton};
 
 mod recorder;
@@ -268,5 +268,5 @@ fn close_all(state: &mut RewarpUiState) {
     state.clean.updates_open = false;
     state.clean.quality_open = false;
     // The field that waited for keys is gone as well.
-    state.settings.rebind = RebindTarget::None;
+    state.settings.rebind = None;
 }
