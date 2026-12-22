@@ -1,184 +1,328 @@
-//! Turns captured packets into the clips to save. Video recorded with the same
-//! format becomes one part, also across a restarted encoder or a window
-//! switch; a changed format (other size, other codec) starts a new part.
-//! Pure data work: must not write files.
+//! Turns a list of packets into parts, each of which fits into one clip file.
+//! The replay buffer and the recordings share these rules.
 
-use super::EncodedPacket;
+use super::data::{EncodedPacket, StreamFormat, SECOND};
 use crate::config::VideoCodec;
+use crate::remuxer::{annex_b_nals, av1_sequence_header};
 
-/// Longest pause in the video that is kept as a still picture (a fullscreen
-/// switch, a reopened encoder). Longer ones are cut out: the PC slept, or
-/// nothing was being captured.
-pub const MAX_HELD_GAP_100NS: i64 = 10 * 10_000_000;
+/// Up to this long the last picture simply stands still. Anything longer
+/// (sleep, a locked screen) is cut out.
+const LONGEST_STILL: i64 = 10 * SECOND;
 
-/// Parts shorter than this are only saved when there is nothing longer.
-pub const MIN_PART_SECS: f64 = 3.0;
+/// Frame durations are rounded, so 30 frames can be a hair short of a second.
+pub(crate) const ROUNDING: i64 = SECOND / 1000;
 
-/// More separate files than this from one key press help nobody.
-const MAX_PARTS: usize = 3;
+const USEFUL_LEN: i64 = 3 * SECOND;
+const MOST_USEFUL_PARTS: usize = 3;
 
-/// What a stretch of video was encoded as.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct StreamFormat {
-    pub width: u32,
-    pub height: u32,
-    pub fps: u32,
-    pub codec: VideoCodec,
+pub(super) fn is_pause(video_end: i64, next_start: i64) -> bool {
+    next_start.saturating_sub(video_end) > LONGEST_STILL
 }
 
-/// Pauses that were cut out: where the video went on, and the time skipped.
+#[derive(Debug, Clone, Copy)]
+struct Pause {
+    start: i64,
+    end: i64,
+}
+
+/// The pauses that were cut out, oldest first.
 #[derive(Debug, Clone, Default)]
-pub struct Gaps(Vec<(i64, i64)>);
+pub struct Gaps {
+    pauses: Vec<Pause>,
+}
 
 impl Gaps {
-    pub fn add(&mut self, resumes_at: i64, len: i64) {
-        self.0.push((resumes_at, len));
-    }
-
-    /// A capture time without the pauses before it.
+    /// Capture time without the pauses that were over by then.
     pub fn squeeze(&self, pts: i64) -> i64 {
-        pts - self.0.iter().filter(|(at, _)| *at <= pts).map(|(_, len)| len).sum::<i64>()
+        self.pauses
+            .iter()
+            .take_while(|pause| pause.end <= pts)
+            .fold(pts, |time, pause| {
+                time.saturating_sub(pause.end.saturating_sub(pause.start))
+            })
     }
 
-    pub fn skips(&self, pts: i64) -> bool {
-        self.0.iter().any(|&(at, len)| pts < at && pts >= at - len)
+    /// To be told about every picture, so that a pause before it is noticed.
+    pub(super) fn before_video(&mut self, video_end: Option<i64>, pts: i64) {
+        if let Some(start) = video_end.filter(|&end| is_pause(end, pts)) {
+            self.pauses.push(Pause { start, end: pts });
+        }
     }
 
-    /// Forgets pauses before the oldest packet; times stay comparable.
-    pub fn forget_before(&mut self, pts: i64) {
-        self.0.retain(|&(at, _)| at > pts);
+    /// Pauses that were over by `time` shift everything after it equally, so
+    /// they make no difference once nothing older is left.
+    pub(super) fn forget_until(&mut self, time: i64) {
+        let old = self.pauses.iter().take_while(|p| p.end <= time).count();
+        self.pauses.drain(..old);
+    }
+
+    fn is_cut_out(&self, time: i64) -> bool {
+        self.pauses.iter().any(|p| p.start <= time && time < p.end)
+    }
+
+    /// Both times move by the same amount: the decode time may lie just before
+    /// the end of a pause while the picture itself lies after it.
+    fn retime(&self, packet: &mut EncodedPacket) {
+        let time = self.squeeze(packet.pts_100ns);
+        let shift = packet.pts_100ns.saturating_sub(time);
+        packet.pts_100ns = time;
+        packet.dts_100ns = packet.dts_100ns.saturating_sub(shift);
     }
 }
 
-/// One clip's worth of packets, starting on a keyframe. Times are capture
-/// times without the pauses.
+/// Footage that fits into one file. All times are without the cut-out pauses.
 #[derive(Debug, Clone)]
 pub struct FootagePart {
     pub format: StreamFormat,
     pub packets: Vec<EncodedPacket>,
     pub gaps: Gaps,
-    /// Start and end of the video.
     pub start_100ns: i64,
     pub end_100ns: i64,
 }
 
 impl FootagePart {
     pub fn secs(&self) -> f64 {
-        (self.end_100ns - self.start_100ns) as f64 / 10_000_000.0
+        self.len_100ns() as f64 / SECOND as f64
     }
 
-    /// Where a moment of the capture clock is in this part, if it is in it.
+    pub(crate) fn len_100ns(&self) -> i64 {
+        self.end_100ns.saturating_sub(self.start_100ns)
+    }
+
+    /// A moment of the capture clock as time from the start of this part.
+    #[cfg(test)]
     pub fn offset_of(&self, capture_time: i64) -> Option<i64> {
-        let t = self.gaps.squeeze(capture_time);
-        (t >= self.start_100ns && t < self.end_100ns).then(|| t - self.start_100ns)
+        let time = self.gaps.squeeze(capture_time);
+        let inside = !self.gaps.is_cut_out(capture_time)
+            && (self.start_100ns..=self.end_100ns).contains(&time);
+        inside.then(|| time - self.start_100ns)
+    }
+
+    fn overlaps(&self, sound: &EncodedPacket) -> bool {
+        // Sound without a length still needs a place.
+        let end = sound.end_100ns().max(sound.pts_100ns.saturating_add(1));
+        sound.pts_100ns < self.end_100ns && end > self.start_100ns
     }
 }
 
-/// The parameter sets a keyframe carries: two streams with the same ones can
-/// follow each other in one file.
-fn header_of(key: &EncodedPacket, codec: VideoCodec) -> Vec<u8> {
-    let Ok(data) = key.data.read() else { return Vec::new() };
-    match codec {
-        VideoCodec::H264 | VideoCodec::Hevc => {
-            let mut out = Vec::new();
-            for nal in crate::remuxer::annex_b_nals(&data) {
-                let is_set = match codec {
-                    VideoCodec::H264 => matches!(nal.first().map_or(0, |b| b & 0x1F), 7 | 8),
-                    _ => matches!(nal.first().map_or(0, |b| (b >> 1) & 0x3F), 32..=34),
-                };
-                if is_set && !out.windows(nal.len()).any(|w| w == nal) {
-                    out.extend_from_slice(nal);
+/// From here on (index into the packets) video has this format.
+#[derive(Debug, Clone, Copy)]
+struct FormatMark {
+    first: usize,
+    format: StreamFormat,
+}
+
+/// Packets in the order they arrived, with the format changes between them.
+#[derive(Debug, Default)]
+pub struct Footage {
+    packets: Vec<EncodedPacket>,
+    marks: Vec<FormatMark>,
+}
+
+/// A part in the making: the indexes of its pictures. Indexes instead of
+/// packets, because an hours long recording has millions of them.
+struct Draft {
+    format: StreamFormat,
+    video: Vec<usize>,
+}
+
+impl Footage {
+    pub(crate) fn with_packets(packets: Vec<EncodedPacket>) -> Self {
+        let marks = Vec::new();
+        Self { packets, marks }
+    }
+
+    /// Marks have to be added in order.
+    pub(crate) fn mark_format(&mut self, first: usize, format: StreamFormat) {
+        self.marks.push(FormatMark { first, format });
+    }
+
+    pub(crate) fn begin_stream(&mut self, format: StreamFormat) {
+        self.mark_format(self.packets.len(), format);
+    }
+
+    pub(crate) fn push(&mut self, packet: EncodedPacket) {
+        self.packets.push(packet);
+    }
+
+    /// The last `window_secs` of recorded time, oldest part first.
+    pub fn parts(self, window_secs: u32) -> Vec<FootagePart> {
+        self.cut(Some(i64::from(window_secs.max(1)) * SECOND))
+    }
+
+    pub(crate) fn all_parts(self) -> Vec<FootagePart> {
+        self.cut(None)
+    }
+
+    fn cut(self, window: Option<i64>) -> Vec<FootagePart> {
+        let mut drafts = self.join(self.stretches());
+        let gaps = self.find_gaps(&drafts);
+        if let Some(window) = window {
+            self.keep_window(&mut drafts, &gaps, window);
+        }
+        self.fill(drafts, &gaps)
+    }
+
+    /// One draft per encoder start, from its first usable key frame on.
+    fn stretches(&self) -> Vec<Draft> {
+        let mut stretches = Vec::new();
+        for (n, mark) in self.marks.iter().enumerate() {
+            let end = self
+                .marks
+                .get(n + 1)
+                .map_or(self.packets.len(), |m| m.first);
+            let Some(start) = (mark.first..end).find(|&i| self.packets[i].opens_video()) else {
+                continue;
+            };
+            stretches.push(Draft {
+                format: mark.format,
+                video: (start..end)
+                    .filter(|&i| self.packets[i].is_video())
+                    .collect(),
+            });
+        }
+        stretches
+    }
+
+    fn join(&self, stretches: Vec<Draft>) -> Vec<Draft> {
+        let mut drafts: Vec<Draft> = Vec::new();
+        for next in stretches {
+            match drafts.last_mut() {
+                Some(last) if self.fits_behind(last, &next) => self.append(last, next),
+                _ => drafts.push(next),
+            }
+        }
+        drafts
+    }
+
+    fn fits_behind(&self, last: &Draft, next: &Draft) -> bool {
+        let (first, key) = (&self.packets[last.video[0]], &self.packets[next.video[0]]);
+        // A later start that lies before everything so far would replace it
+        // all. Two parts keep both.
+        last.format == next.format
+            && key.pts_100ns > first.pts_100ns
+            && same_setup(first, key, next.format.codec)
+    }
+
+    /// Where the two overlap, the end of the earlier stretch gives way. The
+    /// key frame of the later one has to stay, all its pictures build on it.
+    fn append(&self, last: &mut Draft, next: Draft) {
+        let time = |i: usize| self.packets[i].pts_100ns;
+        let seam = time(next.video[0]);
+        if let Some(overlap) = last.video.iter().position(|&i| time(i) >= seam) {
+            last.video.truncate(overlap);
+        }
+        let rest = next.video.into_iter().filter(|&i| time(i) >= seam);
+        last.video.extend(rest);
+    }
+
+    fn find_gaps(&self, drafts: &[Draft]) -> Gaps {
+        let mut gaps = Gaps::default();
+        let mut video_end = None;
+        for &i in drafts.iter().flat_map(|draft| &draft.video) {
+            let packet = &self.packets[i];
+            gaps.before_video(video_end, packet.pts_100ns);
+            video_end = video_end.max(Some(packet.end_100ns()));
+        }
+        gaps
+    }
+
+    fn end_of(&self, draft: &Draft, gaps: &Gaps) -> i64 {
+        let ends = draft.video.iter().map(|&i| self.packets[i].end_100ns());
+        gaps.squeeze(ends.max().unwrap_or(0))
+    }
+
+    fn keep_window(&self, drafts: &mut Vec<Draft>, gaps: &Gaps, window: i64) {
+        let newest = drafts.iter().map(|draft| self.end_of(draft, gaps)).max();
+        let Some(window_start) = newest.map(|end| end.saturating_sub(window)) else {
+            return;
+        };
+        drafts.retain(|draft| self.end_of(draft, gaps) > window_start);
+        for draft in drafts {
+            let start = draft.video.iter().rposition(|&i| {
+                let packet = &self.packets[i];
+                packet.opens_video() && gaps.squeeze(packet.pts_100ns) <= window_start
+            });
+            draft.video.drain(..start.unwrap_or(0));
+        }
+    }
+
+    /// Hands the packets out to the parts, still in the order they arrived.
+    fn fill(self, drafts: Vec<Draft>, gaps: &Gaps) -> Vec<FootagePart> {
+        let mut parts: Vec<_> = drafts
+            .iter()
+            .map(|draft| FootagePart {
+                format: draft.format,
+                packets: Vec::with_capacity(draft.video.len()),
+                gaps: gaps.clone(),
+                start_100ns: gaps.squeeze(self.packets[draft.video[0]].pts_100ns),
+                end_100ns: self.end_of(draft, gaps),
+            })
+            .collect();
+        let mut pictures = drafts
+            .into_iter()
+            .enumerate()
+            .flat_map(|(part, draft)| draft.video.into_iter().map(move |i| (part, i)))
+            .peekable();
+
+        for (i, mut packet) in self.packets.into_iter().enumerate() {
+            if packet.is_video() {
+                if let Some((part, _)) = pictures.next_if(|&(_, wanted)| wanted == i) {
+                    gaps.retime(&mut packet);
+                    parts[part].packets.push(packet);
+                }
+            } else if !gaps.is_cut_out(packet.pts_100ns) {
+                gaps.retime(&mut packet);
+                for part in parts.iter_mut().filter(|part| part.overlaps(&packet)) {
+                    part.packets.push(packet.clone());
                 }
             }
-            out
         }
-        VideoCodec::Av1 => crate::remuxer::av1_sequence_header(&data).unwrap_or_default(),
+        parts
     }
 }
 
-struct Stretch {
-    format: StreamFormat,
-    header: Vec<u8>,
-    video: Vec<EncodedPacket>,
+/// Same size and codec is not enough: another encoder on the same card can
+/// need other setup, and one file has room for only one. If the bytes cannot be
+/// read, two files are the safe answer.
+fn same_setup(a: &EncodedPacket, b: &EncodedPacket, codec: VideoCodec) -> bool {
+    match (decoder_setup(a, codec), decoder_setup(b, codec)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
 }
 
-/// Sorts packets into parts, oldest first. `video` holds each stretch between
-/// two encoder starts, `audio` everything else; with `keep_from` the video
-/// starts at the last keyframe at or before that (squeezed) time.
-pub fn build_parts(
-    video: Vec<(StreamFormat, Vec<EncodedPacket>)>,
-    audio: Vec<EncodedPacket>,
-    keep_from: impl Fn(i64) -> i64,
-) -> Vec<FootagePart> {
-    let mut stretches: Vec<Stretch> = Vec::new();
-    for (format, mut pkts) in video {
-        let Some(key) = pkts.iter().position(|p| p.is_idr_keyframe && !p.data.is_empty()) else { continue };
-        pkts.drain(..key);
-        let header = header_of(&pkts[0], format.codec);
-        match stretches.last_mut() {
-            Some(prev) if prev.format == format && prev.header == header => {
-                // Nothing may play twice or run backwards at the seam.
-                let end = prev.video.last().map_or(i64::MIN, |p| p.pts_100ns);
-                prev.video.extend(pkts.into_iter().filter(|p| p.pts_100ns > end));
-            }
-            _ => stretches.push(Stretch { format, header, video: pkts }),
-        }
-    }
-
-    // Pauses, over all stretches together: the window counts recorded time.
-    let mut gaps = Gaps::default();
-    let mut prev_end: Option<i64> = None;
-    for p in stretches.iter().flat_map(|s| &s.video) {
-        if let Some(end) = prev_end {
-            if p.pts_100ns - end > MAX_HELD_GAP_100NS {
-                gaps.add(p.pts_100ns, p.pts_100ns - end);
-            }
-        }
-        prev_end = Some(prev_end.unwrap_or(i64::MIN).max(p.pts_100ns + p.duration_100ns));
-    }
-    let Some(newest) = prev_end else { return Vec::new() };
-    let keep_from = keep_from(gaps.squeeze(newest));
-
-    let shift = |mut p: EncodedPacket| {
-        p.pts_100ns = gaps.squeeze(p.pts_100ns);
-        p.dts_100ns = gaps.squeeze(p.dts_100ns);
-        p
+/// `None` when the key frame cannot be read.
+fn decoder_setup(key_frame: &EncodedPacket, codec: VideoCodec) -> Option<Vec<Vec<u8>>> {
+    let data = key_frame.data.read().ok()?;
+    let is_setup: fn(u8) -> bool = match codec {
+        VideoCodec::H264 => |head| matches!(head & 0x1f, 7 | 8),
+        VideoCodec::Hevc => |head| matches!((head >> 1) & 0x3f, 32..=34),
+        VideoCodec::Av1 => return Some(av1_sequence_header(&data).into_iter().collect()),
     };
-    let mut parts = Vec::new();
-    for s in stretches {
-        let mut v: Vec<EncodedPacket> = s.video.into_iter().map(shift).collect();
-        let end = v.iter().map(|p| p.pts_100ns + p.duration_100ns).max().unwrap_or(0);
-        if end <= keep_from {
-            continue;
-        }
-        let first = v.iter().rposition(|p| p.is_idr_keyframe && p.pts_100ns <= keep_from).unwrap_or(0);
-        v.drain(..first);
-        let start = v[0].pts_100ns;
-        parts.push(FootagePart { format: s.format, packets: v, gaps: gaps.clone(), start_100ns: start, end_100ns: end });
-    }
-    for a in audio {
-        if gaps.skips(a.pts_100ns) {
-            continue;
-        }
-        let a = shift(a);
-        let (from, to) = (a.pts_100ns, a.pts_100ns + a.duration_100ns);
-        // A packet on the seam of two parts belongs to both.
-        for part in parts.iter_mut().filter(|p| to > p.start_100ns && from < p.end_100ns) {
-            part.packets.push(a.clone());
+    let mut setup: Vec<Vec<u8>> = Vec::new();
+    for unit in annex_b_nals(&data) {
+        // Some drivers repeat the setup inside one key frame.
+        let new = !setup.iter().any(|known| known == unit);
+        if new && unit.first().is_some_and(|&head| is_setup(head)) {
+            setup.push(unit.to_vec());
         }
     }
-    parts
+    Some(setup)
 }
 
-/// Picks what is worth saving, oldest first: every part of a useful length,
-/// or the longest one when all are short.
-pub fn useful_parts(mut parts: Vec<FootagePart>) -> Vec<FootagePart> {
-    if parts.len() < 2 {
+/// The parts of a replay worth a clip of their own.
+pub fn useful_parts(parts: Vec<FootagePart>) -> Vec<FootagePart> {
+    if parts.len() <= 1 {
         return parts;
     }
-    parts.sort_by(|a, b| b.secs().total_cmp(&a.secs()));
-    let useful = parts.iter().filter(|p| p.secs() >= MIN_PART_SECS).count();
-    parts.truncate(useful.clamp(1, MAX_PARTS));
-    parts.sort_by_key(|p| p.start_100ns);
-    parts
+    let mut ranked: Vec<_> = parts.into_iter().enumerate().collect();
+    ranked.sort_by_key(|(_, part)| std::cmp::Reverse(part.len_100ns()));
+    let long_enough = ranked
+        .iter()
+        .take_while(|(_, part)| part.len_100ns() >= USEFUL_LEN - ROUNDING)
+        .count();
+    ranked.truncate(long_enough.clamp(1, MOST_USEFUL_PARTS));
+    ranked.sort_by_key(|&(position, _)| position);
+    ranked.into_iter().map(|(_, part)| part).collect()
 }

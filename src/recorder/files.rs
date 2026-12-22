@@ -1,0 +1,133 @@
+//! Where spools live, and the details file beside each one.
+
+use super::LOG;
+use crate::config::{ContainerFormat, VideoCodec};
+use crate::ring_buffer::StreamFormat;
+use crate::{backup, log, win_ffi};
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Write};
+use std::path::{Path, PathBuf};
+
+/// What has to be known to finish a recording after a crash. The key names are
+/// a file format: older and newer versions read each other's files.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpoolMeta {
+    /// Game name, or `Desktop`.
+    pub target: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub codec: VideoCodec,
+    pub container: ContainerFormat,
+    pub separate_audio: bool,
+    pub started_unix: i64,
+    /// Clips already in the library when saving was interrupted.
+    #[serde(default)]
+    pub parts_saved: usize,
+}
+
+impl SpoolMeta {
+    /// The format of the video up to the first format record.
+    pub fn format(&self) -> StreamFormat {
+        StreamFormat {
+            width: self.width,
+            height: self.height,
+            fps: self.fps,
+            codec: self.codec,
+        }
+    }
+}
+
+fn meta_path(spool: &Path) -> PathBuf {
+    spool.with_extension("json")
+}
+
+/// New details are written here first, see `replace_file`.
+fn draft_path(spool: &Path) -> PathBuf {
+    spool.with_extension("json.tmp")
+}
+
+pub fn read_spool_meta(spool: &Path) -> Option<SpoolMeta> {
+    let json = fs::read(meta_path(spool)).ok()?;
+    serde_json::from_slice(&json).ok()
+}
+
+pub fn update_spool_meta(spool: &Path, meta: &SpoolMeta) {
+    let written = serde_json::to_vec_pretty(meta)
+        .map_err(io::Error::from)
+        .and_then(|json| replace_file(&draft_path(spool), &meta_path(spool), &json));
+    if let Err(e) = written {
+        log::warn(LOG, &format!("recording details not written: {e}"));
+    }
+}
+
+/// Without its details a spool cannot be recovered, so a power cut in here has
+/// to leave either the old or the new ones, never half a file.
+fn replace_file(draft: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = File::create(draft)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(draft, target).or_else(|_| {
+        // Something else has the old file open. Writing into it may still work.
+        fs::write(target, bytes)?;
+        let _ = fs::remove_file(draft);
+        Ok(())
+    })
+}
+
+pub fn remove_spool(spool: &Path) {
+    // The details go last: a spool left without them could not be recovered.
+    for path in [spool.to_path_buf(), draft_path(spool), meta_path(spool)] {
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != ErrorKind::NotFound => {
+                log::warn(LOG, &format!("could not remove {}: {e}", path.display()));
+                return;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Beside the backups folder.
+fn recording_folder(clips_root: &Path) -> PathBuf {
+    backup::backup_dir(clips_root).with_file_name("recording")
+}
+
+/// The folder for new spools, created if needed.
+pub fn spool_dir(clips_root: &Path) -> PathBuf {
+    let folder = recording_folder(clips_root);
+    if let Err(e) = fs::create_dir_all(&folder) {
+        log::warn(LOG, &format!("recording folder not created: {e}"));
+    }
+    if let Some(parent) = folder.parent() {
+        win_ffi::hide_path(parent);
+    }
+    folder
+}
+
+/// Spools of recordings that were never finished, by name and so by age.
+pub fn leftover_spools(clips_root: &Path) -> Vec<PathBuf> {
+    // Older versions put them right into the clips folder.
+    let mut spools = spools_in(clips_root);
+    spools.extend(spools_in(&recording_folder(clips_root)));
+    spools.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    spools
+}
+
+fn spools_in(folder: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with(".recording_") && name.ends_with(".spool")
+        })
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file())
+        .collect()
+}

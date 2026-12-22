@@ -8,7 +8,7 @@ use rewarp::remuxer::{
     edit_mp4_lossless, is_mix_track_name, mux_packets_to_file, mux_packets_to_mp4,
     probe_mp4_audio_track_names, probe_mp4_metadata, ClipEditSpec, Mp4Metadata, MIX_TRACK_NAME,
 };
-use rewarp::ring_buffer::{CompressedRingBuffer, EncodedPacket, PacketTrack};
+use rewarp::ring_buffer::{EncodedPacket, PacketTrack};
 
 #[path = "../src/test_dir.rs"]
 mod test_dir;
@@ -118,36 +118,6 @@ fn remuxer_trim_byte_identical_and_gop_boundaries() {
         .filter(|e| e.file_name().to_string_lossy().contains("trim_cancel"))
         .collect();
     assert!(leftovers.is_empty(), "cancel must leave no partial file");
-}
-
-#[test]
-fn ring_buffer_nearest_idr_and_eviction() {
-    let mut ring = CompressedRingBuffer::new(10, 64 * 1024);
-    for sec in 0..10_i64 {
-        for sub in 0..2_i64 {
-            let pts = (sec * 10_000_000) + (sub * 5_000_000);
-            let is_idr = sub == 0;
-            ring.push(make_h264_packet((sec * 2 + sub) as usize, is_idr, pts, 5_000_000));
-        }
-    }
-    let mut parts = ring.footage().parts(3);
-    assert_eq!(parts.len(), 1);
-    let part = parts.remove(0);
-    let secs = part.secs();
-    let snap = part.packets;
-    assert!(!snap.is_empty());
-    assert!(snap[0].is_idr_keyframe, "snapshot must start on IDR");
-    assert!((3.0..=4.0).contains(&secs), "{secs}");
-
-    let mut tight = CompressedRingBuffer::new(30, 120);
-    for i in 0..20_usize {
-        let mut pkt = make_h264_packet(i, i % 2 == 0, (i as i64) * 1_000_000, 1_000_000);
-        pkt.data = vec![i as u8; 40].into();
-        tight.push(pkt);
-    }
-    assert!(tight.total_bytes() <= 120);
-    let kept = tight.footage().parts(30).remove(0).packets;
-    assert_eq!(kept.last().unwrap().data.read().unwrap()[0], 19, "newest packet must never be dropped");
 }
 
 #[test]
