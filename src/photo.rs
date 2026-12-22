@@ -274,15 +274,33 @@ impl Photo {
         let turned = |[x, y]: Point| [h - y, x];
         for mark in &mut self.marks {
             mark.move_points(turned);
-            if let Some(piece) = &mut mark.piece {
+            if let Some(piece) = &mark.piece {
                 mark.width = piece.height(mark.width);
-                *piece = Piece::new(image::imageops::rotate90(&*piece.pixels));
             }
         }
+        self.change_pieces(|p| image::imageops::rotate90(p));
         self.crop = self.crop.map(|[l, t, r, b]| [h - b, l, h - t, r]);
         self.size = (self.size.1, self.size.0);
         // Turned before it is mirrored, that is the other way round.
         self.turns = (self.turns + if self.flipped { 3 } else { 1 }) % 4;
+    }
+
+    /// The same for all pictures laid on this one, side by side. One that is there
+    /// several times is only changed once.
+    fn change_pieces(&mut self, how: impl Fn(&RgbaImage) -> RgbaImage + Sync) {
+        let mut all: Vec<(Piece, Option<Piece>)> = Vec::new();
+        for piece in self.marks.iter().filter_map(|m| m.piece.as_ref()) {
+            if !all.iter().any(|(p, _)| p.id == piece.id) {
+                all.push((piece.clone(), None));
+            }
+        }
+        crate::threads::on_rows(&mut all, 1, usize::MAX, |_, some| some.iter_mut().for_each(|(old, new)| *new = Some(Piece::new(how(&old.pixels)))));
+        for mark in &mut self.marks {
+            let new = mark.piece.as_ref().and_then(|p| all.iter().find(|(old, _)| old.id == p.id)).and_then(|(_, new)| new.clone());
+            if new.is_some() {
+                mark.piece = new;
+            }
+        }
     }
 
     /// Left becomes right.
@@ -290,10 +308,8 @@ impl Photo {
         let w = self.size.0 as f32;
         for mark in &mut self.marks {
             mark.move_points(|p| [w - p[0], p[1]]);
-            if let Some(piece) = &mut mark.piece {
-                *piece = Piece::new(image::imageops::flip_horizontal(&*piece.pixels));
-            }
         }
+        self.change_pieces(|p| image::imageops::flip_horizontal(p));
         self.crop = self.crop.map(|[l, t, r, b]| [w - r, t, w - l, b]);
         self.flipped = !self.flipped;
     }

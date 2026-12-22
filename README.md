@@ -35,9 +35,7 @@ TikTok and Shorts in one click.
 Draw on layers, add text, arrows and emoji, blur names, crop. Your original is
 kept.
 
-<img src="docs/images/photo-editor.png" alt="The photo editor with the Rewarp logo on a picture of space" width="100%" />
-
-<sub>Photo: NASA, ESA, CSA, STScI</sub>
+<img src="docs/images/photo-editor.png" alt="The photo editor: a screenshot of a win with a Clipped with Rewarp tag" width="100%" />
 
 ### Viewer
 

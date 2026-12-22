@@ -617,3 +617,18 @@ fn a_drawing_can_be_there_for_a_single_frame() {
         assert!((p.layers[0].end() - 3.0).abs() < 1e-9);
     }
 }
+
+/// Pictures out of a real clip:
+/// `REWARP_CLIP=<mp4> REWARP_DUMP_DIR=<folder> REWARP_AT=1,2.5 cargo test --release --lib frames_of_a_clip -- --ignored`
+#[test]
+#[ignore = "needs REWARP_CLIP and REWARP_DUMP_DIR"]
+fn frames_of_a_clip() {
+    let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
+    let (clip, folder) = (var("REWARP_CLIP"), var("REWARP_DUMP_DIR"));
+    let video = super::media::video(std::path::Path::new(&clip), "clip").unwrap();
+    let project = Project::new(video);
+    for at in var("REWARP_AT").split(',') {
+        let picture = super::render::frame(&project, at.parse().unwrap()).unwrap();
+        picture.save(std::path::Path::new(&folder).join(format!("frame_{at}.png"))).unwrap();
+    }
+}
