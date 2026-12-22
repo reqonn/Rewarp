@@ -132,8 +132,12 @@ pub(super) fn clips_popout(ctx: &egui::Context, state: &mut RewarpUiState, ancho
         }
         ui.add_space(space::XS);
         let ready = state.snapshot.config.replay.on;
-        let save = Button::accent(tr_ui("Save clip")).icon(icons::TRIM).full_width().enabled(ready);
-        if ui.add(save).clicked() {
+        let fg = if ready { color::TEXT } else { color::TEXT_DIM };
+        let fills = if ready { GREY } else { [color::GREY_BUTTON; 2] };
+        let save = solid_button(ui, tr_ui("Save clip"), fg, fills, |p, at| {
+            icons::paint(p, at, icons::TRIM, 13.0, fg);
+        });
+        if ready && save.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             state.dispatch_ipc(Request::SaveClip, now_secs);
         }
     });
@@ -283,11 +287,6 @@ pub(super) fn quality_popout(ctx: &egui::Context, state: &mut RewarpUiState, anc
 /// Idle: a solid grey button (white text, small red record dot). Recording: red, with
 /// a stop square and the elapsed time.
 pub(super) fn record_button(ui: &mut Ui, state: &mut RewarpUiState, active: bool, now_secs: f64) {
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::click());
-    let hov = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.10);
-    let fill = if active { widgets::lerp(color::RECORD, color::RECORD_HOVER, hov) } else { widgets::lerp(color::GREY_BUTTON, color::GREY_BUTTON_HOVER, hov) };
-    let p = ui.painter();
-    p.rect_filled(r, Rounding::same(radius::SM), fill);
     let (label, fg) = if active {
         let s = state.snapshot.recording.secs;
         (format!("{}  \u{b7}  {:02}:{:02}", tr_ui("Stop recording"), s / 60, s % 60), Color32::WHITE)
@@ -296,20 +295,42 @@ pub(super) fn record_button(ui: &mut Ui, state: &mut RewarpUiState, active: bool
     } else {
         (tr_ui("Start recording").to_owned(), color::TEXT)
     };
-    let g = p.layout_no_wrap(label, text::label(), fg);
-    let mark = 10.0;
-    let gap = space::SM + 2.0;
-    let x0 = r.center().x - (mark + gap + g.size().x) / 2.0;
-    let mc = Pos2::new(x0 + mark / 2.0, r.center().y);
-    if active {
-        p.rect_filled(Rect::from_center_size(mc, Vec2::splat(mark)), Rounding::same(2.0), Color32::WHITE);
-    } else {
-        p.circle_filled(mc, mark / 2.0, color::RECORD);
-    }
-    p.galley(Pos2::new(x0 + mark + gap, r.center().y - g.size().y / 2.0), g, fg);
-    if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+    let fills = if active { [color::RECORD, color::RECORD_HOVER] } else { GREY };
+    let button = solid_button(ui, &label, fg, fills, |p, at| {
+        if active {
+            p.rect_filled(Rect::from_center_size(at, Vec2::splat(MARK)), Rounding::same(2.0), Color32::WHITE);
+        } else {
+            p.circle_filled(at, MARK / 2.0, color::RECORD);
+        }
+    });
+    if button.on_hover_cursor(CursorIcon::PointingHand).clicked() {
         state.dispatch_ipc(Request::Record, now_secs);
     }
+}
+
+const GREY: [Color32; 2] = [color::GREY_BUTTON, color::GREY_BUTTON_HOVER];
+/// The sign in front of the words of a [`solid_button`].
+const MARK: f32 = 10.0;
+
+/// The wide button at the bottom of a pop-out. `fills`: at rest and hovered.
+/// `mark` paints the sign around the point it gets.
+fn solid_button(
+    ui: &mut Ui,
+    label: &str,
+    fg: Color32,
+    fills: [Color32; 2],
+    mark: impl FnOnce(&egui::Painter, Pos2),
+) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::click());
+    let hov = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.10);
+    let p = ui.painter();
+    p.rect_filled(r, Rounding::same(radius::SM), widgets::lerp(fills[0], fills[1], hov));
+    let words = p.layout_no_wrap(label.to_owned(), text::label(), fg);
+    let gap = space::SM + 2.0;
+    let left = r.center().x - (MARK + gap + words.size().x) / 2.0;
+    mark(p, Pos2::new(left + MARK / 2.0, r.center().y));
+    p.galley(Pos2::new(left + MARK + gap, r.center().y - words.size().y / 2.0), words, fg);
+    resp
 }
 
 /// Under a hotkey that another program holds.

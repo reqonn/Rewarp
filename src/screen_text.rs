@@ -55,21 +55,37 @@ impl Grey {
         let step = from_h / height as f32;
         let width = (from_w / step).round() as u32;
 
-        let shade = |x: usize, y: usize| {
-            let at = (y.min(fh - 1) * fw + x.min(fw - 1)) * 4;
-            let [b, g, r] = [0, 1, 2].map(|i| u32::from(frame.bgra[at + i]));
-            ((r * 77 + g * 150 + b * 29) >> 8) as f32
+        // Which two pixels each column lies between, and how far along, in 256ths.
+        let place = |at: f32, size: usize| {
+            let first = (at as usize).min(size - 1);
+            (first, (first + 1).min(size - 1), (at.fract() * 256.0) as u32)
         };
+        let columns: Vec<_> = (0..width).map(|column| place(left + column as f32 * step, fw)).collect();
+        // One row of the picture in grey, at the new width.
+        let shrink = |y: usize, out: &mut Vec<u32>| {
+            let row = &frame.bgra[y * fw * 4..(y + 1) * fw * 4];
+            let shade = |x: usize| {
+                let pixel = &row[x * 4..x * 4 + 3];
+                u32::from(pixel[2]) * 77 + u32::from(pixel[1]) * 150 + u32::from(pixel[0]) * 29
+            };
+            out.clear();
+            out.extend(columns.iter().map(|&(x0, x1, dx)| (shade(x0) * (256 - dx) + shade(x1) * dx) >> 8));
+        };
+        // Neighbouring rows mostly come from the same two, so these are kept.
+        let (mut above, mut below) = ((usize::MAX, Vec::new()), (usize::MAX, Vec::new()));
         let mut pixels = Vec::with_capacity(width as usize * height as usize);
         for row in 0..height {
-            let y = top + row as f32 * step;
-            for column in 0..width {
-                let x = left + column as f32 * step;
-                let (xi, yi, dx, dy) = (x as usize, y as usize, x.fract(), y.fract());
-                let above = shade(xi, yi) * (1.0 - dx) + shade(xi + 1, yi) * dx;
-                let below = shade(xi, yi + 1) * (1.0 - dx) + shade(xi + 1, yi + 1) * dx;
-                pixels.push((above * (1.0 - dy) + below * dy) as u8);
+            let (y0, y1, dy) = place(top + row as f32 * step, fh);
+            if above.0 != y0 && below.0 == y0 {
+                std::mem::swap(&mut above, &mut below);
             }
+            for (kept, y) in [(&mut above, y0), (&mut below, y1)] {
+                if kept.0 != y {
+                    shrink(y, &mut kept.1);
+                    kept.0 = y;
+                }
+            }
+            pixels.extend(above.1.iter().zip(&below.1).map(|(a, b)| ((a * (256 - dy) + b * dy) >> 16) as u8));
         }
         Some(Self { width, height, pixels })
     }
@@ -152,6 +168,9 @@ mod tests {
         let right = Grey::of(&frame, ALL, Area { left: 0.5, ..ALL }, 4).unwrap();
         assert_eq!((right.width, right.height), (2, 4));
         assert!(right.pixels.iter().all(|p| *p == 255));
+        // Halfway between two pixels lies the shade halfway between them.
+        let all = Grey::of(&frame, ALL, ALL, 4).unwrap();
+        assert_eq!(all.pixels[..4], [0, 127, 255, 255]);
         assert!(Grey::of(&frame, ALL, Area { left: 1.0, ..ALL }, 4).is_none());
         let broken = RawFrame { width: 9, height: 9, bgra: vec![0; 4] };
         assert!(Grey::of(&broken, ALL, ALL, 4).is_none());

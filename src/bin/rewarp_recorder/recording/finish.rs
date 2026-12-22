@@ -195,4 +195,102 @@ mod tests {
         recover_recordings(&core.arc(), vec![spool.clone()], &AtomicBool::new(true));
         assert!(spool.exists());
     }
+
+    /// Private memory of this program in MB, the most there was in between.
+    fn most_memory_during(work: impl FnOnce()) -> (u64, u64) {
+        use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+        use windows::Win32::System::Threading::GetCurrentProcess;
+        fn now() -> u64 {
+            let mut m = PROCESS_MEMORY_COUNTERS::default();
+            let size = std::mem::size_of_val(&m) as u32;
+            // SAFETY: fills the struct whose size it is given.
+            let _ = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut m, size) };
+            m.PagefileUsage as u64 >> 20
+        }
+        let before = now();
+        let done = AtomicBool::new(false);
+        let most = std::thread::scope(|scope| {
+            let watch = scope.spawn(|| {
+                let mut most = 0;
+                while !done.load(std::sync::atomic::Ordering::Acquire) {
+                    most = most.max(now());
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                most
+            });
+            work();
+            done.store(true, std::sync::atomic::Ordering::Release);
+            watch.join().unwrap()
+        });
+        (before, most)
+    }
+
+    /// Long recordings must not fill the memory, neither while they are saved
+    /// nor while they are edited. Writes a few GB:
+    /// `REWARP_MINUTES=60 cargo test --release --bin rewarp-recorder a_long_recording -- --ignored --nocapture`
+    #[test]
+    #[ignore = "writes gigabytes"]
+    fn a_long_recording_needs_little_memory() {
+        use rewarp::remuxer::{edit_mp4_lossless, ClipEditSpec};
+        use rewarp::ring_buffer::{EncodedPacket, PacketTrack};
+        let minutes: i64 = std::env::var("REWARP_MINUTES").map_or(60, |m| m.parse().unwrap());
+        let core = TestCore::new();
+        let path = spool_dir(&core.clips_folder()).join(".recording_1000_1.spool");
+        let details = SpoolMeta {
+            target: "Quake".into(),
+            started_unix: 1000,
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            codec: format(1080).codec,
+            container: ContainerFormat::Mp4,
+            separate_audio: true,
+            parts_saved: 0,
+        };
+        let loud: Vec<u8> = (0..48_000_u32).flat_map(|n| ((n * 37 % 20_000) as i16 - 10_000).to_le_bytes().repeat(2)).collect();
+        let (before, most) = most_memory_during(|| {
+            let spooler = RecordingSpooler::start(path.clone(), &details).unwrap();
+            spooler.begin_stream(format(1080));
+            for second in 0..minutes * 60 {
+                let time = second * TICKS_PER_SEC;
+                let sound = [PacketTrack::GameAudio, PacketTrack::MicAudio].map(|track| EncodedPacket {
+                    track,
+                    pts_100ns: time,
+                    dts_100ns: time,
+                    duration_100ns: TICKS_PER_SEC,
+                    is_idr_keyframe: true,
+                    data: loud.clone().into(),
+                });
+                for packet in video(time, 1).into_iter().chain(sound) {
+                    spooler.push(packet);
+                }
+                // The disk is the limit here, not the clock.
+                if second % 100 == 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                }
+            }
+            spooler.finish();
+        });
+        let size = std::fs::metadata(&path).unwrap().len() >> 20;
+        println!("recorded {minutes} min, {size} MB on disk: {before} -> {most} MB of memory");
+        assert!(most - before < 200);
+
+        let (before, most) = most_memory_during(|| recover(&core));
+        println!("saved: {before} -> {most} MB");
+        assert!(most - before < 200);
+
+        let clip = PathBuf::from(&core.hold().snapshot().library.clips[0].file);
+        let target = clip.with_extension("edit.mp4");
+        let began = std::time::Instant::now();
+        let (before, most) = most_memory_during(|| {
+            let spec = ClipEditSpec {
+                end_secs: (minutes * 60) as f32,
+                track_volumes: &[(0, 0.5), (1, 1.5)],
+                ..Default::default()
+            };
+            edit_mp4_lossless(&clip, &target, &spec).unwrap();
+        });
+        println!("volume changed: {before} -> {most} MB in {:.1} s", began.elapsed().as_secs_f32());
+        assert!(most - before < 200);
+    }
 }

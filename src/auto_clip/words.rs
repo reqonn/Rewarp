@@ -80,6 +80,8 @@ const PHRASES: &[Phrase] = {
         ("YOURTEAMWONTHEROUND", Whole, Some(RoundWin)),
         ("VICTORY", Whole, Some(Win)),
         ("VICTORYROYALE", Whole, Some(Win)),
+        // Fortnite writes the two words below each other.
+        ("ROYALE", Whole, Some(Win)),
         ("YOUWIN", Whole, Some(Win)),
         ("YOUWON", Whole, Some(Win)),
         ("MATCHWON", Whole, Some(Win)),
@@ -91,7 +93,7 @@ const PHRASES: &[Phrase] = {
 
 /// What a line on the screen says happened, if anything.
 pub fn moment_in(line: &str) -> Option<Highlight> {
-    let said = letters_of(line);
+    let said = alike(&letters_of(line));
     let fitting = PHRASES.iter().filter_map(|(words, fit, what)| Some((misread(&said, words, *fit)?, what)));
     // The one that fits best; of equal ones the first.
     *fitting.min_by_key(|(errors, _)| *errors)?.1
@@ -115,6 +117,12 @@ fn letters_of(line: &str) -> String {
     out
 }
 
+/// Letters that decorated lettering makes look the same become the same:
+/// "VICTORY" is often read as "WCTORV".
+fn alike(letters: &str) -> String {
+    letters.replace('W', "VI").replace('Y', "V")
+}
+
 /// In how many letters a line differs from a phrase; `None` if in too many.
 fn misread(said: &str, words: &str, fit: Fit) -> Option<usize> {
     let allowed = match words.len() {
@@ -123,6 +131,7 @@ fn misread(said: &str, words: &str, fit: Fit) -> Option<usize> {
         11..=15 => 2,
         _ => 3,
     };
+    let words = &alike(words);
     let errors = match fit {
         Fit::Whole if said.len().abs_diff(words.len()) > allowed => return None,
         Fit::Whole => distance(said, words),
@@ -196,6 +205,8 @@ mod tests {
             ("VICTORY", Win),
             ("VICT0RY ROYALE", Win),
             ("#1 VICTORY ROYALE!", Win),
+            ("ROVALE", Win),
+            ("wcroRV", Win),
             ("YOU WIN!", Win),
             ("Triple Kill!", Multi(3)),
             ("ROUND WON", RoundWin),
@@ -226,6 +237,10 @@ mod tests {
             "New goal: win 3 matches",
             "Get a victory in Duos",
             "PLACE",
+            "BATTLE ROYALE",
+            "INVENTORY",
+            "FACTORY",
+            "HISTORY",
             "KILLER INSTINCT",
             "12 345",
             "ÄÖÜ ß Ω 名",

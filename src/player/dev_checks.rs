@@ -591,19 +591,23 @@ fn words_on_screen() {
     let mut r = VideoReader::open(Path::new(&clip)).expect("open");
     let pool = FrameBufferPool::default();
     let cancel = AtomicBool::new(false);
-    let (mut watch, mut at, mut looks, mut took) = (WordWatch::default(), 0.0_f32, 0, Duration::ZERO);
+    let show_all = std::env::var_os("REWARP_ALL_WORDS").is_some();
+    let (mut watch, mut at, mut looks) = (WordWatch::default(), 0.0_f32, 0);
+    let (mut scaling, mut took) = (Duration::ZERO, Duration::ZERO);
     while let Ok(Some((pts, image))) = r.read_next_frame_paced(&pool, at, Duration::from_secs(5), &cancel) {
         let [w, h] = image.size;
         let [x0, y0, x1, y1] = WHOLE.in_pixels(w as u32, h as u32).map(|n| n as usize);
         let bgra = (y0..y1).flat_map(|y| &image.pixels[y * w + x0..y * w + x1]).flat_map(|p| [p.b(), p.g(), p.r(), 0]).collect();
         let frame = crate::screenshot::RawFrame { width: (x1 - x0) as u32, height: (y1 - y0) as u32, bgra };
-        let start = Instant::now();
         looks += 1;
         let parts = if looks % 2 == 0 { &PARTS[..] } else { &PARTS[..1] };
-        let read = |(part, height): &(_, u32)| reader.read(&Grey::of(&frame, WHOLE, *part, *height).unwrap()).unwrap();
-        let lines: Vec<String> = parts.iter().flat_map(read).collect();
+        let start = Instant::now();
+        let greys: Vec<Grey> = parts.iter().map(|(part, height)| Grey::of(&frame, WHOLE, *part, *height).unwrap()).collect();
+        scaling += start.elapsed();
+        let start = Instant::now();
+        let lines: Vec<String> = greys.iter().flat_map(|grey| reader.read(grey).unwrap()).collect();
         took += start.elapsed();
-        for line in lines.iter().filter(|line| moment_in(line).is_some()) {
+        for line in lines.iter().filter(|line| show_all || moment_in(line).is_some()) {
             println!("{pts:6.1} said {line:?}");
         }
         for what in watch.update(lines.iter().map(String::as_str), (pts * 1000.0) as u64) {
@@ -611,5 +615,6 @@ fn words_on_screen() {
         }
         at = pts + 0.6;
     }
-    println!("LOOKS {looks}: {:.1} ms each", took.as_secs_f64() * 1000.0 / f64::from(looks.max(1)));
+    let each = |all: Duration| all.as_secs_f64() * 1000.0 / f64::from(looks.max(1));
+    println!("LOOKS {looks}: {:.1} ms to read and {:.1} ms to resize each", each(took), each(scaling));
 }
