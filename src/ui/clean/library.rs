@@ -14,7 +14,7 @@ use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{icons, Button};
 
 use super::widgets::{self, menu_divider, menu_heading, menu_item, menu_submenu, ItemKind};
-use super::{folders, screenshots, LibraryView};
+use super::{folders, screenshots, LibraryView, Section};
 use crate::state::{RewarpUiState, SortOrder};
 use crate::ui::tr_ui;
 
@@ -56,6 +56,9 @@ pub(super) fn render_page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64)
     widgets::above_scroll(ui, |ui| header(ui, state, &view, list.len()));
     ui.add_space(space::LG);
 
+    let section = if starred { sections(ui, state, &[(Section::Clips, list.len()), (Section::Screenshots, pictures)]) } else { Section::All };
+    let (some_clips, pictures) = (!list.is_empty() && section.shows(Section::Clips), if section.shows(Section::Screenshots) { pictures } else { 0 });
+
     let show_folders = matches!(view, LibraryView::All | LibraryView::Folder(_)) && state.browsing.search.trim().is_empty();
     let strip_parent = match &view {
         LibraryView::Folder(p) => Some(p.clone()),
@@ -66,7 +69,7 @@ pub(super) fn render_page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64)
     let show_folders = show_folders
         && (strip_parent.as_deref().is_none_or(|p| folders::depth(p) < folders::MAX_DEPTH)
             || !folders::children(state, strip_parent.as_deref()).is_empty());
-    widgets::page_scroll(ui, ("clean_library_scroll", view_key(&view)), |ui| {
+    widgets::page_scroll(ui, ("clean_library_scroll", view_key(&view), section), |ui| {
             if show_folders {
                 folder_strip(ui, state, strip_parent.as_deref(), now_secs);
                 ui.add_space(space::XL);
@@ -77,7 +80,7 @@ pub(super) fn render_page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64)
             }
             if list.is_empty() && pictures == 0 {
                 empty_state(ui, state, &view);
-            } else if !list.is_empty() {
+            } else if some_clips {
                 if pictures > 0 {
                     ui.label(RichText::new(tr_ui("Clips")).font(text::title()).color(color::TEXT));
                     ui.add_space(space::MD);
@@ -85,10 +88,10 @@ pub(super) fn render_page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64)
                 clip_grid(ui, state, &list, Source::Library, None, now_secs);
             }
             if pictures > 0 {
-                if !list.is_empty() {
+                if some_clips {
                     ui.add_space(space::MD);
                 }
-                hit = screenshots::starred::section(ui, state);
+                hit = screenshots::starred::section(ui, state, some_clips);
             }
             ui.add_space(space::XXL);
         });
@@ -179,13 +182,7 @@ pub(super) fn clip_grid(
             state.marked.ids = list.iter().map(|&i| state.snapshot.library.clips[i].id).collect();
         } else if selecting && ui.input(|i| i.key_pressed(Key::Delete)) {
             // Delete: selected clips to the Trash.
-            for id in state.marked.ids.clone() {
-                if let Some(c) = state.snapshot.library.clips.iter().find(|c| c.id == id).cloned() {
-                    state.snapshot.library.trash.insert(0, c);
-                }
-                state.dispatch_ipc(Request::Clip { id, change: ClipChange::ToTrash }, now_secs);
-            }
-            state.marked.clear();
+            super::deleting::clips(state, state.marked.ids.clone(), now_secs);
         } else if selecting && ui.input(|i| i.key_pressed(Key::F) && !i.modifiers.any()) {
             // F: favourite the selection (or unfavourite if all already are).
             let ids = state.marked.ids.clone();

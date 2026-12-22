@@ -1,9 +1,13 @@
 //! Font setup shared by every window: Segoe UI (regular + semibold),
 //! Segoe UI Symbol as a fallback, and Phosphor Fill icons.
 
-use egui::{FontData, FontDefinitions, FontFamily};
+use egui::{FontData, FontDefinitions, FontFamily, FontTweak};
 
 use super::theme::SEMIBOLD;
+
+/// How much, as a share of the size, so that text beside an icon or in a button
+/// is in the middle.
+const RAISED: f32 = 0.064;
 
 const REGULAR: &str = "segoe_ui";
 const SEMIBOLD_DATA: &str = "segoe_ui_semibold";
@@ -67,9 +71,11 @@ fn load_system_font(fonts: &mut FontDefinitions, key: &str, file: &str) -> bool 
         Ok(mut bytes) => {
             // Bold letters fill more of their space.
             loosen(&mut bytes, if key == SEMIBOLD_DATA { 0.022 } else { 0.010 });
+            // In Segoe UI the capitals lie a little below the middle of a line.
+            let tweak = FontTweak { y_offset_factor: -RAISED, ..FontTweak::default() };
             fonts
                 .font_data
-                .insert(key.to_owned(), FontData::from_owned(bytes));
+                .insert(key.to_owned(), FontData::from_owned(bytes).tweak(tweak));
             true
         }
         Err(_) => false,

@@ -121,6 +121,7 @@ fn draw_on_top(ctx: &egui::Context, state: &mut RewarpUiState, now: f64, setup: 
     if !setup && state.clean.whats_new.is_none() {
         clean::send_logs::render(ctx, state, now);
     }
+    clean::deleting::render(ctx, state, now);
     modals::render_close_notice(ctx, state, now);
     editor::render_close_question(ctx, state);
     let blocked = Layers::of(state).block_shell(state);

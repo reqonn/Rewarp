@@ -1,6 +1,5 @@
 //! Closing, deleting and going to another clip.
 
-use rewarp::ipc::ClipChange;
 use super::*;
 
 /// What was chosen in the window view. It happens after the frame is drawn, so
@@ -75,13 +74,21 @@ fn open_keeping_fullscreen(ctx: &egui::Context, state: &mut RewarpUiState, clip:
     ctx.request_repaint();
 }
 
-/// Deletes at once (the message offers Undo) and goes on with a neighbour.
+/// Deletes at once (the message offers Undo) and goes on with a neighbour. A
+/// favorite only after a question.
 pub(super) fn delete_clip(state: &mut RewarpUiState, f: &ViewerFrame) {
-    state.dispatch_ipc(Request::Clip { id: f.clip.id, change: ClipChange::ToTrash }, f.now_secs);
-    let after = [f.next_clip_id, f.prev_clip_id].into_iter().flatten().find_map(|id| state.any_clip(id).cloned());
+    let after: Vec<i64> = [f.next_clip_id, f.prev_clip_id].into_iter().flatten().collect();
+    if crate::ui::clean::deleting::viewed(state, f.clip.id, after.clone(), f.now_secs) {
+        go_on_after(f.ctx, state, after, f.now_secs);
+    }
+}
+
+/// The open clip was deleted: shows the first of these that is there.
+pub(in crate::ui) fn go_on_after(ctx: &egui::Context, state: &mut RewarpUiState, after: Vec<i64>, now_secs: f64) {
+    let after = after.into_iter().find_map(|id| state.any_clip(id).cloned());
     state.viewer.swap = None;
     match after {
-        Some(clip) => open_keeping_fullscreen(f.ctx, state, &clip, f.now_secs),
+        Some(clip) => open_keeping_fullscreen(ctx, state, &clip, now_secs),
         None => state.close_clip_modal(),
     }
 }

@@ -31,7 +31,7 @@ mod timeline;
 mod tools;
 mod top;
 
-pub(crate) use drafts::{list as projects, remove as remove_project, Listed};
+pub(crate) use drafts::{deleted as deleted_projects, discard as discard_project, list as projects, remove as remove_project, Listed};
 pub(crate) use library::{Chosen, Picked, Picker};
 pub(in crate::ui) use library::picture;
 pub(crate) use save::SaveJob;

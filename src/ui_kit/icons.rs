@@ -186,11 +186,22 @@ fn paint_trim(p: &egui::Painter, center: Pos2, size: f32, start: bool, color: Co
     all
 }
 
+/// A glyph with the middle of its shape at `center`. By the line of its font it
+/// would lie higher or lower, each icon by a different bit.
+fn paint_glyph(painter: &egui::Painter, center: Pos2, glyph: &str, font: FontId, color: Color32) -> Rect {
+    let galley = painter.layout_no_wrap(glyph.to_owned(), font, color);
+    let place = Rect::from_center_size(center, galley.size());
+    let shape = galley.mesh_bounds;
+    let by = if shape.is_positive() { center - shape.center().to_vec2() } else { place.min };
+    painter.galley(by, galley, color);
+    place
+}
+
 /// Paints an icon centred on `center`. Returns the painted rect.
 pub fn paint(painter: &egui::Painter, center: Pos2, icon: &str, size: f32, color: Color32) -> Rect {
     if let Some(line) = icon.strip_prefix("line:") {
         let font = FontId::new(size, FontFamily::Name(BOLD_FAMILY.into()));
-        return painter.text(center, egui::Align2::CENTER_CENTER, line, font, color);
+        return paint_glyph(painter, center, line, font, color);
     }
     if icon == FULLSCREEN || icon == FULLSCREEN_EXIT {
         return paint_brackets(painter, center, size, icon == FULLSCREEN, color);
@@ -205,11 +216,5 @@ pub fn paint(painter: &egui::Painter, center: Pos2, icon: &str, size: f32, color
         }
         return rect;
     }
-    painter.text(
-        center,
-        egui::Align2::CENTER_CENTER,
-        icon,
-        font(icon, size),
-        color,
-    )
+    paint_glyph(painter, center, icon, font(icon, size), color)
 }

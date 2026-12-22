@@ -111,3 +111,29 @@ fn comma_and_period_step_one_frame_inside_the_trim() {
     v.key(Key::Comma);
     assert_eq!(v.state.player.pos_secs, 5.0);
 }
+
+#[test]
+fn a_favorite_is_only_deleted_after_the_tick() {
+    let gone = |v: &mut Viewer| v.state.sent().into_iter().filter(|r| matches!(r, Request::Clip { change: ClipChange::ToTrash, .. })).count();
+    let mut v = Viewer::new();
+    v.state.snapshot.library.clips.iter_mut().for_each(|c| c.favorite = c.id == 2);
+    v.key(Key::Delete);
+    assert!(v.state.clean.deleting.is_some() && gone(&mut v) == 0, "asked first");
+    assert_eq!(v.open_id(), Some(2));
+    v.click(v.find("Delete").expect("the button"));
+    assert_eq!(gone(&mut v), 0, "not without the tick");
+    v.click(v.find("Also delete the favorite").expect("the box"));
+    let button = v.find("Delete").expect("the button");
+    v.click(button);
+    assert_eq!(gone(&mut v), 1);
+    assert!(v.state.clean.deleting.is_none() && v.open_id() != Some(2));
+    // Several at once: without the tick only the others go.
+    let mut v = Viewer::new();
+    v.state.snapshot.library.clips.iter_mut().for_each(|c| c.favorite = c.id == 3);
+    crate::ui::clean::deleting::clips(&mut v.state, vec![1, 3], 0.0);
+    v.frame(vec![]);
+    v.frame(vec![]);
+    assert_eq!(gone(&mut v), 0);
+    v.click(v.find("Delete").expect("the button"));
+    assert_eq!(gone(&mut v), 1);
+}

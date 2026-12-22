@@ -207,3 +207,32 @@ pub(in crate::ui) fn breadcrumbs(ui: &mut Ui, state: &mut RewarpUiState, path: &
         }
     });
 }
+
+/// Lets one kind of thing be shown alone, so that nobody has to scroll past all
+/// clips to the screenshots. Only where there is more than one kind. `counts`:
+/// how many there are of each.
+pub(in crate::ui) fn sections(ui: &mut Ui, state: &mut RewarpUiState, counts: &[(Section, usize)]) -> Section {
+    let there: Vec<_> = counts.iter().filter(|c| c.1 > 0).collect();
+    if there.len() < 2 {
+        return Section::All;
+    }
+    let name = |section: Section| match section {
+        Section::All => "All",
+        Section::Folders => "Folders",
+        Section::Clips => "Clips",
+        Section::Screenshots => "Screenshots",
+        Section::Projects => "Projects",
+    };
+    let mut words = vec![(Section::All, tr_ui("All").to_owned())];
+    words.extend(there.iter().map(|(section, n)| (*section, format!("{}  {n}", tr_ui(name(*section))))));
+    let shown = if words.iter().any(|w| w.0 == state.clean.section) { state.clean.section } else { Section::All };
+    let wide = words.iter().map(|w| ui.painter().layout_no_wrap(w.1.clone(), text::label(), color::TEXT).size().x + space::LG * 2.0).fold(72.0_f32, f32::max);
+    let options: Vec<(Section, &str)> = words.iter().map(|w| (w.0, w.1.as_str())).collect();
+    let (r, _) = ui.allocate_exact_size(Vec2::new(wide * options.len() as f32 + 4.0, 36.0), Sense::hover());
+    ui.add_space(space::LG);
+    if let Some(chosen) = widgets::segmented_in(ui, r, "library_sections", &options, shown) {
+        state.clean.section = chosen;
+        return chosen;
+    }
+    shown
+}

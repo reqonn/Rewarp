@@ -24,8 +24,8 @@ pub(in crate::ui::clean) fn before(ui: &Ui, state: &mut RewarpUiState, now: f64)
     page.look_for(page.only.clone(), query);
 }
 
-/// The pictures, below the clips. True when one was clicked.
-pub(in crate::ui::clean) fn section(ui: &mut Ui, state: &mut RewarpUiState) -> bool {
+/// The pictures, `below` the clips or alone. True when one was clicked.
+pub(in crate::ui::clean) fn section(ui: &mut Ui, state: &mut RewarpUiState, below: bool) -> bool {
     let shots = state.clean.screenshots.shown();
     if shots.is_empty() {
         return false;
@@ -34,8 +34,10 @@ pub(in crate::ui::clean) fn section(ui: &mut Ui, state: &mut RewarpUiState) -> b
     if !page.picked.is_empty() && page.large.is_none() && page.menu.is_none() && !ui.ctx().wants_keyboard_input() {
         picked::keys(ui, page, &shots);
     }
-    ui.label(RichText::new(tr_ui("Screenshots")).font(text::title()).color(color::TEXT));
-    ui.add_space(space::MD);
+    if below {
+        ui.label(RichText::new(tr_ui("Screenshots")).font(text::title()).color(color::TEXT));
+        ui.add_space(space::MD);
+    }
     let hit = grid(ui, state, &shots);
     if hit {
         // Clips or screenshots are chosen, not both.

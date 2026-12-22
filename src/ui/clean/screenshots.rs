@@ -66,6 +66,8 @@ pub struct Screenshots {
     /// Typed at the top of the window, in small letters.
     query: String,
     picked: picked::Picked,
+    /// These were asked to be deleted in this frame.
+    to_delete: Vec<PathBuf>,
     /// Those in the Trash, for its page, and when they were looked up.
     deleted: Option<Vec<Shot>>,
     looked: f64,
@@ -251,7 +253,14 @@ impl Screenshots {
         self.ask(Job::Favorite(path.to_owned(), on));
     }
 
-    fn delete(&mut self, paths: &[PathBuf]) {
+    pub(super) fn favorites_in(&self, paths: &[PathBuf]) -> usize {
+        self.list.iter().flatten().filter(|s| s.favorite && paths.contains(&s.path)).count()
+    }
+
+    /// `favorites`: also those with a star.
+    pub(super) fn delete(&mut self, paths: &[PathBuf], favorites: bool) {
+        let stays = |path: &PathBuf| !favorites && self.list.iter().flatten().any(|s| s.favorite && s.path == *path);
+        let paths: &[PathBuf] = &paths.iter().filter(|p| !stays(p)).cloned().collect::<Vec<_>>();
         // Only when one is shown large, and then it is that one.
         let shown = self.large.as_ref().and_then(|l| paths.iter().find(|p| **p == l.path));
         if let Some(path) = shown {
@@ -419,6 +428,10 @@ fn finish(ui: &Ui, state: &mut RewarpUiState, hit: bool, now_secs: f64) {
     state.clean.screenshots.tidy();
     menu(&ctx, state);
     large(&ctx, state, now_secs);
+    let gone = std::mem::take(&mut state.clean.screenshots.to_delete);
+    if !gone.is_empty() {
+        super::deleting::screenshots(state, gone, now_secs);
+    }
 }
 
 /// How many beside each other, and how wide.
@@ -565,7 +578,7 @@ fn fulfil(ctx: &egui::Context, state: &mut RewarpUiState, shot: &Shot, wish: Wis
             }
         }
         Wish::Copy => page.ask(Job::Copy(path)),
-        Wish::Delete => page.delete(&[path]),
+        Wish::Delete => page.to_delete = vec![path],
         Wish::Reveal => reveal(path),
         Wish::Favorite => page.star(&path),
         Wish::Name(name) => page.ask(Job::Name(path, name, shot.game.clone())),
@@ -604,7 +617,7 @@ fn large(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
         details: details.into_iter().filter(|d| !d.is_empty()).collect::<Vec<_>>().join("  ·  "),
         size: shot.size,
         around: [-1, 1].map(|n| page.beside(&shot.path, n).is_some()),
-        blocked: false,
+        blocked: state.clean.deleting.is_some(),
         game: shot.game.clone(),
         favorite: shot.favorite,
     };
@@ -647,7 +660,7 @@ mod tests {
         assert_eq!(page.beside(Path::new("0.png"), 1), Some("1.png".into()));
         assert_eq!(page.beside(Path::new("0.png"), -1), None);
         page.open("1.png".into());
-        page.delete(&["1.png".into()]);
+        page.delete(&["1.png".into()], false);
         assert_eq!(page.large.as_ref().unwrap().path, Path::new("2.png"), "the next one takes its place");
         assert_eq!(page.beside(Path::new("0.png"), 1), Some("2.png".into()));
         // Several at once.
@@ -677,6 +690,10 @@ mod tests {
         page.star(Path::new("2.png"));
         assert_eq!(page.shown()[0].path, Path::new("2.png"));
         page.delete_picked();
+        let all = std::mem::take(&mut page.to_delete);
+        page.delete(&all, false);
+        assert_eq!(page.shown().len(), all.len(), "favorites stay");
+        page.delete(&all, true);
         assert!(page.picked.is_empty() && page.shown().is_empty());
     }
 }

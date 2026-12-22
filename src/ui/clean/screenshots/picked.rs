@@ -94,8 +94,7 @@ impl Screenshots {
     }
 
     pub(super) fn delete_picked(&mut self) {
-        let paths = std::mem::take(&mut self.picked).paths;
-        self.delete(&paths);
+        self.to_delete = self.picked.paths.clone();
     }
 }
 

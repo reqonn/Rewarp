@@ -9,6 +9,7 @@ mod clip_audio;
 mod home;
 pub mod hover_play;
 mod library;
+pub(super) mod deleting;
 mod selection;
 pub(in crate::ui) mod projects;
 pub(in crate::ui) mod screenshots;
@@ -45,6 +46,23 @@ pub enum LibraryView {
     Trash,
 }
 
+/// Which of the things on a page with several kinds are shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Section {
+    #[default]
+    All,
+    Folders,
+    Clips,
+    Screenshots,
+    Projects,
+}
+
+impl Section {
+    fn shows(self, kind: Self) -> bool {
+        self == Self::All || self == kind
+    }
+}
+
 /// Everything the Clean interface remembers between frames.
 #[derive(Default)]
 pub struct CleanState {
@@ -53,6 +71,8 @@ pub struct CleanState {
     /// "Send logs", asked for or after a crash.
     pub send_logs: Option<send_logs::SendLogs>,
     pub view: LibraryView,
+    /// On the pages for favorites and the Trash.
+    pub section: Section,
     /// Only show clips of this game (library filter).
     pub game_filter: Option<String>,
     /// Smaller clip cards (the "Style" toggle).
@@ -101,6 +121,8 @@ pub struct CleanState {
     pub drive: Option<std::sync::Arc<std::sync::OnceLock<Option<(u64, u64)>>>>,
     /// "Reset settings" waiting for a yes.
     pub confirm_reset: bool,
+    /// Favorites that are to be deleted, waiting for a yes.
+    pub deleting: Option<deleting::Asking>,
     /// Another order for the clips on the disk, waiting for a yes.
     pub new_layout: Option<rewarp::library::Layout>,
     pub projects: projects::Projects,

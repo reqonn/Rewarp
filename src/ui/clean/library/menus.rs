@@ -229,13 +229,7 @@ pub(in crate::ui) fn render_clip_menu(ctx: &egui::Context, state: &mut RewarpUiS
                     // Lets go of the file first.
                     state.close_clip_modal();
                 }
-                for id in &targets {
-                    if let Some(c) = state.snapshot.library.clips.iter().find(|c| c.id == *id).cloned() {
-                        state.snapshot.library.trash.insert(0, c);
-                    }
-                    state.dispatch_ipc(Request::Clip { id: *id, change: ClipChange::ToTrash }, now_secs);
-                }
-                state.marked.clear();
+                crate::ui::clean::deleting::clips(state, targets.clone(), now_secs);
             }
         }
         state.clean.clip_menu = None;

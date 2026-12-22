@@ -9,7 +9,7 @@ use rewarp::ui_kit::{icons, Button, ConfirmDialog, DialogOutcome};
 
 use super::library::{TILE_H, TILE_W};
 use super::widgets::{self, menu_divider, menu_item, ItemKind};
-use super::{folders, library, screenshots, LibraryView};
+use super::{folders, library, screenshots, LibraryView, Section};
 use crate::state::RewarpUiState;
 use crate::ui::tr_ui;
 
@@ -19,6 +19,7 @@ pub enum Forever {
     Clip(i64),
     Folder(String),
     Screenshot(std::path::PathBuf),
+    Project(String),
 }
 
 pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
@@ -26,6 +27,8 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
     let list = library::visible_clips(state);
     let total = state.snapshot.library.trash.len();
     let pictures = state.clean.screenshots.deleted().len();
+    let keeps = state.snapshot.config.trash_retention_secs();
+    let projects = state.clean.projects.deleted(ui.ctx(), keeps).cloned().unwrap_or_default();
     let now_unix = rewarp::win_ffi::unix_now_secs();
     let trashed_folders: Vec<rewarp::config::TrashedFolder> = state
         .snapshot
@@ -47,15 +50,23 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = space::SM;
-            if (total + pictures > 0 || !trashed_folders.is_empty()) && ui.add(Button::danger(tr_ui("Empty trash"))).clicked() {
+            if (total + pictures + projects.len() > 0 || !trashed_folders.is_empty()) && ui.add(Button::danger(tr_ui("Empty trash"))).clicked() {
                 state.clean.confirm_empty_trash = true;
             }
             trash_days_control(ui, state, now_secs);
+            if !state.snapshot.library.trash.is_empty() {
+                library::game_filter_button(ui, state);
+            }
         });
     }));
     ui.add_space(space::LG);
-    widgets::page_scroll(ui, "clean_trash_scroll", |ui| {
-            if !trashed_folders.is_empty() {
+    let section = library::sections(ui, state, &[(Section::Folders, trashed_folders.len()), (Section::Clips, list.len()), (Section::Screenshots, pictures), (Section::Projects, projects.len())]);
+    let some_projects = !projects.is_empty() && section.shows(Section::Projects);
+    let some_folders = !trashed_folders.is_empty() && section.shows(Section::Folders);
+    let some_clips = !list.is_empty() && section.shows(Section::Clips);
+    let some_pictures = pictures > 0 && section.shows(Section::Screenshots);
+    widgets::page_scroll(ui, ("clean_trash_scroll", section), |ui| {
+            if some_folders {
                 ui.label(RichText::new(tr_ui("Folders")).font(text::title()).color(color::TEXT));
                 ui.add_space(space::MD);
                 ui.horizontal_wrapped(|ui| {
@@ -65,41 +76,49 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
                     }
                 });
                 ui.add_space(space::XL);
-                if !list.is_empty() {
+                if some_clips {
                     ui.label(RichText::new(tr_ui("Clips")).font(text::title()).color(color::TEXT));
                     ui.add_space(space::MD);
                 }
             }
-            if pictures > 0 && trashed_folders.is_empty() && !list.is_empty() {
+            if some_pictures && !some_folders && some_clips {
                 ui.label(RichText::new(tr_ui("Clips")).font(text::title()).color(color::TEXT));
                 ui.add_space(space::MD);
             }
-            if list.is_empty() && (pictures > 0 || !trashed_folders.is_empty()) {
-                // No clips; the rest is shown.
-            } else if list.is_empty() {
+            if some_clips {
+                library::clip_grid(ui, state, &list, library::Source::Trash, None, now_secs);
+            } else if !some_pictures && !some_folders && !some_projects {
                 ui.add_space(80.0);
                 ui.vertical_centered(|ui| {
                     icons::paint(ui.painter(), ui.cursor().center_top() + Vec2::new(0.0, 20.0), icons::TRASH, 36.0, color::TEXT_DIM);
                     ui.add_space(50.0);
                     ui.label(RichText::new(tr_ui("Trash is empty")).font(text::title()).color(color::TEXT));
                 });
-            } else {
-                library::clip_grid(ui, state, &list, library::Source::Trash, None, now_secs);
             }
-            if pictures > 0 {
-                if !list.is_empty() {
+            if some_pictures {
+                if some_clips {
                     ui.add_space(space::XL);
                 }
-                ui.label(RichText::new(tr_ui("Screenshots")).font(text::title()).color(color::TEXT));
-                ui.add_space(space::MD);
+                if section == Section::All {
+                    ui.label(RichText::new(tr_ui("Screenshots")).font(text::title()).color(color::TEXT));
+                    ui.add_space(space::MD);
+                }
                 screenshots::deleted::tiles(ui, state);
+            }
+            if some_projects {
+                if section == Section::All {
+                    ui.add_space(space::MD);
+                    ui.label(RichText::new(tr_ui("Projects")).font(text::title()).color(color::TEXT));
+                    ui.add_space(space::MD);
+                }
+                super::projects::deleted_tiles(ui, state, &projects);
             }
         });
 
     folder_menu(ui.ctx(), state, now_secs);
 
     if state.clean.confirm_empty_trash {
-        let msg = if pictures > 0 {
+        let msg = if pictures + projects.len() > 0 {
             tr_ui("Everything in it will be deleted from your PC. This can't be undone.").to_owned()
         } else if total == 0 {
             tr_ui("The folders in the Trash will be removed for good. Their clips stay in your library.").to_owned()
@@ -117,6 +136,9 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
                 let pictures = state.clean.screenshots.deleted().iter().map(screenshots::Shot::place).collect::<Vec<_>>();
                 if !pictures.is_empty() {
                     state.clean.screenshots.delete_forever(pictures);
+                }
+                for p in &projects {
+                    state.clean.projects.take_deleted(&p.id, false);
                 }
                 if !state.snapshot.config.library.trashed.is_empty() {
                     state.snapshot.config.library.trashed.clear();
@@ -286,6 +308,7 @@ pub(super) fn confirm(ctx: &egui::Context, state: &mut RewarpUiState, now_secs: 
     let (title, text) = match &what {
         Forever::Screenshot(_) => ("Delete this screenshot forever?", "It is removed from your PC. This can't be undone."),
         Forever::Clip(_) => ("Delete this clip forever?", "It is removed from your PC. This can't be undone."),
+        Forever::Project(_) => ("Delete this project forever?", "Your clips are not touched."),
         Forever::Folder(name) if with_clips(name) => ("Delete this folder forever?", "Its clips stay in the Trash."),
         Forever::Folder(_) => ("Delete this folder forever?", "Its clips stay in your library."),
     };
@@ -302,6 +325,7 @@ pub(super) fn confirm(ctx: &egui::Context, state: &mut RewarpUiState, now_secs: 
     }
     match what {
         Forever::Screenshot(path) => state.clean.screenshots.delete_forever(vec![path]),
+        Forever::Project(id) => state.clean.projects.take_deleted(&id, false),
         Forever::Folder(name) => folders::delete_forever(state, &name, now_secs),
         Forever::Clip(id) => {
             let next = neighbour(state, id);

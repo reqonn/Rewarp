@@ -92,6 +92,7 @@ pub(in crate::ui) fn render_clip_modal(ctx: &egui::Context, state: &mut RewarpUi
         modal_blocked: state.viewer.ask_discard
             || state.viewer.trim.ask_replace.is_some()
             || state.clean.forever.is_some()
+            || state.clean.deleting.is_some()
             || state.frame.close_notice
             || crate::ui::editor::asks_to_close(ctx),
         scrub_id: Id::new(("trim_scrub_drag", id)),

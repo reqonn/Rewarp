@@ -16,6 +16,7 @@ pub struct Layers {
     pub close_notice: bool,
     pub news: bool,
     pub logs: bool,
+    pub deleting: bool,
 }
 
 impl Layers {
@@ -30,6 +31,7 @@ impl Layers {
             close_notice: state.frame.close_notice,
             news: state.clean.whats_new.is_some(),
             logs: state.clean.send_logs.is_some(),
+            deleting: state.clean.deleting.is_some(),
         }
     }
 
@@ -52,6 +54,7 @@ impl Layers {
             || self.close_notice
             || self.news
             || self.logs
+            || self.deleting
     }
 }
 

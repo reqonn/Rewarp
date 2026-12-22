@@ -103,7 +103,19 @@ pub(crate) struct Listed {
 
 /// All projects, the last changed first. Reads files: not for the UI thread.
 pub(crate) fn list() -> Vec<Listed> {
-    let mut v: Vec<Listed> = std::fs::read_dir(dir())
+    list_in(&dir())
+}
+
+/// Deleted ones, the last first. Those that were there for `secs` go for good.
+pub(crate) fn deleted(secs: i64) -> Vec<Listed> {
+    let now = rewarp::win_ffi::unix_now_secs();
+    let (old, here): (Vec<Listed>, Vec<Listed>) = list_in(&trash()).into_iter().partition(|p| now - p.changed_unix >= secs);
+    old.iter().for_each(|p| remove(&p.id));
+    here
+}
+
+fn list_in(dir: &std::path::Path) -> Vec<Listed> {
+    let mut v: Vec<Listed> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
@@ -129,8 +141,25 @@ pub(crate) fn list() -> Vec<Listed> {
     v
 }
 
+fn trash() -> PathBuf {
+    dir().join("deleted")
+}
+
+/// Into the Trash, or back out of it. Its pictures stay where they are.
+pub(crate) fn discard(id: &str, out: bool) {
+    let (here, gone) = (file(id), trash().join(format!("{id}.json")));
+    let (from, to) = if out { (gone, here) } else { (here, gone) };
+    let moved = std::fs::create_dir_all(trash()).and_then(|()| std::fs::rename(&from, &to));
+    // From now on its days in the Trash count.
+    let moved = moved.and_then(|()| std::fs::File::options().write(true).open(&to)?.set_modified(std::time::SystemTime::now()));
+    if let Err(e) = moved {
+        rewarp::log::warn("editor", &format!("project not moved: {e}"));
+    }
+}
+
+/// A deleted one, for good.
 pub(crate) fn remove(id: &str) {
-    let _ = std::fs::remove_file(file(id));
+    let _ = std::fs::remove_file(trash().join(format!("{id}.json")));
     if !id.is_empty() {
         let _ = std::fs::remove_dir_all(pictures(id));
     }

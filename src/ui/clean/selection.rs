@@ -53,13 +53,7 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now_
             .on_hover_text(tr_ui("Moves to the Trash. Shortcut: Delete"))
             .clicked()
         {
-            for id in state.marked.ids.clone() {
-                if let Some(c) = state.snapshot.library.clips.iter().find(|c| c.id == id).cloned() {
-                    state.snapshot.library.trash.insert(0, c);
-                }
-                state.dispatch_ipc(Request::Clip { id, change: ClipChange::ToTrash }, now_secs);
-            }
-            state.marked.clear();
+            super::deleting::clips(state, state.marked.ids.clone(), now_secs);
         }
         row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if rewarp::ui_kit::close_button(ui, 32.0).on_hover_text(tr_ui("Clear selection (Esc)")).clicked() {
