@@ -759,7 +759,6 @@ pub(super) static TEXTS: &[(&str, &str, &str)] = &[
     ("Quadra kill", "Vierfachkill", "Τετραπλή εξόντωση"),
     ("Penta kill", "Pentakill", "Πενταπλή εξόντωση"),
     ("Ace", "Ace", "Ace"),
-    ("Drag an area or click a window", "Bereich ziehen oder Fenster anklicken", "Σύρετε μια περιοχή ή πατήστε ένα παράθυρο"),
     ("Could not be deleted", "Konnte nicht gelöscht werden", "Δεν ήταν δυνατή η διαγραφή"),
     ("Show in folder", "Im Ordner zeigen", "Εμφάνιση στον φάκελο"),
     ("picture", "Bild", "εικόνα"),
@@ -774,4 +773,7 @@ pub(super) static TEXTS: &[(&str, &str, &str)] = &[
     ("Minimal", "Minimal", "Ελάχιστο"),
     ("Preview in the corner", "Vorschau in der Ecke", "Προεπισκόπηση στη γωνία"),
     ("Shows what you took. Never appears in a game.", "Zeigt deinen Screenshot. Erscheint nie im Spiel.", "Δείχνει το στιγμιότυπο. Δεν εμφανίζεται ποτέ σε παιχνίδι."),
+    ("Photo", "Foto", "Φωτογραφία"),
+    ("Area", "Bereich", "Περιοχή"),
+    ("Window", "Fenster", "Παράθυρο"),
 ];

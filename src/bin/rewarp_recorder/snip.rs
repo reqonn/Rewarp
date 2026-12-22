@@ -3,17 +3,18 @@
 //! corner says so. In a game the key takes the picture at once, because a
 //! window on top would interrupt it.
 
+mod bar;
 mod card;
 mod choice;
+mod filming;
 mod overlay;
 
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 use rewarp::audio::{play, Chime};
-use rewarp::i18n::tr;
 use rewarp::screenshot::{
     capture_area, local_time_now, save_png, screenshot_file_name, unique_screenshot_path, RawFrame,
 };
@@ -34,7 +35,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WS_EX_TRANSPARENT,
 };
 
-use super::core::{hold, Core, DESKTOP};
+use super::core::{hold, Core, ScreenArea, DESKTOP};
 use super::lifecycle::{catching, Claim};
 use super::screenshot::take_screenshot;
 
@@ -50,17 +51,32 @@ pub(super) fn screenshot_key(core: &Core) {
     let shared = core.clone();
     let spawned = thread::Builder::new().name("snip".into()).spawn(move || {
         let made = catching(|| snip(&shared));
-        // The next one can start while the card is shown.
+        // The next one can start while the card or the timer is shown.
         drop(claim);
+        let made = made.and_then(|made| match made {
+            Some(Made::Shot(card, room)) => {
+                card::show(card, room);
+                Ok(())
+            }
+            Some(Made::Film { area, frame, room, scale }) => {
+                catching(|| filming::run(&shared, area, frame, room, scale)).map_err(|e| format!("Recording: {e}"))
+            }
+            None => Ok(()),
+        });
         match made {
-            Ok(Some((card, room))) => card::show(card, room),
-            Ok(None) => {}
+            Ok(()) => {}
             Err(e) => hold(&shared).push_event(format!("Screenshot failed: {e}")),
         }
     });
     if let Err(e) = spawned {
         hold(core).push_event(format!("Screenshot failed: {e}"));
     }
+}
+
+/// What came of it, and the screen it was on.
+enum Made {
+    Shot(card::Card, RECT),
+    Film { area: ScreenArea, frame: RECT, room: RECT, scale: f32 },
 }
 
 /// Whether the game is what the user is looking at.
@@ -72,7 +88,7 @@ fn in_game(core: &Core) -> bool {
     game == Some(front) || state.is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN)
 }
 
-fn snip(core: &Core) -> Result<Option<(card::Card, RECT)>, String> {
+fn snip(core: &Core) -> Result<Option<Made>, String> {
     card::close();
     let (lang, look, dir) = {
         let c = hold(core);
@@ -86,10 +102,17 @@ fn snip(core: &Core) -> Result<Option<(card::Card, RECT)>, String> {
     let from_all = |r: &RECT| RECT { left: r.left - all.left, top: r.top - all.top, right: r.right - all.left, bottom: r.bottom - all.top };
     let windows: Vec<RECT> = windows_in_front().iter().map(from_all).collect();
     let screens = screens().iter().map(from_all).collect();
-    let choice = choice::Choice::new(from_all(&all), &windows, screens, POINT { x: at.x - all.left, y: at.y - all.top });
-    let words = ["Drag an area or click a window", "Whole screen", "Cancel"].map(|w| tr(lang, w).to_owned());
-    let overlay = overlay::Overlay::new(&frozen, choice, words, scale_at(at).0)?;
-    let Some(area) = overlay::ask(overlay, POINT { x: all.left, y: all.top })? else { return Ok(None) };
+    let mut choice = choice::Choice::new(from_all(&all), &windows, screens, POINT { x: at.x - all.left, y: at.y - all.top });
+    if WINDOWS_LAST.load(Ordering::Relaxed) {
+        choice.set_shape(choice::Shape::Window);
+    }
+    let overlay = overlay::Overlay::new(&frozen, choice, lang, scale_at(at).0)?;
+    let Some(taken) = overlay::ask(overlay, POINT { x: all.left, y: all.top })? else { return Ok(None) };
+    WINDOWS_LAST.store(taken.shape == choice::Shape::Window, Ordering::Relaxed);
+    let area = taken.area;
+    if taken.video {
+        return film(area, all).map(Some);
+    }
 
     let picture = cut(&frozen, area);
     drop(frozen);
@@ -104,7 +127,33 @@ fn snip(core: &Core) -> Result<Option<(card::Card, RECT)>, String> {
     }
     play(Chime::Screenshot);
     let (scale, room) = scale_at(POINT { x: area.right - 1 + all.left, y: area.bottom - 1 + all.top });
-    Ok(card::Card::new(look, picture, path, copied, lang, scale)?.map(|card| (card, room)))
+    Ok(card::Card::new(look, picture, path, copied, lang, scale)?.map(|card| Made::Shot(card, room)))
+}
+
+/// Windows were marked the last time, not areas.
+static WINDOWS_LAST: AtomicBool = AtomicBool::new(false);
+
+/// `area` as the capture wants it: on one screen, with even sides.
+fn film(area: RECT, all: RECT) -> Result<Made, String> {
+    let marked = RECT { left: area.left + all.left, top: area.top + all.top, right: area.right + all.left, bottom: area.bottom + all.top };
+    let middle = POINT { x: (marked.left + marked.right) / 2, y: (marked.top + marked.bottom) / 2 };
+    // SAFETY: only asks; there is always a nearest screen.
+    let screen = unsafe { MonitorFromPoint(middle, MONITOR_DEFAULTTONEAREST) };
+    let known = rewarp::win_ffi::monitors().into_iter().find(|m| m.handle == screen.0 as isize);
+    let place = rewarp::win_ffi::monitor_rect(screen);
+    let (Some(known), Some(place)) = (known, place) else { return Err("the screen is gone".into()) };
+    let frame = on_screen(marked, place).ok_or("this area is too small")?;
+    let rect = [frame.left - place.left, frame.top - place.top, frame.right - place.left, frame.bottom - place.top];
+    let (scale, room) = scale_at(middle);
+    Ok(Made::Film { area: ScreenArea { screen: known.name, rect: rect.map(|n| n as u32) }, frame, room, scale })
+}
+
+/// The part of `area` on `screen`, with even sides. `None` for next to nothing.
+fn on_screen(area: RECT, screen: RECT) -> Option<RECT> {
+    let mut part = choice::overlap(area, screen)?;
+    part.right -= (part.right - part.left) % 2;
+    part.bottom -= (part.bottom - part.top) % 2;
+    (part.right - part.left >= 16 && part.bottom - part.top >= 16).then_some(part)
 }
 
 /// Takes away an order to quit that an earlier window of this thread left
@@ -207,6 +256,14 @@ mod tests {
     use rewarp::config::{AppLanguage, ScreenshotCard};
 
     #[test]
+    fn films_have_even_sides_and_stay_on_their_screen() {
+        let screen = RECT { left: -1920, top: 0, right: 0, bottom: 1080 };
+        let area = RECT { left: -101, top: 1000, right: 300, bottom: 1200 };
+        assert_eq!(on_screen(area, screen), Some(RECT { left: -101, top: 1000, right: -1, bottom: 1080 }));
+        assert_eq!(on_screen(RECT { left: -10, ..area }, screen), None);
+    }
+
+    #[test]
     fn the_marked_part_is_cut_out() {
         let bgra: Vec<u8> = (0..4 * 3).flat_map(|n| [n, 0, 0, 0]).collect();
         let frame = RawFrame { width: 4, height: 3, bgra };
@@ -226,15 +283,16 @@ mod tests {
         let (w, h) = image.dimensions();
         let frame = RawFrame { width: w, height: h, bgra: image.into_raw() };
         let whole = RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 };
-        let words = ["Drag an area or click a window", "Whole screen", "Cancel"].map(str::to_owned);
         let window = RECT { left: 200, top: 150, right: 900, bottom: 600 };
         for (name, scale, draw) in [("window", 1.0, false), ("area", 1.0, true), ("large", 1.5, false)] {
             let mut choice = choice::Choice::new(whole, &[window], vec![whole], POINT { x: 500, y: 300 });
-            if draw {
+            if !draw {
+                choice.set_shape(choice::Shape::Window);
+            } else {
                 choice.press(POINT { x: 300, y: 200 });
                 choice.point(POINT { x: 1000, y: 640 });
             }
-            let mut overlay = overlay::Overlay::new(&frame, choice, words.clone(), scale).unwrap();
+            let mut overlay = overlay::Overlay::new(&frame, choice, AppLanguage::English, scale).unwrap();
             let start = std::time::Instant::now();
             overlay.compose(whole);
             println!("{name}: {:?}", start.elapsed());

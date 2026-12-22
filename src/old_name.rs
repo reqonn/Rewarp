@@ -138,6 +138,17 @@ pub fn remove_replaced(dir: &Path) {
     }
 }
 
+/// Whether the open window is the one from before an update: its program file
+/// was put aside and cannot be removed while it runs. The recorder does not
+/// answer it, so it would show nothing new.
+pub fn window_is_outdated(dir: &Path) -> bool {
+    remove_replaced(dir);
+    fs::read_dir(dir).into_iter().flatten().flatten().any(|file| {
+        let name = file.file_name().to_string_lossy().to_ascii_lowercase();
+        name.starts_with("rewarp.exe.") && name.ends_with(REPLACED)
+    })
+}
+
 fn remove_downloads(dir: &Path) {
     for file in fs::read_dir(dir).into_iter().flatten().flatten() {
         if file.file_name().to_string_lossy().starts_with("Rewind-Setup-") {

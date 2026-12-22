@@ -70,7 +70,7 @@ impl DaemonCore {
         RecordingState { on, secs, countdown, target: self.recording_target.clone() }
     }
 
-    fn recording_secs(&self) -> u64 {
+    pub(in super::super) fn recording_secs(&self) -> u64 {
         let started = self.recording_started_at_secs.load(Ordering::Relaxed);
         (unix_now_secs().max(0) as u64).saturating_sub(started)
     }

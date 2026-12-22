@@ -124,6 +124,9 @@ fn main() {
         rewarp::log::warn("daemon", UNELEVATED);
     }
     crash::restart_after_crash();
+    if !scripted {
+        window::close_outdated();
+    }
 
     let core = Arc::new(Mutex::new(DaemonCore::new()));
     let stop = Arc::new(AtomicBool::new(false));

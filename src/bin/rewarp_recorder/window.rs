@@ -57,6 +57,16 @@ pub(super) fn have_it_scanned() {
     }
 }
 
+/// After an update the old window may still be open. It can only be closed from
+/// here: with admin rights it does not listen to Setup.
+pub(super) fn close_outdated() {
+    let dir = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_path_buf()));
+    if dir.is_some_and(|dir| rewarp::old_name::window_is_outdated(&dir)) && rewarp::win_ffi::is_rewarp_ui_open() {
+        rewarp::log::info("daemon", "closing the window from before the update");
+        rewarp::win_ffi::quit_window();
+    }
+}
+
 /// The whole app ends: the window closes too, also one that only waits.
 pub(super) fn quit() {
     if rewarp::win_ffi::is_rewarp_ui_open() {

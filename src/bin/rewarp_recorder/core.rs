@@ -83,6 +83,15 @@ pub(super) enum Phase {
     Starting,
 }
 
+/// A part of a screen to record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ScreenArea {
+    /// Windows' name for the screen.
+    pub(super) screen: String,
+    /// Left, top, right and bottom on it, in pixels.
+    pub(super) rect: [u32; 4],
+}
+
 /// A moment worth finding again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Bookmark {
@@ -136,6 +145,12 @@ pub(super) struct DaemonCore {
     pub(super) recording_target: Option<String>,
     /// Desktop was chosen only because there was nothing else to record.
     pub(super) desktop_for_recording: bool,
+    /// Only this part of the desktop is captured.
+    pub(super) area: Option<ScreenArea>,
+    /// The part the capture was last opened for.
+    pub(super) area_captured: Option<ScreenArea>,
+    /// What was chosen to record before the area.
+    before_area: Option<Option<String>>,
     pub(super) bookmarks: VecDeque<Bookmark>,
 
     events: VecDeque<Event>,
@@ -211,6 +226,9 @@ impl DaemonCore {
             recording_started_at_secs,
             recording_target: None,
             desktop_for_recording: false,
+            area: None,
+            area_captured: None,
+            before_area: None,
             bookmarks: VecDeque::new(),
             events: VecDeque::new(),
             audio_outputs: Vec::new(),
@@ -322,6 +340,38 @@ impl DaemonCore {
 
     // Recording
 
+    /// Captures only a part of the desktop from now on.
+    pub(super) fn begin_area(&mut self, area: ScreenArea) -> Result<(), String> {
+        if self.shutting_down {
+            return Err("The recorder is closing".into());
+        }
+        if self.recording_wanted() || self.area.is_some() {
+            return Err("Something is being recorded already".into());
+        }
+        self.before_area = Some(self.manual_source.replace(DESKTOP.to_owned()));
+        // A game that starts meanwhile does not take over.
+        self.desktop_for_recording = true;
+        self.area = Some(area);
+        self.area_captured = None;
+        Ok(())
+    }
+
+    pub(super) fn area_is_captured(&self) -> bool {
+        self.area.is_some() && self.area == self.area_captured
+    }
+
+    /// Back to what was recorded before the area.
+    pub(super) fn end_area(&mut self) {
+        if self.area.take().is_none() {
+            return;
+        }
+        self.area_captured = None;
+        self.desktop_for_recording = false;
+        if let Some(before) = self.before_area.take() {
+            self.manual_source = before;
+        }
+    }
+
     pub(super) fn is_recording(&self) -> bool {
         self.recording_active.load(Ordering::Acquire)
     }
@@ -422,6 +472,26 @@ mod tests {
     use super::super::testing::{game, TestCore};
     use super::*;
     use rewarp::config::{GameProfile, Resolution};
+
+    #[test]
+    fn an_area_is_recorded_and_then_what_was_before() {
+        let core = TestCore::new();
+        let mut c = core.hold();
+        c.track_game(&game(1, "Quake"));
+        let area = ScreenArea { screen: "A".into(), rect: [0, 0, 64, 64] };
+        c.begin_area(area.clone()).unwrap();
+        assert!(c.records_desktop() && !c.area_is_captured());
+        assert!(c.begin_area(area.clone()).is_err(), "one at a time");
+        c.area_captured = Some(area);
+        assert!(c.area_is_captured());
+        c.end_area();
+        assert_eq!(c.recorded_game(), Some("Quake"));
+        assert!(!c.desktop_for_recording);
+        // Nothing to go back from.
+        c.manual_source = Some(DESKTOP.into());
+        c.end_area();
+        assert!(c.records_desktop());
+    }
 
     #[test]
     fn desktop_hides_the_game() {

@@ -5,8 +5,16 @@ use windows::Win32::Foundation::{POINT, RECT};
 /// Less than this is a click with a shaky hand.
 const DRAWN: i32 = 5;
 
+/// What can be marked with the mouse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Shape {
+    Area,
+    Window,
+}
+
 /// All numbers are pixels from the top left of the frozen picture.
 pub(super) struct Choice {
+    shape: Shape,
     whole: RECT,
     /// Windows from front to back, then the screens.
     windows: Vec<RECT>,
@@ -19,7 +27,17 @@ pub(super) struct Choice {
 impl Choice {
     pub(super) fn new(whole: RECT, windows: &[RECT], screens: Vec<RECT>, pointer: POINT) -> Self {
         let windows = windows.iter().chain(&screens).filter_map(|w| overlap(*w, whole)).collect();
-        Self { whole, windows, screens, pointer, pressed: None, drawing: false }
+        Self { shape: Shape::Area, whole, windows, screens, pointer, pressed: None, drawing: false }
+    }
+
+    pub(super) fn shape(&self) -> Shape {
+        self.shape
+    }
+
+    pub(super) fn set_shape(&mut self, shape: Shape) {
+        self.shape = shape;
+        self.pressed = None;
+        self.drawing = false;
     }
 
     pub(super) fn press(&mut self, at: POINT) {
@@ -31,7 +49,7 @@ impl Choice {
     pub(super) fn point(&mut self, at: POINT) {
         self.pointer = at;
         if let Some(from) = self.pressed {
-            self.drawing |= (at.x - from.x).abs() >= DRAWN || (at.y - from.y).abs() >= DRAWN;
+            self.drawing |= self.shape == Shape::Area && ((at.x - from.x).abs() >= DRAWN || (at.y - from.y).abs() >= DRAWN);
         }
     }
 
@@ -60,6 +78,9 @@ impl Choice {
                 bottom: from.y.max(to.y) + 1,
             };
             return overlap(drawn, self.whole);
+        }
+        if self.shape == Shape::Area {
+            return None;
         }
         self.windows.iter().copied().find(|w| holds(w, self.pointer))
     }
@@ -113,6 +134,8 @@ mod tests {
     #[test]
     fn a_click_takes_the_window_in_front_or_the_screen() {
         let mut c = choice();
+        assert_eq!(c.marked(), None, "nothing before something is drawn");
+        c.set_shape(Shape::Window);
         // Only what can be seen of a window counts.
         for (point, want) in [(at(40, 40), rect(0, 10, 50, 60)), (at(80, 80), BACK), (at(95, 5), LEFT), (at(200, 50), RIGHT)] {
             c.point(point);
@@ -147,6 +170,13 @@ mod tests {
         c.press(at(10, 10));
         c.point(at(40, 40));
         assert_eq!(c.release(at(11, 11)), Some(rect(10, 10, 12, 12)));
+    }
+
+    #[test]
+    fn a_click_draws_no_area() {
+        let mut c = choice();
+        c.press(at(40, 40));
+        assert_eq!(c.release(at(41, 41)), None);
     }
 
     #[test]

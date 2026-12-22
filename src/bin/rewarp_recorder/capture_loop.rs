@@ -52,6 +52,8 @@ pub(super) struct Live {
     pub(super) capturing: bool,
     /// The game's window; `None` for the desktop.
     pub(super) window: Option<isize>,
+    /// Only this part of the desktop.
+    area: Option<ScreenArea>,
     taken: Instant,
 }
 
@@ -66,17 +68,23 @@ impl Live {
         };
         let Some(mut g) = guard else { return false };
         let desktop = g.records_desktop();
-        let wanted = g.config.replay.on || g.recording_active.load(Ordering::Relaxed);
+        let area = g.area.clone();
+        let wanted = g.config.replay.on || g.recording_active.load(Ordering::Relaxed) || area.is_some();
         let capturing = wanted && (g.active_game.is_some() || desktop);
         g.capture_active = capturing;
         if capturing && g.last_recorded.as_deref() != g.source_name() {
             g.last_recorded = g.source_name().map(str::to_owned);
         }
+        let mut cfg = g.live_config();
+        if let Some(area) = &area {
+            cfg.video.screen.clone_from(&area.screen);
+        }
         *live = Some(Self {
-            cfg: g.live_config(),
+            cfg,
             hardware: g.hardware.clone(),
             capturing,
             window: g.active_hwnd.filter(|_| !desktop),
+            area,
             taken: Instant::now(),
         });
         true
@@ -95,6 +103,7 @@ struct OpenedFor {
     window: Option<isize>,
     window_is_there: bool,
     monitor: String,
+    area: Option<ScreenArea>,
     /// The handle of the recorded screen. It is a new one after the screen was
     /// unplugged, and the old one then shows a still picture for ever.
     screen: Option<isize>,
@@ -114,6 +123,7 @@ impl OpenedFor {
             window: live.window,
             window_is_there: live.window.is_some_and(is_window_alive),
             monitor: cfg.video.screen.clone(),
+            area: live.area.clone(),
             screen,
             cursor: cfg.video.pointer,
         }
@@ -355,7 +365,12 @@ impl Capture {
     fn open(&mut self, live: &Live, size: Option<(u32, u32)>) {
         // The old one first: some encoders allow one at a time.
         self.pipeline = None;
-        let source = Source { window: live.window, size_hint: size, ..Source::default() };
+        let source = Source {
+            window: live.window,
+            size_hint: size,
+            area: live.area.as_ref().map(|area| area.rect),
+            ..Source::default()
+        };
         self.pipeline = GpuCapturePipeline::open(&live.cfg, &live.hardware, source);
         self.failed_at = self.pipeline.is_none().then(Instant::now);
         self.last_video = Instant::now();
@@ -375,7 +390,7 @@ impl Capture {
         if pipeline.hdr_active {
             news.push("HDR display detected — GPU HDR-to-SDR tone mapping active.".to_owned());
         }
-        if !cfg.video.resolution.is_native() && cfg.video.resolution.dimensions() != Some((width, height)) {
+        if live.area.is_none() && !cfg.video.resolution.is_native() && cfg.video.resolution.dimensions() != Some((width, height)) {
             let chosen = cfg.video.resolution.label();
             news.push(format!("Recording at {width}x{height} — the capture source is smaller than {chosen}"));
         }
@@ -386,6 +401,7 @@ impl Capture {
         }
         if let Ok(mut g) = self.core.lock() {
             g.capture_dims = (width, height);
+            g.area_captured.clone_from(&live.area);
             g.capture_codec = Some(codec);
             news.into_iter().for_each(|n| g.push_event(n));
         }

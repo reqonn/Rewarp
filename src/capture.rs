@@ -83,6 +83,8 @@ pub struct Source {
     pub window: Option<isize>,
     /// Source size, when the caller knows better than Windows.
     pub size_hint: Option<(u32, u32)>,
+    /// Only this part of the screen: left, top, right, bottom in pixels.
+    pub area: Option<[u32; 4]>,
     /// Enlarge a small source to the chosen size. Only for measuring.
     pub upscale: bool,
 }
@@ -125,8 +127,13 @@ impl GpuCapturePipeline {
 
         let native = cfg.video.resolution.is_native();
         let preset = cfg.video.resolution.resolved_dimensions((1920, 1080));
-        let from = source_size(native, &source, sources.size(), preset);
-        let (width, height) = video_size(native, source.upscale, preset, even(from));
+        let (from, (width, height)) = match source.area.map(size_of_area) {
+            Some(size) => (size, area_video_size(native, preset, size)),
+            None => {
+                let from = source_size(native, &source, sources.size(), preset);
+                (from, video_size(native, source.upscale, preset, even(from)))
+            }
+        };
         let fps = cfg.video.fps.as_u32().max(1);
         let name = sources.name();
         let (window, (in_w, in_h)) = (source.window, even(from));
@@ -151,6 +158,7 @@ impl GpuCapturePipeline {
         };
         let sharpen = if eco { 0.0 } else { cfg.video.sharpen.strength() };
         let mut stage = Stage::new(device, context, scaling, sharpen);
+        stage.area = source.area;
         let encoder = encoder.filter(|_| stage.open_pool());
         let quality = Quality {
             constant: cfg.video.rate_control == RateControl::Cqp,
@@ -340,6 +348,9 @@ struct Stage {
     last: Option<(ID3D11Texture2D, usize)>,
     spare: Option<Spare>,
     seen_any: bool,
+    /// Only this part of each picture is used.
+    area: Option<[u32; 4]>,
+    part: Option<ID3D11Texture2D>,
     /// New source size the pipeline has not heard of yet.
     resized: Option<(u32, u32)>,
     /// Who wants the next picture, or a part of it.
@@ -373,6 +384,8 @@ impl Stage {
             last: None,
             spare: None,
             seen_any: false,
+            area: None,
+            part: None,
             resized: None,
             wanted: Vec::new(),
             reading: Vec::new(),
@@ -403,11 +416,13 @@ impl Stage {
     /// Takes a new picture from the source. The outer `None` means it was not
     /// usable at all; the inner one that it could not be put into the pool.
     fn take_in(&mut self, tex: &ID3D11Texture2D) -> Option<Option<Picture>> {
-        let desc = desc_of(tex);
-        let size = (desc.Width, desc.Height);
-        if !usable(size) {
+        let whole = desc_of(tex);
+        if !usable((whole.Width, whole.Height)) {
             return None;
         }
+        let tex = &self.cut_out(tex, &whole)?;
+        let desc = desc_of(tex);
+        let size = (desc.Width, desc.Height);
         self.seen_any = true;
         if size != self.scaling.from {
             self.scaling.from = size;
@@ -424,6 +439,29 @@ impl Stage {
             self.keep_for_later(&tex);
         }
         Some(picture)
+    }
+
+    /// The part that is wanted. `None` when the picture does not have it, as
+    /// after the screen got another resolution.
+    fn cut_out(&mut self, tex: &ID3D11Texture2D, desc: &D3D11_TEXTURE2D_DESC) -> Option<ID3D11Texture2D> {
+        let Some(area) = self.area else { return Some(tex.clone()) };
+        let [left, top, right, bottom] = area;
+        if right > desc.Width || bottom > desc.Height || right <= left || bottom <= top {
+            return None;
+        }
+        let size = size_of_area(area);
+        if size == (desc.Width, desc.Height) {
+            return Some(tex.clone());
+        }
+        if self.part.as_ref().is_none_or(|part| desc_of(part).Format != desc.Format) {
+            self.part = surface::new_texture(&self.device, &surface::picture_desc(size, desc.Format)).ok();
+        }
+        let part = self.part.clone()?;
+        let from = D3D11_BOX { left, top, front: 0, right, bottom, back: 1 };
+        // SAFETY: both are on this device with the same format, and the part
+        // lies within the picture.
+        unsafe { self.context.CopySubresourceRegion(&part, 0, 0, 0, 0, tex, 0, Some(&from)) };
+        Some(part)
     }
 
     /// HDR to ordinary colours, and sharpening. Both only where needed.
@@ -595,6 +633,23 @@ fn video_size(native: bool, upscale: bool, preset: (u32, u32), source: (u32, u32
     }
 }
 
+fn size_of_area([left, top, right, bottom]: [u32; 4]) -> (u32, u32) {
+    (right.saturating_sub(left), bottom.saturating_sub(top))
+}
+
+/// A part of the screen keeps its shape: no larger than the chosen
+/// resolution, and large enough for every encoder.
+fn area_video_size(native: bool, preset: (u32, u32), area: (u32, u32)) -> (u32, u32) {
+    const SMALLEST: f64 = 256.0;
+    let (w, h) = (f64::from(area.0.max(1)), f64::from(area.1.max(1)));
+    let down = if native { 1.0 } else { (f64::from(preset.0) / w).min(f64::from(preset.1) / h).min(1.0) };
+    let up = (SMALLEST / (w * down).min(h * down)).max(1.0);
+    // Whatever is very long and thin stays below what encoders take.
+    let scale = (down * up).min(4096.0 / w.max(h));
+    let size = |n: f64| (((n * scale).round() as u32) & !1).max(146);
+    (size(w), size(h))
+}
+
 /// `preset` made smaller, in its own shape, until the source is not enlarged.
 fn fit(preset: (u32, u32), source: (u32, u32)) -> (u32, u32) {
     if source.0 == 0 || source.1 == 0 || (preset.0 <= source.0 && preset.1 <= source.1) {
@@ -691,6 +746,33 @@ mod tests {
         assert_eq!(video_size(true, false, full_hd, (1366, 768)), (1366, 768));
         assert_eq!(video_size(false, true, full_hd, (1366, 768)), full_hd);
         assert_eq!(even((1367, 769)), (1366, 768));
+    }
+
+    #[test]
+    fn sizes_of_a_marked_area() {
+        let full_hd = (1920, 1080);
+        assert_eq!(area_video_size(false, full_hd, (800, 600)), (800, 600));
+        assert_eq!(area_video_size(false, full_hd, (3840, 2160)), full_hd);
+        assert_eq!(area_video_size(true, full_hd, (3840, 2160)), (3840, 2160));
+        assert_eq!(area_video_size(false, full_hd, (64, 128)), (256, 512));
+        let thin = area_video_size(false, full_hd, (1920, 16));
+        assert!(thin.0 <= 4096 && thin.1 >= 146 && thin.0 % 2 == 0, "{thin:?}");
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn only_the_marked_area_is_used() {
+        let (device, context) = gpu::create_device(None).unwrap();
+        let scaling = Scaling { from: (200, 100), to: (400, 200), fps: 60, nv12: true, full_range: false };
+        let mut stage = Stage::new(device.clone(), context.clone(), scaling, 0.0);
+        stage.area = Some([300, 200, 500, 300]);
+        assert!(stage.open_pool());
+        let picture = |size| surface::black_picture(&device, &context, size).unwrap();
+        let tex = stage.cut_out(&picture((1280, 720)), &desc_of(&picture((1280, 720)))).unwrap();
+        assert_eq!((desc_of(&tex).Width, desc_of(&tex).Height), (200, 100));
+        assert!(stage.take_in(&picture((1280, 720))).unwrap().is_some());
+        assert_eq!(stage.resized, None);
+        assert!(stage.take_in(&picture((400, 300))).is_none(), "the area is not there");
     }
 
     #[test]

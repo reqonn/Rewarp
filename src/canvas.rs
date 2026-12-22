@@ -3,7 +3,7 @@
 use windows::Win32::Foundation::{COLORREF, HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW,
-    GdiFlush, GetDC, ReleaseDC, SelectObject, SetBkMode, SetTextColor, 
+    GdiFlush, GetDC, ReleaseDC, SelectObject, SetBkMode, SetTextColor, ANTIALIASED_QUALITY, 
     BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DEFAULT_CHARSET, DIB_RGB_COLORS, DRAW_TEXT_FORMAT,
     DT_CALCRECT, HBITMAP, HDC, HFONT, SRCCOPY, TRANSPARENT,
 };
@@ -175,22 +175,22 @@ pub struct Font(HFONT);
 
 impl Font {
     pub fn new(pixels: i32) -> Self {
-        Self::named(w!("Segoe UI"), 600, pixels)
+        Self::named(w!("Segoe UI"), 600, pixels, CLEARTYPE_NATURAL_QUALITY)
     }
 
     pub fn thin(pixels: i32) -> Self {
-        Self::named(w!("Segoe UI"), 400, pixels)
+        Self::named(w!("Segoe UI"), 400, pixels, CLEARTYPE_NATURAL_QUALITY)
     }
 
     /// The signs that come with Windows.
     pub fn signs(pixels: i32) -> Self {
-        Self::named(w!("Segoe MDL2 Assets"), 400, pixels)
+        Self::named(w!("Segoe MDL2 Assets"), 400, pixels, ANTIALIASED_QUALITY.0.into())
     }
 
-    fn named(name: PCWSTR, weight: i32, pixels: i32) -> Self {
+    fn named(name: PCWSTR, weight: i32, pixels: i32, quality: u32) -> Self {
         // SAFETY: only numbers and a constant name.
         Self(unsafe {
-            CreateFontW(-pixels, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET.0.into(), 0, 0, CLEARTYPE_NATURAL_QUALITY, 0, name)
+            CreateFontW(-pixels, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET.0.into(), 0, 0, quality, 0, name)
         })
     }
 }
