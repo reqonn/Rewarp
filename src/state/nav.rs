@@ -1,44 +1,75 @@
-//! Moving between the pages, and back.
+//! Pages, with a back and forward history like a browser.
 
-use super::*;
+use super::{NavTab, RewarpUiState, SettingsCategory};
 
-impl RewarpUiState {
-    /// Opens the settings on one page and tab.
-    pub fn open_settings(&mut self, page: SettingsCategory, tab: usize) {
-        self.settings_category = page;
-        self.settings_tab = tab;
-        self.settings_search.clear();
-        self.navigate(NavTab::Settings);
+/// Never empty; `at` is the place we are at.
+pub(super) struct History {
+    pages: Vec<NavTab>,
+    at: usize,
+}
+
+impl History {
+    pub(super) fn new(first: NavTab) -> Self {
+        Self {
+            pages: vec![first],
+            at: 0,
+        }
     }
 
+    fn visit(&mut self, page: NavTab) {
+        self.pages.truncate(self.at + 1);
+        // Other files may change the page without the history. Coming back to
+        // the page the history is at must not make a "back" that goes nowhere.
+        if self.pages[self.at] != page {
+            self.pages.push(page);
+            self.at += 1;
+        }
+    }
+
+    fn step_back(&mut self) -> Option<NavTab> {
+        self.at = self.at.checked_sub(1)?;
+        Some(self.pages[self.at])
+    }
+
+    fn step_forward(&mut self) -> Option<NavTab> {
+        let page = *self.pages.get(self.at + 1)?;
+        self.at += 1;
+        Some(page)
+    }
+}
+
+impl RewarpUiState {
     pub fn navigate(&mut self, tab: NavTab) {
         if self.active_tab != tab {
-            self.history.truncate(self.history_idx + 1);
-            self.history.push(tab);
-            self.history_idx = self.history.len() - 1;
+            self.history.visit(tab);
             self.active_tab = tab;
         }
     }
 
     pub fn can_go_back(&self) -> bool {
-        self.history_idx > 0
+        self.history.at > 0
     }
 
     pub fn can_go_forward(&self) -> bool {
-        self.history_idx + 1 < self.history.len()
+        self.history.at + 1 < self.history.pages.len()
     }
 
     pub fn go_back(&mut self) {
-        if self.can_go_back() {
-            self.history_idx -= 1;
-            self.active_tab = self.history[self.history_idx];
+        if let Some(page) = self.history.step_back() {
+            self.active_tab = page;
         }
     }
 
     pub fn go_forward(&mut self) {
-        if self.can_go_forward() {
-            self.history_idx += 1;
-            self.active_tab = self.history[self.history_idx];
+        if let Some(page) = self.history.step_forward() {
+            self.active_tab = page;
         }
+    }
+
+    pub fn open_settings(&mut self, page: SettingsCategory, tab: usize) {
+        self.settings_category = page;
+        self.settings_tab = tab;
+        self.settings_search.clear();
+        self.navigate(NavTab::Settings);
     }
 }
