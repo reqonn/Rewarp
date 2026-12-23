@@ -189,6 +189,14 @@ impl OpenedClipboard {
         Some(Self)
     }
 
+    /// Another program may be looking into it for a moment.
+    fn open_patiently() -> Option<Self> {
+        (0..10).find_map(|n| {
+            std::thread::sleep(std::time::Duration::from_millis(n * 5));
+            Self::open()
+        })
+    }
+
     /// A copy of what is there in this form.
     fn read(&self, format: u32) -> Option<Vec<u8>> {
         // SAFETY: the clipboard is open as long as `self` lives, and owns the
@@ -258,7 +266,7 @@ pub fn copy_file_to_clipboard(file_path: &str) -> bool {
     let Some(memory) = GlobalMemory::holding(&file_drop_bytes(file_path)) else {
         return false;
     };
-    let Some(clipboard) = OpenedClipboard::open() else {
+    let Some(clipboard) = OpenedClipboard::open_patiently() else {
         return false;
     };
     clipboard.clear() && memory.give_to_clipboard(CF_HDROP, &clipboard)
@@ -289,11 +297,7 @@ fn put_on_clipboard(forms: &[(u32, &[u8])]) -> bool {
     if ready.is_empty() {
         return false;
     }
-    // Another program may be looking into it for a moment.
-    let Some(clipboard) = (0..10).find_map(|n| {
-        std::thread::sleep(std::time::Duration::from_millis(n * 5));
-        OpenedClipboard::open()
-    }) else {
+    let Some(clipboard) = OpenedClipboard::open_patiently() else {
         return false;
     };
     let arrived = |(format, memory): (u32, GlobalMemory)| memory.give_to_clipboard(format, &clipboard);
