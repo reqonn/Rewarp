@@ -23,6 +23,7 @@ who did not write it. Every point comes from a real bug or a rule of the app.
 - No sound is on two tracks, and nothing that is left out is recorded.
 - What was recorded before a setting changed is still right afterwards.
 - No game, a game that is silent, a game that closes, the desktop.
+- Apps that play on another output than the game, such as a headset.
 - Recordings of many hours, and a drive that is full.
 
 ## Programs and timing

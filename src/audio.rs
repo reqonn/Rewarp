@@ -166,8 +166,10 @@ impl AudioCaptureManager {
         self.one_by_one = matches!(plan.game, GameRoute::Only(_))
             || plan.programs.iter().any(|pids| !pids.is_empty());
         self.update_game(cfg, &scans, plan.game);
+        let everything = self.bound_route == Some(GameRoute::Everything);
+        let everything_on = self.output.id.as_deref().filter(|_| everything);
         for (program, pids) in self.programs.iter_mut().zip(&plan.programs) {
-            program.update(not_twice(self.bound_route.as_ref(), pids));
+            program.update(&not_twice(everything_on, &scans, pids));
         }
         self.microphone.update(&cfg.sound.mic.device, cfg.sound.mic.on);
         self.last_scan = Some(Instant::now());
@@ -360,9 +362,17 @@ impl ProgramTrack {
 }
 
 /// The programs that get a track of their own. While the game track has to
-/// record everything they are on it, and would be heard twice.
-fn not_twice<'a>(game_track: Option<&GameRoute>, programs: &'a [u32]) -> &'a [u32] {
-    if game_track == Some(&GameRoute::Everything) { &[] } else { programs }
+/// record everything on an output device, those that play there are on it
+/// already and would be heard twice. Those on another device are not.
+fn not_twice(everything_on: Option<&str>, scans: &[SessionScan], programs: &[u32]) -> Vec<u32> {
+    let heard = |pid: u32| {
+        let mut sounds = scans.iter().filter(|scan| scan.root_pid == pid);
+        everything_on.is_some_and(|device| {
+            let there = sounds.clone().any(|scan| scan.device == device);
+            there && !sounds.any(|scan| scan.active && scan.device != device)
+        })
+    };
+    programs.iter().copied().filter(|pid| !heard(*pid)).collect()
 }
 
 /// Makes the track record exactly these programs, without touching streams that
@@ -573,10 +583,19 @@ mod tests {
     }
 
     #[test]
-    fn with_the_whole_system_no_program_is_heard_twice() {
-        assert!(not_twice(Some(&GameRoute::Everything), &[7]).is_empty());
-        assert_eq!(not_twice(Some(&GameRoute::AllBut(7)), &[7]), [7]);
-        assert_eq!(not_twice(None, &[7]), [7]);
+    fn with_the_whole_system_no_program_is_heard_twice_or_lost() {
+        let sound = |pid, device: &str, active| SessionScan { device: device.into(), active, ..SessionScan::of(pid, "a.exe") };
+        let scans = [
+            sound(1, "speakers", true),
+            sound(2, "headset", true),
+            // Left over from before it changed to the headset, and the other way.
+            sound(3, "speakers", false),
+            sound(3, "headset", true),
+            sound(4, "speakers", true),
+            sound(4, "headset", false),
+        ];
+        assert_eq!(not_twice(Some("speakers"), &scans, &[1, 2, 3, 4]), [2, 3]);
+        assert_eq!(not_twice(None, &scans, &[1, 2, 3, 4]), [1, 2, 3, 4]);
     }
 
     #[test]

@@ -336,7 +336,9 @@ impl DaemonCore {
         let source = self.source_name();
         if source == Some(DESKTOP) {
             if let Some((game, left)) = &self.left_game {
+                // The replay is only as long as for the desktop by now.
                 let length = self.config.for_game(Some(game)).replay.length.seconds();
+                let length = length.min(self.config.replay.length.seconds());
                 if left.elapsed().as_secs() < u64::from(length / 2) {
                     return game.clone();
                 }

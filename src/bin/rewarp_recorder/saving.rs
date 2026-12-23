@@ -145,8 +145,9 @@ fn save_wanted(core: &Core, wanted: Wanted, title: Option<String>) -> Result<(),
     Ok(())
 }
 
-/// The footage after a wait. If the replay was turned off or started anew
-/// meanwhile, what was there when the key was pressed comes first.
+/// The footage after a wait. If the replay was turned off, started anew or made
+/// shorter meanwhile, what was there when the key was pressed comes first.
+/// Better a few seconds twice than a part that is gone.
 fn footage_with(
     sink: &Arc<Mutex<PacketSink>>,
     live: &AppConfig,
@@ -155,8 +156,14 @@ fn footage_with(
 ) -> Result<Vec<FootagePart>, String> {
     let mut before = useful_parts(so_far.parts(live.replay.length.seconds()));
     let wait = if before.is_empty() { FOOTAGE_WAIT } else { Duration::ZERO };
+    // A full buffer loses about as much at its start as the wait adds.
+    let usual = i64::from(live.total_replay_window_secs() - live.replay.length.seconds() + 5) * TICKS_PER_SEC;
+    let begins = before.first().map_or(i64::MIN, |part| part.start_100ns);
+    let is_whole = |parts: &[FootagePart]| {
+        parts.first().is_some_and(|part| part.start_100ns < asked_at && part.start_100ns <= begins.saturating_add(usual))
+    };
     match collect_footage(sink, live.total_replay_window_secs(), wait) {
-        Ok(parts) if before.is_empty() || parts.first().is_some_and(|part| part.start_100ns < asked_at) => Ok(parts),
+        Ok(parts) if before.is_empty() || is_whole(&parts) => Ok(parts),
         Ok(parts) => {
             before.extend(parts);
             Ok(before)
@@ -314,6 +321,8 @@ mod tests {
         let long_ago = Instant::now().checked_sub(Duration::from_secs(20)).unwrap();
         core.hold().left_game = Some(("Quake".into(), long_ago));
         assert_eq!(core.hold().clip_source(), DESKTOP, "most of it is the desktop by now");
+        with_profile(&core, |own| own.clip_length = Some(ClipLength::Min2));
+        assert_eq!(core.hold().clip_source(), DESKTOP, "also with a longer length of its own");
     }
 
     #[test]
@@ -357,6 +366,18 @@ mod tests {
         assert_eq!(footage_with(&sink, &live, so_far(), asked_at).unwrap().len(), 1);
         // Started anew after the key: the old part and the new one.
         assert_eq!(footage_with(&sink, &live, so_far(), asked_at - 6 * TICKS_PER_SEC).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_shorter_replay_during_the_wait_costs_nothing() {
+        let core = TestCore::new();
+        core.fill_buffer(28);
+        let (sink, live) = { let c = core.hold(); (c.packet_sink.clone(), c.config.clone()) };
+        let so_far = hold(&sink).ring_buffer.footage();
+        hold(&sink).ring_buffer.clear();
+        core.fill_buffer(8);
+        let parts = footage_with(&sink, &live, so_far, qpc_now_100ns() - TICKS_PER_SEC).unwrap();
+        assert_eq!((parts.len(), parts[0].secs().round()), (2, 28.0));
     }
 
     #[test]
