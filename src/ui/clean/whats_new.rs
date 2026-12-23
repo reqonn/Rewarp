@@ -66,8 +66,8 @@ const NEWS: [News; 17] = [
     News {
         version: "2.5.0",
         icon: icons::VIDEO,
-        title: "New recording modes",
-        text: "VBR and CQVBR with a maximum bitrate, in Video settings.",
+        title: "Variable bitrate (VBR)",
+        text: "Set a bitrate and a maximum in Video settings.",
         at: None,
     },
     News {

@@ -1,8 +1,7 @@
 New recording options and bug fixes.
 
 ### New
-- VBR and CQVBR recording modes in Video settings
-- Maximum bitrate in Video settings
+- Variable bitrate (VBR) with a maximum bitrate in Video settings
 - Choose which GPU records in Video settings
 
 ### Improved
