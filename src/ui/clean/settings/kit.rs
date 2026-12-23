@@ -129,6 +129,11 @@ fn hairline(ui: &mut Ui, bleed: f32) {
     );
 }
 
+/// The least width for the text of a row, and the least beside a control that
+/// cannot be smaller.
+const TEXT_LEAST: f32 = 160.0;
+const TEXT_SQUEEZED: f32 = 100.0;
+
 /// One setting: label and description on the left, `control` on the right
 /// (laid out right to left, so add the rightmost control first).
 pub(super) fn row(ui: &mut Ui, label: &str, desc: &str, control: impl FnOnce(&mut Ui)) {
@@ -138,7 +143,9 @@ pub(super) fn row(ui: &mut Ui, label: &str, desc: &str, control: impl FnOnce(&mu
     let h_id = Id::new(("clean_settings_row_h", label));
     let prev_h = ui.data(|d| d.get_temp::<f32>(h_id)).unwrap_or(CONTROL_H).max(CONTROL_H);
 
-    let ctrl_rect = Rect::from_min_size(Pos2::new(top.x + w * 0.3, top.y), Vec2::new(w * 0.7, prev_h));
+    // In a narrow window the text keeps its place, and sliders are shorter.
+    let left = (w * 0.3).max(TEXT_LEAST + space::XXL).min(w);
+    let ctrl_rect = Rect::from_min_size(Pos2::new(top.x + left, top.y), Vec2::new(w - left, prev_h));
     let mut cu = ui.new_child(
         UiBuilder::new()
             .id_salt(("ctrl", label))
@@ -149,7 +156,7 @@ pub(super) fn row(ui: &mut Ui, label: &str, desc: &str, control: impl FnOnce(&mu
     control(&mut cu);
     let ctrl_w = if cu.min_rect().width() > 1.0 { cu.min_rect().width() } else { 0.0 };
 
-    let text_w = (w - ctrl_w - space::XXL).max(160.0);
+    let text_w = (w - ctrl_w - space::XXL).max(TEXT_SQUEEZED);
     // A lone label sits level with its control.
     let label_drop = if desc.is_empty() { (CONTROL_H - ui.fonts(|f| f.row_height(&label_font()))) * 0.5 } else { 0.0 };
     let mut tu = ui.new_child(
@@ -358,10 +365,11 @@ pub(super) fn option_disabled(ui: &mut Ui, label: &str, reason: &str) {
 // Other controls
 // ---------------------------------------------------------------------------
 
-/// Thin slider: grey track, white fill and knob. Returns `true`
-/// while the value changes.
+/// Thin slider: grey track, white fill and knob. Shorter where there is less
+/// room. Returns `true` while the value changes.
 pub(in crate::ui) fn slider(ui: &mut Ui, id_salt: &str, value: &mut f32, range: RangeInclusive<f32>, width: f32) -> bool {
     let (min, max) = (*range.start(), *range.end());
+    let width = width.min(ui.available_width()).max(60.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::hover());
     let resp = ui.interact(rect, Id::new(("clean_settings_slider", id_salt)), Sense::click_and_drag());
     let knob_r = 7.0;
@@ -406,19 +414,21 @@ pub(super) fn value_label(ui: &mut Ui, s: &str, width: f32) {
 }
 
 /// Segmented choice on a dark track; the current option sits on `RAISED`.
-/// Returns the option clicked, if it differs from `current`.
+/// Closer together where there is less room. Returns the option clicked, if it
+/// differs from `current`.
 pub(super) fn segmented<T: Copy + PartialEq>(
     ui: &mut Ui,
     id_salt: &str,
     options: &[(T, &str)],
     current: T,
 ) -> Option<T> {
-    let labels: Vec<&str> = options.iter().map(|(_, l)| tr_ui(l)).collect();
-    let seg_w = labels
+    let widest = options
         .iter()
-        .map(|l| ui.painter().layout_no_wrap((*l).to_owned(), text::label(), color::TEXT).size().x + space::XL * 2.0)
-        .fold(72.0_f32, f32::max);
+        .map(|(_, l)| ui.painter().layout_no_wrap(tr_ui(l).to_owned(), text::label(), color::TEXT).size().x)
+        .fold(0.0, f32::max);
     let n = options.len() as f32;
+    let room = (ui.available_width() - 4.0) / n;
+    let seg_w = (widest + space::XL * 2.0).max(72.0).min(room.max(widest + space::SM * 2.0));
     let (rect, _) = ui.allocate_exact_size(Vec2::new(seg_w * n + 4.0, CONTROL_H), Sense::hover());
     cw::segmented_in(ui, rect, id_salt, options, current)
 }

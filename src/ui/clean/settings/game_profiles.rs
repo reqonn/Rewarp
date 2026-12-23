@@ -132,14 +132,30 @@ fn game(ui: &mut Ui, state: &mut RewarpUiState, i: usize, now: f64) -> bool {
     let tail: [(Option<u32>, &str); 5] =
         [(None, "Normal"), (Some(0), "Off"), (Some(5), "5 seconds"), (Some(10), "10 seconds"), (Some(15), "15 seconds")];
     let mut next = p.clone();
-    let w = (ui.available_width() - space::MD * 3.0) / 4.0;
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = space::MD;
+    // Two rows of two in a narrow window, so the names stay on one line.
+    let per_row = if ui.available_width() < 660.0 { 2.0 } else { 4.0 };
+    let w = (ui.available_width() - space::MD * (per_row - 1.0)) / per_row;
+    let clip = |ui: &mut Ui, next: &mut GameProfile| {
         field(ui, "Clip length", w, |ui| next.clip_length = kit::choice(ui, &format!("profile_len_{i}"), p.clip_length, &len, w).unwrap_or(p.clip_length));
         field(ui, "Extra recording time", w, |ui| next.post_buffer = kit::choice(ui, &format!("profile_tail_{i}"), p.post_buffer, &tail, w).unwrap_or(p.post_buffer));
+    };
+    let picture = |ui: &mut Ui, next: &mut GameProfile| {
         field(ui, "Resolution", w, |ui| next.resolution = kit::choice(ui, &format!("profile_res_{i}"), p.resolution, &res, w).unwrap_or(p.resolution));
         field(ui, "Frame rate", w, |ui| next.fps = kit::choice(ui, &format!("profile_fps_{i}"), p.fps, &fps, w).unwrap_or(p.fps));
-    });
+    };
+    let mut line = |ui: &mut Ui, fields: &[&dyn Fn(&mut Ui, &mut GameProfile)]| {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = space::MD;
+            fields.iter().for_each(|add| add(ui, &mut next));
+        });
+    };
+    if per_row > 2.0 {
+        line(ui, &[&clip, &picture]);
+    } else {
+        line(ui, &[&clip]);
+        ui.add_space(space::MD);
+        line(ui, &[&picture]);
+    }
     ui.add_space(space::MD);
     let mut remove = false;
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
