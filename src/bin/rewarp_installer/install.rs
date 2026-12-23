@@ -634,7 +634,7 @@ fn end_recorder(ask: Ask, runs: fn() -> Vec<u32>, close_window: &dyn Fn(), step:
     /// Until one that crashed answers again.
     const COMES_BACK: u32 = 25;
     for _ in 0..ROUNDS {
-        let asked = runs();
+        let mut asked = runs();
         match ask(&Request::Quit) {
             Ok(answer) if !answer.ok => return Err(RECORDING.to_owned()),
             Ok(_) => close_window(),
@@ -643,6 +643,10 @@ fn end_recorder(ask: Ask, runs: fn() -> Vec<u32>, close_window: &dyn Fn(), step:
                 close_window();
                 return Ok(());
             }
+        }
+        if asked.is_empty() {
+            // It started after the first look.
+            asked = runs();
         }
         // It stops answering long before it is done. Another one saves nothing.
         for _ in 0..SAVES_FOR {
@@ -783,6 +787,19 @@ mod tests {
         let window = std::cell::Cell::new(true);
         assert_eq!(end_recorder(ask, || vec![7], &|| window.set(false), Duration::ZERO), Err(RECORDING.to_owned()));
         assert!(window.get(), "the window stays open as well");
+    }
+
+    /// Not there at the first look, and then asked to close.
+    #[test]
+    fn a_recorder_that_only_just_started_is_waited_for() {
+        use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+        static LOOKED: AtomicU32 = AtomicU32::new(0);
+        fn ask(request: &Request) -> Result<rewarp::ipc::Reply, String> {
+            if matches!(request, Request::Quit) { Ok(rewarp::ipc::Reply::ok("closing")) } else { Err("not there".to_owned()) }
+        }
+        let runs = || if (1..50).contains(&LOOKED.fetch_add(1, SeqCst)) { vec![7] } else { Vec::new() };
+        assert!(end_recorder(ask, runs, &|| (), Duration::ZERO).is_ok());
+        assert!(LOOKED.load(SeqCst) > 50, "it was not waited for");
     }
 
     /// The open window starts the next recorder the moment the first is gone.
