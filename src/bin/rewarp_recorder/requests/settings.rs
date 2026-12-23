@@ -11,7 +11,7 @@ pub(super) fn set_source(core: &Core, source: Option<String>) -> Answer {
         // Another picture would not fit into the running recording.
         let recording = stop_recording_locked(&mut g);
         g.manual_source = source;
-        g.left_game = None;
+        g.forget_footage_names();
         if let Ok(mut sink) = g.packet_sink.lock() {
             sink.start_fresh = true;
         }
@@ -70,6 +70,7 @@ pub(super) fn update(core: &Core, mut new: AppConfig) -> Answer {
     let no_desktop = !is.desktop && was.desktop;
     if records_desktop && (no_desktop || games_first) {
         g.manual_source = None;
+        g.game_since = std::time::Instant::now();
     } else if !records_desktop && (desktop_only || desktop_now && !(is.follow_games && g.active_game.is_some())) {
         g.manual_source = Some("Desktop".to_owned());
         new.replay.on = true;

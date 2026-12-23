@@ -350,7 +350,15 @@ impl DaemonCore {
     /// the replay is only as long as the current source has it.
     fn half_a_clip(&self, game: &str) -> u64 {
         let length = |game| self.config.for_game(game).replay.length.seconds();
-        u64::from(length(Some(game)).min(length(self.recorded_game())) / 2)
+        let half = u64::from(length(Some(game)).min(length(self.recorded_game())) / 2);
+        // Older footage may be gone by then.
+        half.min(KEEP_FOOTAGE_SECS as u64)
+    }
+
+    /// The replay begins anew, or with another source: nothing of a game so far.
+    pub(super) fn forget_footage_names(&mut self) {
+        self.left_game = None;
+        self.game_since = Instant::now();
     }
 
     /// A clip saved just after the source is gone is named after it.
@@ -471,8 +479,7 @@ impl DaemonCore {
         }
         if !on {
             self.capture_active = false;
-            // Its footage is gone.
-            self.left_game = None;
+            self.forget_footage_names();
         }
         self.save_settings();
         self.push_event(if on { "Instant Replay enabled" } else { "Instant Replay paused" });

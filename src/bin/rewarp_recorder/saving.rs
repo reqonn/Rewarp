@@ -338,6 +338,18 @@ mod tests {
         c.track_game(&game(2, "Doom"));
         c.left_game = Some(("Quake".into(), long_ago(20)));
         assert_eq!(c.clip_source(), "Doom");
+        // A long clip: nothing of Quake is left after two minutes.
+        c.config.replay.length = ClipLength::Custom(600);
+        c.left_game = Some(("Quake".into(), long_ago(130)));
+        assert_eq!(c.clip_source(), "Doom");
+        // Turned off and on just before the switch.
+        c.config.replay.length = ClipLength::Sec30;
+        c.game_since = long_ago(60);
+        c.set_replay(false);
+        c.set_replay(true);
+        c.track_game(&game(1, "Quake"));
+        assert_eq!(c.clip_source(), "Quake");
+        assert!(c.left_game.is_none());
     }
 
     #[test]
