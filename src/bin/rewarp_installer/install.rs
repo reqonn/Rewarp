@@ -438,10 +438,7 @@ fn swap_all(files: &[(&Path, &[u8])]) -> Result<(), Failed> {
             Ok(away) => done.push((exe, away)),
             Err(e) => {
                 for (exe, away) in done.iter().rev() {
-                    let _ = fs::remove_file(exe);
-                    if let Some(away) = away {
-                        let _ = move_patiently(away, exe);
-                    }
+                    take_back(exe, away.as_deref());
                 }
                 return Err((exe.to_path_buf(), e));
             }
@@ -452,6 +449,19 @@ fn swap_all(files: &[(&Path, &[u8])]) -> Result<(), Failed> {
         let _ = fs::remove_file(away);
     }
     Ok(())
+}
+
+/// Puts the old file back in the place of the new one. When it cannot be, the
+/// new one stays: a program of either version is better than none.
+fn take_back(exe: &Path, away: Option<&Path>) {
+    let Some(away) = away else {
+        let _ = fs::remove_file(exe);
+        return;
+    };
+    let new = new_name(exe);
+    if move_patiently(exe, &new).is_ok() && move_patiently(away, exe).is_err() && fs::copy(away, exe).is_err() {
+        let _ = move_patiently(&new, exe);
+    }
 }
 
 /// Gives the new file its name. Returns where the old one is now, if there was
@@ -465,7 +475,9 @@ fn swap_in(exe: &Path) -> io::Result<Option<PathBuf>> {
     }
     if let Err(e) = move_patiently(&new_name(exe), exe) {
         if let Some(away) = &away {
-            let _ = move_patiently(away, exe);
+            if move_patiently(away, exe).is_err() {
+                let _ = fs::copy(away, exe);
+            }
         }
         return Err(e);
     }
@@ -764,6 +776,19 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn without_the_old_program_the_new_one_stays() {
+        let dir = test_folder("take-back");
+        let (app, away) = (dir.join("app.exe"), dir.join("app.exe.replaced"));
+        fs::write(&app, "new").unwrap();
+        take_back(&app, Some(&away));
+        assert_eq!(fs::read(&app).unwrap(), b"new");
+        fs::write(&away, "old").unwrap();
+        take_back(&app, Some(&away));
+        assert_eq!(fs::read(&app).unwrap(), b"old");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

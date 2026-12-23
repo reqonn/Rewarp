@@ -678,8 +678,9 @@ fn needs_new_video(native: bool, now: (u32, u32), wanted: (u32, u32)) -> bool {
 fn fit(preset: (u32, u32), source: (u32, u32)) -> (u32, u32) {
     if source.1 > 0 && keeps_shape(source) {
         let (w, h) = (f64::from(source.0), f64::from(source.1));
-        let scale = (f64::from(preset.0) / w).min(f64::from(preset.1) / h).min(1.0);
+        let most = (f64::from(preset.0) / w).min(f64::from(preset.1) / h);
         // Some encoders take nothing smaller than 146.
+        let scale = most.min(1.0).max(146.0 / w.min(h)).min(most);
         let size = |n: f64| (((n * scale).round() as u32) & !1).max(146);
         return (size(w), size(h));
     }
@@ -791,6 +792,7 @@ mod tests {
         assert_eq!(fit(full_hd, (3440, 720)), (1920, 402));
         assert_eq!(fit(full_hd, (5120, 1440)), (1920, 540));
         assert_eq!(fit((1280, 720), (3000, 240)), (1280, 146), "large enough for encoders");
+        assert_eq!(fit((1280, 720), (250, 100)), (364, 146), "and in its shape");
         // Narrow ones are stretched as before.
         assert_eq!(fit(full_hd, (1440, 1080)), (1440, 810));
         assert_eq!(fit(full_hd, (1280, 1024)), (1280, 720));
