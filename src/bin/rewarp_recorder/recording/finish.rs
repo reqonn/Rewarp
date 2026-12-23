@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicBool;
 
 use rewarp::library::remove_unfinished_files;
 use rewarp::log;
+use rewarp::win_ffi::copy_file_to_clipboard;
 use rewarp::recorder::{
     check_recording_packets, clips_root_of, read_spool_meta, read_spool_parts, remove_spool,
     update_spool_meta, RecordingCheck, RecordingSpooler, RECORDING_TOO_SHORT_MSG,
@@ -13,7 +14,7 @@ use rewarp::recorder::{
 
 use crate::core::{hold, Bookmark, Core, TICKS_PER_SEC};
 use crate::lifecycle::{catching, in_background, stopped};
-use crate::saving::{enforce_quota, write_part, ClipJob, Kind};
+use crate::saving::{enforce_quota, write_part, ClipJob, Kind, Written};
 
 const RECOVERED_TITLE: &str = "Recovered recording";
 
@@ -22,15 +23,26 @@ fn failed(e: &str) -> String {
 }
 
 pub(crate) fn finish_in_background(core: &Core, spooler: RecordingSpooler) {
+    // Like a screenshot, it can be pasted right away.
+    let copy = {
+        let mut c = hold(core);
+        std::mem::take(&mut c.area_recorded) && c.config.screenshots.copy
+    };
     in_background(core, "save recording", failed, move |core| {
         let spool = spooler.finish();
         let marks = hold(core).bookmarks.iter().copied().collect();
         let saved = save_spool(core, &spool, None, marks)?;
+        let copied = saved.as_ref().filter(|_| copy).map(|clip| copy_file_to_clipboard(&clip.file.to_string_lossy()));
         let mut c = hold(core);
         match saved {
-            Some(title) => {
+            Some(clip) => {
                 c.clip_flash_counter += 1;
-                c.push_event(format!("Recording saved: {title}"));
+                c.push_event(format!("Recording saved: {}", clip.title));
+                match copied {
+                    Some(true) => c.push_event("Recording copied to the clipboard"),
+                    Some(false) => c.push_event("The clipboard is in use"),
+                    None => {}
+                }
             }
             None => c.push_event(RECORDING_TOO_SHORT_MSG),
         }
@@ -39,13 +51,13 @@ pub(crate) fn finish_in_background(core: &Core, spooler: RecordingSpooler) {
 }
 
 /// Saves every part of a recording and then removes its files. Gives the
-/// title of the first clip, or `None` if there was nothing worth saving.
+/// first clip, or `None` if there was nothing worth saving.
 fn save_spool(
     core: &Core,
     spool: &Path,
     title: Option<&str>,
     marks: Vec<Bookmark>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<Written>, String> {
     let mut details = read_spool_meta(spool).ok_or("the recording's details are missing")?;
     let parts = read_spool_parts(spool, &details)?;
     let job = ClipJob {
@@ -60,24 +72,24 @@ fn save_spool(
         marks,
     };
     let began = parts.first().map_or(0, |part| part.start_100ns);
-    let mut first_title = None;
+    let mut first = None;
     let mut newest_clip = None;
     for (index, part) in parts.iter().enumerate().skip(details.parts_saved) {
         if check_recording_packets(&part.packets) == RecordingCheck::Ok {
             let created = details.started_unix + (part.start_100ns - began) / TICKS_PER_SEC;
             let clip = write_part(core, &job, part, created)?;
             newest_clip = clip.id.or(newest_clip);
-            first_title.get_or_insert(clip.title);
+            first.get_or_insert(clip);
         }
         // So that a retry does not save this part twice.
         details.parts_saved = index + 1;
         update_spool_meta(spool, &details);
     }
     remove_spool(spool);
-    if first_title.is_some() {
+    if first.is_some() {
         enforce_quota(core, newest_clip);
     }
-    Ok(first_title)
+    Ok(first)
 }
 
 /// Saves the recordings an earlier run could not finish. `spools` must have

@@ -19,7 +19,7 @@ use super::core::{hold, with_library, Core, DaemonCore, PacketSink, TICKS_PER_SE
 use super::lifecycle::in_background;
 
 pub(super) use names::next_number;
-pub(super) use write::{free_space_near, write_part, ClipJob, Kind};
+pub(super) use write::{free_space_near, write_part, ClipJob, Kind, Written};
 
 /// Footage this old may still be saved after its source is gone.
 pub(super) const KEEP_FOOTAGE_SECS: i64 = 120;

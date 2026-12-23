@@ -40,10 +40,12 @@ pub(crate) struct ClipJob {
     pub(crate) marks: Vec<Bookmark>,
 }
 
+#[derive(Debug)]
 pub(crate) struct Written {
     /// `None` when the file is there but could not be put into the library.
     pub(crate) id: Option<i64>,
     pub(crate) title: String,
+    pub(crate) file: PathBuf,
 }
 
 /// Writes one file and puts it into the library. Slow; call without locks.
@@ -81,7 +83,7 @@ pub(crate) fn write_part(
             hold(core).tag_later(id);
         }
     }
-    Ok(Written { id, title })
+    Ok(Written { id, title, file: path })
 }
 
 fn make_file(job: &ClipJob, part: &FootagePart, created_unix: i64) -> Result<(PathBuf, Mp4Metadata), String> {
