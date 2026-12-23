@@ -73,7 +73,12 @@ fn game() {
         let _ = SetForegroundWindow(window);
         let _ = AttachThreadInput(me, other, false);
 
-        let (device, context) = gpu::create_device(None).unwrap();
+        // Only the card of a screen can have it to itself.
+        let (mut device, mut context) = gpu::create_device(None).unwrap();
+        if let Some(card) = hardware::other_card_showing(&device, screen_at(RECT { left: x, top: y, right: x + width, bottom: y + height })) {
+            (device, context, _) = hardware::open_recording_device(&card).unwrap();
+            println!("  game: on {card}");
+        }
         let factory: IDXGIFactory = device.cast::<IDXGIDevice>().unwrap().GetAdapter().unwrap().GetParent().unwrap();
         let desc = DXGI_SWAP_CHAIN_DESC {
             BufferDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_MODE_DESC {
@@ -222,6 +227,12 @@ fn watch(name: &str, mut one: impl FnMut(&mut Seen)) {
         std::thread::sleep(Duration::from_millis(4));
     }
     println!("  {name:<16} {:>4} pictures, {:>4} black, {:>3} colours", seen.pictures, seen.black, seen.colours.len());
+}
+
+fn screen_at(area: RECT) -> HMONITOR {
+    use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
+    let centre = windows::Win32::Foundation::POINT { x: (area.left + area.right) / 2, y: (area.top + area.bottom) / 2 };
+    unsafe { MonitorFromPoint(centre, MONITOR_DEFAULTTONEAREST) }
 }
 
 fn screen_to_test() -> RECT {
@@ -463,10 +474,7 @@ fn an_exclusive_game_is_recorded_on_the_card_of_its_screen() {
     see_real_pixels();
     let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
     let area = screen_to_test();
-    let centre = windows::Win32::Foundation::POINT { x: (area.left + area.right) / 2, y: (area.top + area.bottom) / 2 };
-    let screen = unsafe {
-        windows::Win32::Graphics::Gdi::MonitorFromPoint(centre, windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST)
-    };
+    let screen = screen_at(area);
     let (hw, shows) = detect_hardware("")
         .choices
         .iter()
@@ -484,8 +492,13 @@ fn an_exclusive_game_is_recorded_on_the_card_of_its_screen() {
     let source = Source { window: Some(window.0 as isize), ..Source::default() };
     let mut pace = crate::pace::Pacer::new(60);
     let mut pipe = GpuCapturePipeline::open(&cfg, &hw, source).expect("pipeline");
+    // Only a game in front is recorded, so nobody may use the PC meanwhile.
+    let still_in_front = || {
+        assert!(unsafe { GetForegroundWindow() } == window, "something else took the focus, so this says nothing: run it again");
+    };
     let start = Instant::now();
     while pipe.other_card.is_none() && start.elapsed() < Duration::from_secs(3) {
+        still_in_front();
         pipe.capture_and_encode_frame();
         pace.wait();
     }
@@ -497,6 +510,7 @@ fn an_exclusive_game_is_recorded_on_the_card_of_its_screen() {
     assert_eq!(pipe.card, shows);
     let mut packets = 0;
     for _ in 0..150 {
+        still_in_front();
         packets += pipe.capture_and_encode_frame().len();
         pace.wait();
     }
