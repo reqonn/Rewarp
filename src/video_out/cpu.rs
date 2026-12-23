@@ -181,6 +181,40 @@ fn shrink_or_repeat<const N: usize>(from: &Plane, to: (usize, usize), out: &mut 
     }
 }
 
+/// Scales NV12 to a larger size, smoothly. Slower than `resize_nv12`: for a
+/// picture that is drawn once.
+pub fn enlarge_nv12(from: &Picture, to: (usize, usize), out: &mut [u8]) {
+    let (width, height) = to;
+    let (luma, chroma) = planes(from, 1);
+    let (luma_out, chroma_out) = out.split_at_mut((width * height).min(out.len()));
+    enlarge::<1>(&luma, (width, height), luma_out);
+    enlarge::<2>(&chroma, (width / 2, height / 2), chroma_out);
+}
+
+/// Every output pixel is a mix of the four around its place in the source.
+fn enlarge<const N: usize>(from: &Plane, to: (usize, usize), out: &mut [u8]) {
+    let (width, height) = (from.black.len() / N, from.rows);
+    if width == 0 || height == 0 || to.0 == 0 {
+        return;
+    }
+    let between = |at: usize, source: usize, output: usize| {
+        let place = ((at as f32 + 0.5) * source as f32 / output as f32 - 0.5).clamp(0.0, (source - 1) as f32);
+        let first = place as usize;
+        (first, (first + 1).min(source - 1), place.fract())
+    };
+    let columns: Vec<_> = (0..to.0).map(|x| between(x, width, to.0)).collect();
+    for (y, to_row) in out.chunks_exact_mut(to.0 * N).take(to.1).enumerate() {
+        let (upper, lower, down) = between(y, height, to.1);
+        let (upper, lower) = (from.row(upper), from.row(lower));
+        for (pixel, &(left, right, along)) in to_row.as_chunks_mut::<N>().0.iter_mut().zip(&columns) {
+            for (c, value) in pixel.iter_mut().enumerate() {
+                let mix = |row: &[u8]| f32::from(row[left * N + c]) * (1.0 - along) + f32::from(row[right * N + c]) * along;
+                *value = (mix(upper) * (1.0 - down) + mix(lower) * down + 0.5) as u8;
+            }
+        }
+    }
+}
+
 /// Source positions behind output position `at`, never none.
 fn covered(at: usize, source: usize, output: usize) -> Range<usize> {
     let start = at * source / output;
@@ -282,6 +316,16 @@ mod tests {
         ];
         let out = resized(&picture(&bytes, 4, 4, (4, 4)), (2, 2));
         assert_eq!(out, [25, 2, 0, 255, 25, 150]);
+    }
+
+    #[test]
+    fn a_picture_file_is_enlarged_smoothly() {
+        let bytes = [0, 100, 0, 100, 50, 60];
+        let mut out = vec![0; 24];
+        enlarge_nv12(&picture(&bytes, 2, 2, (2, 2)), (4, 4), &mut out);
+        assert_eq!(out[..4], [0, 25, 75, 100]);
+        assert_eq!(out[12..16], [0, 25, 75, 100]);
+        assert_eq!(out[16..], [50, 60, 50, 60, 50, 60, 50, 60]);
     }
 
     #[test]

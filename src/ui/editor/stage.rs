@@ -267,7 +267,7 @@ fn paint(ui: &mut Ui, e: &mut Editor, canvas: Rect, room: Vec2, shape: f32) {
     let ppp = ui.ctx().pixels_per_point();
     p.rect_filled(canvas, Rounding::ZERO, Color32::BLACK);
     let t = e.preview.pos();
-    let project = e.h.now().clone();
+    let project = e.h.shared();
     // Decode at what fills the room, whatever the frame's shape is: changing
     // it then needs no new pictures. Exactly that size, or small text looks
     // soft; while something moves or plays the old pictures will do.
@@ -501,7 +501,7 @@ fn travelled(ui: &Ui, canvas: Rect) -> Vec2 {
 
 /// Selecting, moving, sizing and turning the pictures shown.
 fn picture_box(ui: &mut Ui, e: &mut Editor, back: &Response, canvas: Rect, shape: f32, stage: Rect) {
-    let (p, t) = (e.h.now().clone(), e.preview.pos());
+    let (p, t) = (e.h.shared(), e.preview.pos());
     // The ones on top come first.
     let mut seen: Vec<&Part> = p.layers_at(t).into_iter().rev().map(|l| &l.part).collect();
     seen.extend(p.part_at(t).map(|(i, _)| &p.parts[i]));

@@ -467,6 +467,40 @@ fn parts_go_up_to_other_tracks_and_back() {
     assert_eq!(p.sounds_of(&p.parts[1].sounds), vec![(0, 0.5)]);
 }
 
+#[test]
+fn what_lies_over_a_part_stays_when_it_goes_up() {
+    let mut p = project();
+    let (b, from) = (p.parts[1].id, p.start_of(1));
+    let len = p.parts[1].len();
+    let last = p.add_media(media("c", 5.0), 2);
+    let over = [0.5, 1.0].map(|t| p.add_title("over b", from + t));
+    let later = p.add_title("over c", from + len + 1.0);
+    p.lift(b, from, 1);
+    let at = |id: u64| p.titles.iter().find(|t| t.id == id).unwrap().at;
+    assert_eq!(over.map(at), [from + 0.5, from + 1.0]);
+    assert_eq!((at(later), p.start_of(1), p.parts[1].id), (from + 1.0, from, last));
+    // The last one leaves nothing behind it, but is still there itself.
+    let mut p = project();
+    let title = p.add_title("over b", from + 1.0);
+    p.lift(p.parts[1].id, from, 1);
+    assert_eq!(p.titles.iter().find(|t| t.id == title).unwrap().at, from + 1.0);
+}
+
+#[test]
+fn the_soft_background_shows_through_a_clear_picture() {
+    let dir = crate::test_dir::TestDir::new("clear-below");
+    let path = dir.join("logo.png");
+    let half = |x: u32| if x < 160 { [240, 240, 240, 255] } else { [0, 0, 0, 0] };
+    image::RgbaImage::from_fn(320, 180, |x, _| image::Rgba(half(x))).save(&path).unwrap();
+    let mut project = Project::new(Media::picture(path.to_string_lossy().into_owned(), "logo".into(), 320, 180));
+    project.edges = Edges::Blur;
+    project.parts[0].zoom = 0.8;
+    let shown = super::render::frame(&project, 0.5).unwrap();
+    assert!(shown.get_pixel(100, 90).0[0] > 225, "{:?}", shown.get_pixel(100, 90));
+    // Just right of its middle: clear there, and the background is still light.
+    assert!(shown.get_pixel(166, 90).0[0] > 40, "{:?}", shown.get_pixel(166, 90));
+}
+
 /// All text styles and fonts as one picture: `REWARP_TITLES=<png>`.
 #[test]
 #[ignore]

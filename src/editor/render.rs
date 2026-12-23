@@ -346,7 +346,7 @@ struct Feed {
 
 enum Kind {
     /// Also as it is, when one can see through it.
-    Still(Vec<u8>, u32, u32, Option<Arc<RgbaImage>>),
+    Still(Arc<Vec<u8>>, u32, u32, Option<Arc<RgbaImage>>),
     Film { src: Box<Source>, now: Option<Frame>, next: Option<Frame> },
 }
 
@@ -355,7 +355,7 @@ impl Feed {
         let path = Path::new(&m.path);
         let kind = if m.still {
             let (d, w, h, clear) = still(path, &p.look)?;
-            Kind::Still(d, w, h, clear)
+            Kind::Still(Arc::new(d), w, h, clear)
         } else {
             let mut src = Source::open(path, info.ok_or("a clip is missing")?, gpu, from)?;
             let next = src.next()?;

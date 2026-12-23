@@ -88,7 +88,9 @@ type Dots = (TextureHandle, Arc<ColorImage>);
 struct Still {
     rx: Option<Receiver<ColorImage>>,
     plain: Option<Dots>,
-    changed: Option<(Look, Dots)>,
+    /// In other colours, with the frame of the window that last showed them.
+    /// The same file can be there twice.
+    changed: Vec<(Look, Dots, u64)>,
     held: Held,
     /// The last frame of the window that needed it.
     used: u64,
@@ -98,7 +100,7 @@ impl Still {
     fn weigh(&mut self) {
         // In memory and on the graphics card.
         let bytes = |d: &Dots| d.1.pixels.len() * 4 * 2;
-        self.held.set(self.plain.as_ref().map_or(0, bytes) + self.changed.as_ref().map_or(0, |c| bytes(&c.1)));
+        self.held.set(self.plain.as_ref().map_or(0, bytes) + self.changed.iter().map(|c| bytes(&c.1)).sum::<usize>());
     }
 }
 
@@ -207,7 +209,7 @@ impl Strips {
     fn still(&mut self, ctx: &Context, path: &str) -> &mut Still {
         let s = self.stills.entry(path.to_owned()).or_insert_with(|| {
             let rx = reading(&self.quick, true, ctx, path, FULL);
-            Still { rx: Some(rx), plain: None, changed: None, held: Held::default(), used: 0 }
+            Still { rx: Some(rx), plain: None, changed: Vec::new(), held: Held::default(), used: 0 }
         });
         s.used = self.frame;
         if let Some(img) = s.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
@@ -222,26 +224,33 @@ impl Strips {
     /// A picture file in the given colours, with its dots. `None` until it was
     /// read.
     pub(super) fn still_in(&mut self, ctx: &Context, path: &str, l: &Look) -> Option<(TextureHandle, Arc<ColorImage>)> {
+        let frame = self.frame;
         let s = self.still(ctx, path);
         let plain = s.plain.clone()?;
         if l.is_plain() {
             return Some(plain);
         }
-        if s.changed.as_ref().is_none_or(|c| c.0 != *l) {
-            let mut img = (*plain.1).clone();
-            look::on_rgb(&mut img.pixels, l);
-            let img = Arc::new(img);
-            let data = egui::ImageData::Color(img.clone());
-            s.changed = Some((*l, match s.changed.take() {
-                Some((_, (mut t, _))) => {
-                    t.set(data, TextureOptions::LINEAR);
-                    (t, img)
-                }
-                None => (ctx.load_texture("editor_still", data, TextureOptions::LINEAR), img),
-            }));
-            s.weigh();
+        if let Some(c) = s.changed.iter_mut().find(|c| c.0 == *l) {
+            c.2 = frame;
+            return Some(c.1.clone());
         }
-        s.changed.as_ref().map(|c| c.1.clone())
+        let mut img = (*plain.1).clone();
+        look::on_rgb(&mut img.pixels, l);
+        let img = Arc::new(img);
+        let data = egui::ImageData::Color(img.clone());
+        // One that this frame shows must not change any more.
+        s.changed.retain(|c| c.2 + 1 >= frame);
+        let old = s.changed.iter().position(|c| c.2 != frame);
+        let tex = match old.map(|i| s.changed.remove(i)) {
+            Some((_, (mut tex, _), _)) => {
+                tex.set(data, TextureOptions::LINEAR);
+                tex
+            }
+            None => ctx.load_texture("editor_still", data, TextureOptions::LINEAR),
+        };
+        s.changed.push((*l, (tex.clone(), img.clone()), frame));
+        s.weigh();
+        Some((tex, img))
     }
 
     /// Loads the picture files the playhead comes to next, so that they are

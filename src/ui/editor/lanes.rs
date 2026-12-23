@@ -194,7 +194,7 @@ fn selected(ui: &Ui, r: Rect) {
 
 /// All video tracks and their sound lanes.
 pub(super) fn video(ui: &mut Ui, e: &mut Editor, a: &Axis, rows: &Rows) {
-    let p = e.h.now().clone();
+    let p = e.h.shared();
     let pointer = ui.input(|i| i.pointer.interact_pos());
     for lane in 1..=rows.lanes {
         let y = rows.lane_y(lane);
@@ -577,7 +577,7 @@ fn wave(p: &egui::Painter, r: Rect, peaks: &Peaks, c: Color32, at: impl Fn(f32) 
 // --- text and sound --------------------------------------------------------
 
 pub(super) fn items(ui: &mut Ui, e: &mut Editor, a: &Axis, y: f32, titles: bool, rows: &Rows) {
-    let p = e.h.now().clone();
+    let p = e.h.shared();
     let (lane, h) = if titles { (title_lanes(&p).0, TITLE_H) } else { (music_lanes(&p, &e.line.homes).0, MUSIC_H) };
     let list: Vec<(u64, f64, f64)> = if titles { p.titles.iter().map(|t| (t.id, t.at, t.secs)).collect() } else { p.music.iter().map(|m| (m.id, m.at, m.secs)).collect() };
     let pointer = ui.input(|i| i.pointer.interact_pos());

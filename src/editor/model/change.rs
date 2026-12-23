@@ -77,9 +77,13 @@ impl Project {
     /// Puts a part of any track at a time of a track above the main one.
     pub fn lift(&mut self, id: u64, at: f64, lane: usize) {
         if let Some(i) = self.part(id) {
+            // It is still there, only higher up: what lies over it stays.
             let (from, part) = (self.start_of(i), self.parts.remove(i));
-            self.pull(from, part.len());
-            self.layers.push(Layer { part, at: 0.0, lane: 1 });
+            let len = part.len();
+            self.follow(from + len - 0.001, from, len);
+            self.settle_all();
+            self.layers.push(Layer { part, at: at.max(0.0), lane: lane.max(1) });
+            self.keep_inside();
         }
         if let Some(l) = self.layers.iter_mut().find(|l| l.part.id == id) {
             (l.at, l.lane) = (at.max(0.0), lane.max(1));
@@ -379,19 +383,27 @@ impl Project {
     /// After `len` seconds went at `at` (or came, when negative): titles and
     /// music placed later move along.
     pub fn pull(&mut self, at: f64, len: f64) {
-        for l in self.layers.iter_mut().filter(|l| l.at >= at && l.at > 0.01) {
-            l.at = (l.at - len).max(at);
-        }
-        // The layers may be what ends last.
-        let total = self.total();
-        for t in self.titles.iter_mut().map(|t| &mut t.at).chain(self.music.iter_mut().filter(|m| m.at > 0.01).map(|m| &mut m.at)) {
-            if *t >= at {
-                *t = (*t - len).max(at);
-            }
-            *t = t.clamp(0.0, (total - MIN_LEN).max(0.0));
-        }
+        self.follow(at, at, len);
+        self.keep_inside();
         // What moved unevenly may overlap now.
         self.settle_all();
+    }
+
+    /// Whatever starts at `from` or later comes `len` seconds sooner, but not
+    /// before `least`.
+    fn follow(&mut self, from: f64, least: f64, len: f64) {
+        let layers = self.layers.iter_mut().map(|l| &mut l.at).filter(|at| **at > 0.01);
+        let music = self.music.iter_mut().map(|m| &mut m.at).filter(|at| **at > 0.01);
+        for at in layers.chain(music).chain(self.titles.iter_mut().map(|t| &mut t.at)).filter(|at| **at >= from) {
+            *at = (*at - len).max(least);
+        }
+    }
+
+    /// Titles and sound start before the end of the last picture.
+    fn keep_inside(&mut self) {
+        let last = (self.total() - MIN_LEN).max(0.0);
+        let music = self.music.iter_mut().map(|m| &mut m.at).filter(|at| **at > 0.01);
+        self.titles.iter_mut().map(|t| &mut t.at).chain(music).for_each(|at| *at = at.clamp(0.0, last));
     }
 
     /// Drops what is before (`left`) or after `t` in whatever has this id, or

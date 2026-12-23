@@ -13,7 +13,9 @@ type Cell = Arc<OnceLock<Option<Arc<Picture>>>>;
 /// Bytes, before the ones not needed for longest are let go of. There are three
 /// of these stores, but only one is ever large.
 fn most() -> usize {
-    crate::limits::editing_bytes() / 2
+    // One picture can need this much at a time. With less, each of its strips
+    // would draw all of it again.
+    (crate::limits::editing_bytes() / 2).max(256 << 20)
 }
 
 pub(super) struct Kept<K> {

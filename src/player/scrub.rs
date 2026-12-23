@@ -94,7 +94,7 @@ impl Scrubber {
 
     /// Frees the kept frames; the next wish starts afresh.
     pub fn forget(&self) {
-        self.tell(|w| w.forget = true);
+        self.tell(|w| (w.forget, w.at) = (true, None));
     }
 
     /// The newest frame, if one arrived since the last call.
@@ -282,15 +282,14 @@ impl<'a> Worker<'a> {
             w = g;
         }
         let (size, forget) = (w.size.take(), std::mem::take(&mut w.forget));
+        if forget {
+            self.cache.clear();
+            self.goal = None;
+        }
         if size.is_some() && w.at.is_none() {
             w.at = Some((self.at, 0.0));
         }
         let Some((t, speed)) = w.at else {
-            drop(w);
-            if forget {
-                self.cache.clear();
-                self.goal = None;
-            }
             return true;
         };
         if let Some(size) = size {

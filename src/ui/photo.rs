@@ -401,7 +401,9 @@ impl PhotoEditor {
         }
         self.end_rubbing(false);
         self.picking = false;
-        self.grab = None;
+        if let Some((_, before)) = self.grab.take() {
+            self.h.keep(before);
+        }
         self.live = None;
         if self.selected().is_none() {
             self.sel = None;
@@ -728,7 +730,7 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
         if e.is_changed() && !e.saving {
             e.ask = true;
         } else {
-            close = !e.saving;
+            close |= !e.saving;
         }
     }
     if e.ask {

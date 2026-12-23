@@ -1,6 +1,7 @@
 //! Puts one frame of the finished video together in system memory: background,
 //! the main picture, the tracks above it, text.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use super::look;
@@ -45,10 +46,10 @@ pub(super) fn cut(pic: PictureIn, from: &[f32; 4]) -> PictureIn {
     }
 }
 
-pub(super) fn cut_memory(d: &[u8], w: u32, h: u32, from: &[f32; 4]) -> (Vec<u8>, u32, u32) {
+pub(super) fn cut_memory<'a>(d: &'a [u8], w: u32, h: u32, from: &[f32; 4]) -> (Cow<'a, [u8]>, u32, u32) {
     let c = cut(PictureIn::whole(w, h), from);
     if (c.width, c.height) == (w, h) {
-        return (d.to_vec(), w, h);
+        return (d.into(), w, h);
     }
     let (w, h, cx, cy, cw, ch) = (w as usize, h as usize, c.x as usize, c.y as usize, c.width as usize, c.height as usize);
     let mut out = Vec::with_capacity(cw * ch * 3 / 2);
@@ -56,7 +57,7 @@ pub(super) fn cut_memory(d: &[u8], w: u32, h: u32, from: &[f32; 4]) -> (Vec<u8>,
     for y in rows {
         out.extend_from_slice(&d[y * w + cx..y * w + cx + cw]);
     }
-    (out, c.width, c.height)
+    (out.into(), c.width, c.height)
 }
 
 /// A title ready to be blended into NV12 pictures.
@@ -134,6 +135,8 @@ impl Overlay {
     }
 }
 
+type StillKey = (u64, [f32; 4], (u32, u32));
+
 pub(super) struct Canvas {
     project: Arc<Project>,
     size: (u32, u32),
@@ -143,6 +146,9 @@ pub(super) struct Canvas {
     overlays: Vec<Overlay>,
     /// Pictures one can see through, by their part and size.
     clear: Vec<((u64, (u32, u32)), Overlay)>,
+    /// Picture files as they are drawn: by part, piece and size. They are the
+    /// same in every frame.
+    stills: Vec<(StillKey, Arc<Vec<u8>>)>,
     /// The blurred background so far, and the part it is of.
     soft: Option<(u64, Vec<[f32; 3]>)>,
 }
@@ -150,7 +156,7 @@ pub(super) struct Canvas {
 impl Canvas {
     pub fn new(project: Arc<Project>, size: (u32, u32)) -> Self {
         let nv12 = vec![0; size.0 as usize * size.1 as usize * 3 / 2];
-        Self { project, size, nv12, converter: Converter::default(), overlays: Vec::new(), clear: Vec::new(), soft: None }
+        Self { project, size, nv12, converter: Converter::default(), overlays: Vec::new(), clear: Vec::new(), stills: Vec::new(), soft: None }
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -172,12 +178,14 @@ impl Canvas {
             (None, [first, rest @ ..]) => (Some(first), rest),
             _ => (main.as_ref(), above),
         };
+        let shown = |id: u64| bottom.into_iter().chain(above).any(|d| d.part.id == id);
+        self.clear.retain(|c| shown(c.0 .0));
+        self.stills.retain(|c| shown(c.0 .0));
         match bottom {
             Some(d) => self.main(gpu, d)?,
             None => self.black(),
         }
         let frame = (self.size.0 as usize, self.size.1 as usize);
-        self.clear.retain(|c| above.iter().any(|d| d.part.id == c.0 .0));
         for d in above {
             let placed = self.project.place(d.part, self.size.0 as f32 / self.size.1 as f32);
             let whole = self.project.whole(d.part, self.size.0 as f32 / self.size.1 as f32);
@@ -185,28 +193,10 @@ impl Canvas {
                 super::hide::on_nv12(&mut self.nv12, frame, whole, placed.turn, how, d.level);
                 continue;
             }
-            let size = sized(whole[2] * self.size.0 as f32, whole[3] * self.size.1 as f32);
-            if let Some(image) = &d.clear {
-                let key = (d.part.id, size);
-                if !self.clear.iter().any(|c| c.0 == key) {
-                    let pic = match d.part.crop {
-                        Some([x, y, w, h]) => {
-                            let at = |v: f32, all: u32| (v * all as f32).round() as u32;
-                            let (all_w, all_h) = image.dimensions();
-                            let piece = image::imageops::crop_imm(&**image, at(x, all_w), at(y, all_h), at(w, all_w).max(1), at(h, all_h).max(1));
-                            resized(&piece.to_image(), size)
-                        }
-                        None => resized(image, size),
-                    };
-                    let pic = if placed.turn == 0.0 { pic } else { pic.turned(placed.turn) };
-                    let middle = (whole[0] + whole[2] / 2.0, whole[1] + whole[3] / 2.0);
-                    self.clear.push((key, Overlay::new(0, &pic, middle, self.size)));
-                }
-                if let Some((_, o)) = self.clear.iter().find(|c| c.0 == key) {
-                    o.blend(&mut self.nv12, frame, d.level);
-                }
+            if self.see_through(d, d.level) {
                 continue;
             }
+            let size = sized(whole[2] * self.size.0 as f32, whole[3] * self.size.1 as f32);
             let pic = self.picture(gpu, d, &d.part.piece(), size)?;
             let to = Placed { from: [0.0, 0.0, 1.0, 1.0], to: whole, turn: placed.turn };
             super::turn::blend(&pic, (size.0 as usize, size.1 as usize), &mut self.nv12, frame, &to, d.level);
@@ -234,14 +224,19 @@ impl Canvas {
         };
         let pic = self.picture(gpu, d, &placed.from, (w as u32, h as u32))?;
         if placed.turn == 0.0 && (w, h) == (fw, fh) {
-            self.nv12 = pic;
+            match Arc::try_unwrap(pic) {
+                Ok(pic) => self.nv12 = pic,
+                Err(pic) => self.nv12.copy_from_slice(&pic),
+            }
         } else {
             if self.project.edges == Edges::Blur {
                 self.blur_behind(&pic, (w, h), d.part.id);
             } else {
                 self.black();
             }
-            if placed.turn != 0.0 {
+            if self.project.edges == Edges::Blur && self.see_through(d, 1.0) {
+                // The background shows through it.
+            } else if placed.turn != 0.0 {
                 super::turn::blend(&pic, (w, h), &mut self.nv12, (fw, fh), &placed, 1.0);
             } else {
                 for row in 0..h {
@@ -284,7 +279,12 @@ impl Canvas {
 
     /// The wanted piece of a picture at a size, in its own colours, as packed
     /// NV12.
-    fn picture(&mut self, gpu: Option<&Gpu>, d: &Drawn, from: &[f32; 4], size: (u32, u32)) -> Result<Vec<u8>, String> {
+    fn picture(&mut self, gpu: Option<&Gpu>, d: &Drawn, from: &[f32; 4], size: (u32, u32)) -> Result<Arc<Vec<u8>>, String> {
+        let still = self.project.media.get(d.part.media).is_some_and(|m| m.still);
+        let key = (d.part.id, *from, size);
+        if let Some((_, pic)) = self.stills.iter().find(|s| still && s.0 == key) {
+            return Ok(pic.clone());
+        }
         let mut out = match (d.pixels, gpu) {
             (Pixels::Texture(tex, slice, pic), Some(g)) => {
                 let dst = g.nv12_texture(size.0, size.1)?;
@@ -294,7 +294,7 @@ impl Canvas {
             (Pixels::Memory(d, w, h), _) => {
                 let (d, w, h) = cut_memory(d, *w, *h, from);
                 if (w, h) == size {
-                    d
+                    d.into_owned()
                 } else {
                     let mut out = vec![0; size.0 as usize * size.1 as usize * 3 / 2];
                     let from = cpu::Picture {
@@ -303,7 +303,12 @@ impl Canvas {
                         rows: h as usize,
                         size: (w as usize, h as usize),
                     };
-                    cpu::resize_nv12(&from, (size.0 as usize, size.1 as usize), &mut out);
+                    let to = (size.0 as usize, size.1 as usize);
+                    if still && (to.0 > from.size.0 || to.1 > from.size.1) {
+                        cpu::enlarge_nv12(&from, to, &mut out);
+                    } else {
+                        cpu::resize_nv12(&from, to, &mut out);
+                    }
                     out
                 }
             }
@@ -312,7 +317,40 @@ impl Canvas {
         if d.clear.is_none() {
             look::on_nv12(&mut out, size.0 as usize, size.1 as usize, &d.part.look);
         }
+        let out = Arc::new(out);
+        if still {
+            self.stills.retain(|s| s.0 .0 != key.0);
+            self.stills.push((key, out.clone()));
+        }
         Ok(out)
+    }
+
+    /// Draws a picture one can see through. False if it is not one.
+    fn see_through(&mut self, d: &Drawn, level: f32) -> bool {
+        let Some(image) = &d.clear else { return false };
+        let (fw, fh) = (self.size.0 as f32, self.size.1 as f32);
+        let whole = self.project.whole(d.part, fw / fh);
+        let turn = self.project.place(d.part, fw / fh).turn;
+        let size = sized(whole[2] * fw, whole[3] * fh);
+        let key = (d.part.id, size);
+        if !self.clear.iter().any(|c| c.0 == key) {
+            let pic = match d.part.crop {
+                Some([x, y, w, h]) => {
+                    let at = |v: f32, all: u32| (v * all as f32).round() as u32;
+                    let (all_w, all_h) = image.dimensions();
+                    let piece = image::imageops::crop_imm(&**image, at(x, all_w), at(y, all_h), at(w, all_w).max(1), at(h, all_h).max(1));
+                    resized(&piece.to_image(), size)
+                }
+                None => resized(image, size),
+            };
+            let pic = if turn == 0.0 { pic } else { pic.turned(turn) };
+            let middle = (whole[0] + whole[2] / 2.0, whole[1] + whole[3] / 2.0);
+            self.clear.push((key, Overlay::new(0, &pic, middle, self.size)));
+        }
+        if let Some((_, o)) = self.clear.iter().find(|c| c.0 == key) {
+            o.blend(&mut self.nv12, (self.size.0 as usize, self.size.1 as usize), level);
+        }
+        true
     }
 
     /// Fills the frame with a soft, darker version of the picture.

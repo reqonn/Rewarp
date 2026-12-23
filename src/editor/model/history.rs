@@ -1,12 +1,14 @@
 //! Undo and redo.
 
+use std::sync::Arc;
+
 use super::*;
 
 /// Undo and redo: whole projects, which are small.
 pub struct History {
-    pub(super) now: Project,
-    pub(super) undo: Vec<Project>,
-    pub(super) redo: Vec<Project>,
+    pub(super) now: Arc<Project>,
+    pub(super) undo: Vec<Arc<Project>>,
+    pub(super) redo: Vec<Arc<Project>>,
     /// The edit still going on (a drag); its steps count as one.
     pub(super) open: Option<&'static str>,
     /// Goes up with every change.
@@ -17,18 +19,23 @@ pub(super) const STEPS: usize = 200;
 
 impl History {
     pub fn new(p: Project) -> Self {
-        Self { now: p, undo: Vec::new(), redo: Vec::new(), open: None, rev: 1 }
+        Self { now: Arc::new(p), undo: Vec::new(), redo: Vec::new(), open: None, rev: 1 }
     }
 
     pub fn now(&self) -> &Project {
         &self.now
     }
 
+    /// To hold on to while something else changes. Costs nothing.
+    pub fn shared(&self) -> Arc<Project> {
+        self.now.clone()
+    }
+
     /// Changes the project. Edits with the same `what` up to the next
     /// [`Self::settle`] are one step for undo.
     pub fn edit<R>(&mut self, what: &'static str, f: impl FnOnce(&mut Project) -> R) -> R {
         let before = self.now.clone();
-        let r = f(&mut self.now);
+        let r = f(Arc::make_mut(&mut self.now));
         if self.now != before {
             if self.open != Some(what) {
                 self.undo.push(before);
@@ -49,7 +56,7 @@ impl History {
         let before = self.undo.last().filter(|_| self.open == Some(what)).cloned();
         self.edit(what, |p| {
             if let Some(before) = before {
-                *p = before;
+                p.clone_from(&before);
             }
             f(p);
         });
