@@ -24,8 +24,6 @@ unsafe impl Send for EncodeJob {}
 #[derive(Clone, Copy)]
 pub(super) struct Quality {
     pub(super) constant: bool,
-    /// The user set `cap_bps`, so quality gives way to it.
-    pub(super) limited: bool,
     pub(super) qp: u32,
     pub(super) cap_bps: u32,
     pub(super) fps: u32,
@@ -75,7 +73,6 @@ impl EncodeThread {
             measured_at: Instant::now(),
             measured_bytes: 0,
             measured_frames: 0,
-            key_frames: KeyFrames::default(),
         };
         let handle = thread::spawn(move || worker.run());
         Self { jobs: Some(jobs), packets, stop, handle: Some(handle) }
@@ -131,7 +128,6 @@ struct Worker {
     measured_at: Instant,
     measured_bytes: u64,
     measured_frames: u32,
-    key_frames: KeyFrames,
 }
 // SAFETY: moved to its thread once, before it runs. Media Foundation's
 // objects do not belong to a particular thread.
@@ -233,7 +229,7 @@ impl Worker {
             }
             self.last_key = Instant::now();
         }
-        if self.quality.constant && self.measured_at.elapsed() >= self.quality.measure_for() {
+        if self.quality.constant && self.measured_at.elapsed() >= Duration::from_millis(500) {
             self.adjust_quality();
         }
         let Ok(sample) = (unsafe { sample_of(job) }) else { return false };
@@ -302,12 +298,8 @@ impl Worker {
     /// A packet much larger than usual is a cut in the game, where a key frame
     /// looks better and makes the clip easier to trim.
     fn measure(&mut self, p: &EncodedPacket) {
+        self.measured_bytes += p.data.len() as u64;
         self.measured_frames += 1;
-        if p.is_idr_keyframe && self.quality.limited {
-            self.measured_bytes += self.key_frames.come(p.data.len() as u64, self.usual_size as u64);
-        } else {
-            self.measured_bytes += p.data.len() as u64;
-        }
         if p.is_idr_keyframe {
             self.last_key = Instant::now();
             return;
@@ -326,16 +318,12 @@ impl Worker {
     /// the encoder falls behind, quality drops a little, and a still picture
     /// gets a little more.
     fn adjust_quality(&mut self) {
-        let Quality { qp, cap_bps, fps, limited, .. } = self.quality;
+        let Quality { qp, cap_bps, fps, .. } = self.quality;
         let secs = self.measured_at.elapsed().as_secs_f64().max(0.1);
-        let bytes = self.measured_bytes as f64 + self.key_frames.share_of(secs);
-        let bps = bytes * 8.0 / secs;
+        let bps = self.measured_bytes as f64 * 8.0 / secs;
         let cap = cap_bps as f64;
         let waiting = self.in_flight.len();
-        let target = if limited {
-            let eased = if waiting + 1 >= self.pool_len { (qp + 2).min(32) } else { qp };
-            qp_within(qp, self.qp, bps, cap).max(eased)
-        } else if waiting + 1 >= self.pool_len || bps > cap * 0.9 {
+        let target = if waiting + 1 >= self.pool_len || bps > cap * 0.9 {
             (qp + 2).min(32)
         } else if self.measured_frames >= (fps / 3).max(8) && bps < cap * 0.45 && waiting <= 2 {
             qp.saturating_sub(1).max(12)
@@ -351,91 +339,6 @@ impl Worker {
         self.measured_at = Instant::now();
         self.measured_bytes = 0;
         self.measured_frames = 0;
-    }
-}
-
-/// A key frame is many times larger than the pictures after it and comes once a
-/// second. What it has more than them counts over that second: taken as it comes,
-/// it would look like a busy scene each time.
-#[derive(Default)]
-struct KeyFrames {
-    per_sec: f64,
-    left: f64,
-}
-
-impl KeyFrames {
-    /// Returns what counts at once.
-    fn come(&mut self, size: u64, usual: u64) -> u64 {
-        let now = size.min(usual);
-        self.left += (size - now) as f64;
-        self.per_sec = self.left;
-        now
-    }
-
-    fn share_of(&mut self, secs: f64) -> f64 {
-        let share = (self.per_sec * secs).min(self.left);
-        self.left -= share;
-        share
-    }
-}
-
-impl Quality {
-    /// A limit has to be kept soon.
-    fn measure_for(&self) -> Duration {
-        Duration::from_millis(if self.limited { 250 } else { 500 })
-    }
-}
-
-/// The quality that keeps the video under `cap`, but never better than `wanted`.
-/// `now` is the one that led to `bps`: 6 steps make about half the bits.
-fn qp_within(wanted: u32, now: u32, bps: f64, cap: f64) -> u32 {
-    let steps = 6.0 * (bps.max(1.0) / (cap * 0.9)).log2();
-    // Down at once, up again slowly, so that it does not swing.
-    let steps = if steps > 0.0 { steps.ceil() } else { (steps / 2.0).ceil().max(-3.0) };
-    (f64::from(now) + steps).clamp(f64::from(wanted), LOWEST_QUALITY) as u32
-}
-
-/// As a QP; on NVIDIA's scale of 100 this is 1.
-const LOWEST_QUALITY: f64 = 58.5;
-
-#[cfg(test)]
-mod tests {
-    use super::{qp_within, KeyFrames};
-
-    #[test]
-    fn a_key_frame_is_no_busy_scene() {
-        // 12.6 Mbit/s: a key frame of 400 KB each second, 20 KB for the others.
-        let mut keys = KeyFrames::default();
-        for quarter in 0..12 {
-            let mut bytes = 15.0 * 20e3;
-            if quarter % 4 == 0 {
-                bytes += keys.come(400_000, 20_000) as f64 - 20e3;
-            }
-            let bps = (bytes + keys.share_of(0.25)) * 8.0 / 0.25;
-            assert!((12.5e6..12.8e6).contains(&bps), "{bps}");
-            assert_eq!(qp_within(19, 19, bps, 15e6), 19);
-        }
-        // The first one has nothing to be compared with.
-        assert_eq!(KeyFrames::default().come(400_000, 0), 0);
-    }
-
-    #[test]
-    fn a_maximum_bitrate_is_kept_and_quality_comes_back() {
-        // A calm scene has the quality that was chosen, never a better one.
-        assert_eq!(qp_within(18, 18, 5e6, 20e6), 18);
-        // Four times too much is about 12 steps, and a bit to be safe.
-        assert_eq!(qp_within(18, 18, 80e6, 20e6), 31);
-        assert_eq!(qp_within(18, 31, 17e6, 20e6), 31, "just right");
-        assert_eq!(qp_within(18, 31, 2e6, 20e6), 28, "slowly up again");
-        assert_eq!(qp_within(18, 50, 900e6, 5e6), 58);
-        assert_eq!(qp_within(18, 18, 0.0, 20e6), 18);
-        // A picture that needs half the bits for every 6 steps settles below it.
-        let mut qp = 18;
-        for _ in 0..12 {
-            qp = qp_within(18, qp, 90e6 / 2_f64.powf(f64::from(qp - 18) / 6.0), 20e6);
-        }
-        let settled = 90e6 / 2_f64.powf(f64::from(qp - 18) / 6.0);
-        assert!((10e6..20e6).contains(&settled), "{settled}");
     }
 }
 

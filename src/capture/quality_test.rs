@@ -67,7 +67,6 @@ fn encoder_listens() {
         // The mode, its bitrate and its maximum.
         let modes = [
             (RateControl::Cqp, 30, 60),
-            (RateControl::Cqvbr, 30, 30),
             (RateControl::Vbr, 15, 30),
             (RateControl::Vbr, 30, 60),
             (RateControl::Cbr, 15, 15),
@@ -105,7 +104,6 @@ fn encoder_listens() {
             let start = qpc_now_100ns();
             let quality = Quality {
                 constant: rate_control.by_quality(),
-                limited: rate_control == RateControl::Cqvbr,
                 qp: base_qp(&cfg),
                 cap_bps: most_bps(&cfg, 1920, 1080),
                 fps: 60,
@@ -119,7 +117,7 @@ fn encoder_listens() {
                     all.push(p);
                 }
             };
-            for (i, tex) in pictures.iter().cycle().take(pictures.len() * if rate_control == RateControl::Cqvbr { 8 } else { 4 }).enumerate() {
+            for (i, tex) in pictures.iter().cycle().take(pictures.len() * 4).enumerate() {
                 let t = i as i64 * 166_667;
                 let _ = th.send(EncodeJob {
                     tex: tex.clone(),
