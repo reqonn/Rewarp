@@ -49,6 +49,7 @@ group! {
         sharing: SharingSettings = SharingSettings::default(),
         screenshots: ScreenshotSettings = ScreenshotSettings::default(),
         app: AppSettings = AppSettings::default(),
+        limits: LimitSettings = LimitSettings::default(),
         window: WindowSettings = WindowSettings::default(),
         speed: EncoderSpeed = EncoderSpeed::default(),
     }
@@ -260,6 +261,19 @@ group! {
         own_sounds: Vec<OwnSound> = Vec::new(),
         discord: bool = true,
         discord_id: String = DEFAULT_DISCORD_APP_ID.to_owned(),
+    }
+}
+
+group! {
+    /// How much of the PC Rewarp may use.
+    LimitSettings {
+        /// Megabytes of memory for the replay; the rest is on the drive.
+        /// 0 = goes by the PC.
+        replay_mb: u32 = 0,
+        /// Megabytes for the pictures the editors keep ready. 0 = goes by the PC.
+        editing_mb: u32 = 0,
+        /// Of the processor, for the window: editing, exports and previews.
+        cpu_percent: u32 = 100,
     }
 }
 

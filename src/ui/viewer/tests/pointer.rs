@@ -163,7 +163,16 @@ fn the_controls_hide_with_the_cursor_and_the_viewer_rests() {
     }
     assert!(v.find(icons::PAUSE).is_none());
     assert_eq!(v.out.platform_output.cursor_icon, CursorIcon::None);
-    let delay = v.out.viewport_output.values().next().unwrap().repaint_delay;
+    let delay = |v: &Viewer| v.out.viewport_output.values().next().unwrap().repaint_delay;
+    // Threads that load something ask for one more picture when they are done.
+    for _ in 0..200 {
+        if delay(&v) >= std::time::Duration::from_millis(20) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        v.frame(vec![]);
+    }
+    let delay = delay(&v);
     assert!(delay >= std::time::Duration::from_millis(20), "still repainting: {delay:?} {:?}", v.ctx.repaint_causes());
 }
 
@@ -190,6 +199,7 @@ fn neighbours_keep_to_the_list_one_came_from() {
     let mut v = Viewer::new();
     let state = &mut v.state;
     state.snapshot.library.clips.push(clip(4));
+    state.clips_rev += 1;
     let of = |s: &mut RewarpUiState, id, trashed| neighbours::neighbours(s, id, trashed);
     assert_eq!(of(state, 2, false), (Some(1), Some(3)));
     assert_eq!(of(state, 1, false), (None, Some(2)));
@@ -204,6 +214,19 @@ fn neighbours_keep_to_the_list_one_came_from() {
     state.clean.view = crate::ui::clean::LibraryView::Trash;
     state.clips_rev += 1;
     assert_eq!(of(state, 9, true), (Some(8), None));
+}
+
+#[test]
+fn from_home_the_arrows_keep_to_the_newest_first() {
+    let mut v = Viewer::new();
+    let state = &mut v.state;
+    state.snapshot.library.clips[2].secs = 99.0;
+    state.browsing.sort = crate::state::SortOrder::Longest;
+    state.clips_rev += 1;
+    assert_eq!(neighbours::neighbours(state, 2, false), (Some(1), Some(3)));
+    // In the library they follow what is chosen there.
+    state.browsing.page = crate::state::NavTab::AllClips;
+    assert_eq!(neighbours::neighbours(state, 1, false), (Some(3), Some(2)));
 }
 
 #[test]

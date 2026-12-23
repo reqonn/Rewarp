@@ -338,12 +338,8 @@ pub(super) fn confirm(ctx: &egui::Context, state: &mut RewarpUiState, now_secs: 
 
 /// Puts the clips that were deleted along with a folder back in the library.
 pub(super) fn restore_clips(state: &mut RewarpUiState, ids: &[i64], now_secs: f64) {
-    for &id in ids {
-        if let Some(clip) = take(state, id) {
-            state.snapshot.library.clips.push(clip);
-            state.dispatch_ipc(Request::Clip { id, change: ClipChange::OutOfTrash }, now_secs);
-        }
-    }
+    let there = state.snapshot.library.trash.iter().map(|c| c.id).filter(|id| ids.contains(id)).collect();
+    state.change_clips(there, ClipChange::OutOfTrash, now_secs);
 }
 
 fn take(state: &mut RewarpUiState, id: i64) -> Option<ClipRecord> {

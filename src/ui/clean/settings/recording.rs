@@ -3,7 +3,7 @@
 use rewarp::config::Hotkey;
 use egui::{Ui, Vec2};
 use rewarp::config::{
-    fits_encode_budget, ClipLength, ContainerFormat, EcoMode, EncoderPreference,
+    fits_encode_budget, ClipLength, ContainerFormat, EncoderPreference,
     FrameRate, RateControl, ReplaySettings, Resolution, SharpenLevel, VideoCodec, VideoQuality,
 };
 use rewarp::ui_kit::theme::{color, space};
@@ -134,19 +134,6 @@ pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             let opts: Vec<(SharpenLevel, &str)> = SharpenLevel::ALL.iter().map(|l| (*l, l.label())).collect();
             if let Some(v) = kit::segmented(ui, "sharpen", &opts, cur) {
                 state.snapshot.config.video.sharpen = v;
-                commit(state, now);
-            }
-        });
-    });
-}
-
-pub(super) fn performance(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    card(ui, "Performance", |ui| {
-        let cur = state.snapshot.config.video.eco;
-        row(ui, "Eco mode", tr_ui("Less work for slow PCs and laptops on battery."), |ui| {
-            let opts: Vec<(EcoMode, &str)> = EcoMode::ALL.iter().map(|m| (*m, m.label())).collect();
-            if let Some(v) = kit::segmented(ui, "eco", &opts, cur) {
-                state.snapshot.config.video.eco = v;
                 commit(state, now);
             }
         });

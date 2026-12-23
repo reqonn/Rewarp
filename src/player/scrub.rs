@@ -15,9 +15,12 @@ use egui::ColorImage;
 
 use super::frame_pool::FrameBufferPool;
 use super::video_reader::VideoReader;
+use crate::editor::memory::{self, Held};
 
 /// Memory for kept frames: about 120 at the size of a floating player.
 const KEEP_BYTES: usize = 280 * 1024 * 1024;
+/// As few are kept while all pictures together take too much memory.
+const LEAST: usize = 8;
 /// Closer ahead than this, reading on is faster than jumping.
 const READ_ON: f32 = 1.5;
 /// After a longer jump the first picture on the way is shown at once.
@@ -91,7 +94,7 @@ impl Scrubber {
 
     /// Frees the kept frames; the next wish starts afresh.
     pub fn forget(&self) {
-        self.tell(|w| w.forget = true);
+        self.tell(|w| (w.forget, w.at) = (true, None));
     }
 
     /// The newest frame, if one arrived since the last call.
@@ -121,6 +124,9 @@ impl Drop for Scrubber {
 struct Cache {
     frames: BTreeMap<u32, Arc<ColorImage>>,
     max: usize,
+    /// Bytes of one frame, and of all that are kept.
+    each: usize,
+    held: Held,
 }
 
 fn key(secs: f32) -> u32 {
@@ -143,13 +149,23 @@ impl Cache {
     /// buffer to reuse.
     fn put(&mut self, t: f32, img: ColorImage, around: f32) -> Option<ColorImage> {
         self.frames.insert(key(t), Arc::new(img));
-        if self.frames.len() <= self.max {
-            return None;
+        let (mid, most, mut out) = (key(around), self.most(), None);
+        while self.frames.len() > most {
+            let (Some(&a), Some(&b)) = (self.frames.keys().next(), self.frames.keys().next_back()) else { break };
+            out = self.frames.remove(if a.abs_diff(mid) > b.abs_diff(mid) { &a } else { &b });
         }
-        let mid = key(around);
-        let (a, b) = (*self.frames.keys().next()?, *self.frames.keys().next_back()?);
-        let out = self.frames.remove(if a.abs_diff(mid) > b.abs_diff(mid) { &a } else { &b })?;
-        Arc::try_unwrap(out).ok()
+        self.held.set(self.frames.len() * self.each);
+        Arc::try_unwrap(out?).ok()
+    }
+
+    /// How many frames may be kept right now.
+    fn most(&self) -> usize {
+        if memory::is_full() { self.max.min(LEAST) } else { self.max }
+    }
+
+    fn clear(&mut self) {
+        self.frames.clear();
+        self.held.set(0);
     }
 
     /// First and last time of the unbroken run of frames around `t`.
@@ -223,7 +239,7 @@ impl<'a> Worker<'a> {
         self.r.set_target_dims(w, h);
         let (ow, oh) = self.r.effective_out_dims();
         let pixels = (ow as usize * oh as usize).max(1);
-        self.cache = Cache { frames: BTreeMap::new(), max: (KEEP_BYTES / (pixels * 4)).clamp(24, 240) };
+        self.cache = Cache { max: (KEEP_BYTES / (pixels * 4)).clamp(24, 240), each: pixels * 4, ..Cache::default() };
         self.pool.preallocate(pixels, 4);
         self.pos = None;
         self.goal = None;
@@ -266,15 +282,14 @@ impl<'a> Worker<'a> {
             w = g;
         }
         let (size, forget) = (w.size.take(), std::mem::take(&mut w.forget));
+        if forget {
+            self.cache.clear();
+            self.goal = None;
+        }
         if size.is_some() && w.at.is_none() {
             w.at = Some((self.at, 0.0));
         }
         let Some((t, speed)) = w.at else {
-            drop(w);
-            if forget {
-                self.cache.frames.clear();
-                self.goal = None;
-            }
             return true;
         };
         if let Some(size) = size {
@@ -312,7 +327,7 @@ impl<'a> Worker<'a> {
     /// Keeps going in the direction of the drag before it gets there.
     fn work_ahead(&mut self, t: f32, speed: f32) {
         let (first, last) = self.cache.run(t, self.reach());
-        let span = self.cache.max as f32 * self.frame * self.stride * 0.4;
+        let span = self.cache.most() as f32 * self.frame * self.stride * 0.4;
         if speed > 0.1 && last - t < span.min(0.5) && self.pos.is_some_and(|p| (p - last).abs() < self.reach()) {
             self.goal = Some(Goal { to: last + span.min(0.5), show: false });
         } else if speed < -0.1 && t - first < span.min(1.2) && first > self.frame * 2.0 {
@@ -325,7 +340,7 @@ impl<'a> Worker<'a> {
     fn read_one(&mut self) {
         let Some(goal) = self.goal else { return };
         // Frames on the way are kept as far back as there is room for.
-        let room = self.cache.max as f32 * self.frame * self.stride * 0.7;
+        let room = self.cache.most() as f32 * self.frame * self.stride * 0.7;
         let next = self.pos.map_or(0.0, |p| p + self.frame * (self.stride - 0.5));
         let mut from = next.max(goal.to - room);
         if let Some(p) = self.pos.filter(|p| goal.show && goal.to - p > 0.3) {

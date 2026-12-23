@@ -8,7 +8,7 @@ use egui::{
     Align, Align2, Color32, CursorIcon, Id, Key, Layout, Pos2, Rect, RichText, Rounding, Sense,
     Stroke, Ui, Vec2,
 };
-use rewarp::ipc::{ClipChange, Request};
+use rewarp::ipc::Request;
 use rewarp::library::ClipRecord;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{icons, Button};
@@ -181,12 +181,7 @@ pub(super) fn clip_grid(
             // F: favourite the selection (or unfavourite if all already are).
             let ids = state.marked.ids.clone();
             let all_fav = ids.iter().all(|id| state.snapshot.library.clips.iter().any(|c| c.id == *id && c.favorite));
-            for id in ids {
-                let fav = state.snapshot.library.clips.iter().any(|c| c.id == id && c.favorite);
-                if fav == all_fav {
-                    state.dispatch_ipc(Request::Clip { id, change: ClipChange::Star }, now_secs);
-                }
-            }
+            star_clips(state, &ids, !all_fav, now_secs);
         } else if state.marked.ids.len() == 1 && ui.input(|i| i.key_pressed(Key::Enter)) {
             // Enter: open the one selected clip.
             let id = state.marked.ids[0];

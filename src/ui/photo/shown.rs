@@ -61,10 +61,14 @@ impl PhotoEditor {
                 return;
             }
         }
-        if self.drawn.as_ref().is_none_or(|d| !d.same_base(now)) {
+        let same_base = self.drawn.as_ref().is_some_and(|d| d.same_base(now));
+        if !same_base {
             self.base = Arc::new(photo::base(file, now));
         }
-        self.shown = photo::draw_part(now, &self.base, [0, 0, w, h]);
+        // Only the view got closer or further away: nothing to draw anew.
+        if !(same_base && self.drawn.as_ref().is_some_and(|d| d.marks == now.marks)) {
+            self.shown = photo::draw_part(now, &self.base, [0, 0, w, h]);
+        }
         let picture = fitted(&self.shown, most);
         match &mut self.texture {
             Some(texture) => texture.set(picture, options),

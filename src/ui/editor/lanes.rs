@@ -13,6 +13,7 @@ use rewarp::ui_kit::icons;
 use rewarp::ui_kit::theme::track::{self, Tint};
 use rewarp::ui_kit::theme::{color, radius, text};
 
+use super::strips::Peaks;
 use super::timeline::{Axis, Drag, GAP};
 use super::Editor;
 use crate::ui::clean::widgets;
@@ -107,11 +108,11 @@ pub(super) fn music_lanes(p: &Project, homes: &HashMap<u64, (usize, usize)>) -> 
 pub(super) fn homes(p: &Project, tracks: impl Fn(&str) -> usize) -> HashMap<u64, (usize, usize)> {
     let parts = p.starts().zip(&p.parts).map(|(at, q)| (0, at, q)).chain(p.layers.iter().map(|l| (l.lane, l.at, &l.part)));
     let mut rows = vec![0];
-    let mut taken: Vec<((usize, usize), f64, f64)> = Vec::new();
+    let mut taken: HashMap<(usize, usize), Vec<(f64, f64)>> = HashMap::new();
     for (lane, at, q) in parts.filter(|x| !p.media[x.2.media].still) {
         rows.push(lane);
         let own = (0..tracks(&p.media[q.media].path)).filter(|i| q.sound(*i).is_some());
-        taken.extend(own.map(|i| ((lane, i), at, at + q.len())));
+        own.for_each(|i| taken.entry((lane, i)).or_default().push((at, at + q.len())));
     }
     rows.sort_unstable();
     rows.dedup();
@@ -120,9 +121,9 @@ pub(super) fn homes(p: &Project, tracks: impl Fn(&str) -> usize) -> HashMap<u64,
         // The one it kept.
         let track = (0..).find(|i| m.sounds.iter().all(|s| s.0 != *i)).unwrap_or(0);
         let end = m.at + m.secs;
-        let free = |lane: &usize| !taken.iter().any(|(row, from, to)| *row == (*lane, track) && m.at < to - 0.001 && *from < end - 0.001);
+        let free = |lane: &usize| !taken.get(&(*lane, track)).is_some_and(|row| row.iter().any(|(from, to)| m.at < to - 0.001 && *from < end - 0.001));
         if let Some(lane) = rows.iter().copied().find(free) {
-            taken.push(((lane, track), m.at, end));
+            taken.entry((lane, track)).or_default().push((m.at, end));
             out.insert(m.id, (lane, track));
         }
     }
@@ -193,7 +194,7 @@ fn selected(ui: &Ui, r: Rect) {
 
 /// All video tracks and their sound lanes.
 pub(super) fn video(ui: &mut Ui, e: &mut Editor, a: &Axis, rows: &Rows) {
-    let p = e.h.now().clone();
+    let p = e.h.shared();
     let pointer = ui.input(|i| i.pointer.interact_pos());
     for lane in 1..=rows.lanes {
         let y = rows.lane_y(lane);
@@ -526,7 +527,7 @@ fn track_part(ui: &mut Ui, e: &mut Editor, a: &Axis, p: &Project, part: &Part, a
 }
 
 /// A coloured block with the shape of its sound.
-fn sound_block(ui: &Ui, r: Rect, tint: Tint, dim: f32, peaks: &[u8], on: bool, at: impl Fn(f32) -> (f64, f32)) {
+fn sound_block(ui: &Ui, r: Rect, tint: Tint, dim: f32, peaks: &Peaks, on: bool, at: impl Fn(f32) -> (f64, f32)) {
     let round = Rounding::same(radius::SM);
     let painter = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
     painter.rect_filled(r, round, tint.fill.gamma_multiply(dim));
@@ -540,18 +541,14 @@ fn sound_block(ui: &Ui, r: Rect, tint: Tint, dim: f32, peaks: &[u8], on: bool, a
 
 /// Loudness as rounded bars around the middle. `at` gives the time in the
 /// file and the volume for a distance from the left edge.
-fn wave(p: &egui::Painter, r: Rect, peaks: &[u8], c: Color32, at: impl Fn(f32) -> (f64, f32)) {
+fn wave(p: &egui::Painter, r: Rect, peaks: &Peaks, c: Color32, at: impl Fn(f32) -> (f64, f32)) {
     const STEP: f32 = 4.0;
     const BAR: f32 = 2.4;
     let seen = p.clip_rect().intersect(r);
-    if peaks.is_empty() || seen.width() <= 0.0 {
+    let (peaks, top) = (&peaks.values, peaks.top);
+    if peaks.is_empty() || !seen.is_positive() {
         return;
     }
-    // Quiet recordings are drawn taller, so their shape can be seen. A single
-    // bang does not make everything else small.
-    let mut sorted: Vec<u8> = peaks.iter().step_by((peaks.len() / 4000).max(1)).copied().collect();
-    sorted.sort_unstable();
-    let top = (f32::from(sorted[(sorted.len() - 1) * 98 / 100]) / 255.0 * 1.15).clamp(0.12, 1.0);
     let bar = |i: i64| -> f32 {
         let x = i as f32 * STEP;
         if x < 0.0 || x > r.width() {
@@ -580,7 +577,7 @@ fn wave(p: &egui::Painter, r: Rect, peaks: &[u8], c: Color32, at: impl Fn(f32) -
 // --- text and sound --------------------------------------------------------
 
 pub(super) fn items(ui: &mut Ui, e: &mut Editor, a: &Axis, y: f32, titles: bool, rows: &Rows) {
-    let p = e.h.now().clone();
+    let p = e.h.shared();
     let (lane, h) = if titles { (title_lanes(&p).0, TITLE_H) } else { (music_lanes(&p, &e.line.homes).0, MUSIC_H) };
     let list: Vec<(u64, f64, f64)> = if titles { p.titles.iter().map(|t| (t.id, t.at, t.secs)).collect() } else { p.music.iter().map(|m| (m.id, m.at, m.secs)).collect() };
     let pointer = ui.input(|i| i.pointer.interact_pos());

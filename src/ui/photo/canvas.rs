@@ -110,7 +110,7 @@ pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor, stage: Rect) {
     let size = [e.h.now().size.0 as f32, e.h.now().size.1 as f32];
     let part = if e.tool == Tool::Crop { [0.0, 0.0, size[0], size[1]] } else { e.h.now().visible() };
     let resp = ui.interact(stage, Id::new("photo_stage"), Sense::click_and_drag());
-    let over = resp.contains_pointer() && !ui.rect_contains_pointer(zoom::place(stage));
+    let over = resp.contains_pointer() && !e.saving && !ui.rect_contains_pointer(zoom::place(stage));
     look_closer(ui, e, room, part, over);
     let ppp = ui.ctx().pixels_per_point();
     e.view.fit = Map::new(part, room, View::default(), ppp).scale * ppp;
@@ -122,7 +122,7 @@ pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor, stage: Rect) {
     let pressed = over && e.menu.is_none() && ui.input(|i| i.pointer.primary_pressed());
     // Only what began here: a slider that is pulled over the picture does nothing
     // to it.
-    let held = resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
+    let held = resp.is_pointer_button_down_on() && !e.saving && ui.input(|i| i.pointer.primary_down());
     let square = ui.input(|i| i.modifiers.shift);
     let at = pointer.map(|p| map.to_picture(p));
     if let (true, Some(screen), Some(place)) = (resp.secondary_clicked() && e.tool != Tool::Crop && !e.picking, pointer, at) {
@@ -321,7 +321,7 @@ fn stretching(ui: &Ui, e: &mut PhotoEditor, map: Map, pressed: Option<Pos2>, hel
                 match pull {
                     Pull::End { stays, first } => {
                         let p = if shift { straight(kind, stays, p) } else { p };
-                        mark.points = if first { vec![p, stays] } else { vec![stays, p] };
+                        mark.points = if first { vec![p, stays] } else { vec![stays, p] }.into();
                     }
                     Pull::Size { middle, from } => {
                         let stays = if shift { middle } else { [middle[0] * 2.0 - from[0], middle[1] * 2.0 - from[1]] };
@@ -329,7 +329,7 @@ fn stretching(ui: &Ui, e: &mut PhotoEditor, map: Map, pressed: Option<Pos2>, hel
                         let was = was.as_ref().map_or(mark.width, |m| m.width).max(1.0);
                         mark.width = (was * far(p) / far(from).max(1.0)).clamp(8.0_f32.min(long), most);
                         let by = mark.width / was;
-                        mark.points = vec![[0, 1].map(|i| stays[i] + (middle[i] - stays[i]) * by)];
+                        mark.points = vec![[0, 1].map(|i| stays[i] + (middle[i] - stays[i]) * by)].into();
                     }
                 }
                 if let Some(was) = &was {

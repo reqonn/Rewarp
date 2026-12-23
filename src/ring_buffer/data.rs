@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::fs::File;
 use std::io::ErrorKind;
 use std::os::windows::fs::FileExt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// One second on the capture clock, which counts in 100 ns steps.
 pub(crate) const SECOND: i64 = 10_000_000;
@@ -68,6 +68,18 @@ pub enum PacketData {
 }
 
 impl PacketData {
+    /// For sound: silence is in memory only once. A track of a program that
+    /// plays nothing would otherwise take as much as one full of music.
+    pub fn sound(pcm: Vec<u8>) -> Self {
+        /// 10 ms of 48 kHz stereo with 16 bits, which nearly every packet is.
+        const USUAL: usize = 1920;
+        static SILENCE: OnceLock<Arc<[u8]>> = OnceLock::new();
+        if pcm.len() == USUAL && pcm.iter().all(|b| *b == 0) {
+            return Self::Memory(SILENCE.get_or_init(|| pcm.into()).clone());
+        }
+        pcm.into()
+    }
+
     pub fn len(&self) -> usize {
         match self {
             Self::Memory(bytes) => bytes.len(),

@@ -2,7 +2,6 @@
 //! Same card style as the pop-outs: dark fill, faint edge, 8 px corners.
 
 use egui::{Align2, Color32, CursorIcon, Id, Order, Pos2, Rect, Rounding, Sense, Stroke, Ui, Vec2};
-use rewarp::ipc::{ClipChange, Request};
 use rewarp::ui_kit::icons;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 
@@ -36,12 +35,8 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now_
             .on_hover_text(tr_ui("Shortcut: F"))
             .clicked()
         {
-            for id in state.marked.ids.clone() {
-                let fav = state.snapshot.library.clips.iter().any(|c| c.id == id && c.favorite);
-                if fav == all_fav {
-                    state.dispatch_ipc(Request::Clip { id, change: ClipChange::Star }, now_secs);
-                }
-            }
+            let ids = state.marked.ids.clone();
+            super::library::star_clips(state, &ids, !all_fav, now_secs);
         }
         if bar_button(row, icons::EXPORT, "Export", false)
             .on_hover_text(tr_ui("Copy the selected clips to a folder"))

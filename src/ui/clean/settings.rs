@@ -13,6 +13,7 @@ mod backups;
 mod kit;
 mod game_lists;
 mod game_profiles;
+mod performance;
 mod recording;
 mod screenshots;
 pub(super) mod setup_pages;
@@ -68,7 +69,7 @@ fn meta(cat: SettingsCategory) -> PageMeta {
             "Video",
             "How sharp and smooth your clips are.",
             &["Quality", "Advanced"],
-            "capture quality resolution fps frame rate codec hevc av1 h264 bitrate cqp cbr container mp4 mkv encoder nvenc amf qsv sharpen eco performance mouse pointer cursor",
+            "capture quality resolution fps frame rate codec hevc av1 h264 bitrate cqp cbr container mp4 mkv encoder nvenc amf qsv sharpen mouse pointer cursor",
         ),
         C::Screenshots => (
             icons::SCREENSHOTS,
@@ -115,9 +116,9 @@ fn meta(cat: SettingsCategory) -> PageMeta {
         C::General => (
             icons::SETTINGS,
             "General",
-            "Startup, language and help.",
+            "Startup, language and performance.",
             &[],
-            "general help log reset language discord rich presence activity status startup windows boot close tour welcome",
+            "general help log reset language discord rich presence activity status startup windows boot close tour welcome eco performance limit memory ram cpu processor speed",
         ),
         C::About => (
             icons::INFO,
@@ -337,7 +338,6 @@ fn page_body(ui: &mut Ui, state: &mut RewarpUiState, cat: SettingsCategory, tab:
         }
         (C::Capture, _) => {
             recording::encoding(ui, state, now);
-            recording::performance(ui, state, now);
         }
         (C::Clipping, 0) => {
             recording::clips(ui, state, now);
@@ -364,6 +364,7 @@ fn page_body(ui: &mut Ui, state: &mut RewarpUiState, cat: SettingsCategory, tab:
         }
         (C::General, _) => {
             app::general(ui, state, now);
+            performance::page(ui, state, now);
             app::help(ui, state, now);
         }
     }

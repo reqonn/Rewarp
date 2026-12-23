@@ -243,7 +243,8 @@ mod quality_checks {
 
         fn next(&mut self) -> Option<(f64, Vec<u8>)> {
             let f = self.0.next().expect("decode")?;
-            let Pixels::Memory(mut px, w, h) = self.0.pixels(&f).expect("pixels") else { panic!("texture") };
+            let Pixels::Memory(px, w, h) = self.0.pixels(&f).expect("pixels") else { panic!("texture") };
+            let mut px = std::sync::Arc::unwrap_or_clone(px);
             px.truncate((w * h) as usize);
             Some((f.pts_100ns as f64 / 1e7, px))
         }

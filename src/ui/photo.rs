@@ -401,7 +401,9 @@ impl PhotoEditor {
         }
         self.end_rubbing(false);
         self.picking = false;
-        self.grab = None;
+        if let Some((_, before)) = self.grab.take() {
+            self.h.keep(before);
+        }
         self.live = None;
         if self.selected().is_none() {
             self.sel = None;
@@ -664,7 +666,9 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
                 "The screenshot could not be saved"
             }
             files::Done::Piece(Ok(picture), at) => {
-                e.add_image(picture, at);
+                if !e.saving {
+                    e.add_image(picture, at);
+                }
                 continue;
             }
             files::Done::Piece(Err(why), _) => why,
@@ -676,10 +680,11 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
         };
         state.banner = Some((tr_ui(words).to_owned(), now));
     }
-    if e.file.is_some() && !e.ask {
+    // While it is saved nothing can be changed: it closes right after that.
+    if e.file.is_some() && !e.ask && !e.saving {
         e.take_images(ctx);
     }
-    let mut leave = !e.ask && e.menu.is_none() && !e.layers.is_busy() && !ctx.wants_keyboard_input() && e.keys(ctx);
+    let mut leave = !e.ask && !e.saving && e.menu.is_none() && !e.layers.is_busy() && !ctx.wants_keyboard_input() && e.keys(ctx);
     e.redraw(ctx);
     // One goes on where the mark in hand is.
     if let Some(sheet) = e.selected().map(|m| m.sheet) {
@@ -706,6 +711,13 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
     });
     menu::show(ctx, &mut e);
     layers::menu(ctx, &mut e);
+    if e.saving {
+        // Lies over everything below the bar and takes all clicks.
+        let r = ctx.screen_rect().with_min_y(ctx.screen_rect().top() + TOP_H);
+        egui::Area::new(egui::Id::new("photo_saving")).order(egui::Order::Foreground).fixed_pos(r.min).show(ctx, |ui| {
+            let _ = ui.allocate_exact_size(r.size(), egui::Sense::click_and_drag());
+        });
+    }
     if !ctx.input(|i| i.pointer.any_down()) {
         if let Some(before) = e.tuning.take() {
             e.h.keep(before);
@@ -718,7 +730,7 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
         if e.is_changed() && !e.saving {
             e.ask = true;
         } else {
-            close = !e.saving;
+            close |= !e.saving;
         }
     }
     if e.ask {

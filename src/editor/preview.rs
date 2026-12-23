@@ -15,7 +15,7 @@ use egui::ColorImage;
 
 use super::look;
 use super::mix::Mixer;
-use super::model::{Look, Project};
+use super::model::{Layer, Look, Project};
 use crate::audio_out::PcmOut;
 use crate::player::{Reel, Scrubber};
 use crate::video_out::MediaFoundation;
@@ -176,6 +176,20 @@ impl Shared {
     }
 }
 
+/// Files of the main track, and layers beside the playhead, whose decoders stay
+/// open: going back and forth over a cut then costs nothing.
+const FILES: usize = 4;
+/// A layer further away than this, in seconds, is let go of.
+const BESIDE: f64 = 2.0;
+
+/// The layers that do not show at `t`, but may in a moment: the nearest few.
+fn near(p: &Project, t: f64) -> Vec<u64> {
+    let away = |l: &Layer| (l.at - t).max(t - l.end());
+    let mut all: Vec<(f64, u64)> = p.layers.iter().map(|l| (away(l), l.part.id)).filter(|l| (0.0..BESIDE).contains(&l.0)).collect();
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    all.into_iter().take(FILES).map(|l| l.1).collect()
+}
+
 pub struct Preview {
     s: Arc<Shared>,
     project: Arc<Project>,
@@ -183,7 +197,9 @@ pub struct Preview {
     gain: Arc<AtomicU32>,
     pos: f64,
     playing: bool,
-    stills: HashMap<usize, Scrubber>,
+    /// By file, the last used at the end. The places in the list of files
+    /// change with undo and when one is removed.
+    stills: Vec<(String, Scrubber)>,
     /// The media and time last asked of the stills.
     still: Option<(usize, f64)>,
     /// The same for the parts above, by their ids.
@@ -211,7 +227,7 @@ impl Preview {
             gain,
             pos: 0.0,
             playing: false,
-            stills: HashMap::new(),
+            stills: Vec::new(),
             still: None,
             above: HashMap::new(),
         };
@@ -237,6 +253,7 @@ impl Preview {
         let kept: Vec<u64> = project.layers.iter().map(|l| l.part.id).collect();
         self.above.retain(|id, _| kept.contains(id));
         self.above.values_mut().for_each(|s| s.1 = -1.0);
+        self.stills.retain(|(path, _)| project.media.iter().any(|m| m.path == *path));
         self.project = project;
         self.pos = self.pos.min(self.project.total());
         self.still = None;
@@ -248,7 +265,7 @@ impl Preview {
             return;
         }
         self.size = size;
-        self.stills.values().for_each(|s| s.resize(size));
+        self.stills.iter().for_each(|s| s.1.resize(size));
         self.above.values_mut().for_each(|s| {
             s.0.resize(size);
             s.1 = -1.0;
@@ -311,20 +328,38 @@ impl Preview {
         if self.still == Some((media, t)) {
             return;
         }
-        if let Some((old, _)) = self.still.filter(|s| s.0 != media) {
-            if let Some(s) = self.stills.get(&old) {
-                s.forget();
-            }
-        }
         self.still = Some((media, t));
         let m = &self.project.media[media];
-        let (size, ctx) = (self.size, self.s.ctx.clone());
-        self.stills.entry(media).or_insert_with(|| Scrubber::open(Path::new(&m.path), m.fps, size, ctx)).want(t as f32);
+        let another = self.stills.last().is_some_and(|s| s.0 != m.path);
+        let scrubber = match self.stills.iter().position(|s| s.0 == m.path) {
+            Some(n) => self.stills.remove(n).1,
+            None => Scrubber::open(Path::new(&m.path), m.fps, self.size, self.s.ctx.clone()),
+        };
+        scrubber.want(t as f32);
+        // The others only keep their decoders, and only a few of them.
+        if another {
+            self.stills.iter().for_each(|s| s.1.forget());
+        }
+        self.stills.push((m.path.clone(), scrubber));
+        if self.stills.len() > FILES {
+            self.stills.remove(0);
+        }
     }
 
     fn stills_above(&mut self) {
         let p = self.project.clone();
-        for l in p.layers.iter().filter(|l| !p.media[l.part.media].still && p.layer_shows(l, self.pos)) {
+        let shown = p.layers_at(self.pos);
+        let near = near(&p, self.pos);
+        self.above.retain(|id, s| {
+            let shows = shown.iter().any(|l| l.part.id == *id);
+            if !shows && s.1 >= 0.0 {
+                // Its picture may be let go of meanwhile: asked for anew.
+                s.1 = -1.0;
+                s.0.forget();
+            }
+            shows || near.contains(id)
+        });
+        for l in shown.into_iter().filter(|l| !p.media[l.part.media].still) {
             let (m, t) = (&p.media[l.part.media], l.part.source_at(self.pos - l.at).min((l.part.end - 0.004).max(l.part.start)));
             let (size, ctx) = (self.size, self.s.ctx.clone());
             let s = self.above.entry(l.part.id).or_insert_with(|| (Scrubber::open(Path::new(&m.path), m.fps, size, ctx), -1.0));
@@ -342,7 +377,8 @@ impl Preview {
             let mut out = Vec::new();
             let own = |img: Arc<ColorImage>, l: Look| if l.is_plain() { img } else { finished((*img).clone(), &l) };
             if let Some((media, _)) = self.still {
-                if let Some(f) = self.stills.get(&media).and_then(Scrubber::take) {
+                // The one asked last is at the end.
+                if let Some(f) = self.stills.last().and_then(|s| s.1.take()) {
                     let l = self.project.part_at(self.pos).map_or_else(Look::default, |(i, _)| self.project.parts[i].look);
                     out.push(Shot { slot: MAIN, media, img: own(f.1, l) });
                 }
@@ -597,6 +633,37 @@ mod tests {
         assert!(worst < 0.001 && (last - 3.594).abs() < 0.012, "{worst} {last}");
         // A real gap is not smoothed over.
         assert!((c.tick(start + Duration::from_secs_f64(3.6), 1.0) - 1.0).abs() < 1e-9);
+    }
+
+    fn film(path: &str) -> crate::editor::Media {
+        crate::editor::Media { secs: 60.0, still: false, ..crate::editor::Media::picture(path.into(), path.into(), 320, 180) }
+    }
+
+    #[test]
+    fn only_a_few_layers_beside_the_playhead_stay_open() {
+        let mut p = Project::new(film("nowhere/a.mp4"));
+        let ids: Vec<u64> = (0..20)
+            .map(|n| {
+                let id = p.add_layer(film("nowhere/b.mp4"), f64::from(n), 1);
+                p.any_mut(id).unwrap().end = 1.0;
+                id
+            })
+            .collect();
+        let near = near(&p, 10.5);
+        assert!(near.len() == 4 && [9, 11].iter().all(|n| near.contains(&ids[*n])) && !near.contains(&ids[10]));
+    }
+
+    #[test]
+    fn another_file_in_the_same_place_is_not_mistaken() {
+        let mut first = Project::new(film("nowhere/a.mp4"));
+        first.add_media(film("nowhere/b.mp4"), 0);
+        let mut p = Preview::open(Arc::new(first), (320, 180), egui::Context::default());
+        assert_eq!(p.stills.last().map(|s| s.0.as_str()), Some("nowhere/b.mp4"));
+        // Undone, and another one added: it is the second file as well.
+        let mut second = Project::new(film("nowhere/a.mp4"));
+        second.add_media(film("nowhere/c.mp4"), 0);
+        p.set_project(Arc::new(second));
+        assert_eq!(p.stills.iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), ["nowhere/c.mp4"]);
     }
 }
 

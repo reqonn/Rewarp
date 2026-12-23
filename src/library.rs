@@ -246,10 +246,24 @@ impl ClipLibrary {
         meta: &Mp4Metadata,
         created_at_unix: i64,
     ) -> Result<ClipRecord, String> {
+        ensure_thumbnail(file, &thumb_path_for(clips_root, file), meta.duration_secs);
+        self.enter_clip(file, clips_root, title, game, meta, created_at_unix)
+    }
+
+    /// Like [`Self::register_clip`], but only uses a picture that is there
+    /// already. Making one takes too long under the recorder's lock.
+    pub fn enter_clip(
+        &self,
+        file: &Path,
+        clips_root: &Path,
+        title: &str,
+        game: &str,
+        meta: &Mp4Metadata,
+        created_at_unix: i64,
+    ) -> Result<ClipRecord, String> {
         let path = file.to_string_lossy();
         let size_bytes = fs::metadata(file).map_or(0, |found| found.len());
         let picture = thumb_path_for(clips_root, file);
-        ensure_thumbnail(file, &picture, meta.duration_secs);
         let picture = if picture.exists() {
             picture.to_string_lossy()
         } else {

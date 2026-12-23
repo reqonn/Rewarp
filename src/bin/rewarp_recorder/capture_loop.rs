@@ -44,6 +44,55 @@ fn run_packet_sink(sink: &Mutex<PacketSink>, packets: &Receiver<SinkMsg>) {
     }
 }
 
+/// Keeps the replay within the memory it may use, see `Overflow`. Has a
+/// thread of its own, as a drive can take its time.
+fn run_overflow(core: &Core, sink: &Mutex<PacketSink>, stop: impl Fn() -> bool) {
+    const LOOK_EVERY: Duration = Duration::from_millis(250);
+    /// After the drive took nothing: soon while memory still holds it all,
+    /// later once footage had to go.
+    const TRY_SOON: Duration = Duration::from_secs(5);
+    const TRY_LATER: Duration = Duration::from_secs(60);
+    rewarp::win_ffi::lower_thread_priority();
+    let folder = hold(core).data_dir().join("replay");
+    let mut overflow = Overflow::new(folder);
+    let (mut failed_at, mut told) = (None::<Instant>, false);
+    while !stop() {
+        thread::sleep(LOOK_EVERY);
+        let (empty, drive_ok) = {
+            let sink = hold(sink);
+            (sink.ring_buffer.total_bytes() == 0, sink.ring_buffer.drive_ok())
+        };
+        if !drive_ok {
+            failed_at.get_or_insert_with(Instant::now);
+            if !std::mem::replace(&mut told, true) {
+                rewarp::log::warn("capture", "the drive does not keep up with the replay, so it is shorter now");
+                hold(core).push_event("No room for the replay on the drive, so clips can be shorter".to_owned());
+            }
+        }
+        if empty {
+            overflow.rest();
+            continue;
+        }
+        if failed_at.is_some_and(|t| t.elapsed() < if drive_ok { TRY_SOON } else { TRY_LATER }) {
+            continue;
+        }
+        if !drive_ok {
+            hold(sink).ring_buffer.set_drive_ok(true);
+        }
+        match overflow.relieve(sink, |sink| &mut sink.ring_buffer) {
+            Ok(()) => failed_at = None,
+            Err(e) => {
+                if !drive_ok {
+                    hold(sink).ring_buffer.set_drive_ok(false);
+                }
+                if failed_at.replace(Instant::now()).is_none() {
+                    rewarp::log::warn("capture", &format!("replay stays in memory: {e}"));
+                }
+            }
+        }
+    }
+}
+
 /// What to capture right now, and how.
 pub(super) struct Live {
     pub(super) cfg: AppConfig,
@@ -144,8 +193,10 @@ struct Capture {
     opened_for: Option<OpenedFor>,
     /// The screen to record, and when that was last looked up.
     screen: Option<(Instant, String, Option<isize>)>,
-    /// When opening it last failed.
+    /// When opening it last failed, also when only the encoder was missing.
     failed_at: Option<Instant>,
+    /// How long until the next try; longer every time.
+    retry_after: Duration,
     /// Sizes it was opened anew for, and when: a source that keeps changing
     /// back and forth must not keep it busy.
     resized_to: Option<(u32, u32)>,
@@ -153,7 +204,7 @@ struct Capture {
     /// Size of the video, also while the pipeline is opened anew.
     dims: (u32, u32),
     /// Length and memory of the replay buffer.
-    buffer: Option<(u32, usize)>,
+    buffer: Option<(u32, Room)>,
     last_video: Instant,
     stall_limit: Duration,
     pace: Pacer,
@@ -186,6 +237,11 @@ pub(super) fn run_capture_loop(core: &Arc<Mutex<DaemonCore>>, stop: &Arc<AtomicB
         move || run_audio_capture_loop(&core, &stop, &packets)
     });
 
+    let overflow_thread = thread::spawn({
+        let (core, sink, stop, over) = (core.clone(), sink.clone(), stop.clone(), over.0.clone());
+        move || run_overflow(&core, &sink, || stop.load(Ordering::Acquire) || over.load(Ordering::Acquire))
+    });
+
     let _timer = rewarp::win_ffi::TimerPeriodGuard::acquire_1ms();
     let mut capture = Capture {
         core: core.clone(),
@@ -195,6 +251,7 @@ pub(super) fn run_capture_loop(core: &Arc<Mutex<DaemonCore>>, stop: &Arc<AtomicB
         opened_for: None,
         screen: None,
         failed_at: None,
+        retry_after: RETRY,
         resized_to: None,
         resized_at: None,
         dims: (0, 0),
@@ -231,6 +288,9 @@ pub(super) fn run_capture_loop(core: &Arc<Mutex<DaemonCore>>, stop: &Arc<AtomicB
         }
     }
     drop(capture);
+    // Only now: the others stop when it does.
+    drop(over);
+    let _ = overflow_thread.join();
     let _ = audio_thread.join();
     let _ = sink_thread.join();
 }
@@ -273,9 +333,11 @@ impl Capture {
     fn tick(&mut self, live: &Live) {
         let wanted = OpenedFor::new(live, self.screen_of(live));
         let changed = self.opened_for.as_ref() != Some(&wanted);
-        let retry = self.pipeline.is_none() && self.failed_at.is_none_or(|t| t.elapsed() >= RETRY);
+        let works = self.pipeline.as_ref().is_some_and(GpuCapturePipeline::has_hardware_encoder);
+        let retry = !works && self.failed_at.is_none_or(|t| t.elapsed() >= self.retry_after);
         if changed {
             self.resized_to = None;
+            self.retry_after = RETRY;
         }
         if changed || retry {
             self.open(live, None);
@@ -372,7 +434,15 @@ impl Capture {
             ..Source::default()
         };
         self.pipeline = GpuCapturePipeline::open(&live.cfg, &live.hardware, source);
-        self.failed_at = self.pipeline.is_none().then(Instant::now);
+        let encodes = self.pipeline.as_ref().is_some_and(GpuCapturePipeline::has_hardware_encoder);
+        self.failed_at = (!encodes).then(Instant::now);
+        let first_try = self.retry_after == RETRY;
+        // Without a picture the window may just not be ready, so only a missing
+        // encoder (driver restart, too many in use) is asked for less and less.
+        self.retry_after = match (encodes, &self.pipeline) {
+            (false, Some(_)) => (self.retry_after * 2).min(Duration::from_secs(60)),
+            _ => RETRY,
+        };
         self.last_video = Instant::now();
         self.pace.restart();
         let Some(pipeline) = &self.pipeline else { return };
@@ -384,13 +454,13 @@ impl Capture {
         let format = StreamFormat { width, height, fps: cfg.video.fps.as_u32(), codec };
         let _ = self.packets.send(SinkMsg::Stream(format));
         let mut news: Vec<String> = Vec::new();
-        if !pipeline.has_hardware_encoder() {
+        if !encodes && first_try {
             news.push("No hardware video encoder available for this codec".to_owned());
         }
-        if pipeline.hdr_active {
+        if pipeline.hdr_active && first_try {
             news.push("HDR display detected — GPU HDR-to-SDR tone mapping active.".to_owned());
         }
-        if live.area.is_none() && !cfg.video.resolution.is_native() && cfg.video.resolution.dimensions() != Some((width, height)) {
+        if first_try && live.area.is_none() && !cfg.video.resolution.is_native() && cfg.video.resolution.dimensions().is_some_and(|(w, h)| width < w && height < h) {
             let chosen = cfg.video.resolution.label();
             news.push(format!("Recording at {width}x{height} — the capture source is smaller than {chosen}"));
         }

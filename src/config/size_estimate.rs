@@ -2,6 +2,7 @@
 
 use super::normalize::{allowed_post_buffer, QP_RANGE};
 use super::video::{pixels, FULL_HD};
+use crate::ring_buffer::Room;
 use super::{AppConfig, FrameRate, RateControl, Resolution, VideoCodec};
 
 const BYTES_PER_MB: u64 = 1024 * 1024;
@@ -24,21 +25,24 @@ impl AppConfig {
 
     /// Memory the replay is expected to take, for showing to the user.
     pub fn replay_ram_estimate_mb(&self) -> u64 {
-        self.needed_mb(FULL_HD)
+        self.needed_mb(FULL_HD).min(self.chosen_mb())
     }
 
-    pub fn ring_buffer_budget_bytes(&self) -> usize {
-        self.ring_buffer_budget_bytes_for(FULL_HD)
+    /// The user's own limit for the memory of the replay.
+    fn chosen_mb(&self) -> u64 {
+        match self.limits.replay_mb {
+            0 => u64::MAX,
+            mb => u64::from(mb).max(SMALLEST_RING_MB),
+        }
     }
 
-    /// Upper limit for the replay memory. Real use follows the real bitrate,
-    /// so this can be generous.
-    pub fn ring_buffer_budget_bytes_for(&self, source: (u32, u32)) -> usize {
+    /// Upper limits for the replay. Real use follows the real bitrate, so they
+    /// can be generous. What the memory has no room for waits on the drive.
+    pub fn replay_room(&self, source: (u32, u32)) -> Room {
         let ram = crate::win_ffi::physical_memory_bytes();
-        let bytes = self
-            .ring_budget_mb(source, ram)
-            .saturating_mul(BYTES_PER_MB);
-        usize::try_from(bytes).unwrap_or(usize::MAX)
+        let bytes = |mb: u64| usize::try_from(mb.saturating_mul(BYTES_PER_MB)).unwrap_or(usize::MAX);
+        let memory = self.ring_budget_mb(source, ram).min(self.chosen_mb());
+        Room { total: bytes(self.wish_mb(source).max(memory)), memory: bytes(memory) }
     }
 
     /// Quality mode can go far above its average in busy scenes, hence the
@@ -46,15 +50,18 @@ impl AppConfig {
     /// clip would come out too short. Only where it would choke the whole PC
     /// is a shorter clip better.
     fn ring_budget_mb(&self, source: (u32, u32), ram_bytes: u64) -> u64 {
+        self.wish_mb(source).min(ring_ceiling_mb(ram_bytes))
+            .max(self.needed_mb(source).min(most_mb(ram_bytes)))
+            .max(SMALLEST_RING_MB)
+    }
+
+    fn wish_mb(&self, source: (u32, u32)) -> u64 {
         let reserve_percent = match self.video.rate_control {
             RateControl::Cqp => 300,
             RateControl::Cbr => 125,
         };
         let clip = u64::from(self.clip_mb(source));
-        let wish = clip * reserve_percent / 100 + self.sound_mb() + SPARE_MB;
-        wish.min(ring_ceiling_mb(ram_bytes))
-            .max(self.needed_mb(source).min(most_mb(ram_bytes)))
-            .max(SMALLEST_RING_MB)
+        clip * reserve_percent / 100 + self.sound_mb() + SPARE_MB
     }
 
     fn needed_mb(&self, source: (u32, u32)) -> u64 {
@@ -230,12 +237,22 @@ mod tests {
             c.video.rate_control = RateControl::Cbr;
             c.video.mbps = 0;
         });
-        assert_eq!(tiny.ring_buffer_budget_bytes() as u64, 48 * BYTES_PER_MB);
+        assert_eq!(tiny.replay_room(FULL_HD).memory as u64, 48 * BYTES_PER_MB);
         let huge = with(|c| {
             c.video.rate_control = RateControl::Cbr;
             c.video.mbps = u32::MAX;
         });
-        assert!(huge.ring_buffer_budget_bytes() > 0);
+        assert!(huge.replay_room(FULL_HD).memory > 0);
+    }
+
+    #[test]
+    fn a_limit_for_the_memory_does_not_shorten_the_clip() {
+        let free = with(|_| ());
+        let limited = with(|c| c.limits.replay_mb = 64);
+        let (free, room) = (free.replay_room(FULL_HD), limited.replay_room(FULL_HD));
+        assert_eq!((room.total, room.memory), (free.total, 64 << 20));
+        assert_eq!(limited.replay_ram_estimate_mb(), 64);
+        assert_eq!(with(|c| c.limits.replay_mb = 9000).replay_room(FULL_HD), free);
     }
 
     #[test]

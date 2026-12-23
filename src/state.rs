@@ -76,7 +76,7 @@ impl SortOrder {
         }
     }
 
-    fn compare(self, a: &ClipRecord, b: &ClipRecord) -> Ordering {
+    pub fn compare(self, a: &ClipRecord, b: &ClipRecord) -> Ordering {
         // The id settles equal dates, so the order never jumps between frames.
         let newest = || (b.made_at, b.id).cmp(&(a.made_at, a.id));
         match self {
@@ -249,21 +249,6 @@ impl RewarpUiState {
         !modal_blocking && !self.marked.ids.is_empty()
     }
 
-    /// The clips that match the search, in the chosen order.
-    pub fn filtered_clips(&self) -> Vec<&ClipRecord> {
-        let wanted = self.browsing.search.trim();
-        let only_favorites = self.browsing.page == NavTab::Favorites;
-        let mut clips: Vec<&ClipRecord> = self
-            .snapshot
-            .library.clips
-            .iter()
-            .filter(|clip| !only_favorites || clip.favorite)
-            .filter(|clip| contains_text(&clip.title, wanted) || contains_text(&clip.game, wanted))
-            .collect();
-        clips.sort_unstable_by(|a, b| self.browsing.sort.compare(a, b));
-        clips
-    }
-
     /// Looks in the library first, then in the Trash.
     pub fn any_clip(&self, id: i64) -> Option<&ClipRecord> {
         let snapshot = &self.snapshot;
@@ -324,14 +309,4 @@ fn relative_time(secs_ago: i64) -> String {
         3600..=86_399 => format!("{}h ago", secs_ago / 3600),
         _ => format!("{}d ago", secs_ago / 86_400),
     }
-}
-
-/// Ignores ASCII case and allocates nothing: it runs over the whole library.
-fn contains_text(text: &str, wanted: &str) -> bool {
-    let wanted = wanted.as_bytes();
-    wanted.is_empty()
-        || text
-            .as_bytes()
-            .windows(wanted.len())
-            .any(|part| part.eq_ignore_ascii_case(wanted))
 }

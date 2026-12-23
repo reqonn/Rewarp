@@ -34,7 +34,7 @@ pub(super) use shell::{render_shell, title_line};
 pub(super) use setup::render as render_setup;
 pub(super) use selection::render as render_selection_bar;
 pub(super) use clip_audio::{push_edit_state, track_ticks as audio_track_ticks, ticks_width as audio_ticks_width};
-pub(super) use library::{game_label, is_unknown_game};
+pub(super) use library::{game_label, is_unknown_game, page_order};
 
 /// What the library is showing.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -133,4 +133,6 @@ pub struct CleanState {
     pub backups: settings::Backups,
     list_cache: library::ClipListCache,
     home_cache: library::ClipListCache,
+    /// The sharp picture of the latest clip on Home.
+    poster: stills::Poster,
 }

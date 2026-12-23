@@ -44,15 +44,30 @@ pub(super) fn on_nv12(d: &mut [u8], w: usize, h: usize, l: &Look) {
     }
 }
 
-/// The same on a picture of the preview, on several threads.
+/// The same on a picture of the preview, on several threads. What one can see
+/// through stays that way.
 pub fn on_rgb(d: &mut [Color32], l: &Look) {
     if l.is_plain() {
         return;
     }
     let s = sum(l);
-    on_threads(d, |p| {
-        let [r, g, b] = s.of([p.r(), p.g(), p.b()]);
-        *p = Color32::from_rgb(r, g, b);
+    on_threads(d, |some| {
+        // By far most are solid, and that way many are done at once.
+        for some in some.chunks_mut(256) {
+            if some.iter().all(|p| p.a() == 255) {
+                for p in some {
+                    let [r, g, b] = s.of([p.r(), p.g(), p.b()]);
+                    *p = Color32::from_rgb(r, g, b);
+                }
+            } else {
+                some.iter_mut().filter(|p| p.a() > 0).for_each(|p| {
+                    // Its colours are mixed with its opacity.
+                    let [r, g, b, a] = p.to_srgba_unmultiplied();
+                    let [r, g, b] = s.of([r, g, b]);
+                    *p = Color32::from_rgba_unmultiplied(r, g, b, a);
+                });
+            }
+        }
     });
 }
 
@@ -60,9 +75,11 @@ pub fn on_rgb(d: &mut [Color32], l: &Look) {
 pub fn on_rgba(d: &mut [u8], l: &Look) {
     if !l.is_plain() {
         let s = sum(l);
-        on_threads(d.as_chunks_mut::<4>().0, |p| {
-            let [r, g, b] = s.of([p[0], p[1], p[2]]);
-            *p = [r, g, b, p[3]];
+        on_threads(d.as_chunks_mut::<4>().0, |some| {
+            for p in some {
+                let [r, g, b] = s.of([p[0], p[1], p[2]]);
+                *p = [r, g, b, p[3]];
+            }
         });
     }
 }
@@ -77,13 +94,13 @@ impl Sum {
     }
 }
 
-fn on_threads<T: Send>(d: &mut [T], change: impl Fn(&mut T) + Sync) {
+fn on_threads<T: Send>(d: &mut [T], change: impl Fn(&mut [T]) + Sync) {
     /// A picture has no rows here, so any will do.
     const ROW: usize = 1024;
     let whole = d.len() / ROW * ROW;
     let (rows, rest) = d.split_at_mut(whole);
-    crate::threads::on_rows(rows, ROW, whole * 2, |_, some| some.iter_mut().for_each(&change));
-    rest.iter_mut().for_each(change);
+    crate::threads::on_rows(rows, ROW, whole * 2, |_, some| change(some));
+    change(rest);
 }
 
 #[cfg(test)]
@@ -100,5 +117,17 @@ mod tests {
         let mut d = vec![100, 100, 100, 100, 90, 180];
         on_nv12(&mut d, 2, 2, &Look { color: -1.0, light: 0.5, ..Look::default() });
         assert!(d[0] > 110 && d[4..] == [128, 128]);
+    }
+
+    #[test]
+    fn what_is_clear_stays_clear() {
+        let bright = Look { light: 1.0, color: -1.0, ..Look::default() };
+        let half = Color32::from_rgba_unmultiplied(200, 40, 90, 128);
+        let mut a = [Color32::TRANSPARENT, half, Color32::from_rgb(200, 40, 90)];
+        on_rgb(&mut a, &bright);
+        assert_eq!((a[0], a[1].a(), a[2].a()), (Color32::TRANSPARENT, 128, 255));
+        // The same colour as where it is solid.
+        let [r, g, b, _] = a[1].to_srgba_unmultiplied();
+        assert!(r.abs_diff(a[2].r()) < 6 && g.abs_diff(a[2].g()) < 6 && b.abs_diff(a[2].b()) < 6, "{a:?}");
     }
 }

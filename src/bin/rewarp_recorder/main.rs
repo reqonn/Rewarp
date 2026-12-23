@@ -67,7 +67,7 @@ use rewarp::ipc::Reply;
 use rewarp::library::{import_external_clips, total_disk_usage_bytes, ClipLibrary};
 use rewarp::pace::Pacer;
 use rewarp::recorder::RecordingSpooler;
-use rewarp::ring_buffer::{EncodedPacket, StreamFormat};
+use rewarp::ring_buffer::{EncodedPacket, Overflow, Room, StreamFormat};
 use rewarp::win_ffi::{
     parse_hotkey_combo, qpc_now_100ns, set_start_with_windows, to_wide_null, unix_now_secs,
 };

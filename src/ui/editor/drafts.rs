@@ -160,9 +160,19 @@ pub(crate) fn discard(id: &str, out: bool) {
 /// A deleted one, for good.
 pub(crate) fn remove(id: &str) {
     let _ = std::fs::remove_file(trash().join(format!("{id}.json")));
-    if !id.is_empty() {
+    if !id.is_empty() && !is_used(&pictures(id), &[dir(), trash()]) {
         let _ = std::fs::remove_dir_all(pictures(id));
     }
+}
+
+/// Whether a project in one of these folders shows pictures of `folder`: one
+/// that went on with missing files is another project with the same pictures.
+fn is_used(folder: &std::path::Path, projects: &[PathBuf]) -> bool {
+    let files = projects.iter().flat_map(std::fs::read_dir).flatten().flatten().map(|f| f.path());
+    files.filter(|f| f.extension().is_some_and(|x| x == "json")).any(|f| {
+        let draft = std::fs::read_to_string(f).ok().and_then(|t| serde_json::from_str::<Draft>(&t).ok());
+        draft.is_some_and(|d| d.edit.media.iter().any(|m| std::path::Path::new(&m.path).starts_with(folder)))
+    })
 }
 
 pub(super) struct Found {
@@ -220,4 +230,27 @@ pub(super) fn save(id: &str, clip: &ClipRecord, name: &str, p: &Project, media: 
             rewarp::log::warn("editor", "the unfinished edit could not be kept");
         }
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_another_project_shows_are_kept() {
+        let all = std::env::temp_dir().join(format!("rewarp-drafts-{}", std::process::id()));
+        let (here, gone) = (all.join("edits"), all.join("edits").join("deleted"));
+        std::fs::create_dir_all(&gone).unwrap();
+        let shot = here.join("17").join("drawing-1.png").to_string_lossy().into_owned();
+        let draft = Draft { stamp: (0, 0), edit: Project::new(Media::picture(shot, "Drawing".into(), 320, 180)), name: String::new(), clip: None };
+        std::fs::write(gone.join("18.json"), serde_json::to_vec(&draft).unwrap()).unwrap();
+        // The settings lie there as well.
+        std::fs::write(here.join("editor.json"), "{}").unwrap();
+        let places = [here.clone(), gone.clone()];
+        assert!(is_used(&here.join("17"), &places));
+        assert!(!is_used(&here.join("1"), &places), "only the whole name counts");
+        std::fs::remove_file(gone.join("18.json")).unwrap();
+        assert!(!is_used(&here.join("17"), &places));
+        std::fs::remove_dir_all(&all).unwrap();
+    }
 }

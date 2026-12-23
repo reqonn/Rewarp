@@ -414,9 +414,12 @@ mod tests {
         let (w, h) = image.dimensions();
         let frame = RawFrame { width: w, height: h, bgra: image.into_raw() };
         let whole = RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 };
-        let window = RECT { left: 200, top: 150, right: 900, bottom: 600 };
+        // `REWARP_WINDOW=200,150,900,600` puts it elsewhere.
+        let at: Vec<i32> = std::env::var("REWARP_WINDOW").unwrap_or_default().split(',').filter_map(|n| n.parse().ok()).collect();
+        let [left, top, right, bottom] = at.try_into().unwrap_or([200, 150, 900, 600]);
+        let window = RECT { left, top, right, bottom };
         for (name, scale, draw) in [("window", 1.0, false), ("area", 1.0, true), ("large", 1.5, false)] {
-            let mut choice = choice::Choice::new(whole, &[window], vec![whole], POINT { x: 500, y: 300 });
+            let mut choice = choice::Choice::new(whole, &[window], vec![whole], POINT { x: (left + right) / 2, y: (top + bottom) / 2 });
             if !draw {
                 choice.set_shape(choice::Shape::Window);
             } else {

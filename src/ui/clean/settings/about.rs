@@ -18,7 +18,10 @@ pub(super) fn updates(ui: &mut Ui, state: &mut RewarpUiState) {
             UpdateStatus::Checking => tr_ui("Checking GitHub releases…").to_owned(),
             UpdateStatus::UpToDate => tr_ui("You're up to date.").to_owned(),
             UpdateStatus::Available(info) => format!("{} {}", info.tag, tr_ui("is available.")),
-            UpdateStatus::Downloading(info) => format!("{} {}…", tr_ui("Downloading"), info.tag),
+            UpdateStatus::Downloading(info) => match state.update_waits_for() {
+                Some(why) => tr_ui(why).to_owned(),
+                None => format!("{} {}…", tr_ui("Downloading"), info.tag),
+            },
             UpdateStatus::Error(_, err) => format!("{} {err}", tr_ui("Update failed:")),
             UpdateStatus::CheckFailed(err) => err.clone(),
         };

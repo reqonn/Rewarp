@@ -123,7 +123,13 @@ impl Photo {
     /// Whether the finished pictures are the same. Empty layers and the names of
     /// others make no difference.
     pub fn looks_like(&self, other: &Self) -> bool {
-        let seen = |p: &Self| p.marks.iter().filter(|m| p.is_seen(m)).map(|m| Mark { sheet: 0, ..m.clone() }).collect::<Vec<_>>();
-        self.same_base(other) && self.size == other.size && self.crop == other.crop && seen(self) == seen(other)
+        // Asked in every frame of the window: nothing is copied.
+        let mut others = other.marks.iter().filter(|m| other.is_seen(m));
+        let mut seen = self.marks.iter().filter(|m| self.is_seen(m));
+        self.same_base(other)
+            && self.size == other.size
+            && self.crop == other.crop
+            && seen.all(|m| others.next().is_some_and(|o| m.looks_like(o)))
+            && others.next().is_none()
     }
 }

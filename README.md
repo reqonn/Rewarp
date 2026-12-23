@@ -18,7 +18,8 @@ No account. No ads. No uploads.
 - **Instant clips:** save the last 15 seconds to 30 minutes, or record a whole session
 - **Any game:** full screen, borderless or windowed
 - **Light:** closing the window frees its memory. Only a small recorder stays, and your graphics card does the recording
-- **Screenshots:** an area, a window or the whole screen, with a photo editor
+- **Snipping tool:** screenshots and recordings of any part of your screen, with a photo editor
+- **Your limits:** set how much memory and processor Rewarp may use
 - **Library:** sorted by game, with folders, favorites and search
 - **Separate sound tracks:** game, microphone and other apps
 - **Small files:** choose a size and the clip fits
@@ -30,6 +31,13 @@ Several tracks, text, emoji, music, pictures, drawings, speed and colors. Uprigh
 TikTok and Shorts in one click.
 
 <img src="docs/images/editor.png" alt="The video editor" width="100%" />
+
+### Snipping tool
+
+Press <kbd>F7</kbd> and pick an area, a window or the whole screen. Take a picture, record it, or
+copy the text in it. If you like, it opens with <kbd>Win</kbd> + <kbd>Shift</kbd> + <kbd>S</kbd> too.
+
+<img src="docs/images/snipping-tool.png" alt="The snipping tool: a bar with photo, video and copy text, and a window marked in green" width="100%" />
 
 ### Photo editor
 
@@ -62,7 +70,7 @@ and run it. You need Windows 11 and a graphics card from NVIDIA, AMD or Intel.
 | <kbd>F8</kbd> | Save a clip |
 | <kbd>F9</kbd> | Mark a moment |
 | <kbd>F10</kbd> | Start or stop recording |
-| <kbd>F7</kbd> | Take a screenshot |
+| <kbd>F7</kbd> | Open the snipping tool |
 | <kbd>Ctrl</kbd> + <kbd>F7</kbd> | Take one of the whole screen at once |
 | <kbd>Ctrl</kbd> + <kbd>M</kbd> | Microphone on or off |
 

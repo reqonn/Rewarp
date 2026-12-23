@@ -18,6 +18,9 @@ impl DaemonCore {
     /// version `known` (0: it has none).
     pub(crate) fn snapshot_since(&mut self, known: u64) -> RecorderState {
         self.refresh_clips();
+        if let Some(e) = self.settings_file.take_error() {
+            self.push_event(format!("Settings failed to save: {e}"));
+        }
         let omit = known != 0 && known == self.clips_rev;
         let list = |clips: &Vec<_>| if omit { Vec::new() } else { clips.clone() };
         RecorderState {

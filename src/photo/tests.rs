@@ -375,16 +375,16 @@ fn what_was_rubbed_out_goes_along() {
     let base = RgbaImage::from_pixel(200, 100, GREY);
     let mut photo = Photo::new((200, 100));
     photo.add(mark(Kind::Line, &[[20.0, 50.0], [180.0, 50.0]], 8.0));
-    let rub = Rub { points: vec![[100.0, 20.0], [100.0, 80.0]], width: 20.0 };
+    let rub = Rub { points: vec![[100.0, 20.0], [100.0, 80.0]].into(), width: 20.0 };
     assert!(photo.rub(FIRST, &rub));
-    assert!(!photo.rub(FIRST, &Rub { points: vec![[100.0, 5.0]], width: 6.0 }), "nothing there");
+    assert!(!photo.rub(FIRST, &Rub { points: vec![[100.0, 5.0]].into(), width: 6.0 }), "nothing there");
     let gone = |photo: &Photo, x: u32, y: u32| finish(photo, &base).get_pixel(x, y) == &GREY;
     assert!(gone(&photo, 100, 50) && !gone(&photo, 60, 50) && photo.mark_at([100.0, 50.0], 2.0).is_none());
     // Only on nothing it shows whether anything is left.
     assert_eq!(drawing(&photo).get_pixel(100, 50).0[3], 0);
     // Upright, half as long: the gap is in its middle again.
     let was = photo.marks[0].clone();
-    photo.marks[0].points = vec![[50.0, 10.0], [50.0, 90.0]];
+    photo.marks[0].points = vec![[50.0, 10.0], [50.0, 90.0]].into();
     photo.marks[0].take_rubs(&was);
     assert!(gone(&photo, 50, 50) && !gone(&photo, 50, 20) && !gone(&photo, 50, 80));
     photo.turn();
@@ -393,7 +393,7 @@ fn what_was_rubbed_out_goes_along() {
     photo.add(Mark { id: 9, ..mark(Kind::Line, &[[10.0, 50.0], [90.0, 50.0]], 8.0) });
     assert!(!gone(&photo, 50, 50));
     // All of the first one.
-    assert!(photo.rub(FIRST, &Rub { points: vec![[0.0, 50.0], [100.0, 50.0]], width: 60.0 }));
+    assert!(photo.rub(FIRST, &Rub { points: vec![[0.0, 50.0], [100.0, 50.0]].into(), width: 60.0 }));
     assert!(photo.marks.is_empty());
 }
 
@@ -421,6 +421,12 @@ fn layers_keep_their_order() {
     photo.name_sheet(copy, "  Arrows ");
     assert_eq!(photo.sheets.iter().find(|s| s.id == copy).unwrap().name, "Arrows");
     assert!(photo.looks_like(&before));
+    photo.marks[0].shift([1.0, 0.0]);
+    assert!(!photo.looks_like(&before) && !before.looks_like(&photo));
+    photo.marks[0] = before.marks[0].clone();
+    let last = photo.marks.pop().unwrap();
+    assert!(!photo.looks_like(&before) && !before.looks_like(&photo), "one is missing");
+    photo.marks.push(last);
     photo.remove_sheet(copy);
     photo.remove_sheet(3);
     assert_eq!((order(&photo), photo.sheets.len()), (vec![1, 2], 2));

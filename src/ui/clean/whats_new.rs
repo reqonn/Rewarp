@@ -62,7 +62,28 @@ const PAGES: [Page; 2] = [
 ];
 
 /// Newest first. Only what somebody notices.
-const NEWS: [News; 11] = [
+const NEWS: [News; 14] = [
+    News {
+        version: "2.3.0",
+        icon: icons::QUALITY,
+        title: "Performance settings",
+        text: "Choose how much memory and processor Rewarp may use.",
+        at: None,
+    },
+    News {
+        version: "2.3.0",
+        icon: icons::RECORDING,
+        title: "Recordings end with your game",
+        text: "Saved 15 seconds after it closes, if you forget to stop.",
+        at: None,
+    },
+    News {
+        version: "2.3.0",
+        icon: icons::PROJECTS,
+        title: "Faster editors",
+        text: "Also with lots of layers, and pictures export smoothly.",
+        at: Some(NavTab::Projects),
+    },
     News {
         version: "2.2.1",
         icon: icons::PROJECTS,

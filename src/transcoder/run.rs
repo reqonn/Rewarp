@@ -12,6 +12,7 @@ use super::sound::Sound;
 use super::source::{self, Info, Picker, Pixels, Source};
 use super::{CompressCodec, CompressOptions, CompressSource};
 use crate::config::VideoCodec;
+use crate::remuxer::{edit_mp4_lossless, ClipEditSpec};
 use crate::video_out::{attempts, Backend, Gpu, MediaFoundation, Rate, Settings, Tune, VideoOut};
 
 const CANCELLED: &str = "Cancelled";
@@ -101,13 +102,10 @@ impl Job<'_> {
         };
 
         let whole = start < 0.02 && end > full - 0.02;
-        let temp = if whole && self.fits_already(&info, bytes) {
-            let t = Temp::new(self.out);
-            fs::copy(self.src, &t.0).map_err(|e| format!("copy clip: {e}"))?;
-            crate::log::info("transcode", "the clip already fits, copied as it is");
-            t
-        } else {
-            self.encode_any(&info, clip, f64::from(start), f64::from(end))?
+        let copy = if whole && self.fits_already(&info, bytes) { self.copy_as_mp4(full)? } else { None };
+        let temp = match copy {
+            Some(copy) => copy,
+            None => self.encode_any(&info, clip, f64::from(start), f64::from(end))?,
         };
         if self.cancelled() {
             return Err(CANCELLED.to_owned());
@@ -134,7 +132,32 @@ impl Job<'_> {
             && self.stem_gains.is_none()
             && (o.height == 0 || o.height >= info.width.min(info.height))
             && (o.fps == 0 || o.fps >= info.fps)
-            && bytes as f64 <= plan::limit_bytes(o.max_mb) as f64 * plan::CEILING
+            && self.is_small_enough(bytes)
+    }
+
+    fn is_small_enough(&self, bytes: u64) -> bool {
+        bytes as f64 <= plan::limit_bytes(self.options.max_mb) as f64 * plan::CEILING
+    }
+
+    /// The clip with its pictures and sound as they are. An MKV is packed anew,
+    /// because the result is called `.mp4`. `None` if that does not work.
+    fn copy_as_mp4(&self, secs: f32) -> Result<Option<Temp>, String> {
+        let temp = Temp::new(self.out);
+        if crate::remuxer::is_mkv(self.src) {
+            // A little too long, so rounding does not cost the last picture.
+            let spec = ClipEditSpec { end_secs: secs + 1.0, cancel: Some(self.cancel), ..Default::default() };
+            if let Err(e) = edit_mp4_lossless(self.src, &temp.0, &spec) {
+                crate::log::warn("transcode", &format!("the MKV cannot be packed anew: {e}"));
+                return Ok(None);
+            }
+            if !fs::metadata(&temp.0).is_ok_and(|m| self.is_small_enough(m.len())) {
+                return Ok(None);
+            }
+        } else {
+            fs::copy(self.src, &temp.0).map_err(|e| format!("copy clip: {e}"))?;
+        }
+        crate::log::info("transcode", "the clip already fits, copied as it is");
+        Ok(Some(temp))
     }
 
     /// Goes down the list of encoders until one delivers.
@@ -304,4 +327,57 @@ fn average_fps(info: &Info, start: f64, end: f64, fps: u32) -> f64 {
     let real = count as f64 / (end - first).max(0.05);
     // An odd index must not derail the encoder.
     if real > nominal * 0.1 && real < nominal * 1.5 { real } else { nominal }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ContainerFormat;
+    use crate::remuxer::{is_mkv, probe_mp4_frame_times, save_packets};
+    use crate::ring_buffer::{EncodedPacket, PacketTrack, StreamFormat};
+
+    /// One second of H.264 that nobody could decode, which nothing here does.
+    fn clip(path: &Path, container: ContainerFormat) {
+        let key: Vec<u8> = [&[0, 0, 0, 1, 0x67, 0x64, 0, 42, 1][..], &[0, 0, 0, 1, 0x68, 1, 2], &[0, 0, 0, 1, 0x65, 9, 9]].concat();
+        let packets: Vec<EncodedPacket> = (0..30_i64)
+            .map(|n| EncodedPacket {
+                track: PacketTrack::Video,
+                pts_100ns: n * 333_333,
+                dts_100ns: n * 333_333,
+                duration_100ns: 333_333,
+                is_idr_keyframe: n == 0,
+                data: if n == 0 { key.clone() } else { vec![0, 0, 0, 1, 0x41, 9, 9] }.into(),
+            })
+            .collect();
+        let format = StreamFormat { width: 640, height: 360, fps: 30, codec: VideoCodec::H264 };
+        save_packets(path, &packets, format, container, false).unwrap();
+    }
+
+    #[test]
+    fn an_mkv_that_fits_becomes_a_real_mp4() {
+        let dir = std::env::temp_dir().join(format!("rewarp-fits-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (progress, cancel, out) = (Arc::default(), AtomicBool::new(false), dir.join("small.mp4"));
+        for container in [ContainerFormat::Mkv, ContainerFormat::Mp4] {
+            let src = dir.join(if container == ContainerFormat::Mkv { "a.mkv" } else { "a.mp4" });
+            clip(&src, container);
+            assert_eq!(is_mkv(&src), container == ContainerFormat::Mkv);
+            let job = Job {
+                src: &src,
+                out: &out,
+                options: CompressOptions { max_mb: 10, height: 0, fps: 0, codec: CompressCodec::Auto },
+                trim: None,
+                secs_hint: 1.0,
+                progress: &progress,
+                cancel: &cancel,
+                stem_gains: None,
+                force: Force::default(),
+            };
+            let copy = job.copy_as_mp4(1.0).unwrap().expect("a copy");
+            assert!(!is_mkv(&copy.0));
+            assert_eq!(probe_mp4_frame_times(&copy.0).len(), 30);
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

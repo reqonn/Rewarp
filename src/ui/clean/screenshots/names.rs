@@ -4,6 +4,7 @@
 //! the favorites.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use rewarp::config::AppConfig;
@@ -24,20 +25,56 @@ impl Notes {
         AppConfig::app_data_dir().join("screenshots.json")
     }
 
-    pub(super) fn load() -> Self {
-        Self::parse(&std::fs::read_to_string(Self::file()).unwrap_or_default())
+    /// An error means that there are notes which cannot be read.
+    pub(super) fn load() -> io::Result<Self> {
+        Self::load_from(&Self::file())
     }
 
-    fn parse(text: &str) -> Self {
-        // At first it was only the games.
-        let games = || serde_json::from_str(text).map(|games| Self { games, ..Self::default() });
-        serde_json::from_str(text).or_else(|_| games()).unwrap_or_default()
-    }
-
-    fn save(&self) {
-        if let Ok(text) = serde_json::to_string(self) {
-            let _ = std::fs::write(Self::file(), text);
+    fn load_from(file: &Path) -> io::Result<Self> {
+        match std::fs::read(file) {
+            Ok(text) => Self::parse(&text),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e),
         }
+    }
+
+    fn parse(text: &[u8]) -> io::Result<Self> {
+        // At first it was only the games.
+        let games = || serde_json::from_slice(text).map(|games| Self { games, ..Self::default() });
+        serde_json::from_slice(text).or_else(|_| games()).map_err(io::Error::from)
+    }
+
+    /// Changes the notes in `file`. Those that cannot be read now, as when a
+    /// virus scanner holds the file, are left alone; a damaged file is put
+    /// beside the new one.
+    fn change(file: &Path, how: impl FnOnce(&mut Self)) -> io::Result<()> {
+        let mut notes = match Self::load_from(file) {
+            Ok(notes) => notes,
+            Err(e) if matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof) => {
+                let now = rewarp::win_ffi::unix_now_secs();
+                std::fs::rename(file, file.with_extension(format!("json.bad.{now}")))?;
+                rewarp::log::warn("screenshots", &format!("the notes were damaged and begin anew: {e}"));
+                Self::default()
+            }
+            Err(e) => return Err(e),
+        };
+        how(&mut notes);
+        notes.save_to(file)
+    }
+
+    /// A new file first, so that a crash never leaves half of one.
+    fn save_to(&self, file: &Path) -> io::Result<()> {
+        let unfinished = file.with_extension(format!("tmp.{}", std::process::id()));
+        let written = std::fs::File::create(&unfinished).and_then(|mut f| {
+            f.write_all(&serde_json::to_vec(self)?)?;
+            f.sync_all()
+        });
+        let done = written.and_then(|()| std::fs::rename(&unfinished, file));
+        if let Err(e) = &done {
+            rewarp::log::warn("screenshots", &format!("notes not saved: {e}"));
+            let _ = std::fs::remove_file(&unfinished);
+        }
+        done
     }
 
     pub(super) fn is_favorite(&self, path: &Path) -> bool {
@@ -57,11 +94,11 @@ impl Notes {
 }
 
 /// Puts one among the favorites, or takes it out.
-pub(super) fn set_favorite(path: &Path, on: bool) {
-    let mut notes = Notes::load();
+pub(super) fn set_favorite(path: &Path, on: bool) -> io::Result<()> {
     let name = file_name(path);
-    if on { notes.favorites.insert(name) } else { notes.favorites.remove(&name) };
-    notes.save();
+    Notes::change(&Notes::file(), |notes| {
+        if on { notes.favorites.insert(name) } else { notes.favorites.remove(&name) };
+    })
 }
 
 fn file_name(path: &Path) -> String {
@@ -94,9 +131,9 @@ fn game_in(stem: &str) -> Option<&str> {
 /// Gives the file a name. Returns where it is now.
 pub(super) fn rename(path: &Path, name: &str, game: &str) -> std::io::Result<PathBuf> {
     let new = renamed(path, name)?;
-    let mut notes = Notes::load();
-    notes.renamed(path, &new, game);
-    notes.save();
+    // The file has its name now. Without the note only its game and star are
+    // missing, and the log says why.
+    let _ = Notes::change(&Notes::file(), |notes| notes.renamed(path, &new, game));
     Ok(new)
 }
 
@@ -131,13 +168,44 @@ mod tests {
             assert_eq!(read(Path::new(&format!("{file}.png")), &none), (Some(file.to_owned()), String::new()));
         }
         // Also from before there were favorites.
-        let mut notes = Notes::parse(r#"{"Ace.png":"Valorant"}"#);
+        let mut notes = Notes::parse(br#"{"Ace.png":"Valorant"}"#).unwrap();
         assert_eq!(read(Path::new("Ace.png"), &notes), (Some("Ace".into()), "Valorant".into()));
         notes.favorites.insert("Ace.png".into());
         notes.renamed(Path::new("C:/a/Ace.png"), Path::new("C:/a/Best.png"), "Valorant");
         assert!(notes.is_favorite(Path::new("Best.png")) && !notes.is_favorite(Path::new("Ace.png")));
-        assert_eq!(Notes::parse(&serde_json::to_string(&notes).unwrap()), notes);
+        assert_eq!(Notes::parse(&serde_json::to_vec(&notes).unwrap()).unwrap(), notes);
         assert_eq!(notes.games.len(), 1);
+    }
+
+    #[test]
+    fn notes_that_cannot_be_read_are_not_replaced() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("rewarp-notes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("screenshots.json");
+        let star = |name: &str| {
+            Notes::change(&file, |notes| {
+                notes.favorites.insert(name.into());
+            })
+        };
+        star("a.png").unwrap();
+        star("b.png").unwrap();
+        assert_eq!(Notes::load_from(&file).unwrap().favorites.len(), 2);
+
+        let held = std::fs::File::options().read(true).share_mode(0).open(&file).unwrap();
+        assert!(star("c.png").is_err());
+        drop(held);
+        assert_eq!(Notes::load_from(&file).unwrap().favorites.len(), 2);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+
+        // Damaged: what is left of it is kept beside the new one.
+        std::fs::write(&file, r#"{"games":{"#).unwrap();
+        assert!(Notes::load_from(&file).is_err());
+        star("d.png").unwrap();
+        assert!(Notes::load_from(&file).unwrap().is_favorite(Path::new("d.png")));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

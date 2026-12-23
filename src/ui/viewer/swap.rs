@@ -22,8 +22,9 @@ const NUDGE: &str = "viewer_arrow_nudge";
 
 /// Call just before another clip opens, while the old one is still there.
 pub(super) fn begin(ctx: &egui::Context, state: &mut RewarpUiState, to: i64, now: f64) {
-    let clips = state.filtered_clips();
-    let place = |id: Option<i64>| clips.iter().position(|c| Some(c.id) == id);
+    let trashed = state.snapshot.library.trash.iter().any(|c| c.id == to);
+    let clips = neighbours::listed(state, to, trashed);
+    let place = |id: Option<i64>| clips.iter().position(|c| Some(*c) == id);
     let dir = if place(Some(to)) < place(state.viewer.clip) { -1.0 } else { 1.0 };
     let old = state.player.texture.clone().or_else(|| {
         let open = state.any_clip(state.viewer.clip?)?;

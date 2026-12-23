@@ -30,7 +30,10 @@ pub(super) fn updates_popout(ctx: &egui::Context, state: &mut RewarpUiState, anc
         let current = rewarp::updater::CURRENT_VERSION;
         let (title, sub) = match &state.settings.update {
             UpdateStatus::Available(info) => (format!("{} {}", tr_ui("Rewarp"), info.version), tr_ui("A new version is ready to install.").to_owned()),
-            UpdateStatus::Downloading(info) => (format!("{} {}", tr_ui("Installing"), info.version), tr_ui("Rewarp restarts when it's done.").to_owned()),
+            UpdateStatus::Downloading(info) => {
+                let about = state.update_waits_for().unwrap_or("Rewarp restarts when it's done.");
+                (format!("{} {}", tr_ui("Installing"), info.version), tr_ui(about).to_owned())
+            }
             UpdateStatus::Checking => (tr_ui("Checking for updates…").to_owned(), format!("{} {current}", tr_ui("You have"))),
             UpdateStatus::Error(info, e) => (format!("{} {}", tr_ui("Couldn't install"), info.version), e.clone()),
             UpdateStatus::CheckFailed(e) => (tr_ui("Couldn't check for updates").to_owned(), e.clone()),

@@ -2,7 +2,7 @@
 //! place in time.
 
 use super::stream::SoundStream;
-use crate::ring_buffer::{EncodedPacket, PacketTrack};
+use crate::ring_buffer::{EncodedPacket, PacketData, PacketTrack};
 
 /// Bytes in a millisecond of 48 kHz, stereo, 16 bit.
 const MS: usize = 192;
@@ -127,7 +127,7 @@ impl Clock {
             dts_100ns: start,
             duration_100ns: duration,
             is_idr_keyframe: false,
-            data: pcm.into(),
+            data: PacketData::sound(pcm),
         }
     }
 }

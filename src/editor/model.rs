@@ -128,13 +128,25 @@ impl Project {
     /// What shows over the main track at a time, the lowest first.
     /// At the very end of the edit the last picture stays.
     pub fn layer_shows(&self, l: &Layer, t: f64) -> bool {
-        let total = self.total() - 0.001;
-        l.shows(t) || (t >= total && l.end() >= total && t >= l.at)
+        l.shows_in(self.total(), t)
     }
 
     pub fn layers_at(&self, t: f64) -> Vec<&Layer> {
-        let mut v: Vec<&Layer> = self.layers.iter().filter(|l| self.layer_shows(l, t)).collect();
+        // Worked out once: it goes over all layers itself.
+        let total = self.total();
+        let mut v: Vec<&Layer> = self.layers.iter().filter(|l| l.shows_in(total, t)).collect();
         v.sort_by_key(|l| l.lane);
+        v
+    }
+
+    /// Those that lie over the lowest picture. What hides something below that
+    /// has nothing to hide.
+    pub fn layers_over(&self, t: f64) -> Vec<&Layer> {
+        let mut v = self.layers_at(t);
+        if self.part_at(t).is_none() {
+            let lowest = v.iter().position(|l| l.part.hides.is_none()).map_or(v.len(), |n| n + 1);
+            v.drain(..lowest);
+        }
         v
     }
 

@@ -1,35 +1,27 @@
-Screenshots with a photo editor, and a faster video editor.
+Limits for memory and processor, faster editors and a lot of fixes.
 
 ### New
-- **Screenshots:** press F7 and mark an area, a window or the whole screen. It is copied and saved right away. You can also record a part of your screen, or copy text from it (more languages are an optional download). It can wait a few seconds first, and if you like, it takes over Win + Shift + S.
-- **Photo editor:** draw on layers you can name and drag, erase, blur, crop, and add text, arrows, images and emoji. Your original is kept, so you can always go back.
-- **Pictures and drawings in videos:** add screenshots to a video, and draw on it with arrows, shapes, text and emoji.
-- **Your own sounds:** use any sound file for a saved clip, a screenshot, mute, unmute and more, under Settings > Audio > Sound effects.
-- **Montages:** select several clips and put them into one video with a click.
+- **Performance settings:** choose how much memory and processor Rewarp may use, under Settings > General. When the memory is full, older footage waits on your drive, so your clips stay just as long.
+- **Recordings end with your game:** when you forget to stop one, it is saved 15 seconds after your game closes.
 
 ### Better
-- Both editors stay fast with lots of layers, clips and text
-- The video editor plays smoothly, and nothing jumps when you delete a part
-- Cards without a video encoder can record in up to 4K when the processor is fast enough
-- Favorite screenshots are on the Favorites page with your clips, and a favorite is only deleted after you confirm it
-- Deleted projects go to the Trash too, and the Trash has tabs for each kind
-- Select several clips in the editor by drawing a box around them, and move or delete them together
-- Choose how clips are sorted on your PC: one folder, by game, or your own folders
-- Audio tracks: choose single or multiple, now also when you record the desktop
-- The settings are sorted anew, with clearer names, and adding a game shows your open apps with their icons
-- Choose what to record, a game or one of your screens, right in the record menu
-- The top bar looks the same on every page
-- Backups are chosen by day and time, and one from a week ago is always kept
-- Emojis in your text show in color, also in videos
-- Ctrl + B splits all selected parts, or everything when nothing is selected
-- Import several files at once, and find clips by game in the editor
-- Rewarp follows the language of Windows
+- The video editor is faster with lots of clips, layers and text
+- Pictures and logos in a video export faster, and small ones look smooth instead of blocky
+- Projects with lots of pictures need much less memory
+- Silent sound tracks need almost no memory
+- Ultrawide and 16:10 games keep their shape
+- An update waits until your recording, your video or your screenshot is saved
 
 ### Fixed
-- Crashes on some NVIDIA cards
-- Long recordings could lose their sound
-- The storage limit counted more than your clips
-- Setup got stuck when Rewarp was still running
+- After an error with the graphics card, nothing was recorded for the rest of the game
+- The desktop could show up at the end of a game clip
+- Recordings longer than about 5 hours could not be trimmed
+- A new folder for clips could go back to the old one
+- Selected clips that a filter had hidden could be deleted
+- A failed update could leave Rewarp broken
+- Text and sound could jump when you moved a clip to another track
+- Trimming several texts at once could cut your clip
+- Photo editor: undo could miss a step, and it could get stuck after saving
 
 **To install or update:** download `Rewarp-Setup-x64.exe` below and run it, or click the bell in the app. Your clips and settings stay.
 

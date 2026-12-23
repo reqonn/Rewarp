@@ -16,6 +16,7 @@ pub mod i18n;
 pub mod ipc;
 pub mod known_games;
 pub mod library;
+pub mod limits;
 pub mod local_game_icons;
 pub mod mf;
 pub mod mic_fx;

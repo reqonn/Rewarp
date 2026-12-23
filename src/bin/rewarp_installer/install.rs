@@ -99,8 +99,28 @@ pub fn find_target() -> Target {
     installed().unwrap_or_else(|| Target::at(&usual_dir()))
 }
 
-/// Installs or updates. `progress` goes from 0 to 100.
+/// Installs or updates. `progress` goes from 0 to 100. When it fails, the
+/// recorder that was closed for it runs again.
 pub fn install(to: &Target, progress: &AtomicU32, open: bool) -> Result<(), String> {
+    let recorder_ran = running(RECORDER_EXE);
+    let result = put_everything(to, progress, open);
+    if result.is_err() && recorder_ran && !running(RECORDER_EXE) {
+        let recorder = Path::new(to.dir.trim()).join(RECORDER_EXE);
+        if recorder.exists() {
+            start_recorder(&recorder);
+        }
+    }
+    result
+}
+
+/// The task gives the recorder the administrator rights it had before.
+fn start_recorder(exe: &Path) {
+    if !start_task_for(STARTUP_TASK_NAME, exe) {
+        let _ = Command::new(exe).current_dir(exe.parent().unwrap_or(Path::new(""))).spawn();
+    }
+}
+
+fn put_everything(to: &Target, progress: &AtomicU32, open: bool) -> Result<(), String> {
     let step = |p| progress.store(p, Ordering::Release);
     let dir = to.dir.trim().trim_end_matches(['\\', '/']);
     if dir.is_empty() {
@@ -115,6 +135,9 @@ pub fn install(to: &Target, progress: &AtomicU32, open: bool) -> Result<(), Stri
     fs::create_dir_all(&dir).map_err(|e| format!("The folder could not be created: {e}"))?;
     step(25);
     let old = to.has_old_name().then(|| dir.clone());
+    if rewarp::photo::window_is_open() {
+        return Err(PHOTO.to_owned());
+    }
     if old.is_some() {
         close_old()?;
     }
@@ -127,9 +150,9 @@ pub fn install(to: &Target, progress: &AtomicU32, open: bool) -> Result<(), Stri
     step(45);
     old_name::remove_replaced(&dir);
     let (app_exe, recorder_exe) = (dir.join("rewarp.exe"), dir.join(RECORDER_EXE));
-    replace(&app_exe, APP)?;
+    end_what_runs(&[&app_exe, &recorder_exe]);
     step(60);
-    replace(&recorder_exe, RECORDER)?;
+    put_in_place(&[(&app_exe, APP), (&recorder_exe, RECORDER)])?;
     // The task manager sometimes shows the file name; a new one does not change
     // the letters of the file it replaces.
     let _ = fs::rename(&app_exe, dir.join("Rewarp.exe"));
@@ -176,9 +199,8 @@ pub fn install(to: &Target, progress: &AtomicU32, open: bool) -> Result<(), Stri
         start_by_old_task(old)
     });
     step(95);
-    // The task gives the recorder the administrator rights it had before.
-    if !by_old_task && !start_task_for(STARTUP_TASK_NAME, &recorder_exe) {
-        let _ = Command::new(&recorder_exe).current_dir(&dir).spawn();
+    if !by_old_task {
+        start_recorder(&recorder_exe);
     }
     if open {
         if running("rewarp.exe") {
@@ -297,13 +319,8 @@ pub fn uninstall(keep: bool, progress: &AtomicU32) -> Result<(), String> {
         return Ok(());
     };
     let dir = PathBuf::from(&target.dir);
-    if !keep {
-        forget_everything(&data_dir(&target));
-    }
+    remove_programs(&dir, (!keep).then(|| data_dir(&target)))?;
     step(80);
-    for name in ["rewarp.exe", RECORDER_EXE] {
-        remove_patiently(&dir.join(name)).map_err(|e| format!("{name} could not be removed: {e}"))?;
-    }
     reg_delete_key(HKEY_CURRENT_USER, APP_KEY);
     let _ = fs::remove_file(dir.join("rewarp.ico"));
     old_name::remove_replaced(&dir);
@@ -321,6 +338,18 @@ pub fn uninstall(keep: bool, progress: &AtomicU32) -> Result<(), String> {
     let _ = std::env::set_current_dir(std::env::temp_dir());
     let _ = fs::remove_dir(&dir);
     step(100);
+    Ok(())
+}
+
+/// The programs, and then all that is in `data` if it is to be forgotten. While
+/// a program cannot be removed Rewarp is still there, and so are the settings.
+fn remove_programs(dir: &Path, data: Option<PathBuf>) -> Result<(), String> {
+    for name in ["rewarp.exe", RECORDER_EXE] {
+        remove_patiently(&dir.join(name)).map_err(|e| format!("{name} could not be removed: {e}"))?;
+    }
+    if let Some(data) = data {
+        forget_everything(&data);
+    }
     Ok(())
 }
 
@@ -357,28 +386,112 @@ fn forget_everything(data: &Path) {
 // ---------------------------------------------------------------------------
 // Files
 
-/// Replaces a program file; one that still runs is ended first.
-fn replace(exe: &Path, with: &[u8]) -> Result<(), String> {
-    if write_patiently(exe, with).is_ok() {
-        return Ok(());
+/// Programs that are to be replaced are ended if they do not close by
+/// themselves. The file of one that runs cannot be written.
+fn end_what_runs(exes: &[&Path]) {
+    let runs = || exes.iter().any(|exe| exe.exists() && fs::File::options().write(true).open(exe).is_err());
+    for _ in 0..5 {
+        if !runs() {
+            return;
+        }
+        sleep(Duration::from_millis(150));
     }
     kill_rewarp();
-    let name = exe.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    write_patiently(exe, with).or_else(|e| write_beside(exe, with).map_err(|_| e)).map_err(|e| format!("{name} could not be replaced: {e}"))
 }
 
-/// Windows lets a program that runs change its name, but not its content. That
-/// helps with a window that runs as administrator and so cannot be closed from
-/// here. It goes on until it is closed; its file is removed later.
-fn write_beside(exe: &Path, with: &[u8]) -> io::Result<()> {
-    let away = old_name::replaced_name(exe);
-    fs::rename(exe, &away)?;
-    let written = write_patiently(exe, with);
-    if written.is_err() {
-        let _ = fs::remove_file(exe);
-        let _ = fs::rename(&away, exe);
+/// Puts program files in place: all of them, or none. The new ones are written
+/// whole beside the old ones before those are touched, so a full disk or a
+/// power cut leaves the Rewarp that was there.
+fn put_in_place(files: &[(&Path, &[u8])]) -> Result<(), String> {
+    let result = write_new(files).and_then(|()| swap_all(files));
+    for (exe, _) in files {
+        let _ = fs::remove_file(new_name(exe));
     }
-    written
+    result.map_err(|(exe, e)| {
+        let name = exe.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        format!("{name} could not be replaced: {e}")
+    })
+}
+
+type Failed = (PathBuf, io::Error);
+
+fn new_name(exe: &Path) -> PathBuf {
+    let name = exe.file_name().unwrap_or_default().to_string_lossy();
+    exe.with_file_name(format!("{name}.new"))
+}
+
+fn write_new(files: &[(&Path, &[u8])]) -> Result<(), Failed> {
+    for (exe, data) in files {
+        let written = fs::File::create(new_name(exe)).and_then(|mut file| {
+            io::Write::write_all(&mut file, data)?;
+            file.sync_all()
+        });
+        written.map_err(|e| (exe.to_path_buf(), e))?;
+    }
+    Ok(())
+}
+
+fn swap_all(files: &[(&Path, &[u8])]) -> Result<(), Failed> {
+    let mut done: Vec<(&Path, Option<PathBuf>)> = Vec::new();
+    for (exe, _) in files {
+        match swap_in(exe) {
+            Ok(away) => done.push((exe, away)),
+            Err(e) => {
+                for (exe, away) in done.iter().rev() {
+                    take_back(exe, away.as_deref());
+                }
+                return Err((exe.to_path_buf(), e));
+            }
+        }
+    }
+    // One that still runs is removed later.
+    for away in done.into_iter().filter_map(|(_, away)| away) {
+        let _ = fs::remove_file(away);
+    }
+    Ok(())
+}
+
+/// Puts the old file back in the place of the new one. When it cannot be, the
+/// new one stays: a program of either version is better than none.
+fn take_back(exe: &Path, away: Option<&Path>) {
+    let Some(away) = away else {
+        let _ = fs::remove_file(exe);
+        return;
+    };
+    let new = new_name(exe);
+    if move_patiently(exe, &new).is_ok() && move_patiently(away, exe).is_err() && fs::copy(away, exe).is_err() {
+        let _ = move_patiently(&new, exe);
+    }
+}
+
+/// Gives the new file its name. Returns where the old one is now, if there was
+/// one. Windows lets a program that runs change its name, but not its content.
+/// That helps with a window that runs as administrator and so cannot be closed
+/// from here: it goes on until it is closed.
+fn swap_in(exe: &Path) -> io::Result<Option<PathBuf>> {
+    let away = exe.exists().then(|| old_name::replaced_name(exe));
+    if let Some(away) = &away {
+        move_patiently(exe, away)?;
+    }
+    if let Err(e) = move_patiently(&new_name(exe), exe) {
+        if let Some(away) = &away {
+            if move_patiently(away, exe).is_err() {
+                let _ = fs::copy(away, exe);
+            }
+        }
+        return Err(e);
+    }
+    Ok(away)
+}
+
+fn move_patiently(from: &Path, to: &Path) -> io::Result<()> {
+    for _ in 0..4 {
+        if fs::rename(from, to).is_ok() {
+            return Ok(());
+        }
+        sleep(Duration::from_millis(150));
+    }
+    fs::rename(from, to)
 }
 
 /// A virus scanner or a program that is just closing may hold the file a moment.
@@ -488,6 +601,8 @@ fn close_old() -> Result<(), String> {
 
 const RECORDING: &str = "A recording is running. Stop it first, then try again.";
 
+const PHOTO: &str = "The screenshot editor is open. Close it first, then try again.";
+
 type Ask = fn(&Request) -> Result<rewarp::ipc::Reply, String>;
 
 fn close(title: &str, app_exe: &str, ask: Ask, runs: fn() -> bool) -> Result<(), String> {
@@ -581,6 +696,7 @@ fn run_hidden(program: &str, args: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
 
     /// A recorder that crashes while closing, and is back after a moment.
     #[test]
@@ -637,8 +753,8 @@ mod tests {
         fs::copy(system_exe("PING.EXE"), &exe).unwrap();
         let mut runs = Command::new(&exe).args(["-n", "30", "127.0.0.1"]).creation_flags(NO_WINDOW).stdout(std::process::Stdio::null()).spawn().unwrap();
         assert!(fs::write(&exe, "new").is_err());
-        write_beside(&exe, b"new").unwrap();
-        write_beside(&exe, b"newer").unwrap();
+        put_in_place(&[(&exe, b"new")]).unwrap();
+        put_in_place(&[(&exe, b"newer")]).unwrap();
         assert_eq!(fs::read(&exe).unwrap(), b"newer");
         old_name::remove_replaced(&dir);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 2, "the one that runs is still there");
@@ -652,6 +768,76 @@ mod tests {
             sleep(Duration::from_millis(100));
         }
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn test_folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rewarp_{name}_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn without_the_old_program_the_new_one_stays() {
+        let dir = test_folder("take-back");
+        let (app, away) = (dir.join("app.exe"), dir.join("app.exe.replaced"));
+        fs::write(&app, "new").unwrap();
+        take_back(&app, Some(&away));
+        assert_eq!(fs::read(&app).unwrap(), b"new");
+        fs::write(&away, "old").unwrap();
+        take_back(&app, Some(&away));
+        assert_eq!(fs::read(&app).unwrap(), b"old");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_update_leaves_both_old_programs() {
+        let dir = test_folder("rollback");
+        let (app, recorder) = (dir.join("app.exe"), dir.join("recorder.exe"));
+        fs::write(&app, "old app").unwrap();
+        fs::write(&recorder, "old recorder").unwrap();
+        let both: [(&Path, &[u8]); 2] = [(&app, b"new app"), (&recorder, b"new recorder")];
+        let as_before = || {
+            assert_eq!(fs::read(&app).unwrap(), b"old app");
+            assert_eq!(fs::read(&recorder).unwrap(), b"old recorder");
+            assert_eq!(fs::read_dir(&dir).unwrap().filter(|f| f.as_ref().unwrap().path().is_file()).count(), 2);
+        };
+
+        // The second cannot be written: the first is not touched.
+        fs::create_dir(new_name(&recorder)).unwrap();
+        assert!(put_in_place(&both).unwrap_err().starts_with("recorder.exe could not be replaced"));
+        as_before();
+        fs::remove_dir(new_name(&recorder)).unwrap();
+
+        // Both are written, but the second cannot be moved: the first goes back.
+        let held = fs::File::options().read(true).share_mode(1).open(&recorder).unwrap();
+        assert!(put_in_place(&both).is_err());
+        as_before();
+        drop(held);
+
+        put_in_place(&both).unwrap();
+        assert_eq!((fs::read(&app).unwrap(), fs::read(&recorder).unwrap()), (b"new app".to_vec(), b"new recorder".to_vec()));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_stay_when_a_program_cannot_be_removed() {
+        let dir = test_folder("uninstall");
+        let data = dir.join("data");
+        let clips = dir.join("clips").to_string_lossy().into_owned();
+        let library = rewarp::config::LibrarySettings { folder: clips, ..Default::default() };
+        AppConfig { library, ..Default::default() }.save_to_dir(&data).unwrap();
+        let exe = dir.join(RECORDER_EXE);
+        fs::write(&exe, "recorder").unwrap();
+
+        let held = fs::File::options().read(true).share_mode(1).open(&exe).unwrap();
+        assert!(remove_programs(&dir, Some(data.clone())).is_err());
+        assert!(AppConfig::exists_in(&data));
+        drop(held);
+        remove_programs(&dir, Some(data.clone())).unwrap();
+        assert!(!exe.exists() && !data.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 

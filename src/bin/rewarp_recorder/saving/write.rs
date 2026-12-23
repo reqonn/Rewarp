@@ -121,7 +121,7 @@ fn register(
 ) -> Option<i64> {
     let marks = marks_in(part, &job.marks, meta.duration_secs);
     let mut c = hold(core);
-    let clip = c.library.register_clip(path, &job.root, title, &job.game, meta, created_unix);
+    let clip = c.library.enter_clip(path, &job.root, title, &job.game, meta, created_unix);
     c.clips_dirty = true;
     match clip {
         Ok(clip) => {

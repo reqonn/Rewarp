@@ -13,14 +13,14 @@ use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
     ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
-    NOTIFYICONDATAW,
+    NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GetMessageW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
-    TranslateMessage, HICON, IDI_APPLICATION, MSG, MSGFLT_ALLOW, SW_SHOWNORMAL, WINDOW_EX_STYLE,
+    GetMessageW, KillTimer, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
+    SetTimer, TranslateMessage, HICON, IDI_APPLICATION, MSG, MSGFLT_ALLOW, SW_SHOWNORMAL, WINDOW_EX_STYLE,
     WM_APP, WM_CLOSE, WM_DESTROY, WM_DRAWITEM, WM_HOTKEY, WM_INPUT, WM_LBUTTONUP, WM_MEASUREITEM,
-    WM_MOUSEMOVE, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
+    WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
 
 use super::core::{hold, Core, DaemonCore};
@@ -33,6 +33,9 @@ use super::window;
 const WM_TRAY_ICON: u32 = WM_APP + 1;
 pub(super) const TRAY_ICON_ID: u32 = 1;
 const ICON_SIZE: u32 = 64;
+/// The timer that tries again to add the icon.
+const ICON_TIMER: usize = 1;
+const ICON_AGAIN_MS: u32 = 5000;
 
 /// For the window procedure, which gets no data of ours.
 pub(super) static TRAY_CORE: OnceLock<Arc<Mutex<DaemonCore>>> = OnceLock::new();
@@ -166,11 +169,21 @@ fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
     data
 }
 
+/// Adds the icon, and tries again later if that fails: Explorer may not be up
+/// yet, or too busy at sign-in to answer in time.
 fn add_icon(hwnd: HWND) {
-    // SAFETY: the data is complete and says its size.
-    if !unsafe { Shell_NotifyIconW(NIM_ADD, &icon_data(hwnd)) }.as_bool() {
-        // Explorer is not up yet; it says so when it is.
-        log::warn("tray", "the tray icon could not be added");
+    let data = icon_data(hwnd);
+    // SAFETY: the data is complete and says its size; the window is ours.
+    unsafe {
+        // An icon whose adding took too long can be there all the same. Then
+        // only changing it works.
+        let is_there = Shell_NotifyIconW(NIM_ADD, &data).as_bool() || Shell_NotifyIconW(NIM_MODIFY, &data).as_bool();
+        if is_there {
+            let _ = KillTimer(hwnd, ICON_TIMER);
+        } else {
+            log::warn_once("tray", "the tray icon could not be added; trying again");
+            SetTimer(hwnd, ICON_TIMER, ICON_AGAIN_MS, None);
+        }
     }
 }
 
@@ -203,6 +216,7 @@ unsafe extern "system" fn on_message(
                 menu::draw(lparam);
                 return LRESULT(1);
             }
+            WM_TIMER if wparam.0 == ICON_TIMER => add_icon(hwnd),
             WM_HOTKEY => hotkeys::hotkey_message(wparam.0 as i32),
             WM_INPUT => {
                 hotkeys::handle_raw_input(lparam);

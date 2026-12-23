@@ -3,6 +3,7 @@
 //! otherwise. Media Foundation must be running on the thread that uses it.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use windows::core::{Interface, GUID};
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
@@ -93,7 +94,7 @@ pub struct Frame {
 pub enum Pixels {
     Texture(ID3D11Texture2D, u32, PictureIn),
     /// Tightly packed NV12 of the clip's size.
-    Memory(Vec<u8>, u32, u32),
+    Memory(Arc<Vec<u8>>, u32, u32),
 }
 
 impl Source {
@@ -201,7 +202,7 @@ impl Source {
             buf.Lock(&mut p, None, Some(&mut len)).map_err(|e| format!("frame: {e}"))?;
             let out = self.to_nv12(std::slice::from_raw_parts(p, len as usize));
             let _ = buf.Unlock();
-            Ok(Pixels::Memory(out, self.pic.width, self.pic.height))
+            Ok(Pixels::Memory(Arc::new(out), self.pic.width, self.pic.height))
         }
     }
 

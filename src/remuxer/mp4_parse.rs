@@ -9,9 +9,14 @@ use super::mkv_read::{self, MkvHead};
 use super::mp4_boxes::box_bytes;
 use super::MuxedSample;
 
-const MAX_MOOV: u64 = 64 << 20;
+/// A recording of a whole day with every sound track stays below this.
+const MAX_MOOV: u64 = 512 << 20;
 /// With one shared size the count is all there is, so it needs a limit of its own.
 const MAX_SAME_SIZE_SAMPLES: u32 = 2_000_000;
+/// Uncompressed sound: eight channels of 64 bits at most.
+const MAX_PLAIN_SAMPLE: u32 = 64;
+/// So many samples of uncompressed sound become one, as in an AAC packet.
+const PLAIN_PACKET: u32 = 1024;
 
 #[derive(Debug, Clone)]
 pub struct Mp4Metadata {
@@ -123,7 +128,7 @@ fn read_moov(file: &mut File) -> Result<Vec<u8>, String> {
         let Some((tag, header, size)) = box_extent(&head, len - pos) else { break };
         if tag == *b"moov" {
             if size > MAX_MOOV {
-                return Err("moov atom exceeds 64 MB limit".into());
+                return Err("moov atom exceeds 512 MB limit".into());
             }
             file.seek(SeekFrom::Start(pos + header)).map_err(failed)?;
             let mut moov = Vec::new();
@@ -269,9 +274,54 @@ fn samples_per_chunk(stsc: &[u8]) -> impl Iterator<Item = u32> + '_ {
     })
 }
 
+/// Size and number of the samples of uncompressed sound, where each lasts one tick.
+fn plain_sound(stbl: &[u8]) -> Option<(u32, u32)> {
+    let stsz = find(stbl, b"stsz")?;
+    let (size, count) = (be32(stsz, 4)?, be32(stsz, 8)?);
+    let mut durations = entries::<8>(find(stbl, b"stts")?, 4).map(pair).peekable();
+    let one_tick = durations.peek().is_some() && durations.all(|(_, ticks)| ticks == 1);
+    let sound_only = find(stbl, b"ctts").is_none() && find(stbl, b"stss").is_none();
+    ((1..=MAX_PLAIN_SAMPLE).contains(&size) && one_tick && sound_only).then_some((size, count))
+}
+
+/// One by one, an hour of this sound would be 170 million samples.
+fn plain_packets(
+    (size, mut left): (u32, u32),
+    chunks: impl Iterator<Item = (u64, u32)>,
+) -> Vec<MuxedSample> {
+    let mut packets = Vec::new();
+    for (mut offset, count) in chunks {
+        let mut here = count.min(left);
+        left -= here;
+        while here > 0 {
+            if packets.len() >= MAX_SAME_SIZE_SAMPLES as usize {
+                return packets;
+            }
+            let ticks = here.min(PLAIN_PACKET);
+            packets.push(MuxedSample {
+                offset,
+                size: size * ticks,
+                duration_ticks: ticks,
+                cts_offset: 0,
+                is_sync: true,
+            });
+            offset = offset.saturating_add(u64::from(size * ticks));
+            here -= ticks;
+        }
+        if left == 0 {
+            break;
+        }
+    }
+    packets
+}
+
 fn read_samples(stbl: &[u8]) -> Option<Vec<MuxedSample>> {
     let mut sizes = sample_sizes(find(stbl, b"stsz")?)?;
     let chunks = chunk_offsets(stbl)?;
+    if let Some(sound) = plain_sound(stbl) {
+        let counts = samples_per_chunk(find(stbl, b"stsc").unwrap_or(&[]));
+        return Some(plain_packets(sound, chunks.zip(counts)));
+    }
     let stss = find(stbl, b"stss");
     let mut durations = runs(find(stbl, b"stts"));
     let mut shifts = runs(find(stbl, b"ctts"));
@@ -497,6 +547,52 @@ mod unit {
         assert!(samples.iter().all(|s| s.duration_ticks == 1 && s.is_sync));
         assert!(read_samples(&stbl[0]).is_none());
         assert!(read_samples(&stbl[1]).is_none());
+    }
+
+    #[test]
+    fn long_uncompressed_sound_is_read_to_its_end() {
+        // Ten minutes of 48 kHz in chunks of 1500 samples, 4 bytes each.
+        let (count, chunks) = (28_800_000_u32, 19_200_u32);
+        let mut places = vec![chunks];
+        places.extend((0..chunks).map(|n| 100 + n * 7000));
+        let stbl = [
+            table(b"stsz", &[4, count]),
+            table(b"stco", &places),
+            table(b"stsc", &[1, 1, 1500, 1]),
+            table(b"stts", &[1, count, 1]),
+        ];
+        let samples = read_samples(&stbl.concat()).unwrap();
+        let seen: Vec<_> = samples.iter().take(3).map(|s| (s.offset, s.size, s.duration_ticks)).collect();
+        assert_eq!(seen, [(100, 4096, 1024), (4196, 1904, 476), (7100, 4096, 1024)]);
+        assert_eq!(start_times(&samples).last(), Some(&u64::from(count)));
+        assert!(samples.iter().all(|s| s.is_sync && s.cts_offset == 0));
+
+        // The count ends it, also in the middle of a chunk.
+        let short = [
+            table(b"stsz", &[4, 1600]),
+            table(b"stco", &places),
+            table(b"stsc", &[1, 1, 1500, 1]),
+            table(b"stts", &[1, 1600, 1]),
+        ];
+        let samples = read_samples(&short.concat()).unwrap();
+        assert_eq!(samples.iter().map(|s| s.duration_ticks).collect::<Vec<_>>(), [1024, 476, 100]);
+    }
+
+    #[test]
+    fn the_tables_of_long_recordings_are_read() {
+        let path = std::env::temp_dir().join(format!("rewarp_moov_{}.mp4", std::process::id()));
+        let moov_of = |size: u32| {
+            std::fs::write(&path, [&size.to_be_bytes()[..], b"moov"].concat()).unwrap();
+            // Only makes the file longer, which takes no time.
+            let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            file.set_len(u64::from(size)).unwrap();
+            drop(file);
+            read_moov(&mut File::open(&path).unwrap()).map(|moov| moov.len())
+        };
+        let (long, too_long) = (moov_of(65 << 20), moov_of((512 << 20) + 1));
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(long, Ok((65 << 20) - 8));
+        assert!(too_long.is_err());
     }
 
     #[test]

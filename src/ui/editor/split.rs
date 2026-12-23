@@ -23,18 +23,15 @@ impl Editor {
 
     /// Something that is selected is at the playhead.
     pub(super) fn splits_picked(&self) -> bool {
-        self.all_picked().into_iter().any(|id| self.h.now().is_cut_at(id, self.preview.pos()))
+        !self.h.now().picked_at(&self.all_picked(), self.preview.pos()).is_empty()
     }
 
-    /// What is shortened at the playhead: the selected part or sound if the
-    /// playhead is inside it, else the part of the main track.
+    /// What is shortened at the playhead: what is selected if the playhead is
+    /// inside it, else the part of the main track.
     pub(super) fn cuttable(&self) -> Option<u64> {
         let (p, t) = (self.h.now(), self.preview.pos());
         let inside = |at: f64, len: f64| t - at >= MIN_LEN && at + len - t >= MIN_LEN;
-        let picked = self.sel.filter(|id| {
-            let part = p.any(*id).zip(p.begins(*id)).map(|(q, at)| (at, q.len()));
-            part.or_else(|| p.music.iter().find(|m| m.id == *id).map(|m| (m.at, m.secs))).is_some_and(|(at, len)| inside(at, len))
-        });
+        let picked = self.sel.filter(|id| !p.picked_at(&[*id], t).is_empty());
         picked.or_else(|| p.part_at(t).filter(|(i, at)| inside(*at, p.parts[*i].len())).map(|(i, _)| p.parts[i].id))
     }
 
@@ -42,7 +39,7 @@ impl Editor {
         if self.has_several() {
             let t = self.preview.pos();
             // Those on the main track last: it closes up.
-            let mut ids: Vec<u64> = self.all_picked().into_iter().filter(|id| self.h.now().is_cut_at(*id, t)).collect();
+            let mut ids = self.h.now().picked_at(&self.all_picked(), t);
             ids.sort_by_key(|id| self.h.now().part(*id).is_some());
             self.h.edit("trim", |p| ids.into_iter().for_each(|id| { p.trim_to(t, left, Some(id)); }));
             self.h.settle();

@@ -2,9 +2,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
-pub fn cores() -> usize {
-    std::thread::available_parallelism().map_or(4, usize::from)
-}
+pub use crate::limits::cores;
 
 /// Works on `all`, which consists of rows `wide` long, some rows at a time.
 /// `work` gets the number of the first row and the rows. `steps`: about how much

@@ -82,6 +82,9 @@ pub struct Frame {
     pub close_now: bool,
     /// "Quit Rewarp" was chosen in the tray.
     pub quit: Arc<AtomicBool>,
+    /// Told to close, it asked about the picture that is being edited. It
+    /// closes when that is saved or let go.
+    pub photo_asked: bool,
 }
 
 /// The clip viewer.

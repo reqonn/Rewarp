@@ -92,6 +92,88 @@ fn trim_to_the_playhead() {
 }
 
 #[test]
+fn only_what_was_meant_is_trimmed() {
+    let mut p = project();
+    let (one, two) = (p.add_title("one", 2.0), p.add_title("two", 2.5));
+    let main = p.parts.clone();
+    for id in [one, two] {
+        assert!(p.trim_to(4.0, true, Some(id)));
+    }
+    assert_eq!(p.parts, main, "the clip below stays whole");
+    assert_eq!((p.titles[0].at, p.titles[0].secs, p.titles[1].at, p.titles[1].secs), (4.0, 1.0, 4.0, 1.5));
+    assert!(p.trim_to(4.5, false, Some(two)) && p.titles[1].secs == 0.5);
+    assert!(!p.trim_to(9.0, true, Some(one)) && p.parts == main, "it is not there");
+}
+
+#[test]
+fn several_are_deleted_at_once() {
+    let mut p = project();
+    let c = p.add_media(media("c", 4.0), 2);
+    let above = p.add_layer(media("d", 2.0), 17.0, 1);
+    let title = p.add_title("hi", 3.0);
+    let (a, b) = (p.parts[0].id, p.parts[1].id);
+    // The playhead is one second into the last clip, and stays there.
+    assert_eq!(p.clone().delete_all(&[title, a, b], 17.0), Some(1.0));
+    assert_eq!(p.clone().delete_all(&[title, above], 17.0), None);
+    p.delete_all(&[title, a, b], 17.0);
+    assert_eq!((p.parts.len(), p.parts[0].id, p.titles.len(), p.layers[0].at), (1, c, 0, 1.0));
+}
+
+#[test]
+fn layers_stay_with_their_moment() {
+    let mut p = Project::new(media("a", 60.0));
+    let main = p.parts[0].id;
+    p.add_media(media("b", 60.0), 1);
+    let over = [0.0, 20.0, 80.0].map(|at| p.add_layer(media("c", 2.0), at, 1));
+    let at = |p: &Project| over.map(|id| p.layer(id).unwrap().at);
+    let mut h = History::new(p.clone());
+    for speed in [4.0, 0.5, 2.0] {
+        h.edit_anew("speed", |p| p.set_speed(main, speed));
+    }
+    assert_eq!(at(h.now()), [0.0, 10.0, 50.0], "going back and forth leaves nothing behind");
+    h.undo();
+    assert!(h.now() == &p && !h.can_undo(), "one step");
+    // What lies over the end of the main track moves along whole.
+    let mut p = Project::new(media("a", 10.0));
+    p.add_layer(media("c", 12.0), 8.0, 1);
+    p.add_title("late", 19.0);
+    p.add_media(media("b", 10.0), 0);
+    assert_eq!((p.layers[0].at, p.titles[0].at), (18.0, 29.0));
+}
+
+#[test]
+fn what_hides_lies_over_something_or_is_not_there() {
+    let mut p = Project::new(media("a", 5.0));
+    let blur = p.add_layer(media("blur", 10.0), 2.0, 1);
+    let above = p.add_layer(media("b", 10.0), 2.0, 2);
+    p.any_mut(blur).unwrap().hides = Some(Hides { soft: true, much: 0.05 });
+    let over = |p: &Project, t: f64| p.layers_over(t).iter().map(|l| l.part.id).collect::<Vec<_>>();
+    assert_eq!(over(&p, 3.0), [blur, above]);
+    // Past the main track the lowest picture is above it.
+    assert!(over(&p, 8.0).is_empty() && p.bottom_at(8.0).unwrap().0.id == above);
+    p.delete(above);
+    assert!(over(&p, 8.0).is_empty() && p.bottom_at(8.0).is_none());
+}
+
+#[test]
+fn a_drawing_in_other_colours_is_clear_elsewhere() {
+    let dir = crate::test_dir::TestDir::new("drawing-look");
+    let save = |name: &str, picture: image::RgbaImage| {
+        let path = dir.join(name);
+        picture.save(&path).unwrap();
+        Media::picture(path.to_string_lossy().into_owned(), name.into(), picture.width(), picture.height())
+    };
+    let mut project = Project::new(save("below.png", image::RgbaImage::from_pixel(320, 180, image::Rgba([90, 90, 90, 255]))));
+    let half = image::RgbaImage::from_fn(320, 180, |x, _| if x < 160 { image::Rgba([255, 0, 0, 255]) } else { image::Rgba([0; 4]) });
+    let id = project.add_layer(save("half.png", half), 0.0, 1);
+    project.any_mut(id).unwrap().look = Look { color: -1.0, light: 0.5, ..Look::default() };
+    let shown = super::render::frame(&project, 1.0).unwrap();
+    let (left, right) = (shown.get_pixel(60, 90).0, shown.get_pixel(260, 90).0);
+    assert!(left[0].abs_diff(left[1]) < 10 && left[0].abs_diff(left[2]) < 10, "no colour left: {left:?}");
+    assert!(right.iter().take(3).all(|c| c.abs_diff(90) < 8), "{right:?}");
+}
+
+#[test]
 fn edges_stay_inside_the_file() {
     let mut p = project();
     let id = p.parts[1].id;
@@ -383,6 +465,40 @@ fn parts_go_up_to_other_tracks_and_back() {
     p.set_track(0, 0.5);
     assert_eq!((p.parts[0].sound(1), p.sounds_of(&p.parts[0].sounds)), (None, vec![(0, 0.5), (1, 0.0)]));
     assert_eq!(p.sounds_of(&p.parts[1].sounds), vec![(0, 0.5)]);
+}
+
+#[test]
+fn what_lies_over_a_part_stays_when_it_goes_up() {
+    let mut p = project();
+    let (b, from) = (p.parts[1].id, p.start_of(1));
+    let len = p.parts[1].len();
+    let last = p.add_media(media("c", 5.0), 2);
+    let over = [0.5, 1.0].map(|t| p.add_title("over b", from + t));
+    let later = p.add_title("over c", from + len + 1.0);
+    p.lift(b, from, 1);
+    let at = |id: u64| p.titles.iter().find(|t| t.id == id).unwrap().at;
+    assert_eq!(over.map(at), [from + 0.5, from + 1.0]);
+    assert_eq!((at(later), p.start_of(1), p.parts[1].id), (from + 1.0, from, last));
+    // The last one leaves nothing behind it, but is still there itself.
+    let mut p = project();
+    let title = p.add_title("over b", from + 1.0);
+    p.lift(p.parts[1].id, from, 1);
+    assert_eq!(p.titles.iter().find(|t| t.id == title).unwrap().at, from + 1.0);
+}
+
+#[test]
+fn the_soft_background_shows_through_a_clear_picture() {
+    let dir = crate::test_dir::TestDir::new("clear-below");
+    let path = dir.join("logo.png");
+    let half = |x: u32| if x < 160 { [240, 240, 240, 255] } else { [0, 0, 0, 0] };
+    image::RgbaImage::from_fn(320, 180, |x, _| image::Rgba(half(x))).save(&path).unwrap();
+    let mut project = Project::new(Media::picture(path.to_string_lossy().into_owned(), "logo".into(), 320, 180));
+    project.edges = Edges::Blur;
+    project.parts[0].zoom = 0.8;
+    let shown = super::render::frame(&project, 0.5).unwrap();
+    assert!(shown.get_pixel(100, 90).0[0] > 225, "{:?}", shown.get_pixel(100, 90));
+    // Just right of its middle: clear there, and the background is still light.
+    assert!(shown.get_pixel(166, 90).0[0] > 40, "{:?}", shown.get_pixel(166, 90));
 }
 
 /// All text styles and fonts as one picture: `REWARP_TITLES=<png>`.

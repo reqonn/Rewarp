@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use rewarp::ipc::{ClipChange, Reply};
 
-use super::jobs::{Compressed, Muting, RunningExport};
+use super::jobs::{Compressed, Muting, RunningExport, Starter};
 use super::recorder::{empty_snapshot, Answer, Outgoing, Pace, RecorderLink};
 use super::*;
 
@@ -110,7 +110,7 @@ fn banner(state: &RewarpUiState) -> &str {
 }
 
 fn ids(state: &RewarpUiState) -> Vec<i64> {
-    state.filtered_clips().iter().map(|clip| clip.id).collect()
+    state.snapshot.library.clips.iter().map(|clip| clip.id).collect()
 }
 
 #[test]
@@ -169,31 +169,58 @@ fn relative_times_round_down() {
 }
 
 #[test]
-fn clips_are_sorted_with_a_fixed_order_for_equal_dates() {
-    let (mut state, _recorder) = test_state();
-    state.snapshot.library.clips = vec![clip(1, 10, 5.0), clip(3, 20, 5.0), clip(2, 20, 9.0)];
-    assert_eq!(ids(&state), [3, 2, 1]);
-    state.browsing.sort = SortOrder::Oldest;
-    assert_eq!(ids(&state), [1, 2, 3]);
-    state.browsing.sort = SortOrder::Longest;
-    assert_eq!(ids(&state), [2, 3, 1]);
+fn many_clips_change_with_one_request() {
+    let (mut state, recorder) = test_state();
+    let trash_ids = |state: &RewarpUiState| -> Vec<i64> { state.snapshot.library.trash.iter().map(|c| c.id).collect() };
+    state.snapshot.library.clips = (1..=4).map(|id| clip(id, id, 1.0)).collect();
+    state.change_clips(Vec::new(), ClipChange::Star, 0.0);
+    assert!(recorder.requests.try_recv().is_err());
+
+    state.change_clips(vec![1, 3], ClipChange::Star, 0.0);
+    assert!(matches!(recorder.next().request, Request::Clips { ids, change: ClipChange::Star } if ids == [1, 3]));
+    let starred: Vec<bool> = state.snapshot.library.clips.iter().map(|c| c.favorite).collect();
+    assert_eq!(starred, [true, false, true, false]);
+    state.change_clips(vec![1, 2], ClipChange::Folder(Some("Best".into())), 0.0);
+    assert_eq!(state.snapshot.library.clips.iter().filter(|c| c.collection.is_some()).count(), 2);
+
+    let rev = state.clips_rev;
+    state.change_clips(vec![1, 3], ClipChange::ToTrash, 0.0);
+    assert_eq!((ids(&state), trash_ids(&state), state.snapshot.library.undo), (vec![2, 4], vec![1, 3], None));
+    assert!(state.clips_rev > rev);
+    state.change_clips(vec![1, 3], ClipChange::OutOfTrash, 0.0);
+    assert_eq!((ids(&state), trash_ids(&state)), (vec![2, 4, 1, 3], vec![]));
+    assert_eq!(recorder.requests.try_iter().count(), 3);
+
+    // One alone can be undone.
+    state.change_clips(vec![2], ClipChange::ToTrash, 0.0);
+    assert!(matches!(recorder.next().request, Request::Clip { id: 2, change: ClipChange::ToTrash }));
+    assert_eq!((trash_ids(&state), state.snapshot.library.undo), (vec![2], Some(2)));
+    state.change_clips(vec![2], ClipChange::OutOfTrash, 0.0);
+    assert!(trash_ids(&state).is_empty() && ids(&state).contains(&2));
 }
 
 #[test]
-fn search_and_favorites_narrow_the_list() {
-    let (mut state, _recorder) = test_state();
-    let mut favorite = clip(2, 2, 1.0);
-    favorite.favorite = true;
-    favorite.game = "Käse Quest".into();
-    state.snapshot.library.clips = vec![clip(1, 1, 1.0), favorite];
-    state.browsing.search = "  QUEST ".into();
-    assert_eq!(ids(&state), [2]);
-    state.browsing.search = "clip 1".into();
-    assert_eq!(ids(&state), [1]);
-    state.browsing.page = NavTab::Favorites;
-    assert!(ids(&state).is_empty());
-    state.browsing.search.clear();
-    assert_eq!(ids(&state), [2]);
+fn closing_waits_for_the_last_changes() {
+    let (mut state, recorder) = test_state();
+    state.finish_sending(Duration::from_secs(10));
+    state.dispatch_ipc(Request::Microphone(true), 0.0);
+    state.dispatch_ipc(Request::Microphone(false), 0.0);
+    assert!(state.is_sending());
+    let player = thread::spawn(move || {
+        for _ in 0..2 {
+            thread::sleep(Duration::from_millis(20));
+            recorder.answer(&recorder.next(), response(None));
+        }
+        recorder
+    });
+    state.finish_sending(Duration::from_secs(10));
+    assert!(!state.is_sending());
+    let _recorder = player.join().unwrap();
+
+    // Not for ever.
+    state.dispatch_ipc(Request::Microphone(true), 0.0);
+    state.finish_sending(Duration::from_millis(20));
+    assert!(state.is_sending());
 }
 
 #[test]
@@ -330,6 +357,44 @@ fn waiting_settings_do_not_undo_replay_or_the_folder() {
         Request::MoveLibrary { .. }
     ));
     assert!(state.link.unsent.is_none());
+}
+
+#[test]
+fn settings_changed_during_a_move_keep_the_new_folder() {
+    let (mut state, recorder) = test_state();
+    state.dispatch_ipc(Request::MoveLibrary { to: "D:/clips".into() }, 0.0);
+    recorder.next();
+    // Not answered yet, as while all clips in there are looked at.
+    state.snapshot.config.app.welcomed = true;
+    state.push_config_update(0.0);
+    assert!(matches!(recorder.next().request, Request::Settings(c) if c.library.folder == "D:/clips" && c.app.welcomed));
+}
+
+#[test]
+fn settings_wait_for_a_backup_and_keep_what_it_brings() {
+    let (mut state, recorder) = test_state();
+    let ctx = egui::Context::default();
+    state.snapshot.config.library.folders = vec!["Mine".into()];
+    state.dispatch_ipc(Request::Restore { path: "b.json".into(), real_folders: true }, 0.0);
+    let restore = recorder.next();
+    state.snapshot.config.app.welcomed = true;
+    state.push_config_update(0.0);
+    let settings = |recorder: &FakeRecorder| {
+        recorder.requests.try_iter().find_map(|sent| if let Request::Settings(c) = sent.request { Some(c) } else { None })
+    };
+    state.poll_background_ipc(&ctx, 5.0);
+    assert!(settings(&recorder).is_none() && state.link.unsent.is_some());
+
+    let mut restored = empty_snapshot(AppConfig::default());
+    let library = &mut restored.config.library;
+    (library.folder, library.real_files, library.trash_days) = ("D:/clips".into(), true, 9);
+    library.folders = vec!["Mine".into(), "Best".into()];
+    recorder.answer(&restore, response(Some(restored)));
+    state.poll_background_ipc(&ctx, 6.0);
+    let sent = settings(&recorder).expect("sent once the backup is there");
+    assert!(sent.app.welcomed &&sent.library.real_files && sent.library.trash_days == 9);
+    assert_eq!((sent.library.folder.as_str(), sent.library.folders.len()), ("D:/clips", 2));
+    assert_eq!(state.snapshot.config, sent);
 }
 
 #[test]
@@ -647,19 +712,48 @@ fn update_check_results() {
 
 #[test]
 fn an_install_waits_for_the_editor() {
-    let (mut state, _recorder) = test_state();
+    static STARTED: AtomicUsize = AtomicUsize::new(0);
+    let started = || STARTED.load(std::sync::atomic::Ordering::SeqCst);
+    let (mut state, recorder) = test_state();
     let info = ReleaseInfo::default();
-    let finish = |state: &mut RewarpUiState, result| {
+    let download = |state: &mut RewarpUiState, result: Result<Starter, String>| {
         let (tx, rx) = channel();
         state.updates.install = Some((info.clone(), rx));
         state.settings.update = UpdateStatus::Downloading(info.clone());
-        tx.send(result).unwrap();
-        state.take_install_result()
+        assert!(tx.send(result).is_ok());
+        state.take_download();
     };
-    assert!(finish(&mut state, Ok(())));
-    assert!(!finish(&mut state, Err("no space".into())));
-    let failed = UpdateStatus::Error(ReleaseInfo::default(), "no space".into());
-    assert_eq!(state.settings.update, failed);
+    let installer = || -> Starter {
+        Box::new(|| {
+            STARTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        })
+    };
+    assert!(!state.start_ready_update() && state.update_waits_for().is_none());
+
+    state.editor_save = Some(crate::ui::editor::SaveJob::for_tests());
+    download(&mut state, Ok(installer()));
+    assert!(!state.start_ready_update() && state.update_waits_for().is_some());
+    assert_eq!(started(), 0, "the edit is still being saved");
+    state.editor_save = None;
+    state.snapshot.recording.on = true;
+    assert!(!state.start_ready_update() && state.update_waits_for().is_some());
+    state.snapshot.recording.on = false;
+    // Nor while the recorder has not heard everything.
+    state.dispatch_ipc(Request::Microphone(true), 0.0);
+    assert!(!state.start_ready_update());
+    recorder.answer(&recorder.next(), response(None));
+    state.finish_sending(Duration::from_secs(1));
+    assert!(state.start_ready_update());
+    assert_eq!(started(), 1);
+    assert!(!state.start_ready_update(), "only once");
+
+    let failed = |why: &str| UpdateStatus::Error(ReleaseInfo::default(), why.into());
+    download(&mut state, Err("no space".into()));
+    assert_eq!(state.settings.update, failed("no space"));
+    download(&mut state, Ok(Box::new(|| Err("blocked".into()))));
+    assert!(!state.start_ready_update());
+    assert_eq!(state.settings.update, failed("blocked"));
 }
 
 #[test]

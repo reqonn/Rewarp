@@ -7,6 +7,7 @@ mod canvas;
 pub mod hide;
 pub mod look;
 pub mod media;
+pub mod memory;
 mod mix;
 pub mod model;
 mod preview;

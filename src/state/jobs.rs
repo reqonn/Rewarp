@@ -25,12 +25,18 @@ fn finished<T>(rx: &Receiver<Result<T, String>>) -> Option<Result<T, String>> {
     }
 }
 
+/// Starts an installer that was downloaded and checked.
+pub(super) type Starter = Box<dyn FnOnce() -> Result<(), String> + Send>;
+
 pub(super) struct Updates {
     pub(super) last_check: Instant,
     /// The user asked, so also tell them when there is nothing new.
     pub(super) manual: bool,
     pub(super) check: Option<Receiver<Result<Option<ReleaseInfo>, String>>>,
-    pub(super) install: Option<(ReleaseInfo, Receiver<Result<(), String>>)>,
+    /// The download that is running.
+    pub(super) install: Option<(ReleaseInfo, Receiver<Result<Starter, String>>)>,
+    /// Downloaded, and waiting for a moment when nothing gets lost.
+    pub(super) ready: Option<(ReleaseInfo, Starter)>,
 }
 
 impl Updates {
@@ -40,8 +46,14 @@ impl Updates {
             manual: false,
             check: None,
             install: None,
+            ready: None,
         }
     }
+}
+
+/// Not in tests: the one of the user is none of our business.
+fn photo_window_is_open() -> bool {
+    !cfg!(test) && rewarp::photo::window_is_open()
 }
 
 impl RewarpUiState {
@@ -69,13 +81,14 @@ impl RewarpUiState {
     }
 
     pub fn start_update_install(&mut self, info: ReleaseInfo) {
-        if self.updates.install.is_some() {
+        if self.updates.install.is_some() || self.updates.ready.is_some() {
             return;
         }
         let (tx, rx) = channel();
         let (wanted, waker) = (info.clone(), self.waker.clone());
         thread::spawn(move || {
-            let _ = tx.send(rewarp::updater::download_and_launch_installer(&wanted));
+            let checked = rewarp::updater::download_installer(&wanted);
+            let _ = tx.send(checked.map(|installer| -> Starter { Box::new(move || installer.start()) }));
             waker.wake();
         });
         self.updates.install = Some((info.clone(), rx));
@@ -87,7 +100,8 @@ impl RewarpUiState {
             self.trigger_update_check(false);
         }
         self.take_update_check();
-        if self.take_install_result() {
+        self.take_download();
+        if self.start_ready_update() {
             // The installer replaces this program and waits for it to end.
             crate::ui::editor::keep_draft(self);
             std::process::exit(0);
@@ -117,30 +131,64 @@ impl RewarpUiState {
         };
     }
 
-    /// True when the installer runs and this program has to go.
-    pub(super) fn take_install_result(&mut self) -> bool {
-        // Leaving now would lose an edit that is being saved.
-        if self.editor_save.is_some() {
-            return false;
-        }
+    pub(super) fn take_download(&mut self) {
         let Some(result) = self
             .updates
             .install
             .as_ref()
             .and_then(|(_, rx)| finished(rx))
         else {
-            return false;
+            return;
         };
         let Some((info, _)) = self.updates.install.take() else {
-            return false;
+            return;
         };
-        let Err(error) = result else {
-            return true;
-        };
+        match result {
+            Ok(start) => self.updates.ready = Some((info, start)),
+            Err(error) => self.update_failed(info, error),
+        }
+    }
+
+    fn update_failed(&mut self, info: ReleaseInfo, error: String) {
         if matches!(&self.settings.update, UpdateStatus::Downloading(current) if *current == info) {
             self.settings.update = UpdateStatus::Error(info, error);
         }
-        false
+    }
+
+    /// What an update that is ready waits for, in English. The installer ends
+    /// this program, and with it whatever is under way.
+    pub fn update_waits_for(&self) -> Option<&'static str> {
+        self.updates.ready.as_ref()?;
+        if self.editor_save.is_some() || self.waiting.compress.is_some() {
+            return Some("Waits until your video is saved.");
+        }
+        let recording = &self.snapshot.recording;
+        if recording.on || recording.countdown > 0 {
+            return Some("Waits until your recording is stopped.");
+        }
+        let changed = self.photo.as_ref().is_some_and(|photo| photo.is_changed());
+        (changed || photo_window_is_open()).then_some("Waits until the screenshot editor is closed. Keep Rewarp open.")
+    }
+
+    /// True when the installer runs and this program has to go.
+    pub(super) fn start_ready_update(&mut self) -> bool {
+        if self.updates.ready.is_none() || self.update_waits_for().is_some() {
+            return false;
+        }
+        // Over in a moment.
+        if self.is_sending() || self.waiting.export.is_some() || self.waiting.copy.is_some() {
+            return false;
+        }
+        let Some((info, start)) = self.updates.ready.take() else {
+            return false;
+        };
+        match start() {
+            Ok(()) => true,
+            Err(error) => {
+                self.update_failed(info, error);
+                false
+            }
+        }
     }
 
     pub(super) fn take_edited_copy(&mut self, now_secs: f64) {

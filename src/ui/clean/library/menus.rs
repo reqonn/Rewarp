@@ -68,6 +68,12 @@ fn chosen<'a>(state: &'a RewarpUiState, ids: &'a [i64]) -> impl Iterator<Item = 
     state.snapshot.library.clips.iter().filter(|c| ids.contains(&c.id))
 }
 
+/// Gives all these clips a star, or takes it away.
+pub(in crate::ui) fn star_clips(state: &mut RewarpUiState, ids: &[i64], on: bool, now_secs: f64) {
+    let others: Vec<i64> = chosen(state, ids).filter(|c| c.favorite != on).map(|c| c.id).collect();
+    state.change_clips(others, ClipChange::Star, now_secs);
+}
+
 pub(in crate::ui) fn render_clip_menu(ctx: &egui::Context, state: &mut RewarpUiState, now_secs: f64) {
     crate::ui::clean::trash::confirm(ctx, state, now_secs);
     let Some((clip_id, pos)) = state.clean.clip_menu else {
@@ -207,13 +213,7 @@ pub(in crate::ui) fn render_clip_menu(ctx: &egui::Context, state: &mut RewarpUiS
             },
             Act::Details => state.clean.details = Some(clip.id),
             Act::Favorite => {
-                let make_fav = many || !clip.favorite;
-                for id in &targets {
-                    let is_fav = state.snapshot.library.clips.iter().any(|c| c.id == *id && c.favorite);
-                    if is_fav != make_fav {
-                        state.dispatch_ipc(Request::Clip { id: *id, change: ClipChange::Star }, now_secs);
-                    }
-                }
+                star_clips(state, &targets, many || !clip.favorite, now_secs);
             }
             Act::MoveTo(f) => folders::move_clips(state, &targets, Some(&f), now_secs),
             Act::NewFolder => {

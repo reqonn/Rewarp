@@ -95,9 +95,37 @@ pub fn remove_old_downloads() {
     remove_downloads_in(&updates_dir());
 }
 
-/// Downloads the installer of `info`, checks it and starts it. Blocks until it
-/// has started. The installer then closes and reopens Rewarp by itself.
-pub fn download_and_launch_installer(info: &ReleaseInfo) -> Result<(), String> {
+/// An installer that was downloaded and checked. The file is held open until it
+/// is started, so nobody can change it in between.
+#[derive(Debug)]
+pub struct CheckedInstaller {
+    path: PathBuf,
+    file: File,
+}
+
+/// The open file cannot be compared, and the path says enough.
+impl PartialEq for CheckedInstaller {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path
+    }
+}
+
+impl CheckedInstaller {
+    /// Starts it. It then closes and reopens Rewarp by itself, so nothing may
+    /// be under way that would be lost.
+    pub fn start(self) -> Result<(), String> {
+        let Self { path, file } = self;
+        let started = launch(&path, file);
+        if let Err(why) = &started {
+            log::warn("updater", why);
+            let _ = fs::remove_file(&path);
+        }
+        started
+    }
+}
+
+/// Downloads the installer of `info` and checks it. Blocks until that is done.
+pub fn download_installer(info: &ReleaseInfo) -> Result<CheckedInstaller, String> {
     if info.installer.is_none() {
         open_url(page_or_default(Some(&info.page)));
         return Err(format!("{NO_INSTALLER}; opened Releases page."));
@@ -371,8 +399,8 @@ fn download_name(version: &str) -> String {
     format!("{DOWNLOAD_PREFIX}{version}-{}.exe", std::process::id())
 }
 
-/// Downloads into `folder`, checks and starts; on any error the file goes.
-fn install(info: &ReleaseInfo, folder: &Path) -> Result<(), String> {
+/// Downloads into `folder` and checks; on any error the file goes.
+fn install(info: &ReleaseInfo, folder: &Path) -> Result<CheckedInstaller, String> {
     let installer = info.installer.as_ref().ok_or(NO_INSTALLER)?;
     let url = &installer.url;
     if !is_trusted(url) {
@@ -381,13 +409,20 @@ fn install(info: &ReleaseInfo, folder: &Path) -> Result<(), String> {
     let name = download_name(&info.version);
     let path = folder.join(&name);
     let result = download(url, folder, &name)
-        .and_then(|()| open_checked(&path, installer, fetch_checksum_list))
-        .and_then(|file| launch(&path, file));
-    if result.is_err() {
-        let _ = fs::remove_file(&path);
+        .and_then(|()| open_checked(&path, installer, fetch_checksum_list));
+    match result {
+        Ok(file) => Ok(CheckedInstaller { path, file }),
+        Err(why) => {
+            let _ = fs::remove_file(&path);
+            Err(why)
+        }
     }
-    result
 }
+
+/// A slow connection may take as long as it needs, up to an hour. One that
+/// brings less than a kilobyte a second for a minute has stalled.
+const DOWNLOAD_SECS: u32 = 3600;
+const GIVE_UP_STALLED: [&str; 4] = ["--speed-limit", "1000", "--speed-time", "60"];
 
 fn download(url: &str, folder: &Path, name: &str) -> Result<(), String> {
     let failed = |why: String| {
@@ -400,7 +435,9 @@ fn download(url: &str, folder: &Path, name: &str) -> Result<(), String> {
     let _ = fs::remove_file(folder.join(name));
     // curl runs in the folder and gets the bare name, because it may not
     // understand a path with letters outside the system's code page.
-    fetch(url, 180, 3, &["--output", name], Some(folder))
+    let [limit, bytes, time, secs] = GIVE_UP_STALLED;
+    let options = [limit, bytes, time, secs, "--output", name];
+    fetch(url, DOWNLOAD_SECS, 3, &options, Some(folder))
         .map(drop)
         .map_err(failed)
 }

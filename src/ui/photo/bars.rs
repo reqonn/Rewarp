@@ -119,10 +119,10 @@ pub(super) fn top(ui: &mut Ui, e: &mut PhotoEditor, state: &mut RewarpUiState, r
         left.label(RichText::new(tr_ui(note)).font(text::body()).color(color::TEXT_MUTED));
     }
     left.add_space(space::MD);
-    if tool(&mut left, icons::UNDO, "Undo", e.h.can_undo()) {
+    if tool(&mut left, icons::UNDO, "Undo", !e.saving && e.h.can_undo()) {
         e.step(true);
     }
-    if tool(&mut left, icons::REDO, "Redo", e.h.can_redo()) {
+    if tool(&mut left, icons::REDO, "Redo", !e.saving && e.h.can_redo()) {
         e.step(false);
     }
     let left_end = left.cursor().left();
