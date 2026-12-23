@@ -355,6 +355,9 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
+    if install::goes_on_as_admin() {
+        return Ok(());
+    }
     let icon = egui::IconData { rgba: rewarp::app_icon::render_icon_rgba(256), width: 256, height: 256 };
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(if job == Job::Remove { "Remove Rewarp" } else { "Rewarp Setup" })

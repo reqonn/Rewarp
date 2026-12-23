@@ -92,9 +92,37 @@ fn installed() -> Option<Target> {
     [asked_for(), beside_us, registered, Some(usual_dir()), old_name::registered_dir()].into_iter().flatten().map(|d| Target::at(&d)).find(Target::exists)
 }
 
-/// The Rewarp that is installed, or the usual place for it.
+/// The Rewarp that is installed, or the usual place for it. One that was removed
+/// with "keep settings" starts with Windows if it did before.
 pub fn find_target() -> Target {
-    installed().unwrap_or_else(|| Target::at(&usual_dir()))
+    installed().unwrap_or_else(|| {
+        let new = Target::at(&usual_dir());
+        let kept = settings_in(&data_dir(&new));
+        Target { start_with_windows: kept.is_none_or(|cfg| cfg.app.start_with_windows), ..new }
+    })
+}
+
+fn settings_in(data: &Path) -> Option<AppConfig> {
+    AppConfig::exists_in(data).then(|| AppConfig::load_from_dir(data))
+}
+
+const ADMIN: &str = "Only an administrator can change this folder.";
+
+/// Whether the folder is one like Program Files, and this program has no rights
+/// for it.
+fn needs_admin(dir: &Path) -> bool {
+    !is_elevated() && rewarp::updater::needs_admin(dir)
+}
+
+/// For a Rewarp in such a folder this program starts once more, as
+/// administrator, and does the same there. False if that is not needed, or the
+/// answer to Windows was no.
+pub fn goes_on_as_admin() -> bool {
+    if !installed().is_some_and(|target| needs_admin(Path::new(&target.dir))) {
+        return false;
+    }
+    let args: Vec<String> = std::env::args().skip(1).map(|arg| format!("\"{arg}\"")).collect();
+    std::env::current_exe().is_ok_and(|me| start_as_admin(&me, &args.join(" ")))
 }
 
 /// Installs or updates. `progress` goes from 0 to 100. When it fails, the
@@ -139,6 +167,9 @@ fn put_everything(to: &Target, progress: &AtomicU32, open: bool) -> Result<(), S
         return Err("This installer is damaged. Download it again.".to_owned());
     }
     fs::create_dir_all(&dir).map_err(|e| format!("The folder could not be created: {e}"))?;
+    if needs_admin(&dir) {
+        return Err(ADMIN.to_owned());
+    }
     step(25);
     let old = to.has_old_name().then(|| dir.clone());
     if rewarp::photo::window_is_open() {
@@ -192,7 +223,11 @@ fn put_everything(to: &Target, progress: &AtomicU32, open: bool) -> Result<(), S
         register(&dir, &icon);
     }
     if !update {
-        first_settings(to);
+        // A portable copy would take the place of the one that is installed.
+        first_settings(&data_dir(to), to.start_with_windows && !to.portable);
+        // What a Rewarp that was here before may have left in Windows' list does
+        // not count. The recorder makes the entry anew if it is wanted.
+        let _ = keep_from_starting(&recorder_exe);
     }
     step(85);
     let by_old_task = old.as_ref().is_some_and(|old| {
@@ -220,23 +255,18 @@ fn put_everything(to: &Target, progress: &AtomicU32, open: bool) -> Result<(), S
     Ok(())
 }
 
-/// A new install starts with the choices made in Setup. Settings from before
-/// (Rewarp was installed and removed with "keep settings") stay as they were.
-fn first_settings(to: &Target) {
-    let data = data_dir(to);
-    if AppConfig::exists_in(&data) {
+/// A new install starts with the choice made in Setup. The other settings from
+/// before (Rewarp was removed with "keep settings") stay as they were.
+fn first_settings(data: &Path, start_with_windows: bool) {
+    let kept = settings_in(data);
+    if kept.as_ref().is_some_and(|cfg| cfg.app.start_with_windows == start_with_windows) {
         return;
     }
-    let cfg = AppConfig {
-        app: rewarp::config::AppSettings { start_with_windows: to.start_with_windows, ..Default::default() },
-        ..Default::default()
-    };
-    if let Err(e) = cfg.save_to_dir(&data) {
+    let mut cfg = kept.unwrap_or_default();
+    cfg.app.start_with_windows = start_with_windows;
+    if let Err(e) = cfg.save_to_dir(data) {
         rewarp::log::warn("installer", &format!("first settings not written: {e}"));
     }
-    // What a Rewarp that was here before may have left in Windows' list does not
-    // count. The recorder makes the entry anew if it is wanted.
-    let _ = keep_from_starting(&Path::new(to.dir.trim()).join(RECORDER_EXE));
 }
 
 const PINNED: &str = r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar";
@@ -311,6 +341,9 @@ fn start_by_old_task(old: &Path) -> bool {
 pub fn uninstall(keep: bool, progress: &AtomicU32) -> Result<(), String> {
     let step = |p| progress.store(p, Ordering::Release);
     let target = installed();
+    if target.as_ref().is_some_and(|target| needs_admin(Path::new(&target.dir))) {
+        return Err(ADMIN.to_owned());
+    }
     step(10);
     close_rewarp()?;
     kill_rewarp();
@@ -371,8 +404,7 @@ fn data_dir(of: &Target) -> PathBuf {
 
 /// The folder with the clips of the installed Rewarp, if it has been used.
 pub fn clips_folder() -> Option<PathBuf> {
-    let data = data_dir(&installed()?);
-    AppConfig::exists_in(&data).then(|| PathBuf::from(AppConfig::load_from_dir(&data).library.folder))
+    settings_in(&data_dir(&installed()?)).map(|cfg| PathBuf::from(cfg.library.folder))
 }
 
 /// Settings, projects and the list of clips, and the backups beside the clips.
@@ -905,6 +937,22 @@ mod tests {
         put_in_place(&both).unwrap();
         assert_eq!((fs::read(&app).unwrap(), fs::read(&recorder).unwrap()), (b"new app".to_vec(), b"new recorder".to_vec()));
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_choice_in_setup_counts_and_other_settings_stay() {
+        let dir = test_folder("first-settings");
+        first_settings(&dir, true);
+        let mut cfg = settings_in(&dir).unwrap();
+        assert!(cfg.app.start_with_windows);
+        cfg.library.trash_days = 7;
+        cfg.save_to_dir(&dir).unwrap();
+        for on in [false, true] {
+            first_settings(&dir, on);
+            let cfg = settings_in(&dir).unwrap();
+            assert_eq!((cfg.app.start_with_windows, cfg.library.trash_days), (on, 7));
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -508,7 +508,7 @@ fn launch(path: &Path, checked: File) -> Result<(), String> {
 
 /// Whether only an administrator may change files in the folder, as under
 /// Program Files.
-fn needs_admin(folder: &Path) -> bool {
+pub fn needs_admin(folder: &Path) -> bool {
     const DELETE_ON_CLOSE: u32 = 0x0400_0000;
     let probe = folder.join(format!("rewarp-{}.tmp", std::process::id()));
     let made = OpenOptions::new().write(true).create_new(true).custom_flags(DELETE_ON_CLOSE).open(probe);
