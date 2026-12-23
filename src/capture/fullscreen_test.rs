@@ -418,7 +418,7 @@ fn the_video_of_an_exclusive_game_is_not_black() {
     use crate::ring_buffer::{CompressedRingBuffer, StreamFormat};
     see_real_pixels();
     let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
-    let hw = detect_hardware();
+    let hw = detect_hardware("");
     let cfg = AppConfig {
         video: crate::config::VideoSettings { pointer: true, ..Default::default() },
         ..AppConfig::default()
@@ -452,4 +452,54 @@ fn the_video_of_an_exclusive_game_is_not_black() {
     let _ = std::fs::remove_file(&file);
     println!("  of {all} pictures of the video {black} are black and {still} like the one before");
     assert!(all > 100 && black == 0 && still < 40);
+}
+
+/// A laptop: the game has a screen to itself, and the card chosen for recording
+/// is not the one that screen is on. The recording has to move to that card.
+/// Needs two cards with an encoder.
+#[test]
+#[ignore]
+fn an_exclusive_game_is_recorded_on_the_card_of_its_screen() {
+    see_real_pixels();
+    let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+    let area = screen_to_test();
+    let centre = windows::Win32::Foundation::POINT { x: (area.left + area.right) / 2, y: (area.top + area.bottom) / 2 };
+    let screen = unsafe {
+        windows::Win32::Graphics::Gdi::MonitorFromPoint(centre, windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST)
+    };
+    let (hw, shows) = detect_hardware("")
+        .choices
+        .iter()
+        .find_map(|name| {
+            let (device, _, _) = hardware::open_recording_device(name).unwrap();
+            Some((detect_hardware(name), hardware::other_card_showing(&device, screen)?))
+        })
+        .expect("a second card with an encoder");
+    let cfg = AppConfig {
+        video: crate::config::VideoSettings::default(),
+        ..AppConfig::default()
+    };
+    let (_game, window) = start_game(Mode::Exclusive, area);
+    let _timer = crate::win_ffi::TimerPeriodGuard::acquire_1ms();
+    let source = Source { window: Some(window.0 as isize), ..Source::default() };
+    let mut pace = crate::pace::Pacer::new(60);
+    let mut pipe = GpuCapturePipeline::open(&cfg, &hw, source).expect("pipeline");
+    let start = Instant::now();
+    while pipe.other_card.is_none() && start.elapsed() < Duration::from_secs(3) {
+        pipe.capture_and_encode_frame();
+        pace.wait();
+    }
+    println!("{} asked for the other card: {} after {:?}", hw.gpu.name, pipe.other_card.is_some(), start.elapsed());
+    assert_eq!(pipe.other_card.as_ref(), Some(&shows));
+    drop(pipe);
+    let hw = detect_hardware(&shows);
+    let mut pipe = GpuCapturePipeline::open(&cfg, &hw, source).expect("pipeline");
+    assert_eq!(pipe.card, shows);
+    let mut packets = 0;
+    for _ in 0..150 {
+        packets += pipe.capture_and_encode_frame().len();
+        pace.wait();
+    }
+    println!("{packets} frames, {}", pipe.sources.name());
+    assert!(pipe.other_card.is_none() && pipe.sources.copies_screen() && packets > 100);
 }

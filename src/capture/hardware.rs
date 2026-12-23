@@ -1,9 +1,11 @@
 //! Which graphics card records, and what its video encoder can do.
 //!
 //! A PC can have several cards, and only some of them may have an encoder.
-//! Pictures cannot cross from one card to another, so everything here is about
-//! the one card that will record, not about the PC as a whole.
+//! Textures stay on the card they were made on, so everything here is about
+//! the one card that will record, not about the PC as a whole. The user can
+//! choose it by name; an empty name leaves it to `pick_card`.
 
+use super::surface::output_on;
 use super::*;
 use crate::config::EcoMode;
 use crate::mf;
@@ -61,17 +63,17 @@ pub struct HardwareInfo {
     pub codecs: Codecs,
     /// How fast it records at best. 0 = not measured yet.
     pub pixels_per_sec: u64,
+    /// All cards that are switched on, the main one first.
+    pub cards: Vec<Gpu>,
+    /// The names of those that can record, to choose from.
+    pub choices: Vec<String>,
 }
 
 impl HardwareInfo {
-    /// The encoder made by the maker of this card.
-    pub fn native_encoder(&self) -> EncoderPreference {
-        match classify_vendor(self.gpu.vendor) {
-            GpuVendor::Nvidia => EncoderPreference::Nvenc,
-            GpuVendor::Amd => EncoderPreference::Amf,
-            GpuVendor::Intel => EncoderPreference::Qsv,
-            GpuVendor::Unknown => EncoderPreference::Auto,
-        }
+    /// Whether this is the card that was chosen, and not one standing in for
+    /// it while it is switched off.
+    pub fn is_the_chosen(&self, name: &str) -> bool {
+        name.is_empty() || name == self.gpu.name
     }
 
     /// Whether the card records by itself. If not, the processor does.
@@ -85,8 +87,8 @@ impl HardwareInfo {
         if self.has_encoder() { self.gpu.name.clone() } else { format!("{} (processor)", self.gpu.name) }
     }
 
-    pub fn is_encoder_supported(&self, encoder: EncoderPreference) -> bool {
-        encoder == EncoderPreference::Auto || encoder == self.native_encoder()
+    pub fn can_choose(&self, name: &str) -> bool {
+        name.is_empty() || self.choices.iter().any(|c| c == name)
     }
 
     pub fn is_codec_supported(&self, codec: VideoCodec) -> bool {
@@ -127,13 +129,14 @@ pub(super) fn classify_vendor(vendor_id: u32) -> GpuVendor {
     }
 }
 
-/// Looks at the card that will record. Safe to call again later.
-pub fn detect_hardware() -> HardwareInfo {
+/// Looks at the card that will record when the one named `wanted` is chosen.
+/// Safe to call again later. Takes a moment, so never call it under a lock.
+pub fn detect_hardware(wanted: &str) -> HardwareInfo {
     let _com = mf::Com::start();
     mf::keep_running();
 
     let cards = real_cards();
-    let recording = recording_index(&cards);
+    let recording = recording_index(&cards, wanted);
     let can_encode = |format| !encoders_for(format, &cards, recording).is_empty();
     let mut info = HardwareInfo {
         codecs: Codecs {
@@ -142,14 +145,24 @@ pub fn detect_hardware() -> HardwareInfo {
             hevc: can_encode(MFVideoFormat_HEVC) && has_decoder(MFVideoFormat_HEVC),
             av1: can_encode(MFVideoFormat_AV1) && has_decoder(MFVideoFormat_AV1),
         },
+        cards: cards.iter().map(Card::shown).collect(),
+        choices: choices(&cards),
         ..HardwareInfo::default()
     };
     if let Some(card) = recording.and_then(|i| cards.get(i)) {
-        info.gpu.name.clone_from(&card.name);
-        info.gpu.vendor = card.vendor;
-        info.gpu.vram_mb = card.vram_mb;
+        info.gpu = card.shown();
+    }
+    if info.has_encoder() && !info.can_choose(&info.gpu.name) {
+        info.choices.push(info.gpu.name.clone());
     }
     info
+}
+
+/// The same after the cards have changed: forgets what was found before. A card
+/// that was just switched on may have had no encoder yet.
+pub fn detect_hardware_anew(wanted: &str) -> HardwareInfo {
+    *CHOSEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    detect_hardware(wanted)
 }
 
 /// Whether to go easy on this PC: lighter encoder settings, no sharpening.
@@ -177,6 +190,12 @@ struct Card {
     vram_mb: u32,
     /// Windows' number for this very card; a new one after a driver restart.
     luid: LUID,
+}
+
+impl Card {
+    fn shown(&self) -> Gpu {
+        Gpu { name: self.name.clone(), vendor: self.vendor, vram_mb: self.vram_mb }
+    }
 }
 
 /// All real cards in Windows' order; the first is the main one.
@@ -211,7 +230,24 @@ fn describe_card(adapter: IDXGIAdapter1) -> Option<Card> {
 
 /// The card chosen earlier. Only an answer that found an encoder is kept: at
 /// sign-in the driver may not be ready yet, and then we want to ask again.
-static CHOSEN: Mutex<Option<LUID>> = Mutex::new(None);
+static CHOSEN: Mutex<Option<Chosen>> = Mutex::new(None);
+
+struct Chosen {
+    wanted: String,
+    card: LUID,
+    /// The cards there were to choose from.
+    from: Vec<LUID>,
+}
+
+impl Chosen {
+    /// Where the card is now, if the answer still holds. Any card that came or
+    /// went means asking again: the main or the chosen one may be back. Another
+    /// order does not, as plugging in a screen can change that.
+    fn index(&self, wanted: &str, cards: &[LUID]) -> Option<usize> {
+        let same_cards = self.from.len() == cards.len() && self.from.iter().all(|luid| cards.contains(luid));
+        cards.iter().position(|luid| *luid == self.card).filter(|_| wanted == self.wanted && same_cards)
+    }
+}
 
 #[cfg(test)]
 thread_local! {
@@ -219,18 +255,40 @@ thread_local! {
     pub(super) static FORCE_CARD: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }
 
-/// The device everything runs on, made on the card that records.
-pub(super) fn open_recording_device() -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext)> {
+/// The device everything runs on, made on the card called `name`: the one found
+/// by `detect_hardware`, which has decided. If that is gone, on another one that
+/// can record. Also gives the name of the card it is on.
+pub(super) fn open_recording_device(
+    name: &str,
+) -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext, String)> {
     let cards = real_cards();
-    match recording_index(&cards) {
+    let index = cards.iter().position(|c| c.name == name).or_else(|| recording_index(&cards, ""));
+    let (device, context) = match index {
         // `None` lets Windows open its main card in its own way.
         None | Some(0) => gpu::create_device(None),
         Some(i) => gpu::create_device(Some(&cards[i].adapter.cast::<IDXGIAdapter>()?)),
-    }
+    }?;
+    let opened = index.map_or_else(|| Gpu::default().name, |i| cards[i].name.clone());
+    Ok((device, context, opened))
+}
+
+fn card_showing(cards: &[Card], screen: HMONITOR) -> Option<usize> {
+    cards.iter().position(|card| {
+        card.adapter.cast::<IDXGIAdapter>().and_then(|a| output_on(&a, Some(screen))).is_ok()
+    })
+}
+
+/// The card that shows `screen`, if it is another one than `device` is on and can
+/// record too. Windows only lets a card copy its own screens.
+pub(super) fn other_card_showing(device: &ID3D11Device, screen: HMONITOR) -> Option<String> {
+    let cards = real_cards();
+    let card = &cards[card_showing(&cards, screen)?];
+    let other = Some(card.luid) != gpu::card_of(device);
+    (other && !encoders_of_card(MFVideoFormat_H264, card).is_empty()).then(|| card.name.clone())
 }
 
 /// Position of the recording card in `cards`; `None` if there are no cards.
-fn recording_index(cards: &[Card]) -> Option<usize> {
+fn recording_index(cards: &[Card], wanted: &str) -> Option<usize> {
     #[cfg(test)]
     if let Some(forced) = FORCE_CARD.get().and_then(|v| cards.iter().position(|c| c.vendor == v)) {
         return Some(forced);
@@ -239,25 +297,30 @@ fn recording_index(cards: &[Card]) -> Option<usize> {
         return None;
     }
     let mut chosen = CHOSEN.lock().unwrap_or_else(|e| e.into_inner());
-    // A driver restart gives cards new numbers, so an old answer expires.
-    if let Some(i) = chosen.and_then(|luid| cards.iter().position(|c| c.luid == luid)) {
+    let luids: Vec<LUID> = cards.iter().map(|c| c.luid).collect();
+    if let Some(i) = chosen.as_ref().and_then(|c| c.index(wanted, &luids)) {
         return Some(i);
     }
-    let (index, certain) = choose_card(cards);
+    let (facts, makers) = facts_about(cards);
+    let by_user = (0..cards.len()).find(|i| cards[*i].name == wanted && can_record(&facts, &makers, *i));
+    let (index, certain) = by_user.map_or_else(|| pick_card(&facts, &makers), |i| (i, true));
     if certain {
-        *chosen = Some(cards[index].luid);
-        if index > 0 {
-            let name = &cards[index].name;
-            crate::log::info(
-                "capture",
-                &format!("the main graphics card has no video encoder; recording on {name}"),
-            );
+        *chosen = Some(Chosen { wanted: wanted.to_owned(), card: luids[index], from: luids });
+        let name = &cards[index].name;
+        let why = match by_user {
+            Some(_) => None,
+            None if !wanted.is_empty() => Some("the chosen graphics card is off or missing"),
+            None => (index > 0).then_some("the main graphics card has no video encoder"),
+        };
+        if let Some(why) = why {
+            crate::log::info("capture", &format!("{why}; recording on {name}"));
         }
     }
     Some(index)
 }
 
-fn choose_card(cards: &[Card]) -> (usize, bool) {
+/// What `pick_card` and `can_record` go by.
+fn facts_about(cards: &[Card]) -> (Vec<CardFacts>, Vec<u32>) {
     let facts: Vec<CardFacts> = cards
         .iter()
         .map(|card| CardFacts {
@@ -265,8 +328,17 @@ fn choose_card(cards: &[Card]) -> (usize, bool) {
             has_encoder: !encoders_of_card(MFVideoFormat_H264, card).is_empty(),
         })
         .collect();
-    let makers: Vec<u32> = all_encoders(MFVideoFormat_H264).iter().map(encoder_vendor).collect();
-    pick_card(&facts, &makers)
+    let makers = all_encoders(MFVideoFormat_H264).iter().map(encoder_vendor).collect();
+    (facts, makers)
+}
+
+fn choices(cards: &[Card]) -> Vec<String> {
+    let (facts, makers) = facts_about(cards);
+    let able = (0..cards.len()).filter(|i| can_record(&facts, &makers, *i));
+    let mut names: Vec<String> = able.map(|i| cards[i].name.clone()).collect();
+    // Two of the same kind are one choice; the first of them records.
+    names.dedup();
+    names
 }
 
 #[derive(Clone, Copy)]
@@ -306,16 +378,23 @@ fn pick_card(cards: &[CardFacts], makers: &[u32]) -> (usize, bool) {
     }
 }
 
+/// Whether a card has an encoder, also when only its maker is known to have one.
+fn can_record(cards: &[CardFacts], makers: &[u32], index: usize) -> bool {
+    let CardFacts { vendor, has_encoder } = cards[index];
+    has_encoder || makers.contains(&vendor) && !maker_has_known_encoder(cards, vendor)
+}
+
 fn maker_has_known_encoder(cards: &[CardFacts], vendor: u32) -> bool {
     cards.iter().any(|c| c.vendor == vendor && c.has_encoder)
 }
 
 // ---- Encoders ----
 
-/// Hardware encoders for `format` that work with pictures of the recording card.
-pub(super) fn encoders(format: GUID) -> Vec<IMFActivate> {
+/// Hardware encoders for `format` that work with pictures of this card.
+pub(super) fn encoders(format: GUID, card: Option<LUID>) -> Vec<IMFActivate> {
     let cards = real_cards();
-    encoders_for(format, &cards, recording_index(&cards))
+    let index = cards.iter().position(|c| Some(c.luid) == card);
+    encoders_for(format, &cards, index)
 }
 
 fn encoders_for(format: GUID, cards: &[Card], recording: Option<usize>) -> Vec<IMFActivate> {
@@ -460,14 +539,15 @@ mod tests {
     }
 
     #[test]
-    fn native_encoder_follows_the_maker() {
-        let mut hw = HardwareInfo::default();
-        assert_eq!(hw.native_encoder(), EncoderPreference::Auto);
-        hw.gpu.vendor = AMD;
-        assert_eq!(hw.native_encoder(), EncoderPreference::Amf);
-        assert!(hw.is_encoder_supported(EncoderPreference::Auto));
-        assert!(hw.is_encoder_supported(EncoderPreference::Amf));
-        assert!(!hw.is_encoder_supported(EncoderPreference::Nvenc));
+    fn only_cards_that_record_can_be_chosen() {
+        let hw = HardwareInfo {
+            gpu: Gpu { name: "Radeon".into(), ..Default::default() },
+            choices: vec!["Radeon".into(), "GeForce".into()],
+            ..Default::default()
+        };
+        assert!(hw.can_choose("") && hw.can_choose("Radeon") && hw.can_choose("GeForce"));
+        assert!(!hw.can_choose("Arc"));
+        assert!(hw.is_the_chosen("") && hw.is_the_chosen("Radeon") && !hw.is_the_chosen("GeForce"));
         assert!(hw.is_codec_supported(VideoCodec::H264));
         assert!(!hw.is_codec_supported(VideoCodec::Av1));
     }
@@ -490,6 +570,37 @@ mod tests {
         assert_eq!(pick_card(&[card(AMD, false), card(INTEL, false)], &[INTEL, 0]), (0, true));
         // The main card's encoder exists, only its card is not named.
         assert_eq!(pick_card(&[card(NV, false), card(INTEL, true)], &[NV, INTEL]), (0, true));
+    }
+
+    #[test]
+    fn every_card_with_an_encoder_can_be_chosen() {
+        let able = |cards: &[CardFacts], makers: &[u32]| -> Vec<usize> {
+            (0..cards.len()).filter(|i| can_record(cards, makers, *i)).collect()
+        };
+        // Gaming laptops: the screen is on the card in the processor.
+        assert_eq!(able(&[card(AMD, true), card(NV, true)], &[AMD, NV]), [0, 1]);
+        assert_eq!(able(&[card(AMD, true), card(AMD, true)], &[AMD]), [0, 1]);
+        // The driver does not say which card the encoder is on.
+        assert_eq!(able(&[card(AMD, true), card(NV, false)], &[AMD, NV]), [0, 1]);
+        assert_eq!(able(&[card(AMD, true), card(NV, false)], &[AMD]), [0]);
+        // RX 6500 XT + Radeon graphics in the processor.
+        assert_eq!(able(&[card(AMD, false), card(AMD, true)], &[AMD]), [1]);
+    }
+
+    #[test]
+    fn a_chosen_card_is_looked_for_again_when_the_cards_change() {
+        let luid = |n| LUID { LowPart: n, HighPart: 0 };
+        let (amd, nv) = (luid(1), luid(2));
+        let stand_in = Chosen { wanted: "GeForce".into(), card: amd, from: vec![amd] };
+        assert_eq!(stand_in.index("GeForce", &[amd]), Some(0));
+        assert_eq!(stand_in.index("GeForce", &[amd, nv]), None);
+        assert_eq!(stand_in.index("", &[amd]), None);
+        // Automatic: the main card goes and comes back.
+        let auto = Chosen { wanted: String::new(), card: nv, from: vec![nv, amd] };
+        assert_eq!(auto.index("", &[amd, nv]), Some(1), "only the order changed");
+        assert_eq!(auto.index("", &[amd]), None);
+        let stand_in = Chosen { wanted: String::new(), card: amd, from: vec![amd] };
+        assert_eq!(stand_in.index("", &[nv, amd]), None);
     }
 
     #[test]
@@ -542,7 +653,21 @@ mod tests {
                 println!("all: {:?} {:04x}", mf::text(&e, &MFT_FRIENDLY_NAME_Attribute), encoder_vendor(&e));
             }
         }
-        println!("{:#?}", detect_hardware());
-        assert!(open_recording_device().is_ok());
+        let names = detect_hardware("").choices;
+        for wanted in ["", "not in this PC"].into_iter().chain(names.iter().map(String::as_str)) {
+            let start = std::time::Instant::now();
+            let hw = detect_hardware(wanted);
+            println!("{wanted:?} in {:?}: {hw:#?}", start.elapsed());
+            let (device, _, opened) = open_recording_device(&hw.gpu.name).unwrap();
+            assert_eq!((gpu::vendor_of(&device), &opened), (hw.gpu.vendor, &hw.gpu.name));
+            assert!(!hw.can_choose(wanted) || hw.is_the_chosen(wanted));
+        }
+        for m in crate::win_ffi::monitors() {
+            let screen = HMONITOR(m.handle as *mut _);
+            for name in &names {
+                let (device, _, _) = open_recording_device(name).unwrap();
+                println!("{} from {name}: other card {:?}", m.name, other_card_showing(&device, screen));
+            }
+        }
     }
 }

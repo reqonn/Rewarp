@@ -4,14 +4,14 @@ use std::path::Path;
 use std::{env, fs};
 
 use rewarp::audio::{enumerate_input_devices, enumerate_output_devices, full_name, set_sounds};
-use rewarp::capture::{detect_hardware, HardwareInfo};
+use rewarp::capture::detect_hardware;
 use rewarp::config::AppConfig;
 use rewarp::library::ClipLibrary;
 use rewarp::win_ffi::is_start_with_windows_enabled;
 use rewarp::{log, mic_fx, report};
 
 use super::{DaemonCore, DESKTOP};
-use crate::hardware::sanitize_config_for_hardware;
+use crate::hardware::{describe, sanitize_config_for_hardware, use_measurement};
 
 const DESKTOP_ARG: &str = "--source=Desktop";
 
@@ -24,11 +24,8 @@ impl DaemonCore {
         mic_fx::set_mic_on(config.sound.mic.on);
         set_sounds(&config);
 
-        let mut hardware = detect_hardware();
-        // A measurement is only worth something for the card it was made on.
-        if config.speed.pixels_per_sec > 0 && config.speed.measured_on == hardware.measured_as() {
-            hardware.pixels_per_sec = config.speed.pixels_per_sec;
-        }
+        let mut hardware = detect_hardware(&config.video.gpu);
+        use_measurement(&mut config, &mut hardware);
         sanitize_config_for_hardware(&mut config, &hardware);
         log::info("hardware", &describe(&hardware, &config));
         log::info("settings", &report::settings(&config));
@@ -67,10 +64,10 @@ impl DaemonCore {
         };
         // Tests make no noise.
         set_sounds(&config);
-        let hardware = HardwareInfo {
+        let hardware = rewarp::capture::HardwareInfo {
             gpu: rewarp::capture::Gpu { name: "Test card".into(), vendor: 0x10DE, ..Default::default() },
             codecs: rewarp::capture::Codecs { h264: true, hevc: true, ..Default::default() },
-            ..HardwareInfo::default()
+            ..rewarp::capture::HardwareInfo::default()
         };
         let library = ClipLibrary::open(Path::new(":memory:")).unwrap();
         let mut core = Self::assemble(dir.join("data"), config, hardware, library);
@@ -88,21 +85,6 @@ fn load_settings(data_dir: &Path) -> AppConfig {
         config.app.start_with_windows = is_start_with_windows_enabled();
     }
     config
-}
-
-fn describe(hardware: &HardwareInfo, config: &AppConfig) -> String {
-    let yes_no = |able: bool| if able { "yes" } else { "no" };
-    format!(
-        "{} ({} MB), video encoders: H.264 {}, HEVC {}, AV1 {}; capture {} at {} fps, {}",
-        hardware.gpu.name,
-        hardware.gpu.vram_mb,
-        yes_no(hardware.codecs.h264),
-        yes_no(hardware.codecs.hevc),
-        yes_no(hardware.codecs.av1),
-        config.video.resolution.label(),
-        config.video.fps.as_u32(),
-        config.video.codec.short_name(),
-    )
 }
 
 /// Older versions saved device names cut short.

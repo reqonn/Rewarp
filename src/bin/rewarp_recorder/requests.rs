@@ -352,6 +352,24 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs a graphics card with an encoder"]
+    fn another_graphics_card_counts_at_once() {
+        let core = TestCore::new();
+        let mut config = core.hold().config.clone();
+        for name in rewarp::capture::detect_hardware("").choices {
+            config.video.gpu.clone_from(&name);
+            assert!(ask(&core, Request::Settings(config.clone())).ok);
+            assert_eq!(core.hold().hardware.gpu.name, name);
+            assert_eq!(core.hold().config.video.gpu, name);
+        }
+        // One that is off stays chosen, and another records.
+        config.video.gpu = "Off right now".into();
+        assert!(ask(&core, Request::Settings(config)).ok);
+        assert!(core.hold().hardware.has_encoder());
+        assert_eq!(core.hold().config.video.gpu, "Off right now");
+    }
+
+    #[test]
     fn what_to_record_counts_at_once() {
         let core = TestCore::new();
         let set = |desktop: bool, follow_games: bool| {

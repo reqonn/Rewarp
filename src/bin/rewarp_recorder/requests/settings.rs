@@ -21,11 +21,20 @@ pub(super) fn set_source(core: &Core, source: Option<String>) -> Answer {
 }
 
 pub(super) fn update(core: &Core, mut new: AppConfig) -> Answer {
+    // Another graphics card to record on. Looked at before the lock, as that
+    // takes a moment.
+    let gpu = lock(core)?.config.video.gpu.clone();
+    let other_card = (gpu != new.video.gpu).then(|| rewarp::capture::detect_hardware(&new.video.gpu));
     let mut g = lock(core)?;
     // These belong to the recorder; the window may know old ones.
     new.speed.pixels_per_sec = g.config.speed.pixels_per_sec;
     new.speed.measured_on = g.config.speed.measured_on.clone();
     new.speed.h264_at_120 = g.config.speed.h264_at_120;
+    if let Some(mut found) = other_card {
+        use_measurement(&mut new, &mut found);
+        rewarp::log::info("hardware", &describe(&found, &new));
+        g.hardware = found;
+    }
     let wanted = (new.video.resolution, new.video.fps);
     sanitize_config_for_hardware(&mut new, &g.hardware);
     let budget = g.hardware.pixels_per_sec;

@@ -6,7 +6,7 @@
 
 use super::paths::default_clips_folder;
 use super::{
-    ScreenshotCard, SnipBar, AppLanguage, AutoKeep, ClipLength, ContainerFormat, EcoMode, EncoderPreference,
+    ScreenshotCard, SnipBar, AppLanguage, AutoKeep, ClipLength, ContainerFormat, EcoMode,
     FrameRate, Hotkey, RateControl, Resolution, SharpenLevel, UiSound, VideoCodec,
 };
 use serde::{Deserialize, Serialize};
@@ -63,7 +63,8 @@ group! {
         /// The user picked size and frame rate, so they are never lowered.
         own_choice: bool = false,
         codec: VideoCodec = VideoCodec::Hevc,
-        encoder: EncoderPreference = EncoderPreference::Auto,
+        /// The name of the graphics card that records. Empty = automatic.
+        gpu: String = String::new(),
         rate_control: RateControl = RateControl::Cqp,
         /// For [`RateControl::Cqp`]; lower looks better.
         quality: u32 = 19,

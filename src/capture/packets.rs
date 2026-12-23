@@ -499,7 +499,7 @@ mod tests {
         mf::keep_running();
         for vendor in [gpu::NVIDIA, gpu::AMD, gpu::INTEL] {
             hardware::FORCE_CARD.set(Some(vendor));
-            let (device, context) = hardware::open_recording_device().unwrap();
+            let (device, context, _) = hardware::open_recording_device("").unwrap();
             if gpu::vendor_of(&device) != vendor {
                 continue;
             }
@@ -508,7 +508,7 @@ mod tests {
                 (VideoCodec::Hevc, MFVideoFormat_HEVC),
                 (VideoCodec::Av1, MFVideoFormat_AV1),
             ] {
-                if let Some(found) = encoders(format).first() {
+                if let Some(found) = encoders(format, gpu::card_of(&device)).first() {
                     println!("{} {codec:?}", GpuVendor::label(classify_vendor(vendor)));
                     // SAFETY: test only; everything is on `device`.
                     unsafe { encode_60(&device, &context, found, codec, format) };

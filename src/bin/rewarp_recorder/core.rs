@@ -131,6 +131,10 @@ pub(super) struct DaemonCore {
     pub(super) ring_buffer_bytes: Arc<AtomicU64>,
     pub(super) capture_active: bool,
     pub(super) capture_dims: (u32, u32),
+    /// The card the capture really runs on when it should be `hardware.gpu`.
+    pub(super) capture_card: String,
+    /// Goes up when the capture has to be opened anew, as the right card is back.
+    pub(super) card_is_back: u32,
     pub(super) capture_codec: Option<VideoCodec>,
 
     pub(super) active_game: Option<String>,
@@ -217,6 +221,8 @@ impl DaemonCore {
             ring_buffer_bytes,
             capture_active: false,
             capture_dims: (0, 0),
+            capture_card: String::new(),
+            card_is_back: 0,
             capture_codec: None,
             active_game: None,
             active_hwnd: None,
