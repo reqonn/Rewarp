@@ -30,34 +30,31 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
 
+      # The installer carries the programs inside itself, so they are signed
+      # before it is built, and the checksums come last of all.
       - name: Build release binaries and self-contained installer
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          cargo build --release --locked --bin rewarp --bin rewarp-recorder
-          Copy-Item target/release/rewarp.exe dist/rewarp.exe -Force
-          Copy-Item target/release/rewarp-recorder.exe dist/rewarp-recorder.exe -Force
-          cargo build --release --locked --bin Rewarp-Setup
-          Copy-Item target/release/Rewarp-Setup.exe dist/Rewarp-Setup-x64.exe -Force
-          $hash = (Get-FileHash -Algorithm SHA256 dist/Rewarp-Setup-x64.exe).Hash.ToLower()
-          "$hash  Rewarp-Setup-x64.exe" | Set-Content -Encoding Ascii dist/Rewarp-Setup-x64.exe.sha256
-          $md5 = (Get-FileHash -Algorithm MD5 dist/Rewarp-Setup-x64.exe).Hash.ToLower()
-          "$md5  Rewarp-Setup-x64.exe" | Set-Content -Encoding Ascii dist/Rewarp-Setup-x64.exe.md5
-
-      - name: Sign binaries (optional)
         shell: pwsh
         env:
           CERT_B64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
           CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
-          if ([string]::IsNullOrEmpty($env:CERT_B64)) { Write-Host "No signing cert configured, skipping."; exit 0 }
-          [IO.File]::WriteAllBytes("cert.pfx", [Convert]::FromBase64String($env:CERT_B64))
-          $signtool = (Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1).FullName
-          foreach ($f in "dist/rewarp.exe", "dist/rewarp-recorder.exe", "dist/Rewarp-Setup-x64.exe") {
-            & $signtool sign /f cert.pfx /p $env:CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $f
-            if ($LASTEXITCODE -ne 0) { exit 1 }
-          }
-          Remove-Item cert.pfx
+          function Confirm-Ok { if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          cargo build --release --locked --bin rewarp --bin rewarp-recorder
+          Confirm-Ok
+          Copy-Item target/release/rewarp.exe dist/rewarp.exe -Force
+          Copy-Item target/release/rewarp-recorder.exe dist/rewarp-recorder.exe -Force
+          ./tools/sign.ps1 dist/rewarp.exe dist/rewarp-recorder.exe
+          Confirm-Ok
+          cargo build --release --locked --bin Rewarp-Setup
+          Confirm-Ok
+          Copy-Item target/release/Rewarp-Setup.exe dist/Rewarp-Setup-x64.exe -Force
+          ./tools/sign.ps1 dist/Rewarp-Setup-x64.exe
+          Confirm-Ok
+          $hash = (Get-FileHash -Algorithm SHA256 dist/Rewarp-Setup-x64.exe).Hash.ToLower()
+          "$hash  Rewarp-Setup-x64.exe" | Set-Content -Encoding Ascii dist/Rewarp-Setup-x64.exe.sha256
+          $md5 = (Get-FileHash -Algorithm MD5 dist/Rewarp-Setup-x64.exe).Hash.ToLower()
+          "$md5  Rewarp-Setup-x64.exe" | Set-Content -Encoding Ascii dist/Rewarp-Setup-x64.exe.md5
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

@@ -3,27 +3,26 @@
 
 use std::fs;
 use std::io;
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread::sleep;
 use std::time::Duration;
 
-use windows::core::{Interface, PCWSTR};
+use windows::core::{w, Interface, PCWSTR};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::UI::Shell::{IShellLinkW, ShellExecuteW, ShellLink};
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, SW_HIDE, WM_CLOSE};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, SW_SHOWNORMAL, WM_CLOSE};
 
 use rewarp::config::AppConfig;
-use rewarp::game_detector::is_program_running as running;
+use rewarp::game_detector::{end_programs, is_program_running as running};
 use rewarp::ipc::{send_request, send_request_to_old, Request, RECORDER_EXE};
 use rewarp::old_name;
 use rewarp::win_ffi::{
     is_hwnd_process_exe, reg_delete_key, reg_delete_value, reg_set_number, reg_set_string, reg_string, start_task_for,
-    system_exe, to_wide_null, STARTUP_TASK_NAME,
+    tasks, to_wide_null, STARTUP_TASK_NAME,
 };
 
 const APP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/rewarp.exe"));
@@ -34,7 +33,6 @@ const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const APP_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Rewarp";
 const UNINSTALLER: &str = "Rewarp-Uninstall.exe";
 const PORTABLE: &str = "portable.flag";
-const NO_WINDOW: u32 = 0x0800_0000;
 
 /// Where Rewarp goes, and whether it keeps everything in that folder.
 #[derive(Clone)]
@@ -205,7 +203,7 @@ fn put_everything(to: &Target, progress: &AtomicU32, open: bool) -> Result<(), S
     if open {
         if running("rewarp.exe") {
             // Still the old window: Windows asks before it is closed.
-            end_as_admin(&["/F", "/IM", "rewarp.exe"]);
+            end_as_admin(&["rewarp.exe"]);
             old_name::remove_replaced(&dir);
         }
         let _ = Command::new(&app_exe).current_dir(&dir).spawn();
@@ -312,7 +310,7 @@ pub fn uninstall(keep: bool, progress: &AtomicU32) -> Result<(), String> {
     reg_delete_value(HKEY_CURRENT_USER, RUN_KEY, STARTUP_TASK_NAME);
     // May be refused without administrator rights. A task that is left behind
     // only fails to start something at the next sign-in.
-    run_hidden("schtasks.exe", &["/delete", "/tn", STARTUP_TASK_NAME, "/f"]);
+    let _ = tasks::delete(STARTUP_TASK_NAME);
     step(65);
     let Some(target) = target else {
         reg_delete_key(HKEY_CURRENT_USER, APP_KEY);
@@ -665,38 +663,65 @@ fn kill(programs: &[&str]) {
     if !programs.iter().any(|p| running(p)) {
         return;
     }
-    let args: Vec<&str> = ["/F"].into_iter().chain(programs.iter().flat_map(|p| ["/IM", p])).collect();
-    run_hidden("taskkill.exe", &args);
+    end_programs(programs);
     sleep(Duration::from_millis(250));
     // The recorder may run as administrator; then Windows has to ask.
     if recorder_runs() {
-        end_as_admin(&args);
+        end_as_admin(programs);
     }
 }
 
-fn end_as_admin(args: &[&str]) {
-    let (verb, exe) = (to_wide_null("runas"), to_wide_null(&system_exe("taskkill.exe").to_string_lossy()));
-    let args = to_wide_null(&args.join(" "));
-    // SAFETY: the texts live until the call returns.
-    unsafe {
-        let (verb, exe, args) = (PCWSTR(verb.as_ptr()), PCWSTR(exe.as_ptr()), PCWSTR(args.as_ptr()));
-        ShellExecuteW(None, verb, exe, args, PCWSTR::null(), SW_HIDE);
-    }
-    sleep(Duration::from_millis(850));
+/// Followed by names: this program then only ends those, and shows nothing.
+pub const END_PROGRAMS: &str = "--end-programs";
+
+const OURS: [&str; 5] =
+    ["rewarp.exe", RECORDER_EXE, old_name::APP_EXE, old_name::RECORDER_EXE, old_name::FIRST_RECORDER_EXE];
+
+/// Ends the programs named, but never one that is not ours.
+pub fn end_asked(names: impl Iterator<Item = String>) {
+    end_programs(&ours_among(names));
 }
 
-fn run_hidden(program: &str, args: &[&str]) -> bool {
-    Command::new(system_exe(program))
-        .args(args)
-        .creation_flags(NO_WINDOW)
-        .output()
-        .is_ok_and(|o| o.status.success())
+fn ours_among(names: impl Iterator<Item = String>) -> Vec<&'static str> {
+    names.filter_map(|name| OURS.into_iter().find(|our| our.eq_ignore_ascii_case(&name))).collect()
+}
+
+/// Starts this program once more, as administrator, only to end the others.
+fn end_as_admin(programs: &[&str]) {
+    let Ok(me) = std::env::current_exe() else { return };
+    let args = format!("{END_PROGRAMS} {}", programs.join(" "));
+    let (me, args) = (to_wide_null(&me.to_string_lossy()), to_wide_null(&args));
+    // SAFETY: the texts live until the call returns, which is after the answer.
+    let started = unsafe {
+        let (me, args) = (PCWSTR(me.as_ptr()), PCWSTR(args.as_ptr()));
+        ShellExecuteW(None, w!("runas"), me, args, PCWSTR::null(), SW_SHOWNORMAL)
+    };
+    // 32 and less are errors, such as a no from the user.
+    if started.0 as isize <= 32 {
+        return;
+    }
+    for _ in 0..50 {
+        if !programs.iter().any(|p| running(p)) {
+            break;
+        }
+        sleep(Duration::from_millis(100));
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rewarp::win_ffi::system_exe;
     use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::process::CommandExt;
+
+    const NO_WINDOW: u32 = 0x0800_0000;
+
+    #[test]
+    fn only_our_programs_can_be_ended() {
+        let asked = ["REWARP.EXE", "/IM", "explorer.exe", "rewarp-recorder.exe"].map(str::to_owned);
+        assert_eq!(ours_among(asked.into_iter()), ["rewarp.exe", RECORDER_EXE]);
+    }
 
     /// A recorder that crashes while closing, and is back after a moment.
     #[test]

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use windows::core::HSTRING;
 use windows::Win32::Storage::FileSystem::QueryDosDeviceW;
+use windows::Win32::System::Threading::{TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE};
 
 use super::*;
 
@@ -91,6 +92,23 @@ pub fn is_program_running(exe_name: &str) -> bool {
     processes().iter().any(|(_, _, name)| name.eq_ignore_ascii_case(exe_name))
 }
 
+/// Ends every program with one of these names, as far as Windows lets us.
+pub fn end_programs(names: &[&str]) {
+    for (pid, _, name) in processes() {
+        if !names.iter().any(|n| name.eq_ignore_ascii_case(n)) {
+            continue;
+        }
+        // SAFETY: the handle is ours until it is closed.
+        unsafe {
+            let Ok(program) = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid) else { continue };
+            if TerminateProcess(program, 1).is_ok() {
+                WaitForSingleObject(program, 2000);
+            }
+            let _ = CloseHandle(program);
+        }
+    }
+}
+
 /// For each program: its id, its name, and the topmost program of the same
 /// name that started it (browsers and games split themselves into many).
 pub fn build_process_tree_roots(pids: &[u32]) -> Vec<(u32, String, u32)> {
@@ -124,6 +142,29 @@ pub fn build_process_tree_roots(pids: &[u32]) -> Vec<(u32, String, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ends_only_programs_of_that_name() {
+        let dir = std::env::temp_dir();
+        let names = ["a", "b"].map(|n| format!("rewarp-end-{n}-{}.exe", std::process::id()));
+        let ping = crate::win_ffi::system_exe("PING.EXE");
+        let mut both = names.clone().map(|name| {
+            std::fs::copy(&ping, dir.join(&name)).unwrap();
+            std::process::Command::new(dir.join(name))
+                .args(["-n", "30", "127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        });
+        end_programs(&[&names[0].to_uppercase()]);
+        let running = names.clone().map(|name| is_program_running(&name));
+        for (program, name) in both.iter_mut().zip(&names) {
+            let _ = program.kill();
+            let _ = program.wait();
+            let _ = std::fs::remove_file(dir.join(name));
+        }
+        assert_eq!(running, [false, true]);
+    }
 
     #[test]
     fn finds_the_file_of_a_program_that_cannot_be_opened() {
