@@ -131,13 +131,13 @@ mod tests {
     }
 
     /// Settings there never was an old key for.
-    const NEW: [&str; 30] = [
+    const NEW: [&str; 31] = [
         "sound.game", "sound.rest_volume", "sound.third.app", "sound.third.on", "sound.third.volume", "sound.fourth.app", "sound.fourth.on", "sound.fourth.volume",
         "app.own_sounds", "limits.cpu_percent", "limits.editing_mb", "limits.replay_mb",
         "library.by_game", "screenshots.bar", "screenshots.card", "screenshots.card_secs", "screenshots.copy", "screenshots.edit",
         "screenshots.pointer", "screenshots.save", "screenshots.win_shift_s", "keys.quick_screenshot",
         "games.auto.keep", "games.auto.moments.aces", "games.auto.moments.kills", "games.auto.moments.multikills",
-        "games.auto.moments.rounds", "games.auto.moments.wins", "games.auto.words", "video.own_choice",
+        "games.auto.moments.rounds", "games.auto.moments.wins", "games.auto.words", "video.own_choice", "video.max_mbps",
     ];
 
     /// Every place exists, and every other setting is reached by some old key.

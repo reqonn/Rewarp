@@ -164,9 +164,10 @@ impl GpuCapturePipeline {
         stage.area = source.area;
         let encoder = encoder.filter(|_| stage.open_pool());
         let quality = Quality {
-            constant: cfg.video.rate_control == RateControl::Cqp,
+            constant: cfg.video.rate_control.by_quality(),
+            limited: cfg.video.rate_control == RateControl::Cqvbr,
             qp: base_qp(cfg),
-            cap_bps: scaled_cqp_cap_bps(width, height, fps, cfg.video.mbps),
+            cap_bps: most_bps(cfg, width, height),
             fps,
         };
         Some(Self {

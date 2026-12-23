@@ -24,6 +24,8 @@ unsafe impl Send for EncodeJob {}
 #[derive(Clone, Copy)]
 pub(super) struct Quality {
     pub(super) constant: bool,
+    /// The user set `cap_bps`, so quality gives way to it.
+    pub(super) limited: bool,
     pub(super) qp: u32,
     pub(super) cap_bps: u32,
     pub(super) fps: u32,
@@ -229,7 +231,7 @@ impl Worker {
             }
             self.last_key = Instant::now();
         }
-        if self.quality.constant && self.measured_at.elapsed() >= Duration::from_millis(500) {
+        if self.quality.constant && self.measured_at.elapsed() >= self.quality.measure_for() {
             self.adjust_quality();
         }
         let Ok(sample) = (unsafe { sample_of(job) }) else { return false };
@@ -318,12 +320,14 @@ impl Worker {
     /// the encoder falls behind, quality drops a little, and a still picture
     /// gets a little more.
     fn adjust_quality(&mut self) {
-        let Quality { qp, cap_bps, fps, .. } = self.quality;
+        let Quality { qp, cap_bps, fps, limited, .. } = self.quality;
         let secs = self.measured_at.elapsed().as_secs_f64().max(0.1);
         let bps = self.measured_bytes as f64 * 8.0 / secs;
         let cap = cap_bps as f64;
         let waiting = self.in_flight.len();
-        let target = if waiting + 1 >= self.pool_len || bps > cap * 0.9 {
+        let target = if limited {
+            qp_within(qp, self.qp, bps, cap)
+        } else if waiting + 1 >= self.pool_len || bps > cap * 0.9 {
             (qp + 2).min(32)
         } else if self.measured_frames >= (fps / 3).max(8) && bps < cap * 0.45 && waiting <= 2 {
             qp.saturating_sub(1).max(12)
@@ -339,6 +343,49 @@ impl Worker {
         self.measured_at = Instant::now();
         self.measured_bytes = 0;
         self.measured_frames = 0;
+    }
+}
+
+impl Quality {
+    /// A limit has to be kept soon.
+    fn measure_for(&self) -> Duration {
+        Duration::from_millis(if self.limited { 250 } else { 500 })
+    }
+}
+
+/// The quality that keeps the video under `cap`, but never better than `wanted`.
+/// `now` is the one that led to `bps`: 6 steps make about half the bits.
+fn qp_within(wanted: u32, now: u32, bps: f64, cap: f64) -> u32 {
+    let steps = 6.0 * (bps.max(1.0) / (cap * 0.9)).log2();
+    // Down at once, up again slowly, so that it does not swing.
+    let steps = if steps > 0.0 { steps.ceil() } else { (steps / 2.0).ceil().max(-3.0) };
+    (f64::from(now) + steps).clamp(f64::from(wanted), LOWEST_QUALITY) as u32
+}
+
+/// As a QP; on NVIDIA's scale of 100 this is 1.
+const LOWEST_QUALITY: f64 = 58.5;
+
+#[cfg(test)]
+mod tests {
+    use super::qp_within;
+
+    #[test]
+    fn a_maximum_bitrate_is_kept_and_quality_comes_back() {
+        // A calm scene has the quality that was chosen, never a better one.
+        assert_eq!(qp_within(18, 18, 5e6, 20e6), 18);
+        // Four times too much is about 12 steps, and a bit to be safe.
+        assert_eq!(qp_within(18, 18, 80e6, 20e6), 31);
+        assert_eq!(qp_within(18, 31, 17e6, 20e6), 31, "just right");
+        assert_eq!(qp_within(18, 31, 2e6, 20e6), 28, "slowly up again");
+        assert_eq!(qp_within(18, 50, 900e6, 5e6), 58);
+        assert_eq!(qp_within(18, 18, 0.0, 20e6), 18);
+        // A picture that needs half the bits for every 6 steps settles below it.
+        let mut qp = 18;
+        for _ in 0..12 {
+            qp = qp_within(18, qp, 90e6 / 2_f64.powf(f64::from(qp - 18) / 6.0), 20e6);
+        }
+        let settled = 90e6 / 2_f64.powf(f64::from(qp - 18) / 6.0);
+        assert!((10e6..20e6).contains(&settled), "{settled}");
     }
 }
 

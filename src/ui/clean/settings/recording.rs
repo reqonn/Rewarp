@@ -4,7 +4,7 @@ use rewarp::config::Hotkey;
 use egui::{Ui, Vec2};
 use rewarp::config::{
     fits_encode_budget, ClipLength, ContainerFormat, EncoderPreference,
-    FrameRate, RateControl, ReplaySettings, Resolution, SharpenLevel, VideoCodec, VideoQuality,
+    FrameRate, RateControl, ReplaySettings, Resolution, SharpenLevel, VideoCodec, VideoQuality, VideoSettings, MBPS_RANGE,
 };
 use rewarp::ui_kit::theme::{color, space};
 use rewarp::ui_kit::Toggle;
@@ -92,10 +92,10 @@ pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     });
     card(ui, "Quality settings", |ui| {
         let rc = state.snapshot.config.video.rate_control;
-        row(ui, "Rate control", tr_ui("CQP: constant quality. CBR: constant bitrate."), |ui| {
+        row(ui, "Rate control", tr_ui(about(rc)), |ui| {
             kit::dropdown(ui, "rate_control", tr_ui(rc.label()), DD_W, DD_W, |ui| {
                 let mut picked = false;
-                for r in [RateControl::Cqp, RateControl::Cbr] {
+                for r in RateControl::ALL {
                     if kit::option(ui, r.label(), rc == r) {
                         state.snapshot.config.video.rate_control = r;
                         commit(state, now);
@@ -106,27 +106,27 @@ pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             });
         });
         divider(ui);
-        let est = state.snapshot.config.estimated_clip_mb();
-        if rc == RateControl::Cbr {
-            let desc = format!("{} {est} MB.", tr_ui("A clip takes about"));
-            let mut v = state.snapshot.config.video.mbps as f32;
-            row(ui, "Bitrate", &desc, |ui| {
-                kit::value_label(ui, &format!("{} Mbps", v.round()), VALUE_W + 8.0);
-                if kit::slider(ui, "bitrate", &mut v, 10.0..=80.0, SLIDER_W) {
-                    state.snapshot.config.video.mbps = v.round() as u32;
-                    commit_soon(ui, state, now);
-                }
-            });
-        } else {
-            let desc = format!("{} {est} MB {}", tr_ui("Lower is better quality. About"), tr_ui("per clip."));
+        let size = format!("{} {} MB.", tr_ui("A clip takes about"), state.snapshot.config.estimated_clip_mb());
+        if rc.by_quality() {
+            let desc = format!("{} {size}", tr_ui("Lower is better quality."));
             let mut v = state.snapshot.config.video.quality as f32;
             row(ui, "CQ level", &desc, |ui| {
                 kit::value_label(ui, &format!("{}", v.round()), VALUE_W);
-                if kit::slider(ui, "cqp", &mut v, 14.0..=28.0, SLIDER_W) {
+                if kit::slider(ui, "cqp", &mut v, 12.0..=32.0, SLIDER_W) {
                     state.snapshot.config.video.quality = v.round() as u32;
                     commit_soon(ui, state, now);
                 }
             });
+        } else {
+            bitrate_row(ui, state, now, "Bitrate", &size, |video| &mut video.mbps);
+        }
+        if rc.has_maximum() {
+            divider(ui);
+            bitrate_row(ui, state, now, "Max bitrate", tr_ui("The limit for busy scenes."), |video| &mut video.max_mbps);
+            let video = &mut state.snapshot.config.video;
+            if rc == RateControl::Vbr {
+                video.max_mbps = video.max_mbps.max(video.mbps);
+            }
         }
         divider(ui);
         let cur = state.snapshot.config.video.sharpen;
@@ -137,6 +137,27 @@ pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
                 commit(state, now);
             }
         });
+    });
+}
+
+fn about(mode: RateControl) -> &'static str {
+    match mode {
+        RateControl::Cqp => "Constant quality. File size varies.",
+        RateControl::Cqvbr => "Constant quality with a maximum bitrate.",
+        RateControl::Vbr => "Variable bitrate. Uses more in busy scenes.",
+        RateControl::Cbr => "Constant bitrate. File size stays the same.",
+    }
+}
+
+fn bitrate_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64, name: &str, desc: &str, of: fn(&mut VideoSettings) -> &mut u32) {
+    let mut v = *of(&mut state.snapshot.config.video) as f32;
+    let range = *MBPS_RANGE.start() as f32..=*MBPS_RANGE.end() as f32;
+    row(ui, name, desc, |ui| {
+        kit::value_label(ui, &format!("{} Mbps", v.round()), VALUE_W + 8.0);
+        if kit::slider(ui, name, &mut v, range, SLIDER_W) {
+            *of(&mut state.snapshot.config.video) = v.round() as u32;
+            commit_soon(ui, state, now);
+        }
     });
 }
 

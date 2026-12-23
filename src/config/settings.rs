@@ -65,10 +65,12 @@ group! {
         codec: VideoCodec = VideoCodec::Hevc,
         encoder: EncoderPreference = EncoderPreference::Auto,
         rate_control: RateControl = RateControl::Cqp,
-        /// For [`RateControl::Cqp`]; lower looks better.
+        /// For [`RateControl::Cqp`] and `Cqvbr`; lower looks better.
         quality: u32 = 19,
-        /// For [`RateControl::Cbr`].
+        /// For [`RateControl::Vbr`] and `Cbr`.
         mbps: u32 = 30,
+        /// For [`RateControl::Vbr`] and `Cqvbr`.
+        max_mbps: u32 = 60,
         container: ContainerFormat = ContainerFormat::Mp4,
         sharpen: SharpenLevel = SharpenLevel::Off,
         eco: EcoMode = EcoMode::Auto,

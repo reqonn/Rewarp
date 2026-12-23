@@ -63,18 +63,29 @@ fn encoder_listens() {
         context.Flush();
         println!("{} frames", pictures.len());
 
-        let runs: &[(&str, VideoCodec, u32)] = &[
-            ("hevc now", VideoCodec::Hevc, 20),
-            ("hevc changing", VideoCodec::Hevc, 20),
-            ("h264 now", VideoCodec::H264, 20),
-            ("av1 now", VideoCodec::Av1, 20),
+        let codecs = [("hevc", VideoCodec::Hevc), ("h264", VideoCodec::H264), ("av1", VideoCodec::Av1)];
+        // The mode, its bitrate and its maximum.
+        let modes = [
+            (RateControl::Cqp, 30, 60),
+            (RateControl::Cqvbr, 30, 30),
+            (RateControl::Vbr, 15, 30),
+            (RateControl::Vbr, 30, 60),
+            (RateControl::Cbr, 15, 15),
+            (RateControl::Cbr, 50, 50),
         ];
-        for (name, codec, qp) in runs {
+        let runs = codecs.into_iter().flat_map(|codec| modes.map(|mode| (codec, mode)));
+        for ((name, codec), (rate_control, mbps, max_mbps)) in runs {
+            if std::env::var("REWARP_MODE").is_ok_and(|only| rate_control.label() != only) {
+                continue;
+            }
+            let name = format!("{name} {} {mbps}/{max_mbps}", rate_control.label());
             let cfg = AppConfig {
                 video: crate::config::VideoSettings {
-                    codec: *codec,
-                    quality: *qp,
-                    rate_control: RateControl::Cqp,
+                    codec,
+                    quality: 20,
+                    rate_control,
+                    mbps,
+                    max_mbps,
                     fps: crate::config::FrameRate::Fps60,
                     ..Default::default()
                 },
@@ -92,9 +103,10 @@ fn encoder_listens() {
             let heard = api.GetValue(&CODECAPI_AVEncCommonQuality).map(|v| v.to_string());
             let start = qpc_now_100ns();
             let quality = Quality {
-                constant: name.ends_with("changing"),
+                constant: rate_control.by_quality(),
+                limited: rate_control == RateControl::Cqvbr,
                 qp: base_qp(&cfg),
-                cap_bps: 30_000_000,
+                cap_bps: most_bps(&cfg, 1920, 1080),
                 fps: 60,
             };
             let th = EncodeThread::start(enc, Arc::new(Slots::new(0)), 8, Arc::new(AtomicBool::new(false)), quality, start);
@@ -106,7 +118,7 @@ fn encoder_listens() {
                     all.push(p);
                 }
             };
-            for (i, tex) in pictures.iter().cycle().take(pictures.len() * 3).enumerate() {
+            for (i, tex) in pictures.iter().cycle().take(pictures.len() * if rate_control == RateControl::Cqvbr { 8 } else { 4 }).enumerate() {
                 let t = i as i64 * 166_667;
                 let _ = th.send(EncodeJob {
                     tex: tex.clone(),
@@ -120,12 +132,18 @@ fn encoder_listens() {
             }
             std::thread::sleep(std::time::Duration::from_millis(150));
             count(&th);
+            // Once it has settled.
+            let last: usize = all.iter().rev().take(60).map(|p| p.data.len()).sum();
+            println!("{name:20} last second {} Mbit/s", last * 8 / 1_000_000);
+            if std::env::var_os("REWARP_MODE").is_some() {
+                continue;
+            }
             let path = std::env::temp_dir().join("rewarp-quality.mp4");
             crate::remuxer::save_packets(&path, &all, crate::ring_buffer::StreamFormat {
                 width: 1920,
                 height: 1080,
                 fps: 60,
-                codec: *codec,
+                codec,
             }, crate::config::ContainerFormat::Mp4, None).unwrap();
             let info = probe(&path, 1.0).unwrap();
             let mut src = Reader::open(&path, &info, None, 0.0).unwrap();
@@ -141,7 +159,7 @@ fn encoder_listens() {
             let mean = psnr.iter().sum::<f64>() / psnr.len().max(1) as f64;
             let sizes: Vec<usize> = all.chunks(10).map(|c| c.iter().map(|p| p.data.len()).sum::<usize>() / 1024 / c.len()).collect();
             println!(
-                "{name:16} key KB {key:?}  {:>3} Mbit/s  PSNR {mean:.2} worst {:.2} over {} ({:?}) KB per frame {sizes:?}",
+                "{name:20} key KB {key:?}  {:>3} Mbit/s  PSNR {mean:.2} worst {:.2} over {} ({:?}) KB per frame {sizes:?}",
                 rest * 8 * 60 / n.max(1) / 1_000_000,
                 psnr.iter().copied().fold(99.0, f64::min),
                 psnr.len(),

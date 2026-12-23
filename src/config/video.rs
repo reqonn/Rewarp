@@ -136,9 +136,9 @@ impl VideoQuality {
 
 choices! {
     VideoCodec {
-        Hevc = "HEVC / H.265",
+        Hevc = "H.265 (HEVC)",
         Av1 = "AV1",
-        H264 = "AVC / H.264",
+        H264 = "H.264 (AVC)",
     }
 }
 
@@ -163,7 +163,38 @@ choices! {
     /// Whether the quality or the size of the video is held steady.
     RateControl {
         Cqp = "CQP",
+        /// CQP up to a maximum bitrate.
+        Cqvbr = "CQVBR",
+        Vbr = "VBR",
         Cbr = "CBR",
+    }
+}
+
+/// What encoders take, in Mbit/s.
+pub const MBPS_RANGE: std::ops::RangeInclusive<u32> = 5..=150;
+
+impl super::VideoSettings {
+    /// The bitrate and the most it may rise to, in Mbit/s.
+    pub fn bitrates(&self) -> (u32, u32) {
+        let limit = |mbps: u32| mbps.clamp(*MBPS_RANGE.start(), *MBPS_RANGE.end());
+        let mbps = limit(self.mbps);
+        match self.rate_control {
+            RateControl::Vbr => (mbps, limit(self.max_mbps).max(mbps)),
+            RateControl::Cqvbr => (limit(self.max_mbps), limit(self.max_mbps)),
+            _ => (mbps, mbps),
+        }
+    }
+}
+
+impl RateControl {
+    /// Goes by a quality level, not by a bitrate.
+    pub fn by_quality(self) -> bool {
+        matches!(self, Self::Cqp | Self::Cqvbr)
+    }
+
+    /// The user sets a maximum bitrate.
+    pub fn has_maximum(self) -> bool {
+        matches!(self, Self::Cqvbr | Self::Vbr)
     }
 }
 
@@ -241,7 +272,7 @@ mod tests {
         );
         assert_eq!(
             VideoCodec::ALL.map(VideoCodec::label),
-            ["HEVC / H.265", "AV1", "AVC / H.264"]
+            ["H.265 (HEVC)", "AV1", "H.264 (AVC)"]
         );
         assert_eq!(
             VideoCodec::ALL.map(VideoCodec::short_name),
@@ -252,7 +283,7 @@ mod tests {
         assert_eq!(EncoderPreference::Amf.label(), "AMD AMF");
         assert_eq!(EncoderPreference::Qsv.label(), "Intel QuickSync");
         assert_eq!(RateControl::Cqp.label(), "CQP");
-        assert_eq!(RateControl::Cbr.label(), "CBR");
+        assert_eq!(RateControl::ALL.map(RateControl::label), ["CQP", "CQVBR", "VBR", "CBR"]);
         assert_eq!(ContainerFormat::Mp4.ext(), "mp4");
         assert_eq!(ContainerFormat::Mp4.label(), "MP4 (.mp4)");
         assert_eq!(ContainerFormat::Mkv.ext(), "mkv");
