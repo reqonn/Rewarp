@@ -255,7 +255,7 @@ fn clip_picture(ui: &Ui, state: &mut RewarpUiState, rect: Rect, round: Rounding,
     let ctx = ui.ctx();
     let want_w = ((rect.height() * 16.0 / 9.0).max(rect.width()) * ctx.pixels_per_point()).ceil().clamp(320.0, 1920.0) as u32;
     let mut at = 0.0;
-    let mut tex = stills::of_clip(ctx, clip, want_w).or_else(|| state.get_or_load_thumbnail(ctx, &clip.picture));
+    let mut tex = state.clean.poster.of_clip(ctx, clip, want_w).or_else(|| state.get_or_load_thumbnail(ctx, &clip.picture));
     if over {
         let (frame, pos) = super::hover_play::frame_for(ctx, state, clip, None, want_w);
         (tex, at) = (frame.or(tex), pos);

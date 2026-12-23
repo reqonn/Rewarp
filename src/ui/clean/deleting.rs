@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use egui::{CursorIcon, Id, Pos2, RichText, Sense, Ui, Vec2};
-use rewarp::ipc::{ClipChange, Request};
+use rewarp::ipc::ClipChange;
 use rewarp::ui_kit::theme::{color, space, text};
 use rewarp::ui_kit::{modal, paint_tick, Button};
 
@@ -62,12 +62,7 @@ fn start(state: &mut RewarpUiState, asking: Asking, now: f64) {
 }
 
 fn to_trash(state: &mut RewarpUiState, ids: &[i64], now: f64) {
-    for &id in ids {
-        if let Some(c) = state.snapshot.library.clips.iter().find(|c| c.id == id).cloned() {
-            state.snapshot.library.trash.insert(0, c);
-        }
-        state.dispatch_ipc(Request::Clip { id, change: ClipChange::ToTrash }, now);
-    }
+    state.change_clips(ids.to_vec(), ClipChange::ToTrash, now);
 }
 
 /// Without the tick the favorites stay.

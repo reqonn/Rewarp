@@ -143,7 +143,7 @@ fn set_speed(e: &mut Editor, p: &Part, speed: f32) {
     // The playhead stays on the picture it shows.
     let pos = e.preview.pos();
     let keep = e.h.now().part_at(pos).and_then(|(i, at)| (e.h.now().parts[i].id == p.id).then(|| (at, p.source_at(pos - at))));
-    e.h.edit("speed", |x| x.set_speed(p.id, speed));
+    e.h.edit_anew("speed", |x| x.set_speed(p.id, speed));
     e.preview.pause();
     e.sync(false);
     if let Some((at, source)) = keep {

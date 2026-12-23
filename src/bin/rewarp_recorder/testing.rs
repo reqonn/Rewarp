@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use std::{env, fs};
 
-use rewarp::config::VideoCodec;
+use rewarp::config::{AppConfig, VideoCodec};
 use rewarp::game_detector::DetectedGame;
 use rewarp::remuxer::Mp4Metadata;
 use rewarp::ring_buffer::{EncodedPacket, PacketTrack, StreamFormat};
@@ -107,6 +107,19 @@ impl TestCore {
     pub(crate) fn wait_for_saves(&self) {
         let background = self.hold().background.clone();
         assert!(background.wait_idle(Duration::from_secs(20)));
+    }
+
+    /// The settings as they are on the disk.
+    pub(crate) fn saved_settings(&self) -> AppConfig {
+        AppConfig::load_from_dir(&self.dir.path().join("data"))
+    }
+}
+
+impl Drop for TestCore {
+    /// Settings still being written would bring the folder back.
+    fn drop(&mut self) {
+        let background = self.hold().background.clone();
+        background.wait_idle(Duration::from_secs(20));
     }
 }
 

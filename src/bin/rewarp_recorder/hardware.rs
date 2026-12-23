@@ -5,6 +5,7 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rewarp::ring_buffer::Room;
 use rewarp::capture::{detect_hardware, probe_encode_budget, HardwareInfo};
 use rewarp::config::{AppConfig, EncoderPreference, FrameRate, Resolution, VideoCodec};
 use rewarp::log;
@@ -107,9 +108,9 @@ pub(super) fn same_stream(a: &AppConfig, b: &AppConfig) -> bool {
 
 /// Memory for the replay buffer at the size of the video, (0, 0) while that
 /// is unknown.
-pub(super) fn replay_budget(config: &AppConfig, dims: (u32, u32)) -> usize {
+pub(super) fn replay_budget(config: &AppConfig, dims: (u32, u32)) -> Room {
     let known = dims.0 > 0 && dims.1 > 0;
-    config.ring_buffer_budget_bytes_for(if known { dims } else { (1920, 1080) })
+    config.replay_room(if known { dims } else { (1920, 1080) })
 }
 
 /// Measures how much the encoder can take and notes it in copies of the
@@ -336,7 +337,7 @@ mod tests {
             ..AppConfig::default()
         };
         assert_eq!(replay_budget(&config, (0, 0)), replay_budget(&config, (1920, 1080)));
-        assert!(replay_budget(&config, (3840, 2160)) > replay_budget(&config, (0, 0)));
+        assert!(replay_budget(&config, (3840, 2160)).total > replay_budget(&config, (0, 0)).total);
     }
 
     #[test]

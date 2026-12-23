@@ -8,8 +8,10 @@ pub(super) mod starred;
 mod top;
 mod work;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::SystemTime;
 
 use egui::{ColorImage, CursorIcon, Id, Pos2, Rect, Rounding, Sense, TextureHandle, TextureOptions, Ui, Vec2};
@@ -48,6 +50,10 @@ pub struct Screenshots {
     work: Option<Work>,
     /// `None` until the folder was read.
     list: Option<Vec<Shot>>,
+    /// Goes up whenever `list` changes.
+    list_rev: u64,
+    /// What `shown` gave last.
+    sifted: RefCell<Option<Sifted>>,
     small: HashMap<PathBuf, Small>,
     frame: u64,
     /// The newest one when the folder was read last.
@@ -70,6 +76,31 @@ pub struct Screenshots {
     /// Those in the Trash, for its page, and when they were looked up.
     deleted: Option<Vec<Shot>>,
     looked: f64,
+}
+
+/// The ones that are shown, and what they were chosen by.
+struct Sifted {
+    list_rev: u64,
+    place: Place,
+    starred: (Option<String>, bool),
+    only: Only,
+    order: Order,
+    query: String,
+    list: Rc<[Shot]>,
+}
+
+impl Sifted {
+    fn fits(&self, page: &Screenshots) -> bool {
+        (self.list_rev, self.place, self.order) == (page.list_rev, page.place, page.order)
+            && (&self.starred, &self.only, &self.query) == (&page.starred, &page.only, &page.query)
+    }
+}
+
+/// Files that are in both lists but have another size now.
+fn changed_files(old: &[Shot], new: &[Shot]) -> Vec<PathBuf> {
+    let sizes: HashMap<&Path, u64> = new.iter().map(|s| (s.path.as_path(), s.bytes)).collect();
+    let is_other = |s: &&Shot| sizes.get(s.path.as_path()).is_some_and(|bytes| *bytes != s.bytes);
+    old.iter().filter(is_other).map(|s| s.path.clone()).collect()
 }
 
 /// Which ones are shown.
@@ -161,8 +192,26 @@ impl Screenshots {
         list.get(at.checked_add_signed(n)?).map(|s| s.path.clone())
     }
 
-    /// Those that are chosen at the top, in the order chosen there.
-    fn shown(&self) -> Vec<Shot> {
+    /// Those that are chosen at the top, in the order chosen there. Asked for
+    /// several times a frame, so they are only looked for when something changed.
+    fn shown(&self) -> Rc<[Shot]> {
+        if let Some(known) = self.sifted.borrow().as_ref().filter(|s| s.fits(self)) {
+            return known.list.clone();
+        }
+        let list: Rc<[Shot]> = self.sift().into();
+        *self.sifted.borrow_mut() = Some(Sifted {
+            list_rev: self.list_rev,
+            place: self.place,
+            starred: self.starred.clone(),
+            only: self.only.clone(),
+            order: self.order,
+            query: self.query.clone(),
+            list: list.clone(),
+        });
+        list
+    }
+
+    fn sift(&self) -> Vec<Shot> {
         let starred = self.place == Place::Favorites;
         let wanted = |s: &&Shot| match &self.only {
             _ if starred => s.favorite && self.starred.0.as_ref().is_none_or(|game| *game == s.game),
@@ -249,6 +298,7 @@ impl Screenshots {
             shot.favorite = !shot.favorite;
             on = shot.favorite;
         }
+        self.list_rev += 1;
         self.ask(Job::Favorite(path.to_owned(), on));
     }
 
@@ -272,6 +322,7 @@ impl Screenshots {
             list.retain(|s| !paths.contains(&s.path));
             self.picked.only_from(list);
         }
+        self.list_rev += 1;
         paths.iter().for_each(|path| drop(self.small.remove(path)));
         self.ask(Job::Delete(paths.to_vec()));
     }
@@ -285,13 +336,12 @@ impl Screenshots {
             match one {
                 Done::List(list) => {
                     // Small pictures of files that changed are out of date.
-                    for old in self.list.iter().flatten() {
-                        if list.iter().any(|new| new.path == old.path && new.bytes != old.bytes) {
-                            self.small.remove(&old.path);
-                        }
+                    for path in changed_files(self.list.as_deref().unwrap_or_default(), &list) {
+                        self.small.remove(&path);
                     }
                     self.picked.only_from(&list);
                     self.list = Some(list);
+                    self.list_rev += 1;
                 }
                 Done::Deleted(list) => self.deleted = Some(list),
                 Done::Small(path, picture) => {
@@ -316,6 +366,7 @@ impl Screenshots {
                         (shot.name, _) = names::read(&to, &names::Notes::default());
                         shot.path.clone_from(&to);
                     }
+                    self.list_rev += 1;
                 }
                 Done::Say(words) => says = Some(words),
                 Done::Nothing => {}
@@ -619,6 +670,34 @@ fn large(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn a_shot(path: &str, bytes: u64) -> Shot {
+        Shot { path: path.into(), made: SystemTime::UNIX_EPOCH, bytes, size: (16, 9), name: None, game: "Doom".into(), favorite: false }
+    }
+
+    #[test]
+    fn the_list_is_only_sifted_after_a_change() {
+        let list = vec![a_shot("a.png", 1), a_shot("b.png", 2)];
+        let mut page = Screenshots { list: Some(list), ..Default::default() };
+        let first = page.shown();
+        assert!(Rc::ptr_eq(&first, &page.shown()));
+        page.order = Order::Oldest;
+        assert_eq!(page.shown()[0].path, Path::new("b.png"));
+        page.star(Path::new("b.png"));
+        assert!(page.shown()[0].favorite);
+        page.look_for(Only::All, "quake".into());
+        assert!(page.shown().is_empty());
+    }
+
+    #[test]
+    fn only_files_of_another_size_have_changed() {
+        let old = [a_shot("a.png", 1), a_shot("b.png", 2), a_shot("gone.png", 3)];
+        let new = [a_shot("new.png", 9), a_shot("b.png", 5), a_shot("a.png", 1)];
+        assert_eq!(changed_files(&old, &new), [PathBuf::from("b.png")]);
+        // Quick enough to be done while a frame is drawn.
+        let many: Vec<Shot> = (0..5000).map(|n| a_shot(&format!("{n}.png"), n)).collect();
+        assert!(changed_files(&many, &many).is_empty());
+    }
 
     #[test]
     fn pictures_out_of_sight_are_let_go() {

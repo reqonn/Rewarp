@@ -13,7 +13,7 @@ use rewarp::screenshot::{
     FrameSender, RawFrame,
 };
 
-use super::core::{hold, Core, DESKTOP};
+use super::core::{hold, Core, DaemonCore, DESKTOP};
 use super::lifecycle::{catching, Claim};
 use super::snip;
 
@@ -64,7 +64,7 @@ fn shoot(core: &Core) -> Result<(RawFrame, PathBuf), String> {
         let game = c.recorded_game();
         let hwnd = c.active_hwnd.filter(|_| game.is_some());
         let dir = snip::folder_for(&c.config);
-        (game.unwrap_or(DESKTOP).to_owned(), hwnd, dir, c.capture_active)
+        (game.unwrap_or(DESKTOP).to_owned(), hwnd, dir, capture_shows_all(&c))
     };
     let frame = match capturing.then(ask_capture).flatten() {
         Some(frame) => frame,
@@ -82,6 +82,11 @@ fn shoot(core: &Core) -> Result<(RawFrame, PathBuf), String> {
     drop(c);
     play(Chime::Screenshot);
     Ok((frame, path))
+}
+
+/// While a marked area is recorded, the capture has only that part.
+fn capture_shows_all(core: &DaemonCore) -> bool {
+    core.capture_active && core.area.is_none()
 }
 
 /// The next captured picture. `None` when the capture cannot give one, as
@@ -130,6 +135,20 @@ mod tests {
         let shown = core.hold().snapshot().news.screenshot.unwrap();
         assert!(shown.ends_with(&name));
         assert!(hold(&SCREENSHOT_PENDING).is_none());
+    }
+
+    #[test]
+    fn a_recorded_area_is_not_the_whole_screen() {
+        use super::super::core::ScreenArea;
+        let core = TestCore::new();
+        let mut c = core.hold();
+        assert!(!capture_shows_all(&c));
+        c.capture_active = true;
+        assert!(capture_shows_all(&c));
+        c.begin_area(ScreenArea { screen: "A".into(), rect: [0, 0, 64, 64] }).unwrap();
+        assert!(!capture_shows_all(&c));
+        c.end_area();
+        assert!(capture_shows_all(&c));
     }
 
     #[test]

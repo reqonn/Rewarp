@@ -348,7 +348,7 @@ fn impossible_settings_are_repaired() {
     assert_eq!(settings.replay.after_secs, 0);
     assert_eq!(settings.sound.voice.volume, 100);
     assert_eq!(settings.sound.music.volume, 100);
-    assert!(settings.ring_buffer_budget_bytes() > 0);
+    assert!(settings.replay_room((1920, 1080)).memory > 0);
 }
 
 #[test]

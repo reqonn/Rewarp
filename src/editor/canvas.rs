@@ -26,7 +26,7 @@ pub(super) struct Drawn<'a> {
     pub pixels: &'a Pixels,
     pub part: &'a Part,
     pub level: f32,
-    /// Set for a picture one can see through.
+    /// Set for a picture one can see through, in its colours already.
     pub clear: Option<Arc<RgbaImage>>,
 }
 
@@ -309,7 +309,9 @@ impl Canvas {
             }
             _ => return Err("no GPU for this frame".to_owned()),
         };
-        look::on_nv12(&mut out, size.0 as usize, size.1 as usize, &d.part.look);
+        if d.clear.is_none() {
+            look::on_nv12(&mut out, size.0 as usize, size.1 as usize, &d.part.look);
+        }
         Ok(out)
     }
 

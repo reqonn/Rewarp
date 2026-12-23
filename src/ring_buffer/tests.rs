@@ -545,3 +545,80 @@ fn speed_of_push_and_footage() {
     assert_eq!(footage.parts(600).len(), 1);
     println!("parts: {:?}", start.elapsed());
 }
+
+/// A buffer that has room for `memory` bytes and the rest on the drive.
+fn with_drive(memory: usize) -> (TestDir, std::sync::Mutex<CompressedRingBuffer>, Overflow) {
+    let dir = TestDir::new("overflow");
+    let mut buffer = CompressedRingBuffer::new(60, Room { total: 1 << 30, memory });
+    buffer.begin_stream(HD);
+    let overflow = Overflow::new(dir.join("replay"));
+    (dir, std::sync::Mutex::new(buffer), overflow)
+}
+
+fn all_bytes(buffer: &CompressedRingBuffer) -> Vec<Vec<u8>> {
+    buffer.packets.iter().map(|p| p.data.read().unwrap().into_owned()).collect()
+}
+
+#[test]
+fn what_memory_has_no_room_for_waits_on_the_drive() {
+    let (dir, shared, mut overflow) = with_drive(2_000);
+    let mut plain = buffer(60);
+    let mut end = 0;
+    for _ in 0..50 {
+        play(&mut plain, end, 2);
+        end = play(&mut shared.lock().unwrap(), end, 2);
+        overflow.relieve(&shared, |b| b).unwrap();
+        let b = shared.lock().unwrap();
+        assert!(b.memory_bytes() <= 2_000);
+        let counted: usize = b.packets.iter().filter(|p| matches!(p.data, PacketData::Memory(_))).map(|p| p.data.len()).sum();
+        assert_eq!(b.memory_bytes(), counted);
+    }
+    let b = shared.lock().unwrap();
+    // The clip is as long as without a limit, and the same byte for byte.
+    assert!(b.total_bytes() > 20_000);
+    assert_eq!(b.total_bytes(), plain.total_bytes());
+    assert_eq!(all_bytes(&b), all_bytes(&plain));
+    assert_eq!(clip(&b, 60)[0].secs(), clip(&plain, 60)[0].secs());
+    drop(b);
+    // Footage that is being saved keeps its file.
+    let footage = shared.lock().unwrap().footage();
+    let files = || std::fs::read_dir(dir.join("replay")).unwrap().count();
+    shared.lock().unwrap().clear();
+    overflow.rest();
+    assert_eq!(files(), 1);
+    drop(footage);
+    assert_eq!(files(), 0);
+}
+
+#[test]
+fn footage_that_goes_while_it_is_written_does_no_harm() {
+    let (_dir, shared, mut overflow) = with_drive(2_000);
+    play(&mut shared.lock().unwrap(), 0, 20);
+    let mut b = shared.lock().unwrap();
+    let (first, packets) = b.too_much(5_000).unwrap();
+    let places = overflow.store(&packets).unwrap();
+    for _ in 0..100 {
+        b.drop_oldest();
+    }
+    b.moved(first, places.clone());
+    let in_memory: usize = b.packets.iter().filter(|p| matches!(p.data, PacketData::Memory(_))).map(|p| p.data.len()).sum();
+    assert_eq!(b.memory_bytes(), in_memory);
+    b.clear();
+    play(&mut b, 0, 5);
+    let before = b.memory_bytes();
+    b.moved(first, places);
+    assert_eq!(b.memory_bytes(), before);
+}
+
+#[test]
+fn without_a_drive_the_clip_gets_shorter_but_goes_on() {
+    let (_dir, shared, _) = with_drive(2_000);
+    let mut b = shared.lock().unwrap();
+    b.set_drive_ok(false);
+    let end = play(&mut b, 0, 30);
+    assert!(b.total_bytes() <= 2_000 && b.has_keyframe());
+    assert!(b.video_end_100ns().unwrap() >= end - 10);
+    b.set_drive_ok(true);
+    play(&mut b, end, 30);
+    assert!(b.total_bytes() > 2_000);
+}

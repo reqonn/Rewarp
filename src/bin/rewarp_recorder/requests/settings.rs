@@ -63,6 +63,8 @@ pub(super) fn update(core: &Core, mut new: AppConfig) -> Answer {
     rewarp::mic_fx::set_mic_on(new.sound.mic.on);
     rewarp::audio::set_sounds(&new);
     let old = std::mem::replace(&mut g.config, new.clone());
+    // Before the slow work below: by its end a hotkey may have changed them.
+    g.save_settings();
     let changed = rewarp::report::settings_changes(&old, &new);
     if !changed.is_empty() {
         rewarp::log::info("settings", &changed);
@@ -95,7 +97,6 @@ pub(super) fn update(core: &Core, mut new: AppConfig) -> Answer {
     if hotkeys(&old) != hotkeys(&new) {
         post_to_tray(WM_REBIND_HOTKEYS);
     }
-    let _ = new.save_to_dir(&AppConfig::app_data_dir());
     if old.app.start_with_windows != new.app.start_with_windows {
         if let Ok(exe) = std::env::current_exe() {
             if let Err(e) = set_start_with_windows(new.app.start_with_windows, &exe) {

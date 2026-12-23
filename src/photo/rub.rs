@@ -4,12 +4,12 @@
 use image::RgbaImage;
 
 use super::paint::{self, Mask};
-use super::{draw_part, sprite, touch, whole_pixels, Area, Cover, Kind, Mark, Part, Photo, Point};
+use super::{draw_part, sprite, touch, whole_pixels, Area, Cover, Kind, Line, Mark, Part, Photo, Point};
 
 /// One stroke of the eraser.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rub {
-    pub points: Vec<Point>,
+    pub points: Line,
     pub width: f32,
 }
 
@@ -17,7 +17,7 @@ impl Rub {
     fn bounds(&self) -> Area {
         let mut a = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
         let r = self.width / 2.0;
-        for [x, y] in &self.points {
+        for [x, y] in self.points.iter() {
             a = [a[0].min(x - r), a[1].min(y - r), a[2].max(x + r), a[3].max(y + r)];
         }
         a
@@ -157,7 +157,7 @@ impl Rubber {
         let mut others = photo.clone();
         others.marks.retain(|m| m.sheet != sheet);
         let without = draw_part(&others, base, [0, 0, photo.size.0, photo.size.1]);
-        Self { rub: Rub { points: Vec::new(), width }, mask: Mask::empty(photo.size), without }
+        Self { rub: Rub { points: Line::default(), width }, mask: Mask::empty(photo.size), without }
     }
 
     /// Goes on to a point. Returns the part that looks different now.
@@ -165,7 +165,7 @@ impl Rubber {
         let from = self.rub.points.last().copied().unwrap_or(p);
         self.rub.points.push(p);
         self.mask.line(from, p, self.rub.width);
-        let step = Rub { points: vec![from, p], width: self.rub.width };
+        let step = Rub { points: vec![from, p].into(), width: self.rub.width };
         whole_pixels(step.bounds(), self.mask.size())
     }
 

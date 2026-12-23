@@ -4,12 +4,14 @@
 //! both ends of its lists, and all sorting waits until `Footage::parts`.
 
 mod data;
+mod overflow;
 mod parts;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use data::SECOND;
 pub use data::{EncodedPacket, PacketData, PacketTrack, StreamFormat};
+pub use overflow::Overflow;
 pub(crate) use parts::ROUNDING;
 pub use parts::{useful_parts, Footage, FootagePart, Gaps};
 
@@ -19,10 +21,26 @@ use std::collections::VecDeque;
 const PACKETS_PER_SECOND: usize = 320;
 const LEAST_RESERVED: usize = 1_024;
 const MOST_RESERVED: usize = 98_304;
+/// This much more than twice the limit means that the drive cannot keep up.
+const FAR_BEHIND: usize = 64 << 20;
 
 /// Packets are numbered as they come. Unlike a position in the list, a number
 /// stays right when old packets go.
 type Number = u64;
+
+/// How many bytes the footage may have, and how many of them in memory. The
+/// oldest go to the drive when there are more (see `Overflow`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Room {
+    pub total: usize,
+    pub memory: usize,
+}
+
+impl From<usize> for Room {
+    fn from(memory: usize) -> Self {
+        Self { total: memory, memory }
+    }
+}
 
 struct KeyFrame {
     number: Number,
@@ -41,6 +59,13 @@ pub struct CompressedRingBuffer {
     /// the footage is still too big for a smaller new limit.
     budget: usize,
     wanted_budget: usize,
+    /// The part of the budget that is for memory.
+    memory_limit: usize,
+    /// Off while the drive takes nothing: then there is only the memory.
+    drive_ok: bool,
+    /// The packets before this one are on the drive.
+    first_in_memory: Number,
+    memory_bytes: usize,
     packets: VecDeque<EncodedPacket>,
     first_number: Number,
     bytes: usize,
@@ -52,11 +77,16 @@ pub struct CompressedRingBuffer {
 }
 
 impl CompressedRingBuffer {
-    pub fn new(max_duration_secs: u32, max_bytes_cap: usize) -> Self {
+    pub fn new(max_duration_secs: u32, room: impl Into<Room>) -> Self {
+        let room = room.into();
         Self {
             window_secs: max_duration_secs.max(1),
-            budget: max_bytes_cap,
-            wanted_budget: max_bytes_cap,
+            budget: room.total,
+            wanted_budget: room.total,
+            memory_limit: room.memory,
+            drive_ok: true,
+            first_in_memory: 0,
+            memory_bytes: 0,
             packets: VecDeque::new(),
             first_number: 0,
             bytes: 0,
@@ -67,10 +97,12 @@ impl CompressedRingBuffer {
         }
     }
 
-    pub fn set_budget(&mut self, max_duration_secs: u32, max_bytes_cap: usize) {
+    pub fn set_budget(&mut self, max_duration_secs: u32, room: impl Into<Room>) {
+        let room = room.into();
         self.window_secs = max_duration_secs.max(1);
-        self.wanted_budget = max_bytes_cap;
-        if max_bytes_cap == 0 {
+        self.wanted_budget = room.total;
+        self.memory_limit = room.memory;
+        if room.total == 0 {
             self.release();
         }
         self.settle_budget();
@@ -105,7 +137,7 @@ impl CompressedRingBuffer {
 
     pub fn push(&mut self, packet: EncodedPacket) {
         let size = packet.data.len();
-        if self.budget == 0 || size > self.budget {
+        if self.budget == 0 || size > self.most() {
             return;
         }
         let pts = packet.pts_100ns;
@@ -120,7 +152,11 @@ impl CompressedRingBuffer {
             self.make_room(size);
         }
         self.bytes += size;
+        self.memory_bytes += size;
         self.packets.push_back(packet);
+        if self.memory_bytes > self.memory_limit.saturating_mul(2).saturating_add(FAR_BEHIND) && self.has_drive() {
+            self.set_drive_ok(false);
+        }
 
         self.drop_expired(pts);
         self.forget_old_notes();
@@ -131,6 +167,8 @@ impl CompressedRingBuffer {
         self.first_number = self.next_number();
         self.packets.clear();
         self.bytes = 0;
+        self.memory_bytes = 0;
+        self.first_in_memory = self.first_number;
         self.key_frames.clear();
         self.gaps = Gaps::default();
         self.video_end = None;
@@ -139,6 +177,67 @@ impl CompressedRingBuffer {
 
     pub fn total_bytes(&self) -> usize {
         self.bytes
+    }
+
+    /// What of it is in memory.
+    pub fn memory_bytes(&self) -> usize {
+        self.memory_bytes
+    }
+
+    /// Whether the drive takes footage. While it does not, clips are only as
+    /// long as the memory allows.
+    pub fn set_drive_ok(&mut self, ok: bool) {
+        self.drive_ok = ok;
+        self.make_room(0);
+    }
+
+    fn has_drive(&self) -> bool {
+        self.drive_ok && self.budget > self.memory_limit
+    }
+
+    fn most(&self) -> usize {
+        if self.drive_ok {
+            self.budget
+        } else {
+            self.budget.min(self.memory_limit)
+        }
+    }
+
+    /// The oldest packets in memory, about `step` bytes of them, if there are
+    /// more than there should be; with the number of the first.
+    fn too_much(&self, step: usize) -> Option<(Number, Vec<PacketData>)> {
+        // A little early, as more comes while these are written.
+        let limit = self.memory_limit - self.memory_limit / 8;
+        if self.memory_bytes <= limit || !self.has_drive() {
+            return None;
+        }
+        let wanted = (self.memory_bytes - limit).min(step);
+        let first = self.first_in_memory.max(self.first_number);
+        let mut bytes = 0_usize;
+        let some = self.packets.range((first - self.first_number) as usize..).take_while(|packet| {
+            let more = bytes < wanted;
+            bytes += packet.data.len();
+            more
+        });
+        let packets: Vec<PacketData> = some.map(|packet| packet.data.clone()).collect();
+        (!packets.is_empty()).then_some((first, packets))
+    }
+
+    /// Those packets are in a file now. Gives back what was in memory.
+    fn moved(&mut self, first: Number, places: Vec<PacketData>) -> Vec<PacketData> {
+        // The buffer was emptied, or they expired while they were written.
+        if first < self.first_in_memory {
+            return Vec::new();
+        }
+        let mut old = Vec::with_capacity(places.len());
+        for (number, place) in (first..).zip(places) {
+            let Some(at) = number.checked_sub(self.first_number) else { continue };
+            let Some(packet) = self.packets.get_mut(at as usize) else { break };
+            self.memory_bytes -= place.len();
+            self.first_in_memory = number + 1;
+            old.push(std::mem::replace(&mut packet.data, place));
+        }
+        old
     }
 
     pub fn has_keyframe(&self) -> bool {
@@ -180,12 +279,15 @@ impl CompressedRingBuffer {
     fn drop_oldest(&mut self) {
         if let Some(packet) = self.packets.pop_front() {
             self.bytes -= packet.data.len();
+            if self.first_number >= self.first_in_memory {
+                self.memory_bytes -= packet.data.len();
+            }
             self.first_number += 1;
         }
     }
 
     fn make_room(&mut self, size: usize) {
-        while !self.packets.is_empty() && self.bytes + size > self.budget {
+        while !self.packets.is_empty() && self.bytes + size > self.most() {
             self.drop_oldest();
         }
     }

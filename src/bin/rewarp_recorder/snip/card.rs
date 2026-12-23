@@ -90,7 +90,9 @@ pub(super) struct Card {
     font: Font,
     thin: Font,
     signs: Font,
-    frame: RawFrame,
+    /// The snip as large as it is shown. The full one would take much memory
+    /// for as long as the card stays.
+    small: RawFrame,
     file: PathBuf,
     lang: AppLanguage,
     scale: f32,
@@ -133,6 +135,9 @@ impl Card {
         };
         let px = |points: f32| (points * scale).round() as i32;
         let (width, height) = (px(layout.size.0), px(layout.size.1));
+        let [left, top, right, bottom] = layout.picture.map(px);
+        let small = made_small(&frame, (right - left, bottom - top));
+        drop(frame);
         Ok(Some(Self {
             layout,
             canvas: Canvas::new(width, height)?,
@@ -140,7 +145,7 @@ impl Card {
             font: Font::new(px(13.0)),
             thin: Font::thin(px(12.0)),
             signs: Font::bold_icons(px(16.0)),
-            frame,
+            small,
             file,
             lang,
             scale,
@@ -268,29 +273,16 @@ impl Card {
         }
     }
 
-    /// The snip, whole and in the middle of its place, never enlarged.
+    /// The snip in the middle of its place.
     fn small_picture(&mut self, place: RECT) {
-        let (fw, fh) = (self.frame.width as usize, self.frame.height as usize);
-        let (pw, ph) = ((place.right - place.left) as f32, (place.bottom - place.top) as f32);
-        let step = (fw as f32 / pw).max(fh as f32 / ph).max(1.0);
-        let (w, h) = (((fw as f32 / step) as usize).max(1), ((fh as f32 / step) as usize).max(1));
-        let left = place.left as usize + (pw as usize - w) / 2;
-        let top = place.top as usize + (ph as usize - h) / 2;
+        let (w, h) = (self.small.width as usize, self.small.height as usize);
+        let left = place.left as usize + ((place.right - place.left) as usize - w) / 2;
+        let top = place.top as usize + ((place.bottom - place.top) as usize - h) / 2;
         let wide = self.canvas.whole().right as usize;
-        let from = &self.frame.bgra;
         let pixels = self.canvas.pixels();
-        for y in 0..h {
-            let rows = span(y, step, fh);
-            for x in 0..w {
-                // The average of all pixels that fall together.
-                let columns = span(x, step, fw);
-                let count = (rows.len() * columns.len()) as u32;
-                let to = ((top + y) * wide + left + x) * 4;
-                for colour in 0..3 {
-                    let sum: u32 = rows.clone().flat_map(|r| columns.clone().map(move |c| (r * fw + c) * 4 + colour)).map(|i| u32::from(from[i])).sum();
-                    pixels[to + colour] = (sum / count) as u8;
-                }
-            }
+        for (y, row) in self.small.bgra.chunks_exact(w * 4).enumerate() {
+            let to = ((top + y) * wide + left) * 4;
+            pixels[to..to + row.len()].copy_from_slice(row);
         }
     }
 
@@ -490,6 +482,28 @@ impl Card {
     }
 }
 
+/// The whole picture, fitted into `room` (width, height) and never enlarged.
+fn made_small(frame: &RawFrame, room: (i32, i32)) -> RawFrame {
+    let (fw, fh) = (frame.width as usize, frame.height as usize);
+    let step = (fw as f32 / room.0 as f32).max(fh as f32 / room.1 as f32).max(1.0);
+    let (w, h) = (((fw as f32 / step) as usize).max(1), ((fh as f32 / step) as usize).max(1));
+    let mut bgra = vec![0; w * h * 4];
+    for y in 0..h {
+        let rows = span(y, step, fh);
+        for x in 0..w {
+            // The average of all pixels that fall together.
+            let columns = span(x, step, fw);
+            let count = (rows.len() * columns.len()) as u32;
+            let to = (y * w + x) * 4;
+            for colour in 0..3 {
+                let sum: u32 = rows.clone().flat_map(|r| columns.clone().map(move |c| (r * fw + c) * 4 + colour)).map(|i| u32::from(frame.bgra[i])).sum();
+                bgra[to + colour] = (sum / count) as u8;
+            }
+        }
+    }
+    RawFrame { width: w as u32, height: h as u32, bgra }
+}
+
 /// Which of `size` pixels fall on small pixel `n`.
 fn span(n: usize, step: f32, size: usize) -> std::ops::Range<usize> {
     let from = ((n as f32 * step) as usize).min(size - 1);
@@ -638,6 +652,17 @@ mod tests {
         let at = |x: usize, y: usize| (y * 290 + x) * 4;
         assert_eq!(c.canvas.pixels()[at(145, 80)], 200);
         assert_eq!(c.canvas.pixels()[at(20, 80)], INSET[2]);
+    }
+
+    #[test]
+    fn only_a_small_picture_is_kept() {
+        let small = card(ScreenshotCard::Picture, 2900, 1630).small;
+        assert_eq!((small.width, small.height, small.bgra.len()), (290, 163, 290 * 163 * 4));
+        let bgra = vec![0, 10, 20, 0, 100, 30, 40, 0];
+        let one = made_small(&RawFrame { width: 2, height: 1, bgra }, (1, 1));
+        assert_eq!((one.width, one.height, &one.bgra[..3]), (1, 1, &[50, 20, 30][..]));
+        let same = made_small(&RawFrame { width: 3, height: 2, bgra: vec![7; 24] }, (50, 50));
+        assert_eq!((same.width, same.height), (3, 2), "never enlarged");
     }
 
     #[test]

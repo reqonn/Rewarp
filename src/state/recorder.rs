@@ -3,13 +3,14 @@
 //! it comes in.
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use rewarp::config::AppConfig;
+use rewarp::config::{AppConfig, LibrarySettings};
 use rewarp::ipc::{ClipChange, RecorderState, Request, Reply};
 use rewarp::library::{ClipRecord, ExternalClipSource};
 
@@ -31,6 +32,7 @@ impl Outgoing {
         Answer {
             result,
             question: self.question,
+            restores: matches!(self.request, Request::Restore { .. }),
             changes_before: self.changes_before,
         }
     }
@@ -39,6 +41,8 @@ impl Outgoing {
 pub(super) struct Answer {
     result: Result<Reply, String>,
     question: bool,
+    /// To a request to go back to a backup.
+    restores: bool,
     /// How many changes were sent up to and including this request. Requests
     /// are handled in order, so a snapshot knows exactly those changes.
     changes_before: u64,
@@ -60,6 +64,11 @@ pub(super) struct RecorderLink {
     /// whether a snapshot is older than something already shown.
     changes_sent: Cell<u64>,
     questions_open: Cell<u32>,
+    /// Changes that were not answered yet.
+    changes_open: Cell<u32>,
+    /// Backups that are being restored, oldest first: the clips folder at the
+    /// time each was asked for. Settings wait until they are done.
+    restoring: Vec<String>,
     last_question_at: f64,
     /// The lists held here cannot be trusted: ask for them, changed or not.
     pub(super) needs_full_lists: bool,
@@ -82,6 +91,8 @@ impl RecorderLink {
             answers,
             changes_sent: Cell::new(0),
             questions_open: Cell::new(0),
+            changes_open: Cell::new(0),
+            restoring: Vec::new(),
             last_question_at: f64::NEG_INFINITY,
             needs_full_lists: first_answer.is_none(),
             last_auto_close: first_answer.map(|s| s.news.close_window),
@@ -132,16 +143,24 @@ impl RecorderLink {
             self.changes_sent.set(changes_before);
             self.questions_open
                 .set(self.questions_open.get() + u32::from(question));
+            self.changes_open
+                .set(self.changes_open.get() + u32::from(!question));
         }
     }
 
     fn next_answer(&self) -> Option<Answer> {
-        let answer = self.answers.try_recv().ok()?;
-        if answer.question {
-            self.questions_open
-                .set(self.questions_open.get().saturating_sub(1));
-        }
-        Some(answer)
+        self.answers.try_recv().ok().map(|answer| self.counted(answer))
+    }
+
+    /// Like `next_answer`, but waits for one.
+    fn wait_for_answer(&self, at_most: Duration) -> Option<Answer> {
+        self.answers.recv_timeout(at_most).ok().map(|answer| self.counted(answer))
+    }
+
+    fn counted(&self, answer: Answer) -> Answer {
+        let open = if answer.question { &self.questions_open } else { &self.changes_open };
+        open.set(open.get().saturating_sub(1));
+        answer
     }
 
     /// Never runs two starts at once.
@@ -229,8 +248,61 @@ impl RewarpUiState {
     }
 
     fn show_and_send(&mut self, req: Request) {
+        let req = match req {
+            // They do not know yet what the backup brings, and would undo it.
+            Request::Settings(config) if !self.recorder.restoring.is_empty() => {
+                self.snapshot.config.clone_from(&config);
+                self.link.unsent = Some(config);
+                return;
+            }
+            req => req,
+        };
         self.show_change(&req);
         self.send_async(req);
+    }
+
+    /// The same change to all these clips, as one request.
+    pub fn change_clips(&mut self, ids: Vec<i64>, change: ClipChange, now_secs: f64) {
+        let library = &mut self.snapshot.library;
+        match ids.len() {
+            0 => {}
+            // Deleted alone it can be brought back with "Undo".
+            1 => {
+                let id = ids[0];
+                if change == ClipChange::ToTrash {
+                    if let Some(clip) = library.clips.iter().find(|clip| clip.id == id).cloned() {
+                        library.trash.insert(0, clip);
+                    }
+                } else if change == ClipChange::OutOfTrash {
+                    if let Some(at) = library.trash.iter().position(|clip| clip.id == id) {
+                        let clip = library.trash.remove(at);
+                        library.clips.push(clip);
+                        self.bump_clips_rev();
+                    }
+                }
+                self.dispatch_ipc(Request::Clip { id, change }, now_secs);
+            }
+            _ => self.dispatch_ipc(Request::Clips { ids, change }, now_secs),
+        }
+    }
+
+    /// Whether the recorder still has to hear or answer something.
+    pub(super) fn is_sending(&self) -> bool {
+        self.recorder.changes_open.get() > 0 || self.link.unsent.is_some()
+    }
+
+    /// The window ends, and what is still on its way to the recorder would end
+    /// with it: waits for the answers.
+    pub fn finish_sending(&mut self, at_most: Duration) {
+        let end = Instant::now() + at_most;
+        while self.recorder.changes_open.get() > 0 {
+            let left = end.saturating_duration_since(Instant::now());
+            let Some(answer) = self.recorder.wait_for_answer(left) else {
+                rewarp::log::warn("ui", "closed before the recorder had answered everything");
+                return;
+            };
+            self.take_answer(answer, 0.0);
+        }
     }
 
     pub fn push_config_update(&mut self, now_secs: f64) {
@@ -267,8 +339,71 @@ impl RewarpUiState {
                 self.snapshot.library.undo = Some(*id);
                 self.bump_clips_rev();
             }
+            Request::Clips { ids, change } => self.show_many(ids, change),
+            // Every later change of the settings carries the folder along.
+            Request::MoveLibrary { to } => {
+                self.snapshot.config.library.folder.clone_from(to);
+                if let Some(waiting) = &mut self.link.unsent {
+                    waiting.library.folder.clone_from(to);
+                }
+            }
+            Request::Restore { .. } => {
+                let folder = self.snapshot.config.library.folder.clone();
+                self.recorder.restoring.push(folder);
+            }
             Request::Record => self.show_recording_toggle(),
             _ => {}
+        }
+    }
+
+    fn show_many(&mut self, ids: &[i64], change: &ClipChange) {
+        let ids: HashSet<i64> = ids.iter().copied().collect();
+        let library = &mut self.snapshot.library;
+        let wanted = |clip: &ClipRecord| ids.contains(&clip.id);
+        match change {
+            ClipChange::Star => {
+                library.clips.iter_mut().filter(|clip| wanted(clip)).for_each(|clip| clip.favorite = !clip.favorite);
+            }
+            ClipChange::Folder(folder) => {
+                library.clips.iter_mut().filter(|clip| wanted(clip)).for_each(|clip| clip.collection.clone_from(folder));
+            }
+            ClipChange::ToTrash => {
+                let (gone, left): (Vec<_>, Vec<_>) = std::mem::take(&mut library.clips).into_iter().partition(wanted);
+                library.clips = left;
+                let before = std::mem::replace(&mut library.trash, gone);
+                library.trash.extend(before);
+                library.undo = None;
+            }
+            ClipChange::OutOfTrash => {
+                let (back, left): (Vec<_>, Vec<_>) = std::mem::take(&mut library.trash).into_iter().partition(wanted);
+                library.trash = left;
+                library.clips.extend(back);
+            }
+            ClipChange::Title(_) | ClipChange::DeleteForever => {}
+        }
+        self.bump_clips_rev();
+    }
+
+    /// A backup was restored: its folders go into our settings too, also into
+    /// those that wait to be sent.
+    fn take_restored(&mut self, folder_before: &str, restored: &LibrarySettings) {
+        let waiting = self.link.unsent.as_mut().map(|config| &mut config.library);
+        for mine in std::iter::once(&mut self.snapshot.config.library).chain(waiting) {
+            if mine.folder == folder_before {
+                mine.folder.clone_from(&restored.folder);
+            }
+            for folder in &restored.folders {
+                if !mine.folders.contains(folder) {
+                    mine.folders.push(folder.clone());
+                }
+            }
+            for folder in &restored.trashed {
+                if !mine.trashed.iter().any(|known| known.name == folder.name) {
+                    mine.trashed.push(folder.clone());
+                }
+            }
+            mine.real_files = restored.real_files;
+            mine.trash_days = restored.trash_days;
         }
     }
 
@@ -392,6 +527,13 @@ impl RewarpUiState {
 
     fn take_answer(&mut self, answer: Answer, now_secs: f64) {
         self.link.up = answer.result.is_ok();
+        if answer.restores && !self.recorder.restoring.is_empty() {
+            let folder_before = self.recorder.restoring.remove(0);
+            let now = answer.result.as_ref().ok().and_then(|reply| reply.state.as_ref());
+            if let Some(now) = now {
+                self.take_restored(&folder_before, &now.config.library);
+            }
+        }
         let Ok(response) = answer.result else {
             self.recorder.needs_full_lists = true;
             return;
@@ -445,6 +587,10 @@ impl RewarpUiState {
         // While the button is down a slider is still being dragged. Letting it
         // go draws a frame by itself.
         if self.link.unsent.is_none() || ctx.input(|i| i.pointer.primary_down()) {
+            return;
+        }
+        // The answer to that draws a frame as well.
+        if !self.recorder.restoring.is_empty() {
             return;
         }
         if now_secs - self.link.send_at < SETTINGS_SETTLE_SECS {

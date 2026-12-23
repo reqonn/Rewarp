@@ -44,15 +44,25 @@ pub(super) fn on_nv12(d: &mut [u8], w: usize, h: usize, l: &Look) {
     }
 }
 
-/// The same on a picture of the preview, on several threads.
+/// The same on a picture of the preview, on several threads. What one can see
+/// through stays that way.
 pub fn on_rgb(d: &mut [Color32], l: &Look) {
     if l.is_plain() {
         return;
     }
     let s = sum(l);
-    on_threads(d, |p| {
-        let [r, g, b] = s.of([p.r(), p.g(), p.b()]);
-        *p = Color32::from_rgb(r, g, b);
+    on_threads(d, |p| match p.a() {
+        0 => {}
+        255 => {
+            let [r, g, b] = s.of([p.r(), p.g(), p.b()]);
+            *p = Color32::from_rgb(r, g, b);
+        }
+        a => {
+            // Its colours are mixed with its opacity.
+            let [r, g, b, _] = p.to_srgba_unmultiplied();
+            let [r, g, b] = s.of([r, g, b]);
+            *p = Color32::from_rgba_unmultiplied(r, g, b, a);
+        }
     });
 }
 
@@ -100,5 +110,17 @@ mod tests {
         let mut d = vec![100, 100, 100, 100, 90, 180];
         on_nv12(&mut d, 2, 2, &Look { color: -1.0, light: 0.5, ..Look::default() });
         assert!(d[0] > 110 && d[4..] == [128, 128]);
+    }
+
+    #[test]
+    fn what_is_clear_stays_clear() {
+        let bright = Look { light: 1.0, color: -1.0, ..Look::default() };
+        let half = Color32::from_rgba_unmultiplied(200, 40, 90, 128);
+        let mut a = [Color32::TRANSPARENT, half, Color32::from_rgb(200, 40, 90)];
+        on_rgb(&mut a, &bright);
+        assert_eq!((a[0], a[1].a(), a[2].a()), (Color32::TRANSPARENT, 128, 255));
+        // The same colour as where it is solid.
+        let [r, g, b, _] = a[1].to_srgba_unmultiplied();
+        assert!(r.abs_diff(a[2].r()) < 6 && g.abs_diff(a[2].g()) < 6 && b.abs_diff(a[2].b()) < 6, "{a:?}");
     }
 }

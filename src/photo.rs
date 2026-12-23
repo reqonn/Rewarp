@@ -4,6 +4,7 @@
 pub mod emoji;
 mod ink;
 mod kept;
+mod line;
 mod paint;
 mod piece;
 mod rub;
@@ -15,6 +16,7 @@ use crate::editor::look;
 use crate::editor::model::Look;
 
 pub use ink::Ink;
+pub use line::Line;
 pub use paint::{smooth, text_size};
 pub use piece::{corner_of, Piece};
 pub use rub::{Rub, Rubber};
@@ -100,7 +102,7 @@ pub struct Mark {
     pub sheet: u32,
     pub kind: Kind,
     /// The line of a pen, two ends or corners, or the middle of anything else.
-    pub points: Vec<Point>,
+    pub points: Line,
     pub color: [u8; 3],
     /// Thickness of a line, height of letters, or width of a picture.
     pub width: f32,
@@ -126,13 +128,13 @@ pub struct Mark {
 impl Mark {
     pub fn new(id: u64, kind: Kind, points: Vec<Point>, color: [u8; 3], width: f32) -> Self {
         let (letters, cover) = Default::default();
-        Self { id, sheet: FIRST, kind, points, color, width, text: String::new(), letters, cover, filled: false, dashed: false, round: false, both: false, solid: kind.solid(), number: 0, piece: None, rubs: Vec::new() }
+        Self { id, sheet: FIRST, kind, points: points.into(), color, width, text: String::new(), letters, cover, filled: false, dashed: false, round: false, both: false, solid: kind.solid(), number: 0, piece: None, rubs: Vec::new() }
     }
 
     /// The area between two corners.
     pub fn area(&self) -> Area {
         let mut a = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-        for [x, y] in &self.points {
+        for [x, y] in self.points.iter() {
             a = [a[0].min(*x), a[1].min(*y), a[2].max(*x), a[3].max(*y)];
         }
         a
@@ -192,6 +194,15 @@ impl Mark {
         out.rubs.iter_mut().for_each(|r| r.width *= by);
         out.width *= by;
         out
+    }
+
+    /// Whether it is the same but for its layer.
+    fn looks_like(&self, other: &Self) -> bool {
+        let Self { id, sheet: _, kind, points, color, width, text, letters, cover, filled, dashed, round, both, solid, number, piece, rubs } = self;
+        let o = other;
+        (id, kind, color, width, letters, cover, solid, number) == (&o.id, &o.kind, &o.color, &o.width, &o.letters, &o.cover, &o.solid, &o.number)
+            && (filled, dashed, round, both) == (&o.filled, &o.dashed, &o.round, &o.both)
+            && (points, text, piece, rubs) == (&o.points, &o.text, &o.piece, &o.rubs)
     }
 
     /// Too small to have been meant.

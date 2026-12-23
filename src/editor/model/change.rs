@@ -1,5 +1,7 @@
 //! Cutting, trimming, moving: everything that changes an edit.
 
+use std::collections::HashSet;
+
 use super::*;
 
 impl Project {
@@ -103,6 +105,18 @@ impl Project {
         let lane = (self.layers[n].lane..).find(|&l| !taken(l)).unwrap_or(1);
         self.layers[n].lane = lane;
         self.tidy_lanes();
+    }
+
+    /// The same for all layers. Mostly nothing overlaps, which is quick to see.
+    fn settle_all(&mut self) {
+        let mut spans: Vec<(usize, f64, f64)> = self.layers.iter().map(|l| (l.lane, l.at, l.end())).collect();
+        spans.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        if spans.windows(2).all(|w| w[0].0 != w[1].0 || w[1].1 >= w[0].2 - 0.001) {
+            return self.tidy_lanes();
+        }
+        for id in self.layers.iter().map(|l| l.part.id).collect::<Vec<_>>() {
+            self.settle_lane(id);
+        }
     }
 
     pub(super) fn tidy_lanes(&mut self) {
@@ -217,23 +231,29 @@ impl Project {
         all.iter_mut().for_each(|v| **v = now);
     }
 
-    /// Whether something can be cut in two at `t`: not at its very edge.
-    pub fn is_cut_at(&self, id: u64, t: f64) -> bool {
-        let part = self.any(id).zip(self.begins(id)).map(|(q, at)| (at, q.len()));
-        let sound = || self.music.iter().find(|m| m.id == id).map(|m| (m.at, m.secs));
-        let title = || self.titles.iter().find(|x| x.id == id).map(|x| (x.at, x.secs));
-        part.or_else(sound).or_else(title).is_some_and(|(at, len)| t - at >= MIN_LEN && at + len - t >= MIN_LEN)
+    /// Everything that can be cut in two at `t`: not at its very edge.
+    fn cut_at(&self, t: f64) -> Vec<u64> {
+        let parts = self.starts().zip(&self.parts).map(|(at, q)| (q.id, at, q.len()));
+        let layers = self.layers.iter().map(|l| (l.part.id, l.at, l.part.len()));
+        let titles = self.titles.iter().map(|x| (x.id, x.at, x.secs));
+        let all = parts.chain(layers).chain(titles).chain(self.music.iter().map(|m| (m.id, m.at, m.secs)));
+        all.filter(|(_, at, len)| t - at >= MIN_LEN && at + len - t >= MIN_LEN).map(|x| x.0).collect()
+    }
+
+    /// Those of the `picked` that can be cut in two at `t`.
+    pub fn picked_at(&self, picked: &[u64], t: f64) -> Vec<u64> {
+        if picked.is_empty() {
+            return Vec::new();
+        }
+        let there: HashSet<u64> = self.cut_at(t).into_iter().collect();
+        picked.iter().copied().filter(|id| there.contains(id)).collect()
     }
 
     /// What the scissors cut at `t`: all of the `picked` that are there, and if
     /// none is, everything on all tracks.
     pub fn to_split(&self, picked: &[u64], t: f64) -> Vec<u64> {
-        let there = |ids: &mut dyn Iterator<Item = u64>| ids.filter(|id| self.is_cut_at(*id, t)).collect::<Vec<_>>();
-        let some = there(&mut picked.iter().copied());
-        if !some.is_empty() {
-            return some;
-        }
-        there(&mut self.all_parts().map(|q| q.id).chain(self.titles.iter().map(|x| x.id)).chain(self.music.iter().map(|m| m.id)))
+        let some = self.picked_at(picked, t);
+        if some.is_empty() { self.cut_at(t) } else { some }
     }
 
     /// Cuts a part of any track, a sound or a text in two at `t`.
@@ -298,6 +318,26 @@ impl Project {
         n != self.titles.len() + self.music.len()
     }
 
+    /// Removes all of these. Returns where the playhead `head` is then, if the
+    /// main track closed up: it stays with what it was on.
+    pub fn delete_all(&mut self, ids: &[u64], mut head: f64) -> Option<f64> {
+        let gone: HashSet<u64> = ids.iter().copied().collect();
+        self.layers.retain(|l| !gone.contains(&l.part.id));
+        self.titles.retain(|t| !gone.contains(&t.id));
+        self.music.retain(|m| !gone.contains(&m.id));
+        self.tidy_lanes();
+        let main: Vec<u64> = self.parts.iter().map(|p| p.id).filter(|id| gone.contains(id)).collect();
+        for id in &main {
+            let Some(i) = self.part(*id) else { continue };
+            let (at, len) = (self.start_of(i), self.parts[i].len());
+            if head > at {
+                head = (head - len).max(at);
+            }
+            self.delete(*id);
+        }
+        (!main.is_empty()).then_some(head)
+    }
+
     /// Moves something that is not on the main track to another time.
     pub fn set_begin(&mut self, id: u64, at: f64) {
         let at = at.max(0.0);
@@ -339,10 +379,11 @@ impl Project {
     /// After `len` seconds went at `at` (or came, when negative): titles and
     /// music placed later move along.
     pub fn pull(&mut self, at: f64, len: f64) {
-        let total = self.total();
         for l in self.layers.iter_mut().filter(|l| l.at >= at && l.at > 0.01) {
             l.at = (l.at - len).max(at);
         }
+        // The layers may be what ends last.
+        let total = self.total();
         for t in self.titles.iter_mut().map(|t| &mut t.at).chain(self.music.iter_mut().filter(|m| m.at > 0.01).map(|m| &mut m.at)) {
             if *t >= at {
                 *t = (*t - len).max(at);
@@ -350,13 +391,11 @@ impl Project {
             *t = t.clamp(0.0, (total - MIN_LEN).max(0.0));
         }
         // What moved unevenly may overlap now.
-        for id in self.layers.iter().map(|l| l.part.id).collect::<Vec<_>>() {
-            self.settle_lane(id);
-        }
+        self.settle_all();
     }
 
-    /// Drops what is before (`left`) or after `t`: in the layer or sound `id`
-    /// when `t` is inside it, else in the part of the main track.
+    /// Drops what is before (`left`) or after `t` in whatever has this id, or
+    /// without one in the part of the main track there.
     pub fn trim_to(&mut self, t: f64, left: bool, id: Option<u64>) -> bool {
         let inside = |at: f64, len: f64| t - at >= MIN_LEN && at + len - t >= MIN_LEN;
         if let Some(m) = self.music.iter_mut().find(|m| Some(m.id) == id).filter(|m| inside(m.at, m.secs)) {
@@ -377,7 +416,13 @@ impl Project {
             }
             return true;
         }
-        let Some((i, at)) = self.part_at(t) else { return false };
+        if let Some(x) = self.titles.iter_mut().find(|x| Some(x.id) == id).filter(|x| inside(x.at, x.secs)) {
+            let cut = t - x.at;
+            (x.at, x.secs) = if left { (t, x.secs - cut) } else { (x.at, cut) };
+            return true;
+        }
+        // Nothing else is cut in place of what was meant.
+        let Some((i, at)) = self.part_at(t).filter(|(i, _)| id.is_none_or(|id| self.parts[*i].id == id)) else { return false };
         let (cut, len) = (t - at, self.parts[i].len());
         let gone = if left { cut } else { len - cut };
         if gone < 0.001 || len - gone < MIN_LEN {
@@ -402,8 +447,8 @@ impl Project {
         }
     }
 
-    /// Changes how fast a part plays. Titles and music over it stay with the
-    /// same moment, later ones move along.
+    /// Changes how fast a part plays. Layers, titles and music over it stay with
+    /// the same moment, later ones move along.
     pub fn set_speed(&mut self, id: u64, speed: f32) {
         if let Some(l) = self.layers.iter_mut().find(|l| l.part.id == id) {
             l.part.speed = speed;
@@ -414,16 +459,22 @@ impl Project {
         let (at, old) = (self.start_of(i), self.parts[i].len());
         self.parts[i].speed = speed;
         let new = self.parts[i].len();
+        let along = |t: f64| {
+            if t >= at + old {
+                t + new - old
+            } else if t > at {
+                at + (t - at) * new / old
+            } else {
+                t
+            }
+        };
+        self.layers.iter_mut().filter(|l| l.at > 0.01).for_each(|l| l.at = along(l.at));
         let last = (self.total() - MIN_LEN).max(0.0);
         let music = self.music.iter_mut().filter(|m| m.at > 0.01).map(|m| &mut m.at);
         for t in self.titles.iter_mut().map(|t| &mut t.at).chain(music) {
-            if *t >= at + old {
-                *t += new - old;
-            } else if *t > at {
-                *t = at + (*t - at) * new / old;
-            }
-            *t = t.clamp(0.0, last);
+            *t = along(*t).clamp(0.0, last);
         }
+        self.settle_all();
     }
 
     /// Moves one edge of a part to a time of its file, within the file.

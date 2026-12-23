@@ -685,6 +685,7 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
     if let Some(note) = e.note.take() {
         state.banner = Some((note.to_owned(), now));
     }
+    e.strips.next_frame(ctx);
     e.take_dropped(ctx);
     e.take_added(state, now);
     let mut close = e.keys(ctx, state);

@@ -131,6 +131,12 @@ impl Layer {
     pub fn shows(&self, t: f64) -> bool {
         t >= self.at && t < self.end()
     }
+
+    /// The same in an edit this long, at whose very end the last picture stays.
+    pub(super) fn shows_in(&self, total: f64, t: f64) -> bool {
+        let total = total - 0.001;
+        self.shows(t) || (t >= total && self.end() >= total && t >= self.at)
+    }
 }
 
 impl Part {

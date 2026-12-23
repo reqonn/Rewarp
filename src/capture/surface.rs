@@ -1,13 +1,16 @@
 //! Copying a screen, and scaling pictures on the graphics card.
 
 use super::*;
-use windows::core::{Error, Result};
-use windows::Win32::Foundation::{BOOL, E_INVALIDARG};
+use windows::core::{Error, Result, HRESULT};
+use windows::Win32::Foundation::{BOOL, E_INVALIDARG, E_NOTIMPL};
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709, DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_FORMAT,
-    DXGI_FORMAT_NV12, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_RATIONAL,
+    DXGI_FORMAT_NV12, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_MODE_ROTATION, DXGI_MODE_ROTATION_IDENTITY,
+    DXGI_MODE_ROTATION_UNSPECIFIED, DXGI_RATIONAL,
 };
-use windows::Win32::Graphics::Dxgi::{IDXGIOutput, IDXGIOutput1, IDXGIOutput5, IDXGIOutput6};
+use windows::Win32::Graphics::Dxgi::{
+    IDXGIAdapter, IDXGIFactory1, IDXGIOutput, IDXGIOutput1, IDXGIOutput5, IDXGIOutput6,
+};
 
 // ---- Screens ----
 
@@ -16,10 +19,18 @@ use windows::Win32::Graphics::Dxgi::{IDXGIOutput, IDXGIOutput1, IDXGIOutput5, ID
 /// A screen on another card is an error: showing a different screen instead
 /// could record something the user never chose.
 fn output_of(device: &ID3D11Device, monitor: Option<HMONITOR>) -> Result<IDXGIOutput> {
+    output_on(&card_of(device)?, monitor)
+}
+
+fn card_of(device: &ID3D11Device) -> Result<IDXGIAdapter> {
+    // SAFETY: a call on a live object; the result is owned.
+    unsafe { device.cast::<IDXGIDevice>()?.GetAdapter() }
+}
+
+fn output_on(card: &IDXGIAdapter, monitor: Option<HMONITOR>) -> Result<IDXGIOutput> {
     // SAFETY: calls on live objects; every result is owned. `EnumOutputs`
     // fails past the last output, which ends the loop.
     unsafe {
-        let card = device.cast::<IDXGIDevice>()?.GetAdapter()?;
         for i in 0.. {
             let output = card.EnumOutputs(i)?;
             if monitor.is_none_or(|m| output.GetDesc().is_ok_and(|d| d.Monitor == m)) {
@@ -32,18 +43,48 @@ fn output_of(device: &ID3D11Device, monitor: Option<HMONITOR>) -> Result<IDXGIOu
 
 /// Whether the screen shows HDR now. Anything unclear counts as no.
 pub(super) fn is_hdr(device: &ID3D11Device, monitor: Option<HMONITOR>) -> bool {
-    let read = || {
-        let output: IDXGIOutput6 = output_of(device, monitor)?.cast()?;
-        // SAFETY: `output` is live.
-        unsafe { output.GetDesc1() }
+    output_of(device, monitor).is_ok_and(|output| shows_hdr(&output))
+}
+
+/// The same for a device made a while ago: its own list of screens still says
+/// what was true then, a new `factory` knows better. `None` if the card or the
+/// screen is not found.
+pub(super) fn is_hdr_by(
+    factory: &IDXGIFactory1,
+    device: &ID3D11Device,
+    monitor: Option<HMONITOR>,
+) -> Option<bool> {
+    // SAFETY: calls on live objects; every result is owned. `EnumAdapters`
+    // fails past the last card, which ends the search.
+    let card = unsafe {
+        let ours = card_of(device).ok()?.GetDesc().ok()?.AdapterLuid;
+        (0..)
+            .map_while(|i| factory.EnumAdapters(i).ok())
+            .find(|card| card.GetDesc().is_ok_and(|desc| desc.AdapterLuid == ours))?
     };
+    output_on(&card, monitor).ok().map(|output| shows_hdr(&output))
+}
+
+fn shows_hdr(output: &IDXGIOutput) -> bool {
+    // SAFETY: `output` is live.
+    let read = || unsafe { output.cast::<IDXGIOutput6>()?.GetDesc1() };
     read().is_ok_and(|desc| {
         [DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709]
             .contains(&desc.ColorSpace)
     })
 }
 
+/// What `duplicate_monitor` says about a screen that is turned.
+pub(super) const TURNED: HRESULT = E_NOTIMPL;
+
+fn is_upright(rotation: DXGI_MODE_ROTATION) -> bool {
+    rotation == DXGI_MODE_ROTATION_IDENTITY || rotation == DXGI_MODE_ROTATION_UNSPECIFIED
+}
+
 /// Starts copying a screen. With `hdr` the pictures come as float if possible.
+///
+/// The error is `TURNED` for a turned screen: its copies lie on their side.
+/// Window capture gives them upright.
 ///
 /// Safety: `device` must be a live device; all calls are plain COM calls.
 pub(super) unsafe fn duplicate_monitor(
@@ -51,7 +92,16 @@ pub(super) unsafe fn duplicate_monitor(
     monitor: Option<HMONITOR>,
     hdr: bool,
 ) -> Result<IDXGIOutputDuplication> {
-    let output = output_of(device, monitor)?;
+    let copy = start_copy(&output_of(device, monitor)?, device, hdr)?;
+    if is_upright(copy.GetDesc().Rotation) {
+        Ok(copy)
+    } else {
+        Err(Error::from(TURNED))
+    }
+}
+
+/// Safety: as for `duplicate_monitor`.
+unsafe fn start_copy(output: &IDXGIOutput, device: &ID3D11Device, hdr: bool) -> Result<IDXGIOutputDuplication> {
     if hdr {
         let formats = [DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_B8G8R8A8_UNORM];
         let copy =
@@ -432,6 +482,23 @@ fn is_black(colours: &[[u8; 4]]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turned_screens_are_not_copied() {
+        use windows::Win32::Graphics::Dxgi::Common::{DXGI_MODE_ROTATION_ROTATE180, DXGI_MODE_ROTATION_ROTATE90};
+        assert!(is_upright(DXGI_MODE_ROTATION_IDENTITY) && is_upright(DXGI_MODE_ROTATION_UNSPECIFIED));
+        assert!(!is_upright(DXGI_MODE_ROTATION_ROTATE90) && !is_upright(DXGI_MODE_ROTATION_ROTATE180));
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card with a screen"]
+    fn a_new_factory_says_the_same_about_hdr() {
+        let (device, _) = gpu::create_device(None).unwrap();
+        // SAFETY: a plain factory call, the result is owned.
+        let factory: IDXGIFactory1 =
+            unsafe { windows::Win32::Graphics::Dxgi::CreateDXGIFactory1() }.unwrap();
+        assert_eq!(is_hdr_by(&factory, &device, None), Some(is_hdr(&device, None)));
+    }
 
     #[test]
     fn pool_sizes() {

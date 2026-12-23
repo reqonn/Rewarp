@@ -43,6 +43,18 @@ impl History {
         r
     }
 
+    /// Like [`Self::edit`], but each edit of a drag starts from how it was before
+    /// the drag, so that going back and forth leaves nothing behind.
+    pub fn edit_anew(&mut self, what: &'static str, f: impl FnOnce(&mut Project)) {
+        let before = self.undo.last().filter(|_| self.open == Some(what)).cloned();
+        self.edit(what, |p| {
+            if let Some(before) = before {
+                *p = before;
+            }
+            f(p);
+        });
+    }
+
     /// The next edit is a step of its own.
     pub fn settle(&mut self) {
         self.open = None;

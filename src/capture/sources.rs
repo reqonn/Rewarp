@@ -4,11 +4,12 @@
 //! seen. Exclusive full screen bypasses Windows' window pictures: then they
 //! are black or stop, and the screen is copied until the game leaves that mode.
 
-use super::surface::BlackCheck;
+use super::surface::{is_hdr_by, BlackCheck, TURNED};
 use super::*;
 use crate::game_detector::monitor_for_hwnd;
 use std::time::Duration;
 use windows::core::{Error, Result};
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
@@ -155,12 +156,13 @@ impl Sources {
         mut use_it: impl FnMut(&ID3D11Texture2D) -> Option<T>,
     ) -> Option<T> {
         let now = qpc_now_100ns();
-        let in_front = self.window.is_none_or(|hwnd| GetForegroundWindow().0 as isize == hwnd);
+        let in_front = is_in_front(self.window, GetForegroundWindow().0 as isize);
         let full = self.full_screen.check(now, in_front, d3d_full_screen);
         self.switch_if_needed(now, seen_any, in_front, full);
 
-        // Another program in front must never end up in a game's clip.
-        let hidden = self.window.is_some() && !in_front && seen_any;
+        // Another program in front must never end up in a game's clip, not even
+        // as the first picture: a game that closes leaves the desktop.
+        let hidden = !in_front;
         match &mut self.active {
             Active::Window { capture, whole_screen } => {
                 if hidden && *whole_screen {
@@ -203,7 +205,12 @@ impl Sources {
                     }
                 }
             }
-            Active::Copy { why: Why::OnlyWay, .. } => {}
+            Active::Copy { copy, why: Why::OnlyWay } => {
+                // The screen was turned meanwhile.
+                if copy.turned && self.window.is_none() {
+                    self.go_back(now, CopyEnd::GaveUp);
+                }
+            }
             Active::Copy { copy, why: Why::FullScreen } => {
                 if let Some(end) = copy_ends(in_front && full, copy.given_up()) {
                     self.go_back(now, end);
@@ -265,6 +272,11 @@ fn d3d_full_screen() -> bool {
 }
 
 // ---- Decisions, without Windows ----
+
+/// Whether `front` is the recorded window. A screen always counts as in front.
+fn is_in_front(window: Option<isize>, front: isize) -> bool {
+    window.is_none_or(|hwnd| hwnd == front)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CopyEnd {
@@ -391,6 +403,10 @@ struct ScreenCopy {
     device: ID3D11Device,
     monitor: Option<HMONITOR>,
     hdr: bool,
+    /// Tells when `hdr` has to be looked up again.
+    factory: Option<IDXGIFactory1>,
+    /// The screen stands on its side, so it cannot be copied.
+    turned: bool,
     copy: Option<IDXGIOutputDuplication>,
     size: Option<(u32, u32)>,
     /// No good picture since the copy was opened.
@@ -409,7 +425,28 @@ enum Look<T> {
 impl ScreenCopy {
     fn closed(device: &ID3D11Device, monitor: Option<HMONITOR>, hdr: bool) -> Self {
         let device = device.clone();
-        Self { device, monitor, hdr, copy: None, size: None, fresh: true, retry: Retry::default() }
+        Self {
+            device,
+            monitor,
+            hdr,
+            factory: None,
+            turned: false,
+            copy: None,
+            size: None,
+            fresh: true,
+            retry: Retry::default(),
+        }
+    }
+
+    /// HDR can be switched on and off while the screen is copied.
+    fn look_for_hdr(&mut self) {
+        // SAFETY: plain calls on a live object, here and below.
+        if self.factory.as_ref().is_some_and(|factory| unsafe { factory.IsCurrent() }.as_bool()) {
+            return;
+        }
+        self.factory = unsafe { CreateDXGIFactory1() }.ok();
+        let hdr = self.factory.as_ref().and_then(|factory| is_hdr_by(factory, &self.device, self.monitor));
+        self.hdr = hdr.unwrap_or(self.hdr);
     }
 
     /// Safety: `device` must be a live device.
@@ -423,7 +460,10 @@ impl ScreenCopy {
     unsafe fn reopen(&mut self) -> Result<()> {
         // Windows allows one copy per screen: the old one must go first.
         self.copy = None;
-        let copy = duplicate_monitor(&self.device, self.monitor, self.hdr)?;
+        self.look_for_hdr();
+        let copy = duplicate_monitor(&self.device, self.monitor, self.hdr);
+        self.turned = copy.as_ref().is_err_and(|error| error.code() == TURNED);
+        let copy = copy?;
         let mode = copy.GetDesc().ModeDesc;
         self.size = Some((mode.Width, mode.Height));
         self.copy = Some(copy);
@@ -553,6 +593,13 @@ mod tests {
         assert_eq!(opening_order(false, true, false), [Screen, Copy, Screen]);
         assert_eq!(opening_order(false, false, false), [Copy, Screen]);
         assert_eq!(opening_order(false, true, true), [Copy, Screen]);
+    }
+
+    #[test]
+    fn only_a_window_can_be_behind_another() {
+        assert!(is_in_front(Some(7), 7));
+        assert!(!is_in_front(Some(7), 8) && !is_in_front(Some(7), 0));
+        assert!(is_in_front(None, 8), "the desktop is never hidden");
     }
 
     #[test]

@@ -8,6 +8,8 @@ use std::ops::RangeInclusive;
 /// Qualities that can be chosen; lower numbers look better.
 pub(super) const QP_RANGE: RangeInclusive<u32> = 12..=32;
 const COMPRESS_MB_RANGE: RangeInclusive<u32> = 5..=1000;
+/// Less would make everything load again all the time.
+const LIMIT_MB_RANGE: RangeInclusive<u32> = 64..=65_536;
 /// With less, almost every new clip would push out an older one.
 const SMALLEST_STORAGE_GB: u32 = 10;
 /// The Discord application of the app's former name.
@@ -28,6 +30,11 @@ pub fn normalize_loaded_config(mut cfg: AppConfig) -> AppConfig {
     cfg.sound.music.volume = cfg.sound.music.volume.min(100);
     cfg.video.quality = limit(cfg.video.quality, &QP_RANGE);
     cfg.sharing.mb = limit(cfg.sharing.mb, &COMPRESS_MB_RANGE);
+    let limits = &mut cfg.limits;
+    for mb in [&mut limits.replay_mb, &mut limits.editing_mb].into_iter().filter(|mb| **mb != 0) {
+        *mb = limit(*mb, &LIMIT_MB_RANGE);
+    }
+    limits.cpu_percent = limit(limits.cpu_percent, &(10..=100));
     cfg.sound.left_out = tidy_names(&cfg.sound.left_out);
     cfg.app.sounds_off = cfg.app.sounds_off.iter().flat_map(|s| s.split()).collect();
     cfg
@@ -111,6 +118,10 @@ mod tests {
         for (from, to) in [(5, 12), (20, 20), (40, 32)] {
             assert_eq!(normalized(|c| c.video.quality = from).video.quality, to);
         }
+        for (from, to) in [(0, 0), (1, 64), (256, 256)] {
+            assert_eq!(normalized(|c| c.limits.replay_mb = from).limits.replay_mb, to);
+        }
+        assert_eq!(normalized(|c| c.limits.cpu_percent = 0).limits.cpu_percent, 10);
         for (from, to) in [(2, 5), (9000, 1000)] {
             assert_eq!(normalized(|c| c.sharing.mb = from).sharing.mb, to);
         }

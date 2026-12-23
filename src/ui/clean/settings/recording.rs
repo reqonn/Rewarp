@@ -151,6 +151,37 @@ pub(super) fn performance(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             }
         });
     });
+    limits(ui, state, now);
+}
+
+/// How much of the PC Rewarp may use.
+fn limits(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+    let limits = &state.snapshot.config.limits;
+    let (replay, editing, cpu) = (limits.replay_mb, limits.editing_mb, limits.cpu_percent);
+    card(ui, "Limits", |ui| {
+        let all = [(0, "Automatic"), (128, "128 MB"), (256, "256 MB"), (512, "512 MB"), (1024, "1 GB"), (2048, "2 GB"), (4096, "4 GB")];
+        row(ui, "Memory for instant replay", tr_ui("What doesn't fit waits on your drive. Clips stay just as long."), |ui| {
+            if let Some(mb) = kit::choice(ui, "limit_replay", replay, &all, DD_W) {
+                state.snapshot.config.limits.replay_mb = mb;
+                commit(state, now);
+            }
+        });
+        divider(ui);
+        row(ui, "Memory for editing", tr_ui("With less, big projects load pictures again more often."), |ui| {
+            if let Some(mb) = kit::choice(ui, "limit_editing", editing, &all[..1].iter().chain(&all[2..]).copied().collect::<Vec<_>>(), DD_W) {
+                state.snapshot.config.limits.editing_mb = mb;
+                commit(state, now);
+            }
+        });
+        divider(ui);
+        let all = [(100, "No limit"), (75, "75%"), (50, "50%"), (25, "25%")];
+        row(ui, "Processor for editing and exports", tr_ui("Recording is never slowed down."), |ui| {
+            if let Some(percent) = kit::choice(ui, "limit_cpu", cpu, &all, DD_W) {
+                state.snapshot.config.limits.cpu_percent = percent;
+                commit(state, now);
+            }
+        });
+    });
 }
 
 pub(super) fn resolution_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {

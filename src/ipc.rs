@@ -84,6 +84,8 @@ pub enum Request {
     PinGame(Option<String>),
 
     Clip { id: i64, change: ClipChange },
+    /// The same change to many clips, answered once.
+    Clips { ids: Vec<i64>, change: ClipChange },
     SaveEdit(TrimEdit),
     AddEdited { path: String, source_id: i64, title: String },
     EmptyTrash,
@@ -122,7 +124,7 @@ impl Request {
         Duration::from_secs(match self {
             Self::SaveEdit(_) => EDIT,
             Self::Import { .. } | Self::FindOtherClips | Self::MoveLibrary { .. } => MANY_FILES,
-            Self::Restore { .. } | Self::AddEdited { .. } | Self::EmptyTrash => MANY_FILES,
+            Self::Restore { .. } | Self::AddEdited { .. } | Self::EmptyTrash | Self::Clips { .. } => MANY_FILES,
             Self::MeasureEncoder | Self::Settings(_) | Self::BackUp => SOME_WORK,
             _ => AT_ONCE,
         })

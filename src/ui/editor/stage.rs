@@ -3,8 +3,9 @@
 //! text has a box around it to move, size and turn it with the mouse.
 
 use egui::{Color32, ColorImage, CursorIcon, Id, Mesh, Pos2, Rect, Response, Rounding, Sense, Shape, Stroke, TextureHandle, TextureOptions, Ui, Vec2};
+use rewarp::editor::memory::{self, Held};
 use rewarp::editor::model::ZOOM;
-use rewarp::editor::{soften, titles, Edges, Part, Project, Title, BLUR_CALM, BLUR_LIGHT, BLUR_MOST, BLUR_W, MAIN};
+use rewarp::editor::{soften, titles, Edges, Look, Part, Project, Title, BLUR_CALM, BLUR_LIGHT, BLUR_MOST, BLUR_W, MAIN};
 use rewarp::ui_kit::theme::color;
 
 use super::hidden::Below;
@@ -18,16 +19,22 @@ const TURN_OUT: f32 = 20.0;
 const SNAP: f32 = 7.0;
 pub(super) const TITLE_SIZE: (f32, f32) = (0.03, 0.5);
 
+/// Pictures of layers stay this long before and after they show, in seconds, if
+/// there is memory for them.
+const BESIDE: f64 = 2.0;
+
 /// The newest picture of a track.
 pub(super) struct Shown {
     tex: TextureHandle,
     media: usize,
+    /// That on the graphics card, and its dots in [`Editor::pictures`].
+    held: Held,
 }
 
 /// The background: a small blurred copy of the main picture.
 pub(super) struct Soft {
-    /// The part it is of, and the shape of the frame.
-    of: (u64, f32),
+    /// The part it is of, the shape of the frame, and its colours.
+    of: (u64, f32, Look),
     dots: Vec<[f32; 3]>,
     tex: TextureHandle,
 }
@@ -139,21 +146,33 @@ fn take_picture(ui: &Ui, e: &mut Editor, shape: f32) {
         }
         // Kept, so that another shape has its background at once.
         e.pictures.insert(shot.slot, shot.img.clone());
+        let bytes = shot.img.pixels.len() * 4 * 2;
         let img = egui::ImageData::Color(shot.img);
         match e.shown.get_mut(&shot.slot) {
             Some(s) => {
                 s.tex.set(img, TextureOptions::LINEAR);
                 s.media = shot.media;
+                s.held.set(bytes);
             }
             None => {
                 let tex = ui.ctx().load_texture("editor_picture", img, TextureOptions::LINEAR);
-                e.shown.insert(shot.slot, Shown { tex, media: shot.media });
+                e.shown.insert(shot.slot, Shown { tex, media: shot.media, held: Held::new(bytes) });
             }
         }
     }
-    let p = e.h.now();
-    e.shown.retain(|id, _| *id == MAIN || p.layer(*id).is_some());
-    e.pictures.retain(|id, _| *id == MAIN || p.layer(*id).is_some());
+    let kept = kept(e.h.now(), e.preview.pos(), e.shown.keys().copied().collect(), !memory::is_full());
+    e.shown.retain(|id, _| kept.contains(id));
+    e.pictures.retain(|id, _| kept.contains(id));
+}
+
+/// Whose pictures stay at `t`: those that show, and with `room` those that did a
+/// moment ago or will in a moment.
+fn kept(p: &Project, t: f64, all: Vec<u64>, room: bool) -> Vec<u64> {
+    let beside = if room { BESIDE } else { 0.0 };
+    // At the very end the last picture stays.
+    let end = p.total() - 0.001;
+    let near = |id: &u64| p.layer(*id).is_some_and(|l| t >= l.at - beside && (t <= l.end() + beside || l.end() >= end));
+    all.into_iter().filter(|id| *id == MAIN || near(id)).collect()
 }
 
 /// Where the preview puts the pictures of a part.
@@ -168,7 +187,7 @@ fn follow(ctx: &egui::Context, e: &mut Editor, img: &ColorImage, shape: f32) {
         return;
     }
     let Some((part, _)) = e.h.now().bottom_at(e.preview.pos()) else { return };
-    let of = (part.id, shape);
+    let of = (part.id, shape, part.look);
     let (new, w, h) = tiny(img, piece(part), shape);
     let calm = e.preview.playing() && e.soft.as_ref().is_some_and(|s| s.of == of && s.dots.len() == new.len());
     let dots = match e.soft.take() {
@@ -273,6 +292,7 @@ fn paint(ui: &mut Ui, e: &mut Editor, canvas: Rect, room: Vec2, shape: f32) {
         let words = crate::ui::tr_ui("Drag a clip onto the timeline");
         p.text(canvas.center(), egui::Align2::CENTER_CENTER, words, rewarp::ui_kit::theme::text::title(), color::TEXT_DIM);
     }
+    e.strips.look_ahead(ui.ctx(), &project, t);
     let bottom = project.bottom_at(t);
     if let Some((part, at)) = bottom {
         main_picture(ui, e, &p, &project, part, canvas, shape);
@@ -282,14 +302,14 @@ fn paint(ui: &mut Ui, e: &mut Editor, canvas: Rect, room: Vec2, shape: f32) {
         }
     }
     // Only what is hidden needs to know what lies below it.
-    let layers = project.layers_at(t);
+    let layers = project.layers_over(t);
     let mut below: Vec<Below> = Vec::new();
     let hides = layers.iter().any(|l| l.part.hides.is_some());
     e.hidden.retain(|id, _| layers.iter().any(|l| l.part.id == *id));
     if let Some((part, at)) = bottom.filter(|_| hides) {
         below.extend(lies_below(ui.ctx(), e, &project, part, part.level((t - at).max(0.0)), canvas, shape));
     }
-    for l in layers.into_iter().filter(|l| bottom.is_none_or(|b| b.0.id != l.part.id)) {
+    for l in layers {
         let level = l.part.level(t - l.at);
         if let Some(how) = &l.part.hides {
             let frame = picture_frame(&project, &l.part, canvas, shape);
@@ -351,7 +371,9 @@ fn lies_below(ctx: &egui::Context, e: &mut Editor, p: &Project, part: &Part, lev
 pub(super) fn texture(ctx: &egui::Context, e: &mut Editor, p: &Project, part: &Part, slot: u64) -> Option<TextureHandle> {
     let m = &p.media[part.media];
     if m.still {
-        return e.strips.still_in(ctx, &m.path, &part.look).map(|s| s.0);
+        let full = e.strips.still_in(ctx, &m.path, &part.look).map(|s| s.0);
+        // Until it was read, the small one is better than nothing.
+        return full.or_else(|| e.strips.small(ctx, &m.path).cloned());
     }
     // The picture of another clip may still be on for a moment.
     e.shown.get(&slot).filter(|s| s.media == part.media || e.preview.playing()).map(|s| s.tex.clone())
@@ -361,7 +383,7 @@ fn main_picture(ui: &Ui, e: &mut Editor, painter: &egui::Painter, p: &Project, p
     let m = &p.media[part.media];
     let slot = slot_of(p, part);
     // Another shape or part: its background is there in the same frame.
-    if p.edges == Edges::Blur && e.soft.as_ref().is_none_or(|s| s.of != (part.id, shape)) {
+    if p.edges == Edges::Blur && e.soft.as_ref().is_none_or(|s| s.of != (part.id, shape, part.look)) {
         let img = if m.still { e.strips.still_in(ui.ctx(), &m.path, &part.look).map(|s| s.1) } else { e.pictures.get(&slot).cloned() };
         if let Some(img) = img {
             follow(ui.ctx(), e, &img, shape);
@@ -605,5 +627,27 @@ fn title_boxes(ui: &mut Ui, e: &mut Editor, canvas: Rect, stage: Rect) {
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rewarp::editor::Media;
+
+    #[test]
+    fn pictures_stay_near_the_playhead_only() {
+        let film = |name: &str| Media { secs: 60.0, still: false, ..Media::picture(name.into(), name.into(), 320, 180) };
+        let mut p = Project::new(film("a"));
+        let ids: Vec<u64> = [0.0, 10.0, 11.5, 57.0].map(|at| {
+            let id = p.add_layer(film("b"), at, 1);
+            p.any_mut(id).unwrap().end = 1.0;
+            id
+        }).into();
+        p.any_mut(ids[3]).unwrap().end = 3.0;
+        let all = || vec![MAIN, ids[0], ids[1], ids[2], ids[3], 999];
+        assert_eq!(kept(&p, 10.5, all(), true), [MAIN, ids[1], ids[2]]);
+        assert_eq!(kept(&p, 10.5, all(), false), [MAIN, ids[1]], "what shows always stays");
+        assert_eq!(kept(&p, 60.0, all(), false), [MAIN, ids[3]], "also at the very end");
     }
 }

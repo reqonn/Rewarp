@@ -5,7 +5,7 @@
 //! Trash, in the config, and leaves its clips in the library.
 
 use rewarp::config::{TrashedFolder, TrashedSubfolder};
-use rewarp::ipc::{ClipChange, Request};
+use rewarp::ipc::ClipChange;
 use rewarp::ui_kit::{ConfirmDialog, DialogOutcome};
 
 use super::LibraryView;
@@ -219,14 +219,14 @@ pub(super) fn rename(state: &mut RewarpUiState, old: &str, new_leaf: &str, now_s
     }
     state.snapshot.config.library.folders = folders;
     state.push_config_update(now_secs);
-    let moves: Vec<(i64, String)> = state
-        .snapshot
-        .library.clips
-        .iter()
-        .filter_map(|c| c.collection.as_deref().filter(|p| is_within(p, old)).map(|p| (c.id, swap(p))))
-        .collect();
-    for (id, to) in moves {
-        move_clips_quiet(state, &[id], Some(&to), now_secs);
+    let mut moves: std::collections::BTreeMap<String, Vec<i64>> = Default::default();
+    for c in &state.snapshot.library.clips {
+        if let Some(p) = c.collection.as_deref().filter(|p| is_within(p, old)) {
+            moves.entry(swap(p)).or_default().push(c.id);
+        }
+    }
+    for (to, ids) in moves {
+        move_clips_quiet(state, &ids, Some(&to), now_secs);
     }
     // The new name shows on the tile; no toast (it would also fire when
     // naming a brand-new folder).
@@ -270,12 +270,7 @@ pub(super) fn delete(state: &mut RewarpUiState, path: &str, with_clips: bool, no
     state.push_config_update(now_secs);
     move_clips_quiet(state, &all_ids, None, now_secs);
     if with_clips {
-        for &id in &all_ids {
-            if let Some(c) = state.snapshot.library.clips.iter().find(|c| c.id == id).cloned() {
-                state.snapshot.library.trash.insert(0, c);
-            }
-            state.dispatch_ipc(Request::Clip { id, change: ClipChange::ToTrash }, now_secs);
-        }
+        state.change_clips(all_ids.clone(), ClipChange::ToTrash, now_secs);
         state.marked.ids.retain(|id| !all_ids.contains(id));
     }
     announce(state, "Folder moved to Trash", now_secs);
@@ -351,18 +346,8 @@ fn move_clips_quiet(state: &mut RewarpUiState, ids: &[i64], folder: Option<&str>
 }
 
 pub(super) fn move_clips(state: &mut RewarpUiState, ids: &[i64], folder: Option<&str>, now_secs: f64) {
-    // Update our copy now so the UI (and a quick rename) see it at once; the
-    // daemon's next snapshot confirms it.
-    for c in state.snapshot.library.clips.iter_mut().filter(|c| ids.contains(&c.id)) {
-        c.collection = folder.map(str::to_owned);
-    }
-    state.clips_rev = state.clips_rev.wrapping_add(1);
-    for &id in ids {
-        state.dispatch_ipc(
-            Request::Clip { id, change: ClipChange::Folder(folder.map(str::to_owned)) },
-            now_secs,
-        );
-    }
+    // Seen at once; the recorder's next snapshot confirms it.
+    state.change_clips(ids.to_vec(), ClipChange::Folder(folder.map(str::to_owned)), now_secs);
     if let Some(f) = folder {
         if !ids.is_empty() {
             let msg = if ids.len() == 1 {

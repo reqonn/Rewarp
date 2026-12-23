@@ -42,44 +42,48 @@ pub(in crate::ui) fn visible_clips(state: &mut RewarpUiState) -> Rc<[usize]> {
     if state.clean.list_cache.key.as_ref() == Some(&key) {
         return state.clean.list_cache.indices.clone();
     }
-    let indices = build_list(state, &key);
+    // What is marked but cannot be seen any more would be deleted unseen.
+    if state.clean.list_cache.key.as_ref().is_some_and(|before| (&before.1, &before.2, &before.3) != (&key.1, &key.2, &key.3)) {
+        state.marked.clear();
+    }
+    let (_, view, game, query, sort) = &key;
+    let trash = *view == LibraryView::Trash;
+    let clips = clips_of(state, if trash { Source::Trash } else { Source::Library });
+    // The Trash stays as it is: deleted last comes first.
+    let indices: Rc<[usize]> = pick(clips, Some(view), game.as_deref(), query, (!trash).then_some(*sort)).into();
     state.clean.list_cache = ClipListCache { key: Some(key), indices: indices.clone() };
     indices
 }
 
-pub(in crate::ui) fn build_list(state: &RewarpUiState, key: &ListKey) -> Rc<[usize]> {
-    let (_, view, game, query, sort) = key;
-    let src = if *view == LibraryView::Trash { Source::Trash } else { Source::Library };
-    let clips = clips_of(state, src);
-    let mut idx: Vec<usize> = (0..clips.len())
-        .filter(|&i| {
-            let c = &clips[i];
-            let in_view = match view {
-                // Clips filed in a folder live in that folder, not in the main list.
-                LibraryView::All => c.collection.is_none() || src == Source::Trash,
-                LibraryView::Trash => true,
-                LibraryView::Favorites => c.favorite,
-                LibraryView::Folder(f) => c.collection.as_deref() == Some(f.as_str()),
-            };
-            in_view
-                && game.as_ref().is_none_or(|g| &c.game == g)
-                && (query.is_empty()
-                    || c.title.to_lowercase().contains(query.as_str())
-                    || c.game.to_lowercase().contains(query.as_str()))
-        })
-        .collect();
-    if src == Source::Library {
-        match sort {
-            SortOrder::Newest => idx.sort_by(|&a, &b| {
-                (clips[b].made_at, clips[b].id).cmp(&(clips[a].made_at, clips[a].id))
-            }),
-            SortOrder::Oldest => idx.sort_by(|&a, &b| {
-                (clips[a].made_at, clips[a].id).cmp(&(clips[b].made_at, clips[b].id))
-            }),
-            SortOrder::Longest => idx.sort_by(|&a, &b| clips[b].secs.total_cmp(&clips[a].secs)),
-        }
+/// The one filter and order for clips: places in `clips` of those that fit.
+/// No `view` takes them from everywhere; `query` is in small letters; without
+/// `sort` they stay as they are.
+fn pick(clips: &[ClipRecord], view: Option<&LibraryView>, game: Option<&str>, query: &str, sort: Option<SortOrder>) -> Vec<usize> {
+    let fits = |c: &ClipRecord| {
+        let in_view = match view {
+            None | Some(LibraryView::Trash) => true,
+            // Clips filed in a folder live in that folder, not in the main list.
+            Some(LibraryView::All) => c.collection.is_none(),
+            Some(LibraryView::Favorites) => c.favorite,
+            Some(LibraryView::Folder(f)) => c.collection.as_deref() == Some(f.as_str()),
+        };
+        in_view
+            && game.is_none_or(|g| c.game == g)
+            && (query.is_empty() || c.title.to_lowercase().contains(query) || c.game.to_lowercase().contains(query))
+    };
+    let mut places: Vec<usize> = (0..clips.len()).filter(|&i| fits(&clips[i])).collect();
+    if let Some(sort) = sort {
+        places.sort_by(|&a, &b| sort.compare(&clips[a], &clips[b]));
     }
-    idx.into()
+    places
+}
+
+/// The clips of the page behind the viewer, in their order there. Other pages
+/// than the library have all of them, like Home.
+pub(in crate::ui) fn page_order(state: &mut RewarpUiState) -> Vec<i64> {
+    let library = state.browsing.page == crate::state::NavTab::AllClips && state.clean.view != LibraryView::Trash;
+    let places = if library { visible_clips(state) } else { recent_clips(state) };
+    places.iter().filter_map(|&i| state.snapshot.library.clips.get(i)).map(|c| c.id).collect()
 }
 
 /// Newest clips for Home, cached on the clip revision.
@@ -89,10 +93,7 @@ pub(in crate::ui) fn recent_clips(state: &mut RewarpUiState) -> Rc<[usize]> {
         return state.clean.home_cache.indices.clone();
     }
     // Home shows every clip, filed or not, newest first.
-    let clips = &state.snapshot.library.clips;
-    let mut idx: Vec<usize> = (0..clips.len()).collect();
-    idx.sort_by(|&a, &b| (clips[b].made_at, clips[b].id).cmp(&(clips[a].made_at, clips[a].id)));
-    let indices: Rc<[usize]> = idx.into();
+    let indices: Rc<[usize]> = pick(&state.snapshot.library.clips, None, None, "", Some(SortOrder::Newest)).into();
     state.clean.home_cache = ClipListCache { key: Some(key), indices: indices.clone() };
     indices
 }
@@ -130,5 +131,77 @@ pub(in crate::ui) fn view_key(view: &LibraryView) -> String {
         LibraryView::Favorites => "fav".into(),
         LibraryView::Trash => "trash".into(),
         LibraryView::Folder(f) => format!("folder:{f}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::NavTab;
+    use crate::ui::viewer::tests::clip;
+
+    fn library(clips: Vec<ClipRecord>) -> RewarpUiState {
+        let mut state = RewarpUiState::for_tests();
+        state.snapshot.library.clips = clips;
+        state.browsing.page = NavTab::AllClips;
+        state
+    }
+
+    #[test]
+    fn clips_have_a_fixed_order_for_equal_dates_and_lengths() {
+        let one = |id, made_at, secs| ClipRecord { made_at, secs, ..clip(id) };
+        let mut state = library(vec![one(1, 10, 5.0), one(3, 20, 5.0), one(2, 20, 9.0)]);
+        for (sort, ids) in [(SortOrder::Newest, [3, 2, 1]), (SortOrder::Oldest, [1, 2, 3]), (SortOrder::Longest, [2, 3, 1])] {
+            state.browsing.sort = sort;
+            assert_eq!(page_order(&mut state), ids);
+        }
+        // Home keeps to the newest.
+        state.browsing.page = NavTab::Home;
+        assert_eq!(page_order(&mut state), [3, 2, 1]);
+    }
+
+    #[test]
+    fn search_game_and_folder_narrow_the_list() {
+        let mut state = library(vec![
+            clip(1),
+            ClipRecord { game: "KÄSE Quest".into(), favorite: true, ..clip(2) },
+            ClipRecord { collection: Some("Best".into()), ..clip(3) },
+        ]);
+        assert_eq!(page_order(&mut state), [1, 2]);
+        state.browsing.search = "  käse ".into();
+        assert_eq!(page_order(&mut state), [2]);
+        state.browsing.search.clear();
+        state.clean.game_filter = Some("Valorant".into());
+        assert_eq!(page_order(&mut state), [1]);
+        state.clean.game_filter = None;
+        state.clean.view = LibraryView::Favorites;
+        assert_eq!(page_order(&mut state), [2]);
+        state.clean.view = LibraryView::Folder("Best".into());
+        assert_eq!(page_order(&mut state), [3]);
+        state.browsing.page = NavTab::Home;
+        assert_eq!(page_order(&mut state), [1, 2, 3]);
+    }
+
+    #[test]
+    fn marks_go_with_what_is_out_of_sight() {
+        let mut state = library(vec![clip(1), clip(2)]);
+        visible_clips(&mut state);
+        let mark = |state: &mut RewarpUiState| state.marked.ids = vec![1, 2];
+        mark(&mut state);
+        // Another order, or a new clip: they are all still there.
+        state.browsing.sort = SortOrder::Oldest;
+        state.clips_rev += 1;
+        visible_clips(&mut state);
+        assert_eq!(state.marked.ids.len(), 2);
+        state.browsing.search = "ace 1".into();
+        visible_clips(&mut state);
+        assert!(state.marked.ids.is_empty());
+        mark(&mut state);
+        state.clean.game_filter = Some("Valorant".into());
+        visible_clips(&mut state);
+        assert!(state.marked.ids.is_empty());
+        mark(&mut state);
+        state.navigate(NavTab::Home);
+        assert!(state.marked.ids.is_empty());
     }
 }

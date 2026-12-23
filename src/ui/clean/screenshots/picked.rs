@@ -67,7 +67,11 @@ impl Picked {
 
     /// Lets go of those that are not in the list any more.
     pub(super) fn only_from(&mut self, list: &[Shot]) {
-        self.paths.retain(|p| list.iter().any(|s| s.path == *p));
+        if self.paths.is_empty() {
+            return;
+        }
+        let there: std::collections::HashSet<&Path> = list.iter().map(|s| s.path.as_path()).collect();
+        self.paths.retain(|p| there.contains(p.as_path()));
     }
 
     pub(super) fn moved(&mut self, from: &Path, to: &Path) {

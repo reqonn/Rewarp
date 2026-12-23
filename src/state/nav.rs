@@ -47,9 +47,11 @@ impl RewarpUiState {
     }
 
     /// The hotkey field that waited for keys is gone with its page; the next
-    /// key typed anywhere would become the hotkey.
+    /// key typed anywhere would become the hotkey. Clips that were marked there
+    /// cannot be seen any more.
     fn enter(&mut self, page: NavTab) {
         self.browsing.page = page;
+        self.marked.clear();
         self.settings.rebind = None;
     }
 

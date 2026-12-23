@@ -99,6 +99,9 @@ pub struct GpuCapturePipeline {
     _manager: IMFDXGIDeviceManager,
     window: Option<isize>,
     native: bool,
+    upscale: bool,
+    /// The chosen resolution.
+    preset: (u32, u32),
     grid: TimeGrid,
     pub active_codec: VideoCodec,
     pub width: u32,
@@ -107,7 +110,7 @@ pub struct GpuCapturePipeline {
     pub hdr_active: bool,
     /// The recorder should open a new pipeline; it also resets this.
     pub reinit_pending: bool,
-    /// The size the new pipeline would have.
+    /// The size of the source for the new pipeline.
     pub reinit_dims: Option<(u32, u32)>,
 }
 
@@ -175,6 +178,8 @@ impl GpuCapturePipeline {
             _manager: manager,
             window: source.window,
             native,
+            upscale: source.upscale,
+            preset,
             grid: TimeGrid::new(fps),
             active_codec,
             width,
@@ -240,12 +245,11 @@ impl GpuCapturePipeline {
         new.flatten().or_else(|| self.stage.repeat())
     }
 
-    /// At "Native" the video follows the source, which needs a new pipeline.
+    /// The video follows the source where it has to, which needs a new pipeline.
     fn source_resized(&mut self, size: (u32, u32)) {
-        if self.native {
-            self.reinit_pending = size != (self.width, self.height);
-            self.reinit_dims = self.reinit_pending.then_some(size);
-        }
+        let wanted = video_size(self.native, self.upscale, self.preset, size);
+        self.reinit_pending = needs_new_video(self.native, (self.width, self.height), wanted);
+        self.reinit_dims = self.reinit_pending.then_some(size);
     }
 
     fn encode(&mut self, picture: Picture) {
@@ -650,8 +654,36 @@ fn area_video_size(native: bool, preset: (u32, u32), area: (u32, u32)) -> (u32, 
     (size(w), size(h))
 }
 
-/// `preset` made smaller, in its own shape, until the source is not enlarged.
+/// Wide sources (3:2, 16:10, 21:9) keep their shape. Narrower ones such as 4:3
+/// get that of the preset: many play them stretched over a 16:9 screen.
+fn keeps_shape(source: (u32, u32)) -> bool {
+    const NARROWEST: f64 = 1.49;
+    let shape = f64::from(source.0) / f64::from(source.1.max(1));
+    // 1366x768 and the like count as 16:9.
+    shape >= NARROWEST && !same_shape(source, (16, 9), 0.01)
+}
+
+fn same_shape(a: (u32, u32), b: (u32, u32), tolerance: f64) -> bool {
+    let shape = |(w, h): (u32, u32)| f64::from(w.max(1)) / f64::from(h.max(1));
+    (shape(a) / shape(b) - 1.0).abs() <= tolerance
+}
+
+/// Whether a video of the size `now` will not do for a source that wants
+/// `wanted`. Below "Native" only another shape counts, not another size.
+fn needs_new_video(native: bool, now: (u32, u32), wanted: (u32, u32)) -> bool {
+    if native { now != wanted } else { !same_shape(now, wanted, 0.02) }
+}
+
+/// The largest size within `preset` that does not enlarge the source.
 fn fit(preset: (u32, u32), source: (u32, u32)) -> (u32, u32) {
+    if source.1 > 0 && keeps_shape(source) {
+        let (w, h) = (f64::from(source.0), f64::from(source.1));
+        let scale = (f64::from(preset.0) / w).min(f64::from(preset.1) / h).min(1.0);
+        // Some encoders take nothing smaller than 146.
+        let size = |n: f64| (((n * scale).round() as u32) & !1).max(146);
+        return (size(w), size(h));
+    }
+    // From here on in the shape of the preset.
     if source.0 == 0 || source.1 == 0 || (preset.0 <= source.0 && preset.1 <= source.1) {
         return preset;
     }
@@ -742,10 +774,36 @@ mod tests {
         assert_eq!(fit(full_hd, (1600, 1200)), (1600, 900));
         assert_eq!(fit(full_hd, (0, 0)), full_hd);
         assert_eq!(fit(full_hd, (1, 1)), (2, 2));
-        assert_eq!(fit(full_hd, (3440, 720)), (1280, 720));
+        assert_eq!(fit((1280, 720), (1366, 768)), (1280, 720), "nearly 16:9");
         assert_eq!(video_size(true, false, full_hd, (1366, 768)), (1366, 768));
         assert_eq!(video_size(false, true, full_hd, (1366, 768)), full_hd);
+        assert_eq!(video_size(false, true, full_hd, (3440, 1440)), full_hd);
         assert_eq!(even((1367, 769)), (1366, 768));
+    }
+
+    #[test]
+    fn wide_sources_keep_their_shape() {
+        let full_hd = (1920, 1080);
+        assert_eq!(fit(full_hd, (2560, 1600)), (1728, 1080));
+        assert_eq!(fit(full_hd, (1280, 800)), (1280, 800), "never enlarged");
+        assert_eq!(fit(full_hd, (2160, 1440)), (1620, 1080));
+        assert_eq!(fit(full_hd, (3440, 1440)), (1920, 804));
+        assert_eq!(fit(full_hd, (3440, 720)), (1920, 402));
+        assert_eq!(fit(full_hd, (5120, 1440)), (1920, 540));
+        assert_eq!(fit((1280, 720), (3000, 240)), (1280, 146), "large enough for encoders");
+        // Narrow ones are stretched as before.
+        assert_eq!(fit(full_hd, (1440, 1080)), (1440, 810));
+        assert_eq!(fit(full_hd, (1280, 1024)), (1280, 720));
+    }
+
+    #[test]
+    fn a_new_shape_needs_a_new_video() {
+        let full_hd = (1920, 1080);
+        assert!(needs_new_video(false, (1280, 720), (1920, 804)));
+        assert!(!needs_new_video(false, full_hd, (1280, 720)), "only smaller");
+        assert!(!needs_new_video(false, (1920, 804), (1720, 720)));
+        assert!(needs_new_video(true, full_hd, (1280, 720)));
+        assert!(!needs_new_video(true, full_hd, full_hd));
     }
 
     #[test]

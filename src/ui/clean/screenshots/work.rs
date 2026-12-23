@@ -80,8 +80,10 @@ fn run(job: Job) -> Done {
         }
         Job::Copy(path) => Done::Say(if copy(&path) { "Copied" } else { "Couldn't copy the screenshot" }),
         Job::Favorite(path, on) => {
-            names::set_favorite(&path, on);
-            Done::Nothing
+            match names::set_favorite(&path, on) {
+                Ok(()) => Done::Nothing,
+                Err(_) => Done::Say("Couldn't save the favorite"),
+            }
         }
         Job::Name(path, name, game) => match names::rename(&path, &name, &game) {
             Ok(new) => Done::Moved(path, new),
@@ -111,7 +113,7 @@ fn run(job: Job) -> Done {
 /// Newest first.
 pub(super) fn shots_in(folder: &Path) -> Vec<Shot> {
     let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
-    let known = names::Notes::load();
+    let known = names::Notes::load().unwrap_or_default();
     let shot = |path: PathBuf, meta: std::fs::Metadata| {
         let (name, game) = names::read(&path, &known);
         let size = image::image_dimensions(&path).unwrap_or_default();

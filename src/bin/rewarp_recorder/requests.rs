@@ -140,14 +140,17 @@ fn answer(request: Request, core: &Core, stop: &AtomicBool) -> Answer {
             say(&mut c, "Clip restored")
         }
         Request::Clip { id, change: ClipChange::DeleteForever } => {
-            with_library(core, |library| library.delete_forever(id))?;
+            let root = PathBuf::from(&hold(core).config.library.folder);
+            with_library(core, |library| library.delete_forever(id, &root))?;
             let mut c = hold(core);
             c.forget_undo(|deleted| deleted == id);
             c.clips_dirty = true;
             say(&mut c, "Deleted permanently")
         }
+        Request::Clips { ids, change } => clips::change_many(core, &ids, &change),
         Request::EmptyTrash => {
-            let result = with_library(core, |library| library.empty_trash());
+            let root = PathBuf::from(&hold(core).config.library.folder);
+            let result = with_library(core, |library| library.empty_trash(&root));
             let mut c = hold(core);
             // Some may be gone even if it failed.
             c.clips_dirty = true;
@@ -279,6 +282,29 @@ mod tests {
     }
 
     #[test]
+    fn many_clips_are_changed_with_one_answer() {
+        let core = TestCore::new();
+        let ids: Vec<i64> = ["a", "b", "c"].iter().map(|name| core.add_clip(name, 1)).collect();
+        let two = ids[..2].to_vec();
+        let all = |ids: &[i64], change| ask(&core, Request::Clips { ids: ids.to_vec(), change });
+
+        let starred = all(&two, ClipChange::Star).state.unwrap();
+        assert_eq!(starred.library.clips.iter().filter(|c| c.favorite).count(), 2);
+        assert!(two.iter().all(|id| core.hold().pending_tags.contains(id)));
+        let filed = all(&two, ClipChange::Folder(Some("Best".into()))).state.unwrap();
+        assert_eq!(filed.library.clips.iter().filter(|c| c.collection.as_deref() == Some("Best")).count(), 2);
+
+        let deleted = all(&two, ClipChange::ToTrash).state.unwrap();
+        assert_eq!((deleted.library.clips.len(), deleted.library.trash.len(), deleted.library.undo), (1, 2, None));
+        let restored = all(&two, ClipChange::OutOfTrash).state.unwrap();
+        assert_eq!((restored.library.clips.len(), restored.library.trash.len()), (3, 0));
+
+        // One of them is gone: the other is changed all the same.
+        assert!(!all(&[99, ids[2]], ClipChange::Star).ok);
+        assert_eq!(core.hold().snapshot().library.clips.iter().filter(|c| c.favorite).count(), 3);
+    }
+
+    #[test]
     fn a_clip_can_be_deleted_and_restored() {
         let core = TestCore::new();
         let id = core.add_clip("a", 1);
@@ -311,6 +337,18 @@ mod tests {
     #[test]
     fn the_settings_of_the_user_are_left_alone() {
         assert!(AppConfig::app_data_dir().starts_with(std::env::temp_dir()));
+    }
+
+    #[test]
+    fn a_change_after_new_settings_is_what_gets_saved() {
+        let core = TestCore::new();
+        let mut config = core.hold().config.clone();
+        (config.video.quality, config.replay.on) = (27, true);
+        assert!(ask(&core, Request::Settings(config)).ok);
+        core.hold().set_replay(false);
+        core.wait_for_saves();
+        let saved = core.saved_settings();
+        assert_eq!((saved.video.quality, saved.replay.on), (27, false));
     }
 
     #[test]

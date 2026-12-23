@@ -16,11 +16,14 @@ use std::time::Duration;
 
 pub const TITLE: &str = "Rewarp";
 /// Another one than the app's, which is looked for by its title.
-const PHOTO_TITLE: &str = "Rewarp Photo";
+pub const PHOTO_TITLE: &str = "Rewarp Photo";
 const PHOTO_SIZE: [f32; 2] = [1320.0, 840.0];
 
 /// Left behind when the program ended badly in fullscreen.
 const FULLSCREEN_MARKER: &str = ".fullscreen_active";
+
+/// How long closing waits for the recorder to take the last changes.
+const LAST_CHANGES: Duration = Duration::from_secs(8);
 
 /// Windows may still adjust the window while it appears, so its place is
 /// checked during this many frames.
@@ -281,6 +284,7 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        rewarp::limits::follow(&self.state.snapshot.config.limits);
         dev::frame_mark(ctx, frame);
         if let Some(mark) = FRAME_MARKS.get(self.frame as usize) {
             dev::boot_mark(mark);
@@ -303,6 +307,7 @@ impl eframe::App for App {
             return;
         }
         ui::editor::keep_draft(&self.state);
+        self.state.finish_sending(LAST_CHANGES);
         let mut config = self.config_to_save();
         // The window may have moved since the last frame.
         let now = if self.is_normal { window_place::current() } else { None };

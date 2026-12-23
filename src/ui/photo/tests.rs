@@ -164,6 +164,23 @@ fn unsaved_changes_are_not_lost_by_accident() {
 }
 
 #[test]
+fn nothing_is_drawn_that_would_not_be_saved() {
+    let mut run = Run::new((1600, 900));
+    run.drag([0.2, 0.2], [0.4, 0.4]);
+    run.editor().saving = true;
+    let before = run.editor().h.now().clone();
+    run.drag([0.5, 0.5], [0.7, 0.7]);
+    run.key(Key::Z, Modifiers::COMMAND);
+    run.key(Key::Escape, Modifiers::NONE);
+    assert!(run.editor().h.now() == &before && !run.editor().ask);
+    // It did not work: one can go on.
+    run.editor().saving = false;
+    run.frame(vec![]);
+    run.drag([0.5, 0.5], [0.7, 0.7]);
+    assert_eq!(run.editor().h.now().marks.len(), 2);
+}
+
+#[test]
 fn sliders_and_thickness_agree() {
     for kind in [Kind::Pen, Kind::Marker, Kind::Text, Kind::Blur] {
         for level in [0.0, 0.3, 1.0] {

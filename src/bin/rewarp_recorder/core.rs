@@ -1,6 +1,7 @@
 //! The recorder's shared state. Work under its lock must be short: anything
 //! that touches big files, windows or devices happens outside.
 
+mod settings_file;
 mod snapshot;
 mod startup;
 
@@ -26,6 +27,7 @@ use super::hardware::{effective_config, replay_budget};
 use super::lifecycle::Background;
 use super::recording::{left_folder, unfinished};
 use super::saving::KEEP_FOOTAGE_SECS;
+use settings_file::SettingsFile;
 
 pub(super) type Core = Arc<Mutex<DaemonCore>>;
 
@@ -105,6 +107,7 @@ pub(super) struct Bookmark {
 pub(super) struct DaemonCore {
     /// Where the settings are saved.
     data_dir: PathBuf,
+    settings_file: Arc<SettingsFile>,
     pub(super) config: AppConfig,
     pub(super) hardware: HardwareInfo,
 
@@ -192,6 +195,7 @@ impl DaemonCore {
             recording_active: recording_active.clone(),
         };
         Self {
+            settings_file: SettingsFile::new(data_dir.clone()),
             data_dir,
             config,
             hardware,
@@ -250,10 +254,10 @@ impl DaemonCore {
         self.events.truncate(MAX_EVENTS);
     }
 
+    /// Writes the settings as they are now, in the background. Everything that
+    /// saves them goes through here, which keeps the order.
     pub(super) fn save_settings(&mut self) {
-        if let Err(e) = self.config.save_to_dir(&self.data_dir) {
-            self.push_event(format!("Settings failed to save: {e}"));
-        }
+        self.settings_file.save(self.config.clone(), &self.background);
     }
 
     /// Uses another clips folder from now on. Settings are not saved yet.
@@ -294,6 +298,10 @@ impl DaemonCore {
     pub(super) fn has_recent_footage(&self) -> bool {
         let newest = hold(&self.packet_sink).ring_buffer.video_end_100ns();
         newest.is_some_and(|t| qpc_now_100ns() - t <= KEEP_FOOTAGE_SECS * TICKS_PER_SEC)
+    }
+
+    pub(super) fn data_dir(&self) -> &Path {
+        &self.data_dir
     }
 
     pub(super) fn track_game(&mut self, game: &DetectedGame) {
@@ -365,6 +373,23 @@ impl DaemonCore {
         if let Some(before) = self.before_area.take() {
             self.manual_source = before;
         }
+    }
+
+    /// The game is over: back to the desktop, after the area if one is recorded.
+    pub(super) fn return_to_desktop(&mut self) {
+        let source = self.before_area.as_mut().unwrap_or(&mut self.manual_source);
+        source.get_or_insert_with(|| DESKTOP.to_owned());
+    }
+
+    /// A game takes the place of the desktop, after the area if one is
+    /// recorded. False if the desktop was not chosen or has to stay.
+    pub(super) fn leave_desktop(&mut self) -> bool {
+        let source = match &mut self.before_area {
+            Some(before) => before,
+            None if self.desktop_for_recording => return false,
+            None => &mut self.manual_source,
+        };
+        source.take_if(|name| name.as_str() == DESKTOP).is_some()
     }
 
     pub(super) fn is_recording(&self) -> bool {
@@ -486,6 +511,29 @@ mod tests {
         c.manual_source = Some(DESKTOP.into());
         c.end_area();
         assert!(c.records_desktop());
+    }
+
+    #[test]
+    fn the_newest_settings_are_written_without_the_lock() {
+        let core = TestCore::new();
+        let mut c = core.hold();
+        for quality in 20..=30 {
+            c.config.video.quality = quality;
+            c.save_settings();
+        }
+        // Still held here.
+        assert!(c.background.wait_idle(std::time::Duration::from_secs(20)));
+        assert_eq!(c.settings_file.take_error(), None);
+        assert_eq!(core.saved_settings().video.quality, 30);
+    }
+
+    #[test]
+    fn settings_that_cannot_be_written_are_told() {
+        let core = TestCore::new();
+        std::fs::write(&core.hold().data_dir, "a file is in the way").unwrap();
+        core.hold().save_settings();
+        core.wait_for_saves();
+        assert!(core.events()[0].starts_with("Settings failed to save: "));
     }
 
     #[test]

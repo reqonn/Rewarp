@@ -10,7 +10,7 @@ use image::RgbaImage;
 
 use super::canvas::{cut, cut_memory, Canvas, Drawn};
 use super::mix::Mixer;
-use super::model::{Media, Part, Placed, Project};
+use super::model::{Look, Media, Part, Placed, Project};
 use crate::config::VideoCodec;
 use crate::transcoder::source::{self, Frame, Info, Picker, Pixels, Source};
 use crate::video_out::{attempts, cpu, Backend, Gpu, MediaFoundation, Rate, Settings, VideoOut};
@@ -354,7 +354,7 @@ impl Feed {
     fn open(p: &Part, m: &Media, info: Option<&Info>, gpu: Option<&Gpu>, from: f64) -> Result<Self, String> {
         let path = Path::new(&m.path);
         let kind = if m.still {
-            let (d, w, h, clear) = still(path)?;
+            let (d, w, h, clear) = still(path, &p.look)?;
             Kind::Still(d, w, h, clear)
         } else {
             let mut src = Source::open(path, info.ok_or("a clip is missing")?, gpu, from)?;
@@ -385,15 +385,20 @@ impl Feed {
     }
 }
 
-/// A picture file as NV12 on black, at most 4096 wide or high.
+/// A picture file as NV12 on black, at most 4096 wide or high. One that can be
+/// seen through is in its colours already: the black behind it has none.
 #[allow(clippy::type_complexity)]
-fn still(path: &Path) -> Result<(Vec<u8>, u32, u32, Option<Arc<RgbaImage>>), String> {
+fn still(path: &Path, look: &Look) -> Result<(Vec<u8>, u32, u32, Option<Arc<RgbaImage>>), String> {
     let img = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).map_err(|e| format!("picture: {e}"))?;
     let img = img.decode().map_err(|e| format!("picture: {e}"))?;
     let img = if img.width().max(img.height()) > 4096 { img.thumbnail(4096, 4096) } else { img };
     let (w, h) = ((img.width() & !1).max(2), (img.height() & !1).max(2));
-    let img = img.into_rgba8();
-    let clear = img.pixels().any(|p| p.0[3] < 255).then(|| Arc::new(img.clone()));
+    let mut img = img.into_rgba8();
+    let clear = img.pixels().any(|p| p.0[3] < 255);
+    if clear {
+        super::look::on_rgba(&mut img, look);
+    }
+    let clear = clear.then(|| Arc::new(img.clone()));
     let mut bgra = image::imageops::resize(&img, w, h, image::imageops::FilterType::Triangle).into_raw();
     for p in bgra.as_chunks_mut::<4>().0 {
         let a = u16::from(p[3]);

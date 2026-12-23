@@ -71,16 +71,19 @@ impl Editor {
 
     /// All as one step for undo.
     pub(super) fn delete_several(&mut self) {
-        for id in self.all_picked() {
-            self.delete_one(id);
-        }
-        self.sel = None;
+        let (ids, head) = (self.all_picked(), self.preview.pos());
+        let head = self.h.edit("delete", |p| p.delete_all(&ids, head));
         self.h.settle();
+        self.sel = None;
+        if let Some(head) = head {
+            self.sync(false);
+            self.preview.seek(head);
+        }
     }
 
     pub(super) fn duplicate_several(&mut self) {
         let ids = self.all_picked();
-        let new = ids.into_iter().filter_map(|id| self.h.edit("duplicate", |p| p.duplicate(id))).collect();
+        let new = self.h.edit("duplicate", |p| ids.into_iter().filter_map(|id| p.duplicate(id)).collect());
         self.h.settle();
         self.pick_these(new);
     }
