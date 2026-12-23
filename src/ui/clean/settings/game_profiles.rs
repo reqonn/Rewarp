@@ -61,7 +61,7 @@ fn add_game(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             if known || !rewarp::local_game_icons::is_fetchable_game(&g) {
                 continue;
             }
-            if kit::app_option(ui, 18.0, &g, "", false, |ui, r| paint_game_badge(ui, state, r, &g, color::TEXT_DIM)) {
+            if kit::app_option(ui, 18.0, &g, "", false, false, |ui, r| paint_game_badge(ui, state, r, &g, color::TEXT_DIM)) {
                 picked = Some(g.clone());
             }
             seen.push(g);

@@ -1,6 +1,6 @@
 //! The parts of the window's state, one for each thing on screen.
 
-use crate::ui::clean::settings::{GameList, OpenApps};
+use crate::ui::clean::settings::{OpenApps, TypedGame};
 use rewarp::config::Hotkey;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32};
@@ -164,9 +164,8 @@ pub struct SettingsPage {
     pub search: String,
     /// The hotkey that waits for keys.
     pub rebind: Option<Hotkey>,
-    /// The list of games a name is typed for, and that name.
-    pub typing_in: Option<GameList>,
-    pub typed_game: String,
+    /// The name of a game that is being typed.
+    pub typing: Option<TypedGame>,
     pub open_apps: OpenApps,
     /// The game whose own settings are open, and what is searched for there.
     pub open_profile: Option<String>,
@@ -183,8 +182,7 @@ impl Default for SettingsPage {
             tab: 0,
             search: String::new(),
             rebind: None,
-            typing_in: None,
-            typed_game: String::new(),
+            typing: None,
             open_apps: OpenApps::default(),
             open_profile: None,
             find_profile: String::new(),

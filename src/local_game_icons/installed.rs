@@ -27,7 +27,7 @@ use windows::Win32::System::Registry::{
 };
 
 use super::{extract_file_icon, normalize_game_name};
-use crate::win_ffi::reg_string;
+use crate::win_ffi::{reg_number, reg_string};
 
 /// How long the parsed registry list is reused.
 const INDEX_TTL: Duration = Duration::from_secs(5 * 60);
@@ -67,9 +67,17 @@ const NON_GAME_SUFFIXES: &[&str] = &[
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Program {
+    name: String,
+    /// A part of something else, which Windows does not list.
+    hidden: bool,
     name_norm: String,
     display_icon: Option<String>,
     install_location: Option<PathBuf>,
+}
+
+/// The names of all programs Windows lists.
+pub(super) fn names() -> Vec<String> {
+    cached_programs().iter().filter(|p| !p.hidden).map(|p| p.name.clone()).collect()
 }
 
 /// The icon of an installed program whose name matches `game_name`.
@@ -301,6 +309,8 @@ fn read_programs() -> Vec<Program> {
                 .filter(|s| !s.is_empty())
                 .map(PathBuf::from);
             let program = Program {
+                name,
+                hidden: reg_number(hive, &key, "SystemComponent") == Some(1),
                 name_norm,
                 display_icon: reg_string(hive, &key, "DisplayIcon"),
                 install_location,
@@ -355,6 +365,8 @@ mod tests {
 
     fn program(name: &str, icon: Option<&str>, dir: Option<&Path>) -> Program {
         Program {
+            name: name.to_owned(),
+            hidden: false,
             name_norm: normalize_game_name(name),
             display_icon: icon.map(str::to_owned),
             install_location: dir.map(Path::to_path_buf),
