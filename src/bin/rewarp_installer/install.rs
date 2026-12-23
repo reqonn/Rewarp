@@ -21,7 +21,7 @@ use rewarp::game_detector::{end_programs, is_program_running as running, running
 use rewarp::ipc::{send_request, send_request_to_old, Request, RECORDER_EXE};
 use rewarp::old_name;
 use rewarp::win_ffi::{
-    is_elevated, is_hwnd_process_exe, keep_from_starting, reg_delete_key, reg_delete_value, reg_set_number, reg_set_string,
+    can_be_admin, is_elevated, is_hwnd_process_exe, keep_from_starting, reg_delete_key, reg_delete_value, reg_set_number, reg_set_string,
     reg_string, set_start_with_windows, start_as_admin, start_as_user, start_task_for, to_wide_null, STARTUP_NAME,
 };
 
@@ -92,14 +92,12 @@ fn installed() -> Option<Target> {
     [asked_for(), beside_us, registered, Some(usual_dir()), old_name::registered_dir()].into_iter().flatten().map(|d| Target::at(&d)).find(Target::exists)
 }
 
-/// The Rewarp that is installed, or the usual place for it. One that was removed
-/// with "keep settings" starts with Windows if it did before.
+/// The Rewarp that is installed, or the usual place for it. It starts with
+/// Windows if it did before, also after it was removed with "keep settings".
 pub fn find_target() -> Target {
-    installed().unwrap_or_else(|| {
-        let new = Target::at(&usual_dir());
-        let kept = settings_in(&data_dir(&new));
-        Target { start_with_windows: kept.is_none_or(|cfg| cfg.app.start_with_windows), ..new }
-    })
+    let target = installed().unwrap_or_else(|| Target::at(&usual_dir()));
+    let kept = settings_in(&data_dir(&target));
+    Target { start_with_windows: kept.is_none_or(|cfg| cfg.app.start_with_windows), ..target }
 }
 
 fn settings_in(data: &Path) -> Option<AppConfig> {
@@ -116,9 +114,10 @@ fn needs_admin(dir: &Path) -> bool {
 
 /// For a Rewarp in such a folder this program starts once more, as
 /// administrator, and does the same there. False if that is not needed, or the
-/// answer to Windows was no.
+/// answer to Windows was no. Never as somebody else: Setup would then see the
+/// settings and shortcuts of that account.
 pub fn goes_on_as_admin() -> bool {
-    if !installed().is_some_and(|target| needs_admin(Path::new(&target.dir))) {
+    if !can_be_admin() || !installed().is_some_and(|target| needs_admin(Path::new(&target.dir))) {
         return false;
     }
     let args: Vec<String> = std::env::args().skip(1).map(|arg| format!("\"{arg}\"")).collect();
