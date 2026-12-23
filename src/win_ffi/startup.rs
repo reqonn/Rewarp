@@ -3,24 +3,14 @@
 //! not ask the user anything.
 
 use std::path::Path;
-use std::process::Command;
 
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 
-use super::{reg_delete_value, reg_set_string, system_exe};
+use super::{reg_delete_value, reg_set_string, tasks};
 
 const LEGACY_RUN_REG_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const LEGACY_RUN_REG_VAL: &str = "RewarpCaptureDaemon";
 pub const STARTUP_TASK_NAME: &str = "RewarpCaptureDaemon";
-
-fn hidden(program: &str, args: &[&str]) -> Option<std::process::Output> {
-    use std::os::windows::process::CommandExt;
-    Command::new(system_exe(program)).args(args).creation_flags(0x0800_0000).output().ok()
-}
-
-fn run_hidden(program: &str, args: &[&str]) -> bool {
-    hidden(program, args).is_some_and(|o| o.status.success())
-}
 
 fn delete_legacy_run_value() {
     reg_delete_value(HKEY_CURRENT_USER, LEGACY_RUN_REG_KEY, LEGACY_RUN_REG_VAL);
@@ -28,28 +18,14 @@ fn delete_legacy_run_value() {
 
 /// Removes a task, if it starts this file.
 pub fn remove_task_of(name: &str, exe: &Path) {
-    if task_named(name).is_some_and(|xml| starts(&xml, exe)) {
-        run_hidden("schtasks.exe", &["/delete", "/tn", name, "/f"]);
+    if tasks::xml_of(name).is_some_and(|xml| starts(&xml, exe)) {
+        let _ = tasks::delete(name);
     }
 }
 
 /// The task as Windows has it, or `None` when there is none.
 fn current_task() -> Option<String> {
-    task_named(STARTUP_TASK_NAME)
-}
-
-fn task_named(name: &str) -> Option<String> {
-    let out = hidden("schtasks.exe", &["/query", "/tn", name, "/xml"])?;
-    if !out.status.success() {
-        return None;
-    }
-    // Says UTF-16 but comes in the console's code page.
-    let b = out.stdout;
-    Some(if b.get(1) == Some(&0) {
-        String::from_utf16_lossy(&b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>())
-    } else {
-        String::from_utf8_lossy(&b).into_owned()
-    })
+    tasks::xml_of(STARTUP_TASK_NAME)
 }
 
 fn tag<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
@@ -162,13 +138,7 @@ fn session_user() -> Option<String> {
 
 fn create_task(exe: &Path) -> bool {
     let Some(user) = session_user() else { return false };
-    let file = std::env::temp_dir().join(format!("rewarp_startup_{}.xml", std::process::id()));
-    let mut bytes = vec![0xFF, 0xFE];
-    task_xml(exe, &user).encode_utf16().for_each(|c| bytes.extend_from_slice(&c.to_le_bytes()));
-    let ok = std::fs::write(&file, bytes).is_ok()
-        && run_hidden("schtasks.exe", &["/create", "/tn", STARTUP_TASK_NAME, "/xml", &file.to_string_lossy(), "/f"]);
-    let _ = std::fs::remove_file(&file);
-    ok
+    tasks::create(STARTUP_TASK_NAME, &task_xml(exe, &user)).is_ok()
 }
 
 /// Starts the daemon through its scheduled task (it runs with the highest
@@ -179,7 +149,7 @@ pub fn run_startup_task(daemon_exe: &Path) -> bool {
 }
 
 pub fn start_task_for(name: &str, exe: &Path) -> bool {
-    task_named(name).is_some_and(|xml| starts(&xml, exe)) && run_hidden("schtasks.exe", &["/run", "/tn", name])
+    tasks::xml_of(name).is_some_and(|xml| starts(&xml, exe)) && tasks::run(name).is_ok()
 }
 
 pub fn is_start_with_windows_enabled() -> bool {
@@ -203,7 +173,7 @@ pub fn set_start_with_windows(enabled: bool, daemon_exe: &Path) -> Result<(), St
     }
     let task = current_task();
     if !enabled {
-        let gone = task.is_none() || run_hidden("schtasks.exe", &["/delete", "/tn", STARTUP_TASK_NAME, "/f"]);
+        let gone = task.is_none() || tasks::delete(STARTUP_TASK_NAME).is_ok();
         delete_legacy_run_value();
         return if gone { Ok(()) } else { Err("Couldn't turn off starting with Windows".to_owned()) };
     }
