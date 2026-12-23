@@ -28,8 +28,8 @@ pub use keys::*;
 pub use monitors::*;
 pub use registry::*;
 pub use startup::{
-    is_start_with_windows_enabled, remove_task_of, run_startup_task, set_start_with_windows,
-    start_task_for, STARTUP_TASK_NAME,
+    is_elevated, is_start_with_windows_enabled, keep_from_starting, keep_start_with_windows, leave_admin_task,
+    remove_task_of, set_start_with_windows, start_as_admin, start_as_user, start_task_for, switched_in_windows, STARTUP_NAME,
 };
 pub use timer::*;
 pub use window::*;

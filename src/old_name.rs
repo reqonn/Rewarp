@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 
-use crate::win_ffi::{reg_string, start_task_for, STARTUP_TASK_NAME};
+use crate::win_ffi::reg_string;
 
 pub const NAME: &str = "Rewind";
 pub const APP_EXE: &str = "rewind.exe";
@@ -73,8 +73,9 @@ fn rename_patiently(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// The update leaves the new recorder under its old name too: the old task in
-/// Windows starts that one, with admin rights and without a question. All it
-/// does then is hand the task over to the new name. True when this was it.
+/// Windows starts that one as administrator, and nobody else may remove the
+/// task. All it does then is that, and start the new name as a normal program.
+/// True when this was it.
 pub fn hand_over(elevated: bool) -> bool {
     let Ok(me) = std::env::current_exe() else { return false };
     if !me.file_name().is_some_and(|n| n.eq_ignore_ascii_case(RECORDER_EXE)) {
@@ -90,7 +91,7 @@ pub fn hand_over(elevated: bool) -> bool {
             Err(e) => crate::log::warn("startup", &e),
         }
     }
-    if !start_task_for(STARTUP_TASK_NAME, &new) {
+    if !(elevated && crate::win_ffi::start_as_user(&new)) {
         if let Err(e) = std::process::Command::new(&new).current_dir(&dir).spawn() {
             crate::log::error("startup", &format!("the recorder could not be started: {e}"));
         }

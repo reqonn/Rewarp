@@ -494,12 +494,25 @@ fn launch(path: &Path, checked: File) -> Result<(), String> {
     let failed = |why: std::io::Error| format!("Failed to launch installer: {why}");
     let program = std::env::current_exe().map_err(failed)?;
     let folder = program.parent().unwrap_or(Path::new(""));
-    Command::new(path)
-        .args([OsStr::new("--dir"), folder.as_os_str()])
-        .spawn()
-        .map_err(failed)?;
+    if !needs_admin(folder) {
+        Command::new(path)
+            .args([OsStr::new("--dir"), folder.as_os_str()])
+            .spawn()
+            .map_err(failed)?;
+    } else if !win_ffi::start_as_admin(path, &format!("--dir \"{}\"", folder.display())) {
+        return Err("the folder of Rewarp needs admin rights".to_owned());
+    }
     drop(checked);
     Ok(())
+}
+
+/// Whether only an administrator may change files in the folder, as under
+/// Program Files.
+fn needs_admin(folder: &Path) -> bool {
+    const DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    let probe = folder.join(format!("rewarp-{}.tmp", std::process::id()));
+    let made = OpenOptions::new().write(true).create_new(true).custom_flags(DELETE_ON_CLOSE).open(probe);
+    made.is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
 }
 
 #[cfg(test)]

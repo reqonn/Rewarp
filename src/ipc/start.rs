@@ -47,17 +47,8 @@ pub fn ensure_daemon_running() {
         wait_until(Duration::from_secs(15), || about().is_some());
         return;
     }
-    // The scheduled task starts it with admin rights and no question; started
-    // directly, it has to ask for them.
-    let by_task = crate::win_ffi::run_startup_task(&recorder);
-    if !by_task {
-        start(&recorder);
-    }
-    if !wait_until(Duration::from_secs(6), || about().is_some()) && by_task && !is_recorder_running() {
-        // Accepted, but nothing happened (on battery, for one).
-        start(&recorder);
-        wait_until(Duration::from_secs(9), || about().is_some());
-    }
+    start(&recorder);
+    wait_until(Duration::from_secs(15), || about().is_some());
 }
 
 fn start(recorder: &Path) {

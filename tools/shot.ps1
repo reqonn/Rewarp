@@ -1,7 +1,7 @@
 # Opens the debug build on a given screen, captures it, and closes it again.
 # The window is placed off-screen and never takes focus, so this is safe to
 # run while someone is using the PC. Needs the dev daemon running (it is
-# started automatically the first time, which asks for admin rights).
+# started automatically the first time).
 #
 #   powershell -ExecutionPolicy Bypass -File tools/shot.ps1 -Out home.png
 #   powershell -ExecutionPolicy Bypass -File tools/shot.ps1 -Out s.png -Tab settings -Settings storage

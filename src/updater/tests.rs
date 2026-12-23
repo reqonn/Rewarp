@@ -230,3 +230,13 @@ fn only_downloaded_installers_are_removed() {
     assert!(!dir.0.join(&name).exists());
     assert!(dir.0.join("notes.txt").exists() && dir.0.join("Rewarp-Setup-folder").exists());
 }
+
+#[test]
+fn admin_rights_are_only_asked_for_where_they_are_needed() {
+    let dir = TempFolder::new("rights");
+    assert!(!needs_admin(&dir.0));
+    assert!(!needs_admin(&dir.0.join("missing")), "another problem");
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0, "nothing stays there");
+    let programs = std::env::var_os("ProgramFiles").unwrap();
+    assert_eq!(needs_admin(Path::new(&programs)), !win_ffi::is_elevated());
+}
