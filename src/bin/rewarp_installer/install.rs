@@ -17,7 +17,7 @@ use windows::Win32::UI::Shell::{IShellLinkW, ShellExecuteW, ShellLink};
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, SW_SHOWNORMAL, WM_CLOSE};
 
 use rewarp::config::AppConfig;
-use rewarp::game_detector::{end_programs, is_program_running as running};
+use rewarp::game_detector::{end_programs, is_program_running as running, running_ids};
 use rewarp::ipc::{send_request, send_request_to_old, Request, RECORDER_EXE};
 use rewarp::old_name;
 use rewarp::win_ffi::{
@@ -585,13 +585,13 @@ fn register(dir: &Path, icon: &Path) {
 /// Asks the recorder and the window to close, so nothing being saved is lost.
 /// Refused while a recording runs.
 fn close_rewarp() -> Result<(), String> {
-    close("Rewarp", "rewarp.exe", send_request, || running(RECORDER_EXE))
+    close("Rewarp", "rewarp.exe", send_request, || running_ids(&[RECORDER_EXE]))
 }
 
 /// The same for our Rewind, and makes sure of it: its files get other names,
 /// so nothing else would notice that it still runs.
 fn close_old() -> Result<(), String> {
-    let runs = || running(old_name::RECORDER_EXE) || running(old_name::FIRST_RECORDER_EXE);
+    let runs = || running_ids(&[old_name::RECORDER_EXE, old_name::FIRST_RECORDER_EXE]);
     close(old_name::NAME, old_name::APP_EXE, send_request_to_old, runs)?;
     kill(&[old_name::APP_EXE, old_name::RECORDER_EXE, old_name::FIRST_RECORDER_EXE]);
     Ok(())
@@ -603,40 +603,50 @@ const PHOTO: &str = "The screenshot editor is open. Close it first, then try aga
 
 type Ask = fn(&Request) -> Result<rewarp::ipc::Reply, String>;
 
-fn close(title: &str, app_exe: &str, ask: Ask, runs: fn() -> bool) -> Result<(), String> {
-    end_recorder(ask, runs, Duration::from_millis(100))?;
+fn close(title: &str, app_exe: &str, ask: Ask, runs: fn() -> Vec<u32>) -> Result<(), String> {
     let title = to_wide_null(title);
-    // SAFETY: plain calls; the window is only asked to close.
-    unsafe {
-        if let Ok(window) = FindWindowW(None, PCWSTR(title.as_ptr())) {
-            if is_hwnd_process_exe(window, app_exe) {
-                let _ = PostMessageW(window, WM_CLOSE, WPARAM(0), LPARAM(0));
+    let close_window = || {
+        // SAFETY: plain calls; the window is only asked to close.
+        unsafe {
+            if let Ok(window) = FindWindowW(None, PCWSTR(title.as_ptr())) {
+                if is_hwnd_process_exe(window, app_exe) {
+                    let _ = PostMessageW(window, WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
             }
         }
-    }
+    };
+    end_recorder(ask, runs, &close_window, Duration::from_millis(100))?;
     sleep(Duration::from_millis(450));
     Ok(())
 }
 
-/// Up to 2.1.2 the graphics driver could crash the recorder while it closed,
-/// and a crashed recorder starts again. Without a second look the new one would
-/// be in the way of the setup. It does not come back twice.
-fn end_recorder(ask: Ask, runs: fn() -> bool, step: Duration) -> Result<(), String> {
+/// Closes the recorder and the window. An open window starts a recorder that is
+/// gone anew, at once, so it goes as soon as the recorder agreed to close. Up to
+/// 2.1.2 the graphics driver could also crash the recorder while it closed, and
+/// a crashed one starts again. So there is a second look, or the new one would
+/// be in the way of the setup.
+///
+/// `runs`: the ids of the recorders that run.
+fn end_recorder(ask: Ask, runs: fn() -> Vec<u32>, close_window: &dyn Fn(), step: Duration) -> Result<(), String> {
     /// It saves what it is working on first, for 2 minutes at most.
     const SAVES_FOR: usize = 1300;
     const ROUNDS: usize = 3;
     /// Until one that crashed answers again.
     const COMES_BACK: u32 = 25;
     for _ in 0..ROUNDS {
+        let asked = runs();
         match ask(&Request::Quit) {
             Ok(answer) if !answer.ok => return Err(RECORDING.to_owned()),
-            Ok(_) => {}
+            Ok(_) => close_window(),
             // Not running.
-            Err(_) => return Ok(()),
+            Err(_) => {
+                close_window();
+                return Ok(());
+            }
         }
-        // It stops answering long before it is done.
+        // It stops answering long before it is done. Another one saves nothing.
         for _ in 0..SAVES_FOR {
-            if !runs() {
+            if !runs().iter().any(|id| asked.contains(id)) {
                 break;
             }
             sleep(step);
@@ -744,7 +754,7 @@ mod tests {
             }
             Ok(rewarp::ipc::Reply::ok("here"))
         }
-        assert!(end_recorder(ask, || false, Duration::ZERO).is_ok());
+        assert!(end_recorder(ask, Vec::new, &|| (), Duration::ZERO).is_ok());
         assert_eq!(ASKED_TO_CLOSE.load(SeqCst), 2);
         assert!(GONE_FOR.load(SeqCst) > 0);
     }
@@ -760,8 +770,8 @@ mod tests {
                 _ => Err("not there".to_owned()),
             }
         }
-        let saves = || SAVES_FOR.fetch_sub(1, SeqCst) > 1;
-        assert!(end_recorder(ask, saves, Duration::ZERO).is_ok());
+        let saves = || if SAVES_FOR.fetch_sub(1, SeqCst) > 1 { vec![7] } else { Vec::new() };
+        assert!(end_recorder(ask, saves, &|| (), Duration::ZERO).is_ok());
         assert_eq!(SAVES_FOR.load(SeqCst), 0);
     }
 
@@ -770,7 +780,35 @@ mod tests {
         fn ask(_: &Request) -> Result<rewarp::ipc::Reply, String> {
             Ok(rewarp::ipc::Reply::err("Cannot shut down while a recording is in progress".to_owned()))
         }
-        assert_eq!(end_recorder(ask, || true, Duration::ZERO), Err(RECORDING.to_owned()));
+        let window = std::cell::Cell::new(true);
+        assert_eq!(end_recorder(ask, || vec![7], &|| window.set(false), Duration::ZERO), Err(RECORDING.to_owned()));
+        assert!(window.get(), "the window stays open as well");
+    }
+
+    /// The open window starts the next recorder the moment the first is gone.
+    #[test]
+    fn a_new_recorder_is_not_taken_for_one_that_saves() {
+        use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+        static RUNS: AtomicU32 = AtomicU32::new(1);
+        static LOOKED: AtomicU32 = AtomicU32::new(0);
+        static WINDOW: AtomicU32 = AtomicU32::new(1);
+        fn ask(request: &Request) -> Result<rewarp::ipc::Reply, String> {
+            if RUNS.load(SeqCst) == 0 {
+                return Err("not there".to_owned());
+            }
+            if matches!(request, Request::Quit) {
+                let next = if WINDOW.load(SeqCst) == 1 { RUNS.load(SeqCst) + 1 } else { 0 };
+                RUNS.store(next, SeqCst);
+            }
+            Ok(rewarp::ipc::Reply::ok("here"))
+        }
+        let runs = || {
+            LOOKED.fetch_add(1, SeqCst);
+            Some(RUNS.load(SeqCst)).filter(|id| *id != 0).into_iter().collect()
+        };
+        assert!(end_recorder(ask, runs, &|| WINDOW.store(0, SeqCst), Duration::ZERO).is_ok());
+        assert_eq!((RUNS.load(SeqCst), WINDOW.load(SeqCst)), (0, 0));
+        assert!(LOOKED.load(SeqCst) < 10, "it waited for the new one");
     }
 
     /// Its window may run as administrator, so it cannot be closed from here.
