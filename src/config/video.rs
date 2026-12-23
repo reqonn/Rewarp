@@ -109,15 +109,6 @@ impl VideoQuality {
         (resolution.label(), fps.label())
     }
 
-    pub fn subtitle(self) -> &'static str {
-        match self {
-            Self::Hd60 => "Smallest files",
-            Self::Fhd60 => "Sharp and light",
-            Self::Qhd60 => "More detail",
-            Self::Uhd60 => "Most detail, big files",
-        }
-    }
-
     pub fn parts(self) -> (Resolution, FrameRate) {
         let resolution = match self {
             Self::Hd60 => Resolution::P720,
@@ -161,7 +152,39 @@ choices! {
 /// What encoders take, in Mbit/s.
 pub const MBPS_RANGE: std::ops::RangeInclusive<u32> = 5..=150;
 
+/// The bitrate in Mbit/s that looks good in fast games. More than the sites ask
+/// for, as a graphics card encodes while the game runs.
+pub fn recommended_mbps(resolution: Resolution, fps: FrameRate) -> u32 {
+    let row = match resolution {
+        Resolution::P720 => [15, 20, 30],
+        Resolution::P1080 => [20, 30, 45],
+        // The screen may be larger or smaller than this.
+        Resolution::P1440 | Resolution::Native => [35, 50, 75],
+        Resolution::K4 => [50, 80, 120],
+    };
+    match fps {
+        FrameRate::Fps30 => row[0],
+        FrameRate::Fps60 => row[1],
+        FrameRate::Fps120 => row[2],
+    }
+}
+
+/// And the maximum that goes with it, for VBR.
+fn recommended_max(mbps: u32) -> u32 {
+    (mbps * 2).min(*MBPS_RANGE.end())
+}
+
 impl super::VideoSettings {
+    /// Another size of the picture. The bitrates go along, except where the
+    /// user has set their own.
+    pub fn set_size(&mut self, resolution: Resolution, fps: FrameRate) {
+        let (was, is) = (recommended_mbps(self.resolution, self.fps), recommended_mbps(resolution, fps));
+        if self.mbps == was && self.max_mbps == recommended_max(was) {
+            (self.mbps, self.max_mbps) = (is, recommended_max(is));
+        }
+        (self.resolution, self.fps) = (resolution, fps);
+    }
+
     /// The bitrate and the most it may rise to, in Mbit/s.
     pub fn bitrates(&self) -> (u32, u32) {
         let limit = |mbps: u32| mbps.clamp(*MBPS_RANGE.start(), *MBPS_RANGE.end());
@@ -225,17 +248,34 @@ mod tests {
 
     #[test]
     fn tiles_describe_what_they_set() {
-        let tiles = VideoQuality::ALL.map(|q| (q.title().0, q.subtitle(), q.pixel_rate()));
+        let tiles = VideoQuality::ALL.map(|q| (q.title().0, q.pixel_rate()));
         assert_eq!(
             tiles,
             [
-                ("720p", "Smallest files", 55_296_000),
-                ("1080p", "Sharp and light", 124_416_000),
-                ("1440p", "More detail", 221_184_000),
-                ("4K", "Most detail, big files", 497_664_000),
+                ("720p", 55_296_000),
+                ("1080p", 124_416_000),
+                ("1440p", 221_184_000),
+                ("4K", 497_664_000),
             ]
         );
         assert!(VideoQuality::ALL.iter().all(|q| q.title().1 == "60 fps"));
+    }
+
+    #[test]
+    fn the_bitrate_goes_with_the_size_unless_it_was_set() {
+        let mut video = crate::config::VideoSettings::default();
+        assert_eq!(video.mbps, recommended_mbps(video.resolution, video.fps), "what a new user has");
+        video.set_size(Resolution::K4, FrameRate::Fps60);
+        assert_eq!((video.mbps, video.max_mbps), (80, 150));
+        video.set_size(Resolution::P1080, FrameRate::Fps60);
+        assert_eq!((video.mbps, video.max_mbps), (30, 60));
+        video.max_mbps = 40;
+        video.set_size(Resolution::P1440, FrameRate::Fps60);
+        assert_eq!((video.mbps, video.max_mbps), (30, 40));
+        for resolution in Resolution::ALL {
+            let mbps = FrameRate::ALL.map(|fps| recommended_mbps(resolution, fps));
+            assert!(mbps[0] < mbps[1] && mbps[1] < mbps[2] && MBPS_RANGE.contains(&mbps[2]));
+        }
     }
 
     #[test]

@@ -528,7 +528,8 @@ pub(super) struct ChoiceTile<'a> {
     pub title: &'a str,
     /// Second half of the title, in a quieter colour ("60 fps").
     pub detail: &'a str,
-    pub subtitle: &'a str,
+    /// At the bottom, below "Recommended" or the warning.
+    pub size: &'a str,
     /// Why the choice may not suit this PC.
     pub warning: Option<&'a str>,
     pub recommended: bool,
@@ -557,13 +558,17 @@ impl ChoiceTile<'_> {
         let y = rect.top() + space::MD;
         let t = p.text(Pos2::new(x, y), Align2::LEFT_TOP, self.title, text::heading(), fg);
         p.text(Pos2::new(x, t.bottom() + 1.0), Align2::LEFT_TOP, self.detail, text::label(), quiet);
-        let (note, note_col) = match self.warning {
-            Some(w) => (w, color::WARNING),
-            None if self.recommended => ("Recommended", color::ACCENT_DEFAULT),
-            None => (self.subtitle, color::TEXT_MUTED),
+        let size = p.layout(self.size.to_owned(), text::caption(), color::TEXT_MUTED, wrap);
+        let bottom = rect.bottom() - space::MD - size.size().y;
+        p.galley(Pos2::new(x, bottom), size, color::TEXT_MUTED);
+        let note = match self.warning {
+            Some(w) => Some((w, color::WARNING)),
+            None => self.recommended.then_some(("Recommended", color::ACCENT_DEFAULT)),
         };
-        let note = p.layout(tr_ui(note).to_owned(), text::caption(), note_col, wrap);
-        p.galley(Pos2::new(x, rect.bottom() - space::MD - note.size().y), note, note_col);
+        if let Some((note, colour)) = note {
+            let note = p.layout(tr_ui(note).to_owned(), text::caption(), colour, wrap);
+            p.galley(Pos2::new(x, bottom - 1.0 - note.size().y), note, colour);
+        }
         resp.on_hover_cursor(CursorIcon::PointingHand)
     }
 }
