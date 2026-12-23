@@ -583,7 +583,7 @@ pub(super) static TEXTS: &[(&str, &str, &str)] = &[
     ("Join", "Beitreten", "Συμμετοχή"),
     ("Credits", "Mitwirkende", "Συντελεστές"),
     ("Made by reqonn", "Gemacht von reqonn", "Από τον χρήστη reqonn"),
-    ("Based on Rewind by BioBuch.", "Basiert auf Rewind von BioBuch.", "Βασισμένο στο Rewind του BioBuch."),
+    ("Inspired by Rewind by BioBuch.", "Inspiriert von Rewind von BioBuch.", "Εμπνευσμένο από το Rewind του BioBuch."),
     ("Source code", "Quellcode", "Πηγαίος κώδικας"),
     ("Free software under the GPL v3, without warranty.", "Freie Software unter der GPL v3, ohne Gewähr.", "Ελεύθερο λογισμικό με άδεια GPL v3, χωρίς εγγύηση."),
     ("Privacy", "Datenschutz", "Απόρρητο"),

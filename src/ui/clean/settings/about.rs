@@ -65,7 +65,7 @@ pub(super) fn links(ui: &mut Ui) {
 pub(super) fn credits(ui: &mut Ui) {
     let page = |file: &str| format!("{HOME_PAGE_URL}/blob/main/{file}");
     card(ui, "Credits", |ui| {
-        link(ui, "Made by reqonn", "Based on Rewind by BioBuch.", "Source code", HOME_PAGE_URL);
+        link(ui, "Made by reqonn", "Inspired by Rewind by BioBuch.", "Source code", HOME_PAGE_URL);
         divider(ui);
         link(ui, "License", "Free software under the GPL v3, without warranty.", "Open", &page("NOTICE.md"));
         divider(ui);
