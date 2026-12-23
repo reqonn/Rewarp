@@ -110,17 +110,14 @@ pub(super) fn sources(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             .rounding(Rounding::same(radius::MD))
             .inner_margin(egui::Margin::symmetric(space::LG, space::XS))
             .show(ui, |ui| source_list(ui, state, now));
-        ui.add_space(space::LG);
-    });
-    card(ui, "", |ui| {
-        output_device_row(ui, state, now);
-        divider(ui);
+        ui.add_space(space::XS);
         row(ui, "Separate tracks", tr_ui("Lets you mute or change each sound after you clip."), |ui| {
             if ui.add(Toggle::new(&mut state.snapshot.config.sound.separate_tracks, color::ACCENT_DEFAULT)).changed() {
                 commit(state, now);
             }
         });
     });
+    card(ui, "", |ui| output_device_row(ui, state, now));
 }
 
 fn source_list(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
