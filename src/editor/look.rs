@@ -51,17 +51,22 @@ pub fn on_rgb(d: &mut [Color32], l: &Look) {
         return;
     }
     let s = sum(l);
-    on_threads(d, |p| match p.a() {
-        0 => {}
-        255 => {
-            let [r, g, b] = s.of([p.r(), p.g(), p.b()]);
-            *p = Color32::from_rgb(r, g, b);
-        }
-        a => {
-            // Its colours are mixed with its opacity.
-            let [r, g, b, _] = p.to_srgba_unmultiplied();
-            let [r, g, b] = s.of([r, g, b]);
-            *p = Color32::from_rgba_unmultiplied(r, g, b, a);
+    on_threads(d, |some| {
+        // By far most are solid, and that way many are done at once.
+        for some in some.chunks_mut(256) {
+            if some.iter().all(|p| p.a() == 255) {
+                for p in some {
+                    let [r, g, b] = s.of([p.r(), p.g(), p.b()]);
+                    *p = Color32::from_rgb(r, g, b);
+                }
+            } else {
+                some.iter_mut().filter(|p| p.a() > 0).for_each(|p| {
+                    // Its colours are mixed with its opacity.
+                    let [r, g, b, a] = p.to_srgba_unmultiplied();
+                    let [r, g, b] = s.of([r, g, b]);
+                    *p = Color32::from_rgba_unmultiplied(r, g, b, a);
+                });
+            }
         }
     });
 }
@@ -70,9 +75,11 @@ pub fn on_rgb(d: &mut [Color32], l: &Look) {
 pub fn on_rgba(d: &mut [u8], l: &Look) {
     if !l.is_plain() {
         let s = sum(l);
-        on_threads(d.as_chunks_mut::<4>().0, |p| {
-            let [r, g, b] = s.of([p[0], p[1], p[2]]);
-            *p = [r, g, b, p[3]];
+        on_threads(d.as_chunks_mut::<4>().0, |some| {
+            for p in some {
+                let [r, g, b] = s.of([p[0], p[1], p[2]]);
+                *p = [r, g, b, p[3]];
+            }
         });
     }
 }
@@ -87,13 +94,13 @@ impl Sum {
     }
 }
 
-fn on_threads<T: Send>(d: &mut [T], change: impl Fn(&mut T) + Sync) {
+fn on_threads<T: Send>(d: &mut [T], change: impl Fn(&mut [T]) + Sync) {
     /// A picture has no rows here, so any will do.
     const ROW: usize = 1024;
     let whole = d.len() / ROW * ROW;
     let (rows, rest) = d.split_at_mut(whole);
-    crate::threads::on_rows(rows, ROW, whole * 2, |_, some| some.iter_mut().for_each(&change));
-    rest.iter_mut().for_each(change);
+    crate::threads::on_rows(rows, ROW, whole * 2, |_, some| change(some));
+    change(rest);
 }
 
 #[cfg(test)]

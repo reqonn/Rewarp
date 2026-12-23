@@ -622,3 +622,17 @@ fn without_a_drive_the_clip_gets_shorter_but_goes_on() {
     play(&mut b, end, 30);
     assert!(b.total_bytes() > 2_000);
 }
+
+#[test]
+fn silence_is_in_memory_once() {
+    let same = |a: &PacketData, b: &PacketData| match (a, b) {
+        (PacketData::Memory(a), PacketData::Memory(b)) => Arc::ptr_eq(a, b),
+        _ => false,
+    };
+    let quiet = PacketData::sound(vec![0; 1920]);
+    assert!(same(&quiet, &PacketData::sound(vec![0; 1920])));
+    let mut loud = vec![0; 1920];
+    loud[1919] = 1;
+    assert_eq!(*PacketData::sound(loud.clone()).read().unwrap(), loud);
+    assert_eq!(PacketData::sound(vec![0; 4]).len(), 4);
+}
