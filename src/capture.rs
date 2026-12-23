@@ -117,8 +117,9 @@ pub struct GpuCapturePipeline {
     /// The new pipeline should record on this card: a game has the screen to
     /// itself, and only the card that shows it can copy it.
     pub other_card: Option<String>,
-    /// The name of the card it records on. Not the one asked for if that is gone.
-    pub card: String,
+    /// What it records on, named like [`HardwareInfo::measured_as`]. Not the card
+    /// asked for if that is gone.
+    pub recorded_on: String,
 }
 
 impl GpuCapturePipeline {
@@ -172,6 +173,7 @@ impl GpuCapturePipeline {
         let mut stage = Stage::new(device, context, scaling, sharpen);
         stage.area = source.area;
         let encoder = encoder.filter(|_| stage.open_pool());
+        let by_card = encoder.as_ref().is_none_or(|e| !e.software);
         let quality = Quality {
             constant: cfg.video.rate_control.by_quality(),
             qp: base_qp(cfg),
@@ -197,7 +199,7 @@ impl GpuCapturePipeline {
             reinit_pending: false,
             reinit_dims: None,
             other_card: None,
-            card: card_name,
+            recorded_on: hardware::named(&card_name, by_card),
         })
     }
 
