@@ -17,7 +17,7 @@ const PROCESSOR: [(u32, &str); 4] = [(100, "No limit"), (75, "75%"), (50, "50%")
 pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     let mut config = state.snapshot.config.clone();
     card(ui, "Performance", |ui| {
-        row(ui, "Eco mode", tr_ui("Less work for your graphics card, with slightly less sharp clips."), |ui| {
+        row(ui, "Eco mode", tr_ui("Lower GPU usage, slightly lower quality."), |ui| {
             if let Some(eco) = kit::segmented(ui, "eco", &EcoMode::ALL.map(|m| (m, m.label())), config.video.eco) {
                 config.video.eco = eco;
             }
@@ -31,11 +31,11 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
                 }
             });
         };
-        limit(ui, "Memory for instant replay", "Clips stay just as long. What doesn't fit waits on your drive.", &mut limits.replay_mb, &MEMORY);
+        limit(ui, "Instant replay memory limit", "Uses your drive when the limit is reached.", &mut limits.replay_mb, &MEMORY);
         divider(ui);
-        limit(ui, "Memory for editing", "With less, big projects load pictures again more often.", &mut limits.editing_mb, &MEMORY);
+        limit(ui, "Editor memory limit", "Lower limits can slow down large projects.", &mut limits.editing_mb, &MEMORY);
         divider(ui);
-        limit(ui, "Processor for editing and exports", "Recording is never slowed down.", &mut limits.cpu_percent, &PROCESSOR);
+        limit(ui, "CPU limit for editing and exports", "Doesn't affect recording.", &mut limits.cpu_percent, &PROCESSOR);
     });
     if config != state.snapshot.config {
         state.snapshot.config = config;
@@ -60,7 +60,7 @@ mod tests {
 
     #[test]
     fn the_words_are_translated() {
-        let words = ["Memory for instant replay", "Memory for editing", "Processor for editing and exports", "Recording is never slowed down."];
+        let words = ["Instant replay memory limit", "Editor memory limit", "CPU limit for editing and exports", "Doesn't affect recording."];
         assert!(words.iter().all(|w| rewarp::i18n::tr_dyn(rewarp::config::AppLanguage::Deutsch, w) != *w));
     }
 }

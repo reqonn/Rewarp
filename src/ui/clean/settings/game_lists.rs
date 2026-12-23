@@ -128,7 +128,7 @@ fn add_menu(ui: &mut Ui, state: &mut RewarpUiState, now: f64, which: GameList) {
         return;
     }
     kit::dropdown_menu(ui, id, resp.rect, MENU_W, |ui| {
-        menu_heading(ui, "Open right now");
+        menu_heading(ui, "Open apps");
         let mut done = open_apps(ui, state, now, which);
         menu_divider(ui);
         if menu_item(ui, "Choose a file…", ItemKind::Normal, None) {

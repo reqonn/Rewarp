@@ -35,7 +35,7 @@ pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor, stage: Rect) {
     let resp = ui.interact(middle, Id::new("photo_fit"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     let ink = if resp.hovered() { color::TEXT_BRIGHT } else { color::TEXT };
     ui.painter().text(middle.center(), Align2::CENTER_CENTER, format!("{:.0}%", e.view.percent() * 100.0), text::body(), ink);
-    let tip = if e.view.is_all() { "Real size" } else { "Show all of it" };
+    let tip = if e.view.is_all() { "Actual size" } else { "Show all of it" };
     if resp.on_hover_text(tr_ui(tip)).clicked() {
         if e.view.is_all() { e.view.show_pixels() } else { e.view = Default::default() }
     }

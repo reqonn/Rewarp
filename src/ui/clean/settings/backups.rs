@@ -189,7 +189,7 @@ fn restore_dialog(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
         ui.add_space(space::SM);
         ui.label(RichText::new(tr_ui("Brings back names, folders and favorites. Nothing is deleted.")).font(text::body()).color(color::TEXT_MUTED));
         ui.add_space(space::SM);
-        row(ui, "Make real folders", tr_ui("Also moves the files into them."), |ui| {
+        row(ui, "Create folders on your PC", tr_ui("Moves your clips into matching folders."), |ui| {
             ui.add(Toggle::new(&mut real, color::ACCENT_DEFAULT));
         });
         ui.add_space(space::MD);

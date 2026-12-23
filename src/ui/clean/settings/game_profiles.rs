@@ -17,7 +17,7 @@ pub(super) fn profiles(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     /// From this many on they can be searched.
     const MANY: usize = 8;
     card(ui, "", |ui| {
-        row(ui, "Give a game its own settings", tr_ui("Everything else keeps your normal ones."), |ui| add_game(ui, state, now));
+        row(ui, "Per-game settings", tr_ui("Other games use your default settings."), |ui| add_game(ui, state, now));
     });
     let all = &state.snapshot.config.games.profiles;
     if all.is_empty() {
@@ -136,7 +136,7 @@ fn game(ui: &mut Ui, state: &mut RewarpUiState, i: usize, now: f64) -> bool {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = space::MD;
         field(ui, "Clip length", w, |ui| next.clip_length = kit::choice(ui, &format!("profile_len_{i}"), p.clip_length, &len, w).unwrap_or(p.clip_length));
-        field(ui, "Keep after saving", w, |ui| next.post_buffer = kit::choice(ui, &format!("profile_tail_{i}"), p.post_buffer, &tail, w).unwrap_or(p.post_buffer));
+        field(ui, "Extra recording time", w, |ui| next.post_buffer = kit::choice(ui, &format!("profile_tail_{i}"), p.post_buffer, &tail, w).unwrap_or(p.post_buffer));
         field(ui, "Resolution", w, |ui| next.resolution = kit::choice(ui, &format!("profile_res_{i}"), p.resolution, &res, w).unwrap_or(p.resolution));
         field(ui, "Frame rate", w, |ui| next.fps = kit::choice(ui, &format!("profile_fps_{i}"), p.fps, &fps, w).unwrap_or(p.fps));
     });

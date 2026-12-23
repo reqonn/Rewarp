@@ -28,7 +28,7 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             }
         });
         divider(ui);
-        switch(ui, state, now, "Show the mouse cursor", "Shows your cursor in the screenshot.", |s| &mut s.pointer);
+        switch(ui, state, now, "Show mouse cursor", "Shows your cursor in the screenshot.", |s| &mut s.pointer);
     });
     card(ui, "After a screenshot", |ui| {
         copy_row(ui, state, now);

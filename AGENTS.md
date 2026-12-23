@@ -57,7 +57,8 @@ and a whole-file format buries the real change. Format only what you touch.
    and live recording.
 7. **Own wording.** Short, plain, standard words, like any normal app; never
    copy another app's text. Nothing cute, no explanations. Labels are clear at
-   first sight ("Voice chat", not "Voice"). Release notes follow
+   first sight ("Voice chat", not "Voice"). Use the terms OBS and other
+   recorders use ("CQP", "Bitrate", "Audio sources"), never made-up ones. Release notes follow
    [docs/RELEASING.md](docs/RELEASING.md). Made-up clip names show as "Untitled"; unknown games as "Unknown".
 8. **Nothing jumps.** Text keeps its position across states (no padding that
    only appears on hover); animations are short (≤ 0.16 s) and never block. A

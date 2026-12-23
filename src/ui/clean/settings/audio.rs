@@ -24,7 +24,7 @@ fn device_name(name: &str) -> &str {
 
 pub(super) fn output_device_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     let dev = state.snapshot.config.sound.output.clone();
-    row(ui, "Output device", tr_ui("Rewarp records what plays here."), |ui| {
+    row(ui, "Output device", tr_ui("The device Rewarp records."), |ui| {
         kit::dropdown(ui, "game_audio", device_name(&dev), DEVICE_DD_W, 300.0, |ui| {
             let mut picked = false;
             for d in state.snapshot.sound.outputs.clone() {
@@ -97,13 +97,13 @@ pub(super) fn microphone(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "", |ui| {
         mic_rows(ui, state, now);
         divider(ui);
-        row(ui, "Reduce background noise", tr_ui("Takes out fans, keyboards and hum."), |ui| {
+        row(ui, "Reduce background noise", tr_ui("Removes fan, keyboard and other background noise."), |ui| {
             if ui.add(Toggle::new(&mut state.snapshot.config.sound.mic.noise_reduction, color::ACCENT_DEFAULT)).changed() {
                 commit(state, now);
             }
         });
         divider(ui);
-        row(ui, "Push to talk", tr_ui("Records you only while you hold a key."), |ui| {
+        row(ui, "Push to talk", tr_ui("Only records while you hold the key."), |ui| {
             if ui.add(Toggle::new(&mut state.snapshot.config.sound.mic.push_to_talk, color::ACCENT_DEFAULT)).changed() {
                 commit(state, now);
             }

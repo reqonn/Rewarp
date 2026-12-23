@@ -162,8 +162,8 @@ choices! {
 choices! {
     /// Whether the quality or the size of the video is held steady.
     RateControl {
-        Cqp = "Same quality",
-        Cbr = "Same bitrate",
+        Cqp = "CQP",
+        Cbr = "CBR",
     }
 }
 
@@ -251,8 +251,8 @@ mod tests {
         assert_eq!(EncoderPreference::Nvenc.label(), "NVIDIA NVENC");
         assert_eq!(EncoderPreference::Amf.label(), "AMD AMF");
         assert_eq!(EncoderPreference::Qsv.label(), "Intel QuickSync");
-        assert_eq!(RateControl::Cqp.label(), "Same quality");
-        assert_eq!(RateControl::Cbr.label(), "Same bitrate");
+        assert_eq!(RateControl::Cqp.label(), "CQP");
+        assert_eq!(RateControl::Cbr.label(), "CBR");
         assert_eq!(ContainerFormat::Mp4.ext(), "mp4");
         assert_eq!(ContainerFormat::Mp4.label(), "MP4 (.mp4)");
         assert_eq!(ContainerFormat::Mkv.ext(), "mkv");
