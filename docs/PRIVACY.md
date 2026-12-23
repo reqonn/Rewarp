@@ -25,5 +25,5 @@ errors. Your Windows user name, your user folder and the names of your clips
 are taken out first. A random code made on your PC once is sent along, so
 reports from one PC can be kept together; it says nothing about you.
 
-Reports go to the Rewarp Discord bot, which posts them in a private channel only
+Reports go through rewarp.app to the Rewarp Discord bot, which posts them in a private channel only
 the team can read. The bot keeps nothing else about them.

@@ -1,23 +1,24 @@
 //! Sends the log to the Rewarp team, only when somebody presses Send. It goes
-//! to the Rewarp Discord bot, which posts it in a private channel.
+//! to rewarp.app, which passes it on to the Rewarp Discord bot. That posts it in a
+//! private channel.
 //!
 //! The code is open, so nothing here is secret. The bot only takes real logs
 //! that cost their sender about a second of work (see `proof`), and only a
 //! few per hour.
 
-use std::os::windows::process::CommandExt;
 use std::path::Path;
 
 use serde_json::json;
 
-const REPORT_URL: &str = "https://bot-production-4779a9a1.up.railway.app/report";
+use crate::https::Fail;
+
+const REPORT_URL: &str = "https://rewarp.app/report";
 /// Leading zero bits of the proof; the bot asks for the same.
 const DIFFICULTY: u32 = 20;
 /// What is sent at most: the newest part of the last week of logs. The bot
 /// takes up to 7 MB.
 const MOST_LOG: usize = 6_500_000;
 pub const MOST_NOTE: usize = 1_000;
-const NO_WINDOW: u32 = 0x0800_0000;
 
 /// The log as it would be sent, with what it says about this PC.
 #[derive(Debug, Clone)]
@@ -286,10 +287,7 @@ pub fn send(report: &Prepared, note: &str, crash: bool) -> Result<(), String> {
         "nonce": nonce.to_string(),
         "pc": pc_id(),
     });
-    let file = std::env::temp_dir().join(format!("rewarp-report-{}.json", std::process::id()));
-    std::fs::write(&file, body.to_string()).map_err(|e| format!("report file: {e}"))?;
-    let sent = post(&file);
-    let _ = std::fs::remove_file(&file);
+    let sent = post(body.to_string().as_bytes());
     match &sent {
         Ok(()) => crate::log::info("report", "log sent"),
         Err((_, why)) => crate::log::warn("report", &format!("log not sent: {why}")),
@@ -297,23 +295,12 @@ pub fn send(report: &Prepared, note: &str, crash: bool) -> Result<(), String> {
     sent.map_err(|(said, _)| said)
 }
 
-/// On failure: what to tell, and what curl said.
-fn post(file: &Path) -> Result<(), (String, String)> {
-    let out = std::process::Command::new(crate::win_ffi::system_exe("curl.exe"))
-        .args(["-fsS", "--proto", "=https", "-A", "Rewarp", "--max-time", "40"])
-        .args(["-H", "Content-Type: application/json"])
-        .arg("--data-binary")
-        .arg(format!("@{}", file.display()))
-        .args(["--", REPORT_URL])
-        .creation_flags(NO_WINDOW)
-        .output()
-        .map_err(|e| ("Couldn't send. Check your internet connection.".to_owned(), format!("curl: {e}")))?;
-    if out.status.success() {
-        return Ok(());
-    }
-    let why = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-    let said = if why.contains("429") { "Too many reports right now. Try again later." } else { "Couldn't send. Check your internet connection." };
-    Err((said.to_owned(), why))
+/// On failure: what to tell, and what went wrong.
+fn post(body: &[u8]) -> Result<(), (String, String)> {
+    crate::https::post_json(REPORT_URL, body, 40).map_err(|fail| {
+        let said = if fail == Fail::Status(429) { "Too many reports right now. Try again later." } else { "Couldn't send. Check your internet connection." };
+        (said.to_owned(), fail.to_string())
+    })
 }
 
 #[cfg(test)]
@@ -371,7 +358,9 @@ mod tests {
     #[test]
     #[ignore]
     fn the_bot_takes_a_report() {
-        let report = prepare();
+        let mut report = prepare();
+        // A test has no log of its own, and the bot takes nothing without one.
+        report.log.push_str("\n2026-01-01 00:00:00 INFO  app      [report] a test\n");
         let t = std::time::Instant::now();
         let sent = send(&report, "Testing reports from one PC going into one thread.", false);
         let said = std::fs::read_to_string(std::env::temp_dir().join("rewarp.log")).unwrap_or_default();
