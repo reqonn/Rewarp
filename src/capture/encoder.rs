@@ -12,6 +12,8 @@ pub(super) struct HardwareEncoder {
     /// Takes NV12 pictures, or else ordinary ones.
     pub(super) nv12: bool,
     pub(super) full_range: bool,
+    /// Windows' own, on the processor.
+    pub(super) software: bool,
     /// The decoder setup (SPS, PPS), put in front of key frames without one.
     pub(super) header: Vec<u8>,
 }
@@ -178,7 +180,7 @@ unsafe fn open_encoder(codec: VideoCodec, wanted: &Wanted, gpu: &IMFDXGIDeviceMa
             codec.short_name()
         ),
     );
-    Ok(HardwareEncoder { mft, events, codec, nv12, full_range, header: header.unwrap_or_default() })
+    Ok(HardwareEncoder { mft, events, codec, nv12, full_range, software, header: header.unwrap_or_default() })
 }
 
 /// Whether the encoder can do full range colours.

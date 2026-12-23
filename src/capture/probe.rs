@@ -79,7 +79,7 @@ fn measure(hw: &HardwareInfo, codec: VideoCodec, size: Resolution, time: i64) ->
     };
     let source = Source { upscale: true, ..Source::default() };
     let mut pipeline = GpuCapturePipeline::open(&cfg, hw, source)?;
-    if pipeline.card != hw.gpu.name {
+    if pipeline.recorded_on != hw.measured_as() {
         // Switched off just now: this would be the speed of another card.
         return None;
     }

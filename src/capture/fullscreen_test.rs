@@ -507,7 +507,7 @@ fn an_exclusive_game_is_recorded_on_the_card_of_its_screen() {
     drop(pipe);
     let hw = detect_hardware(&shows);
     let mut pipe = GpuCapturePipeline::open(&cfg, &hw, source).expect("pipeline");
-    assert_eq!(pipe.card, shows);
+    assert_eq!(pipe.recorded_on, shows);
     let mut packets = 0;
     for _ in 0..150 {
         still_in_front();

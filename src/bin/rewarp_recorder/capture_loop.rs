@@ -473,7 +473,7 @@ impl Capture {
         let cfg = &cfg;
         let (width, height, codec) = (pipeline.width, pipeline.height, pipeline.active_codec);
         // On purpose elsewhere counts as right.
-        let card = if self.screens_card.is_some() { &live.hardware.gpu.name } else { &pipeline.card }.clone();
+        let recorded_on = if self.screens_card.is_some() { live.hardware.measured_as() } else { pipeline.recorded_on.clone() };
         // The footage so far stays in the buffer; this only marks where the
         // new stream begins.
         let format = StreamFormat { width, height, fps: cfg.video.fps.as_u32(), codec };
@@ -496,7 +496,7 @@ impl Capture {
         }
         if let Ok(mut g) = self.core.lock() {
             g.capture_dims = (width, height);
-            g.capture_card = card;
+            g.recorded_on = recorded_on;
             g.area_captured.clone_from(&live.area);
             g.capture_codec = Some(codec);
             news.into_iter().for_each(|n| g.push_event(n));

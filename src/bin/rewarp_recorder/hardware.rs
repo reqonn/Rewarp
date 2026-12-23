@@ -283,9 +283,10 @@ fn look_again(core: &Core) -> bool {
     if c.config.video.gpu != wanted {
         return true;
     }
-    if !c.capture_card.is_empty() && c.capture_card != found.gpu.name {
-        // It was gone for a while, and the capture went on elsewhere.
-        c.capture_card.clone_from(&found.gpu.name);
+    if !c.recorded_on.is_empty() && c.recorded_on != found.measured_as() {
+        // It was gone for a while, and the capture went on elsewhere. After a
+        // restart of the driver that can be the processor.
+        c.recorded_on = found.measured_as();
         c.card_is_back += 1;
     }
     let known = HardwareInfo { pixels_per_sec: 0, ..c.hardware.clone() };
@@ -323,9 +324,10 @@ fn measure_if_new(core: &Core, not_measurable: &mut Option<String>) {
     match measured {
         Ok(true) => {
             let mut c = hold(core);
-            // The settings are fitted once, to the first card.
-            let first = c.config.speed.pixels_per_sec == 0;
-            put_measurement_to_use(&mut c, hardware, first);
+            // The settings are fitted once, to the first card, and to one that
+            // was chosen. Another one may only stand in for a while.
+            let to_fit = c.config.speed.pixels_per_sec == 0 || !c.config.video.gpu.is_empty();
+            put_measurement_to_use(&mut c, hardware, to_fit);
         }
         Ok(false) => {
             *not_measurable = Some(card);
@@ -444,10 +446,10 @@ mod tests {
                 let c = core.hold();
                 let end = hold(&c.packet_sink).ring_buffer.video_end_100ns().unwrap_or(0);
                 let flows = rewarp::win_ffi::qpc_now_100ns() - end < 10_000_000;
-                if flows && cards.last() != Some(&c.capture_card) {
-                    cards.push(c.capture_card.clone());
+                if flows && cards.last() != Some(&c.recorded_on) {
+                    cards.push(c.recorded_on.clone());
                 }
-                format!("should be on {}, is on {}, video {}, {} cards", c.hardware.gpu.name, c.capture_card,
+                format!("should be on {}, is on {}, video {}, {} cards", c.hardware.measured_as(), c.recorded_on,
                     if flows { "flows" } else { "stands" }, c.hardware.cards.len())
             };
             if now != last {

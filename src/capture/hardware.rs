@@ -84,7 +84,7 @@ impl HardwareInfo {
     /// What a speed measurement belongs to: the card, or the processor next
     /// to it. One says nothing about the other.
     pub fn measured_as(&self) -> String {
-        if self.has_encoder() { self.gpu.name.clone() } else { format!("{} (processor)", self.gpu.name) }
+        named(&self.gpu.name, self.has_encoder())
     }
 
     pub fn can_choose(&self, name: &str) -> bool {
@@ -181,6 +181,11 @@ fn is_weak_pc(processors: usize, hw: &HardwareInfo) -> bool {
         || (1..SLOW_ENCODER_PIXELS_PER_SEC).contains(&hw.pixels_per_sec)
 }
 
+/// What records: the card, or the processor next to it.
+pub(super) fn named(card: &str, by_card: bool) -> String {
+    if by_card { card.to_owned() } else { format!("{card} (processor)") }
+}
+
 // ---- Cards ----
 
 struct Card {
@@ -262,7 +267,9 @@ pub(super) fn open_recording_device(
     name: &str,
 ) -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext, String)> {
     let cards = real_cards();
-    let index = cards.iter().position(|c| c.name == name).or_else(|| recording_index(&cards, ""));
+    let names: Vec<&str> = cards.iter().map(|c| c.name.as_str()).collect();
+    let has_encoder = |i: usize| !encoders_of_card(MFVideoFormat_H264, &cards[i]).is_empty();
+    let index = position_of(&names, name, has_encoder).or_else(|| recording_index(&cards, ""));
     let (device, context) = match index {
         // `None` lets Windows open its main card in its own way.
         None | Some(0) => gpu::create_device(None),
@@ -270,6 +277,17 @@ pub(super) fn open_recording_device(
     }?;
     let opened = index.map_or_else(|| Gpu::default().name, |i| cards[i].name.clone());
     Ok((device, context, opened))
+}
+
+/// Where the card called `name` is. Drivers of virtual screens can list the same
+/// card twice, and only one of the two has the encoder.
+fn position_of(names: &[&str], name: &str, has_encoder: impl Fn(usize) -> bool) -> Option<usize> {
+    let mut those = (0..names.len()).filter(|i| names[*i] == name);
+    let (first, second) = (those.next()?, those.next());
+    if second.is_none() || has_encoder(first) {
+        return Some(first);
+    }
+    second.into_iter().chain(those).find(|i| has_encoder(*i)).or(Some(first))
 }
 
 fn card_showing(cards: &[Card], screen: HMONITOR) -> Option<usize> {
@@ -539,6 +557,18 @@ mod tests {
         assert_eq!(parse_vendor("VEN_1002&DEV_743F"), Some(0x1002));
         assert_eq!(parse_vendor("VEN_"), None);
         assert_eq!(parse_vendor("something"), None);
+    }
+
+    #[test]
+    fn of_two_with_the_same_name_the_one_with_the_encoder_records() {
+        let cards = ["GeForce", "Radeon", "GeForce", "GeForce"];
+        let with_encoder = |able: &'static [usize]| move |i: usize| able.contains(&i);
+        assert_eq!(position_of(&cards, "GeForce", with_encoder(&[0, 2])), Some(0));
+        assert_eq!(position_of(&cards, "GeForce", with_encoder(&[2])), Some(2));
+        assert_eq!(position_of(&cards, "GeForce", with_encoder(&[1, 3])), Some(3));
+        assert_eq!(position_of(&cards, "GeForce", with_encoder(&[])), Some(0));
+        assert_eq!(position_of(&cards, "Radeon", |_| panic!("not asked for a single one")), Some(1));
+        assert_eq!(position_of(&cards, "Arc", with_encoder(&[0])), None);
     }
 
     #[test]

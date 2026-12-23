@@ -20,7 +20,7 @@ fn every_card_records_every_screen() {
                 ..AppConfig::default()
             };
             let mut pipe = GpuCapturePipeline::open(&cfg, &hw, Source::default()).expect("a pipeline");
-            assert_eq!((gpu::vendor_of(&pipe.stage.device), &pipe.card), (hw.gpu.vendor, &hw.gpu.name));
+            assert_eq!((gpu::vendor_of(&pipe.stage.device), &pipe.recorded_on), (hw.gpu.vendor, &hw.gpu.name));
             let mut pace = Pacer::new(pipe.fps);
             let (mut packets, mut longest) = (0, std::time::Duration::ZERO);
             for _ in 0..TICKS {
