@@ -353,6 +353,51 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_game_keeps_its_length_also_while_the_desktop_is_recorded() {
+        let core = TestCore::new();
+        with_profile(&core, |own| own.clip_length = Some(ClipLength::Min2));
+        core.hold().track_game(&game(1, "Quake"));
+        core.hold().fit_buffer();
+        core.fill_buffer(60);
+        core.hold().game_since = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
+        core.hold().forget_game();
+        core.hold().return_to_desktop();
+        let kept = |core: &TestCore| {
+            let mut live = None;
+            assert!(super::super::capture_loop::Live::refresh(&mut live, &core.arc()));
+            live.unwrap().cfg.replay.length
+        };
+        assert_eq!(kept(&core), ClipLength::Min2);
+        core.hold().fit_buffer();
+        save_clip_named(&core.arc(), None).unwrap();
+        core.wait_for_saves();
+        assert_eq!(core.hold().snapshot().library.clips[0].secs, 60.0);
+        core.hold().left_game = Some(("Quake".into(), Instant::now().checked_sub(Duration::from_secs(20)).unwrap()));
+        assert_eq!(kept(&core), ClipLength::Sec30, "the clips are of the desktop now");
+    }
+
+    #[test]
+    fn a_short_look_is_told_by_the_length_of_the_game_that_is_back() {
+        let core = TestCore::new();
+        let long_ago = |secs| Instant::now().checked_sub(Duration::from_secs(secs)).unwrap();
+        let mut c = core.hold();
+        let own = |game: &str| GameProfile { game: game.into(), clip_length: Some(ClipLength::Custom(300)), ..GameProfile::default() };
+        c.config.games.profiles = vec![own("Quake"), own("Doom")];
+        c.track_game(&game(1, "Quake"));
+        c.game_since = long_ago(600);
+        c.track_game(&game(2, "Doom"));
+        c.game_since = long_ago(20);
+        c.track_game(&game(1, "Quake"));
+        assert_eq!(c.clip_source(), "Quake");
+        // It crashes after a minute: more than half of a clip from the desktop.
+        c.forget_footage_names();
+        c.game_since = long_ago(60);
+        c.forget_game();
+        c.return_to_desktop();
+        assert_eq!(c.clip_source(), "Quake");
+    }
+
+    #[test]
     fn a_game_has_its_own_wait_after_the_key() {
         let _turn = one_at_a_time();
         let core = TestCore::new();

@@ -76,7 +76,8 @@ pub(super) fn update(core: &Core, mut new: AppConfig) -> Answer {
         new.replay.on = true;
     }
 
-    let live = effective_config(&new, g.profile_game.as_deref(), &g.hardware);
+    let mut live = effective_config(&new, g.profile_game.as_deref(), &g.hardware);
+    live.replay.length = g.length_to_keep(live.replay.length);
     // A running recording goes on: its file can change format on the way, and
     // each format becomes a clip of its own.
     if let Ok(mut sink) = g.packet_sink.lock() {
