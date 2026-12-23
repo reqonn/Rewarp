@@ -18,9 +18,9 @@ impl AppConfig {
         self.replay.length.seconds() + allowed_post_buffer(self.replay.after_secs)
     }
 
-    /// Expected size of a clip, taking a Full HD source for Native.
-    pub fn estimated_clip_mb(&self) -> u32 {
-        self.clip_mb(FULL_HD)
+    /// Expected size of a clip. Native is as large as `screen`.
+    pub fn estimated_clip_mb(&self, screen: (u32, u32)) -> u32 {
+        self.mb_of(&self.video, screen)
     }
 
     /// The same with another size of the picture.
@@ -31,8 +31,8 @@ impl AppConfig {
     }
 
     /// Memory the replay is expected to take, for showing to the user.
-    pub fn replay_ram_estimate_mb(&self) -> u64 {
-        self.needed_mb(FULL_HD).min(self.chosen_mb())
+    pub fn replay_ram_estimate_mb(&self, screen: (u32, u32)) -> u64 {
+        self.needed_mb(screen).min(self.chosen_mb())
     }
 
     /// The user's own limit for the memory of the replay.
@@ -72,20 +72,16 @@ impl AppConfig {
             }
             RateControl::Cbr => 125,
         };
-        let clip = u64::from(self.clip_mb(source));
+        let clip = u64::from(self.estimated_clip_mb(source));
         clip * reserve_percent / 100 + self.sound_mb() + SPARE_MB
     }
 
     fn needed_mb(&self, source: (u32, u32)) -> u64 {
-        u64::from(self.clip_mb(source)) + self.sound_mb() + SPARE_MB
+        u64::from(self.estimated_clip_mb(source)) + self.sound_mb() + SPARE_MB
     }
 
     fn sound_mb(&self) -> u64 {
         u64::from(self.total_replay_window_secs()) * 384 / 1024
-    }
-
-    fn clip_mb(&self, source: (u32, u32)) -> u32 {
-        self.mb_of(&self.video, source)
     }
 
     fn mb_of(&self, video: &VideoSettings, source: (u32, u32)) -> u32 {
@@ -173,8 +169,8 @@ mod tests {
     #[track_caller]
     fn check(change: impl FnOnce(&mut AppConfig), clip: u32, ram: u64, ring: u64) {
         let cfg = with(change);
-        assert_eq!(cfg.estimated_clip_mb(), clip);
-        assert_eq!(cfg.replay_ram_estimate_mb(), ram);
+        assert_eq!(cfg.estimated_clip_mb(FULL_HD), clip);
+        assert_eq!(cfg.replay_ram_estimate_mb(FULL_HD), ram);
         assert_eq!(cfg.ring_budget_mb(FULL_HD, 32 * GB), ring);
     }
 
@@ -204,21 +200,21 @@ mod tests {
             let mut cfg = with(|c| c.video.rate_control = mode);
             let told = cfg.estimated_clip_mb_at(Resolution::K4, FrameRate::Fps60);
             cfg.video.set_size(Resolution::K4, FrameRate::Fps60);
-            assert_eq!(told, cfg.estimated_clip_mb());
-            assert!(told > with(|_| ()).estimated_clip_mb());
+            assert_eq!(told, cfg.estimated_clip_mb(FULL_HD));
+            assert!(told > with(|_| ()).estimated_clip_mb(FULL_HD));
         }
     }
 
     #[test]
     fn the_whole_quality_range_counts() {
-        check(|c| c.video.quality = 12, 227, 254, 708);
+        check(|c| c.video.quality = 14, 180, 207, 567);
         check(|c| c.video.quality = 32, 23, 50, 96);
         let sizes: Vec<u32> = QP_RANGE
-            .map(|qp| with(|c| c.video.quality = qp).estimated_clip_mb())
+            .map(|qp| with(|c| c.video.quality = qp).estimated_clip_mb(FULL_HD))
             .collect();
         assert!(sizes.windows(2).all(|pair| pair[0] > pair[1]));
-        assert_eq!(with(|c| c.video.quality = 0).estimated_clip_mb(), 227);
-        assert_eq!(with(|c| c.video.quality = 99).estimated_clip_mb(), 23);
+        assert_eq!(with(|c| c.video.quality = 0).estimated_clip_mb(FULL_HD), 180);
+        assert_eq!(with(|c| c.video.quality = 99).estimated_clip_mb(FULL_HD), 23);
     }
 
     #[test]
@@ -244,9 +240,9 @@ mod tests {
     #[test]
     fn native_follows_the_source() {
         let cfg = with(|c| c.video.resolution = Resolution::Native);
-        assert_eq!(cfg.clip_mb((1280, 720)), 45);
+        assert_eq!(cfg.estimated_clip_mb((1280, 720)), 45);
         assert_eq!(cfg.ring_budget_mb((1280, 720), 0), 162);
-        assert_eq!(cfg.clip_mb((3840, 2160)), 303);
+        assert_eq!(cfg.estimated_clip_mb((3840, 2160)), 303);
         assert_eq!(cfg.ring_budget_mb((3840, 2160), 0), 936);
     }
 
@@ -256,7 +252,7 @@ mod tests {
             c.video.rate_control = RateControl::Cbr;
             c.replay.length = ClipLength::Custom(1800);
         });
-        assert_eq!(cfg.replay_ram_estimate_mb(), 7441);
+        assert_eq!(cfg.replay_ram_estimate_mb(FULL_HD), 7441);
         for (gb, ring) in [(32, 8192), (16, 7441), (8, 4096), (0, 7441)] {
             assert_eq!(cfg.ring_budget_mb(FULL_HD, gb * GB), ring);
         }
@@ -282,7 +278,7 @@ mod tests {
         let limited = with(|c| c.limits.replay_mb = 64);
         let (free, room) = (free.replay_room(FULL_HD), limited.replay_room(FULL_HD));
         assert_eq!((room.total, room.memory), (free.total, 64 << 20));
-        assert_eq!(limited.replay_ram_estimate_mb(), 64);
+        assert_eq!(limited.replay_ram_estimate_mb(FULL_HD), 64);
         assert_eq!(with(|c| c.limits.replay_mb = 9000).replay_room(FULL_HD), free);
     }
 

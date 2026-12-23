@@ -6,7 +6,7 @@ use super::{AppConfig, DEFAULT_DISCORD_APP_ID};
 use std::ops::RangeInclusive;
 
 /// Qualities that can be chosen; lower numbers look better.
-pub(super) const QP_RANGE: RangeInclusive<u32> = 12..=32;
+pub const QP_RANGE: RangeInclusive<u32> = 14..=32;
 const COMPRESS_MB_RANGE: RangeInclusive<u32> = 5..=1000;
 /// Less would make everything load again all the time.
 const LIMIT_MB_RANGE: RangeInclusive<u32> = 64..=65_536;
@@ -116,7 +116,7 @@ mod tests {
             let cfg = normalized(|c| c.replay.after_secs = from);
             assert_eq!(cfg.replay.after_secs, to);
         }
-        for (from, to) in [(5, 12), (20, 20), (40, 32)] {
+        for (from, to) in [(5, 14), (20, 20), (40, 32)] {
             assert_eq!(normalized(|c| c.video.quality = from).video.quality, to);
         }
         for (from, to) in [(0, 0), (1, 64), (256, 256)] {

@@ -171,7 +171,7 @@ pub fn recommended_mbps(resolution: Resolution, fps: FrameRate) -> u32 {
 
 /// And the maximum that goes with it, for VBR.
 fn recommended_max(mbps: u32) -> u32 {
-    (mbps * 2).min(*MBPS_RANGE.end())
+    mbps.saturating_mul(2).min(*MBPS_RANGE.end())
 }
 
 impl super::VideoSettings {
@@ -183,6 +183,29 @@ impl super::VideoSettings {
             (self.mbps, self.max_mbps) = (is, recommended_max(is));
         }
         (self.resolution, self.fps) = (resolution, fps);
+    }
+
+    /// The same by hand. What people pick is what they get; the settings only warn.
+    pub fn choose_size(&mut self, resolution: Resolution, fps: FrameRate) {
+        self.set_size(resolution, fps);
+        self.own_choice = true;
+    }
+
+    pub fn choose_rate_control(&mut self, mode: RateControl) {
+        self.rate_control = mode;
+        // Without room above the bitrate it would be the same as CBR.
+        if mode == RateControl::Vbr && self.max_mbps <= self.mbps {
+            self.max_mbps = recommended_max(self.mbps);
+        }
+    }
+
+    /// For settings without a maximum. Up to 2.4.0 there was none, and the
+    /// bitrate stayed at 30 for every size while CQP was chosen.
+    pub(super) fn add_max(&mut self) {
+        if self.rate_control.by_quality() && self.mbps == Self::default().mbps {
+            self.mbps = recommended_mbps(self.resolution, self.fps);
+        }
+        self.max_mbps = recommended_max(self.mbps);
     }
 
     /// The bitrate and the most it may rise to, in Mbit/s.
@@ -276,6 +299,16 @@ mod tests {
             let mbps = FrameRate::ALL.map(|fps| recommended_mbps(resolution, fps));
             assert!(mbps[0] < mbps[1] && mbps[1] < mbps[2] && MBPS_RANGE.contains(&mbps[2]));
         }
+    }
+
+    #[test]
+    fn vbr_has_room_above_the_bitrate() {
+        let mut video = crate::config::VideoSettings { rate_control: RateControl::Cbr, mbps: 100, ..Default::default() };
+        video.choose_rate_control(RateControl::Vbr);
+        assert_eq!((video.mbps, video.max_mbps), (100, 150));
+        (video.mbps, video.max_mbps) = (20, 25);
+        video.choose_rate_control(RateControl::Vbr);
+        assert_eq!((video.mbps, video.max_mbps), (20, 25), "the user's own");
     }
 
     #[test]

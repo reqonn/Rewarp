@@ -12,6 +12,7 @@ use rewarp::ui_kit::Button;
 use super::kit::{self, divider, row};
 use super::{app, audio, commit, recording, screenshots};
 use crate::state::{RewarpUiState};
+use crate::ui::clean::screens::recorded_size;
 use crate::ui::clean::widgets;
 use crate::ui::tr_ui;
 
@@ -45,7 +46,7 @@ pub(in crate::ui::clean) fn quality(ui: &mut Ui, state: &mut RewarpUiState, now:
             tr_ui("A clip of"),
             tr_ui(cfg.replay.length.settings_label()),
             tr_ui("is about"),
-            cfg.estimated_clip_mb()
+            cfg.estimated_clip_mb(recorded_size(ui, state, now))
         ),
     );
 }
@@ -65,7 +66,7 @@ pub(in crate::ui::clean) fn clips(ui: &mut Ui, state: &mut RewarpUiState, now: f
         recording::hotkey_row(ui, state, Hotkey::Microphone);
     });
     ui.add_space(space::MD);
-    note(ui, &format!("{} {} {}", tr_ui("The replay buffer uses"), recording::ram_label(state), tr_ui("of RAM.")));
+    note(ui, &format!("{} {} {}", tr_ui("The replay buffer uses"), recording::ram_label(ui, state, now), tr_ui("of RAM.")));
 }
 
 pub(in crate::ui::clean) fn audio(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {

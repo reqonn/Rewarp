@@ -4,13 +4,14 @@ use rewarp::config::Hotkey;
 use egui::{Ui, Vec2};
 use rewarp::config::{
     fits_encode_budget, ClipLength, ContainerFormat,
-    FrameRate, RateControl, ReplaySettings, Resolution, SharpenLevel, VideoCodec, VideoQuality, VideoSettings, recommended_mbps, MBPS_RANGE,
+    FrameRate, RateControl, ReplaySettings, Resolution, SharpenLevel, VideoCodec, VideoQuality, VideoSettings, recommended_mbps, MBPS_RANGE, QP_RANGE,
 };
 use rewarp::ui_kit::theme::{color, space};
 use rewarp::ui_kit::Toggle;
 
 use super::kit::{self, card, divider, row};
 use super::{commit, commit_soon};
+use crate::ui::clean::screens::recorded_size;
 use crate::state::{RewarpUiState};
 use crate::ui::tr_ui;
 
@@ -111,7 +112,7 @@ pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
                 let mut picked = false;
                 for r in RateControl::ALL {
                     if kit::option(ui, full_name(r), rc == r) {
-                        state.snapshot.config.video.rate_control = r;
+                        state.snapshot.config.video.choose_rate_control(r);
                         commit(state, now);
                         picked = true;
                     }
@@ -120,7 +121,8 @@ pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             });
         });
         divider(ui);
-        let size = format!("{} MB {}.", state.snapshot.config.estimated_clip_mb(), tr_ui("per clip"));
+        let mb = state.snapshot.config.estimated_clip_mb(recorded_size(ui, state, now));
+        let size = format!("{mb} MB {}.", tr_ui("per clip"));
         if rc.by_quality() {
             let best = VideoSettings::default().quality;
             let desc = if state.snapshot.config.video.quality == best {
@@ -131,7 +133,7 @@ pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             let mut v = state.snapshot.config.video.quality as f32;
             row(ui, "CQ level", &desc, |ui| {
                 kit::value_label(ui, &format!("{}", v.round()), VALUE_W + 8.0);
-                if kit::slider(ui, "cqp", &mut v, 12.0..=32.0, SLIDER_W) {
+                if kit::slider(ui, "cqp", &mut v, *QP_RANGE.start() as f32..=*QP_RANGE.end() as f32, SLIDER_W) {
                     state.snapshot.config.video.quality = v.round() as u32;
                     commit_soon(ui, state, now);
                 }
@@ -152,8 +154,6 @@ pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         if rc == RateControl::Vbr {
             divider(ui);
             bitrate_row(ui, state, now, "Max bitrate", tr_ui("The limit for busy scenes."), |video| &mut video.max_mbps);
-            let video = &mut state.snapshot.config.video;
-            video.max_mbps = video.max_mbps.max(video.mbps);
         }
         divider(ui);
         let cur = state.snapshot.config.video.sharpen;
@@ -189,7 +189,11 @@ fn bitrate_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64, name: &str, des
     row(ui, name, desc, |ui| {
         kit::value_label(ui, &format!("{} Mbps", v.round()), VALUE_W + 8.0);
         if kit::slider(ui, name, &mut v, range, SLIDER_W) {
-            *of(&mut state.snapshot.config.video) = v.round() as u32;
+            let video = &mut state.snapshot.config.video;
+            *of(video) = v.round() as u32;
+            if video.rate_control == RateControl::Vbr {
+                video.max_mbps = video.max_mbps.max(video.mbps);
+            }
             commit_soon(ui, state, now);
         }
     });
@@ -202,7 +206,7 @@ pub(super) fn resolution_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             let mut picked = false;
             for r in Resolution::ALL.into_iter().rev() {
                 if kit::option(ui, r.label(), res == r) {
-                    set_quality(state, r, state.snapshot.config.video.fps);
+                    state.snapshot.config.video.choose_size(r, state.snapshot.config.video.fps);
                     commit(state, now);
                     picked = true;
                 }
@@ -214,7 +218,7 @@ pub(super) fn resolution_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 
 pub(super) fn fps_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     let budget = state.snapshot.hardware.pixels_per_sec;
-    let fps = state.snapshot.config.video.fps;
+    let (res, fps) = (state.snapshot.config.video.resolution, state.snapshot.config.video.fps);
     let over = budget > 0 && !state.snapshot.config.fits_encode_budget(budget);
     let on_processor = !state.snapshot.hardware.has_encoder();
     let fps_desc = if on_processor {
@@ -229,7 +233,7 @@ pub(super) fn fps_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             let mut picked = false;
             for f in FrameRate::ALL {
                 if kit::option(ui, f.label(), fps == f) {
-                    set_quality(state, state.snapshot.config.video.resolution, f);
+                    state.snapshot.config.video.choose_size(res, f);
                     commit(state, now);
                     picked = true;
                 }
@@ -271,7 +275,7 @@ pub(super) fn quality_tiles(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
                 selected,
             };
             if tile.show(ui, w).clicked() && !selected {
-                set_quality(state, res, fps);
+                state.snapshot.config.video.choose_size(res, fps);
                 commit(state, now);
             }
         }
@@ -279,25 +283,18 @@ pub(super) fn quality_tiles(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     }
 }
 
-/// What people pick is what they get; the page only warns.
-fn set_quality(state: &mut RewarpUiState, resolution: Resolution, fps: FrameRate) {
-    let video = &mut state.snapshot.config.video;
-    video.set_size(resolution, fps);
-    video.own_choice = true;
-}
-
 // ---------------------------------------------------------------------------
 // Clips
 // ---------------------------------------------------------------------------
 
 /// RAM the replay buffer needs at the current settings.
-pub(super) fn ram_label(state: &RewarpUiState) -> String {
-    let mb = state.snapshot.config.replay_ram_estimate_mb();
+pub(super) fn ram_label(ui: &Ui, state: &RewarpUiState, now: f64) -> String {
+    let mb = state.snapshot.config.replay_ram_estimate_mb(recorded_size(ui, state, now));
     if mb >= 1024 { format!("{:.1} GB", mb as f64 / 1024.0) } else { format!("{mb} MB") }
 }
 
 fn clip_length_rows(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    let ram = ram_label(state);
+    let ram = ram_label(ui, state, now);
     let len = state.snapshot.config.replay.length;
     let desc = format!("{} {ram} {}", tr_ui("Length of saved clips. Uses about"), tr_ui("of RAM."));
     row(ui, "Clip length", &desc, |ui| {
