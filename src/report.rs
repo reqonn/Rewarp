@@ -358,7 +358,9 @@ mod tests {
     #[test]
     #[ignore]
     fn the_bot_takes_a_report() {
-        let report = prepare();
+        let mut report = prepare();
+        // A test has no log of its own, and the bot takes nothing without one.
+        report.log.push_str("\n2026-01-01 00:00:00 INFO  app      [report] a test\n");
         let t = std::time::Instant::now();
         let sent = send(&report, "Testing reports from one PC going into one thread.", false);
         let said = std::fs::read_to_string(std::env::temp_dir().join("rewarp.log")).unwrap_or_default();
