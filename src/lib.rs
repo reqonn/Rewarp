@@ -12,6 +12,7 @@ pub mod editor;
 pub mod enhance;
 pub mod game_detector;
 pub mod gpu;
+pub mod https;
 pub mod i18n;
 pub mod ipc;
 pub mod known_games;

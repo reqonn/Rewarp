@@ -5,15 +5,15 @@
 //! must be GitHub's, and no file is started without a matching SHA-256.
 
 use crate::config::AppConfig;
+use crate::https::{self, Patience};
 use crate::{log, win_ffi};
 use serde_json::Value;
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE};
 use windows::Win32::UI::Shell::ShellExecuteW;
@@ -33,16 +33,11 @@ const TRUSTED_HOSTS: [&str; 4] = [
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
 ];
-/// What holds for every request. `--disable` must come first: it ignores the
-/// user's own curl settings, which could change any of the others.
-const CURL_RULES: &str = "--disable --proto =https --proto-redir =https --location --fail \
-    --silent --show-error --globoff --user-agent Rewarp-Updater";
 const INSTALLER_NAME: &str = "Rewarp-Setup-x64.exe";
 /// How the names of all downloaded installers begin.
 const DOWNLOAD_PREFIX: &str = "Rewarp-Setup-";
 /// Anything smaller is an error page or a broken download.
 const MIN_INSTALLER_BYTES: usize = 100_000;
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Others may read an open file, but not write, rename or delete it.
 const FILE_SHARE_READ: u32 = 1;
 
@@ -82,8 +77,8 @@ pub fn is_newer_version(remote_tag: &str, current: &str) -> bool {
 /// Asks GitHub for the latest release; `None` if this version is up to date.
 /// Blocks for up to 8 seconds.
 pub fn check_latest_release() -> Result<Option<ReleaseInfo>, String> {
-    let accept = ["--header", "Accept: application/vnd.github+json"];
-    let json = fetch(LATEST_RELEASE_API, 8, 0, &accept, None)
+    let accept = "Accept: application/vnd.github+json";
+    let json = https::get(LATEST_RELEASE_API, accept, Patience { secs: 8, retries: 0 })
         .map_err(|_| "Unable to reach GitHub Releases")?;
     let release = parse_release(&json)?;
     Ok(release.filter(|release| is_newer_version(&release.tag, CURRENT_VERSION)))
@@ -232,40 +227,6 @@ fn is_trusted(url: &str) -> bool {
 fn page_or_default(url: Option<&str>) -> &str {
     url.filter(|url| is_trusted(url))
         .unwrap_or(RELEASES_PAGE_URL)
-}
-
-/// Makes one HTTPS request with the `curl.exe` that comes with Windows and
-/// returns what it printed, or its error message. The time limit is for each
-/// try; `folder` is where curl runs, for options that name a file.
-///
-/// Redirects are not held to the trusted hosts, as GitHub moves its downloads
-/// now and then; the checksum decides about the installer.
-fn fetch(
-    url: &str,
-    seconds: u32,
-    retries: u32,
-    options: &[&str],
-    folder: Option<&Path>,
-) -> Result<Vec<u8>, String> {
-    let mut command = Command::new(win_ffi::system_exe("curl.exe"));
-    command.args(CURL_RULES.split_whitespace());
-    command.args(["--max-time", &seconds.to_string()]);
-    if retries > 0 {
-        command.args(["--retry", &retries.to_string(), "--retry-delay", "2"]);
-    }
-    // After `--url` the address is a value, even if it began with a dash.
-    command.args(options).args(["--url", url]);
-    if let Some(folder) = folder {
-        command.current_dir(folder);
-    }
-    command.stdin(Stdio::null());
-    command.creation_flags(CREATE_NO_WINDOW);
-    let output = command.output().map_err(|why| why.to_string())?;
-    if output.status.success() {
-        Ok(output.stdout)
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
-    }
 }
 
 /// Reads GitHub's answer; `None` if it doesn't describe a release.
@@ -419,10 +380,11 @@ fn install(info: &ReleaseInfo, folder: &Path) -> Result<CheckedInstaller, String
     }
 }
 
-/// A slow connection may take as long as it needs, up to an hour. One that
-/// brings less than a kilobyte a second for a minute has stalled.
-const DOWNLOAD_SECS: u32 = 3600;
-const GIVE_UP_STALLED: [&str; 4] = ["--speed-limit", "1000", "--speed-time", "60"];
+/// A slow connection may take as long as it needs, up to an hour.
+///
+/// Redirects are not held to the trusted hosts, as GitHub moves its downloads
+/// now and then; the checksum decides about the installer.
+const DOWNLOAD: Patience = Patience { secs: 3600, retries: 3 };
 
 fn download(url: &str, folder: &Path, name: &str) -> Result<(), String> {
     let failed = |why: String| {
@@ -432,14 +394,9 @@ fn download(url: &str, folder: &Path, name: &str) -> Result<(), String> {
     };
     fs::create_dir_all(folder).map_err(|why| failed(why.to_string()))?;
     // Removed rather than overwritten, in case it is a link to elsewhere.
-    let _ = fs::remove_file(folder.join(name));
-    // curl runs in the folder and gets the bare name, because it may not
-    // understand a path with letters outside the system's code page.
-    let [limit, bytes, time, secs] = GIVE_UP_STALLED;
-    let options = [limit, bytes, time, secs, "--output", name];
-    fetch(url, DOWNLOAD_SECS, 3, &options, Some(folder))
-        .map(drop)
-        .map_err(failed)
+    let file = folder.join(name);
+    let _ = fs::remove_file(&file);
+    https::download(url, &file, DOWNLOAD).map_err(|why| failed(why.to_string()))
 }
 
 /// Fetches a file that has to have this fingerprint. It gets its name only
@@ -450,7 +407,7 @@ pub fn download_checked(url: &str, to: &Path, sha: &str) -> Result<(), String> {
     let name = to.file_name().unwrap_or_default().to_string_lossy();
     let part = format!("{name}.{}.part", std::process::id());
     let unfinished = folder.join(&part);
-    let checked = fetch(url, 900, 3, &["--output", &part], Some(folder)).and_then(|_| {
+    let checked = https::download(url, &unfinished, Patience { secs: 900, retries: 3 }).map_err(|why| why.to_string()).and_then(|()| {
         let data = fs::read(&unfinished).map_err(|why| why.to_string())?;
         let same = sha256(&data)? == sha;
         if same { Ok(()) } else { Err(format!("{name} is not the file it should be")) }
@@ -466,7 +423,7 @@ fn fetch_checksum_list(url: &str) -> Option<String> {
     if !is_trusted(url) {
         return None;
     }
-    let list = fetch(url, 15, 3, &[], None).ok()?;
+    let list = https::get(url, "", Patience { secs: 15, retries: 3 }).ok()?;
     Some(String::from_utf8_lossy(&list).into_owned())
 }
 
