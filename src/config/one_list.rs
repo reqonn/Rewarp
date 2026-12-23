@@ -26,16 +26,18 @@ pub(super) fn from_two_lists(tree: &mut Tree) {
     if separate {
         return;
     }
-    // Without separate tracks these two were not looked at.
+    // Without separate tracks these two were not looked at: they were as loud
+    // as all the rest.
     let only_game = is_on(sound, "only_game");
-    for app in ["voice", "music"] {
-        if let Some(Value::Object(app)) = sound.get_mut(app) {
-            app.insert("volume".to_owned(), json!(100));
+    let volume = sound.get("rest_volume").cloned().unwrap_or(json!(100));
+    for (app, usually_on) in [("voice", true), ("music", false)] {
+        // One that is not in the file is as in new settings.
+        let app = sound.entry(app).or_insert_with(|| json!({ "on": usually_on }));
+        if let Value::Object(app) = app {
+            app.insert("volume".to_owned(), volume.clone());
             if only_game {
                 app.insert("on".to_owned(), json!(false));
             }
-        } else if only_game {
-            sound.insert(app.to_owned(), json!({ "on": false }));
         }
     }
 }
@@ -64,8 +66,13 @@ mod tests {
     fn everything_stays_everything() {
         let old = sound("separate_tracks = false\nleft_out = [\"a.exe\"]\noutput_volume = 60\n[sound.voice]\non = true\nvolume = 20");
         assert!(old.game && !old.only_game && old.has_app("Discord.exe"));
-        assert_eq!((old.voice.volume, old.left_out.len()), (100, 1), "a volume that did nothing");
+        assert_eq!((old.voice.volume, old.left_out.len()), (60, 1), "its own volume did nothing");
         assert_eq!((old.output_volume, old.rest_volume), (60, 60));
+        assert_eq!(old.recorded_apart(), [None; 4], "still in one with the rest");
+        let old = sound("separate_tracks = false\noutput_volume = 60");
+        assert!(old.has_app("Discord.exe"));
+        assert_eq!((old.voice.volume, old.recorded_apart()), (60, [None; 4]), "one that is not in the file");
+        assert_eq!(sound("separate_tracks = false").voice.volume, 100);
     }
 
     #[test]

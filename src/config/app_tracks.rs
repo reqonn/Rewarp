@@ -66,12 +66,18 @@ impl SoundSettings {
         self.apps().iter().any(|app| app.is_used() && same_app(&app.app, exe))
     }
 
-    /// Gives the program a track. False if all are taken.
+    /// Gives the program a track: the one it had, or one nobody had, so that what
+    /// is recorded already keeps its name. False if all are taken.
     pub fn add_app(&mut self, exe: &str) -> bool {
         if self.has_app(exe) {
             return true;
         }
-        let Some(free) = self.apps_mut().into_iter().find(|app| !app.is_used()) else { return false };
+        let free = self.apps_mut().into_iter().filter(|app| !app.is_used()).min_by_key(|app| match app.app.trim() {
+            had if same_app(had, exe) => 0,
+            "" | "None" => 1,
+            _ => 2,
+        });
+        let Some(free) = free else { return false };
         *free = ProgramSound { app: exe.trim().to_owned(), on: true, volume: 100 };
         true
     }
@@ -95,6 +101,22 @@ mod tests {
             assert_eq!(app_name(exe), name);
         }
         assert!(same_app("Discord.exe", "discord") && !same_app("a.exe", "b.exe"));
+    }
+
+    #[test]
+    fn a_slot_goes_back_to_its_program() {
+        let mut sound = SoundSettings { separate_tracks: true, ..Default::default() };
+        sound.add_app("brave.exe");
+        let slots = sound.app_names().unwrap();
+        sound.remove_app("Discord.exe");
+        sound.add_app("obs64.exe");
+        let names = sound.app_names().unwrap();
+        assert!(names[0].is_empty() && names.contains(&"Obs64".to_owned()), "Discord's is taken last");
+        sound.remove_app("brave.exe");
+        sound.add_app("Discord.exe");
+        sound.add_app("Brave.exe");
+        let names = sound.app_names().unwrap();
+        assert_eq!((&names[0], names.iter().position(|n| n == "Brave")), (&slots[0], slots.iter().position(|n| n == "Brave")));
     }
 
     #[test]

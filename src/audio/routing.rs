@@ -77,7 +77,7 @@ impl Plan {
         let apart = the_game.filter(|game| records_game && !as_loud && !out.contains(game));
         let game = match (the_game, &out[..]) {
             _ if !records_game && !records_rest => GameRoute::Only(Vec::new()),
-            (Some(game), _) if !records_rest => GameRoute::Only(vec![game]),
+            (Some(game), out) if !records_rest => GameRoute::Only(if out.contains(&game) { Vec::new() } else { vec![game] }),
             (_, []) => apart.map_or(GameRoute::Everything, GameRoute::Both),
             (_, [pid]) if apart.is_none() => GameRoute::AllBut(*pid),
             // Windows can leave out only one program, so record the others.
@@ -144,6 +144,20 @@ mod tests {
         }
         // The desktop is not a game.
         assert_eq!(plan(true, false, None), (GameRoute::AllBut(2), vec![2]));
+    }
+
+    #[test]
+    fn a_game_on_a_list_is_not_on_the_game_track_as_well() {
+        let app = |pid, exe: &str| SessionScan::of(pid, exe);
+        let all = [app(1, "game.exe"), app(3, "brave.exe")];
+        let mut cfg = AppConfig::default();
+        cfg.sound.only_game = true;
+        assert!(cfg.sound.add_app("game.exe"));
+        let plan = Plan::new(&all, &cfg, Some(1));
+        assert_eq!((plan.game, plan.programs.concat()), (GameRoute::Only(vec![]), vec![1]));
+        cfg.sound.remove_app("game.exe");
+        cfg.sound.left_out = vec!["game.exe".into()];
+        assert_eq!(Plan::new(&all, &cfg, Some(1)).game, GameRoute::Only(vec![]));
     }
 
     #[test]
