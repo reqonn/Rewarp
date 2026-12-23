@@ -18,7 +18,7 @@ use windows::Win32::Media::Audio::{
 use windows::Win32::System::Com::{CoTaskMemFree, IAgileObject, IAgileObject_Impl, CLSCTX_ALL};
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
 
-use super::devices::{find, with_enumerator, Way};
+use super::devices::{by_id, wanted, with_enumerator, Way};
 use crate::mf::Com;
 
 /// How much Windows keeps for us, in 100 ns: 200 ms, for when the PC is busy.
@@ -62,18 +62,23 @@ pub struct SoundStream {
 }
 
 impl SoundStream {
-    /// Everything that plays on an output device.
-    pub(super) fn of_output(chosen: &str) -> Option<Self> {
+    /// Everything that plays on the output device with this id.
+    pub(super) fn of_output(id: &str) -> Option<Self> {
         with_enumerator(|e| unsafe {
-            let device = find(e, Way::Out, chosen)?;
-            let client = device.Activate(CLSCTX_ALL, None).ok()?;
+            let client = by_id(e, id)?.Activate(CLSCTX_ALL, None).ok()?;
             logged("output", Self::start(client, 2, AUDCLNT_STREAMFLAGS_LOOPBACK))
         })
     }
 
-    pub fn of_microphone(chosen: &str) -> Option<Self> {
+    /// The microphone with this name, or the default one.
+    pub fn of_chosen_microphone(name: &str) -> Option<Self> {
+        Self::of_microphone(&wanted(Way::In, name)?)
+    }
+
+    /// The microphone with this id.
+    pub(super) fn of_microphone(id: &str) -> Option<Self> {
         with_enumerator(|e| unsafe {
-            let device = find(e, Way::In, chosen)?;
+            let device = by_id(e, id)?;
             let open = || device.Activate::<IAudioClient>(CLSCTX_ALL, None).ok();
             // A one-channel microphone is copied to both sides by us; Windows
             // would make it quieter.
@@ -358,6 +363,23 @@ mod tests {
         out.clear();
         to_stereo_i16(&[0.5], 1, 0.5, &mut out);
         assert_eq!(out, pcm(&[8192, 8192]));
+    }
+
+    #[test]
+    #[ignore = "opens every microphone for a moment"]
+    fn a_stream_is_on_the_device_it_is_for() {
+        use crate::audio::devices::{enumerate_input_devices, enumerate_output_devices};
+        use windows::core::Interface;
+        use windows::Win32::Media::Audio::{IAudioSessionControl, IAudioSessionControl2};
+        for (way, names) in [(Way::Out, enumerate_output_devices()), (Way::In, enumerate_input_devices())] {
+            for name in names {
+                let id = wanted(way, &name).unwrap();
+                let stream = if way == Way::Out { SoundStream::of_output(&id) } else { SoundStream::of_microphone(&id) };
+                let session: IAudioSessionControl = unsafe { stream.unwrap().client.GetService() }.unwrap();
+                let told = unsafe { session.cast::<IAudioSessionControl2>().unwrap().GetSessionIdentifier().unwrap().to_string() };
+                assert!(told.unwrap().starts_with(&id), "{name}");
+            }
+        }
     }
 
     #[test]
