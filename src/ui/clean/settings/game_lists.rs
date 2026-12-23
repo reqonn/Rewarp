@@ -36,9 +36,9 @@ pub struct TypedGame {
     list: GameList,
     text: String,
     installed: Arc<OnceLock<Vec<InstalledName>>>,
-    /// What fits the text, and the text it was looked up for.
+    /// What fits the text, and the text and list it was looked up for.
     shown: Vec<InstalledName>,
-    shown_for: Option<String>,
+    shown_for: Option<(String, Vec<String>)>,
     /// The one the arrow keys are on.
     mark: Option<usize>,
     open: bool,
@@ -55,9 +55,9 @@ impl TypedGame {
         Self { list, text: String::new(), installed, shown: Vec::new(), shown_for: None, mark: None, open: true }
     }
 
-    /// Only when the text is another one. What is `listed` is left out.
+    /// Only when the text or the list is another one. What is `listed` is left out.
     fn look_up(&mut self, listed: &[String]) {
-        if self.shown_for.as_ref() == Some(&self.text) {
+        if self.shown_for.as_ref().is_some_and(|(text, list)| *text == self.text && list == listed) {
             return;
         }
         let Some(installed) = self.installed.get() else { return };
@@ -65,7 +65,7 @@ impl TypedGame {
         fitting.retain(|found| !listed.iter().any(|entry| entry.eq_ignore_ascii_case(&found.name)));
         fitting.truncate(MOST_SUGGESTED);
         self.shown = fitting;
-        self.shown_for = Some(self.text.clone());
+        self.shown_for = Some((self.text.clone(), listed.to_vec()));
         self.mark = None;
     }
 
