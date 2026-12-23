@@ -255,7 +255,7 @@ unsafe fn set_input(mft: &IMFTransform, wanted: &Wanted, full_range: bool) -> wi
 /// `quality_test`: below 80, moving surfaces get smeared; above 90, clips grow
 /// fast and look the same.
 pub(super) fn quality_for_qp(qp: u32) -> u32 {
-    118_u32.saturating_sub(qp * 2).clamp(1, 96)
+    118_u32.saturating_sub(qp * 2).clamp(40, 96)
 }
 
 /// The quality from here on. NVIDIA's encoder says yes to the QP and ignores
@@ -263,8 +263,6 @@ pub(super) fn quality_for_qp(qp: u32) -> u32 {
 /// key frames get a little better one, the ones in between a little worse.
 pub(super) unsafe fn set_qp(api: &ICodecAPI, qp: u32) {
     let _ = api.SetValue(&CODECAPI_AVEncCommonQuality, &VARIANT::from(quality_for_qp(qp)));
-    // The scale goes on below where the QP ends.
-    let qp = qp.min(51);
     let (key, between) = (u64::from(qp.saturating_sub(2).max(1)), u64::from((qp + 1).min(51)));
     let packed = key | u64::from(qp) << 16 | between << 32;
     if api.SetValue(&CODECAPI_AVEncVideoEncodeQP, &VARIANT::from(packed)).is_err() {
@@ -317,7 +315,7 @@ pub(super) unsafe fn set_quality(mft: &IMFTransform, wanted: &Wanted, full_range
     };
     let (fps, bits) = (wanted.fps(), wanted.bits_per_sec());
     let mode = match wanted.cfg.video.rate_control {
-        RateControl::Cqp | RateControl::Cqvbr => eAVEncCommonRateControlMode_Quality,
+        RateControl::Cqp => eAVEncCommonRateControlMode_Quality,
         RateControl::Vbr => eAVEncCommonRateControlMode_PeakConstrainedVBR,
         RateControl::Cbr => eAVEncCommonRateControlMode_CBR,
     };

@@ -153,10 +153,8 @@ choices! {
     /// Whether the quality or the size of the video is held steady.
     RateControl {
         Cqp = "CQP",
-        /// CQP up to a maximum bitrate.
-        Cqvbr = "CQVBR",
-        Vbr = "VBR",
         Cbr = "CBR",
+        Vbr = "VBR",
     }
 }
 
@@ -170,7 +168,6 @@ impl super::VideoSettings {
         let mbps = limit(self.mbps);
         match self.rate_control {
             RateControl::Vbr => (mbps, limit(self.max_mbps).max(mbps)),
-            RateControl::Cqvbr => (limit(self.max_mbps), limit(self.max_mbps)),
             _ => (mbps, mbps),
         }
     }
@@ -179,12 +176,7 @@ impl super::VideoSettings {
 impl RateControl {
     /// Goes by a quality level, not by a bitrate.
     pub fn by_quality(self) -> bool {
-        matches!(self, Self::Cqp | Self::Cqvbr)
-    }
-
-    /// The user sets a maximum bitrate.
-    pub fn has_maximum(self) -> bool {
-        matches!(self, Self::Cqvbr | Self::Vbr)
+        self == Self::Cqp
     }
 }
 
@@ -268,7 +260,7 @@ mod tests {
             VideoCodec::ALL.map(VideoCodec::short_name),
             ["HEVC", "AV1", "H.264"]
         );
-        assert_eq!(RateControl::ALL.map(RateControl::label), ["CQP", "CQVBR", "VBR", "CBR"]);
+        assert_eq!(RateControl::ALL.map(RateControl::label), ["CQP", "CBR", "VBR"]);
         assert_eq!(ContainerFormat::Mp4.ext(), "mp4");
         assert_eq!(ContainerFormat::Mp4.label(), "MP4 (.mp4)");
         assert_eq!(ContainerFormat::Mkv.ext(), "mkv");

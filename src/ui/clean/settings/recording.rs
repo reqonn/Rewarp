@@ -109,7 +109,7 @@ pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         row(ui, "Rate control", tr_ui(about(rc)), |ui| {
             kit::dropdown(ui, "rate_control", tr_ui(full_name(rc)), DD_W, DD_W, |ui| {
                 let mut picked = false;
-                for r in [RateControl::Cbr, RateControl::Vbr, RateControl::Cqp, RateControl::Cqvbr] {
+                for r in RateControl::ALL {
                     if kit::option(ui, full_name(r), rc == r) {
                         state.snapshot.config.video.rate_control = r;
                         commit(state, now);
@@ -141,13 +141,11 @@ pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
                 bitrate_row(ui, state, now, "Bitrate", tr_ui("Choose CBR or VBR to set the bitrate."), |video| &mut video.mbps);
             });
         }
-        if rc.has_maximum() {
+        if rc == RateControl::Vbr {
             divider(ui);
             bitrate_row(ui, state, now, "Max bitrate", tr_ui("The limit for busy scenes."), |video| &mut video.max_mbps);
             let video = &mut state.snapshot.config.video;
-            if rc == RateControl::Vbr {
-                video.max_mbps = video.max_mbps.max(video.mbps);
-            }
+            video.max_mbps = video.max_mbps.max(video.mbps);
         }
         divider(ui);
         let cur = state.snapshot.config.video.sharpen;
@@ -164,7 +162,6 @@ pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 fn full_name(mode: RateControl) -> &'static str {
     match mode {
         RateControl::Cqp => "CQP (constant quality)",
-        RateControl::Cqvbr => "CQVBR (max bitrate)",
         RateControl::Vbr => "VBR (variable bitrate)",
         RateControl::Cbr => "CBR (constant bitrate)",
     }
@@ -172,10 +169,9 @@ fn full_name(mode: RateControl) -> &'static str {
 
 fn about(mode: RateControl) -> &'static str {
     match mode {
-        RateControl::Cqp => "Keeps the quality. File size varies.",
-        RateControl::Cqvbr => "Keeps the quality up to a maximum bitrate.",
+        RateControl::Cqp => "Recommended. File size varies.",
         RateControl::Vbr => "Uses more bitrate in busy scenes.",
-        RateControl::Cbr => "Keeps the bitrate. File size stays the same.",
+        RateControl::Cbr => "File size stays the same.",
     }
 }
 
