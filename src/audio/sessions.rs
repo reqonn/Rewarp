@@ -103,6 +103,8 @@ pub(super) fn expected_peak(scan: &[SessionScan], route: &GameRoute, device: Opt
             GameRoute::Everything => device == Some(s.device.as_str()),
             GameRoute::AllBut(pid) => s.root_pid != *pid,
             GameRoute::Only(pids) => pids.contains(&s.root_pid),
+            // Only a game can hide its sound, and the rest must not cover for it.
+            GameRoute::Both(game) => s.root_pid == *game,
         })
         .map(|s| s.peak)
         .fold(0.0, f32::max)
@@ -287,6 +289,7 @@ mod tests {
         let scan = [on(1, 0.9, "a"), on(2, 0.5, "a"), on(3, 0.2, "b")];
         assert_eq!(expected_peak(&scan, &GameRoute::AllBut(1), None), 0.5);
         assert_eq!(expected_peak(&scan, &GameRoute::Only(vec![3]), None), 0.2);
+        assert_eq!(expected_peak(&scan, &GameRoute::Both(3), None), 0.2);
         assert_eq!(expected_peak(&scan, &GameRoute::Everything, Some("b")), 0.2);
         assert_eq!(expected_peak(&scan, &GameRoute::Everything, None), 0.0);
     }

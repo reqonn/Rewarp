@@ -101,7 +101,7 @@ pub(super) fn save_clip_named(core: &Core, title: Option<String>) -> Result<(), 
             root: PathBuf::from(&c.config.library.folder),
             layout: c.config.library.layout(),
             container: live.video.container,
-            separate_audio: live.sound.separate_tracks,
+            separate_audio: live.sound.app_names(),
             marks: c.bookmarks.iter().copied().collect(),
         };
         (job, c.packet_sink.clone(), live.total_replay_window_secs())

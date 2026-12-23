@@ -12,7 +12,7 @@ use super::pcm::frames_in;
 use super::sound::{Sound, SoundFormat};
 use super::video_nals::ParamSets;
 use super::{flush_to_disk, save_new_file, MuxedSample, WRITE_BUFFER};
-use crate::config::VideoCodec;
+use crate::config::{AppNames, VideoCodec};
 use crate::ring_buffer::{EncodedPacket, PacketTrack, StreamFormat};
 
 const VIDEO_TIMESCALE: u32 = 90_000;
@@ -25,7 +25,7 @@ pub fn save_mp4(
     path: &Path,
     packets: &[EncodedPacket],
     format: StreamFormat,
-    separate_audio_tracks: bool,
+    separate: Option<&AppNames>,
 ) -> Result<(), String> {
     save_new_file(path, "mp4.tmp", |temp| {
         let StreamFormat { width, height, codec, .. } = format;
@@ -43,7 +43,7 @@ pub fn save_mp4(
             samples,
         }];
         let mut sound = Sound::new(packets, video.start, video.sound_frames());
-        for source in sound.tracks(separate_audio_tracks) {
+        for source in sound.tracks(separate) {
             let mut samples = Vec::new();
             let coded = sound.encode(&source, |data, frames| {
                 samples.push(out.add(data, frames)?);
@@ -53,7 +53,7 @@ pub fn save_mp4(
                 SoundFormat::Aac(asc) => build_aac_stsd(&asc),
                 SoundFormat::Pcm => build_pcm_sowt_stsd(),
             };
-            tracks.push(ClipTrack::sound(source.name, source.is_mix, SOUND_RATE, stsd, samples));
+            tracks.push(ClipTrack::sound(&source.name, source.is_mix, SOUND_RATE, stsd, samples));
         }
         out.finish(&tracks)
     })

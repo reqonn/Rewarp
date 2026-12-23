@@ -101,12 +101,21 @@ group! {
         output: String = "Default System Output".to_owned(),
         output_volume: u32 = 100,
         separate_tracks: bool = false,
+        /// The program that is being played.
+        game: bool = true,
+        /// Nothing but the game, the microphone and the programs below.
         only_game: bool = false,
+        /// How loud all else is, while it is recorded.
+        rest_volume: u32 = 100,
         /// Programs whose sound is left out.
         left_out: Vec<String> = Vec::new(),
         mic: MicSettings = MicSettings::default(),
+        // The programs with a volume and a track of their own, see `app_tracks`. The first two
+        // were for chat and music only and keep the names they had then.
         voice: ProgramSound = ProgramSound { app: DEFAULT_VOICE_APP.to_owned(), on: true, volume: 100 },
         music: ProgramSound = ProgramSound { app: DEFAULT_MUSIC_APP.to_owned(), on: false, volume: 100 },
+        third: ProgramSound = ProgramSound::default(),
+        fourth: ProgramSound = ProgramSound::default(),
     }
 }
 

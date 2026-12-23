@@ -77,7 +77,7 @@ fn packets(codec: VideoCodec, sounds: &[PacketTrack]) -> Vec<EncodedPacket> {
 fn fingerprint() {
     let dir = TestDir::new("fingerprint");
     let mut clips: Vec<(String, PathBuf)> = Vec::new();
-    let three = [PacketTrack::GameAudio, PacketTrack::VoiceAudio, PacketTrack::MicAudio];
+    let three = [PacketTrack::GameAudio, PacketTrack::AppAudio(0), PacketTrack::MicAudio];
     for codec in [VideoCodec::H264, VideoCodec::Hevc, VideoCodec::Av1] {
         for (kind, end) in [(ContainerFormat::Mp4, "mp4"), (ContainerFormat::Mkv, "mkv")] {
             for (sounds, separate) in [(&three[..0], false), (&three[..1], false), (&three[..], false), (&three[..], true)] {
@@ -88,7 +88,7 @@ fn fingerprint() {
                     height: 360,
                     fps: 30,
                     codec,
-                }, kind, separate).unwrap();
+                }, kind, separate.then_some(&Default::default())).unwrap();
                 println!("{name}: {}", number_of(&file));
                 clips.push((name, file));
             }

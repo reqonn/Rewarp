@@ -14,7 +14,7 @@ const ROW_H: f32 = 28.0;
 /// Plain names: the mixed track is simply the audio, and a recording of the
 /// desktop has no "game".
 pub(in crate::ui) fn track_name<'a>(tr: &'a AudioTrackInfo, game: &str) -> &'a str {
-    if tr.label.to_ascii_lowercase().contains("mix") {
+    if rewarp::remuxer::is_mix_track_name(&tr.label) {
         tr_ui("Audio")
     } else if tr.label == "Game Audio" && game.eq_ignore_ascii_case("Desktop") {
         tr_ui("Desktop audio")

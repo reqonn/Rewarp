@@ -167,6 +167,8 @@ pub struct SettingsPage {
     /// The name of a game that is being typed.
     pub typing: Option<TypedGame>,
     pub open_apps: OpenApps,
+    /// For the pictures of the apps in the audio settings.
+    pub app_pictures: OpenApps,
     /// The game whose own settings are open, and what is searched for there.
     pub open_profile: Option<String>,
     pub find_profile: String,
@@ -184,6 +186,7 @@ impl Default for SettingsPage {
             rebind: None,
             typing: None,
             open_apps: OpenApps::default(),
+            app_pictures: OpenApps::default(),
             open_profile: None,
             find_profile: String::new(),
             own_sound: None,

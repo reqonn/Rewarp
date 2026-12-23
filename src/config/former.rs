@@ -131,7 +131,8 @@ mod tests {
     }
 
     /// Settings there never was an old key for.
-    const NEW: [&str; 22] = [
+    const NEW: [&str; 30] = [
+        "sound.game", "sound.rest_volume", "sound.third.app", "sound.third.on", "sound.third.volume", "sound.fourth.app", "sound.fourth.on", "sound.fourth.volume",
         "app.own_sounds", "limits.cpu_percent", "limits.editing_mb", "limits.replay_mb",
         "library.by_game", "screenshots.bar", "screenshots.card", "screenshots.card_secs", "screenshots.copy", "screenshots.edit",
         "screenshots.pointer", "screenshots.save", "screenshots.win_shift_s", "keys.quick_screenshot",

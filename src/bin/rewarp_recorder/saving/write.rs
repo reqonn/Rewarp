@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use rewarp::auto_clip::Highlight;
-use rewarp::config::ContainerFormat;
+use rewarp::config::{AppNames, ContainerFormat};
 use rewarp::library::{ensure_thumbnail, free_disk_space_bytes, thumb_path_for, Layout, Mark};
 use rewarp::log;
 use rewarp::remuxer::{probe_mp4_metadata, save_packets, Mp4Metadata};
@@ -35,7 +35,8 @@ pub(crate) struct ClipJob {
     pub(crate) root: PathBuf,
     pub(crate) layout: Layout,
     pub(crate) container: ContainerFormat,
-    pub(crate) separate_audio: bool,
+    /// The names of the programs with their own track; `None`: one track only.
+    pub(crate) separate_audio: Option<AppNames>,
     pub(crate) marks: Vec<Bookmark>,
 }
 
@@ -90,7 +91,7 @@ fn make_file(job: &ClipJob, part: &FootagePart, created_unix: i64) -> Result<(Pa
         fs::create_dir_all(dir).map_err(|e| format!("create folder: {e}"))?;
     }
     let format = part.format;
-    save_packets(&path, &part.packets, format, job.container, job.separate_audio).inspect_err(|_| {
+    save_packets(&path, &part.packets, format, job.container, job.separate_audio.as_ref()).inspect_err(|_| {
         // The name was free, so a file there now is our own broken one.
         let _ = fs::remove_file(&path);
     })?;
@@ -185,8 +186,7 @@ fn packets_by_track(part: &FootagePart) -> BTreeMap<&'static str, usize> {
             PacketTrack::Video => "video",
             PacketTrack::GameAudio => "game",
             PacketTrack::MicAudio => "microphone",
-            PacketTrack::VoiceAudio => "voice",
-            PacketTrack::MusicAudio => "music",
+            PacketTrack::AppAudio(slot) => ["app 1", "app 2", "app 3", "app 4"].get(usize::from(slot)).copied().unwrap_or("app"),
         };
         *counts.entry(name).or_insert(0) += 1;
     }
@@ -204,7 +204,7 @@ fn log_sound(core: &Core, job: &ClipJob, part: &FootagePart) {
             "{}: device '{}', separate tracks {}, {}x{}, {:.1} s, packets: {}",
             job.game,
             if device.is_empty() { "default" } else { &device },
-            job.separate_audio,
+            job.separate_audio.is_some(),
             part.format.width,
             part.format.height,
             part.secs(),
@@ -228,7 +228,7 @@ mod tests {
             root: core.clips_folder(),
             layout: Layout::ByGame,
             container: ContainerFormat::Mp4,
-            separate_audio: true,
+            separate_audio: Some(AppNames::default()),
             marks,
         }
     }

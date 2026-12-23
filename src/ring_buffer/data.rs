@@ -15,8 +15,8 @@ pub(crate) const SECOND: i64 = 10_000_000;
 pub enum PacketTrack {
     Video,
     GameAudio,
-    VoiceAudio,
-    MusicAudio,
+    /// The program in this slot of the settings.
+    AppAudio(u8),
     MicAudio,
 }
 

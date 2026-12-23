@@ -56,7 +56,7 @@ fn save_spool(
         root: clips_root_of(spool),
         layout: hold(core).config.library.layout(),
         container: details.container,
-        separate_audio: details.separate_audio,
+        separate_audio: details.separate_audio.then(|| details.app_names.clone()),
         marks,
     };
     let began = parts.first().map_or(0, |part| part.start_100ns);
@@ -123,6 +123,7 @@ mod tests {
             codec: format(1080).codec,
             container: ContainerFormat::Mp4,
             separate_audio: false,
+            app_names: Default::default(),
             parts_saved: 0,
         };
         let spooler = RecordingSpooler::start(path, &details).unwrap();
@@ -246,6 +247,7 @@ mod tests {
             codec: format(1080).codec,
             container: ContainerFormat::Mp4,
             separate_audio: true,
+            app_names: Default::default(),
             parts_saved: 0,
         };
         let loud: Vec<u8> = (0..48_000_u32).flat_map(|n| ((n * 37 % 20_000) as i16 - 10_000).to_le_bytes().repeat(2)).collect();

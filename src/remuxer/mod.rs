@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
 
-use crate::config::ContainerFormat;
+use crate::config::{AppNames, ContainerFormat};
 use crate::ring_buffer::{EncodedPacket, StreamFormat};
 
 mod aac;
@@ -72,13 +72,14 @@ pub(crate) fn is_mkv(path: &Path) -> bool {
     File::open(path).is_ok_and(|mut file| mkv_read::is_mkv(&mut file))
 }
 
-/// Makes a new file of what was recorded. Never overwrites one.
+/// Makes a new file of what was recorded. Never overwrites one. `separate`:
+/// every sound also gets a track of its own, those of programs with these names.
 pub fn save_packets(
     path: &Path,
     packets: &[EncodedPacket],
     format: StreamFormat,
     container: ContainerFormat,
-    separate_audio_tracks: bool,
+    separate: Option<&AppNames>,
 ) -> Result<(), String> {
     let long = path.as_os_str().to_string_lossy().chars().count() >= LONG_PATH;
     let target = crate::win_ffi::verbatim_path(path);
@@ -95,7 +96,7 @@ pub fn save_packets(
         ContainerFormat::Mp4 => save_mp4,
         ContainerFormat::Mkv => mkv::save_mkv,
     };
-    save(&target, packets, format, separate_audio_tracks).map_err(|e| {
+    save(&target, packets, format, separate).map_err(|e| {
         if long && e.contains("206") {
             TOO_LONG.to_string()
         } else {

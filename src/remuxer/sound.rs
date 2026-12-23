@@ -8,6 +8,7 @@ use crate::mf::MediaFoundation;
 use super::aac::AacEncoder;
 use super::pcm::TimelineTrack;
 use super::MIX_TRACK_NAME;
+use crate::config::{AppNames, APP_TRACKS};
 use crate::ring_buffer::{EncodedPacket, PacketTrack};
 
 /// Samples handled at a time: ten seconds.
@@ -26,10 +27,17 @@ pub(super) enum SoundFormat {
 
 /// One track to write.
 pub(super) struct SoundTrack {
-    pub name: &'static str,
+    pub name: String,
     pub is_mix: bool,
     layers: Vec<usize>,
     bytes_per_sec: u32,
+}
+
+/// Older recordings do not say whose sound is on which track.
+fn track_name(names: &AppNames, slot: u8) -> &str {
+    let slot = usize::from(slot);
+    let unnamed = ["Voice", "Music", "App", "App"].get(slot).copied().unwrap_or("App");
+    names.get(slot).map(String::as_str).filter(|name| !name.is_empty()).unwrap_or(unnamed)
 }
 
 pub(super) struct Sound<'a> {
@@ -40,9 +48,10 @@ pub(super) struct Sound<'a> {
 
 impl<'a> Sound<'a> {
     pub(super) fn new(packets: &'a [EncodedPacket], v_start: i64, total_frames: usize) -> Self {
-        let kinds = [PacketTrack::GameAudio, PacketTrack::VoiceAudio, PacketTrack::MusicAudio, PacketTrack::MicAudio];
-        let layers = kinds
-            .into_iter()
+        let apps = (0..APP_TRACKS as u8).map(PacketTrack::AppAudio);
+        let layers = std::iter::once(PacketTrack::GameAudio)
+            .chain(apps)
+            .chain([PacketTrack::MicAudio])
             .filter_map(|kind| {
                 let pkts: Vec<&EncodedPacket> = packets.iter().filter(|p| p.track == kind).collect();
                 (!pkts.is_empty()).then(|| (kind, TimelineTrack::new(&pkts, v_start, total_frames)))
@@ -52,24 +61,24 @@ impl<'a> Sound<'a> {
     }
 
     /// The tracks a clip gets: the mix first, then the separate ones.
-    pub(super) fn tracks(&self, separate: bool) -> Vec<SoundTrack> {
+    pub(super) fn tracks(&self, separate: Option<&AppNames>) -> Vec<SoundTrack> {
         if self.layers.is_empty() {
             return Vec::new();
         }
         let mut out = vec![SoundTrack {
-            name: MIX_TRACK_NAME,
+            name: MIX_TRACK_NAME.to_owned(),
             is_mix: true,
             layers: (0..self.layers.len()).collect(),
             bytes_per_sec: 24_000,
         }];
-        for (i, (kind, _)) in self.layers.iter().enumerate().filter(|_| separate) {
+        let Some(names) = separate else { return out };
+        for (i, (kind, _)) in self.layers.iter().enumerate() {
             let (name, bytes_per_sec) = match kind {
-                PacketTrack::VoiceAudio => ("Voice", 16_000),
-                PacketTrack::MusicAudio => ("Music", 16_000),
+                PacketTrack::AppAudio(slot) => (track_name(names, *slot), 16_000),
                 PacketTrack::MicAudio => ("Microphone", 16_000),
                 _ => ("Game Audio", 24_000),
             };
-            out.push(SoundTrack { name, is_mix: false, layers: vec![i], bytes_per_sec });
+            out.push(SoundTrack { name: name.to_owned(), is_mix: false, layers: vec![i], bytes_per_sec });
         }
         out
     }

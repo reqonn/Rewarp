@@ -3,15 +3,15 @@
 
 use std::sync::{Arc, OnceLock};
 
-use egui::{Align, ColorImage, Id, Key, Layout, Rect, TextureHandle, TextureOptions, Ui, Vec2};
-use rewarp::game_detector::{enumerate_running_window_apps, normalize_game_entry};
+use egui::{Align, Id, Key, Layout, Rect, Ui, Vec2};
+use rewarp::game_detector::normalize_game_entry;
 use rewarp::local_game_icons::{installed_names, suggest, InstalledName};
-use rewarp::ui_kit::icons;
 use rewarp::ui_kit::theme::{color, space};
 use rewarp::ui_kit::Button;
 
 use super::commit;
 use super::kit::{self, card, row};
+use super::open_apps::{OpenApp, OpenApps, ICON};
 use crate::state::RewarpUiState;
 use crate::ui::clean::widgets::{forget_menu, menu_divider, menu_heading, menu_item, popup_menu, ItemKind};
 use crate::ui::game_badge::paint_game_badge;
@@ -25,49 +25,11 @@ pub enum GameList {
     Ignored,
 }
 
-/// An app with a window, as the menu shows it.
-struct OpenApp {
-    name: String,
-    exe: String,
-    icon: Option<ColorImage>,
-}
-
-/// The apps that were open when the menu was. Looked up in the background:
-/// names and icons are read from their files.
-#[derive(Default)]
-pub struct OpenApps {
-    found: Arc<OnceLock<Vec<OpenApp>>>,
-    icons: Vec<Option<TextureHandle>>,
-}
-
-const ICON: f32 = 18.0;
 const FIELD_W: f32 = 260.0;
 const MENU_W: f32 = 320.0;
 /// The most names suggested at once.
 const MOST_SUGGESTED: usize = 6;
 const SUGGESTIONS: &str = "game_suggestions";
-
-impl OpenApps {
-    fn look(ctx: &egui::Context) -> Self {
-        let me = Self::default();
-        let (out, ctx) = (me.found.clone(), ctx.clone());
-        let side = (ICON * ctx.pixels_per_point() * 2.0).round() as i32;
-        std::thread::spawn(move || {
-            let one = |app: rewarp::game_detector::RunningWindowApp| OpenApp {
-                name: app.name(),
-                icon: app.file.as_deref().and_then(|f| rewarp::local_game_icons::program_icon(f, side)).map(|p| {
-                    ColorImage::from_rgba_unmultiplied([p.width() as usize, p.height() as usize], p.as_raw())
-                }),
-                exe: app.exe_name,
-            };
-            let mut apps: Vec<OpenApp> = enumerate_running_window_apps().into_iter().map(one).collect();
-            apps.sort_by_cached_key(|a| a.name.to_lowercase());
-            let _ = out.set(apps);
-            ctx.request_repaint();
-        });
-        me
-    }
-}
 
 /// The name of a game while it is typed, with what is installed to go with it.
 pub struct TypedGame {
@@ -160,7 +122,7 @@ fn add_menu(ui: &mut Ui, state: &mut RewarpUiState, now: f64, which: GameList) {
     let id = Id::new(("clean_settings_dd", "open_apps", which == GameList::Added));
     let (resp, open) = kit::dropdown_button(ui, id, tr_ui("Add"), 96.0);
     if resp.clicked() && open {
-        state.settings.open_apps = OpenApps::look(ui.ctx());
+        state.settings.open_apps = OpenApps::look(ui.ctx(), Vec::new());
     }
     if !open {
         return;
@@ -185,49 +147,34 @@ fn add_menu(ui: &mut Ui, state: &mut RewarpUiState, now: f64, which: GameList) {
 
 /// Returns true when one was picked. One that is on the list is taken off it.
 fn open_apps(ui: &mut Ui, state: &mut RewarpUiState, now: f64, which: GameList) -> bool {
-    let mut pictures = std::mem::take(&mut state.settings.open_apps.icons);
-    let found = state.settings.open_apps.found.clone();
-    let Some(apps) = found.get() else {
-        kit::option_disabled(ui, "Loading...", "");
-        return false;
+    let mut apps = std::mem::take(&mut state.settings.open_apps);
+    let listed = lists(state, which).0;
+    let on = |app: &OpenApp| {
+        let entry = normalize_game_entry(&app.exe);
+        listed.iter().any(|x| x.eq_ignore_ascii_case(&entry))
     };
-    if apps.is_empty() {
-        kit::option_disabled(ui, "No other apps are open", "");
-        return false;
-    }
-    if pictures.is_empty() {
-        let load = |i: &ColorImage| ui.ctx().load_texture("open_app", i.clone(), TextureOptions::LINEAR);
-        pictures = apps.iter().map(|a| a.icon.as_ref().map(load)).collect();
-    }
-    let mut picked = None;
-    egui::ScrollArea::vertical().id_salt("open_apps_scroll").max_height(300.0).show(ui, |ui| {
-        for (app, icon) in apps.iter().zip(&pictures) {
-            let entry = normalize_game_entry(&app.exe);
-            let on = lists(state, which).0.iter().any(|x| x.eq_ignore_ascii_case(&entry));
-            let paint = |ui: &mut Ui, r: egui::Rect| match icon {
-                Some(icon) => crate::ui::editor::picture(ui, r, Some(icon), None),
-                None => {
-                    icons::paint(ui.painter(), r.center(), icons::WINDOW, ICON, color::TEXT_DIM);
-                }
-            };
-            if kit::app_option(ui, ICON, &app.name, &app.exe, on, false, paint) {
-                picked = Some((entry, on));
-            }
+    let picked = match apps.has(|_| true) {
+        Some(true) => {
+            let scroll = egui::ScrollArea::vertical().id_salt("open_apps_scroll").max_height(300.0).min_scrolled_height(300.0);
+            scroll.show(ui, |ui| apps.rows(ui, |_| true, on)).inner
         }
-    });
-    state.settings.open_apps.icons = pictures;
-    match picked {
-        Some((entry, true)) => {
-            lists(state, which).0.retain(|x| !x.eq_ignore_ascii_case(&entry));
-            commit(state, now);
-            true
+        none => {
+            kit::option_disabled(ui, if none.is_some() { "No other apps are open" } else { "Loading..." }, "");
+            None
         }
-        Some((entry, false)) => {
-            add(state, which, &entry, now);
-            true
-        }
-        None => false,
+    };
+    state.settings.open_apps = apps;
+    let Some(exe) = picked else { return false };
+    let entry = normalize_game_entry(&exe);
+    let listed = lists(state, which).0;
+    let before = listed.len();
+    listed.retain(|x| !x.eq_ignore_ascii_case(&entry));
+    if listed.len() < before {
+        commit(state, now);
+    } else {
+        add(state, which, &entry, now);
     }
+    true
 }
 
 /// For a game that is not open: what is installed is suggested meanwhile.

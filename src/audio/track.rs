@@ -28,17 +28,23 @@ impl Track {
         self.streams.iter().any(|s| s.lost)
     }
 
+    pub(super) fn forget_heard(&mut self) {
+        self.streams.iter_mut().for_each(|s| s.heard = false);
+    }
+
     /// What was heard since the last call.
-    pub(super) fn read(&mut self, volume_pct: u32, now: i64) -> Option<EncodedPacket> {
-        let gain = volume_pct.min(100) as f32 / 100.0;
+    pub(super) fn read(&mut self, volume_pct: impl Fn(&SoundStream) -> u32, now: i64) -> Option<EncodedPacket> {
+        let gain = |stream: &SoundStream| volume_pct(stream).min(100) as f32 / 100.0;
         match &mut self.streams[..] {
             [] => None,
             [only] => {
                 only.pending.clear();
+                let gain = gain(only);
                 self.clock.stamp(only.read(gain), now)
             }
             several => {
                 for s in several.iter_mut() {
+                    let gain = gain(s);
                     s.read_to_pending(gain, 200 * MS);
                 }
                 let mut pending: Vec<&mut Vec<u8>> = several.iter_mut().map(|s| &mut s.pending).collect();

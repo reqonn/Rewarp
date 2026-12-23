@@ -126,7 +126,7 @@ fn encoder_listens() {
                 height: 1080,
                 fps: 60,
                 codec: *codec,
-            }, crate::config::ContainerFormat::Mp4, false).unwrap();
+            }, crate::config::ContainerFormat::Mp4, None).unwrap();
             let info = probe(&path, 1.0).unwrap();
             let mut src = Reader::open(&path, &info, None, 0.0).unwrap();
             let mut psnr = Vec::new();

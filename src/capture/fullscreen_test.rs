@@ -438,7 +438,7 @@ fn the_video_of_an_exclusive_game_is_not_black() {
     let parts = ring.footage().parts(60);
     let f = parts[0].format;
     let file = std::env::temp_dir().join(format!("rewarp_fullscreen_{}.mp4", std::process::id()));
-    crate::remuxer::save_mp4(&file, &parts[0].packets, f, false).unwrap();
+    crate::remuxer::save_mp4(&file, &parts[0].packets, f, None).unwrap();
     // The switch at the start may be black.
     let (mut black, mut all, mut still, mut last) = (0, 0, 0, None);
     for i in 0..110 {
