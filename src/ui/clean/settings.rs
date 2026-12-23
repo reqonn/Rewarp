@@ -19,7 +19,7 @@ mod screenshots;
 pub(super) mod setup_pages;
 
 pub(crate) use backups::Backups;
-pub(crate) use game_lists::{GameList, OpenApps};
+pub(crate) use game_lists::{OpenApps, TypedGame};
 pub(in crate::ui) use kit::slider as settings_slider;
 
 use rewarp::auto_clip::IS_OUT;

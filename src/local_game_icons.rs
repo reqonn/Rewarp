@@ -2,8 +2,10 @@
 
 mod exe_icon;
 mod installed;
+mod names;
 mod steam;
 
+pub use names::{installed_names, suggest, InstalledName};
 pub use steam::steam_libraries;
 
 use std::path::{Path, PathBuf};

@@ -18,6 +18,12 @@ pub fn steam_libraries() -> Vec<PathBuf> {
     steam_folder().map_or_else(Vec::new, |steam| libraries(&steam))
 }
 
+/// The names of the installed games.
+pub(super) fn names() -> Vec<String> {
+    let games = steam_folder().map(|steam| installed_games(&steam));
+    games.iter().flat_map(|games| games.iter()).map(|game| game.title.clone()).collect()
+}
+
 /// The picture Steam keeps for a game that is installed.
 pub(super) fn cached_icon(game_name: &str) -> Option<RgbaImage> {
     let steam = steam_folder()?;
@@ -72,10 +78,11 @@ fn folder_key(folder: &Path) -> String {
     text.trim_end_matches('\\').to_owned()
 }
 
-/// An installed game; both names are normalised.
+/// An installed game; name and folder are normalised.
 #[derive(Debug, PartialEq)]
 struct SteamGame {
     id: String,
+    title: String,
     name: String,
     folder: String,
 }
@@ -125,15 +132,17 @@ fn parse_manifest(id: String, text: &str) -> Option<SteamGame> {
         pairs
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case(wanted))
-            .map(|(_, value)| normalize_game_name(value))
+            .map(|(_, value)| value.clone())
     };
-    let name = first("name");
-    let folder = first("installdir");
+    let title = first("name");
+    let name = title.as_deref().map(normalize_game_name);
+    let folder = first("installdir").as_deref().map(normalize_game_name);
     if name.is_none() && folder.is_none() {
         return None;
     }
     Some(SteamGame {
         id,
+        title: title.unwrap_or_default(),
         name: name.unwrap_or_default(),
         folder: folder.unwrap_or_default(),
     })

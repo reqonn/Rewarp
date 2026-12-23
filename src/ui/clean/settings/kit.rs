@@ -316,9 +316,10 @@ pub(super) fn option(ui: &mut Ui, label: &str, selected: bool) -> bool {
 }
 
 /// An app or game in a menu: its picture, its name and quietly its file.
-pub(super) fn app_option(ui: &mut Ui, icon: f32, name: &str, detail: &str, selected: bool, picture: impl FnOnce(&mut Ui, Rect)) -> bool {
+/// `lit`: the arrow keys are on it.
+pub(super) fn app_option(ui: &mut Ui, icon: f32, name: &str, detail: &str, selected: bool, lit: bool, picture: impl FnOnce(&mut Ui, Rect)) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::click());
-    if resp.hovered() {
+    if lit || resp.hovered() {
         ui.painter().rect_filled(rect, Rounding::same(radius::SM), color::MENU_HOVER);
     }
     let y = rect.center().y;

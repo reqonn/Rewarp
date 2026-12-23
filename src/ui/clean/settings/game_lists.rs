@@ -3,8 +3,9 @@
 
 use std::sync::{Arc, OnceLock};
 
-use egui::{Align, ColorImage, Id, Layout, TextureHandle, TextureOptions, Ui, Vec2};
+use egui::{Align, ColorImage, Id, Key, Layout, Rect, TextureHandle, TextureOptions, Ui, Vec2};
 use rewarp::game_detector::{enumerate_running_window_apps, normalize_game_entry};
+use rewarp::local_game_icons::{installed_names, suggest, InstalledName};
 use rewarp::ui_kit::icons;
 use rewarp::ui_kit::theme::{color, space};
 use rewarp::ui_kit::Button;
@@ -12,7 +13,8 @@ use rewarp::ui_kit::Button;
 use super::commit;
 use super::kit::{self, card, row};
 use crate::state::RewarpUiState;
-use crate::ui::clean::widgets::{menu_divider, menu_heading, menu_item, ItemKind};
+use crate::ui::clean::widgets::{forget_menu, menu_divider, menu_heading, menu_item, popup_menu, ItemKind};
+use crate::ui::game_badge::paint_game_badge;
 use crate::ui::tr_ui;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -39,6 +41,11 @@ pub struct OpenApps {
 }
 
 const ICON: f32 = 18.0;
+const FIELD_W: f32 = 260.0;
+const MENU_W: f32 = 320.0;
+/// The most names suggested at once.
+const MOST_SUGGESTED: usize = 6;
+const SUGGESTIONS: &str = "game_suggestions";
 
 impl OpenApps {
     fn look(ctx: &egui::Context) -> Self {
@@ -62,6 +69,62 @@ impl OpenApps {
     }
 }
 
+/// The name of a game while it is typed, with what is installed to go with it.
+pub struct TypedGame {
+    list: GameList,
+    text: String,
+    installed: Arc<OnceLock<Vec<InstalledName>>>,
+    /// What fits the text, and the text it was looked up for.
+    shown: Vec<InstalledName>,
+    shown_for: Option<String>,
+    /// The one the arrow keys are on.
+    mark: Option<usize>,
+    open: bool,
+}
+
+impl TypedGame {
+    fn new(list: GameList, ctx: &egui::Context) -> Self {
+        let installed = Arc::new(OnceLock::new());
+        let (out, ctx) = (Arc::clone(&installed), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = out.set(installed_names());
+            ctx.request_repaint();
+        });
+        Self { list, text: String::new(), installed, shown: Vec::new(), shown_for: None, mark: None, open: true }
+    }
+
+    /// Only when the text is another one. What is `listed` is left out.
+    fn look_up(&mut self, listed: &[String]) {
+        if self.shown_for.as_ref() == Some(&self.text) {
+            return;
+        }
+        let Some(installed) = self.installed.get() else { return };
+        let mut fitting = suggest(installed, &self.text, MOST_SUGGESTED + listed.len());
+        fitting.retain(|found| !listed.iter().any(|entry| entry.eq_ignore_ascii_case(&found.name)));
+        fitting.truncate(MOST_SUGGESTED);
+        self.shown = fitting;
+        self.shown_for = Some(self.text.clone());
+        self.mark = None;
+    }
+
+    fn move_mark(&mut self, ui: &Ui) {
+        let (up, down) = ui.input(|i| (i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown)));
+        if (!up && !down) || self.shown.is_empty() {
+            return;
+        }
+        self.open = true;
+        self.mark = if down {
+            Some(self.mark.map_or(0, |at| (at + 1).min(self.shown.len() - 1)))
+        } else {
+            self.mark.and_then(|at| at.checked_sub(1))
+        };
+    }
+
+    fn marked(&self) -> Option<String> {
+        self.mark.filter(|_| self.open).and_then(|at| self.shown.get(at)).map(|found| found.name.clone())
+    }
+}
+
 pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "", |ui| list(ui, state, now, GameList::Added, "Added games", "For games Rewarp doesn't find by itself."));
     card(ui, "", |ui| list(ui, state, now, GameList::Ignored, "Ignored apps", "These are never recorded as a game."));
@@ -70,7 +133,7 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 
 fn list(ui: &mut Ui, state: &mut RewarpUiState, now: f64, which: GameList, title: &str, desc: &str) {
     row(ui, title, tr_ui(desc), |ui| add_menu(ui, state, now, which));
-    if state.settings.typing_in == Some(which) {
+    if state.settings.typing.as_ref().is_some_and(|typing| typing.list == which) {
         by_name(ui, state, now, which);
     }
     let entries = lists(state, which).0.clone();
@@ -102,7 +165,7 @@ fn add_menu(ui: &mut Ui, state: &mut RewarpUiState, now: f64, which: GameList) {
     if !open {
         return;
     }
-    kit::dropdown_menu(ui, id, resp.rect, 320.0, |ui| {
+    kit::dropdown_menu(ui, id, resp.rect, MENU_W, |ui| {
         menu_heading(ui, "Open right now");
         let mut done = open_apps(ui, state, now, which);
         menu_divider(ui);
@@ -113,8 +176,7 @@ fn add_menu(ui: &mut Ui, state: &mut RewarpUiState, now: f64, which: GameList) {
             done = true;
         }
         if menu_item(ui, "Type a name…", ItemKind::Normal, None) {
-            state.settings.typing_in = Some(which);
-            state.settings.typed_game.clear();
+            state.settings.typing = Some(TypedGame::new(which, ui.ctx()));
             done = true;
         }
         done
@@ -148,7 +210,7 @@ fn open_apps(ui: &mut Ui, state: &mut RewarpUiState, now: f64, which: GameList) 
                     icons::paint(ui.painter(), r.center(), icons::WINDOW, ICON, color::TEXT_DIM);
                 }
             };
-            if kit::app_option(ui, ICON, &app.name, &app.exe, on, paint) {
+            if kit::app_option(ui, ICON, &app.name, &app.exe, on, false, paint) {
                 picked = Some((entry, on));
             }
         }
@@ -168,32 +230,69 @@ fn open_apps(ui: &mut Ui, state: &mut RewarpUiState, now: f64, which: GameList) 
     }
 }
 
-/// For a game that is not open, or one that is only told by its title.
+/// For a game that is not open: what is installed is suggested meanwhile.
 fn by_name(ui: &mut Ui, state: &mut RewarpUiState, now: f64, which: GameList) {
-    let mut typed = std::mem::take(&mut state.settings.typed_game);
-    let (mut take, mut close) = (false, false);
+    let Some(mut typing) = state.settings.typing.take() else { return };
+    let (mut take, mut close) = (None, false);
+    let mut field = Rect::NOTHING;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = space::SM;
-        let resp = kit::text_field(ui, &mut typed, "Game.exe or title", 260.0, false);
-        if typed.is_empty() && !resp.has_focus() && !resp.lost_focus() {
+        let resp = kit::text_field(ui, &mut typing.text, "Game.exe or title", FIELD_W, false);
+        field = resp.rect.expand2(Vec2::new(space::LG, space::MD));
+        if typing.text.is_empty() && !resp.has_focus() && !resp.lost_focus() {
             resp.request_focus();
         }
-        take = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        take |= ui.add(Button::secondary(tr_ui("Add"))).clicked();
+        if resp.changed() || resp.clicked() {
+            typing.open = true;
+        }
+        typing.look_up(lists(state, which).0);
+        if resp.has_focus() {
+            typing.move_mark(ui);
+        }
+        if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            take = Some(typing.marked().unwrap_or_else(|| typing.text.clone()));
+        }
+        if ui.add(Button::secondary(tr_ui("Add"))).clicked() {
+            take = Some(typing.text.clone());
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            close = ui.add(Button::ghost(tr_ui("Cancel"))).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+            close = ui.add(Button::ghost(tr_ui("Cancel"))).clicked() || ui.input(|i| i.key_pressed(Key::Escape));
         });
     });
     ui.add_space(space::LG);
-    if take && !typed.trim().is_empty() {
-        add(state, which, typed.trim(), now);
+    take = suggestions(ui, state, &mut typing, field).or(take);
+    if let Some(name) = take.filter(|name| !name.trim().is_empty()) {
+        add(state, which, name.trim(), now);
         close = true;
     }
     if close {
-        state.settings.typing_in = None;
+        forget_menu(ui.ctx(), Id::new(SUGGESTIONS));
     } else {
-        state.settings.typed_game = typed;
+        state.settings.typing = Some(typing);
     }
+}
+
+/// The menu under the field. Returns the name that was clicked.
+fn suggestions(ui: &Ui, state: &mut RewarpUiState, typing: &mut TypedGame, field: Rect) -> Option<String> {
+    if !typing.open || typing.shown.is_empty() {
+        return None;
+    }
+    let mut picked = None;
+    let below = field.left_bottom() + Vec2::new(0.0, space::XS);
+    let left = popup_menu(ui.ctx(), Id::new(SUGGESTIONS), below, MENU_W, |ui| {
+        for (i, found) in typing.shown.iter().enumerate() {
+            let badge = |ui: &mut Ui, r: Rect| paint_game_badge(ui, state, r, &found.name, color::TEXT_DIM);
+            if kit::app_option(ui, ICON, &found.name, "", false, typing.mark == Some(i), badge) {
+                picked = Some(found.name.clone());
+            }
+        }
+    });
+    // A click into the field is no reason to close it.
+    let in_field = ui.input(|i| i.pointer.interact_pos().is_some_and(|p| field.contains(p)));
+    if left && !in_field {
+        typing.open = false;
+    }
+    picked
 }
 
 /// The list itself and the other one.
