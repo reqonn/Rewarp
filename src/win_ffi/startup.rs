@@ -8,13 +8,16 @@
 use std::path::Path;
 use std::time::Duration;
 
+use windows::core::{w, PCWSTR};
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-use super::{reg_delete_value, reg_first_byte, reg_set_string, reg_string, tasks};
+use super::{reg_delete_value, reg_first_byte, reg_set_string, reg_string, tasks, to_wide_null};
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-/// Where Windows notes what the user has switched off in its own list.
-const SWITCHED_OFF_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+/// Where Windows notes what is on and off in its own list.
+const SWITCHED_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 /// Our entry, and the task of older versions.
 pub const STARTUP_NAME: &str = "RewarpCaptureDaemon";
 
@@ -26,18 +29,36 @@ fn entry_for(exe: &Path) -> String {
     format!("\"{}\"", exe.to_string_lossy())
 }
 
-/// The user switched our entry off in Windows' list.
-pub fn is_switched_off_in_windows() -> bool {
-    reg_first_byte(HKEY_CURRENT_USER, SWITCHED_OFF_KEY, STARTUP_NAME).is_some_and(means_off)
+fn is_for(entry: &str, exe: &Path) -> bool {
+    entry.eq_ignore_ascii_case(&entry_for(exe))
+}
+
+/// The mark of our entry in Windows' list, if it has one.
+fn mark() -> Option<u8> {
+    reg_first_byte(HKEY_CURRENT_USER, SWITCHED_KEY, STARTUP_NAME)
 }
 
 /// The mark begins with an even number for on and an odd one for off.
-fn means_off(first: u8) -> bool {
-    first & 1 == 1
+fn means_off(mark: u8) -> bool {
+    mark & 1 == 1
+}
+
+/// Whether Windows' list has our entry on or off. `None` if it says nothing
+/// about it: there is none, it is new, or it was last switched in Rewarp.
+pub fn switched_in_windows(exe: &Path) -> Option<bool> {
+    says(mark()?, &entry()?, exe)
+}
+
+/// On only counts for an entry that starts this program.
+fn says(mark: u8, entry: &str, exe: &Path) -> Option<bool> {
+    if means_off(mark) {
+        return Some(false);
+    }
+    is_for(entry, exe).then_some(true)
 }
 
 pub fn is_start_with_windows_enabled() -> bool {
-    (entry().is_some() && !is_switched_off_in_windows()) || tasks::xml_of(STARTUP_NAME).is_some()
+    (entry().is_some() && !mark().is_some_and(means_off)) || tasks::xml_of(STARTUP_NAME).is_some()
 }
 
 /// Never points the user's autostart at a development build: debug, or a
@@ -56,7 +77,7 @@ pub fn set_start_with_windows(on: bool, exe: &Path) -> Result<(), String> {
     if is_being_developed(exe) {
         return Ok(());
     }
-    reg_delete_value(HKEY_CURRENT_USER, SWITCHED_OFF_KEY, STARTUP_NAME);
+    reg_delete_value(HKEY_CURRENT_USER, SWITCHED_KEY, STARTUP_NAME);
     if on {
         return keep_start_with_windows(exe);
     }
@@ -74,15 +95,28 @@ pub fn keep_start_with_windows(exe: &Path) -> Result<(), String> {
     if is_being_developed(exe) {
         return Ok(());
     }
-    let wanted = entry_for(exe);
     let known = entry();
-    if known.as_deref() == Some(wanted.as_str()) {
+    if known.as_deref().is_some_and(|e| is_for(e, exe)) {
         return Ok(());
     }
-    if !reg_set_string(HKEY_CURRENT_USER, RUN_KEY, STARTUP_NAME, &wanted) {
+    if known.is_none() {
+        // A mark without an entry is left from an earlier one.
+        reg_delete_value(HKEY_CURRENT_USER, SWITCHED_KEY, STARTUP_NAME);
+    }
+    if !reg_set_string(HKEY_CURRENT_USER, RUN_KEY, STARTUP_NAME, &entry_for(exe)) {
         return Err("Couldn't set Rewarp to start with Windows".to_owned());
     }
     crate::log::info("startup", if known.is_some() { "startup entry repaired" } else { "startup entry made" });
+    Ok(())
+}
+
+/// Makes sure nothing starts this program. The entry of another copy of Rewarp,
+/// maybe a portable one, stays.
+pub fn keep_from_starting(exe: &Path) -> Result<(), String> {
+    let ours = entry().is_some_and(|e| is_for(&e, exe)) || tasks::xml_of(STARTUP_NAME).is_some_and(|xml| starts(&xml, exe));
+    if ours {
+        return set_start_with_windows(false, exe);
+    }
     Ok(())
 }
 
@@ -147,6 +181,19 @@ pub fn start_as_user(exe: &Path) -> bool {
     std::thread::sleep(Duration::from_millis(300));
     let _ = tasks::delete(&name);
     started
+}
+
+/// Starts a program as administrator. Windows asks the user first; false if the
+/// answer was no.
+pub fn start_as_admin(exe: &Path, args: &str) -> bool {
+    let (exe, args) = (to_wide_null(&exe.to_string_lossy()), to_wide_null(args));
+    // SAFETY: the texts live until the call returns, which is after the answer.
+    let started = unsafe {
+        let (exe, args) = (PCWSTR(exe.as_ptr()), PCWSTR(args.as_ptr()));
+        ShellExecuteW(None, w!("runas"), exe, args, PCWSTR::null(), SW_SHOWNORMAL)
+    };
+    // 32 and less are errors.
+    started.0 as isize > 32
 }
 
 /// `user` is the one to start for, as `DOMAIN\name`.
@@ -263,6 +310,17 @@ mod tests {
     fn the_mark_of_windows_is_understood() {
         assert!([0x03, 0x07, 0x09].into_iter().all(means_off));
         assert!(![0x02, 0x06, 0x00].into_iter().any(means_off));
+    }
+
+    #[test]
+    fn only_an_entry_for_this_program_counts_as_on() {
+        let ours = entry_for(Path::new(EXE));
+        let other = entry_for(Path::new(r"D:\Stick\rewarp-recorder.exe"));
+        let says = |mark, entry: &str| says(mark, entry, Path::new(EXE));
+        assert_eq!(says(0x02, &ours), Some(true));
+        assert_eq!(says(0x02, &ours.replace("rewarp-r", "Rewarp-R")), Some(true), "started with other letters");
+        assert_eq!(says(0x02, &other), None);
+        assert_eq!((says(0x03, &ours), says(0x03, &other)), (Some(false), Some(false)));
     }
 
     #[test]

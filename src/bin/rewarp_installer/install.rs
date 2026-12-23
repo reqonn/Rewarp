@@ -9,20 +9,20 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread::sleep;
 use std::time::Duration;
 
-use windows::core::{w, Interface, PCWSTR};
+use windows::core::{Interface, PCWSTR};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
-use windows::Win32::UI::Shell::{IShellLinkW, ShellExecuteW, ShellLink};
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, SW_SHOWNORMAL, WM_CLOSE};
+use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_CLOSE};
 
 use rewarp::config::AppConfig;
 use rewarp::game_detector::{end_programs, is_program_running as running, running_ids};
 use rewarp::ipc::{send_request, send_request_to_old, Request, RECORDER_EXE};
 use rewarp::old_name;
 use rewarp::win_ffi::{
-    is_hwnd_process_exe, reg_delete_key, reg_delete_value, reg_set_number, reg_set_string, reg_string, start_as_user, start_task_for,
-    is_elevated, set_start_with_windows, to_wide_null, STARTUP_NAME,
+    is_elevated, is_hwnd_process_exe, keep_from_starting, reg_delete_key, reg_delete_value, reg_set_number, reg_set_string,
+    reg_string, set_start_with_windows, start_as_admin, start_as_user, start_task_for, to_wide_null, STARTUP_NAME,
 };
 
 const APP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/rewarp.exe"));
@@ -234,6 +234,9 @@ fn first_settings(to: &Target) {
     if let Err(e) = cfg.save_to_dir(&data) {
         rewarp::log::warn("installer", &format!("first settings not written: {e}"));
     }
+    // What a Rewarp that was here before may have left in Windows' list does not
+    // count. The recorder makes the entry anew if it is wanted.
+    let _ = keep_from_starting(&Path::new(to.dir.trim()).join(RECORDER_EXE));
 }
 
 const PINNED: &str = r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar";
@@ -714,15 +717,7 @@ fn ours_among(names: impl Iterator<Item = String>) -> Vec<&'static str> {
 /// Starts this program once more, as administrator, only to end the others.
 fn end_as_admin(programs: &[&str]) {
     let Ok(me) = std::env::current_exe() else { return };
-    let args = format!("{END_PROGRAMS} {}", programs.join(" "));
-    let (me, args) = (to_wide_null(&me.to_string_lossy()), to_wide_null(&args));
-    // SAFETY: the texts live until the call returns, which is after the answer.
-    let started = unsafe {
-        let (me, args) = (PCWSTR(me.as_ptr()), PCWSTR(args.as_ptr()));
-        ShellExecuteW(None, w!("runas"), me, args, PCWSTR::null(), SW_SHOWNORMAL)
-    };
-    // 32 and less are errors, such as a no from the user.
-    if started.0 as isize <= 32 {
+    if !start_as_admin(&me, &format!("{END_PROGRAMS} {}", programs.join(" "))) {
         return;
     }
     for _ in 0..50 {

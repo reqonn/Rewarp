@@ -9,7 +9,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use rewarp::log;
-use rewarp::win_ffi::{is_switched_off_in_windows, keep_start_with_windows, set_start_with_windows};
+use rewarp::win_ffi::{keep_from_starting, keep_start_with_windows, switched_in_windows};
 use windows::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
 };
@@ -173,30 +173,42 @@ pub(super) fn join_all(threads: Vec<JoinHandle<()>>, at_most: Duration) -> bool 
 
 const STARTUP_CHECK: Duration = Duration::from_secs(30 * 60);
 
-/// Keeps what Windows does at sign-in in line with the setting. What the user
-/// switched off in Windows' own list is off in ours too. "Off" is enforced only
-/// once, at start.
+/// The setting, or what was switched in Windows' own list after it. On is only
+/// taken over at the start: right after switching it off in Rewarp, the list may
+/// still say on.
+fn starts_with_windows(setting: bool, in_windows: Option<bool>, at_start: bool) -> bool {
+    match in_windows {
+        Some(false) => false,
+        Some(true) if at_start => true,
+        _ => setting,
+    }
+}
+
+/// Keeps the setting, Windows' own list and what Windows does at sign-in in
+/// line with each other.
 pub(super) fn keep_startup(core: &Core, stop: &AtomicBool) {
     let Ok(program) = std::env::current_exe() else {
         log::warn("startup", "our own path is unknown; the startup entry is left alone");
         return;
     };
-    let mut enforce_off = true;
+    let mut at_start = true;
     while !stopped(stop) {
-        let mut on = hold(core).config.app.start_with_windows;
-        if on && is_switched_off_in_windows() {
-            log::info("startup", "switched off in the list of Windows");
+        let setting = hold(core).config.app.start_with_windows;
+        let in_windows = switched_in_windows(&program);
+        let on = starts_with_windows(setting, in_windows, at_start);
+        if on != setting {
+            log::info("startup", &format!("switched {} in the list of Windows", if on { "on" } else { "off" }));
             let mut c = hold(core);
-            c.config.app.start_with_windows = false;
+            c.config.app.start_with_windows = on;
             c.save_settings();
-            (on, enforce_off) = (false, false);
         }
-        let done = match (on, enforce_off) {
+        let done = match (on, in_windows) {
             (true, _) => keep_start_with_windows(&program),
-            (false, true) => set_start_with_windows(false, &program),
-            (false, false) => Ok(()),
+            // It stays in the list, where it can be switched on again.
+            (false, Some(_)) => Ok(()),
+            (false, None) => if at_start { keep_from_starting(&program) } else { Ok(()) },
         };
-        enforce_off = false;
+        at_start = false;
         if let Err(e) = done {
             log::warn("startup", &e);
         }
@@ -218,6 +230,23 @@ mod tests {
             wait = doubled(wait, LONGEST_WAIT);
         }
         assert_eq!(seen, [250, 500, 1000, 2000, 4000, 5000, 5000]);
+    }
+
+    #[test]
+    fn what_was_switched_last_counts() {
+        // Setting, Windows' list, at the start: on afterwards?
+        for (setting, in_windows, at_start, on) in [
+            (true, None, true, true),
+            (false, None, true, false),
+            (true, Some(true), false, true),
+            (true, Some(false), true, false),
+            (true, Some(false), false, false),
+            (false, Some(false), true, false),
+            (false, Some(true), true, true),
+            (false, Some(true), false, false),
+        ] {
+            assert_eq!(starts_with_windows(setting, in_windows, at_start), on, "{setting} {in_windows:?} {at_start}");
+        }
     }
 
     #[test]
