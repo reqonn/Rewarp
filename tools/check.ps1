@@ -13,5 +13,6 @@ function Invoke-Step($name, [scriptblock]$cmd) {
 $env:RUSTFLAGS = '-Dwarnings'
 Invoke-Step 'cargo check (all targets, warnings as errors)' { cargo check --all-targets }
 Remove-Item Env:RUSTFLAGS
+Invoke-Step 'cargo clippy (likely bugs)' { cargo clippy --workspace --all-targets --locked -- -A clippy::all -D clippy::correctness -D clippy::suspicious }
 Invoke-Step 'cargo test' { cargo test --workspace --locked }
 Write-Host 'All checks passed.' -ForegroundColor Green

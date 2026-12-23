@@ -1,0 +1,16 @@
+# Checks the libraries for known security problems: cargo deny check
+[graph]
+targets = ["x86_64-pc-windows-msvc"]
+
+[advisories]
+# Only for problems that cannot reach Rewarp, each with the reason.
+ignore = [
+    { id = "RUSTSEC-2026-0459", reason = "Needs a crafted database, and Rewarp only opens its own. Goes away with rusqlite 0.41" },
+]
+
+[bans]
+multiple-versions = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -306,6 +306,9 @@ struct Blob {
 
 unsafe fn activate_program(pid: u32, only: bool) -> windows::core::Result<IAudioClient> {
     let done = Arc::new(Event::new()?);
+    // Windows hands it over on a thread of its own, and the audio client may be
+    // used on any thread.
+    #[allow(clippy::arc_with_non_send_sync)]
     let client = Arc::new(Mutex::new(None));
     let handler: IActivateAudioInterfaceCompletionHandler =
         Activated { done: done.clone(), client: client.clone() }.into();

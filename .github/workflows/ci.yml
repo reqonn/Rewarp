@@ -7,6 +7,9 @@ on:
     paths-ignore: ["**.md", "docs/**"]
   pull_request:
     branches: [main]
+  # New security problems in libraries turn up without a change here.
+  schedule:
+    - cron: "0 6 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -19,6 +22,7 @@ concurrency:
 jobs:
   check:
     name: Check & test (Windows x64)
+    if: github.event_name != 'schedule'
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -26,6 +30,8 @@ jobs:
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
@@ -35,6 +41,18 @@ jobs:
         env:
           RUSTFLAGS: -Dwarnings
 
+      - name: Look for likely bugs
+        run: cargo clippy --workspace --all-targets --locked -- -A clippy::all -D clippy::correctness -D clippy::suspicious
+
       # Formatting is not enforced yet: the current tree is not rustfmt-clean.
       - name: Run tests
         run: cargo test --workspace --locked
+
+  libraries:
+    name: Known security problems
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories bans sources
