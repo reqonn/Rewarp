@@ -107,10 +107,10 @@ pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "Quality settings", |ui| {
         let rc = state.snapshot.config.video.rate_control;
         row(ui, "Rate control", tr_ui(about(rc)), |ui| {
-            kit::dropdown(ui, "rate_control", tr_ui(rc.label()), DD_W, DD_W, |ui| {
+            kit::dropdown(ui, "rate_control", tr_ui(full_name(rc)), DD_W, DD_W, |ui| {
                 let mut picked = false;
                 for r in RateControl::ALL {
-                    if kit::option(ui, r.label(), rc == r) {
+                    if kit::option(ui, full_name(r), rc == r) {
                         state.snapshot.config.video.rate_control = r;
                         commit(state, now);
                         picked = true;
@@ -125,7 +125,7 @@ pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             let desc = format!("{} {size}", tr_ui("Lower is better quality."));
             let mut v = state.snapshot.config.video.quality as f32;
             row(ui, "CQ level", &desc, |ui| {
-                kit::value_label(ui, &format!("{}", v.round()), VALUE_W);
+                kit::value_label(ui, &format!("{}", v.round()), VALUE_W + 8.0);
                 if kit::slider(ui, "cqp", &mut v, 12.0..=32.0, SLIDER_W) {
                     state.snapshot.config.video.quality = v.round() as u32;
                     commit_soon(ui, state, now);
@@ -134,13 +134,18 @@ pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         } else {
             bitrate_row(ui, state, now, "Bitrate", &size, |video| &mut video.mbps);
         }
-        if rc.has_maximum() {
+        if rc == RateControl::Cqp {
+            // Shown all the same, or it looks as if there were none.
+            divider(ui);
+            ui.add_enabled_ui(false, |ui| {
+                bitrate_row(ui, state, now, "Bitrate", tr_ui("Choose CBR or VBR to set the bitrate."), |video| &mut video.mbps);
+            });
+        }
+        if rc == RateControl::Vbr {
             divider(ui);
             bitrate_row(ui, state, now, "Max bitrate", tr_ui("The limit for busy scenes."), |video| &mut video.max_mbps);
             let video = &mut state.snapshot.config.video;
-            if rc == RateControl::Vbr {
-                video.max_mbps = video.max_mbps.max(video.mbps);
-            }
+            video.max_mbps = video.max_mbps.max(video.mbps);
         }
         divider(ui);
         let cur = state.snapshot.config.video.sharpen;
@@ -154,12 +159,19 @@ pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     });
 }
 
+fn full_name(mode: RateControl) -> &'static str {
+    match mode {
+        RateControl::Cqp => "CQP (constant quality)",
+        RateControl::Vbr => "VBR (variable bitrate)",
+        RateControl::Cbr => "CBR (constant bitrate)",
+    }
+}
+
 fn about(mode: RateControl) -> &'static str {
     match mode {
-        RateControl::Cqp => "Constant quality. File size varies.",
-        RateControl::Cqvbr => "Constant quality with a maximum bitrate.",
-        RateControl::Vbr => "Variable bitrate. Uses more in busy scenes.",
-        RateControl::Cbr => "Constant bitrate. File size stays the same.",
+        RateControl::Cqp => "Recommended. File size varies.",
+        RateControl::Vbr => "Uses more bitrate in busy scenes.",
+        RateControl::Cbr => "File size stays the same.",
     }
 }
 

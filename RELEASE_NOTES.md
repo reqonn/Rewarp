@@ -1,16 +1,18 @@
-New audio settings and bug fixes.
+New recording options and bug fixes.
 
 ### New
-- Separate audio tracks for up to 4 apps (Discord, Spotify, etc.)
-- Volume control for each app
+- Variable bitrate (VBR) with a maximum bitrate in Video settings
+- Choose which GPU records in Video settings
 
 ### Improved
-- Audio tracks now show the app's name
-- UI improvements in Audio and Games settings
+- Clearer names and descriptions in all settings
+- Recording continues when a laptop switches GPUs
 
 ### Fixed
-- False positives on VirusTotal
-- Installer getting stuck while Rewarp was open
+- Clips lost when the game closed during the extra recording time
+- Clips shorter than the chosen length after closing a game
+- Clips named after the wrong game or the desktop
+- Apps recorded twice when separate audio tracks are on
 
 **To install or update:** run `Rewarp-Setup-x64.exe` below, or click the bell in the app. Your clips and settings stay.
 

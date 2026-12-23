@@ -66,11 +66,11 @@ group! {
         /// The name of the graphics card that records. Empty = automatic.
         gpu: String = String::new(),
         rate_control: RateControl = RateControl::Cqp,
-        /// For [`RateControl::Cqp`] and `Cqvbr`; lower looks better.
+        /// For [`RateControl::Cqp`]; lower looks better.
         quality: u32 = 19,
         /// For [`RateControl::Vbr`] and `Cbr`.
         mbps: u32 = 30,
-        /// For [`RateControl::Vbr`] and `Cqvbr`.
+        /// For [`RateControl::Vbr`].
         max_mbps: u32 = 60,
         container: ContainerFormat = ContainerFormat::Mp4,
         sharpen: SharpenLevel = SharpenLevel::Off,
