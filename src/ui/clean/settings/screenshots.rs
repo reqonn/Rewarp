@@ -100,7 +100,7 @@ pub(in crate::ui::clean) fn replace_row(ui: &mut Ui, state: &mut RewarpUiState, 
 }
 
 fn copy_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    switch(ui, state, now, "Copy to clipboard", "Paste it anywhere with Ctrl + V.", |s| &mut s.copy);
+    switch(ui, state, now, "Copy to clipboard", "Paste screenshots and screen recordings with Ctrl + V.", |s| &mut s.copy);
 }
 
 pub(super) fn save_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {

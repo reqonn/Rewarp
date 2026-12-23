@@ -161,6 +161,8 @@ pub(super) struct DaemonCore {
     pub(super) area: Option<ScreenArea>,
     /// The part the capture was last opened for.
     pub(super) area_captured: Option<ScreenArea>,
+    /// The recording that just stopped was made with the screenshot bar.
+    pub(super) area_recorded: bool,
     /// What was chosen to record before the area.
     before_area: Option<Option<String>>,
     pub(super) bookmarks: VecDeque<Bookmark>,
@@ -245,6 +247,7 @@ impl DaemonCore {
             desktop_for_recording: false,
             area: None,
             area_captured: None,
+            area_recorded: false,
             before_area: None,
             bookmarks: VecDeque::new(),
             events: VecDeque::new(),

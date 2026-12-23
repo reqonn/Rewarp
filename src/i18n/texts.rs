@@ -849,7 +849,7 @@ pub(super) static TEXTS: &[(&str, &str, &str)] = &[
     ("Compact", "Kompakt", "Συμπαγής"),
     ("Show mouse cursor", "Mauszeiger zeigen", "Εμφάνιση δείκτη ποντικιού"),
     ("Shows your cursor in the screenshot.", "Zeigt deinen Mauszeiger im Screenshot.", "Δείχνει τον δείκτη στο στιγμιότυπο."),
-    ("Paste it anywhere with Ctrl + V.", "Überall mit Strg + V einfügen.", "Επικόλληση παντού με Ctrl + V."),
+    ("Paste screenshots and screen recordings with Ctrl + V.", "Screenshots und Bildschirmaufnahmen mit Strg + V einfügen.", "Επικόλλησε στιγμιότυπα και εγγραφές οθόνης με Ctrl + V."),
     ("Save to your PC", "Auf dem PC speichern", "Αποθήκευση στον υπολογιστή"),
     ("Keeps every screenshot in the Screenshots folder.", "Behält jeden Screenshot im Ordner Screenshots.", "Κρατά κάθε στιγμιότυπο στον φάκελο Screenshots."),
     ("Go straight to editing after each screenshot.", "Nach jedem Screenshot direkt bearbeiten.", "Απευθείας επεξεργασία μετά από κάθε στιγμιότυπο."),

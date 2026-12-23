@@ -301,6 +301,7 @@ pub(super) fn stop_recording_locked(core: &mut DaemonCore) -> Option<RecordingSp
         spooler
     }?;
     core.recording_started_at_secs.store(0, Ordering::Relaxed);
+    core.area_recorded = core.area.is_some();
     let target = core.recording_target.take().unwrap_or_else(|| DESKTOP.to_owned());
     if std::mem::take(&mut core.desktop_for_recording) && core.records_desktop() {
         core.manual_source = None;
@@ -371,6 +372,30 @@ mod tests {
         assert!(snapshot.library.clips[0].title.starts_with("Quake Recording "));
         assert_eq!(fs::read_dir(spool_dir(&folder)).unwrap().count(), 0);
         assert!(core.events()[0].starts_with("Recording saved: Quake Recording "));
+    }
+
+    #[test]
+    fn only_a_recording_of_the_screenshot_bar_is_copied() {
+        let _turn = one_at_a_time();
+        let core = TestCore::new();
+        // The clipboard of whoever runs this is none of our business.
+        core.hold().config.screenshots.copy = false;
+        let area = crate::core::ScreenArea { screen: "A".into(), rect: [0, 0, 64, 64] };
+        for marked in [true, false] {
+            if marked {
+                core.hold().begin_area(area.clone()).unwrap();
+            }
+            toggle_recording(&core.arc()).unwrap();
+            record_secs(&core, 1080, 0, 5);
+            let spooler = stop_recording_locked(&mut core.hold());
+            // The area ends before the video is written.
+            core.hold().end_area();
+            assert_eq!(core.hold().area_recorded, marked);
+            finish_recording(&core.arc(), spooler);
+            core.wait_for_saves();
+            assert!(!core.hold().area_recorded);
+            assert!(core.events()[0].starts_with("Recording saved: "));
+        }
     }
 
     #[test]
