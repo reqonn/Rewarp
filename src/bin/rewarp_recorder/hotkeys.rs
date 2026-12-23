@@ -142,6 +142,10 @@ static PTT_VK: AtomicU32 = AtomicU32::new(0);
 /// Modifier keys (MOD_*) that must be down with it.
 static PTT_MODS: AtomicU32 = AtomicU32::new(0);
 
+/// Does nothing while a game that runs as administrator is in front: of all
+/// keys only registered hotkeys reach a normal program then, and those cannot
+/// be held.
+///
 /// Opens the microphone at once and watches the key itself until it is let
 /// go: a key-up message can get lost (lock screen, admin prompt), and the
 /// microphone must never stay open because of that. Closes a moment later so

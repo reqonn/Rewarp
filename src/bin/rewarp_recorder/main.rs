@@ -9,7 +9,6 @@ mod capture_loop;
 mod core;
 mod crash;
 mod discord;
-mod elevate;
 mod games;
 mod hardware;
 mod hotkeys;
@@ -37,10 +36,6 @@ use std::time::{Duration, Instant};
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT};
-use windows::Win32::Security::{
-    GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
-};
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN,
     VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU,
@@ -50,9 +45,8 @@ use windows::Win32::UI::Input::{
     GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER,
     RIDEV_INPUTSINK, RIDEV_REMOVE, RID_INPUT, RIM_TYPEKEYBOARD,
 };
-use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetMessagePos, RI_KEY_BREAK, SW_SHOWNORMAL, WM_APP,
+    GetMessagePos, RI_KEY_BREAK, WM_APP,
 };
 
 use rewarp::audio::{
@@ -76,7 +70,6 @@ use self::audio_loop::*;
 use self::capture_loop::*;
 use self::core::*;
 use self::discord::*;
-use self::elevate::*;
 use self::games::*;
 use self::hardware::*;
 use self::hotkeys::*;
@@ -88,8 +81,6 @@ use self::screen_words::{ScreenWords, WORDS_PENDING, WORDS_REQUESTED};
 use self::screenshot::*;
 use self::tray::*;
 
-const UNELEVATED: &str =
-    "running unelevated: hotkeys will not fire while an elevated game has focus";
 /// The one thread whose failures the user is told about.
 const CAPTURE: &str = "capture";
 /// Until the capture lets go of the recording. A driver may never return.
@@ -104,25 +95,17 @@ fn main() {
     // A scripted run stays beside the installed recorder and changes nothing
     // on the PC.
     let scripted = rewarp::scripted::alone();
-    let restarted = std::env::args().any(|arg| arg == "--restart");
-    let elevated = is_process_elevated();
-    if !scripted {
-        if rewarp::old_name::hand_over(elevated) {
-            return;
-        }
-        // Windows gives no keys to a normal program while an admin window is
-        // in front. After a crash nobody expects a question.
-        let ask = !elevated && !restarted && !rewarp::ipc::is_recorder_running();
-        if ask && relaunch_elevated() {
-            return;
-        }
+    let restarted = crash::was_restarted();
+    let elevated = rewarp::win_ffi::is_elevated();
+    if !scripted && (rewarp::old_name::hand_over(elevated) || elevated && goes_on_as_user()) {
+        return;
     }
     let Some(_only_one) = OnlyOne::claim(scripted, restarted) else { return };
 
     rewarp::log::install_panic_hook("rewarp-recorder");
     rewarp::log::starting();
-    if !elevated {
-        rewarp::log::warn("daemon", UNELEVATED);
+    if elevated {
+        rewarp::log::info("daemon", "running as administrator, which it does not need");
     }
     crash::restart_after_crash();
     if !scripted {
@@ -144,6 +127,23 @@ fn main() {
     drop(hook);
     shut_down(&core, &stop, threads);
     rewarp::log::info("daemon", "rewarp-recorder exited cleanly");
+}
+
+/// Up to 2.5.1 a task started the recorder as administrator. Registered hotkeys
+/// work without that, also while a game that runs as administrator is in front.
+/// So the task goes, and a normal recorder takes over. True when that runs.
+fn goes_on_as_user() -> bool {
+    let Ok(me) = std::env::current_exe() else { return false };
+    // A window from before the update may have admin rights too. Then only
+    // somebody who has them can close it.
+    window::close_outdated();
+    if !rewarp::win_ffi::leave_admin_task(&me) || !rewarp::win_ffi::start_as_user(&me) {
+        return false;
+    }
+    (0..100).any(|_| {
+        thread::sleep(Duration::from_millis(100));
+        rewarp::ipc::is_recorder_running()
+    })
 }
 
 /// The named mutex that keeps a second recorder away. The installer and the
@@ -238,7 +238,7 @@ impl Threads {
             always("graphics cards", watch_hardware),
         ];
         if !scripted {
-            others.push(once("startup task", keep_startup_task));
+            others.push(once("startup", keep_startup));
             // Not waited for: neither knows about the stop.
             spawn("scan", window::have_it_scanned);
             spawn("old name", rewarp::old_name::clean_up);

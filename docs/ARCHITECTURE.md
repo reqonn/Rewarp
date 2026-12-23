@@ -26,7 +26,7 @@ keeps running if the daemon restarts.
 | `upkeep` | Every few seconds, whether a window is open or not: missing files, details in clip files, the backup shortly after every change, the Trash. Uses its own database connection; slow library work belongs here, never under the core lock. |
 | `games` | Which game is running and in front. |
 | `hotkeys`, `tray`, `menu`, `window` | Keys, the tray icon and its menu, and opening the Rewarp window. |
-| `hardware`, `elevate`, `discord` | Encoder checks, admin start, Discord status. |
+| `hardware`, `discord` | Encoder checks, Discord status. |
 | `auto_clips` | Automatic clips, switched off until `auto_clip::IS_OUT` is true: asks League for its events, takes the game state CS2 and Dota 2 post to `127.0.0.1:3721`, and saves a clip after a kill. |
 | `crash` | Starts the recorder again when all of it crashes; single threads are restarted by `supervised` in `main`. |
 
@@ -69,7 +69,7 @@ Shared by all three binaries.
 | `standby` | The window that waits hidden for up to 20 s so the tray can open Rewarp at once. |
 | `mf` | Media Foundation helpers for everybody: keeping it running, opening and seeking clips, finding encoders. |
 | `pace` | Keeps a loop at a steady number of frames per second. |
-| `win_ffi::startup` | The scheduled task behind "Start with Windows"; the daemon checks and repairs it. |
+| `win_ffi::startup` | The entry behind "Start with Windows", which the daemon keeps right. No admin rights anywhere; removes the task that older versions used for them. |
 | `ui_kit` | Shared UI: theme tokens, fonts, icons, button, dialog, toggle, tick box, and `media` (progress line, icon button, level slider). |
 | `mic_meter` | Live level for "Test microphone"; closes itself when nobody reads it. |
 | `player::scrub` | Frame-exact pictures for dragging and hovering (viewer, strip, library cards). The player only seeks when the pointer rests. |

@@ -9,7 +9,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use rewarp::log;
-use rewarp::win_ffi::set_start_with_windows;
+use rewarp::win_ffi::{is_switched_off_in_windows, keep_start_with_windows, set_start_with_windows};
 use windows::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
 };
@@ -172,34 +172,35 @@ pub(super) fn join_all(threads: Vec<JoinHandle<()>>, at_most: Duration) -> bool 
 }
 
 const STARTUP_CHECK: Duration = Duration::from_secs(30 * 60);
-const STARTUP_FIRST_RETRY: Duration = Duration::from_secs(60);
 
-/// Keeps what Windows does at sign-in in line with the setting. "Off" is
-/// enforced only once, at start.
-pub(super) fn keep_startup_task(core: &Core, stop: &AtomicBool) {
+/// Keeps what Windows does at sign-in in line with the setting. What the user
+/// switched off in Windows' own list is off in ours too. "Off" is enforced only
+/// once, at start.
+pub(super) fn keep_startup(core: &Core, stop: &AtomicBool) {
     let Ok(program) = std::env::current_exe() else {
-        log::warn("startup", "our own path is unknown; the startup task is left alone");
+        log::warn("startup", "our own path is unknown; the startup entry is left alone");
         return;
     };
-    let mut retry = STARTUP_FIRST_RETRY;
     let mut enforce_off = true;
     while !stopped(stop) {
-        let on = hold(core).config.app.start_with_windows;
-        let mut wait = STARTUP_CHECK;
-        if on || enforce_off {
-            match set_start_with_windows(on, &program) {
-                Ok(()) => {
-                    retry = STARTUP_FIRST_RETRY;
-                    enforce_off = false;
-                }
-                Err(e) => {
-                    log::warn("startup", &format!("the startup task cannot be set: {e}"));
-                    wait = retry;
-                    retry = doubled(retry, STARTUP_CHECK);
-                }
-            }
+        let mut on = hold(core).config.app.start_with_windows;
+        if on && is_switched_off_in_windows() {
+            log::info("startup", "switched off in the list of Windows");
+            let mut c = hold(core);
+            c.config.app.start_with_windows = false;
+            c.save_settings();
+            (on, enforce_off) = (false, false);
         }
-        sleep_unless_stopped(stop, wait);
+        let done = match (on, enforce_off) {
+            (true, _) => keep_start_with_windows(&program),
+            (false, true) => set_start_with_windows(false, &program),
+            (false, false) => Ok(()),
+        };
+        enforce_off = false;
+        if let Err(e) = done {
+            log::warn("startup", &e);
+        }
+        sleep_unless_stopped(stop, STARTUP_CHECK);
     }
 }
 
