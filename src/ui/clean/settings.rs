@@ -7,7 +7,6 @@
 
 mod about;
 mod app;
-mod app_tracks;
 mod audio;
 mod auto_clips;
 mod backups;
@@ -18,6 +17,7 @@ mod open_apps;
 mod performance;
 mod recording;
 mod screenshots;
+mod sources;
 pub(super) mod setup_pages;
 
 pub(crate) use backups::Backups;
@@ -348,7 +348,7 @@ fn page_body(ui: &mut Ui, state: &mut RewarpUiState, cat: SettingsCategory, tab:
             recording::player(ui, state, now);
         }
         (C::Clipping, _) => auto_clips::auto_clips(ui, state, now),
-        (C::Audio, 0) => audio::sources(ui, state, now),
+        (C::Audio, 0) => sources::sources(ui, state, now),
         (C::Audio, 1) => audio::microphone(ui, state, now),
         (C::Audio, _) => audio::sound_effects(ui, state, now),
         (C::Hotkeys, _) => recording::hotkeys(ui, state),

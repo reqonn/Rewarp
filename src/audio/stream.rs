@@ -45,6 +45,10 @@ pub struct SoundStream {
     fresh: bool,
     /// The recorded program (the root of its tree); 0 for a device.
     pub(super) program: u32,
+    /// That program, and not everything but it.
+    pub(super) only: bool,
+    /// It had a sound since somebody last asked.
+    pub(super) heard: bool,
     /// Read but not yet mixed with the other streams of the track.
     pub(super) pending: Vec<u8>,
     client: IAudioClient,
@@ -93,6 +97,7 @@ impl SoundStream {
         };
         let mut stream = logged(&format!("program {pid} only={only}"), stream)?;
         stream.program = pid;
+        stream.only = only;
         Some(stream)
     }
 
@@ -110,6 +115,8 @@ impl SoundStream {
             lost: false,
             fresh: true,
             program: 0,
+            only: false,
+            heard: false,
             pending: Vec::new(),
             client,
             capture,
@@ -158,6 +165,7 @@ impl SoundStream {
         if self.is_mic {
             fill_dead_side(&mut self.out);
         }
+        self.heard = self.heard || super::has_sound(&self.out);
         &self.out
     }
 

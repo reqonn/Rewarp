@@ -1,4 +1,4 @@
-//! The programs whose sound gets a track of its own.
+//! The programs whose sound has a volume and a track of its own.
 //!
 //! Each has a fixed slot, and its sound is recorded under the slot's number.
 //! So taking one off the list never gives its sound the name of another.
@@ -45,6 +45,21 @@ impl SoundSettings {
     pub fn app_names(&self) -> Option<AppNames> {
         let name = |app: &ProgramSound| if app.is_used() { app_name(&app.app) } else { String::new() };
         self.separate_tracks.then(|| self.apps().map(name))
+    }
+
+    pub fn records_game(&self) -> bool {
+        self.game && self.output_volume > 0
+    }
+
+    pub fn records_rest(&self) -> bool {
+        !self.only_game && self.rest_volume > 0
+    }
+
+    /// The programs to record apart from the others. As loud as they are and in
+    /// one track with them there is nothing to tell apart.
+    pub fn recorded_apart(&self) -> [Option<&str>; APP_TRACKS] {
+        let all_apart = self.separate_tracks || !self.records_rest();
+        self.apps().map(|app| (app.is_used() && (all_apart || app.volume != self.rest_volume)).then_some(app.app.as_str()))
     }
 
     pub fn has_app(&self, exe: &str) -> bool {
@@ -96,6 +111,13 @@ mod tests {
         assert!(sound.add_app("a.exe") && !sound.has_app("discord.exe"));
         assert_eq!(sound.app_names().unwrap()[0], "A");
         sound.separate_tracks = false;
+        assert_eq!(sound.recorded_apart(), [None; 4]);
+        sound.music.volume = 50;
+        assert_eq!(sound.recorded_apart(), [None, Some("Spotify.exe"), None, None]);
+        sound.rest_volume = 50;
+        assert_eq!(sound.recorded_apart(), [Some("a.exe"), None, Some("brave.exe"), Some("obs64.exe")]);
+        sound.only_game = true;
+        assert!(sound.recorded_apart().iter().all(Option::is_some));
         assert_eq!(sound.app_names(), None);
     }
 }

@@ -212,11 +212,27 @@ pub(super) fn caption(ui: &mut Ui, s: &str) {
 // Dropdowns
 // ---------------------------------------------------------------------------
 
+pub(super) fn is_dropdown_open(ui: &Ui, id: Id) -> bool {
+    ui.data(|d| d.get_temp::<Id>(Id::new(OPEN_DROPDOWN))) == Some(id)
+}
+
+/// Only one is open at a time.
+pub(super) fn set_dropdown_open(ui: &Ui, id: Id, open: bool) {
+    cw::forget_menu(ui.ctx(), id.with("menu"));
+    let key = Id::new(OPEN_DROPDOWN);
+    ui.data_mut(|d| {
+        if open {
+            d.insert_temp(key, id);
+        } else {
+            d.remove::<Id>(key);
+        }
+    });
+}
+
 /// Flat dark button showing the current value and a caret. Returns the
 /// response and whether its menu is open.
 pub(super) fn dropdown_button(ui: &mut Ui, id: Id, label: &str, width: f32) -> (Response, bool) {
-    let key = Id::new(OPEN_DROPDOWN);
-    let mut open = ui.data(|d| d.get_temp::<Id>(key)) == Some(id);
+    let mut open = is_dropdown_open(ui, id);
     // Room for the whole name, within reason.
     let beside = space::MD * 2.0 + 18.0;
     let name = ui.painter().layout_no_wrap(label.to_owned(), text::body(), color::TEXT).size().x.ceil() + 1.0;
@@ -225,14 +241,7 @@ pub(super) fn dropdown_button(ui: &mut Ui, id: Id, label: &str, width: f32) -> (
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     if resp.clicked() {
         open = !open;
-        cw::forget_menu(ui.ctx(), id.with("menu"));
-        ui.data_mut(|d| {
-            if open {
-                d.insert_temp(key, id);
-            } else {
-                d.remove::<Id>(key);
-            }
-        });
+        set_dropdown_open(ui, id, open);
     }
     let fill = if open || resp.hovered() { color::HOVER } else { color::RAISED };
     let p = ui.painter();

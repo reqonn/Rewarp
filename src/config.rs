@@ -3,6 +3,7 @@
 //! Callers only use `config::X`; how the topics are split below is private.
 
 mod app_tracks;
+mod one_list;
 mod choices;
 mod clip_length;
 mod encoder_load;

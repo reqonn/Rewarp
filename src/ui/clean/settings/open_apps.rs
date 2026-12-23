@@ -25,6 +25,7 @@ pub(super) struct OpenApp {
 /// names and icons are read from their files.
 #[derive(Default)]
 pub struct OpenApps {
+    asked: bool,
     found: Arc<OnceLock<Vec<OpenApp>>>,
     icons: Vec<Option<TextureHandle>>,
 }
@@ -32,7 +33,7 @@ pub struct OpenApps {
 impl OpenApps {
     /// `playing`: programs with sound. They are found without a window too.
     pub(super) fn look(ctx: &egui::Context, playing: Vec<String>) -> Self {
-        let me = Self::default();
+        let me = Self { asked: true, ..Self::default() };
         let (out, ctx) = (Arc::clone(&me.found), ctx.clone());
         let side = (ICON * ctx.pixels_per_point() * 2.0).round() as i32;
         std::thread::spawn(move || {
@@ -58,6 +59,23 @@ impl OpenApps {
         me
     }
 
+    pub(super) fn is_asked(&self) -> bool {
+        self.asked
+    }
+
+    fn load(&mut self, ctx: &egui::Context) {
+        let Some(apps) = self.found.get().filter(|_| self.icons.is_empty()) else { return };
+        let load = |i: &ColorImage| ctx.load_texture("open_app", i.clone(), TextureOptions::LINEAR);
+        self.icons = apps.iter().map(|a| a.icon.as_ref().map(load)).collect();
+    }
+
+    /// The picture of a program, if it was open.
+    pub(super) fn picture(&mut self, ctx: &egui::Context, exe: &str) -> Option<TextureHandle> {
+        self.load(ctx);
+        let at = self.found.get()?.iter().position(|app| same_app(&app.exe, exe))?;
+        self.icons.get(at)?.clone()
+    }
+
     /// Whether any app is `wanted`; `None` while they are looked up.
     pub(super) fn has(&self, wanted: impl Fn(&OpenApp) -> bool) -> Option<bool> {
         self.found.get().map(|apps| apps.iter().any(wanted))
@@ -71,11 +89,8 @@ impl OpenApps {
         wanted: impl Fn(&OpenApp) -> bool,
         on: impl Fn(&OpenApp) -> bool,
     ) -> Option<String> {
+        self.load(ui.ctx());
         let apps = self.found.get()?;
-        if self.icons.is_empty() {
-            let load = |i: &ColorImage| ui.ctx().load_texture("open_app", i.clone(), TextureOptions::LINEAR);
-            self.icons = apps.iter().map(|a| a.icon.as_ref().map(load)).collect();
-        }
         let mut picked = None;
         for (app, icon) in apps.iter().zip(&self.icons).filter(|(app, _)| wanted(app)) {
             let paint = |ui: &mut Ui, r: egui::Rect| match icon {
