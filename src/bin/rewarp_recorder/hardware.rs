@@ -412,6 +412,54 @@ mod tests {
         assert!(live.codec == VideoCodec::Hevc && live.resolution != Resolution::K4);
     }
 
+    /// Records the main screen with `REWARP_TEST_GPU` chosen for
+    /// `REWARP_TEST_SECS`, while somebody switches that card off and on.
+    #[test]
+    #[ignore = "records the screen, and a card has to be switched off and on by hand"]
+    fn follows_a_card_that_goes_and_comes_back() {
+        use crate::capture_loop::run_capture_loop;
+        let chosen = std::env::var("REWARP_TEST_GPU").unwrap_or_default();
+        let secs = std::env::var("REWARP_TEST_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
+        let core = TestCore::new();
+        {
+            let mut c = core.hold();
+            c.config.video.gpu.clone_from(&chosen);
+            c.config.replay.on = true;
+            c.manual_source = Some("Desktop".into());
+            c.hardware = detect_hardware(&chosen);
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let threads = [run_capture_loop as fn(&Core, &Arc<AtomicBool>), watch_hardware].map(|work| {
+            let (core, stop) = (core.arc(), stop.clone());
+            thread::spawn(move || work(&core, &stop))
+        });
+        let start = Instant::now();
+        let mut last = String::new();
+        let mut cards = Vec::new();
+        while start.elapsed() < Duration::from_secs(secs) {
+            let now = {
+                let c = core.hold();
+                let end = hold(&c.packet_sink).ring_buffer.video_end_100ns().unwrap_or(0);
+                let flows = rewarp::win_ffi::qpc_now_100ns() - end < 10_000_000;
+                if flows && cards.last() != Some(&c.capture_card) {
+                    cards.push(c.capture_card.clone());
+                }
+                format!("should be on {}, is on {}, video {}, {} cards", c.hardware.gpu.name, c.capture_card,
+                    if flows { "flows" } else { "stands" }, c.hardware.cards.len())
+            };
+            if now != last {
+                println!("{:5.1} s: {now}", start.elapsed().as_secs_f32());
+                last = now;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        stop.store(true, Ordering::Release);
+        threads.into_iter().for_each(|t| t.join().unwrap());
+        println!("{:?}", core.events());
+        assert_eq!(core.hold().config.video.gpu, chosen);
+        assert!(cards.len() >= 3 && cards.first() == cards.last(), "{cards:?}");
+    }
+
     #[test]
     fn each_card_keeps_its_own_measurement() {
         let named = |name: &str| HardwareInfo { gpu: Gpu { name: name.into(), ..Default::default() }, ..card() };
