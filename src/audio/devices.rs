@@ -1,7 +1,7 @@
 //! Speakers and microphones: their names for the settings, and finding the
 //! chosen one again.
 
-use windows::core::{BSTR, GUID};
+use windows::core::{BSTR, GUID, PCWSTR};
 use windows::Win32::Media::Audio::{
     eCapture, eCommunications, eConsole, eMultimedia, eRender, EDataFlow, IMMDevice, IMMDeviceEnumerator,
     MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
@@ -10,6 +10,7 @@ use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL, S
 use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
 
 use crate::mf::Com;
+use crate::win_ffi::to_wide_null;
 
 pub const DEFAULT_OUTPUT: &str = "Default System Output";
 pub const DEFAULT_INPUT: &str = "Default Input Device";
@@ -104,7 +105,7 @@ pub(super) fn id_of(device: &IMMDevice) -> Option<String> {
 
 /// The device to use now: the chosen one, or Windows' default when that is
 /// unplugged or none was chosen.
-pub(super) fn find(e: &IMMDeviceEnumerator, way: Way, chosen: &str) -> Option<IMMDevice> {
+fn find(e: &IMMDeviceEnumerator, way: Way, chosen: &str) -> Option<IMMDevice> {
     let chosen = chosen.trim();
     if !chosen.is_empty() && !chosen.eq_ignore_ascii_case(way.default_name()) {
         let devices = list(e, way);
@@ -121,9 +122,14 @@ pub(super) fn find(e: &IMMDeviceEnumerator, way: Way, chosen: &str) -> Option<IM
     roles.into_iter().find_map(|r| unsafe { e.GetDefaultAudioEndpoint(way.flow(), r) }.ok())
 }
 
-/// `find`, but only which one it is.
+/// The id of the device to use now, for [`by_id`]. `chosen` is its name.
 pub(super) fn wanted(way: Way, chosen: &str) -> Option<String> {
     with_enumerator(|e| id_of(&find(e, way, chosen)?))
+}
+
+pub(super) fn by_id(e: &IMMDeviceEnumerator, id: &str) -> Option<IMMDevice> {
+    // SAFETY: the text ends with 0 and outlives the call.
+    unsafe { e.GetDevice(PCWSTR(to_wide_null(id).as_ptr())) }.ok()
 }
 
 fn best_match(names: &[&str], chosen: &str) -> Option<usize> {
@@ -138,6 +144,17 @@ fn best_match(names: &[&str], chosen: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_device_that_opens_is_the_chosen_one() {
+        for way in [Way::Out, Way::In] {
+            for name in names(way).into_iter().skip(1) {
+                let id = wanted(way, &name).unwrap();
+                let opened = with_enumerator(|e| Some(unsafe { name_of(&by_id(e, &id)?) }));
+                assert_eq!(opened, Some(name));
+            }
+        }
+    }
 
     #[test]
     fn devices_are_found_by_old_short_names() {

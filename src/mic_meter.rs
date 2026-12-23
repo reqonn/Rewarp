@@ -81,7 +81,7 @@ fn meter_position(peak: f32) -> f32 {
 }
 
 fn listen(s: &Shared, device: &str) {
-    let Some(mut stream) = SoundStream::of_microphone(device) else {
+    let Some(mut stream) = SoundStream::of_chosen_microphone(device) else {
         s.failed.store(true, Ordering::Relaxed);
         s.stop.store(true, Ordering::Relaxed);
         return;
