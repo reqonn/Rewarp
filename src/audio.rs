@@ -167,7 +167,7 @@ impl AudioCaptureManager {
             || plan.programs.iter().any(|pids| !pids.is_empty());
         self.update_game(cfg, &scans, plan.game);
         for (program, pids) in self.programs.iter_mut().zip(&plan.programs) {
-            program.update(pids);
+            program.update(not_twice(self.bound_route.as_ref(), pids));
         }
         self.microphone.update(&cfg.sound.mic.device, cfg.sound.mic.on);
         self.last_scan = Some(Instant::now());
@@ -357,6 +357,12 @@ impl ProgramTrack {
         self.track.clear();
         self.tries.forget();
     }
+}
+
+/// The programs that get a track of their own. While the game track has to
+/// record everything they are on it, and would be heard twice.
+fn not_twice<'a>(game_track: Option<&GameRoute>, programs: &'a [u32]) -> &'a [u32] {
+    if game_track == Some(&GameRoute::Everything) { &[] } else { programs }
 }
 
 /// Makes the track record exactly these programs, without touching streams that
@@ -564,6 +570,13 @@ mod tests {
         assert!(!has_sound(&[]));
         assert!(!has_sound(&bytes(&[0, 0, 0])));
         assert!(has_sound(&bytes(&[0, 0, 1])));
+    }
+
+    #[test]
+    fn with_the_whole_system_no_program_is_heard_twice() {
+        assert!(not_twice(Some(&GameRoute::Everything), &[7]).is_empty());
+        assert_eq!(not_twice(Some(&GameRoute::AllBut(7)), &[7]), [7]);
+        assert_eq!(not_twice(None, &[7]), [7]);
     }
 
     #[test]

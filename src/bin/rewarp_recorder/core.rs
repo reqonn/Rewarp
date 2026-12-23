@@ -138,6 +138,8 @@ pub(super) struct DaemonCore {
     /// The game whose own settings are in use.
     pub(super) profile_game: Option<String>,
     pub(super) last_recorded: Option<String>,
+    /// The recorded game that closed last, and when.
+    pub(super) left_game: Option<(String, Instant)>,
     pub(super) manual_source: Option<String>,
     pub(super) preferred_game: Option<String>,
     pub(super) running_games: Vec<String>,
@@ -222,6 +224,7 @@ impl DaemonCore {
             active_hwnd: None,
             profile_game: None,
             last_recorded: None,
+            left_game: None,
             manual_source: None,
             preferred_game: None,
             running_games: Vec::new(),
@@ -307,11 +310,15 @@ impl DaemonCore {
     pub(super) fn track_game(&mut self, game: &DetectedGame) {
         self.active_game = Some(game.display_name.clone());
         self.active_hwnd = Some(game.hwnd);
+        self.left_game = None;
         self.remember_source();
     }
 
     pub(super) fn forget_game(&mut self) {
         self.remember_source();
+        if let Some(game) = self.recorded_game() {
+            self.left_game = Some((game.to_owned(), Instant::now()));
+        }
         self.active_game = None;
         self.active_hwnd = None;
     }
@@ -321,6 +328,29 @@ impl DaemonCore {
         if let Some(source) = self.source_name() {
             self.last_recorded = Some(source.to_owned());
         }
+    }
+
+    /// What a clip saved now is of. Just after a game closed most of it is still
+    /// the game, even if the desktop is recorded again.
+    pub(super) fn clip_source(&self) -> String {
+        let source = self.source_name();
+        if source == Some(DESKTOP) {
+            if let Some((game, left)) = &self.left_game {
+                let length = self.config.for_game(Some(game)).replay.length.seconds();
+                if left.elapsed().as_secs() < u64::from(length / 2) {
+                    return game.clone();
+                }
+            }
+        }
+        source.or(self.last_recorded.as_deref()).unwrap_or(DESKTOP).to_owned()
+    }
+
+    /// The settings a clip of `source` is saved with, also once it is closed.
+    pub(super) fn clip_config(&mut self, source: &str) -> AppConfig {
+        if self.is_recording() {
+            return self.live_config();
+        }
+        effective_config(&self.config, Some(source).filter(|name| *name != DESKTOP), &self.hardware)
     }
 
     /// The settings to capture with: the game's own on top of the general

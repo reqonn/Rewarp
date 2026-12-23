@@ -11,10 +11,11 @@ use std::time::{Duration, Instant};
 
 use rewarp::audio::{play, Chime};
 use rewarp::log;
-use rewarp::ring_buffer::{useful_parts, FootagePart};
-use rewarp::win_ffi::unix_now_secs;
+use rewarp::config::AppConfig;
+use rewarp::ring_buffer::{useful_parts, Footage, FootagePart};
+use rewarp::win_ffi::{qpc_now_100ns, unix_now_secs};
 
-use super::core::{hold, with_library, Core, PacketSink, DESKTOP, TICKS_PER_SEC};
+use super::core::{hold, with_library, Core, DaemonCore, PacketSink, TICKS_PER_SEC};
 use super::lifecycle::in_background;
 
 pub(super) use names::next_number;
@@ -47,10 +48,27 @@ impl Drop for SaveInFlightGuard {
     }
 }
 
+/// What the clip is to be, decided when it is asked for. A game that closes or
+/// a setting that changes while more is recorded does not change it.
+struct Wanted {
+    game: String,
+    live: AppConfig,
+    /// What there was at that moment, and the moment. Only if there is a wait.
+    so_far: Option<(Footage, i64)>,
+}
+
+impl Wanted {
+    fn now(c: &mut DaemonCore) -> Self {
+        let game = c.clip_source();
+        let live = c.clip_config(&game);
+        Self { game, live, so_far: None }
+    }
+}
+
 /// The save key: answers at once, the rest happens in the background.
 pub(super) fn trigger_save_clip(core: &Core) -> Result<String, String> {
     let claim = SaveInFlightGuard::claim().ok_or("Save already in progress")?;
-    let extra_secs = {
+    let (extra_secs, wanted) = {
         let mut c = hold(core);
         if !c.config.replay.on {
             return Err("Replay is Off — turn Replay On to save clips.".into());
@@ -61,7 +79,12 @@ pub(super) fn trigger_save_clip(core: &Core) -> Result<String, String> {
             );
         }
         c.clip_flash_counter += 1;
-        c.config.replay.after_secs.min(MAX_POST_CLIP_SECS)
+        let mut wanted = Wanted::now(&mut c);
+        let extra_secs = wanted.live.replay.after_secs.min(MAX_POST_CLIP_SECS);
+        if extra_secs > 0 {
+            wanted.so_far = Some((hold(&c.packet_sink).ring_buffer.footage(), qpc_now_100ns()));
+        }
+        (extra_secs, wanted)
     };
     play(Chime::Clip);
     in_background(core, "collect clip", |e| format!("Save failed: {e}"), move |core| {
@@ -70,7 +93,7 @@ pub(super) fn trigger_save_clip(core: &Core) -> Result<String, String> {
             hold(core).push_event(format!("Capturing {extra_secs}s post-clip..."));
             wait_for_more(core, Duration::from_secs(extra_secs.into()));
         }
-        save_clip_named(core, None)
+        save_wanted(core, wanted, None)
     });
     Ok(if extra_secs > 0 {
         format!("Saving clip in {extra_secs}s...")
@@ -90,10 +113,14 @@ fn wait_for_more(core: &Core, how_long: Duration) {
 /// Copies the footage and hands it to a thread that writes the files. An
 /// error here means there was no footage; later ones become events.
 pub(super) fn save_clip_named(core: &Core, title: Option<String>) -> Result<(), String> {
-    let (job, sink, window_secs) = {
-        let mut c = hold(core);
-        let live = c.live_config();
-        let game = c.source_name().or(c.last_recorded.as_deref()).unwrap_or(DESKTOP).to_owned();
+    let wanted = Wanted::now(&mut hold(core));
+    save_wanted(core, wanted, title)
+}
+
+fn save_wanted(core: &Core, wanted: Wanted, title: Option<String>) -> Result<(), String> {
+    let Wanted { game, live, so_far } = wanted;
+    let (job, sink) = {
+        let c = hold(core);
         let job = ClipJob {
             game,
             title,
@@ -104,9 +131,12 @@ pub(super) fn save_clip_named(core: &Core, title: Option<String>) -> Result<(), 
             separate_audio: live.sound.app_names(),
             marks: c.bookmarks.iter().copied().collect(),
         };
-        (job, c.packet_sink.clone(), live.total_replay_window_secs())
+        (job, c.packet_sink.clone())
     };
-    let parts = collect_footage(&sink, window_secs)?;
+    let parts = match so_far {
+        Some((so_far, asked_at)) => footage_with(&sink, &live, so_far, asked_at)?,
+        None => collect_footage(&sink, live.total_replay_window_secs(), FOOTAGE_WAIT)?,
+    };
     let now = unix_now_secs();
     in_background(core, "save clip", |e| format!("Clip save failed: {e}"), move |core| {
         write_clip(core, &job, &parts, now);
@@ -115,9 +145,30 @@ pub(super) fn save_clip_named(core: &Core, title: Option<String>) -> Result<(), 
     Ok(())
 }
 
+/// The footage after a wait. If the replay was turned off or started anew
+/// meanwhile, what was there when the key was pressed comes first.
+fn footage_with(
+    sink: &Arc<Mutex<PacketSink>>,
+    live: &AppConfig,
+    so_far: Footage,
+    asked_at: i64,
+) -> Result<Vec<FootagePart>, String> {
+    let mut before = useful_parts(so_far.parts(live.replay.length.seconds()));
+    let wait = if before.is_empty() { FOOTAGE_WAIT } else { Duration::ZERO };
+    match collect_footage(sink, live.total_replay_window_secs(), wait) {
+        Ok(parts) if before.is_empty() || parts.first().is_some_and(|part| part.start_100ns < asked_at) => Ok(parts),
+        Ok(parts) => {
+            before.extend(parts);
+            Ok(before)
+        }
+        Err(e) if before.is_empty() => Err(e),
+        Err(_) => Ok(before),
+    }
+}
+
 /// Waits a little for the first key frame of a capture that just began.
-fn collect_footage(sink: &Arc<Mutex<PacketSink>>, window_secs: u32) -> Result<Vec<FootagePart>, String> {
-    let give_up = Instant::now() + FOOTAGE_WAIT;
+fn collect_footage(sink: &Arc<Mutex<PacketSink>>, window_secs: u32, wait: Duration) -> Result<Vec<FootagePart>, String> {
+    let give_up = Instant::now() + wait;
     loop {
         // Only the list is copied under the lock; the capture needs it.
         let footage = hold(sink).ring_buffer.footage();
@@ -181,8 +232,10 @@ pub(super) fn enforce_quota(core: &Core, keep: Option<i64>) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::core::DESKTOP;
     use super::super::testing::{format, game, one_at_a_time, TestCore};
     use super::*;
+    use rewarp::config::{ClipLength, GameProfile};
     use std::path::Path;
 
     #[test]
@@ -230,6 +283,80 @@ mod tests {
         trigger_save_clip(&core.arc()).unwrap();
         core.wait_for_saves();
         assert_eq!(core.hold().snapshot().library.clips[0].game, "Quake");
+    }
+
+    fn with_profile(core: &TestCore, change: impl FnOnce(&mut GameProfile)) {
+        let mut profile = GameProfile { game: "Quake".into(), ..GameProfile::default() };
+        change(&mut profile);
+        core.hold().config.games.profiles = vec![profile];
+    }
+
+    #[test]
+    fn a_closed_game_keeps_its_own_clip_length() {
+        let core = TestCore::new();
+        with_profile(&core, |own| own.clip_length = Some(ClipLength::Min2));
+        core.hold().track_game(&game(1, "Quake"));
+        core.hold().fit_buffer();
+        core.fill_buffer(60);
+        core.hold().forget_game();
+        save_clip_named(&core.arc(), None).unwrap();
+        core.wait_for_saves();
+        assert_eq!(core.hold().snapshot().library.clips[0].secs, 60.0, "not the general 30 seconds");
+    }
+
+    #[test]
+    fn just_after_a_game_the_clip_is_still_of_the_game() {
+        let core = TestCore::new();
+        core.hold().track_game(&game(1, "Quake"));
+        core.hold().forget_game();
+        core.hold().return_to_desktop();
+        assert_eq!(core.hold().clip_source(), "Quake");
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(20)).unwrap();
+        core.hold().left_game = Some(("Quake".into(), long_ago));
+        assert_eq!(core.hold().clip_source(), DESKTOP, "most of it is the desktop by now");
+    }
+
+    #[test]
+    fn a_game_has_its_own_wait_after_the_key() {
+        let _turn = one_at_a_time();
+        let core = TestCore::new();
+        with_profile(&core, |own| own.post_buffer = Some(0));
+        core.hold().config.replay.after_secs = 15;
+        core.hold().track_game(&game(1, "Quake"));
+        core.fill_buffer(4);
+        assert_eq!(trigger_save_clip(&core.arc()).unwrap(), "Saving clip...");
+        core.wait_for_saves();
+    }
+
+    #[test]
+    fn a_replay_turned_off_during_the_wait_costs_nothing() {
+        let _turn = one_at_a_time();
+        let core = TestCore::new();
+        core.hold().config.replay.after_secs = 5;
+        core.hold().track_game(&game(1, "Quake"));
+        core.fill_buffer(4);
+        trigger_save_clip(&core.arc()).unwrap();
+        core.hold().set_replay(false);
+        // Ends the wait early.
+        core.hold().shutting_down = true;
+        core.wait_for_saves();
+        let clips = core.hold().snapshot().library.clips;
+        assert_eq!((clips.len(), clips[0].secs, clips[0].game.as_str()), (1, 4.0, "Quake"));
+    }
+
+    #[test]
+    fn a_wait_without_a_change_gives_one_clip() {
+        let core = TestCore::new();
+        core.fill_buffer(10);
+        let c = core.hold();
+        let sink = c.packet_sink.clone();
+        let live = c.config.clone();
+        drop(c);
+        let so_far = || hold(&sink).ring_buffer.footage();
+        let asked_at = qpc_now_100ns() - 5 * TICKS_PER_SEC;
+        assert_eq!(footage_with(&sink, &live, so_far(), asked_at).unwrap().len(), 1);
+        // Started anew after the key: the old part and the new one.
+        assert_eq!(footage_with(&sink, &live, so_far(), asked_at - 6 * TICKS_PER_SEC).unwrap().len(), 2);
     }
 
     #[test]
