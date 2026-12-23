@@ -154,7 +154,7 @@ impl Button {
             Self::Where => "Area, window or screen",
             Self::Window => "Captures a window",
             Self::Screen => "Captures a full screen",
-            Self::Delay | Self::Wait(_) => "Delay before the screenshot",
+            Self::Delay | Self::Wait(_) => "Delay before capture",
             Self::Close => "Close (Esc)",
         }
     }

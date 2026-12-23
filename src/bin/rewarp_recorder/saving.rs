@@ -318,6 +318,9 @@ mod tests {
         core.hold().forget_game();
         core.hold().return_to_desktop();
         assert_eq!(core.hold().clip_source(), "Quake");
+        core.hold().set_replay(false);
+        core.hold().set_replay(true);
+        assert_eq!(core.hold().clip_source(), DESKTOP, "the footage of the game is gone");
         let long_ago = Instant::now().checked_sub(Duration::from_secs(20)).unwrap();
         core.hold().left_game = Some(("Quake".into(), long_ago));
         assert_eq!(core.hold().clip_source(), DESKTOP, "most of it is the desktop by now");

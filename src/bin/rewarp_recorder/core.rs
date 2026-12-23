@@ -447,6 +447,8 @@ impl DaemonCore {
         }
         if !on {
             self.capture_active = false;
+            // Its footage is gone.
+            self.left_game = None;
         }
         self.save_settings();
         self.push_event(if on { "Instant Replay enabled" } else { "Instant Replay paused" });

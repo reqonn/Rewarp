@@ -166,7 +166,8 @@ impl AudioCaptureManager {
         self.one_by_one = matches!(plan.game, GameRoute::Only(_))
             || plan.programs.iter().any(|pids| !pids.is_empty());
         self.update_game(cfg, &scans, plan.game);
-        let everything = self.bound_route == Some(GameRoute::Everything);
+        // Without a stream it hears nothing, and the apps must not go with it.
+        let everything = self.bound_route == Some(GameRoute::Everything) && !self.game.streams.is_empty();
         let everything_on = self.output.id.as_deref().filter(|_| everything);
         for (program, pids) in self.programs.iter_mut().zip(&plan.programs) {
             program.update(&not_twice(everything_on, &scans, pids));
