@@ -57,7 +57,11 @@ impl AppConfig {
 
     fn wish_mb(&self, source: (u32, u32)) -> u64 {
         let reserve_percent = match self.video.rate_control {
-            RateControl::Cqp | RateControl::Cqvbr => 300,
+            RateControl::Cqp => 300,
+            RateControl::Cqvbr => {
+                let at_most = self.video.bitrates().1 as f32 / self.megabits_per_sec(source);
+                300.max((at_most * 125.0).ceil() as u64)
+            }
             // Room for a clip that is busy from start to end.
             RateControl::Vbr => {
                 let (mbps, most) = self.video.bitrates();
@@ -186,6 +190,8 @@ mod tests {
         check(|c| c.video.rate_control = RateControl::Vbr, 113, 140, 309);
         check(|c| c.video.rate_control = RateControl::Cqvbr, 101, 128, 330);
         check(|c| (c.video.rate_control, c.video.max_mbps) = (RateControl::Cqvbr, 10), 38, 65, 141);
+        // A high maximum may be used from start to end.
+        check(|c| (c.video.rate_control, c.video.max_mbps) = (RateControl::Cqvbr, 150), 101, 128, 730);
     }
 
     #[test]

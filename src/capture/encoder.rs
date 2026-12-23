@@ -40,6 +40,15 @@ impl Wanted<'_> {
         classify_vendor(self.vendor_id)
     }
 
+    /// What the video is said to have on average. An encoder that does not know
+    /// the chosen mode goes by this.
+    fn usual_bits_per_sec(&self) -> u32 {
+        match self.cfg.video.rate_control {
+            RateControl::Vbr => self.cfg.video.bitrates().0 * 1_000_000,
+            _ => self.bits_per_sec(),
+        }
+    }
+
     /// The most bits per second it may use.
     fn bits_per_sec(&self) -> u32 {
         most_bps(self.cfg, self.width, self.height)
@@ -211,7 +220,7 @@ unsafe fn set_output(mft: &IMFTransform, codec: VideoCodec, format: GUID, wanted
     let full_range = encoder_reports_full_range(mft);
     let attempt = |colours: Option<bool>| {
         let t = video_type(format, wanted)?;
-        t.SetUINT32(&MF_MT_AVG_BITRATE, wanted.bits_per_sec())?;
+        t.SetUINT32(&MF_MT_AVG_BITRATE, wanted.usual_bits_per_sec())?;
         let _ = t.SetUINT32(&MF_MT_MPEG2_PROFILE, profile as u32);
         if let Some(full_range) = colours {
             set_colours(&t, full_range);

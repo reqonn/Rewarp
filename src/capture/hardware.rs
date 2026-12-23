@@ -283,7 +283,10 @@ fn card_showing(cards: &[Card], screen: HMONITOR) -> Option<usize> {
 pub(super) fn other_card_showing(device: &ID3D11Device, screen: HMONITOR) -> Option<String> {
     let cards = real_cards();
     let card = &cards[card_showing(&cards, screen)?];
-    let other = Some(card.luid) != gpu::card_of(device);
+    let own = gpu::card_of(device);
+    // Cards go by name, so one of two that are the same cannot be asked for.
+    let other = Some(card.luid) != own
+        && !cards.iter().any(|c| Some(c.luid) == own && c.name == card.name);
     (other && !encoders_of_card(MFVideoFormat_H264, card).is_empty()).then(|| card.name.clone())
 }
 

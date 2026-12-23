@@ -142,7 +142,10 @@ pub(super) struct DaemonCore {
     /// The game whose own settings are in use.
     pub(super) profile_game: Option<String>,
     pub(super) last_recorded: Option<String>,
-    /// The recorded game that closed last, and when.
+    /// Since when the current game is recorded.
+    pub(super) game_since: Instant,
+    /// The game recorded before the current source, and until when. Only one
+    /// that was there long enough to fill most of a clip.
     pub(super) left_game: Option<(String, Instant)>,
     pub(super) manual_source: Option<String>,
     pub(super) preferred_game: Option<String>,
@@ -230,6 +233,7 @@ impl DaemonCore {
             active_hwnd: None,
             profile_game: None,
             last_recorded: None,
+            game_since: Instant::now(),
             left_game: None,
             manual_source: None,
             preferred_game: None,
@@ -314,19 +318,39 @@ impl DaemonCore {
     }
 
     pub(super) fn track_game(&mut self, game: &DetectedGame) {
+        if self.active_game.as_ref() != Some(&game.display_name) {
+            // The desktop may have been recorded while a game was open.
+            if let Some(before) = self.active_game.take().filter(|game| self.last_recorded.as_ref() == Some(game)) {
+                self.leave(before);
+            }
+            self.game_since = Instant::now();
+        }
         self.active_game = Some(game.display_name.clone());
         self.active_hwnd = Some(game.hwnd);
-        self.left_game = None;
         self.remember_source();
     }
 
     pub(super) fn forget_game(&mut self) {
         self.remember_source();
-        if let Some(game) = self.recorded_game() {
-            self.left_game = Some((game.to_owned(), Instant::now()));
+        if let Some(game) = self.recorded_game().map(str::to_owned) {
+            self.leave(game);
         }
         self.active_game = None;
         self.active_hwnd = None;
+    }
+
+    /// A short look at a game does not count: the clip is still of the one before.
+    fn leave(&mut self, game: String) {
+        if self.game_since.elapsed().as_secs() >= self.half_a_clip(&game) {
+            self.left_game = Some((game, Instant::now()));
+        }
+    }
+
+    /// Half the seconds of a clip that `game` and what came after it can fill:
+    /// the replay is only as long as the current source has it.
+    fn half_a_clip(&self, game: &str) -> u64 {
+        let length = |game| self.config.for_game(game).replay.length.seconds();
+        u64::from(length(Some(game)).min(length(self.recorded_game())) / 2)
     }
 
     /// A clip saved just after the source is gone is named after it.
@@ -336,21 +360,15 @@ impl DaemonCore {
         }
     }
 
-    /// What a clip saved now is of. Just after a game closed most of it is still
-    /// the game, even if the desktop is recorded again.
+    /// What a clip saved now is of. Just after a game was left most of it is
+    /// still that game, even if the desktop or another game is recorded now.
     pub(super) fn clip_source(&self) -> String {
-        let source = self.source_name();
-        if source == Some(DESKTOP) {
-            if let Some((game, left)) = &self.left_game {
-                // The replay is only as long as for the desktop by now.
-                let length = self.config.for_game(Some(game)).replay.length.seconds();
-                let length = length.min(self.config.replay.length.seconds());
-                if left.elapsed().as_secs() < u64::from(length / 2) {
-                    return game.clone();
-                }
+        if let Some((game, left)) = &self.left_game {
+            if left.elapsed().as_secs() < self.half_a_clip(game) {
+                return game.clone();
             }
         }
-        source.or(self.last_recorded.as_deref()).unwrap_or(DESKTOP).to_owned()
+        self.source_name().or(self.last_recorded.as_deref()).unwrap_or(DESKTOP).to_owned()
     }
 
     /// The settings a clip of `source` is saved with, also once it is closed.

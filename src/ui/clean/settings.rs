@@ -72,7 +72,7 @@ fn meta(cat: SettingsCategory) -> PageMeta {
             "Video",
             "Resolution, frame rate and encoding.",
             &["Quality", "Advanced"],
-            "capture quality resolution fps frame rate codec hevc av1 h264 bitrate cqp cbr container mp4 mkv encoder nvenc amf qsv sharpen mouse pointer cursor",
+            "capture quality resolution fps frame rate codec hevc av1 h264 bitrate rate control cqp cqvbr vbr cbr container mp4 mkv encoder gpu graphics card nvidia amd intel nvenc amf qsv sharpen mouse pointer cursor",
         ),
         C::Screenshots => (
             icons::SCREENSHOTS,

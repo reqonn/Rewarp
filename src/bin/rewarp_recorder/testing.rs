@@ -84,6 +84,15 @@ impl TestCore {
         sink.sync_stats();
     }
 
+    /// One more second, from `start` on.
+    pub(crate) fn push_second(&self, start: i64) {
+        let c = self.hold();
+        let mut sink = hold(&c.packet_sink);
+        for picture in video(start, 1) {
+            sink.ring_buffer.push(picture);
+        }
+    }
+
     pub(crate) fn add_clip(&self, title: &str, bytes: usize) -> i64 {
         let root = self.clips_folder();
         fs::create_dir_all(&root).unwrap();

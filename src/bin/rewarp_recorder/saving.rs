@@ -13,7 +13,7 @@ use rewarp::audio::{play, Chime};
 use rewarp::log;
 use rewarp::config::AppConfig;
 use rewarp::ring_buffer::{useful_parts, Footage, FootagePart};
-use rewarp::win_ffi::{qpc_now_100ns, unix_now_secs};
+use rewarp::win_ffi::unix_now_secs;
 
 use super::core::{hold, with_library, Core, DaemonCore, PacketSink, TICKS_PER_SEC};
 use super::lifecycle::in_background;
@@ -53,8 +53,8 @@ impl Drop for SaveInFlightGuard {
 struct Wanted {
     game: String,
     live: AppConfig,
-    /// What there was at that moment, and the moment. Only if there is a wait.
-    so_far: Option<(Footage, i64)>,
+    /// What there was at that moment. Only if there is a wait.
+    so_far: Option<Footage>,
 }
 
 impl Wanted {
@@ -68,7 +68,7 @@ impl Wanted {
 /// The save key: answers at once, the rest happens in the background.
 pub(super) fn trigger_save_clip(core: &Core) -> Result<String, String> {
     let claim = SaveInFlightGuard::claim().ok_or("Save already in progress")?;
-    let (extra_secs, wanted) = {
+    let (extra_secs, mut wanted, sink) = {
         let mut c = hold(core);
         if !c.config.replay.on {
             return Err("Replay is Off — turn Replay On to save clips.".into());
@@ -79,13 +79,13 @@ pub(super) fn trigger_save_clip(core: &Core) -> Result<String, String> {
             );
         }
         c.clip_flash_counter += 1;
-        let mut wanted = Wanted::now(&mut c);
+        let wanted = Wanted::now(&mut c);
         let extra_secs = wanted.live.replay.after_secs.min(MAX_POST_CLIP_SECS);
-        if extra_secs > 0 {
-            wanted.so_far = Some((hold(&c.packet_sink).ring_buffer.footage(), qpc_now_100ns()));
-        }
-        (extra_secs, wanted)
+        (extra_secs, wanted, c.packet_sink.clone())
     };
+    if extra_secs > 0 {
+        wanted.so_far = Some(hold(&sink).ring_buffer.footage());
+    }
     play(Chime::Clip);
     in_background(core, "collect clip", |e| format!("Save failed: {e}"), move |core| {
         let _claim = claim;
@@ -134,7 +134,7 @@ fn save_wanted(core: &Core, wanted: Wanted, title: Option<String>) -> Result<(),
         (job, c.packet_sink.clone())
     };
     let parts = match so_far {
-        Some((so_far, asked_at)) => footage_with(&sink, &live, so_far, asked_at)?,
+        Some(so_far) => footage_with(&sink, &live, so_far)?,
         None => collect_footage(&sink, live.total_replay_window_secs(), FOOTAGE_WAIT)?,
     };
     let now = unix_now_secs();
@@ -145,32 +145,17 @@ fn save_wanted(core: &Core, wanted: Wanted, title: Option<String>) -> Result<(),
     Ok(())
 }
 
-/// The footage after a wait. If the replay was turned off, started anew or made
-/// shorter meanwhile, what was there when the key was pressed comes first.
-/// Better a few seconds twice than a part that is gone.
+/// The footage after a wait. What was there when the key was pressed counts,
+/// also if the replay was turned off, started anew or made shorter meanwhile.
 fn footage_with(
     sink: &Arc<Mutex<PacketSink>>,
     live: &AppConfig,
     so_far: Footage,
-    asked_at: i64,
 ) -> Result<Vec<FootagePart>, String> {
-    let mut before = useful_parts(so_far.parts(live.replay.length.seconds()));
-    let wait = if before.is_empty() { FOOTAGE_WAIT } else { Duration::ZERO };
-    // A full buffer loses about as much at its start as the wait adds.
-    let usual = i64::from(live.total_replay_window_secs() - live.replay.length.seconds() + 5) * TICKS_PER_SEC;
-    let begins = before.first().map_or(i64::MIN, |part| part.start_100ns);
-    let is_whole = |parts: &[FootagePart]| {
-        parts.first().is_some_and(|part| part.start_100ns < asked_at && part.start_100ns <= begins.saturating_add(usual))
-    };
-    match collect_footage(sink, live.total_replay_window_secs(), wait) {
-        Ok(parts) if before.is_empty() || is_whole(&parts) => Ok(parts),
-        Ok(parts) => {
-            before.extend(parts);
-            Ok(before)
-        }
-        Err(e) if before.is_empty() => Err(e),
-        Err(_) => Ok(before),
-    }
+    let window = live.total_replay_window_secs();
+    let later = hold(sink).ring_buffer.footage();
+    let parts = useful_parts(so_far.with_later(later).parts(window));
+    if parts.is_empty() { collect_footage(sink, window, FOOTAGE_WAIT) } else { Ok(parts) }
 }
 
 /// Waits a little for the first key frame of a capture that just began.
@@ -314,18 +299,45 @@ mod tests {
     #[test]
     fn just_after_a_game_the_clip_is_still_of_the_game() {
         let core = TestCore::new();
+        let long_ago = |secs| Instant::now().checked_sub(Duration::from_secs(secs)).unwrap();
         core.hold().track_game(&game(1, "Quake"));
+        core.hold().game_since = long_ago(3);
+        core.hold().forget_game();
+        core.hold().return_to_desktop();
+        assert_eq!(core.hold().clip_source(), DESKTOP, "it ran for a moment only");
+        core.hold().leave_desktop();
+        core.hold().track_game(&game(1, "Quake"));
+        core.hold().game_since = long_ago(60);
         core.hold().forget_game();
         core.hold().return_to_desktop();
         assert_eq!(core.hold().clip_source(), "Quake");
         core.hold().set_replay(false);
         core.hold().set_replay(true);
         assert_eq!(core.hold().clip_source(), DESKTOP, "the footage of the game is gone");
-        let long_ago = Instant::now().checked_sub(Duration::from_secs(20)).unwrap();
-        core.hold().left_game = Some(("Quake".into(), long_ago));
+        core.hold().left_game = Some(("Quake".into(), long_ago(20)));
         assert_eq!(core.hold().clip_source(), DESKTOP, "most of it is the desktop by now");
         with_profile(&core, |own| own.clip_length = Some(ClipLength::Min2));
         assert_eq!(core.hold().clip_source(), DESKTOP, "also with a longer length of its own");
+    }
+
+    #[test]
+    fn just_after_a_switch_the_clip_is_of_the_game_before() {
+        let core = TestCore::new();
+        let long_ago = |secs| Instant::now().checked_sub(Duration::from_secs(secs)).unwrap();
+        let mut c = core.hold();
+        c.track_game(&game(1, "Quake"));
+        c.game_since = long_ago(60);
+        c.track_game(&game(2, "Doom"));
+        assert_eq!(c.clip_source(), "Quake");
+        // Another window of the same game changes nothing.
+        c.track_game(&game(3, "Doom"));
+        assert_eq!(c.clip_source(), "Quake");
+        // A short look at another game and back.
+        c.track_game(&game(1, "Quake"));
+        assert_eq!(c.clip_source(), "Quake");
+        c.track_game(&game(2, "Doom"));
+        c.left_game = Some(("Quake".into(), long_ago(20)));
+        assert_eq!(c.clip_source(), "Doom");
     }
 
     #[test]
@@ -360,15 +372,10 @@ mod tests {
     fn a_wait_without_a_change_gives_one_clip() {
         let core = TestCore::new();
         core.fill_buffer(10);
-        let c = core.hold();
-        let sink = c.packet_sink.clone();
-        let live = c.config.clone();
-        drop(c);
-        let so_far = || hold(&sink).ring_buffer.footage();
-        let asked_at = qpc_now_100ns() - 5 * TICKS_PER_SEC;
-        assert_eq!(footage_with(&sink, &live, so_far(), asked_at).unwrap().len(), 1);
-        // Started anew after the key: the old part and the new one.
-        assert_eq!(footage_with(&sink, &live, so_far(), asked_at - 6 * TICKS_PER_SEC).unwrap().len(), 2);
+        let (sink, live) = { let c = core.hold(); (c.packet_sink.clone(), c.config.clone()) };
+        let so_far = hold(&sink).ring_buffer.footage();
+        let parts = footage_with(&sink, &live, so_far).unwrap();
+        assert_eq!((parts.len(), parts[0].secs().round()), (1, 10.0));
     }
 
     #[test]
@@ -376,11 +383,26 @@ mod tests {
         let core = TestCore::new();
         core.fill_buffer(28);
         let (sink, live) = { let c = core.hold(); (c.packet_sink.clone(), c.config.clone()) };
-        let so_far = hold(&sink).ring_buffer.footage();
+        let copy = || hold(&sink).ring_buffer.footage();
+        let end = || hold(&sink).ring_buffer.video_end_100ns().unwrap();
+        // Its start is dropped, be it little or much, or it begins anew.
+        for secs in [20, 8] {
+            let so_far = copy();
+            hold(&sink).ring_buffer.set_budget(secs, 64 << 20);
+            core.push_second(end());
+            let parts = footage_with(&sink, &live, so_far).unwrap();
+            assert!(copy().parts(60)[0].secs() < f64::from(secs) + 2.0);
+            let had = if secs == 20 { 29.0 } else { 21.0 };
+            assert_eq!(parts.len(), 1);
+            assert!((parts[0].secs() - had).abs() < 1.5, "{}", parts[0].secs());
+        }
+        let so_far = copy();
+        let had = copy().parts(60)[0].secs();
+        let later = end() + 2 * TICKS_PER_SEC;
         hold(&sink).ring_buffer.clear();
-        core.fill_buffer(8);
-        let parts = footage_with(&sink, &live, so_far, qpc_now_100ns() - TICKS_PER_SEC).unwrap();
-        assert_eq!((parts.len(), parts[0].secs().round()), (2, 28.0));
+        core.push_second(later);
+        let parts = footage_with(&sink, &live, so_far).unwrap();
+        assert_eq!((parts.len(), parts[0].secs().round()), (1, had.round() + 3.0));
     }
 
     #[test]

@@ -75,6 +75,7 @@ impl EncodeThread {
             measured_at: Instant::now(),
             measured_bytes: 0,
             measured_frames: 0,
+            key_frames: KeyFrames::default(),
         };
         let handle = thread::spawn(move || worker.run());
         Self { jobs: Some(jobs), packets, stop, handle: Some(handle) }
@@ -130,6 +131,7 @@ struct Worker {
     measured_at: Instant,
     measured_bytes: u64,
     measured_frames: u32,
+    key_frames: KeyFrames,
 }
 // SAFETY: moved to its thread once, before it runs. Media Foundation's
 // objects do not belong to a particular thread.
@@ -300,8 +302,12 @@ impl Worker {
     /// A packet much larger than usual is a cut in the game, where a key frame
     /// looks better and makes the clip easier to trim.
     fn measure(&mut self, p: &EncodedPacket) {
-        self.measured_bytes += p.data.len() as u64;
         self.measured_frames += 1;
+        if p.is_idr_keyframe && self.quality.limited {
+            self.measured_bytes += self.key_frames.come(p.data.len() as u64, self.usual_size as u64);
+        } else {
+            self.measured_bytes += p.data.len() as u64;
+        }
         if p.is_idr_keyframe {
             self.last_key = Instant::now();
             return;
@@ -322,11 +328,13 @@ impl Worker {
     fn adjust_quality(&mut self) {
         let Quality { qp, cap_bps, fps, limited, .. } = self.quality;
         let secs = self.measured_at.elapsed().as_secs_f64().max(0.1);
-        let bps = self.measured_bytes as f64 * 8.0 / secs;
+        let bytes = self.measured_bytes as f64 + self.key_frames.share_of(secs);
+        let bps = bytes * 8.0 / secs;
         let cap = cap_bps as f64;
         let waiting = self.in_flight.len();
         let target = if limited {
-            qp_within(qp, self.qp, bps, cap)
+            let eased = if waiting + 1 >= self.pool_len { (qp + 2).min(32) } else { qp };
+            qp_within(qp, self.qp, bps, cap).max(eased)
         } else if waiting + 1 >= self.pool_len || bps > cap * 0.9 {
             (qp + 2).min(32)
         } else if self.measured_frames >= (fps / 3).max(8) && bps < cap * 0.45 && waiting <= 2 {
@@ -343,6 +351,31 @@ impl Worker {
         self.measured_at = Instant::now();
         self.measured_bytes = 0;
         self.measured_frames = 0;
+    }
+}
+
+/// A key frame is many times larger than the pictures after it and comes once a
+/// second. What it has more than them counts over that second: taken as it comes,
+/// it would look like a busy scene each time.
+#[derive(Default)]
+struct KeyFrames {
+    per_sec: f64,
+    left: f64,
+}
+
+impl KeyFrames {
+    /// Returns what counts at once.
+    fn come(&mut self, size: u64, usual: u64) -> u64 {
+        let now = size.min(usual);
+        self.left += (size - now) as f64;
+        self.per_sec = self.left;
+        now
+    }
+
+    fn share_of(&mut self, secs: f64) -> f64 {
+        let share = (self.per_sec * secs).min(self.left);
+        self.left -= share;
+        share
     }
 }
 
@@ -367,7 +400,24 @@ const LOWEST_QUALITY: f64 = 58.5;
 
 #[cfg(test)]
 mod tests {
-    use super::qp_within;
+    use super::{qp_within, KeyFrames};
+
+    #[test]
+    fn a_key_frame_is_no_busy_scene() {
+        // 12.6 Mbit/s: a key frame of 400 KB each second, 20 KB for the others.
+        let mut keys = KeyFrames::default();
+        for quarter in 0..12 {
+            let mut bytes = 15.0 * 20e3;
+            if quarter % 4 == 0 {
+                bytes += keys.come(400_000, 20_000) as f64 - 20e3;
+            }
+            let bps = (bytes + keys.share_of(0.25)) * 8.0 / 0.25;
+            assert!((12.5e6..12.8e6).contains(&bps), "{bps}");
+            assert_eq!(qp_within(19, 19, bps, 15e6), 19);
+        }
+        // The first one has nothing to be compared with.
+        assert_eq!(KeyFrames::default().come(400_000, 0), 0);
+    }
 
     #[test]
     fn a_maximum_bitrate_is_kept_and_quality_comes_back() {

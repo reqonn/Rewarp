@@ -170,7 +170,8 @@ impl AudioCaptureManager {
         let everything = self.bound_route == Some(GameRoute::Everything) && !self.game.streams.is_empty();
         let everything_on = self.output.id.as_deref().filter(|_| everything);
         for (program, pids) in self.programs.iter_mut().zip(&plan.programs) {
-            program.update(&not_twice(everything_on, &scans, pids));
+            let recorded: Vec<u32> = program.track.streams.iter().map(|stream| stream.program).collect();
+            program.update(&not_twice(everything_on, &scans, pids, &recorded));
         }
         self.microphone.update(&cfg.sound.mic.device, cfg.sound.mic.on);
         self.last_scan = Some(Instant::now());
@@ -364,13 +365,17 @@ impl ProgramTrack {
 
 /// The programs that get a track of their own. While the game track has to
 /// record everything on an output device, those that play there are on it
-/// already and would be heard twice. Those on another device are not.
-fn not_twice(everything_on: Option<&str>, scans: &[SessionScan], programs: &[u32]) -> Vec<u32> {
+/// already and would be heard twice. Those on another device are not. One that
+/// is quiet right now and was used on both stays as it is.
+fn not_twice(everything_on: Option<&str>, scans: &[SessionScan], programs: &[u32], recorded: &[u32]) -> Vec<u32> {
     let heard = |pid: u32| {
-        let mut sounds = scans.iter().filter(|scan| scan.root_pid == pid);
+        let sounds = || scans.iter().filter(|scan| scan.root_pid == pid);
         everything_on.is_some_and(|device| {
-            let there = sounds.clone().any(|scan| scan.device == device);
-            there && !sounds.any(|scan| scan.active && scan.device != device)
+            let there = sounds().any(|scan| scan.device == device);
+            let elsewhere = || sounds().filter(|scan| scan.device != device);
+            let quiet = !sounds().any(|scan| scan.active);
+            let stays = quiet && recorded.contains(&pid) && elsewhere().next().is_some();
+            there && !stays && !elsewhere().any(|scan| scan.active)
         })
     };
     programs.iter().copied().filter(|pid| !heard(*pid)).collect()
@@ -594,9 +599,15 @@ mod tests {
             sound(3, "headset", true),
             sound(4, "speakers", true),
             sound(4, "headset", false),
+            // Pausing: what is recorded goes on, so that its next start is there.
+            sound(5, "speakers", false),
+            sound(5, "headset", false),
+            sound(6, "speakers", false),
         ];
-        assert_eq!(not_twice(Some("speakers"), &scans, &[1, 2, 3, 4]), [2, 3]);
-        assert_eq!(not_twice(None, &scans, &[1, 2, 3, 4]), [1, 2, 3, 4]);
+        let all = [1, 2, 3, 4, 5, 6];
+        assert_eq!(not_twice(Some("speakers"), &scans, &all, &[]), [2, 3]);
+        assert_eq!(not_twice(Some("speakers"), &scans, &all, &all), [2, 3, 5]);
+        assert_eq!(not_twice(None, &scans, &all, &[]), all);
     }
 
     #[test]
