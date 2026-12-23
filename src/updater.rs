@@ -499,7 +499,7 @@ fn launch(path: &Path, checked: File) -> Result<(), String> {
             .args([OsStr::new("--dir"), folder.as_os_str()])
             .spawn()
             .map_err(failed)?;
-    } else if !win_ffi::start_as_admin(path, &format!("--dir \"{}\"", folder.display())) {
+    } else if !win_ffi::can_be_admin() || !win_ffi::start_as_admin(path, &format!("--dir \"{}\"", folder.display())) {
         return Err("the folder of Rewarp needs admin rights".to_owned());
     }
     drop(checked);

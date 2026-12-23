@@ -181,6 +181,11 @@ fn is_weak_pc(processors: usize, hw: &HardwareInfo) -> bool {
         || (1..SLOW_ENCODER_PIXELS_PER_SEC).contains(&hw.pixels_per_sec)
 }
 
+/// Whether `recorded_on` is this card or the processor next to it.
+pub(super) fn is_at(card: &str, recorded_on: &str) -> bool {
+    [true, false].into_iter().any(|by_card| named(card, by_card) == recorded_on)
+}
+
 /// What records: the card, or the processor next to it.
 pub(super) fn named(card: &str, by_card: bool) -> String {
     if by_card { card.to_owned() } else { format!("{card} (processor)") }

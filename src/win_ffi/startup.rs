@@ -277,6 +277,28 @@ pub fn is_elevated() -> bool {
     }
 }
 
+/// Whether the user of this process is an administrator, but it runs without
+/// those rights. Anybody else has to sign in as another user for them.
+pub fn can_be_admin() -> bool {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::{
+        GetTokenInformation, TokenElevationType, TokenElevationTypeLimited, TOKEN_ELEVATION_TYPE, TOKEN_QUERY,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    let mut token = HANDLE::default();
+    let mut kind = TOKEN_ELEVATION_TYPE::default();
+    let size = std::mem::size_of::<TOKEN_ELEVATION_TYPE>() as u32;
+    // SAFETY: room for exactly the value that is asked for.
+    unsafe {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let known = GetTokenInformation(token, TokenElevationType, Some(std::ptr::from_mut(&mut kind).cast()), size, &mut 0).is_ok();
+        let _ = CloseHandle(token);
+        known && kind == TokenElevationTypeLimited
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,6 +354,11 @@ mod tests {
         set_start_with_windows(true, Path::new(EXE)).unwrap();
         keep_start_with_windows(Path::new(EXE)).unwrap();
         assert_eq!(entry(), before, "tests are debug builds");
+    }
+
+    #[test]
+    fn nobody_becomes_admin_twice() {
+        assert!(!(is_elevated() && can_be_admin()));
     }
 
     #[test]
