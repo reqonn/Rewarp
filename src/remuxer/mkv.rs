@@ -9,7 +9,7 @@ use super::mp4_mux::VideoSpan;
 use super::sound::{Sound, SoundFormat};
 use super::video_nals::ParamSets;
 use super::{flush_to_disk, save_new_file, TempFile, WRITE_BUFFER};
-use crate::config::VideoCodec;
+use crate::config::{AppNames, VideoCodec};
 use crate::ring_buffer::{EncodedPacket, StreamFormat};
 
 /// One tick is 0.1 ms: this many nanoseconds, or this many units of 100 ns.
@@ -25,7 +25,7 @@ pub(super) fn save_mkv(
     path: &Path,
     packets: &[EncodedPacket],
     format: StreamFormat,
-    separate_audio_tracks: bool,
+    separate: Option<&AppNames>,
 ) -> Result<(), String> {
     save_new_file(path, "mkv.tmp", |temp| {
         let StreamFormat { width, height, fps, codec } = format;
@@ -37,7 +37,7 @@ pub(super) fn save_mkv(
         // This name also ends in "mkv.tmp", so the library clears it away after a crash.
         let spool_file = TempFile::beside(path, "sound.mkv.tmp");
         let mut sound = Sound::new(packets, video.start, video.sound_frames());
-        let mut tracks = spool_sound(&mut sound, separate_audio_tracks, &spool_file.path)?;
+        let mut tracks = spool_sound(&mut sound, separate, &spool_file.path)?;
 
         let mut entries = video_entry(codec, width, height, fps, &header_params(&video, codec)?);
         for track in &tracks {
@@ -155,7 +155,7 @@ fn sound_entry(track: &SpooledTrack) -> Vec<u8> {
         number(0x73C5, u64::from(track.number)),
         number(0x83, 2),
         number(0x88, u64::from(track.is_mix)),
-        text(0x536E, track.name),
+        text(0x536E, &track.name),
     ]
     .concat();
     match &track.format {
@@ -176,7 +176,7 @@ fn sound_entry(track: &SpooledTrack) -> Vec<u8> {
 /// An encoded track in the spool file.
 struct SpooledTrack {
     number: u8,
-    name: &'static str,
+    name: String,
     is_mix: bool,
     format: SoundFormat,
     reader: BufReader<File>,
@@ -193,7 +193,7 @@ impl SpooledTrack {
 
 fn spool_sound(
     sound: &mut Sound<'_>,
-    separate: bool,
+    separate: Option<&AppNames>,
     path: &Path,
 ) -> Result<Vec<SpooledTrack>, String> {
     let sources = sound.tracks(separate);

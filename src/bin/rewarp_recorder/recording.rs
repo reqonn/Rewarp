@@ -14,7 +14,7 @@ use std::thread;
 use std::time::Duration;
 
 use rewarp::audio::{play, Chime};
-use rewarp::config::ContainerFormat;
+use rewarp::config::{AppNames, ContainerFormat};
 use rewarp::recorder::{remove_spool, spool_dir, RecordingSpooler, SpoolMeta};
 use rewarp::ring_buffer::StreamFormat;
 use rewarp::win_ffi::unix_now_secs;
@@ -190,7 +190,7 @@ struct Plan {
     clips_folder: PathBuf,
     format: StreamFormat,
     container: ContainerFormat,
-    separate_audio: bool,
+    separate_audio: Option<AppNames>,
 }
 
 impl DaemonCore {
@@ -211,7 +211,7 @@ impl DaemonCore {
                 codec: self.capture_codec.unwrap_or(live.video.codec),
             },
             container: live.video.container,
-            separate_audio: live.sound.separate_tracks,
+            separate_audio: live.sound.app_names(),
         }
     }
 
@@ -272,7 +272,8 @@ fn make_spool(plan: &Plan) -> Result<RecordingSpooler, String> {
         fps: plan.format.fps,
         codec: plan.format.codec,
         container: plan.container,
-        separate_audio: plan.separate_audio,
+        separate_audio: plan.separate_audio.is_some(),
+        app_names: plan.separate_audio.clone().unwrap_or_default(),
         parts_saved: 0,
     };
     RecordingSpooler::start(path.clone(), &details).map_err(|e| {

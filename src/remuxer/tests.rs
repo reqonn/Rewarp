@@ -103,7 +103,7 @@ fn save(path: &Path, packets: &[EncodedPacket], codec: VideoCodec, separate: boo
         height: 360,
         fps: 30,
         codec,
-    }, container, separate).unwrap();
+    }, container, separate.then_some(&Default::default())).unwrap();
 }
 
 fn saved_clip(dir: &TestDir, name: &str) -> PathBuf {
@@ -220,7 +220,7 @@ fn saving_never_overwrites_and_cleans_up() {
             height: 64,
             fps: 0,
             codec: VideoCodec::H264,
-        }, container, true)
+        }, container, Some(&Default::default()))
     };
     let error = put(&path, &packets, ContainerFormat::Mp4).unwrap_err();
     assert!(error.starts_with("Output file already exists: "), "{error}");
@@ -287,6 +287,23 @@ fn mkv_holds_the_same_as_mp4_for_every_codec() {
             assert_eq!(probe_mp4_keyframe_times(path).len(), 12);
         }
         edit_with_a_cut(&mkv, &dir.join(format!("{name}-edit.mp4")));
+    }
+}
+
+#[test]
+fn tracks_of_programs_carry_their_names() {
+    let dir = TestDir::new("programs");
+    let mut packets = recording(VideoCodec::H264);
+    for slot in 0..4 {
+        packets.extend(tone(PacketTrack::AppAudio(slot), 300.0, 6));
+    }
+    let names = ["Discord", "", "Brave", ""].map(String::from);
+    for (file, container) in [("a.mp4", ContainerFormat::Mp4), ("a.mkv", ContainerFormat::Mkv)] {
+        let path = dir.join(file);
+        let format = StreamFormat { width: 640, height: 360, fps: 30, codec: VideoCodec::H264 };
+        save_packets(&path, &packets, format, container, Some(&names)).unwrap();
+        let found = probe_mp4_audio_track_names(&path);
+        assert_eq!(found, ["Rewarp Mix", "Game Audio", "Discord", "Music", "Brave", "App", "Microphone"]);
     }
 }
 

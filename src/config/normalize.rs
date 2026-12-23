@@ -26,8 +26,9 @@ pub fn normalize_loaded_config(mut cfg: AppConfig) -> AppConfig {
         cfg.library.limit_gb = cfg.library.limit_gb.max(SMALLEST_STORAGE_GB);
     }
     cfg.replay.after_secs = allowed_post_buffer(cfg.replay.after_secs);
-    cfg.sound.voice.volume = cfg.sound.voice.volume.min(100);
-    cfg.sound.music.volume = cfg.sound.music.volume.min(100);
+    for app in cfg.sound.apps_mut() {
+        app.volume = app.volume.min(100);
+    }
     cfg.video.quality = limit(cfg.video.quality, &QP_RANGE);
     cfg.sharing.mb = limit(cfg.sharing.mb, &COMPRESS_MB_RANGE);
     let limits = &mut cfg.limits;
@@ -128,10 +129,11 @@ mod tests {
         let loud = normalized(|c| {
             c.sound.voice.volume = 250;
             c.sound.music.volume = 101;
+            c.sound.fourth.volume = 101;
         });
         assert_eq!(
-            (loud.sound.voice.volume, loud.sound.music.volume),
-            (100, 100)
+            (loud.sound.voice.volume, loud.sound.music.volume, loud.sound.fourth.volume),
+            (100, 100, 100)
         );
     }
 

@@ -114,6 +114,12 @@ pub fn enumerate_running_window_apps() -> Vec<RunningWindowApp> {
     apps
 }
 
+/// A running program by its file name, with a window or without.
+pub fn running_app(exe: &str) -> Option<RunningWindowApp> {
+    let (pid, _, exe_name) = processes().into_iter().find(|(_, _, name)| name.eq_ignore_ascii_case(exe))?;
+    Some(RunningWindowApp { exe_name, window_title: String::new(), is_fullscreen: false, file: program_path(pid) })
+}
+
 /// Whether Windows keeps the window hidden, as it does with suspended apps.
 fn is_cloaked(hwnd: HWND) -> bool {
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};

@@ -1,7 +1,7 @@
 //! Where spools live, and the details file beside each one.
 
 use super::LOG;
-use crate::config::{ContainerFormat, VideoCodec};
+use crate::config::{AppNames, ContainerFormat, VideoCodec};
 use crate::ring_buffer::StreamFormat;
 use crate::{log, win_ffi};
 use serde::{Deserialize, Serialize};
@@ -21,10 +21,17 @@ pub struct SpoolMeta {
     pub codec: VideoCodec,
     pub container: ContainerFormat,
     pub separate_audio: bool,
+    /// What the tracks of single programs are called.
+    #[serde(default, skip_serializing_if = "no_names")]
+    pub app_names: AppNames,
     pub started_unix: i64,
     /// Clips already in the library when saving was interrupted.
     #[serde(default)]
     pub parts_saved: usize,
+}
+
+fn no_names(names: &AppNames) -> bool {
+    names.iter().all(String::is_empty)
 }
 
 impl SpoolMeta {

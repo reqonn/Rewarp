@@ -1,0 +1,101 @@
+//! The programs whose sound gets a track of its own.
+//!
+//! Each has a fixed slot, and its sound is recorded under the slot's number.
+//! So taking one off the list never gives its sound the name of another.
+
+use super::{ProgramSound, SoundSettings};
+
+/// With the mix, the game and the microphone that makes as many tracks as the
+/// player looks for in a file.
+pub const APP_TRACKS: usize = 4;
+
+/// What the track of each slot is called; empty where nobody knows.
+pub type AppNames = [String; APP_TRACKS];
+
+/// "discord.exe" as "Discord".
+pub fn app_name(exe: &str) -> String {
+    let name = exe.trim();
+    let bare = name.len().checked_sub(4).and_then(|at| Some((name.get(..at)?, name.get(at..)?)));
+    let name = bare.filter(|(_, end)| end.eq_ignore_ascii_case(".exe")).map_or(name, |(name, _)| name);
+    let mut letters = name.chars();
+    letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
+}
+
+pub fn same_app(a: &str, b: &str) -> bool {
+    app_name(a).eq_ignore_ascii_case(&app_name(b))
+}
+
+impl ProgramSound {
+    pub fn is_used(&self) -> bool {
+        self.on && !self.app.trim().is_empty() && !self.app.trim().eq_ignore_ascii_case("None")
+    }
+}
+
+impl SoundSettings {
+    /// One for each slot, used or not.
+    pub fn apps(&self) -> [&ProgramSound; APP_TRACKS] {
+        [&self.voice, &self.music, &self.third, &self.fourth]
+    }
+
+    pub fn apps_mut(&mut self) -> [&mut ProgramSound; APP_TRACKS] {
+        [&mut self.voice, &mut self.music, &mut self.third, &mut self.fourth]
+    }
+
+    /// The names of the tracks a clip gets, if it gets more than one.
+    pub fn app_names(&self) -> Option<AppNames> {
+        let name = |app: &ProgramSound| if app.is_used() { app_name(&app.app) } else { String::new() };
+        self.separate_tracks.then(|| self.apps().map(name))
+    }
+
+    pub fn has_app(&self, exe: &str) -> bool {
+        self.apps().iter().any(|app| app.is_used() && same_app(&app.app, exe))
+    }
+
+    /// Gives the program a track. False if all are taken.
+    pub fn add_app(&mut self, exe: &str) -> bool {
+        if self.has_app(exe) {
+            return true;
+        }
+        let Some(free) = self.apps_mut().into_iter().find(|app| !app.is_used()) else { return false };
+        *free = ProgramSound { app: exe.trim().to_owned(), on: true, volume: 100 };
+        true
+    }
+
+    pub fn remove_app(&mut self, exe: &str) {
+        for app in self.apps_mut() {
+            if same_app(&app.app, exe) {
+                app.on = false;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn programs_go_by_a_plain_name() {
+        for (exe, name) in [("discord.exe", "Discord"), (" Spotify.EXE ", "Spotify"), ("obs64", "Obs64"), (".exe", ""), ("", ""), ("éxe", "Éxe")] {
+            assert_eq!(app_name(exe), name);
+        }
+        assert!(same_app("Discord.exe", "discord") && !same_app("a.exe", "b.exe"));
+    }
+
+    #[test]
+    fn a_program_keeps_its_slot_when_another_goes() {
+        let mut sound = SoundSettings { separate_tracks: true, ..Default::default() };
+        assert_eq!(sound.app_names().unwrap(), ["Discord", "", "", ""]);
+        for app in ["Spotify.exe", "spotify.exe", "brave.exe", "obs64.exe"] {
+            assert!(sound.add_app(app));
+        }
+        assert_eq!(sound.app_names().unwrap(), ["Discord", "Spotify", "Brave", "Obs64"]);
+        assert!(!sound.add_app("a.exe"));
+        sound.remove_app("DISCORD.exe");
+        assert_eq!(sound.app_names().unwrap(), ["", "Spotify", "Brave", "Obs64"]);
+        assert!(sound.add_app("a.exe") && !sound.has_app("discord.exe"));
+        assert_eq!(sound.app_names().unwrap()[0], "A");
+        sound.separate_tracks = false;
+        assert_eq!(sound.app_names(), None);
+    }
+}

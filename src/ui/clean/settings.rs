@@ -7,19 +7,22 @@
 
 mod about;
 mod app;
+mod app_tracks;
 mod audio;
 mod auto_clips;
 mod backups;
 mod kit;
 mod game_lists;
 mod game_profiles;
+mod open_apps;
 mod performance;
 mod recording;
 mod screenshots;
 pub(super) mod setup_pages;
 
 pub(crate) use backups::Backups;
-pub(crate) use game_lists::{OpenApps, TypedGame};
+pub(crate) use game_lists::TypedGame;
+pub(crate) use open_apps::OpenApps;
 pub(in crate::ui) use kit::slider as settings_slider;
 
 use rewarp::auto_clip::IS_OUT;

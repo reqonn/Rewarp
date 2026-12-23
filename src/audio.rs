@@ -1,4 +1,4 @@
-//! Records the game, voice chat, music and the microphone, each on its own
+//! Records the game, chosen programs and the microphone, each on its own
 //! track, and copes with programs and devices that come and go.
 
 mod devices;
@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HANDLE, WAIT_FAILED};
 use windows::Win32::System::Threading::WaitForMultipleObjects;
 
-use crate::config::AppConfig;
+use crate::config::{AppConfig, APP_TRACKS};
 use crate::mic_fx::MicFx;
 use crate::ring_buffer::{EncodedPacket, PacketTrack};
 use devices::Way;
@@ -61,8 +61,7 @@ pub struct AudioCaptureManager {
     heard: bool,
     listening_since: Option<Instant>,
 
-    voice: ProgramTrack,
-    music: ProgramTrack,
+    programs: [ProgramTrack; APP_TRACKS],
     microphone: Microphone,
 }
 
@@ -101,8 +100,7 @@ impl AudioCaptureManager {
             silence: SilenceWatch::default(),
             heard: false,
             listening_since: None,
-            voice: ProgramTrack::new(PacketTrack::VoiceAudio),
-            music: ProgramTrack::new(PacketTrack::MusicAudio),
+            programs: std::array::from_fn(|slot| ProgramTrack::new(PacketTrack::AppAudio(slot as u8))),
             microphone: Microphone::new(),
         }
     }
@@ -126,8 +124,7 @@ impl AudioCaptureManager {
         self.game_tries.forget();
         self.heard = false;
         self.listening_since = None;
-        self.voice.clear();
-        self.music.clear();
+        self.programs.iter_mut().for_each(ProgramTrack::clear);
         self.microphone = Microphone::new();
     }
 
@@ -169,11 +166,11 @@ impl AudioCaptureManager {
         let only_root = self.only_game.as_ref().map(|only| only.root);
         let plan = Plan::new(&scans, cfg, only_root);
         self.one_by_one = matches!(plan.game, GameRoute::Only(_))
-            || !plan.voice.is_empty()
-            || !plan.music.is_empty();
+            || plan.programs.iter().any(|pids| !pids.is_empty());
         self.update_game(cfg, &scans, plan.game);
-        self.voice.update(&plan.voice);
-        self.music.update(&plan.music);
+        for (program, pids) in self.programs.iter_mut().zip(&plan.programs) {
+            program.update(pids);
+        }
         self.microphone.update(&cfg.sound.mic.device, cfg.sound.mic.on);
         self.last_scan = Some(Instant::now());
         lost
@@ -202,21 +199,19 @@ impl AudioCaptureManager {
         if !self.heard {
             self.heard = game.as_ref().is_some_and(|packet| packet.data.read().is_ok_and(|pcm| has_sound(&pcm)));
         }
-        let voice = self.voice.track.read(cfg.sound.voice.volume.min(100), now);
-        let music = self.music.track.read(cfg.sound.music.volume.min(100), now);
-        let microphone = self.microphone.read(cfg, now);
-        [game, voice, music, microphone]
-            .into_iter()
-            .flatten()
-            .collect()
+        let mut packets: Vec<EncodedPacket> = game.into_iter().collect();
+        for (program, app) in self.programs.iter_mut().zip(cfg.sound.apps()) {
+            packets.extend(program.track.read(app.volume.min(100), now));
+        }
+        packets.extend(self.microphone.read(cfg, now));
+        packets
     }
 
     fn streams(&self) -> impl Iterator<Item = &SoundStream> {
         self.game
             .streams
             .iter()
-            .chain(&self.voice.track.streams)
-            .chain(&self.music.track.streams)
+            .chain(self.programs.iter().flat_map(|program| &program.track.streams))
             .chain(&self.microphone.stream)
     }
 
@@ -333,7 +328,7 @@ impl AudioCaptureManager {
     }
 }
 
-// ---- Voice and music ----
+// ---- Chosen programs ----
 
 /// A track that records single programs.
 struct ProgramTrack {
@@ -503,10 +498,9 @@ struct Settings {
     game_device: String,
     mic_device: String,
     mic_on: bool,
-    voice_app: String,
-    music_app: String,
     excluded_apps: Vec<String>,
-    tracks: [bool; 3],
+    separate: bool,
+    apps: [(bool, String); APP_TRACKS],
 }
 
 impl Settings {
@@ -515,10 +509,9 @@ impl Settings {
             game_device: cfg.sound.output.clone(),
             mic_device: cfg.sound.mic.device.clone(),
             mic_on: cfg.sound.mic.on,
-            voice_app: cfg.sound.voice.app.clone(),
-            music_app: cfg.sound.music.app.clone(),
             excluded_apps: cfg.sound.left_out.clone(),
-            tracks: Self::tracks(cfg),
+            separate: cfg.sound.separate_tracks,
+            apps: cfg.sound.apps().map(|app| (app.on, app.app.clone())),
         }
     }
 
@@ -526,18 +519,9 @@ impl Settings {
         self.game_device == cfg.sound.output
             && self.mic_device == cfg.sound.mic.device
             && self.mic_on == cfg.sound.mic.on
-            && self.voice_app == cfg.sound.voice.app
-            && self.music_app == cfg.sound.music.app
             && self.excluded_apps == cfg.sound.left_out
-            && self.tracks == Self::tracks(cfg)
-    }
-
-    fn tracks(cfg: &AppConfig) -> [bool; 3] {
-        [
-            cfg.sound.separate_tracks,
-            cfg.sound.voice.on,
-            cfg.sound.music.on,
-        ]
+            && self.separate == cfg.sound.separate_tracks
+            && self.apps.iter().zip(cfg.sound.apps()).all(|((on, exe), app)| *on == app.on && *exe == app.app)
     }
 }
 

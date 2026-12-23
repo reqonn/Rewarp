@@ -105,8 +105,12 @@ group! {
         /// Programs whose sound is left out.
         left_out: Vec<String> = Vec::new(),
         mic: MicSettings = MicSettings::default(),
+        // The programs with a track of their own, see `app_tracks`. The first two
+        // were for chat and music only and keep the names they had then.
         voice: ProgramSound = ProgramSound { app: DEFAULT_VOICE_APP.to_owned(), on: true, volume: 100 },
         music: ProgramSound = ProgramSound { app: DEFAULT_MUSIC_APP.to_owned(), on: false, volume: 100 },
+        third: ProgramSound = ProgramSound::default(),
+        fourth: ProgramSound = ProgramSound::default(),
     }
 }
 

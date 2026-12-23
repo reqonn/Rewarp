@@ -350,7 +350,7 @@ mod tests {
             })
             .collect();
         let format = StreamFormat { width: 640, height: 360, fps: 30, codec: VideoCodec::H264 };
-        save_packets(path, &packets, format, container, false).unwrap();
+        save_packets(path, &packets, format, container, None).unwrap();
     }
 
     #[test]

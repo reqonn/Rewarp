@@ -44,11 +44,11 @@ fn packet(track: PacketTrack, data: Vec<u8>, pts: i64, duration: i64, key: bool)
 
 fn save_mp4(packets: &[EncodedPacket], file: &Path) {
     let separate = packets.iter().any(|packet| packet.track == PacketTrack::MicAudio);
-    save_packets(file, packets, FORMAT, ContainerFormat::Mp4, separate).unwrap();
+    save_packets(file, packets, FORMAT, ContainerFormat::Mp4, separate.then_some(&Default::default())).unwrap();
 }
 
 fn save_mkv(packets: &[EncodedPacket], file: &Path) {
-    save_packets(file, packets, FORMAT, ContainerFormat::Mkv, false).unwrap();
+    save_packets(file, packets, FORMAT, ContainerFormat::Mkv, None).unwrap();
 }
 
 fn try_trim(from: &Path, to: &Path, start: f32, end: f32, cancelled: bool) -> Result<(), String> {
@@ -614,7 +614,7 @@ fn separate_tracks_stay_off_behind_the_mix() {
     let clip = folder.join("clip.mp4");
     let kinds = [
         PacketTrack::GameAudio,
-        PacketTrack::VoiceAudio,
+        PacketTrack::AppAudio(0),
         PacketTrack::MicAudio,
     ];
     save_mp4(&with_sound(&kinds), &clip);

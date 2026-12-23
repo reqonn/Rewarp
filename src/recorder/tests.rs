@@ -27,6 +27,7 @@ pub(super) fn meta() -> SpoolMeta {
         codec: VideoCodec::H264,
         container: ContainerFormat::Mp4,
         separate_audio: false,
+        app_names: Default::default(),
         started_unix: 1_700_000_000,
         parts_saved: 0,
     }
@@ -121,8 +122,8 @@ const OLD_TRACKS: [PacketTrack; 5] = [
     PacketTrack::Video,
     PacketTrack::GameAudio,
     PacketTrack::MicAudio,
-    PacketTrack::VoiceAudio,
-    PacketTrack::MusicAudio,
+    PacketTrack::AppAudio(0),
+    PacketTrack::AppAudio(1),
 ];
 
 #[test]
@@ -199,6 +200,10 @@ fn details_keep_their_keys() {
         "parts_saved": 2
     });
     assert_eq!(json, expected);
+
+    meta.app_names[2] = "Brave".into();
+    update_spool_meta(&spool, &meta);
+    assert_eq!(read_spool_meta(&spool).unwrap().app_names, ["", "", "Brave", ""]);
 
     fs::write(dir.join(".recording_5_1.json"), "{\"target\":").unwrap();
     assert!(read_spool_meta(&spool).is_none());

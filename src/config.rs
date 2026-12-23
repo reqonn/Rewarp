@@ -2,6 +2,7 @@
 //!
 //! Callers only use `config::X`; how the topics are split below is private.
 
+mod app_tracks;
 mod choices;
 mod clip_length;
 mod encoder_load;
@@ -16,6 +17,7 @@ mod size_estimate;
 mod video;
 mod views;
 
+pub use app_tracks::{app_name, same_app, AppNames, APP_TRACKS};
 pub use choices::{AppLanguage, AutoKeep, EcoMode, Hotkey, ScreenshotCard, SnipBar, UiSound};
 pub use clip_length::ClipLength;
 pub use encoder_load::fits_encode_budget;
