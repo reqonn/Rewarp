@@ -1,11 +1,7 @@
 # Releasing
 
 1. Raise `version` in `Cargo.toml`.
-2. Write what changed in `RELEASE_NOTES.md`: one sentence on what it is about,
-   then `### New`, `### Better` and `### Fixed` (leave out what is empty). New
-   things get a bold name and say how to use them. No code words, and nothing
-   that nobody would notice. Keep the line starting with `**To install`: the
-   Discord bot posts all that is above it. Then write what people will notice in
+2. Write `RELEASE_NOTES.md` as described below, and what people will notice in
    `NEWS` in `src/ui/clean/whats_new.rs` (shown once after the update).
 3. Run `tools/check.ps1`.
 4. Push a tag such as `v2.1.0`. The release workflow builds the installer, puts
@@ -19,3 +15,17 @@
    one that was scanned.
 7. Check that `releases/latest/download/Rewarp-Setup-x64.exe` can be
    downloaded. The app looks there for updates, which needs a public repo.
+
+## Release notes
+
+Short and plain, like the patch notes of any other app.
+
+- Start with one short sentence, such as "New audio settings and bug fixes."
+- Then `### New`, `### Improved` and `### Fixed`. Leave out what is empty.
+- One short line for each point: "Volume control for each app". No full stop, no
+  bold names, no explanations.
+- Use the words people search for: "False positives on VirusTotal".
+- At most about five points in each part. Small things go into one that
+  says where: "UI improvements in Audio and Games settings".
+- Keep the line starting with `**To install`. The Discord bot posts all that is
+  above it.

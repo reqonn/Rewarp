@@ -62,7 +62,14 @@ const PAGES: [Page; 2] = [
 ];
 
 /// Newest first. Only what somebody notices.
-const NEWS: [News; 14] = [
+const NEWS: [News; 15] = [
+    News {
+        version: "2.4.0",
+        icon: icons::AUDIO,
+        title: "New audio settings",
+        text: "Separate tracks and volume for up to 4 apps.",
+        at: None,
+    },
     News {
         version: "2.3.0",
         icon: icons::QUALITY,

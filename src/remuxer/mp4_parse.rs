@@ -478,6 +478,14 @@ fn warn_if_lengths_differ(path: &Path, video: &ParsedTrack) {
 
 /// Names of the sound tracks in file order, the mix included.
 pub fn probe_mp4_audio_track_names(path: &Path) -> Vec<String> {
+    names_in_file(path).into_iter().map(|name| if name == "Voice" { VOICE_CHAT.to_owned() } else { name }).collect()
+}
+
+/// The track of the chat app where nobody knows which one it was. Up to 2.3 it
+/// was called "Voice" in the file, which sounds like the microphone.
+pub(super) const VOICE_CHAT: &str = "Voice chat";
+
+fn names_in_file(path: &Path) -> Vec<String> {
     let Ok(mut file) = File::open(path) else { return Vec::new() };
     if mkv_read::is_mkv(&mut file) {
         return MkvHead::read(&mut file).map(|head| head.audio_names()).unwrap_or_default();

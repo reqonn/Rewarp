@@ -307,6 +307,23 @@ fn tracks_of_programs_carry_their_names() {
     }
 }
 
+#[test]
+fn the_chat_of_older_clips_is_not_taken_for_the_microphone() {
+    let mut packets = recording(VideoCodec::H264);
+    packets.extend(tone(PacketTrack::AppAudio(0), 300.0, 6));
+    // "Voice" is what older versions wrote.
+    for name in ["Voice", ""] {
+        let dir = TestDir::new("voice");
+        for (file, container) in [("a.mp4", ContainerFormat::Mp4), ("a.mkv", ContainerFormat::Mkv)] {
+            let path = dir.join(file);
+            let format = StreamFormat { width: 640, height: 360, fps: 30, codec: VideoCodec::H264 };
+            let names = [name, "", "", ""].map(String::from);
+            save_packets(&path, &packets, format, container, Some(&names)).unwrap();
+            assert_eq!(probe_mp4_audio_track_names(&path), ["Rewarp Mix", "Game Audio", "Voice chat", "Microphone"]);
+        }
+    }
+}
+
 fn assert_same_contents(mp4: &Path, mkv: &Path) {
     let (a_file, b_file) = (fs::read(mp4).unwrap(), fs::read(mkv).unwrap());
     let (a, b) = (movie(mp4), movie(mkv));

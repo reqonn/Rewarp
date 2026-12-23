@@ -36,7 +36,7 @@ pub(super) struct SoundTrack {
 /// Older recordings do not say whose sound is on which track.
 fn track_name(names: &AppNames, slot: u8) -> &str {
     let slot = usize::from(slot);
-    let unnamed = ["Voice", "Music", "App", "App"].get(slot).copied().unwrap_or("App");
+    let unnamed = [super::mp4_parse::VOICE_CHAT, "Music", "App", "App"].get(slot).copied().unwrap_or("App");
     names.get(slot).map(String::as_str).filter(|name| !name.is_empty()).unwrap_or(unnamed)
 }
 
