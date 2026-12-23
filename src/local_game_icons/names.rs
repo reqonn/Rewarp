@@ -11,7 +11,12 @@ pub struct InstalledName {
     pub is_game: bool,
 }
 
-/// Parts of games and tools that nobody means when they type a game.
+/// What a store installs beside its games.
+const NOT_GAMES: [&str; 5] =
+    ["redistributable", "dedicated server", "steam linux runtime", "proton ", "rewarp"];
+
+/// Parts of programs that nobody means when they type a game. Not for what a
+/// store calls a game: there is "Bus Driver Simulator".
 const NOT_MEANT: [&str; 13] = [
     "redistributable", "runtime", "dedicated server", "sdk", "driver", "proton ", "uninstall",
     "visual c++", "update for", "hotfix", ".net ", " service", "rewarp",
@@ -29,7 +34,7 @@ fn in_order(games: impl IntoIterator<Item = String>, programs: impl IntoIterator
     let all = games.chain(programs.into_iter().map(|name| (name, false)));
     let mut seen = std::collections::HashSet::new();
     let mut names: Vec<InstalledName> = all
-        .filter_map(|(name, is_game)| Some(InstalledName { name: tidy(&name)?, is_game }))
+        .filter_map(|(name, is_game)| Some(InstalledName { name: tidy(&name, is_game)?, is_game }))
         .filter(|found| seen.insert(normalize_game_name(&found.name)))
         .collect();
     names.sort_by_cached_key(|found| (!found.is_game, found.name.to_lowercase()));
@@ -38,12 +43,13 @@ fn in_order(games: impl IntoIterator<Item = String>, programs: impl IntoIterator
 
 /// The name as it goes on the list, unless it could not be recognised by it:
 /// windows are compared by plain letters and digits, and a slash is a path.
-fn tidy(name: &str) -> Option<String> {
+fn tidy(name: &str, is_game: bool) -> Option<String> {
     let plain: String = name.chars().filter(|c| !"™®©".contains(*c)).map(|c| if "/\\".contains(c) { ' ' } else { c }).collect();
     let plain = plain.split_whitespace().collect::<Vec<_>>().join(" ");
     let lower = plain.to_lowercase();
     let usable = plain.chars().filter(char::is_ascii_alphanumeric).count() >= 2;
-    (usable && !NOT_MEANT.iter().any(|word| lower.contains(word))).then_some(plain)
+    let unwanted: &[&str] = if is_game { &NOT_GAMES } else { &NOT_MEANT };
+    (usable && !unwanted.iter().any(|word| lower.contains(word))).then_some(plain)
 }
 
 /// What fits the typed text, best first. Nothing typed yet: the games.
@@ -131,6 +137,16 @@ mod tests {
     fn games_come_first_once_each_and_without_their_parts() {
         let names: Vec<String> = list().into_iter().map(|found| found.name).collect();
         assert_eq!(names, ["Counter-Strike 2", "ELDEN RING", "Grand Theft Auto V", "Discord", "Elgato Wave Link", "Fate stay night"]);
+    }
+
+    #[test]
+    fn games_may_be_called_like_a_part() {
+        for game in ["Bus Driver Simulator", "Driver: San Francisco", "Secret Service"] {
+            assert!(tidy(game, true).is_some() && tidy(game, false).is_none(), "{game}");
+        }
+        for part in ["Steamworks Common Redistributables", "Proton 9.0", "Steam Linux Runtime 3.0", "ARK Dedicated Server"] {
+            assert_eq!(tidy(part, true), None, "{part}");
+        }
     }
 
     #[test]
