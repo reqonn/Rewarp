@@ -14,7 +14,7 @@ use std::time::Instant;
 use rewarp::audio::{play, Chime};
 use rewarp::auto_clip::Highlight;
 use rewarp::capture::HardwareInfo;
-use rewarp::config::{AppConfig, VideoCodec};
+use rewarp::config::{AppConfig, ClipLength, VideoCodec};
 use rewarp::game_detector::DetectedGame;
 use rewarp::ipc::Event;
 use rewarp::library::{ClipLibrary, ClipRecord};
@@ -322,35 +322,36 @@ impl DaemonCore {
 
     pub(super) fn track_game(&mut self, game: &DetectedGame) {
         if self.active_game.as_ref() != Some(&game.display_name) {
+            let before = self.active_game.replace(game.display_name.clone());
             // The desktop may have been recorded while a game was open.
-            if let Some(before) = self.active_game.take().filter(|game| self.last_recorded.as_ref() == Some(game)) {
+            if let Some(before) = before.filter(|game| self.last_recorded.as_ref() == Some(game)) {
                 self.leave(before);
             }
             self.game_since = Instant::now();
         }
-        self.active_game = Some(game.display_name.clone());
         self.active_hwnd = Some(game.hwnd);
         self.remember_source();
     }
 
     pub(super) fn forget_game(&mut self) {
         self.remember_source();
-        if let Some(game) = self.recorded_game().map(str::to_owned) {
-            self.leave(game);
-        }
+        let before = self.recorded_game().map(str::to_owned);
         self.active_game = None;
         self.active_hwnd = None;
+        if let Some(game) = before {
+            self.leave(game);
+        }
     }
 
-    /// A short look at a game does not count: the clip is still of the one before.
+    /// After `game` something else is recorded, which is set already. A short look
+    /// at a game does not count: the clip is still of the one before.
     fn leave(&mut self, game: String) {
         if self.game_since.elapsed().as_secs() >= self.half_a_clip(&game) {
             self.left_game = Some((game, Instant::now()));
         }
     }
 
-    /// Half the seconds of a clip that `game` and what came after it can fill:
-    /// the replay is only as long as the current source has it.
+    /// Half the seconds of a clip that `game` and what came after it can fill.
     fn half_a_clip(&self, game: &str) -> u64 {
         let length = |game| self.config.for_game(game).replay.length.seconds();
         let half = u64::from(length(Some(game)).min(length(self.recorded_game())) / 2);
@@ -371,15 +372,24 @@ impl DaemonCore {
         }
     }
 
-    /// What a clip saved now is of. Just after a game was left most of it is
-    /// still that game, even if the desktop or another game is recorded now.
+    /// The game that was left just now. Most of a clip is still that game, even
+    /// if the desktop or another game is recorded now.
+    fn just_left(&self) -> Option<&str> {
+        let (game, left) = self.left_game.as_ref()?;
+        (left.elapsed().as_secs() < self.half_a_clip(game)).then_some(game)
+    }
+
+    /// What a clip saved now is of.
     pub(super) fn clip_source(&self) -> String {
-        if let Some((game, left)) = &self.left_game {
-            if left.elapsed().as_secs() < self.half_a_clip(game) {
-                return game.clone();
-            }
-        }
-        self.source_name().or(self.last_recorded.as_deref()).unwrap_or(DESKTOP).to_owned()
+        let source = self.just_left().or(self.source_name()).or(self.last_recorded.as_deref());
+        source.unwrap_or(DESKTOP).to_owned()
+    }
+
+    /// The length the replay keeps when `length` is set: more after a game that
+    /// has longer clips, until a clip is no longer of that game.
+    pub(super) fn length_to_keep(&self, length: ClipLength) -> ClipLength {
+        let own = self.just_left().map(|game| self.config.for_game(Some(game)).replay.length);
+        own.filter(|own| own.seconds() > length.seconds()).unwrap_or(length)
     }
 
     /// The settings a clip of `source` is saved with, also once it is closed.
@@ -403,7 +413,8 @@ impl DaemonCore {
     /// Fits the replay buffer to the current settings.
     pub(super) fn fit_buffer(&mut self) {
         let dims = self.capture_dims;
-        let live = self.live_config();
+        let mut live = self.live_config();
+        live.replay.length = self.length_to_keep(live.replay.length);
         let budget = replay_budget(&live, dims);
         hold(&self.packet_sink).ring_buffer.set_budget(live.total_replay_window_secs(), budget);
     }

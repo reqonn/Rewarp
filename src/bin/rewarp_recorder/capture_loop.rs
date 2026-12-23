@@ -126,6 +126,7 @@ impl Live {
             g.last_recorded = g.source_name().map(str::to_owned);
         }
         let mut cfg = g.live_config();
+        cfg.replay.length = g.length_to_keep(cfg.replay.length);
         if let Some(area) = &area {
             cfg.video.screen.clone_from(&area.screen);
         }
