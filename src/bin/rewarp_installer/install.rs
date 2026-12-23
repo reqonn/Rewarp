@@ -664,11 +664,15 @@ fn kill(programs: &[&str]) {
         return;
     }
     end_programs(programs);
-    sleep(Duration::from_millis(250));
-    // The recorder may run as administrator; then Windows has to ask.
-    if recorder_runs() {
-        end_as_admin(programs);
+    // Windows lists a program for a moment after its end.
+    for _ in 0..10 {
+        sleep(Duration::from_millis(100));
+        if !recorder_runs() {
+            return;
+        }
     }
+    // The recorder may run as administrator; then Windows has to ask.
+    end_as_admin(programs);
 }
 
 /// Followed by names: this program then only ends those, and shows nothing.

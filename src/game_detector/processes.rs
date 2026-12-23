@@ -157,13 +157,14 @@ mod tests {
                 .unwrap()
         });
         end_programs(&[&names[0].to_uppercase()]);
-        let running = names.clone().map(|name| is_program_running(&name));
+        // Not from the list of programs: one that has ended can still be in it.
+        let ended = both.each_mut().map(|program| program.try_wait().unwrap().is_some());
         for (program, name) in both.iter_mut().zip(&names) {
             let _ = program.kill();
             let _ = program.wait();
             let _ = std::fs::remove_file(dir.join(name));
         }
-        assert_eq!(running, [false, true]);
+        assert_eq!(ended, [true, false]);
     }
 
     #[test]

@@ -12,7 +12,8 @@
    it into a draft release with its checksums, and has VirusTotal scan it.
 5. Look at the summary of that workflow run. If VirusTotal found something, scan
    it again with the workflow "Scan a release with VirusTotal". If it is still
-   found, delete the draft and the tag, and fix it first.
+   found, delete the draft, fix it, and go on with the next version number: a
+   release tag cannot be moved or deleted.
 6. Publish the draft on GitHub. It is the same file that was scanned.
 7. Check that `releases/latest/download/Rewarp-Setup-x64.exe` can be
    downloaded. The app looks there for updates, which needs a public repo.
