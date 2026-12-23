@@ -146,15 +146,15 @@ impl Button {
     /// What it is for, while the pointer is on it.
     fn about(self) -> &'static str {
         match self {
-            Self::Photo => "Takes a picture",
-            Self::Video => "Records what you mark",
+            Self::Photo => "Takes a screenshot",
+            Self::Video => "Records the selected area",
             Self::Text => "Copies text from your screen",
-            Self::Area => "Draw a box around what you want",
+            Self::Area => "Select an area",
             Self::Kind => "Photo, video or copy text",
             Self::Where => "Area, window or screen",
-            Self::Window => "Takes one window",
-            Self::Screen => "Takes a whole screen",
-            Self::Delay | Self::Wait(_) => "Waits first, so you can open a menu",
+            Self::Window => "Captures a window",
+            Self::Screen => "Captures a full screen",
+            Self::Delay | Self::Wait(_) => "Delay before capture",
             Self::Close => "Close (Esc)",
         }
     }
@@ -193,8 +193,8 @@ fn next_step(look: Look) -> &'static str {
     match (look.shape, look.take) {
         (Shape::Window, _) => "Click a window",
         (Shape::Screen, _) => "Click the screen you want",
-        (Shape::Area, Take::Photo) => "Drag over what you want",
-        (Shape::Area, Take::Video) => "Drag over what you want to record",
+        (Shape::Area, Take::Photo) => "Drag to select an area",
+        (Shape::Area, Take::Video) => "Drag to select the area to record",
         (Shape::Area, Take::Text) => "Drag over the text you want to copy",
     }
 }

@@ -10,11 +10,20 @@ look.
 powershell -ExecutionPolicy Bypass -File tools/check.ps1
 ```
 
-It runs `cargo check --all-targets` with warnings as errors, then
-`cargo test --workspace`. Both must pass.
+It runs `cargo check --all-targets` with warnings as errors, `cargo clippy` for
+likely bugs, then `cargo test --workspace`. All must pass.
 
 Do not run `cargo fmt` on whole files: the existing code is not rustfmt-clean
 and a whole-file format buries the real change. Format only what you touch.
+
+## Bugs
+
+- Find the cause before fixing anything. Say how you know it is the cause.
+- Every fixed bug gets a test that fails without the fix.
+- Go through [docs/REVIEW.md](docs/REVIEW.md) before opening a pull request.
+- Check each point of a review bot against the code. Fix what is real, and say
+  why the rest is not.
+- Say what was not tested.
 
 ## Branches
 
@@ -46,8 +55,11 @@ and a whole-file format buries the real change. Format only what you touch.
    a screen (`Button::accent`, one at a time). Sliders, handles and frames are
    white. Timeline tracks have their own colours (`theme::track`); red (`DANGER`) only for destructive actions
    and live recording.
-7. **Own wording.** Plain, short, our own words; never copy another app's
-   text. Made-up clip names show as "Untitled"; unknown games as "Unknown".
+7. **Own wording.** Short, plain, standard words, like any normal app; never
+   copy another app's text. Nothing cute, no explanations. Labels are clear at
+   first sight ("Voice chat", not "Voice"). Use the terms OBS and other
+   recorders use ("CQP", "Bitrate", "Audio sources"), never made-up ones. Release notes follow
+   [docs/RELEASING.md](docs/RELEASING.md). Made-up clip names show as "Untitled"; unknown games as "Unknown".
 8. **Nothing jumps.** Text keeps its position across states (no padding that
    only appears on hover); animations are short (≤ 0.16 s) and never block. A
    window placed by its own size (centred, growing upwards) calls

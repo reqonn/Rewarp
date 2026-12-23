@@ -166,8 +166,12 @@ impl AudioCaptureManager {
         self.one_by_one = matches!(plan.game, GameRoute::Only(_))
             || plan.programs.iter().any(|pids| !pids.is_empty());
         self.update_game(cfg, &scans, plan.game);
+        // Without a stream it hears nothing, and the apps must not go with it.
+        let everything = self.bound_route == Some(GameRoute::Everything) && !self.game.streams.is_empty();
+        let everything_on = self.output.id.as_deref().filter(|_| everything);
         for (program, pids) in self.programs.iter_mut().zip(&plan.programs) {
-            program.update(pids);
+            let recorded: Vec<u32> = program.track.streams.iter().map(|stream| stream.program).collect();
+            program.update(&not_twice(everything_on, &scans, pids, &recorded));
         }
         self.microphone.update(&cfg.sound.mic.device, cfg.sound.mic.on);
         self.last_scan = Some(Instant::now());
@@ -357,6 +361,24 @@ impl ProgramTrack {
         self.track.clear();
         self.tries.forget();
     }
+}
+
+/// The programs that get a track of their own. While the game track has to
+/// record everything on an output device, those that play there are on it
+/// already and would be heard twice. Those on another device are not. One that
+/// is quiet right now and was used on both stays as it is.
+fn not_twice(everything_on: Option<&str>, scans: &[SessionScan], programs: &[u32], recorded: &[u32]) -> Vec<u32> {
+    let heard = |pid: u32| {
+        let sounds = || scans.iter().filter(|scan| scan.root_pid == pid);
+        everything_on.is_some_and(|device| {
+            let there = sounds().any(|scan| scan.device == device);
+            let elsewhere = || sounds().filter(|scan| scan.device != device);
+            let quiet = !sounds().any(|scan| scan.active);
+            let stays = quiet && recorded.contains(&pid) && elsewhere().next().is_some();
+            there && !stays && !elsewhere().any(|scan| scan.active)
+        })
+    };
+    programs.iter().copied().filter(|pid| !heard(*pid)).collect()
 }
 
 /// Makes the track record exactly these programs, without touching streams that
@@ -564,6 +586,28 @@ mod tests {
         assert!(!has_sound(&[]));
         assert!(!has_sound(&bytes(&[0, 0, 0])));
         assert!(has_sound(&bytes(&[0, 0, 1])));
+    }
+
+    #[test]
+    fn with_the_whole_system_no_program_is_heard_twice_or_lost() {
+        let sound = |pid, device: &str, active| SessionScan { device: device.into(), active, ..SessionScan::of(pid, "a.exe") };
+        let scans = [
+            sound(1, "speakers", true),
+            sound(2, "headset", true),
+            // Left over from before it changed to the headset, and the other way.
+            sound(3, "speakers", false),
+            sound(3, "headset", true),
+            sound(4, "speakers", true),
+            sound(4, "headset", false),
+            // Pausing: what is recorded goes on, so that its next start is there.
+            sound(5, "speakers", false),
+            sound(5, "headset", false),
+            sound(6, "speakers", false),
+        ];
+        let all = [1, 2, 3, 4, 5, 6];
+        assert_eq!(not_twice(Some("speakers"), &scans, &all, &[]), [2, 3]);
+        assert_eq!(not_twice(Some("speakers"), &scans, &all, &all), [2, 3, 5]);
+        assert_eq!(not_twice(None, &scans, &all, &[]), all);
     }
 
     #[test]

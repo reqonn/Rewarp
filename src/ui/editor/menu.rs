@@ -48,7 +48,7 @@ pub(super) fn render(ctx: &Context, e: &mut Editor) {
     let mut groups: Vec<Vec<Entry>> = Vec::new();
     if let (Some(i), Some(part)) = (sound, &part) {
         let on = part.sound(i).unwrap_or(0.0) > 0.0;
-        groups.push(vec![(Act::Mute, tr_ui(if on { "Mute" } else { "Unmute" }), "M", true), (Act::Detach, tr_ui("Detach sound"), "", true), (Act::RemoveSound, tr_ui("Remove sound"), "", true)]);
+        groups.push(vec![(Act::Mute, tr_ui(if on { "Mute" } else { "Unmute" }), "M", true), (Act::Detach, tr_ui("Detach audio"), "", true), (Act::RemoveSound, tr_ui("Remove audio"), "", true)]);
     } else {
         let mut first = Vec::new();
         if title {
@@ -60,7 +60,7 @@ pub(super) fn render(ctx: &Context, e: &mut Editor) {
         if let Some(v) = volume.filter(|_| !still && part.as_ref().is_none_or(|q| e.has_sound(q))) {
             let mut g = vec![(Act::Mute, tr_ui(if v > 0.0 { "Mute" } else { "Unmute" }), "M", true)];
             if part.is_some() {
-                g.push((Act::Detach, tr_ui("Detach sound"), "", true));
+                g.push((Act::Detach, tr_ui("Detach audio"), "", true));
             }
             groups.push(g);
         }

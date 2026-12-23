@@ -43,7 +43,7 @@ fn info_row(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLa
             format_m_ss(state.viewer.trim.to)
         )
     } else {
-        tr_ui("Pull the ends in to shorten it").to_owned()
+        tr_ui("Drag the ends to trim").to_owned()
     };
     let fg = if trimmed { color::TEXT } else { color::TEXT_DIM };
     let mut g = ui.painter().layout_no_wrap(line, text::body(), fg);

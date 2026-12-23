@@ -60,7 +60,7 @@ use rewarp::audio::{
     AudioCaptureManager, Chime,
 };
 use rewarp::capture::{GpuCapturePipeline, HardwareInfo, Source};
-use rewarp::config::{AppConfig, EncoderPreference, VideoCodec};
+use rewarp::config::{AppConfig, VideoCodec};
 use rewarp::discord_rpc::DiscordRpcClient;
 use rewarp::game_detector::is_window_alive;
 use rewarp::ipc::Reply;
@@ -235,7 +235,7 @@ impl Threads {
             always("discord", |core, stop| run_discord_rpc_loop(core, stop)),
             always("auto clips", |core, stop| auto_clips::run_auto_clips_loop(core, stop)),
             always("pipe", serve_pipe),
-            once("measure encoder", measure_on_first_start),
+            always("graphics cards", watch_hardware),
         ];
         if !scripted {
             others.push(once("startup task", keep_startup_task));

@@ -52,13 +52,13 @@ fn play(ui: &mut Ui, e: &mut Editor, mid: Pos2) {
         let r = Rect::from_center_size(Pos2::new(mid.x + x, mid.y), Vec2::splat(34.0));
         parts::tool_in(ui, r, icon, size, tip, true).clicked()
     };
-    if button(-40.0, icons::FRAME_BACK, 15.0, "One frame back") {
+    if button(-40.0, icons::FRAME_BACK, 15.0, "Previous frame") {
         e.step(-frame);
     }
     if button(0.0, if e.preview.playing() { icons::PAUSE } else { icons::PLAY }, 22.0, "Play or pause (Space)") {
         e.play_pause();
     }
-    if button(40.0, icons::FRAME_ON, 15.0, "One frame on") {
+    if button(40.0, icons::FRAME_ON, 15.0, "Next frame") {
         e.step(frame);
     }
     let p = ui.painter();

@@ -131,6 +131,10 @@ pub(super) struct DaemonCore {
     pub(super) ring_buffer_bytes: Arc<AtomicU64>,
     pub(super) capture_active: bool,
     pub(super) capture_dims: (u32, u32),
+    /// The card the capture really runs on when it should be `hardware.gpu`.
+    pub(super) capture_card: String,
+    /// Goes up when the capture has to be opened anew, as the right card is back.
+    pub(super) card_is_back: u32,
     pub(super) capture_codec: Option<VideoCodec>,
 
     pub(super) active_game: Option<String>,
@@ -138,6 +142,11 @@ pub(super) struct DaemonCore {
     /// The game whose own settings are in use.
     pub(super) profile_game: Option<String>,
     pub(super) last_recorded: Option<String>,
+    /// Since when the current game is recorded.
+    pub(super) game_since: Instant,
+    /// The game recorded before the current source, and until when. Only one
+    /// that was there long enough to fill most of a clip.
+    pub(super) left_game: Option<(String, Instant)>,
     pub(super) manual_source: Option<String>,
     pub(super) preferred_game: Option<String>,
     pub(super) running_games: Vec<String>,
@@ -217,11 +226,15 @@ impl DaemonCore {
             ring_buffer_bytes,
             capture_active: false,
             capture_dims: (0, 0),
+            capture_card: String::new(),
+            card_is_back: 0,
             capture_codec: None,
             active_game: None,
             active_hwnd: None,
             profile_game: None,
             last_recorded: None,
+            game_since: Instant::now(),
+            left_game: None,
             manual_source: None,
             preferred_game: None,
             running_games: Vec::new(),
@@ -305,6 +318,13 @@ impl DaemonCore {
     }
 
     pub(super) fn track_game(&mut self, game: &DetectedGame) {
+        if self.active_game.as_ref() != Some(&game.display_name) {
+            // The desktop may have been recorded while a game was open.
+            if let Some(before) = self.active_game.take().filter(|game| self.last_recorded.as_ref() == Some(game)) {
+                self.leave(before);
+            }
+            self.game_since = Instant::now();
+        }
         self.active_game = Some(game.display_name.clone());
         self.active_hwnd = Some(game.hwnd);
         self.remember_source();
@@ -312,8 +332,33 @@ impl DaemonCore {
 
     pub(super) fn forget_game(&mut self) {
         self.remember_source();
+        if let Some(game) = self.recorded_game().map(str::to_owned) {
+            self.leave(game);
+        }
         self.active_game = None;
         self.active_hwnd = None;
+    }
+
+    /// A short look at a game does not count: the clip is still of the one before.
+    fn leave(&mut self, game: String) {
+        if self.game_since.elapsed().as_secs() >= self.half_a_clip(&game) {
+            self.left_game = Some((game, Instant::now()));
+        }
+    }
+
+    /// Half the seconds of a clip that `game` and what came after it can fill:
+    /// the replay is only as long as the current source has it.
+    fn half_a_clip(&self, game: &str) -> u64 {
+        let length = |game| self.config.for_game(game).replay.length.seconds();
+        let half = u64::from(length(Some(game)).min(length(self.recorded_game())) / 2);
+        // Older footage may be gone by then.
+        half.min(KEEP_FOOTAGE_SECS as u64)
+    }
+
+    /// The replay begins anew, or with another source: nothing of a game so far.
+    pub(super) fn forget_footage_names(&mut self) {
+        self.left_game = None;
+        self.game_since = Instant::now();
     }
 
     /// A clip saved just after the source is gone is named after it.
@@ -321,6 +366,25 @@ impl DaemonCore {
         if let Some(source) = self.source_name() {
             self.last_recorded = Some(source.to_owned());
         }
+    }
+
+    /// What a clip saved now is of. Just after a game was left most of it is
+    /// still that game, even if the desktop or another game is recorded now.
+    pub(super) fn clip_source(&self) -> String {
+        if let Some((game, left)) = &self.left_game {
+            if left.elapsed().as_secs() < self.half_a_clip(game) {
+                return game.clone();
+            }
+        }
+        self.source_name().or(self.last_recorded.as_deref()).unwrap_or(DESKTOP).to_owned()
+    }
+
+    /// The settings a clip of `source` is saved with, also once it is closed.
+    pub(super) fn clip_config(&mut self, source: &str) -> AppConfig {
+        if self.is_recording() {
+            return self.live_config();
+        }
+        effective_config(&self.config, Some(source).filter(|name| *name != DESKTOP), &self.hardware)
     }
 
     /// The settings to capture with: the game's own on top of the general
@@ -415,6 +479,7 @@ impl DaemonCore {
         }
         if !on {
             self.capture_active = false;
+            self.forget_footage_names();
         }
         self.save_settings();
         self.push_event(if on { "Instant Replay enabled" } else { "Instant Replay paused" });

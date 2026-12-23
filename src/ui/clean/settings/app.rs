@@ -76,7 +76,7 @@ pub(super) fn space(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "Limits", |ui| {
         let days = state.snapshot.config.library.trash_days.clamp(1, 90);
         let label = |d: u32| if d == 1 { tr_ui("1 day").to_owned() } else { format!("{d} {}", tr_ui("days")) };
-        row(ui, "Empty the Trash after", tr_ui("Deleted clips are kept until then."), |ui| {
+        row(ui, "Empty the Trash after", tr_ui("Deleted clips can be restored until then."), |ui| {
             kit::dropdown(ui, "trash_days", &label(days), DD_W, DD_W, |ui| {
                 let mut picked = false;
                 for d in [1_u32, 3, 5, 7, 14, 30] {
@@ -248,7 +248,7 @@ pub(super) fn general(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 
 pub(super) fn help(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "Setup", |ui| {
-        row(ui, "Run setup again", tr_ui("Go through the first steps once more."), |ui| {
+        row(ui, "Run setup again", tr_ui("Opens the first-time setup again."), |ui| {
             if ui.add(Button::secondary(tr_ui("Start setup"))).clicked() {
                 state.first_run.again = true;
                 state.first_run.step = 0;

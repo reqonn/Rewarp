@@ -171,7 +171,7 @@ fn video_tab(ui: &mut Ui, e: &mut Editor, mut p: Part, still: bool) {
             return;
         }
         let mut speed = p.speed;
-        if parts::slider(ui, "Exact speed", &format!("{:.2}×", p.speed), &mut speed, 0.25..=4.0) {
+        if parts::slider(ui, "Custom speed", &format!("{:.2}×", p.speed), &mut speed, 0.25..=4.0) {
             speed = (speed * 20.0).round() / 20.0;
             if speed != p.speed {
                 set_speed(e, &p, speed);
@@ -327,7 +327,7 @@ fn sound_tab(ui: &mut Ui, e: &mut Editor, mut p: Part) {
     let names = e.strips.tracks(ui.ctx(), &path);
     if !e.has_sound(&p) {
         // All of it was detached or removed.
-        if ui.add(Button::secondary(tr_ui("Bring the sound back")).icon(icons::RESTORE).full_width()).clicked() {
+        if ui.add(Button::secondary(tr_ui("Restore audio")).icon(icons::RESTORE).full_width()).clicked() {
             p.volume = 1.0;
             p.sounds.clear();
             put(e, &p);
@@ -346,12 +346,12 @@ fn sound_tab(ui: &mut Ui, e: &mut Editor, mut p: Part) {
         if changed {
             put(e, &p);
         }
-        if ui.add(Button::secondary(tr_ui("Detach sound")).icon(icons::DETACH).full_width()).clicked() {
+        if ui.add(Button::secondary(tr_ui("Detach audio")).icon(icons::DETACH).full_width()).clicked() {
             e.detach(id, None);
         }
     });
     if !names.is_empty() && e.sound().is_none() {
-        parts::group(ui, "Sound tracks", |ui| {
+        parts::group(ui, "Audio tracks", |ui| {
             for (i, name) in names.iter().enumerate() {
                 one_sound(ui, e, &mut p, i, name);
             }
@@ -416,7 +416,7 @@ fn of_title(ui: &mut Ui, e: &mut Editor, mut t: Title) {
         }
     });
     ui.add_space(space::MD);
-    parts::group(ui, "Size and place", |ui| {
+    parts::group(ui, "Size and position", |ui| {
         const NORMAL: (f32, (f32, f32)) = (0.08, (0.5, 0.82));
         parts::slider(ui, "Size", &percent(t.size / NORMAL.0), &mut t.size, super::stage::TITLE_SIZE.0..=super::stage::TITLE_SIZE.1);
         turn(ui, &mut t.turn);

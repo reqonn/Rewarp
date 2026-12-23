@@ -164,7 +164,7 @@ fn music(ui: &mut Ui, e: &mut Editor) {
 // --- frame -----------------------------------------------------------------
 
 const SHAPES: [(Shape, &str, &str, f32); 5] = [
-    (Shape::Original, "Original", "Like your clip", 1.45),
+    (Shape::Original, "Original", "Same as clip", 1.45),
     (Shape::Wide, "16:9", "YouTube, TV", 16.0 / 9.0),
     (Shape::Tall, "9:16", "TikTok, Shorts, Reels", 9.0 / 16.0),
     (Shape::Square, "1:1", "Posts", 1.0),

@@ -277,7 +277,9 @@ impl MediaFoundation {
                 let _ = FreeLibrary(lib);
                 return None;
             }
-            Some(Self { lib, enumerate: std::mem::transmute(enumerate), shutdown: std::mem::transmute(shutdown), com })
+            let enumerate: EnumFn = std::mem::transmute(enumerate);
+            let shutdown: ShutdownFn = std::mem::transmute(shutdown);
+            Some(Self { lib, enumerate, shutdown, com })
         }
     }
 

@@ -58,6 +58,15 @@ impl AppConfig {
     fn wish_mb(&self, source: (u32, u32)) -> u64 {
         let reserve_percent = match self.video.rate_control {
             RateControl::Cqp => 300,
+            RateControl::Cqvbr => {
+                let at_most = self.video.bitrates().1 as f32 / self.megabits_per_sec(source);
+                300.max((at_most * 125.0).ceil() as u64)
+            }
+            // Room for a clip that is busy from start to end.
+            RateControl::Vbr => {
+                let (mbps, most) = self.video.bitrates();
+                u64::from(most * 125 / mbps)
+            }
             RateControl::Cbr => 125,
         };
         let clip = u64::from(self.clip_mb(source));
@@ -79,14 +88,15 @@ impl AppConfig {
 
     fn megabits_per_sec(&self, source: (u32, u32)) -> f32 {
         match self.video.rate_control {
-            RateControl::Cbr => self.video.mbps as f32,
-            RateControl::Cqp => {
+            RateControl::Vbr | RateControl::Cbr => self.video.mbps as f32,
+            RateControl::Cqp | RateControl::Cqvbr => {
                 let rate = 24.0
                     * size_factor(self.video.resolution, source)
                     * fps_factor(self.video.fps)
                     * codec_factor(self.video.codec)
                     * quality_factor(self.video.quality);
-                rate.clamp(4.0, 120.0)
+                let most = if self.video.rate_control == RateControl::Cqvbr { self.video.bitrates().1 as f32 } else { 120.0 };
+                rate.clamp(4.0, 120.0).min(most)
             }
         }
     }
@@ -176,6 +186,12 @@ mod tests {
         check(|c| c.replay.length = ClipLength::Min2, 404, 465, 1273);
         check(|c| c.replay.after_secs = 10, 135, 166, 436);
         check(|c| c.video.rate_control = RateControl::Cbr, 113, 140, 168);
+        // Twice the bitrate at most, and the replay has room for that.
+        check(|c| c.video.rate_control = RateControl::Vbr, 113, 140, 309);
+        check(|c| c.video.rate_control = RateControl::Cqvbr, 101, 128, 330);
+        check(|c| (c.video.rate_control, c.video.max_mbps) = (RateControl::Cqvbr, 10), 38, 65, 141);
+        // A high maximum may be used from start to end.
+        check(|c| (c.video.rate_control, c.video.max_mbps) = (RateControl::Cqvbr, 150), 101, 128, 730);
     }
 
     #[test]

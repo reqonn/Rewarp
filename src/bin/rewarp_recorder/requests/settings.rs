@@ -11,6 +11,7 @@ pub(super) fn set_source(core: &Core, source: Option<String>) -> Answer {
         // Another picture would not fit into the running recording.
         let recording = stop_recording_locked(&mut g);
         g.manual_source = source;
+        g.forget_footage_names();
         if let Ok(mut sink) = g.packet_sink.lock() {
             sink.start_fresh = true;
         }
@@ -20,14 +21,37 @@ pub(super) fn set_source(core: &Core, source: Option<String>) -> Answer {
     done(&mut *lock(core)?, "Capture source updated".to_owned())
 }
 
+/// Fits new settings to the card. What was not changed stays: the usual card may
+/// be off right now, with one that can do less standing in for it.
+fn limit_what_changed(old: &AppConfig, new: &mut AppConfig, hardware: &HardwareInfo, same_card: bool) {
+    if same_card && same_stream(old, new) {
+        return;
+    }
+    let codec = new.video.codec;
+    sanitize_config_for_hardware(new, hardware);
+    if same_card && codec == old.video.codec {
+        new.video.codec = codec;
+    }
+}
+
 pub(super) fn update(core: &Core, mut new: AppConfig) -> Answer {
+    // Another graphics card to record on. Looked at before the lock, as that
+    // takes a moment.
+    let gpu = lock(core)?.config.video.gpu.clone();
+    let other_card = (gpu != new.video.gpu).then(|| rewarp::capture::detect_hardware(&new.video.gpu));
     let mut g = lock(core)?;
     // These belong to the recorder; the window may know old ones.
     new.speed.pixels_per_sec = g.config.speed.pixels_per_sec;
     new.speed.measured_on = g.config.speed.measured_on.clone();
     new.speed.h264_at_120 = g.config.speed.h264_at_120;
+    let same_card = other_card.is_none();
+    if let Some(mut found) = other_card {
+        use_measurement(&mut new, &mut found);
+        rewarp::log::info("hardware", &describe(&found, &new));
+        g.hardware = found;
+    }
     let wanted = (new.video.resolution, new.video.fps);
-    sanitize_config_for_hardware(&mut new, &g.hardware);
+    limit_what_changed(&g.config, &mut new, &g.hardware, same_card);
     let budget = g.hardware.pixels_per_sec;
     let lowered = (budget > 0 && wanted != (new.video.resolution, new.video.fps)).then(|| {
         format!(
@@ -46,6 +70,7 @@ pub(super) fn update(core: &Core, mut new: AppConfig) -> Answer {
     let no_desktop = !is.desktop && was.desktop;
     if records_desktop && (no_desktop || games_first) {
         g.manual_source = None;
+        g.game_since = std::time::Instant::now();
     } else if !records_desktop && (desktop_only || desktop_now && !(is.follow_games && g.active_game.is_some())) {
         g.manual_source = Some("Desktop".to_owned());
         new.replay.on = true;
@@ -140,4 +165,35 @@ pub(super) fn measure_encoder(core: &Core) -> Answer {
     drop(g);
     finish_recording(core, recording);
     answer
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rewarp::capture::Codecs;
+    use rewarp::config::{FrameRate, Resolution, VideoCodec};
+
+    #[test]
+    fn a_card_standing_in_changes_nothing_by_itself() {
+        // AV1 was chosen on the main card, which is off for the moment.
+        let codecs = Codecs { h264: true, hevc: true, av1: false };
+        let stand_in = HardwareInfo { codecs, pixels_per_sec: 130_000_000, ..HardwareInfo::default() };
+        let mut old = AppConfig::default();
+        (old.video.codec, old.video.resolution) = (VideoCodec::Av1, Resolution::P1440);
+        let mut new = old.clone();
+        new.video.pointer = !old.video.pointer;
+        let wanted = new.clone();
+        limit_what_changed(&old, &mut new, &stand_in, true);
+        assert_eq!(new, wanted);
+
+        new.video.fps = FrameRate::Fps120;
+        limit_what_changed(&old, &mut new, &stand_in, true);
+        assert_eq!(new.video.codec, VideoCodec::Av1);
+        assert_ne!((new.video.resolution, new.video.fps), (Resolution::P1440, FrameRate::Fps120));
+
+        // Another card was picked: from now on it is the one that counts.
+        let mut new = old.clone();
+        limit_what_changed(&old, &mut new, &stand_in, false);
+        assert_eq!(new.video.codec, VideoCodec::Hevc);
+    }
 }

@@ -33,7 +33,7 @@ const STEPS: [Step; 6] = [
     },
     Step {
         name: "Audio",
-        title: "What should we hear?",
+        title: "Choose your audio sources",
         hint: "Your microphone gets its own track, so you can mute it later.",
         body: pages::audio,
     },

@@ -160,6 +160,22 @@ impl Footage {
         self.cut(Some(i64::from(window_secs.max(1)) * SECOND))
     }
 
+    /// This footage and what came after it. `later` was copied from the same
+    /// buffer, which may have dropped its start or begun anew meanwhile.
+    pub fn with_later(mut self, later: Self) -> Self {
+        let Some(first) = later.packets.first() else { return self };
+        let same = |p: &EncodedPacket| (p.track, p.pts_100ns) == (first.track, first.pts_100ns);
+        let known = self.packets.iter().position(same);
+        let seam = known.unwrap_or(self.packets.len());
+        self.packets.truncate(seam);
+        self.marks.retain(|mark| mark.first <= seam);
+        // The format its first packet has is known here already.
+        let new = later.marks.iter().filter(|mark| known.is_none() || mark.first > 0);
+        self.marks.extend(new.map(|mark| FormatMark { first: mark.first + seam, ..*mark }));
+        self.packets.extend(later.packets);
+        self
+    }
+
     pub(crate) fn all_parts(self) -> Vec<FootagePart> {
         self.cut(None)
     }

@@ -15,11 +15,13 @@ mod window_source;
 mod worker;
 
 #[cfg(test)]
+mod cards_test;
+#[cfg(test)]
 mod fullscreen_test;
 #[cfg(test)]
 mod quality_test;
 
-pub use hardware::{detect_hardware, is_eco_active, Codecs, Gpu, HardwareInfo};
+pub use hardware::{detect_hardware, detect_hardware_anew, is_eco_active, Codecs, Gpu, HardwareInfo};
 pub use probe::probe_encode_budget;
 
 // Many of these are here for the modules above, which start with `use super::*`.
@@ -34,7 +36,7 @@ mod shared {
     pub(super) use super::surface::{desc_of, duplicate_monitor, Pool, Scaler, Scaling};
     pub(super) use super::window_source::WgcCapture;
     pub(super) use super::worker::{EncodeJob, EncodeThread, Quality};
-    pub(super) use crate::config::{AppConfig, EncoderPreference, RateControl, VideoCodec};
+    pub(super) use crate::config::{AppConfig, RateControl, VideoCodec};
     pub(super) use crate::gpu;
     pub(super) use crate::ring_buffer::EncodedPacket;
     pub(super) use crate::win_ffi::{qpc_now_100ns, HighResTimer};
@@ -44,7 +46,7 @@ mod shared {
     pub(super) use std::sync::{mpsc, Arc};
     pub(super) use std::thread::{self, JoinHandle};
     pub(super) use windows::core::{Interface, GUID, VARIANT};
-    pub(super) use windows::Win32::Foundation::{HWND, RECT};
+    pub(super) use windows::Win32::Foundation::{HWND, LUID, RECT};
     pub(super) use windows::Win32::Graphics::Direct3D11::*;
     pub(super) use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
     pub(super) use windows::Win32::Graphics::Dxgi::{
@@ -112,15 +114,21 @@ pub struct GpuCapturePipeline {
     pub reinit_pending: bool,
     /// The size of the source for the new pipeline.
     pub reinit_dims: Option<(u32, u32)>,
+    /// The new pipeline should record on this card: a game has the screen to
+    /// itself, and only the card that shows it can copy it.
+    pub other_card: Option<String>,
+    /// The name of the card it records on. Not the one asked for if that is gone.
+    pub card: String,
 }
 
 impl GpuCapturePipeline {
-    /// `None` only if the graphics card cannot be used now; try again later.
+    /// Records on the card of `hw`. `None` only if no graphics card can be used
+    /// now; try again later.
     pub fn open(cfg: &AppConfig, hw: &HardwareInfo, source: Source) -> Option<Self> {
         // SAFETY: no pointers; fails harmlessly if the thread is set up already.
         let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
         crate::mf::keep_running();
-        let (device, context) = hardware::open_recording_device().ok()?;
+        let (device, context, card_name) = hardware::open_recording_device(&hw.gpu.name).ok()?;
         let manager = gpu::share_with_media_foundation(&device).ok()?;
 
         let monitor = chosen_monitor(cfg, source.window);
@@ -146,7 +154,8 @@ impl GpuCapturePipeline {
         );
 
         let eco = is_eco_active(cfg, hw);
-        let wanted = Wanted { width, height, cfg, vendor_id: gpu::vendor_of(&device), eco };
+        let (vendor_id, card) = (gpu::vendor_of(&device), gpu::card_of(&device));
+        let wanted = Wanted { width, height, cfg, vendor_id, card, eco };
         // SAFETY: `manager` belongs to the device the pictures are on.
         let encoder = unsafe { HardwareEncoder::open(&wanted, hw, &manager) };
         let active_codec =
@@ -164,9 +173,10 @@ impl GpuCapturePipeline {
         stage.area = source.area;
         let encoder = encoder.filter(|_| stage.open_pool());
         let quality = Quality {
-            constant: cfg.video.rate_control == RateControl::Cqp,
+            constant: cfg.video.rate_control.by_quality(),
+            limited: cfg.video.rate_control == RateControl::Cqvbr,
             qp: base_qp(cfg),
-            cap_bps: scaled_cqp_cap_bps(width, height, fps, cfg.video.mbps),
+            cap_bps: most_bps(cfg, width, height),
             fps,
         };
         Some(Self {
@@ -187,6 +197,8 @@ impl GpuCapturePipeline {
             fps,
             reinit_pending: false,
             reinit_dims: None,
+            other_card: None,
+            card: card_name,
         })
     }
 
@@ -241,6 +253,10 @@ impl GpuCapturePipeline {
         let new = unsafe { self.sources.latest(stage.seen_any, |tex| stage.take_in(tex)) };
         if let Some(size) = stage.resized.take() {
             self.source_resized(even(size));
+        }
+        if let Some(card) = self.sources.other_card() {
+            self.other_card = Some(card);
+            self.reinit_pending = true;
         }
         new.flatten().or_else(|| self.stage.repeat())
     }

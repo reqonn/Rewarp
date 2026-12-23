@@ -77,7 +77,7 @@ pub(super) fn render(ui: &mut Ui, state: &mut RewarpUiState) {
     widgets::above_scroll(ui, |ui| {
         let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::hover());
         ui.painter().text(Pos2::new(r.left(), r.top()), Align2::LEFT_TOP, tr_ui("Projects"), text::heading(), color::TEXT);
-        let line = tr_ui("Your edits are kept here by themselves.");
+        let line = tr_ui("Your edits are saved here automatically.");
         ui.painter().text(Pos2::new(r.left(), r.bottom() + 1.5), Align2::LEFT_BOTTOM, line, text::body(), color::TEXT_MUTED);
         let mut right = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(Layout::right_to_left(Align::Center)));
         if right.add(Button::accent(tr_ui("New project")).icon(icons::ADD)).clicked() {

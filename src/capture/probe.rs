@@ -70,7 +70,6 @@ fn measure(hw: &HardwareInfo, codec: VideoCodec, size: Resolution, time: i64) ->
             codec,
             resolution: size,
             fps: FrameRate::Fps120,
-            encoder: hw.native_encoder(),
             rate_control: RateControl::Cqp,
             quality: 22,
             sharpen: SharpenLevel::Off,
@@ -80,6 +79,10 @@ fn measure(hw: &HardwareInfo, codec: VideoCodec, size: Resolution, time: i64) ->
     };
     let source = Source { upscale: true, ..Source::default() };
     let mut pipeline = GpuCapturePipeline::open(&cfg, hw, source)?;
+    if pipeline.card != hw.gpu.name {
+        // Switched off just now: this would be the speed of another card.
+        return None;
+    }
     let mut pacer = Pacer::new(pipeline.fps);
     let mut arrivals = Arrivals::default();
     let end = qpc_now_100ns() + time;
@@ -140,7 +143,7 @@ mod tests {
     #[ignore = "needs a screen"]
     fn the_processor_is_measured() {
         super::encoder::FORCE_SOFTWARE.set(true);
-        let mut hw = detect_hardware();
+        let mut hw = detect_hardware("");
         (hw.codecs.h264, hw.codecs.hevc, hw.codecs.av1) = (false, false, false);
         for size in [Resolution::P1080, Resolution::P1440, Resolution::K4] {
             let speed = measure(&hw, VideoCodec::H264, size, MEASURE_TIME).expect("a picture");

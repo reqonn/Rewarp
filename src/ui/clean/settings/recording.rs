@@ -3,8 +3,8 @@
 use rewarp::config::Hotkey;
 use egui::{Ui, Vec2};
 use rewarp::config::{
-    fits_encode_budget, ClipLength, ContainerFormat, EncoderPreference,
-    FrameRate, RateControl, ReplaySettings, Resolution, SharpenLevel, VideoCodec, VideoQuality,
+    fits_encode_budget, ClipLength, ContainerFormat,
+    FrameRate, RateControl, ReplaySettings, Resolution, SharpenLevel, VideoCodec, VideoQuality, VideoSettings, MBPS_RANGE,
 };
 use rewarp::ui_kit::theme::{color, space};
 use rewarp::ui_kit::Toggle;
@@ -16,6 +16,7 @@ use crate::ui::tr_ui;
 
 pub(super) const SLIDER_W: f32 = 220.0;
 const VALUE_W: f32 = 64.0;
+const GPU_MENU_W: f32 = 320.0;
 pub(super) const DD_W: f32 = 168.0;
 pub(super) const DEVICE_DD_W: f32 = 240.0;
 
@@ -36,25 +37,38 @@ pub(super) fn quality(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "Encoding", |ui| {
         let hw = state.snapshot.hardware.clone();
-        let enc_desc = if hw.has_encoder() {
-            format!("{} · {} MB VRAM", hw.gpu.name, hw.gpu.vram_mb)
-        } else {
+        let gpu = state.snapshot.config.video.gpu.clone();
+        let desc = if !hw.has_encoder() {
             format!("{}: {}", hw.gpu.name, tr_ui("can't record video, so your processor does it."))
+        } else if !hw.can_choose(&gpu) {
+            format!("{}: {}", hw.gpu.name, tr_ui("used while the chosen GPU is off."))
+        } else {
+            format!("{} · {} MB VRAM", hw.gpu.name, hw.gpu.vram_mb)
         };
-        let enc = state.snapshot.config.video.encoder;
-        row(ui, "Hardware encoder", &enc_desc, |ui| {
-            kit::dropdown(ui, "encoder", tr_ui(enc.label()), DD_W, 240.0, |ui| {
-                let mut picked = false;
-                for e in [EncoderPreference::Nvenc, EncoderPreference::Amf, EncoderPreference::Qsv] {
-                    if !hw.has_encoder() || !hw.is_encoder_supported(e) {
-                        kit::option_disabled(ui, e.label(), "Not on this GPU");
-                    } else if kit::option(ui, e.label(), enc == e) {
-                        state.snapshot.config.video.encoder = e;
-                        commit(state, now);
-                        picked = true;
+        let shown = if gpu.is_empty() { tr_ui("Automatic") } else { &gpu };
+        row(ui, "GPU", &desc, |ui| {
+            kit::dropdown(ui, "gpu", shown, DD_W, GPU_MENU_W, |ui| {
+                let mut picked = None;
+                if kit::option(ui, "Automatic", gpu.is_empty()) {
+                    picked = Some(String::new());
+                }
+                for (i, card) in hw.cards.iter().enumerate() {
+                    if hw.cards[..i].iter().any(|c| c.name == card.name) {
+                        continue;
+                    }
+                    if !hw.can_choose(&card.name) {
+                        kit::option_disabled(ui, &card.name, "Can't record");
+                    } else if kit::option(ui, &card.name, gpu == card.name) {
+                        picked = Some(card.name.clone());
                     }
                 }
-                picked
+                if !gpu.is_empty() && !hw.cards.iter().any(|card| card.name == gpu) {
+                    kit::option_disabled(ui, &gpu, "Off");
+                }
+                let Some(name) = picked else { return false };
+                state.snapshot.config.video.gpu = name;
+                commit(state, now);
+                true
             });
         });
         divider(ui);
@@ -76,7 +90,7 @@ pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         });
         divider(ui);
         let ct = state.snapshot.config.video.container;
-        row(ui, "File format", tr_ui("MP4 plays everywhere. MKV survives a crash."), |ui| {
+        row(ui, "File format", tr_ui("MP4 works everywhere. MKV is safer if your PC crashes."), |ui| {
             kit::dropdown(ui, "container", tr_ui(ct.label()), DD_W, DD_W, |ui| {
                 let mut picked = false;
                 for c in [ContainerFormat::Mp4, ContainerFormat::Mkv] {
@@ -90,12 +104,12 @@ pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             });
         });
     });
-    card(ui, "Quality and size", |ui| {
+    card(ui, "Quality settings", |ui| {
         let rc = state.snapshot.config.video.rate_control;
-        row(ui, "Rate control", tr_ui("Same quality keeps fast scenes sharp. Same bitrate keeps file sizes even."), |ui| {
+        row(ui, "Rate control", tr_ui(about(rc)), |ui| {
             kit::dropdown(ui, "rate_control", tr_ui(rc.label()), DD_W, DD_W, |ui| {
                 let mut picked = false;
-                for r in [RateControl::Cqp, RateControl::Cbr] {
+                for r in RateControl::ALL {
                     if kit::option(ui, r.label(), rc == r) {
                         state.snapshot.config.video.rate_control = r;
                         commit(state, now);
@@ -106,31 +120,31 @@ pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             });
         });
         divider(ui);
-        let est = state.snapshot.config.estimated_clip_mb();
-        if rc == RateControl::Cbr {
-            let desc = format!("{} {est} MB.", tr_ui("A clip takes about"));
-            let mut v = state.snapshot.config.video.mbps as f32;
-            row(ui, "Bitrate", &desc, |ui| {
-                kit::value_label(ui, &format!("{} Mbps", v.round()), VALUE_W + 8.0);
-                if kit::slider(ui, "bitrate", &mut v, 10.0..=80.0, SLIDER_W) {
-                    state.snapshot.config.video.mbps = v.round() as u32;
-                    commit_soon(ui, state, now);
-                }
-            });
-        } else {
-            let desc = format!("{} {est} MB {}", tr_ui("Lower is sharper. About"), tr_ui("per clip."));
+        let size = format!("{} {} MB.", tr_ui("A clip takes about"), state.snapshot.config.estimated_clip_mb());
+        if rc.by_quality() {
+            let desc = format!("{} {size}", tr_ui("Lower is better quality."));
             let mut v = state.snapshot.config.video.quality as f32;
-            row(ui, "Quality level", &desc, |ui| {
+            row(ui, "CQ level", &desc, |ui| {
                 kit::value_label(ui, &format!("{}", v.round()), VALUE_W);
-                if kit::slider(ui, "cqp", &mut v, 14.0..=28.0, SLIDER_W) {
+                if kit::slider(ui, "cqp", &mut v, 12.0..=32.0, SLIDER_W) {
                     state.snapshot.config.video.quality = v.round() as u32;
                     commit_soon(ui, state, now);
                 }
             });
+        } else {
+            bitrate_row(ui, state, now, "Bitrate", &size, |video| &mut video.mbps);
+        }
+        if rc.has_maximum() {
+            divider(ui);
+            bitrate_row(ui, state, now, "Max bitrate", tr_ui("The limit for busy scenes."), |video| &mut video.max_mbps);
+            let video = &mut state.snapshot.config.video;
+            if rc == RateControl::Vbr {
+                video.max_mbps = video.max_mbps.max(video.mbps);
+            }
         }
         divider(ui);
         let cur = state.snapshot.config.video.sharpen;
-        row(ui, "Sharpening", tr_ui("Makes the picture a little crisper. Experimental."), |ui| {
+        row(ui, "Sharpening", tr_ui("Sharpens the image. Experimental."), |ui| {
             let opts: Vec<(SharpenLevel, &str)> = SharpenLevel::ALL.iter().map(|l| (*l, l.label())).collect();
             if let Some(v) = kit::segmented(ui, "sharpen", &opts, cur) {
                 state.snapshot.config.video.sharpen = v;
@@ -140,9 +154,30 @@ pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     });
 }
 
+fn about(mode: RateControl) -> &'static str {
+    match mode {
+        RateControl::Cqp => "Constant quality. File size varies.",
+        RateControl::Cqvbr => "Constant quality with a maximum bitrate.",
+        RateControl::Vbr => "Variable bitrate. Uses more in busy scenes.",
+        RateControl::Cbr => "Constant bitrate. File size stays the same.",
+    }
+}
+
+fn bitrate_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64, name: &str, desc: &str, of: fn(&mut VideoSettings) -> &mut u32) {
+    let mut v = *of(&mut state.snapshot.config.video) as f32;
+    let range = *MBPS_RANGE.start() as f32..=*MBPS_RANGE.end() as f32;
+    row(ui, name, desc, |ui| {
+        kit::value_label(ui, &format!("{} Mbps", v.round()), VALUE_W + 8.0);
+        if kit::slider(ui, name, &mut v, range, SLIDER_W) {
+            *of(&mut state.snapshot.config.video) = v.round() as u32;
+            commit_soon(ui, state, now);
+        }
+    });
+}
+
 pub(super) fn resolution_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     let res = state.snapshot.config.video.resolution;
-    row(ui, "Resolution", tr_ui("Native matches your screen."), |ui| {
+    row(ui, "Resolution", tr_ui("Native uses your screen's resolution."), |ui| {
         kit::dropdown(ui, "resolution", tr_ui(res.label()), DD_W, DD_W, |ui| {
             let mut picked = false;
             for r in Resolution::ALL.into_iter().rev() {
@@ -243,7 +278,7 @@ pub(super) fn ram_label(state: &RewarpUiState) -> String {
 fn clip_length_rows(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     let ram = ram_label(state);
     let len = state.snapshot.config.replay.length;
-    let desc = format!("{} {ram} {}", tr_ui("How far back a clip goes. Uses about"), tr_ui("of RAM."));
+    let desc = format!("{} {ram} {}", tr_ui("Length of saved clips. Uses about"), tr_ui("of RAM."));
     row(ui, "Clip length", &desc, |ui| {
         kit::dropdown(ui, "clip_length", tr_ui(len.settings_label()), DD_W, DD_W, |ui| {
             let mut picked = false;
@@ -289,7 +324,7 @@ pub(super) fn clips(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         let tail = state.snapshot.config.replay.after_secs;
         let tails = [(0_u32, "Off"), (5, "5 seconds"), (10, "10 seconds"), (15, "15 seconds")];
         let tail_label = tails.iter().find(|(s, _)| *s == tail).map_or("Off", |(_, l)| l);
-        row(ui, "Keep recording after saving", tr_ui("Catches what happens right after you press."), |ui| {
+        row(ui, "Extra recording time", tr_ui("Keeps recording after you press the clip key."), |ui| {
             kit::dropdown(ui, "post_tail", tr_ui(tail_label), DD_W, DD_W, |ui| {
                 let mut picked = false;
                 for (secs, label) in tails {
@@ -308,7 +343,7 @@ pub(super) fn clips(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 /// The mouse in recordings of the screen.
 pub(super) fn pointer(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "", |ui| {
-        row(ui, "Show the mouse cursor", tr_ui("In recordings of your screen. Games draw their own."), |ui| {
+        row(ui, "Show mouse cursor", tr_ui("Only for desktop recordings."), |ui| {
             if ui.add(Toggle::new(&mut state.snapshot.config.video.pointer, color::ACCENT_DEFAULT)).changed() {
                 commit(state, now);
             }
@@ -320,9 +355,9 @@ pub(super) fn pointer(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 fn source_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     let current = Records::of(&state.snapshot.config.replay);
     let about = match current {
-        Records::Games => "Only while you play.",
-        Records::Both => "Your screen too, while no game is running.",
-        Records::Desktop => "Your screen all the time, also while you play.",
+        Records::Games => "Only records games.",
+        Records::Both => "Records your screen when no game is running.",
+        Records::Desktop => "Always records your screen.",
     };
     row(ui, "What to record", tr_ui(about), |ui| {
         let all = [(Records::Games, "Games"), (Records::Both, "Games and desktop"), (Records::Desktop, "Desktop")];
@@ -366,7 +401,7 @@ pub(super) fn full_recording(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         });
         divider(ui);
         let secs = [(0_u32, "When you press"), (3, "3 seconds before"), (5, "5 seconds before"), (10, "10 seconds before")];
-        row(ui, "Bookmark position", tr_ui("A little early, so you don't miss the moment."), |ui| {
+        row(ui, "Bookmark position", tr_ui("Where the bookmark is placed when you press the key."), |ui| {
             if let Some(v) = kit::choice(ui, "bookmark_lead", state.snapshot.config.replay.bookmark_lead_secs, &secs, DD_W) {
                 state.snapshot.config.replay.bookmark_lead_secs = v;
                 commit(state, now);
@@ -420,7 +455,7 @@ pub(super) fn hotkeys(ui: &mut Ui, state: &mut RewarpUiState) {
 /// One shortcut: what it does and the key, click to change.
 pub(super) fn hotkey_row(ui: &mut Ui, state: &mut RewarpUiState, target: Hotkey) {
     let desc = match target {
-        Hotkey::SaveClip => "Saves what just happened.",
+        Hotkey::SaveClip => "Saves the last moments as a clip.",
         Hotkey::Replay => "Pauses clipping until you turn it back on.",
         Hotkey::Record => "Records until you press it again.",
         Hotkey::Bookmark => "Marks a moment to find it later.",

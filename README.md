@@ -201,11 +201,11 @@ Yes, [here is how](CONTRIBUTING.md#build-it).
 
 </details>
 
-## Made with AI
+## Engineered with AI
 
-Rewarp was made by [reqonn](https://github.com/reqonn) together with AI coding
-tools. The ideas, the design choices and the testing in real games are human;
-much of the code was written by AI.
+[reqonn](https://github.com/reqonn) designs Rewarp, decides what goes in and tests
+it in real games. Most of the code is written with AI, and every change goes
+through automated tests and code review.
 
 <div align="center">
 <br />

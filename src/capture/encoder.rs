@@ -22,6 +22,8 @@ pub(super) struct Wanted<'a> {
     pub(super) height: u32,
     pub(super) cfg: &'a AppConfig,
     pub(super) vendor_id: u32,
+    /// The card the pictures are on.
+    pub(super) card: Option<LUID>,
     pub(super) eco: bool,
 }
 
@@ -31,20 +33,25 @@ impl Wanted<'_> {
     }
 
     fn by_quality(&self) -> bool {
-        self.cfg.video.rate_control == RateControl::Cqp
+        self.cfg.video.rate_control.by_quality()
     }
 
     fn vendor(&self) -> GpuVendor {
         classify_vendor(self.vendor_id)
     }
 
-    /// The most bits per second it may use, or with a fixed rate, what it uses.
-    fn bits_per_sec(&self) -> u32 {
-        if self.by_quality() {
-            scaled_cqp_cap_bps(self.width, self.height, self.fps(), self.cfg.video.mbps)
-        } else {
-            self.cfg.video.mbps.clamp(5, 150) * 1_000_000
+    /// What the video is said to have on average. An encoder that does not know
+    /// the chosen mode goes by this.
+    fn usual_bits_per_sec(&self) -> u32 {
+        match self.cfg.video.rate_control {
+            RateControl::Vbr => self.cfg.video.bitrates().0 * 1_000_000,
+            _ => self.bits_per_sec(),
         }
+    }
+
+    /// The most bits per second it may use.
+    fn bits_per_sec(&self) -> u32 {
+        most_bps(self.cfg, self.width, self.height)
     }
 }
 
@@ -82,22 +89,16 @@ pub(super) fn choose_supported_codec(requested: VideoCodec, hw: &HardwareInfo) -
     }
 }
 
-/// The encoder of the graphics card's maker (or the chosen one), else any
-/// other on the same card. With its name.
+/// The encoder of the graphics card's maker, else any other on the same card.
+/// With its name.
 unsafe fn find_encoder(format: GUID, wanted: &Wanted) -> Option<(IMFTransform, String)> {
-    let maker = match wanted.cfg.video.encoder {
-        EncoderPreference::Auto => wanted.vendor(),
-        EncoderPreference::Nvenc => GpuVendor::Nvidia,
-        EncoderPreference::Amf => GpuVendor::Amd,
-        EncoderPreference::Qsv => GpuVendor::Intel,
-    };
-    let names: &[&str] = match maker {
+    let names: &[&str] = match wanted.vendor() {
         GpuVendor::Nvidia => &["nvidia", "nvenc"],
         GpuVendor::Amd => &["amd", "amf"],
         GpuVendor::Intel => &["intel", "quick sync", "qsv"],
         GpuVendor::Unknown => &[""],
     };
-    let mut found: Vec<(IMFActivate, String)> = encoders(format)
+    let mut found: Vec<(IMFActivate, String)> = encoders(format, wanted.card)
         .into_iter()
         .filter(|a| {
             let card = encoder_vendor(a);
@@ -219,7 +220,7 @@ unsafe fn set_output(mft: &IMFTransform, codec: VideoCodec, format: GUID, wanted
     let full_range = encoder_reports_full_range(mft);
     let attempt = |colours: Option<bool>| {
         let t = video_type(format, wanted)?;
-        t.SetUINT32(&MF_MT_AVG_BITRATE, wanted.bits_per_sec())?;
+        t.SetUINT32(&MF_MT_AVG_BITRATE, wanted.usual_bits_per_sec())?;
         let _ = t.SetUINT32(&MF_MT_MPEG2_PROFILE, profile as u32);
         if let Some(full_range) = colours {
             set_colours(&t, full_range);
@@ -254,7 +255,7 @@ unsafe fn set_input(mft: &IMFTransform, wanted: &Wanted, full_range: bool) -> wi
 /// `quality_test`: below 80, moving surfaces get smeared; above 90, clips grow
 /// fast and look the same.
 pub(super) fn quality_for_qp(qp: u32) -> u32 {
-    118_u32.saturating_sub(qp * 2).clamp(40, 96)
+    118_u32.saturating_sub(qp * 2).clamp(1, 96)
 }
 
 /// The quality from here on. NVIDIA's encoder says yes to the QP and ignores
@@ -262,6 +263,8 @@ pub(super) fn quality_for_qp(qp: u32) -> u32 {
 /// key frames get a little better one, the ones in between a little worse.
 pub(super) unsafe fn set_qp(api: &ICodecAPI, qp: u32) {
     let _ = api.SetValue(&CODECAPI_AVEncCommonQuality, &VARIANT::from(quality_for_qp(qp)));
+    // The scale goes on below where the QP ends.
+    let qp = qp.min(51);
     let (key, between) = (u64::from(qp.saturating_sub(2).max(1)), u64::from((qp + 1).min(51)));
     let packed = key | u64::from(qp) << 16 | between << 32;
     if api.SetValue(&CODECAPI_AVEncVideoEncodeQP, &VARIANT::from(packed)).is_err() {
@@ -285,6 +288,15 @@ pub(super) fn quality_vs_speed_for(fps: u32, eco: bool) -> u32 {
     }
 }
 
+/// The most bits per second a recording may use. CQP has no maximum of its own,
+/// but a scene must not flood the drive.
+pub(super) fn most_bps(cfg: &AppConfig, width: u32, height: u32) -> u32 {
+    match cfg.video.rate_control {
+        RateControl::Cqp => scaled_cqp_cap_bps(width, height, cfg.video.fps.as_u32(), cfg.video.mbps),
+        _ => cfg.video.bitrates().1 * 1_000_000,
+    }
+}
+
 /// 60 Mbit/s for 1080p60, growing more slowly than the picture does.
 pub(super) fn scaled_cqp_cap_bps(w: u32, h: u32, fps: u32, cfg_mbps: u32) -> u32 {
     let size = (f64::from(w.max(640)) * f64::from(h.max(360))) / (1920.0 * 1080.0);
@@ -304,13 +316,18 @@ pub(super) unsafe fn set_quality(mft: &IMFTransform, wanted: &Wanted, full_range
         let _ = api.SetValue(key, &value);
     };
     let (fps, bits) = (wanted.fps(), wanted.bits_per_sec());
-    let mode = if wanted.by_quality() { eAVEncCommonRateControlMode_Quality } else { eAVEncCommonRateControlMode_CBR };
+    let mode = match wanted.cfg.video.rate_control {
+        RateControl::Cqp | RateControl::Cqvbr => eAVEncCommonRateControlMode_Quality,
+        RateControl::Vbr => eAVEncCommonRateControlMode_PeakConstrainedVBR,
+        RateControl::Cbr => eAVEncCommonRateControlMode_CBR,
+    };
     set(&CODECAPI_AVEncCommonRateControlMode, VARIANT::from(mode.0 as u32));
     if wanted.by_quality() {
         set_qp(&api, base_qp(wanted.cfg));
         set(&CODECAPI_AVEncCommonMaxBitRate, VARIANT::from(bits));
     } else {
-        set(&CODECAPI_AVEncCommonMeanBitRate, VARIANT::from(bits));
+        let mean = wanted.cfg.video.bitrates().0 * 1_000_000;
+        set(&CODECAPI_AVEncCommonMeanBitRate, VARIANT::from(mean));
         set(&CODECAPI_AVEncCommonMaxBitRate, VARIANT::from(bits));
         set(&CODECAPI_AVEncCommonBufferSize, VARIANT::from(bits / 2));
     }

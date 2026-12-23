@@ -103,7 +103,7 @@ pub(super) fn sources(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         state.settings.app_pictures = OpenApps::look(ui.ctx(), state.snapshot.sound.playing.clone());
     }
     card(ui, "", |ui| {
-        row(ui, "Sounds to record", tr_ui("Tick what should be in your clips."), |_| ());
+        row(ui, "Audio sources", tr_ui("Choose what gets recorded."), |_| ());
         ui.add_space(space::XS);
         egui::Frame::none()
             .fill(color::INSET)
@@ -111,7 +111,7 @@ pub(super) fn sources(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             .inner_margin(egui::Margin::symmetric(space::LG, space::XS))
             .show(ui, |ui| source_list(ui, state, now));
         ui.add_space(space::XS);
-        row(ui, "Separate tracks", tr_ui("Lets you mute or change each sound after you clip."), |ui| {
+        row(ui, "Separate tracks", tr_ui("Adjust or mute each app after recording."), |ui| {
             if ui.add(Toggle::new(&mut state.snapshot.config.sound.separate_tracks, color::ACCENT_DEFAULT)).changed() {
                 commit(state, now);
             }
@@ -232,14 +232,14 @@ fn add_menu(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         }
         egui::ScrollArea::vertical().id_salt("add_sound_scroll").max_height(MENU_H).min_scrolled_height(MENU_H).show(ui, |ui| {
             if loud {
-                menu_heading(ui, "With sound");
+                menu_heading(ui, "Playing audio");
                 picked = apps.rows(ui, |a| offered(a) && a.plays, |_| false);
             }
             if loud && quiet {
                 menu_divider(ui);
             }
             if quiet {
-                menu_heading(ui, "Open right now");
+                menu_heading(ui, "Open apps");
                 picked = apps.rows(ui, |a| offered(a) && !a.plays, |_| false).or(picked.take());
             }
         });

@@ -14,7 +14,7 @@ pub(super) const FORMER_SPARE: &str = "config.json";
 #[rustfmt::skip]
 const PLACES: &[(&str, &str)] = &[
     ("resolution", "video.resolution"), ("fps", "video.fps"), ("codec", "video.codec"),
-    ("encoder_preference", "video.encoder"), ("rate_control", "video.rate_control"),
+    ("rate_control", "video.rate_control"),
     ("cqp_qp", "video.quality"), ("bitrate_mbps", "video.mbps"), ("container", "video.container"),
     ("capture_sharpen", "video.sharpen"), ("eco_mode", "video.eco"),
     ("stretch_clips_16_9", "video.fill_wide"), ("show_cursor", "video.pointer"),
@@ -131,13 +131,13 @@ mod tests {
     }
 
     /// Settings there never was an old key for.
-    const NEW: [&str; 30] = [
+    const NEW: [&str; 32] = [
         "sound.game", "sound.rest_volume", "sound.third.app", "sound.third.on", "sound.third.volume", "sound.fourth.app", "sound.fourth.on", "sound.fourth.volume",
         "app.own_sounds", "limits.cpu_percent", "limits.editing_mb", "limits.replay_mb",
         "library.by_game", "screenshots.bar", "screenshots.card", "screenshots.card_secs", "screenshots.copy", "screenshots.edit",
         "screenshots.pointer", "screenshots.save", "screenshots.win_shift_s", "keys.quick_screenshot",
         "games.auto.keep", "games.auto.moments.aces", "games.auto.moments.kills", "games.auto.moments.multikills",
-        "games.auto.moments.rounds", "games.auto.moments.wins", "games.auto.words", "video.own_choice",
+        "games.auto.moments.rounds", "games.auto.moments.wins", "games.auto.words", "video.own_choice", "video.max_mbps", "video.gpu",
     ];
 
     /// Every place exists, and every other setting is reached by some old key.
