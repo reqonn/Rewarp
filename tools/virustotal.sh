@@ -14,7 +14,7 @@ to=$(vt https://www.virustotal.com/api/v3/files/upload_url | json .data)
 scan=$(vt -F "file=@$file" "$to" | json .data.id)
 # Links from earlier runs go first, so there is only ever one.
 notes=$(gh release view "$tag" --json body --jq .body | tr -d '\r' | sed '/^\*\*VirusTotal scan:\*\*/d')
-gh release edit "$tag" --notes "$notes"$'\n\n'"**VirusTotal scan:** [see the result]($link)"
+gh release edit "$tag" --notes "$notes"$'\n\n'"**VirusTotal scan:** $link"
 
 say() { echo "$1"; echo "$1" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"; }
 # 20 minutes at most. A free key may ask 4 times a minute.
