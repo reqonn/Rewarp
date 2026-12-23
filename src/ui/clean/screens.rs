@@ -33,6 +33,13 @@ fn screens(ui: &Ui, now: f64) -> Arc<Vec<Monitor>> {
     }
 }
 
+/// The size of the screen that is recorded, for what Native comes to.
+pub(super) fn recorded_size(ui: &Ui, state: &RewarpUiState, now: f64) -> (u32, u32) {
+    let list = screens(ui, now);
+    let chosen = list.iter().find(|m| m.name == state.snapshot.config.video.screen).or(list.first());
+    chosen.map_or((1920, 1080), |m| (m.width, m.height))
+}
+
 /// Its own name; the screen of a laptop has none.
 fn name(screen: &Monitor, n: usize) -> String {
     match (&screen.model, screen.built_in) {

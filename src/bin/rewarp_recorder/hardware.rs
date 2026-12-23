@@ -114,12 +114,15 @@ fn limit(config: &mut AppConfig, hardware: &HardwareInfo) {
 /// no more than 1080p at 60 fps.
 fn limit_for_processor(config: &mut AppConfig, budget: u64) {
     if budget == 0 {
-        if !matches!(config.video.resolution, Resolution::P720 | Resolution::P1080) {
-            config.video.resolution = Resolution::P1080;
-        }
-        if config.video.fps == FrameRate::Fps120 {
-            config.video.fps = FrameRate::Fps60;
-        }
+        let resolution = match config.video.resolution {
+            Resolution::P720 => Resolution::P720,
+            _ => Resolution::P1080,
+        };
+        let fps = match config.video.fps {
+            FrameRate::Fps120 => FrameRate::Fps60,
+            slower => slower,
+        };
+        config.video.set_size(resolution, fps);
     } else if config.video.resolution == Resolution::Native {
         // The screen may be 4K. If that is too much, 1440p is still the same
         // picture on every screen up to that size.
@@ -128,7 +131,7 @@ fn limit_for_processor(config: &mut AppConfig, budget: u64) {
             ..config.clone()
         };
         if !largest.fits_encode_budget(budget) {
-            config.video.resolution = Resolution::P1440;
+            config.video.set_size(Resolution::P1440, config.video.fps);
         }
     }
 }

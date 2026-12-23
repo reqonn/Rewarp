@@ -36,8 +36,8 @@ impl AppConfig {
             self.avoid_untested_h264_at_120();
         }
         if !self.fits_encode_budget(budget_pixels_per_sec) {
-            (self.video.resolution, self.video.fps) =
-                best_fit(self.video.resolution, self.video.fps, budget_pixels_per_sec);
+            let (resolution, fps) = best_fit(self.video.resolution, self.video.fps, budget_pixels_per_sec);
+            self.video.set_size(resolution, fps);
         }
         before != (self.video.resolution, self.video.fps)
     }
@@ -51,7 +51,7 @@ impl AppConfig {
     /// says, so it needs its own passed test.
     fn avoid_untested_h264_at_120(&mut self) {
         if self.video.fps == Fps120 && !self.can_use_120fps() {
-            self.video.fps = Fps60;
+            self.video.set_size(self.video.resolution, Fps60);
         }
     }
 }
@@ -98,12 +98,14 @@ mod tests {
         budget: u64,
     ) -> ((Resolution, FrameRate), bool) {
         let mut cfg = AppConfig {
-            video: crate::config::VideoSettings { codec, resolution: from.0, fps: from.1, ..Default::default() },
+            video: crate::config::VideoSettings { codec, ..Default::default() },
             speed: crate::config::EncoderSpeed { h264_at_120: ok, ..Default::default() },
             ..Default::default()
         };
+        cfg.video.set_size(from.0, from.1);
         let changed = cfg.downgrade_to_encode_budget(budget);
         assert_eq!(cfg.video.codec, codec);
+        assert_eq!(cfg.video.bitrates().0, crate::config::recommended_mbps(cfg.video.resolution, cfg.video.fps));
         ((cfg.video.resolution, cfg.video.fps), changed)
     }
 

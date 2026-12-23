@@ -237,7 +237,7 @@ pub(super) fn quality_popout(ctx: &egui::Context, state: &mut RewarpUiState, anc
         let res_opts: Vec<(&str, bool)> = res_all.iter().map(|r| (tr_ui(r.label()), *r == res_now)).collect();
         if let Some(i) = widgets::dropdown(ui, Id::new("clean_q_res"), field, tr_ui(res_now.label()), &res_opts) {
             if res_all[i] != res_now {
-                state.snapshot.config.video.resolution = res_all[i];
+                state.snapshot.config.video.choose_size(res_all[i], state.snapshot.config.video.fps);
                 state.push_config_update(now_secs);
             }
         }
@@ -256,7 +256,7 @@ pub(super) fn quality_popout(ctx: &egui::Context, state: &mut RewarpUiState, anc
                 let fg = if sel { color::ACCENT_DEFAULT } else if hov { color::TEXT } else { color::TEXT_MUTED };
                 ui.painter().text(r.center(), Align2::CENTER_CENTER, fps.compact_label(), text::label(), fg);
                 if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && !sel {
-                    state.snapshot.config.video.fps = fps;
+                    state.snapshot.config.video.choose_size(res_now, fps);
                     state.push_config_update(now_secs);
                 }
             }

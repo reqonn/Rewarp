@@ -58,8 +58,9 @@ fn toml_reason(text: &str, err: &toml::de::Error) -> String {
 
 pub(super) fn from_tree(mut tree: Tree) -> Result<Parsed, String> {
     super::one_list::from_two_lists(&mut tree);
+    let has_max = tree.get("video").is_some_and(|video| video.get("max_mbps").is_some());
     let mut reset_keys = Vec::new();
-    let config = match read(tree.clone()) {
+    let mut config = match read(tree.clone()) {
         Ok(config) => config,
         Err(_) => {
             let defaults = serde_json::to_value(AppConfig::default()).map_err(|err| err.to_string())?;
@@ -67,6 +68,9 @@ pub(super) fn from_tree(mut tree: Tree) -> Result<Parsed, String> {
             read(tree).map_err(|err| err.to_string())?
         }
     };
+    if !has_max {
+        config.video.add_max();
+    }
     Ok(Parsed { config: normalize_loaded_config(config), reset_keys })
 }
 
@@ -121,8 +125,21 @@ mod tests {
     fn missing_and_unknown_keys_are_fine() {
         let cfg = toml("colour = 3\n[video]\nfps = \"Fps120\"\nlater = 2\n[cloud]\nr = 1");
         let mut expected = AppConfig::default();
-        expected.video.fps = FrameRate::Fps120;
+        expected.video.set_size(Resolution::P1080, FrameRate::Fps120);
         assert_eq!(cfg, expected);
+    }
+
+    #[test]
+    fn a_bitrate_from_before_there_was_a_maximum() {
+        let bitrates = |text: &str| {
+            let video = toml(&format!("[video]\nresolution = \"K4\"\n{text}")).video;
+            (video.mbps, video.max_mbps)
+        };
+        assert_eq!(bitrates("mbps = 30"), (80, 150), "it was never shown");
+        assert_eq!(bitrates("mbps = 24"), (24, 48));
+        assert_eq!(bitrates("mbps = 30\nrate_control = \"Cbr\""), (30, 60), "it was shown");
+        assert_eq!(bitrates("mbps = 30\nmax_mbps = 60"), (30, 60));
+        assert_eq!(bitrates("mbps = 4294967295").1, 150);
     }
 
     #[test]
