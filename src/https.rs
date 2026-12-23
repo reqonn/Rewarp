@@ -12,8 +12,9 @@ use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData,
     WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
-    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE,
-    WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_IPV6_FAST_FALLBACK, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS,
+    WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_IPV6_FAST_FALLBACK, WINHTTP_QUERY_CONTENT_LENGTH,
+    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
 };
 
 const PORT: u16 = 443;
@@ -21,7 +22,9 @@ const PORT: u16 = 443;
 const MOST_IN_MEMORY: usize = 4 * 1024 * 1024;
 /// For each address of the server.
 const CONNECT_MS: i32 = 10_000;
-const CHUNK: usize = 64 * 1024;
+/// Read at once. Windows waits until all of it is there, so it is little enough
+/// to notice a download that has stalled.
+const CHUNK: usize = 8 * 1024;
 /// A download that brings less than this in a minute has stalled.
 const LEAST_PER_MINUTE: u64 = 60_000;
 const MINUTE: Duration = Duration::from_secs(60);
@@ -139,14 +142,20 @@ fn handle(raw: *mut c_void) -> Result<Handle, Fail> {
     if raw.is_null() { Err(windows::core::Error::from_win32().into()) } else { Ok(Handle(raw)) }
 }
 
-fn request(
-    url: &str,
-    headers: &str,
-    body: Option<&[u8]>,
-    secs: u64,
-    take: &mut dyn FnMut(&[u8]) -> Result<(), Fail>,
-) -> Result<(), Fail> {
+struct Server<'a> {
+    host: &'a str,
+    port: u16,
+    flags: WINHTTP_OPEN_REQUEST_FLAGS,
+}
+
+type Take<'a> = &'a mut dyn FnMut(&[u8]) -> Result<(), Fail>;
+
+fn request(url: &str, headers: &str, body: Option<&[u8]>, secs: u64, take: Take) -> Result<(), Fail> {
     let (host, path) = split(url).ok_or_else(|| Fail::Other("Not an https address".into()))?;
+    ask(&Server { host, port: PORT, flags: WINHTTP_FLAG_SECURE }, path, headers, body, secs, take)
+}
+
+fn ask(server: &Server, path: &str, headers: &str, body: Option<&[u8]>, secs: u64, take: Take) -> Result<(), Fail> {
     let began = Instant::now();
     let in_time = || if began.elapsed().as_secs() < secs { Ok(()) } else { Err(Fail::Other("Timed out".into())) };
     let each = i32::try_from(secs.min(60) * 1000).unwrap_or(60_000);
@@ -160,7 +169,7 @@ fn request(
         let on = 1_u32.to_ne_bytes();
         let _ = WinHttpSetOption(Some(session.0), WINHTTP_OPTION_IPV6_FAST_FALLBACK, Some(&on));
         WinHttpSetTimeouts(session.0, each, each.min(CONNECT_MS), each, each)?;
-        let connection = handle(WinHttpConnect(session.0, &HSTRING::from(host), PORT, 0))?;
+        let connection = handle(WinHttpConnect(session.0, &HSTRING::from(server.host), server.port, 0))?;
         let verb = if body.is_some() { w!("POST") } else { w!("GET") };
         let request = handle(WinHttpOpenRequest(
             connection.0,
@@ -169,7 +178,7 @@ fn request(
             PCWSTR::null(),
             PCWSTR::null(),
             std::ptr::null(),
-            WINHTTP_FLAG_SECURE,
+            server.flags,
         ))?;
         if body.is_some() {
             WinHttpSetOption(Some(request.0), WINHTTP_OPTION_DISABLE_FEATURE, Some(&WINHTTP_DISABLE_REDIRECTS.to_ne_bytes()))?;
@@ -178,30 +187,37 @@ fn request(
         WinHttpSendRequest(request.0, headers, body.map(|body| body.as_ptr().cast()), size, size, 0)?;
         WinHttpReceiveResponse(request.0, std::ptr::null_mut())?;
 
-        let mut status = 0_u32;
-        let mut len = std::mem::size_of::<u32>() as u32;
-        WinHttpQueryHeaders(
-            request.0,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            PCWSTR::null(),
-            Some(std::ptr::from_mut(&mut status).cast()),
-            &mut len,
-            std::ptr::null_mut(),
-        )?;
+        let number = |header: u32| -> windows::core::Result<u32> {
+            let (mut number, mut len) = (0_u32, std::mem::size_of::<u32>() as u32);
+            let to = Some(std::ptr::from_mut(&mut number).cast());
+            let header = header | WINHTTP_QUERY_FLAG_NUMBER;
+            WinHttpQueryHeaders(request.0, header, PCWSTR::null(), to, &mut len, std::ptr::null_mut())?;
+            Ok(number)
+        };
+        let status = number(WINHTTP_QUERY_STATUS_CODE)?;
         if !(200..300).contains(&status) {
             return Err(Fail::Status(status));
         }
+        if body.is_some() {
+            // It has arrived, however long that took.
+            return Ok(());
+        }
 
+        // Not every answer says how long it is.
+        let whole = number(WINHTTP_QUERY_CONTENT_LENGTH).map_or(0, u64::from);
         let mut buffer = vec![0_u8; CHUNK];
+        let mut here = 0_u64;
         let (mut minute, mut brought) = (Instant::now(), 0_u64);
         loop {
             in_time()?;
             let mut read = 0_u32;
             WinHttpReadData(request.0, buffer.as_mut_ptr().cast(), CHUNK as u32, &mut read)?;
             if read == 0 {
-                return Ok(());
+                // Windows takes a lost connection for the end of the answer.
+                return if here < whole { Err(Fail::Other("The connection was lost".into())) } else { Ok(()) };
             }
             take(&buffer[..read as usize])?;
+            here += u64::from(read);
             brought += u64::from(read);
             if minute.elapsed() >= MINUTE {
                 if brought < LEAST_PER_MINUTE {
@@ -236,6 +252,49 @@ mod tests {
         assert_eq!(tries(1, || Fail::Status(503)), 2);
         assert_eq!(tries(3, || Fail::Status(404)), 1);
         assert_eq!(tries(0, || Fail::Other("x".into())), 1);
+    }
+
+    /// Asks a server on this PC that gives this answer, and then waits.
+    fn answered(answer: &'static str, body: Option<&[u8]>, wait: Duration) -> Result<Vec<u8>, Fail> {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let end: &[u8] = body.map_or(b"\r\n\r\n", |_| b"{}");
+        let server = std::thread::spawn(move || {
+            let (mut line, _) = listener.accept().unwrap();
+            let mut asked = Vec::new();
+            while !asked.ends_with(end) {
+                let mut part = [0; 1024];
+                let n = line.read(&mut part).unwrap();
+                asked.extend_from_slice(&part[..n]);
+            }
+            line.write_all(answer.as_bytes()).unwrap();
+            std::thread::sleep(wait);
+        });
+        let mut all = Vec::new();
+        let here = Server { host: "127.0.0.1", port, flags: WINHTTP_OPEN_REQUEST_FLAGS(0) };
+        let result = ask(&here, "/", "", body, 2, &mut |part| {
+            all.extend_from_slice(part);
+            Ok(())
+        });
+        server.join().unwrap();
+        result.map(|()| all)
+    }
+
+    #[test]
+    fn a_download_that_is_cut_is_noticed() {
+        let get = |answer| answered(answer, None, Duration::ZERO);
+        assert_eq!(get("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nwhole"), Ok(b"whole".to_vec()));
+        assert_eq!(get("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nno length"), Ok(b"no length".to_vec()));
+        assert_eq!(get("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\ncut"), Err(Fail::Other("The connection was lost".into())));
+        assert_eq!(get("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"), Err(Fail::Status(404)));
+    }
+
+    #[test]
+    fn a_report_has_arrived_once_the_server_says_so() {
+        let slow = Duration::from_secs(3);
+        assert_eq!(answered("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n", Some(b"{}"), slow), Ok(Vec::new()));
+        assert_eq!(answered("HTTP/1.1 500 Error\r\nContent-Length: 0\r\n\r\n", Some(b"{}"), Duration::ZERO), Err(Fail::Status(500)));
     }
 
     #[test]
