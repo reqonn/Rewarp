@@ -208,7 +208,7 @@ pub(super) static TEXTS: &[(&str, &str, &str)] = &[
     ("used of", "belegt von", "σε χρήση από"),
     ("Game Audio", "Spiel-Audio", "Ήχος παιχνιδιού"),
     ("Mic", "Mikrofon", "Μικρόφωνο"),
-    ("Voice", "Stimme", "Φωνή"),
+    ("Voice chat", "Sprachchat", "Φωνητική συνομιλία"),
     ("Music", "Musik", "Μουσική"),
     ("Add", "Hinzufügen", "Προσθήκη"),
     ("Ignore", "Ignorieren", "Αγνόηση"),
