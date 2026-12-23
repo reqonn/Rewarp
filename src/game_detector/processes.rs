@@ -89,7 +89,12 @@ pub(super) fn processes() -> Vec<(u32, u32, String)> {
 }
 
 pub fn is_program_running(exe_name: &str) -> bool {
-    processes().iter().any(|(_, _, name)| name.eq_ignore_ascii_case(exe_name))
+    !running_ids(&[exe_name]).is_empty()
+}
+
+/// The ids of all programs with one of these names.
+pub fn running_ids(names: &[&str]) -> Vec<u32> {
+    processes().into_iter().filter(|(_, _, name)| names.iter().any(|n| name.eq_ignore_ascii_case(n))).map(|p| p.0).collect()
 }
 
 /// Ends every program with one of these names, as far as Windows lets us.
