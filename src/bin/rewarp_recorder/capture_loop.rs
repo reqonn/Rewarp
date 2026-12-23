@@ -48,30 +48,47 @@ fn run_packet_sink(sink: &Mutex<PacketSink>, packets: &Receiver<SinkMsg>) {
 /// thread of its own, as a drive can take its time.
 fn run_overflow(core: &Core, sink: &Mutex<PacketSink>, stop: impl Fn() -> bool) {
     const LOOK_EVERY: Duration = Duration::from_millis(250);
-    /// After the drive took nothing.
-    const TRY_AGAIN: Duration = Duration::from_secs(60);
+    /// After the drive took nothing: soon while memory still holds it all,
+    /// later once footage had to go.
+    const TRY_SOON: Duration = Duration::from_secs(5);
+    const TRY_LATER: Duration = Duration::from_secs(60);
     rewarp::win_ffi::lower_thread_priority();
     let folder = hold(core).data_dir().join("replay");
     let mut overflow = Overflow::new(folder);
     let (mut failed_at, mut told) = (None::<Instant>, false);
     while !stop() {
         thread::sleep(LOOK_EVERY);
-        if failed_at.is_some_and(|t| t.elapsed() < TRY_AGAIN) {
-            continue;
+        let (empty, drive_ok) = {
+            let sink = hold(sink);
+            (sink.ring_buffer.total_bytes() == 0, sink.ring_buffer.drive_ok())
+        };
+        if !drive_ok {
+            failed_at.get_or_insert_with(Instant::now);
+            if !std::mem::replace(&mut told, true) {
+                rewarp::log::warn("capture", "the drive does not keep up with the replay, so it is shorter now");
+                hold(core).push_event("No room for the replay on the drive, so clips can be shorter".to_owned());
+            }
         }
-        if failed_at.take().is_some() {
-            hold(sink).ring_buffer.set_drive_ok(true);
-        }
-        if hold(sink).ring_buffer.total_bytes() == 0 {
+        if empty {
             overflow.rest();
             continue;
         }
-        let Err(e) = overflow.relieve(sink, |sink| &mut sink.ring_buffer) else { continue };
-        rewarp::log::warn("capture", &format!("replay stays in memory: {e}"));
-        hold(sink).ring_buffer.set_drive_ok(false);
-        failed_at = Some(Instant::now());
-        if !std::mem::replace(&mut told, true) {
-            hold(core).push_event("No room for the replay on the drive, so clips can be shorter".to_owned());
+        if failed_at.is_some_and(|t| t.elapsed() < if drive_ok { TRY_SOON } else { TRY_LATER }) {
+            continue;
+        }
+        if !drive_ok {
+            hold(sink).ring_buffer.set_drive_ok(true);
+        }
+        match overflow.relieve(sink, |sink| &mut sink.ring_buffer) {
+            Ok(()) => failed_at = None,
+            Err(e) => {
+                if !drive_ok {
+                    hold(sink).ring_buffer.set_drive_ok(false);
+                }
+                if failed_at.replace(Instant::now()).is_none() {
+                    rewarp::log::warn("capture", &format!("replay stays in memory: {e}"));
+                }
+            }
         }
     }
 }
@@ -440,10 +457,10 @@ impl Capture {
         if !encodes && first_try {
             news.push("No hardware video encoder available for this codec".to_owned());
         }
-        if pipeline.hdr_active {
+        if pipeline.hdr_active && first_try {
             news.push("HDR display detected — GPU HDR-to-SDR tone mapping active.".to_owned());
         }
-        if live.area.is_none() && !cfg.video.resolution.is_native() && cfg.video.resolution.dimensions().is_some_and(|(w, h)| width < w && height < h) {
+        if first_try && live.area.is_none() && !cfg.video.resolution.is_native() && cfg.video.resolution.dimensions().is_some_and(|(w, h)| width < w && height < h) {
             let chosen = cfg.video.resolution.label();
             news.push(format!("Recording at {width}x{height} — the capture source is smaller than {chosen}"));
         }

@@ -135,6 +135,9 @@ fn put_everything(to: &Target, progress: &AtomicU32, open: bool) -> Result<(), S
     fs::create_dir_all(&dir).map_err(|e| format!("The folder could not be created: {e}"))?;
     step(25);
     let old = to.has_old_name().then(|| dir.clone());
+    if rewarp::photo::window_is_open() {
+        return Err(PHOTO.to_owned());
+    }
     if old.is_some() {
         close_old()?;
     }
@@ -585,6 +588,8 @@ fn close_old() -> Result<(), String> {
 }
 
 const RECORDING: &str = "A recording is running. Stop it first, then try again.";
+
+const PHOTO: &str = "The screenshot editor is open. Close it first, then try again.";
 
 type Ask = fn(&Request) -> Result<rewarp::ipc::Reply, String>;
 

@@ -624,6 +624,31 @@ fn without_a_drive_the_clip_gets_shorter_but_goes_on() {
 }
 
 #[test]
+fn a_smaller_limit_keeps_the_footage() {
+    const MB: usize = 1 << 20;
+    let (_dir, shared, mut overflow) = with_drive(300 * MB);
+    let push = |b: &mut CompressedRingBuffer, n: i64| {
+        let mut p = picture(n * SECOND, Some(1));
+        p.data = PacketData::from(vec![n as u8; MB]);
+        b.push(p);
+    };
+    let mut b = shared.lock().unwrap();
+    b.set_budget(600, Room { total: 1 << 30, memory: 300 * MB });
+    (0..200).for_each(|n| push(&mut b, n));
+    b.set_budget(600, Room { total: 1 << 30, memory: 10 * MB });
+    (200..230).for_each(|n| push(&mut b, n));
+    assert!(b.drive_ok());
+    assert_eq!(b.total_bytes(), 230 * MB);
+    drop(b);
+    overflow.relieve(&shared, |b| b).unwrap();
+    let mut b = shared.lock().unwrap();
+    assert!(b.memory_bytes() <= 10 * MB && b.total_bytes() == 230 * MB);
+    // From now on it counts as slow as soon as anywhere else.
+    (230..330).for_each(|n| push(&mut b, n));
+    assert!(!b.drive_ok() && b.total_bytes() <= 110 * MB);
+}
+
+#[test]
 fn silence_is_in_memory_once() {
     let same = |a: &PacketData, b: &PacketData| match (a, b) {
         (PacketData::Memory(a), PacketData::Memory(b)) => Arc::ptr_eq(a, b),

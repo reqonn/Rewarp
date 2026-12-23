@@ -31,7 +31,7 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
                 }
             });
         };
-        limit(ui, "Memory for instant replay", "What doesn't fit waits on your drive. Clips stay just as long.", &mut limits.replay_mb, &MEMORY);
+        limit(ui, "Memory for instant replay", "Clips stay just as long. What doesn't fit waits on your drive.", &mut limits.replay_mb, &MEMORY);
         divider(ui);
         limit(ui, "Memory for editing", "With less, big projects load pictures again more often.", &mut limits.editing_mb, &MEMORY);
         divider(ui);

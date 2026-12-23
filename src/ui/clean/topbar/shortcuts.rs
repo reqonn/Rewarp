@@ -173,7 +173,7 @@ pub(super) fn record_popout(ctx: &egui::Context, state: &mut RewarpUiState, anch
             });
         });
         ui.label(
-            RichText::new(tr_ui("Start a recording and end it whenever you want."))
+            RichText::new(tr_ui("Ends when you want, or 15 seconds after your game closes."))
                 .font(text::caption())
                 .color(color::TEXT_MUTED),
         );

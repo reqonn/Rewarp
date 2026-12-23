@@ -736,6 +736,9 @@ fn an_install_waits_for_the_editor() {
     assert!(!state.start_ready_update() && state.update_waits_for().is_some());
     assert_eq!(started(), 0, "the edit is still being saved");
     state.editor_save = None;
+    state.snapshot.recording.on = true;
+    assert!(!state.start_ready_update() && state.update_waits_for().is_some());
+    state.snapshot.recording.on = false;
     // Nor while the recorder has not heard everything.
     state.dispatch_ipc(Request::Microphone(true), 0.0);
     assert!(!state.start_ready_update());

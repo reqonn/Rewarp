@@ -21,7 +21,8 @@ use std::collections::VecDeque;
 const PACKETS_PER_SECOND: usize = 320;
 const LEAST_RESERVED: usize = 1_024;
 const MOST_RESERVED: usize = 98_304;
-/// This much more than twice the limit means that the drive cannot keep up.
+/// This much more than twice the limit means that the drive cannot keep up. So
+/// does this much more than there was when the limit became smaller.
 const FAR_BEHIND: usize = 64 << 20;
 
 /// Packets are numbered as they come. Unlike a position in the list, a number
@@ -63,6 +64,8 @@ pub struct CompressedRingBuffer {
     memory_limit: usize,
     /// Off while the drive takes nothing: then there is only the memory.
     drive_ok: bool,
+    /// With more than this in memory the drive cannot keep up.
+    far_behind: usize,
     /// The packets before this one are on the drive.
     first_in_memory: Number,
     memory_bytes: usize,
@@ -85,6 +88,7 @@ impl CompressedRingBuffer {
             wanted_budget: room.total,
             memory_limit: room.memory,
             drive_ok: true,
+            far_behind: usize::MAX,
             first_in_memory: 0,
             memory_bytes: 0,
             packets: VecDeque::new(),
@@ -102,6 +106,7 @@ impl CompressedRingBuffer {
         self.window_secs = max_duration_secs.max(1);
         self.wanted_budget = room.total;
         self.memory_limit = room.memory;
+        self.far_behind = usize::MAX;
         if room.total == 0 {
             self.release();
         }
@@ -154,7 +159,9 @@ impl CompressedRingBuffer {
         self.bytes += size;
         self.memory_bytes += size;
         self.packets.push_back(packet);
-        if self.memory_bytes > self.memory_limit.saturating_mul(2).saturating_add(FAR_BEHIND) && self.has_drive() {
+        let far = self.memory_bytes.max(self.memory_limit.saturating_mul(2)).saturating_add(FAR_BEHIND);
+        self.far_behind = self.far_behind.min(far);
+        if self.memory_bytes > self.far_behind && self.has_drive() {
             self.set_drive_ok(false);
         }
 
@@ -189,6 +196,10 @@ impl CompressedRingBuffer {
     pub fn set_drive_ok(&mut self, ok: bool) {
         self.drive_ok = ok;
         self.make_room(0);
+    }
+
+    pub fn drive_ok(&self) -> bool {
+        self.drive_ok
     }
 
     fn has_drive(&self) -> bool {

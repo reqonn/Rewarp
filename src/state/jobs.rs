@@ -11,8 +11,6 @@ use rewarp::library::ClipRecord;
 use rewarp::remuxer::ClipEditSpec;
 use rewarp::transcoder::CompressOptions;
 use rewarp::updater::ReleaseInfo;
-use windows::core::PCWSTR;
-use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
 
 use super::{RewarpUiState, UpdateStatus};
 
@@ -53,16 +51,9 @@ impl Updates {
     }
 }
 
-/// The photo editor may also be open in a window of its own, which is another
-/// process. The installer would end that too.
+/// Not in tests: the one of the user is none of our business.
 fn photo_window_is_open() -> bool {
-    if cfg!(test) {
-        return false; // The one of the user is none of our business.
-    }
-    let title = rewarp::win_ffi::to_wide_null(crate::app::PHOTO_TITLE);
-    // SAFETY: a plain call; the title lives until it returns.
-    let window = unsafe { FindWindowW(None, PCWSTR(title.as_ptr())) };
-    window.is_ok_and(|window| rewarp::win_ffi::is_hwnd_process_exe(window, "rewarp.exe"))
+    !cfg!(test) && rewarp::photo::window_is_open()
 }
 
 impl RewarpUiState {
@@ -171,8 +162,12 @@ impl RewarpUiState {
         if self.editor_save.is_some() || self.waiting.compress.is_some() {
             return Some("Waits until your video is saved.");
         }
+        let recording = &self.snapshot.recording;
+        if recording.on || recording.countdown > 0 {
+            return Some("Waits until your recording is stopped.");
+        }
         let changed = self.photo.as_ref().is_some_and(|photo| photo.is_changed());
-        (changed || photo_window_is_open()).then_some("Waits until you close the screenshot editor.")
+        (changed || photo_window_is_open()).then_some("Waits until the screenshot editor is closed. Keep Rewarp open.")
     }
 
     /// True when the installer runs and this program has to go.

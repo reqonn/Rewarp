@@ -13,7 +13,7 @@ use rewarp::local_game_icons::queue_exe_icon;
 use rewarp::log;
 use rewarp::win_ffi::{is_rewarp_ui_open, window_pid};
 
-use super::core::{hold, Core, DaemonCore};
+use super::core::{hold, Core, DaemonCore, DESKTOP};
 use super::lifecycle::stopped;
 use super::recording::{end_recording_in_trouble, stop_recording_locked};
 use super::requests::finish_recording;
@@ -152,8 +152,10 @@ impl GameWatch {
     fn end_left_recording(&mut self, core: &Core, now: Instant) {
         let spooler = {
             let mut c = hold(core);
-            if !c.is_recording() || c.has_capture_source() || c.area.is_some() {
+            if !c.is_recording() || c.recorded_game().is_some() || c.area.is_some() {
                 self.recording_waits_since = None;
+            } else if !c.has_capture_source() {
+                self.recording_waits_since.get_or_insert(now);
             }
             if self.recording_waits_since.is_none_or(|t| now.duration_since(t) < RECORDING_WAITS) {
                 return;
@@ -169,13 +171,15 @@ impl GameWatch {
         if let Some(name) = &core.active_game {
             log::info("game", &format!("closed {name}"));
         }
+        // A recording of the desktop goes on without the game.
+        let was_recorded = core.recorded_game().is_some() && core.recording_target.as_deref() != Some(DESKTOP);
         core.forget_game();
         let back = std::mem::take(&mut self.left_desktop) || core.config.replay.desktop;
         if back {
             core.return_to_desktop();
         }
         self.closed_at = Some(Instant::now());
-        self.recording_waits_since = self.closed_at;
+        self.recording_waits_since = self.closed_at.filter(|_| was_recorded);
         std::mem::take(&mut self.closed_window)
     }
 
@@ -306,6 +310,36 @@ mod tests {
         watch.game_closed(&mut core.hold());
         watch.end_left_recording(&core.arc(), Instant::now() + RECORDING_WAITS);
         assert!(!core.hold().is_recording());
+        core.wait_for_saves();
+    }
+
+    #[test]
+    fn a_recording_of_a_game_does_not_go_on_with_the_desktop() {
+        let _turn = one_at_a_time();
+        let core = TestCore::new();
+        let mut watch = watching();
+        core.hold().config.replay.desktop = true;
+        core.hold().track_game(&game(1, "Quake"));
+        toggle_recording(&core.arc()).unwrap();
+        watch.game_closed(&mut core.hold());
+        assert!(core.hold().records_desktop());
+        watch.end_left_recording(&core.arc(), Instant::now() + RECORDING_WAITS);
+        assert!(!core.hold().is_recording());
+        core.wait_for_saves();
+    }
+
+    #[test]
+    fn a_recording_of_the_desktop_goes_on_after_a_game_came_between() {
+        let _turn = one_at_a_time();
+        let core = TestCore::new();
+        let mut watch = watching();
+        core.hold().manual_source = Some(DESKTOP.into());
+        toggle_recording(&core.arc()).unwrap();
+        watch.game_found(&mut core.hold(), &game(1, "Quake"), false, false);
+        watch.game_closed(&mut core.hold());
+        watch.end_left_recording(&core.arc(), Instant::now() + RECORDING_WAITS);
+        assert!(core.hold().is_recording());
+        toggle_recording(&core.arc()).unwrap();
         core.wait_for_saves();
     }
 
