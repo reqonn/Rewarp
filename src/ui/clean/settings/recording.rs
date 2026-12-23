@@ -4,7 +4,7 @@ use rewarp::config::Hotkey;
 use egui::{Ui, Vec2};
 use rewarp::config::{
     fits_encode_budget, ClipLength, ContainerFormat,
-    FrameRate, RateControl, ReplaySettings, Resolution, SharpenLevel, VideoCodec, VideoQuality, VideoSettings, MBPS_RANGE,
+    FrameRate, RateControl, ReplaySettings, Resolution, SharpenLevel, VideoCodec, VideoQuality, VideoSettings, recommended_mbps, MBPS_RANGE,
 };
 use rewarp::ui_kit::theme::{color, space};
 use rewarp::ui_kit::Toggle;
@@ -120,9 +120,14 @@ pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             });
         });
         divider(ui);
-        let size = format!("{} {} MB.", tr_ui("A clip takes about"), state.snapshot.config.estimated_clip_mb());
+        let size = format!("{} MB {}.", state.snapshot.config.estimated_clip_mb(), tr_ui("per clip"));
         if rc.by_quality() {
-            let desc = format!("{} {size}", tr_ui("Lower is better quality."));
+            let best = VideoSettings::default().quality;
+            let desc = if state.snapshot.config.video.quality == best {
+                format!("{} {size}", tr_ui("Lower is better quality."))
+            } else {
+                format!("{}: {best}. {size}", tr_ui("Recommended"))
+            };
             let mut v = state.snapshot.config.video.quality as f32;
             row(ui, "CQ level", &desc, |ui| {
                 kit::value_label(ui, &format!("{}", v.round()), VALUE_W + 8.0);
@@ -132,7 +137,10 @@ pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
                 }
             });
         } else {
-            bitrate_row(ui, state, now, "Bitrate", &size, |video| &mut video.mbps);
+            let video = &state.snapshot.config.video;
+            let best = recommended_mbps(video.resolution, video.fps);
+            let desc = format!("{}: {best} Mbps. {size}", tr_ui("Recommended"));
+            bitrate_row(ui, state, now, "Bitrate", &desc, |video| &mut video.mbps);
         }
         if rc == RateControl::Cqp {
             // Shown all the same, or it looks as if there were none.
@@ -253,7 +261,7 @@ pub(super) fn quality_tiles(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             let tile = kit::ChoiceTile {
                 title,
                 detail,
-                subtitle: q.subtitle(),
+                size: &format!("{} MB {}", cfg.estimated_clip_mb_at(res, fps), tr_ui("per clip")),
                 warning: match fits {
                     true => None,
                     false if state.snapshot.hardware.has_encoder() => Some("Heavy for this GPU"),
@@ -274,7 +282,8 @@ pub(super) fn quality_tiles(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 /// What people pick is what they get; the page only warns.
 fn set_quality(state: &mut RewarpUiState, resolution: Resolution, fps: FrameRate) {
     let video = &mut state.snapshot.config.video;
-    (video.resolution, video.fps, video.own_choice) = (resolution, fps, true);
+    video.set_size(resolution, fps);
+    video.own_choice = true;
 }
 
 // ---------------------------------------------------------------------------

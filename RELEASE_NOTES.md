@@ -5,6 +5,8 @@ New recording options and bug fixes.
 - Choose which GPU records in Video settings
 
 ### Improved
+- Recommended bitrate for each resolution in Video settings
+- Clip size shown for each resolution in Video settings
 - Clearer names and descriptions in all settings
 - Recording continues when a laptop switches GPUs
 

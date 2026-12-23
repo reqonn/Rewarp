@@ -3,7 +3,7 @@
 use super::normalize::{allowed_post_buffer, QP_RANGE};
 use super::video::{pixels, FULL_HD};
 use crate::ring_buffer::Room;
-use super::{AppConfig, FrameRate, RateControl, Resolution, VideoCodec};
+use super::{AppConfig, FrameRate, RateControl, Resolution, VideoCodec, VideoSettings};
 
 const BYTES_PER_MB: u64 = 1024 * 1024;
 /// Room for everything that is neither picture nor sound.
@@ -21,6 +21,13 @@ impl AppConfig {
     /// Expected size of a clip, taking a Full HD source for Native.
     pub fn estimated_clip_mb(&self) -> u32 {
         self.clip_mb(FULL_HD)
+    }
+
+    /// The same with another size of the picture.
+    pub fn estimated_clip_mb_at(&self, resolution: Resolution, fps: FrameRate) -> u32 {
+        let mut video = self.video.clone();
+        video.set_size(resolution, fps);
+        self.mb_of(&video, FULL_HD)
     }
 
     /// Memory the replay is expected to take, for showing to the user.
@@ -78,19 +85,25 @@ impl AppConfig {
     }
 
     fn clip_mb(&self, source: (u32, u32)) -> u32 {
-        let seconds = self.total_replay_window_secs() as f32;
-        (self.megabits_per_sec(source) * seconds / 8.0).round() as u32
+        self.mb_of(&self.video, source)
     }
 
+    fn mb_of(&self, video: &VideoSettings, source: (u32, u32)) -> u32 {
+        let seconds = self.total_replay_window_secs() as f32;
+        (video.megabits_per_sec(source) * seconds / 8.0).round() as u32
+    }
+}
+
+impl VideoSettings {
     fn megabits_per_sec(&self, source: (u32, u32)) -> f32 {
-        match self.video.rate_control {
-            RateControl::Vbr | RateControl::Cbr => self.video.mbps as f32,
+        match self.rate_control {
+            RateControl::Vbr | RateControl::Cbr => self.mbps as f32,
             RateControl::Cqp => {
                 let rate = 24.0
-                    * size_factor(self.video.resolution, source)
-                    * fps_factor(self.video.fps)
-                    * codec_factor(self.video.codec)
-                    * quality_factor(self.video.quality);
+                    * size_factor(self.resolution, source)
+                    * fps_factor(self.fps)
+                    * codec_factor(self.codec)
+                    * quality_factor(self.quality);
                 rate.clamp(4.0, 120.0)
             }
         }
@@ -183,6 +196,17 @@ mod tests {
         check(|c| c.video.rate_control = RateControl::Cbr, 113, 140, 168);
         // Twice the bitrate at most, and the replay has room for that.
         check(|c| c.video.rate_control = RateControl::Vbr, 113, 140, 309);
+    }
+
+    #[test]
+    fn a_tile_tells_the_size_it_gives() {
+        for mode in RateControl::ALL {
+            let mut cfg = with(|c| c.video.rate_control = mode);
+            let told = cfg.estimated_clip_mb_at(Resolution::K4, FrameRate::Fps60);
+            cfg.video.set_size(Resolution::K4, FrameRate::Fps60);
+            assert_eq!(told, cfg.estimated_clip_mb());
+            assert!(told > with(|_| ()).estimated_clip_mb());
+        }
     }
 
     #[test]

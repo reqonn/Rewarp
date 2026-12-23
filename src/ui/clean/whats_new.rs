@@ -64,14 +64,14 @@ const PAGES: [Page; 2] = [
 /// Newest first. Only what somebody notices.
 const NEWS: [News; 17] = [
     News {
-        version: "2.5.0",
+        version: "2.5.1",
         icon: icons::VIDEO,
         title: "Variable bitrate (VBR)",
         text: "Set a bitrate and a maximum in Video settings.",
         at: None,
     },
     News {
-        version: "2.5.0",
+        version: "2.5.1",
         icon: icons::DESKTOP,
         title: "Choose your GPU",
         text: "Pick which graphics card records, in Video settings.",
