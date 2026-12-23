@@ -269,6 +269,15 @@ pub(super) fn watch_hardware(core: &Core, stop: &Arc<AtomicBool>) {
     }
 }
 
+/// It was gone or not ready for a while, and the capture runs elsewhere. After a
+/// restart of the driver that can be the processor.
+fn go_back_to(c: &mut DaemonCore, found: &HardwareInfo) {
+    if !c.recorded_on.is_empty() && c.recorded_on != found.measured_as() {
+        c.recorded_on = found.measured_as();
+        c.card_is_back += 1;
+    }
+}
+
 /// After a card came or went. The settings of the user stay as they are, since
 /// the card may be back soon; `effective_config` limits what is captured.
 /// False if a recording began meanwhile, which must not change cards.
@@ -283,12 +292,7 @@ fn look_again(core: &Core) -> bool {
     if c.config.video.gpu != wanted {
         return true;
     }
-    if !c.recorded_on.is_empty() && c.recorded_on != found.measured_as() {
-        // It was gone for a while, and the capture went on elsewhere. After a
-        // restart of the driver that can be the processor.
-        c.recorded_on = found.measured_as();
-        c.card_is_back += 1;
-    }
+    go_back_to(&mut c, &found);
     let known = HardwareInfo { pixels_per_sec: 0, ..c.hardware.clone() };
     if known == found {
         return true;
@@ -354,6 +358,7 @@ fn wait_for_the_driver(core: &Core, stop: &AtomicBool) {
             log::info("hardware", &format!("{} (ready now)", found.gpu.name));
             let mut c = hold(core);
             if c.config.video.gpu == wanted {
+                go_back_to(&mut c, &found);
                 use_measurement(&mut c.config, &mut found);
                 c.hardware = found;
                 c.fit_buffer();
@@ -371,6 +376,19 @@ mod tests {
     use rewarp::config::{ClipLength, RateControl};
 
     const NVIDIA: u32 = 0x10DE;
+
+    #[test]
+    fn the_capture_goes_back_once_to_a_card_that_is_ready() {
+        let core = TestCore::new();
+        let mut c = core.hold();
+        let found = card();
+        go_back_to(&mut c, &found);
+        assert_eq!(c.card_is_back, 0, "nothing is recorded yet");
+        c.recorded_on = format!("{} (processor)", found.gpu.name);
+        go_back_to(&mut c, &found);
+        go_back_to(&mut c, &found);
+        assert_eq!((c.card_is_back, &c.recorded_on), (1, &found.measured_as()));
+    }
 
     fn card() -> HardwareInfo {
         HardwareInfo {

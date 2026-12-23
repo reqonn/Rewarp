@@ -685,17 +685,25 @@ mod tests {
             BindFlags: D3D11_BIND_DECODER.0 as u32,
             ..Default::default()
         };
+        // Filled through a second texture: Intel leaves the slices of a decoder
+        // texture empty when they are written directly.
+        let one = D3D11_TEXTURE2D_DESC { ArraySize: 1, BindFlags: 0, ..desc };
         let luma = (size.0 * size.1) as usize;
         unsafe {
-            let mut texture = None;
-            card.device.CreateTexture2D(&desc, None, Some(&mut texture)).unwrap();
-            let texture = texture.unwrap();
+            let make = |desc: &D3D11_TEXTURE2D_DESC| {
+                let mut texture = None;
+                card.device.CreateTexture2D(desc, None, Some(&mut texture)).unwrap();
+                texture.unwrap()
+            };
+            let texture = make(&desc);
             let fill = |(slice, c): (usize, &[u8; 3])| {
                 let mut data = vec![c[0]; luma];
                 data.extend(c[1..].iter().cycle().take(luma / 2));
                 let slice = slice as u32;
                 let data = data.as_ptr().cast();
-                card.context.UpdateSubresource(&texture, slice, None, data, size.0, 0);
+                let filled = make(&one);
+                card.context.UpdateSubresource(&filled, 0, None, data, size.0, 0);
+                card.context.CopySubresourceRegion(&texture, slice, 0, 0, 0, &filled, 0, None);
                 let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &texture, slice, false);
                 let sample = MFCreateSample().unwrap();
                 sample.AddBuffer(&buffer.unwrap()).unwrap();

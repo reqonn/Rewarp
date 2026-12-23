@@ -79,8 +79,9 @@ fn measure(hw: &HardwareInfo, codec: VideoCodec, size: Resolution, time: i64) ->
     };
     let source = Source { upscale: true, ..Source::default() };
     let mut pipeline = GpuCapturePipeline::open(&cfg, hw, source)?;
-    if pipeline.recorded_on != hw.measured_as() {
-        // Switched off just now: this would be the speed of another card.
+    if !super::hardware::is_at(&hw.gpu.name, &pipeline.recorded_on) {
+        // Switched off just now: this would be the speed of another card. The
+        // processor counts, as an encoder that is listed may not open.
         return None;
     }
     let mut pacer = Pacer::new(pipeline.fps);
