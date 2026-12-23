@@ -1,6 +1,6 @@
 [package]
 name = "rewarp"
-version = "2.5.0"
+version = "2.5.1"
 edition = "2021"
 license = "GPL-3.0-only"
 description = "Lightweight Windows 11 native instant-replay capture daemon and ephemeral UI host"
