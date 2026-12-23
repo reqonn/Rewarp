@@ -1,8 +1,10 @@
 //! Graphics devices. Capture, playback and encoding each have one of their own,
 //! so that none waits for another.
 
+use std::time::Duration;
+
 use windows::core::{Interface, Result};
-use windows::Win32::Foundation::E_FAIL;
+use windows::Win32::Foundation::{CloseHandle, E_FAIL, HANDLE, LUID, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
 };
@@ -10,8 +12,9 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
     D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
 };
-use windows::Win32::Graphics::Dxgi::{IDXGIAdapter, IDXGIDevice};
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIDevice, IDXGIFactory7};
 use windows::Win32::Media::MediaFoundation::{IMFDXGIDeviceManager, MFCreateDXGIDeviceManager};
+use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
 /// The makers of graphics cards, by their number.
 pub const NVIDIA: u32 = 0x10DE;
@@ -51,6 +54,55 @@ pub fn use_from_any_thread(device: &ID3D11Device) {
 pub fn vendor_of(device: &ID3D11Device) -> u32 {
     let card = device.cast::<IDXGIDevice>().and_then(|d| unsafe { d.GetAdapter()?.GetDesc() });
     card.map_or(0, |c| c.VendorId)
+}
+
+/// Windows' number for the very card a device is on.
+pub fn card_of(device: &ID3D11Device) -> Option<LUID> {
+    // SAFETY: calls on live objects; every result is owned.
+    let card = device.cast::<IDXGIDevice>().and_then(|d| unsafe { d.GetAdapter()?.GetDesc() });
+    card.ok().map(|c| c.AdapterLuid)
+}
+
+/// Tells when a graphics card comes or goes. Laptops switch theirs off to save
+/// the battery.
+pub struct CardWatch {
+    factory: IDXGIFactory7,
+    event: HANDLE,
+    cookie: u32,
+}
+
+impl CardWatch {
+    pub fn new() -> Result<Self> {
+        // SAFETY: plain calls with checked results. The event is closed here
+        // if nobody takes it, and otherwise in `drop`.
+        unsafe {
+            let factory: IDXGIFactory7 = CreateDXGIFactory1()?;
+            let event = CreateEventW(None, false, false, None)?;
+            match factory.RegisterAdaptersChangedEvent(event) {
+                Ok(cookie) => Ok(Self { factory, event, cookie }),
+                Err(e) => {
+                    let _ = CloseHandle(event);
+                    Err(e)
+                }
+            }
+        }
+    }
+
+    /// Waits at most this long for a change.
+    pub fn changed_within(&self, wait: Duration) -> bool {
+        // SAFETY: the event lives as long as `self`.
+        unsafe { WaitForSingleObject(self.event, wait.as_millis() as u32) == WAIT_OBJECT_0 }
+    }
+}
+
+impl Drop for CardWatch {
+    fn drop(&mut self) {
+        // SAFETY: both were made in `new` and are given back once.
+        unsafe {
+            let _ = self.factory.UnregisterAdaptersChangedEvent(self.cookie);
+            let _ = CloseHandle(self.event);
+        }
+    }
 }
 
 /// Lets Media Foundation use the device.

@@ -3,7 +3,7 @@
 use rewarp::config::Hotkey;
 use egui::{Ui, Vec2};
 use rewarp::config::{
-    fits_encode_budget, ClipLength, ContainerFormat, EncoderPreference,
+    fits_encode_budget, ClipLength, ContainerFormat,
     FrameRate, RateControl, ReplaySettings, Resolution, SharpenLevel, VideoCodec, VideoQuality, VideoSettings, MBPS_RANGE,
 };
 use rewarp::ui_kit::theme::{color, space};
@@ -16,6 +16,7 @@ use crate::ui::tr_ui;
 
 pub(super) const SLIDER_W: f32 = 220.0;
 const VALUE_W: f32 = 64.0;
+const GPU_MENU_W: f32 = 320.0;
 pub(super) const DD_W: f32 = 168.0;
 pub(super) const DEVICE_DD_W: f32 = 240.0;
 
@@ -36,25 +37,38 @@ pub(super) fn quality(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "Encoding", |ui| {
         let hw = state.snapshot.hardware.clone();
-        let enc_desc = if hw.has_encoder() {
-            format!("{} · {} MB VRAM", hw.gpu.name, hw.gpu.vram_mb)
-        } else {
+        let gpu = state.snapshot.config.video.gpu.clone();
+        let desc = if !hw.has_encoder() {
             format!("{}: {}", hw.gpu.name, tr_ui("can't record video, so your processor does it."))
+        } else if !hw.can_choose(&gpu) {
+            format!("{}: {}", hw.gpu.name, tr_ui("used while the chosen GPU is off."))
+        } else {
+            format!("{} · {} MB VRAM", hw.gpu.name, hw.gpu.vram_mb)
         };
-        let enc = state.snapshot.config.video.encoder;
-        row(ui, "Hardware encoder", &enc_desc, |ui| {
-            kit::dropdown(ui, "encoder", tr_ui(enc.label()), DD_W, 240.0, |ui| {
-                let mut picked = false;
-                for e in [EncoderPreference::Nvenc, EncoderPreference::Amf, EncoderPreference::Qsv] {
-                    if !hw.has_encoder() || !hw.is_encoder_supported(e) {
-                        kit::option_disabled(ui, e.label(), "Not on this GPU");
-                    } else if kit::option(ui, e.label(), enc == e) {
-                        state.snapshot.config.video.encoder = e;
-                        commit(state, now);
-                        picked = true;
+        let shown = if gpu.is_empty() { tr_ui("Automatic") } else { &gpu };
+        row(ui, "GPU", &desc, |ui| {
+            kit::dropdown(ui, "gpu", shown, DD_W, GPU_MENU_W, |ui| {
+                let mut picked = None;
+                if kit::option(ui, "Automatic", gpu.is_empty()) {
+                    picked = Some(String::new());
+                }
+                for (i, card) in hw.cards.iter().enumerate() {
+                    if hw.cards[..i].iter().any(|c| c.name == card.name) {
+                        continue;
+                    }
+                    if !hw.can_choose(&card.name) {
+                        kit::option_disabled(ui, &card.name, "Can't record");
+                    } else if kit::option(ui, &card.name, gpu == card.name) {
+                        picked = Some(card.name.clone());
                     }
                 }
-                picked
+                if !gpu.is_empty() && !hw.cards.iter().any(|card| card.name == gpu) {
+                    kit::option_disabled(ui, &gpu, "Off");
+                }
+                let Some(name) = picked else { return false };
+                state.snapshot.config.video.gpu = name;
+                commit(state, now);
+                true
             });
         });
         divider(ui);

@@ -4,6 +4,7 @@
 //! seen. Exclusive full screen bypasses Windows' window pictures: then they
 //! are black or stop, and the screen is copied until the game leaves that mode.
 
+use super::hardware::other_card_showing;
 use super::surface::{is_hdr_by, BlackCheck, TURNED};
 use super::*;
 use crate::game_detector::monitor_for_hwnd;
@@ -41,6 +42,8 @@ pub(super) struct Sources {
     black: BlackCheck,
     no_copy_before: i64,
     no_return_before: i64,
+    /// The screen has to be copied, which only this other card can do.
+    other_card: Option<String>,
 }
 
 enum Active {
@@ -123,7 +126,14 @@ impl Sources {
             black: BlackCheck::default(),
             no_copy_before: now,
             no_return_before: now,
+            other_card: None,
         }
+    }
+
+    /// The card that has to record instead: a game has the screen to itself, and
+    /// that screen is not on the recording card.
+    pub(super) fn other_card(&mut self) -> Option<String> {
+        self.other_card.take()
     }
 
     pub(super) fn size(&self) -> Option<(u32, u32)> {
@@ -226,6 +236,9 @@ impl Sources {
         let Ok(copy) = ScreenCopy::open(&self.device, monitor, self.hdr) else {
             // For example a laptop whose screen is on the other card.
             self.no_copy_before = now + COPY_BAN;
+            if why == Why::FullScreen {
+                self.other_card = monitor.and_then(|m| other_card_showing(&self.device, m));
+            }
             return;
         };
         match why {

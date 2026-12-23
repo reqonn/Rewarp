@@ -27,7 +27,7 @@ fn card_of(device: &ID3D11Device) -> Result<IDXGIAdapter> {
     unsafe { device.cast::<IDXGIDevice>()?.GetAdapter() }
 }
 
-fn output_on(card: &IDXGIAdapter, monitor: Option<HMONITOR>) -> Result<IDXGIOutput> {
+pub(super) fn output_on(card: &IDXGIAdapter, monitor: Option<HMONITOR>) -> Result<IDXGIOutput> {
     // SAFETY: calls on live objects; every result is owned. `EnumOutputs`
     // fails past the last output, which ends the loop.
     unsafe {

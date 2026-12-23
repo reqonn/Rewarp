@@ -19,7 +19,7 @@ fn encoder_listens() {
         crate::mf::keep_running();
         let (device, context) = gpu::create_device(None).unwrap();
         let manager = gpu::share_with_media_foundation(&device).unwrap();
-        let hw = detect_hardware();
+        let hw = detect_hardware("");
         let scaling = Scaling { from: (1920, 1080), to: (1920, 1080), fps: 60, nv12: true, full_range: false };
         let mut scalers: Vec<Scaler> = Vec::new();
         let mut pictures = Vec::new();
@@ -96,6 +96,7 @@ fn encoder_listens() {
                 height: 1080,
                 cfg: &cfg,
                 vendor_id: gpu::vendor_of(&device),
+                card: gpu::card_of(&device),
                 eco: false,
             };
             let Some(enc) = HardwareEncoder::open(&wanted, &hw, &manager) else { continue };

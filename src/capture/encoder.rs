@@ -22,6 +22,8 @@ pub(super) struct Wanted<'a> {
     pub(super) height: u32,
     pub(super) cfg: &'a AppConfig,
     pub(super) vendor_id: u32,
+    /// The card the pictures are on.
+    pub(super) card: Option<LUID>,
     pub(super) eco: bool,
 }
 
@@ -78,22 +80,16 @@ pub(super) fn choose_supported_codec(requested: VideoCodec, hw: &HardwareInfo) -
     }
 }
 
-/// The encoder of the graphics card's maker (or the chosen one), else any
-/// other on the same card. With its name.
+/// The encoder of the graphics card's maker, else any other on the same card.
+/// With its name.
 unsafe fn find_encoder(format: GUID, wanted: &Wanted) -> Option<(IMFTransform, String)> {
-    let maker = match wanted.cfg.video.encoder {
-        EncoderPreference::Auto => wanted.vendor(),
-        EncoderPreference::Nvenc => GpuVendor::Nvidia,
-        EncoderPreference::Amf => GpuVendor::Amd,
-        EncoderPreference::Qsv => GpuVendor::Intel,
-    };
-    let names: &[&str] = match maker {
+    let names: &[&str] = match wanted.vendor() {
         GpuVendor::Nvidia => &["nvidia", "nvenc"],
         GpuVendor::Amd => &["amd", "amf"],
         GpuVendor::Intel => &["intel", "quick sync", "qsv"],
         GpuVendor::Unknown => &[""],
     };
-    let mut found: Vec<(IMFActivate, String)> = encoders(format)
+    let mut found: Vec<(IMFActivate, String)> = encoders(format, wanted.card)
         .into_iter()
         .filter(|a| {
             let card = encoder_vendor(a);

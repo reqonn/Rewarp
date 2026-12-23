@@ -150,16 +150,6 @@ impl VideoCodec {
 }
 
 choices! {
-    /// Which maker's hardware encoder to use.
-    EncoderPreference {
-        Auto = "Automatic",
-        Nvenc = "NVIDIA NVENC",
-        Amf = "AMD AMF",
-        Qsv = "Intel QuickSync",
-    }
-}
-
-choices! {
     /// Whether the quality or the size of the video is held steady.
     RateControl {
         Cqp = "CQP",
@@ -278,11 +268,6 @@ mod tests {
             VideoCodec::ALL.map(VideoCodec::short_name),
             ["HEVC", "AV1", "H.264"]
         );
-        assert_eq!(EncoderPreference::Auto.label(), "Automatic");
-        assert_eq!(EncoderPreference::Nvenc.label(), "NVIDIA NVENC");
-        assert_eq!(EncoderPreference::Amf.label(), "AMD AMF");
-        assert_eq!(EncoderPreference::Qsv.label(), "Intel QuickSync");
-        assert_eq!(RateControl::Cqp.label(), "CQP");
         assert_eq!(RateControl::ALL.map(RateControl::label), ["CQP", "CQVBR", "VBR", "CBR"]);
         assert_eq!(ContainerFormat::Mp4.ext(), "mp4");
         assert_eq!(ContainerFormat::Mp4.label(), "MP4 (.mp4)");

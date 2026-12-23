@@ -97,6 +97,7 @@ fn run_overflow(core: &Core, sink: &Mutex<PacketSink>, stop: impl Fn() -> bool) 
 pub(super) struct Live {
     pub(super) cfg: AppConfig,
     pub(super) hardware: HardwareInfo,
+    card_is_back: u32,
     /// Nothing is captured while there is no game and no need for the desktop.
     pub(super) capturing: bool,
     /// The game's window; `None` for the desktop.
@@ -131,6 +132,7 @@ impl Live {
         *live = Some(Self {
             cfg,
             hardware: g.hardware.clone(),
+            card_is_back: g.card_is_back,
             capturing,
             window: g.active_hwnd.filter(|_| !desktop),
             area,
@@ -147,7 +149,9 @@ struct OpenedFor {
     fps: rewarp::config::FrameRate,
     codec: VideoCodec,
     rate: (rewarp::config::RateControl, u32, u32, u32),
-    encoder: EncoderPreference,
+    /// The card can change by itself: laptops switch one off and on.
+    card: String,
+    card_is_back: u32,
     sharpen: rewarp::config::SharpenLevel,
     window: Option<isize>,
     window_is_there: bool,
@@ -167,7 +171,8 @@ impl OpenedFor {
             fps: cfg.video.fps,
             codec: cfg.video.codec,
             rate: (cfg.video.rate_control, cfg.video.quality, cfg.video.mbps, cfg.video.max_mbps),
-            encoder: cfg.video.encoder,
+            card: live.hardware.gpu.name.clone(),
+            card_is_back: live.card_is_back,
             sharpen: cfg.video.sharpen,
             window: live.window,
             window_is_there: live.window.is_some_and(is_window_alive),
@@ -201,6 +206,9 @@ struct Capture {
     /// back and forth must not keep it busy.
     resized_to: Option<(u32, u32)>,
     resized_at: Option<Instant>,
+    /// The chosen card cannot copy the screen of this game, so this one, which
+    /// shows it, records.
+    screens_card: Option<HardwareInfo>,
     /// Size of the video, also while the pipeline is opened anew.
     dims: (u32, u32),
     /// Length and memory of the replay buffer.
@@ -254,6 +262,7 @@ pub(super) fn run_capture_loop(core: &Arc<Mutex<DaemonCore>>, stop: &Arc<AtomicB
         retry_after: RETRY,
         resized_to: None,
         resized_at: None,
+        screens_card: None,
         dims: (0, 0),
         buffer: None,
         last_video: Instant::now(),
@@ -337,6 +346,7 @@ impl Capture {
         let retry = !works && self.failed_at.is_none_or(|t| t.elapsed() >= self.retry_after);
         if changed {
             self.resized_to = None;
+            self.screens_card = None;
             self.retry_after = RETRY;
         }
         if changed || retry {
@@ -346,7 +356,7 @@ impl Capture {
         self.encode_frame();
         self.follow_size(live);
         self.restart_if_stalled();
-        self.pace.set_fps(live.cfg.video.fps.as_u32());
+        self.pace.set_fps(self.pipeline.as_ref().map_or(live.cfg.video.fps.as_u32(), |p| p.fps));
         self.pace.wait();
     }
 
@@ -401,6 +411,13 @@ impl Capture {
             return;
         }
         let size = pipeline.reinit_dims;
+        if let Some(card) = pipeline.other_card.take() {
+            rewarp::log::info("capture", &format!("the game's screen is on another graphics card: recording on {card}"));
+            self.screens_card = Some(rewarp::capture::detect_hardware(&card));
+            self.resized_at = Some(Instant::now());
+            self.open(live, size);
+            return;
+        }
         if size.is_some() && size == self.resized_to {
             // That did not help the last time.
             pipeline.reinit_pending = false;
@@ -433,7 +450,10 @@ impl Capture {
             area: live.area.as_ref().map(|area| area.rect),
             ..Source::default()
         };
-        self.pipeline = GpuCapturePipeline::open(&live.cfg, &live.hardware, source);
+        let own = self.screens_card.as_mut().map(|card| (config_for_card(&live.cfg, card), card));
+        let (cfg, hardware) = own.as_ref().map_or((&live.cfg, &live.hardware), |(cfg, card)| (cfg, &**card));
+        self.pipeline = GpuCapturePipeline::open(cfg, hardware, source);
+        let cfg = cfg.clone();
         let encodes = self.pipeline.as_ref().is_some_and(GpuCapturePipeline::has_hardware_encoder);
         self.failed_at = (!encodes).then(Instant::now);
         let first_try = self.retry_after == RETRY;
@@ -447,8 +467,10 @@ impl Capture {
         self.pace.restart();
         let Some(pipeline) = &self.pipeline else { return };
 
-        let cfg = &live.cfg;
+        let cfg = &cfg;
         let (width, height, codec) = (pipeline.width, pipeline.height, pipeline.active_codec);
+        // On purpose elsewhere counts as right.
+        let card = if self.screens_card.is_some() { &live.hardware.gpu.name } else { &pipeline.card }.clone();
         // The footage so far stays in the buffer; this only marks where the
         // new stream begins.
         let format = StreamFormat { width, height, fps: cfg.video.fps.as_u32(), codec };
@@ -471,6 +493,7 @@ impl Capture {
         }
         if let Ok(mut g) = self.core.lock() {
             g.capture_dims = (width, height);
+            g.capture_card = card;
             g.area_captured.clone_from(&live.area);
             g.capture_codec = Some(codec);
             news.into_iter().for_each(|n| g.push_event(n));

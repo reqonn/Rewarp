@@ -333,7 +333,7 @@ mod tests {
                 c.config.video.codec = codec;
                 c.config.replay.on = false;
                 c.config.replay.countdown_secs = 1;
-                c.hardware = rewarp::capture::detect_hardware();
+                c.hardware = rewarp::capture::detect_hardware("");
             }
             let stop = Arc::new(AtomicBool::new(false));
             let capture = thread::spawn({

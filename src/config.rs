@@ -29,7 +29,6 @@ pub use settings::{
     VideoSettings, WindowSettings, DEFAULT_DISCORD_APP_ID,
 };
 pub use video::{
-    MBPS_RANGE,
-    ContainerFormat, EncoderPreference, FrameRate, RateControl, Resolution, SharpenLevel,
+    ContainerFormat, FrameRate, RateControl, Resolution, SharpenLevel, MBPS_RANGE,
     VideoCodec, VideoQuality,
 };
