@@ -154,6 +154,8 @@ mod tests {
         std::fs::write(&clip, "clip").unwrap();
         // As on a drive where users may only read what others made.
         icacls(&root, &["/inheritance:r", "/grant", "*S-1-1-0:(OI)(CI)(RX,WDAC,AD,WD)"]);
+        // Some folders give the user rights of their own, which stay otherwise.
+        icacls(&root, &["/remove:g", &std::env::var("USERNAME").unwrap(), "/T"]);
         let to = clip.with_extension("bak");
         // An administrator is not refused, as on the machine that runs the checks.
         if !crate::win_ffi::is_elevated() {
