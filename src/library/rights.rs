@@ -155,8 +155,11 @@ mod tests {
         // As on a drive where users may only read what others made.
         icacls(&root, &["/inheritance:r", "/grant", "*S-1-1-0:(OI)(CI)(RX,WDAC,AD,WD)"]);
         let to = clip.with_extension("bak");
-        let e = std::fs::write(&clip, "new").unwrap_err();
-        assert!(is_refusal(&e), "{e}");
+        // An administrator is not refused, as on the machine that runs the checks.
+        if !crate::win_ffi::is_elevated() {
+            let e = std::fs::write(&clip, "new").unwrap_err();
+            assert!(is_refusal(&e), "{e}");
+        }
         assert!(grant(&root).unwrap());
         assert!(!grant(&root).unwrap(), "only once");
         std::fs::rename(&clip, &to).unwrap();
