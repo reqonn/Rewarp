@@ -16,6 +16,11 @@
 7. Check that `releases/latest/download/Rewarp-Setup-x64.exe` can be
    downloaded. The app looks there for updates, which needs a public repo.
 
+## Microsoft Store
+
+Run `tools/store.ps1` on the published version and upload `dist/Rewarp-Store.msix`
+in Partner Center. Microsoft signs it.
+
 ## Release notes
 
 Short and plain, like the patch notes of any other app.

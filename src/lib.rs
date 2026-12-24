@@ -40,6 +40,7 @@ pub mod shot_trash;
 pub mod screen_text;
 pub mod scripted;
 pub mod standby;
+pub mod store;
 #[cfg(test)]
 mod test_dir;
 pub mod threads;

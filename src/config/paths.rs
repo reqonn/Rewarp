@@ -13,7 +13,7 @@ impl AppConfig {
         if cfg!(test) || program.as_deref().is_some_and(is_of_tests) {
             return std::env::temp_dir().join("rewarp-tests");
         }
-        data_dir(program_dir, std::env::var_os("APPDATA"))
+        crate::store::data_dir().unwrap_or_else(|| data_dir(program_dir, std::env::var_os("APPDATA")))
     }
 }
 

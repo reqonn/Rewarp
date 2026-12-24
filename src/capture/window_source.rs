@@ -72,6 +72,7 @@ impl WgcCapture {
         // From here on dropping `capture` closes both.
         let capture = Self { session, frames, device, size };
         // Older Windows builds lack some of these; recording works anyway.
+        crate::store::ask_for_no_border();
         let _ = capture.session.SetIsBorderRequired(false);
         let _ = capture.session.SetIsCursorCaptureEnabled(cursor);
         let _ = capture.session.SetMinUpdateInterval(TimeSpan { Duration: 0 });

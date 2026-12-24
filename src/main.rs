@@ -8,7 +8,7 @@ mod state;
 mod ui;
 mod window_place;
 
-use rewarp::{standby, win_ffi};
+use rewarp::{standby, store, win_ffi};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
@@ -21,6 +21,13 @@ fn main() {
     let scripted = dev::window_pos().is_some();
     if scripted {
         rewarp::audio_out::SILENT.store(true, Ordering::Relaxed);
+    }
+    if !store::is_ready() {
+        // The hidden one that the recorder starts says nothing.
+        if !has(&args, standby::ARG) {
+            store::ask_to_remove_the_website_version();
+        }
+        return;
     }
     let photo = photo_to_edit(&args);
     let role = match photo {

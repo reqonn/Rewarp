@@ -3,6 +3,11 @@
 #[rustfmt::skip]
 pub(super) static TEXTS: &[(&str, &str, &str)] = &[
     ("Home", "Start", "Αρχική"),
+    ("Updates come from the Microsoft Store.", "Updates kommen aus dem Microsoft Store.", "Οι ενημερώσεις έρχονται από το Microsoft Store."),
+    ("Open Store", "Store öffnen", "Άνοιγμα Store"),
+    ("Rewarp from the website is still installed. Remove it in the Windows settings, then open Rewarp again. Your clips and settings stay.", "Rewarp von der Website ist noch installiert. Entferne es in den Windows-Einstellungen und öffne Rewarp dann erneut. Deine Clips und Einstellungen bleiben.", "Το Rewarp από τον ιστότοπο είναι ακόμη εγκατεστημένο. Αφαίρεσέ το στις ρυθμίσεις των Windows και άνοιξε ξανά το Rewarp. Τα κλιπ και οι ρυθμίσεις σου μένουν."),
+    ("Turn on Rewarp in the Windows settings under Apps > Startup", "Schalte Rewarp in den Windows-Einstellungen unter Apps > Autostart ein", "Ενεργοποίησε το Rewarp στις ρυθμίσεις των Windows, στις Εφαρμογές > Εκκίνηση"),
+    ("Couldn't change starting with Windows", "Der Start mit Windows konnte nicht geändert werden", "Δεν ήταν δυνατή η αλλαγή της εκκίνησης με τα Windows"),
     ("What's new", "Das ist neu", "Τι νέο υπάρχει"),
     ("Your own sounds", "Deine eigenen Töne", "Οι δικοί σου ήχοι"),
     ("For saved clips, mute, unmute and more. In the audio settings.", "Für Clips, Mikrofon und mehr. In den Audio-Einstellungen.", "Για κλιπ, μικρόφωνο και άλλα. Στις ρυθμίσεις ήχου."),

@@ -114,8 +114,9 @@ pub fn warn_once(target: &str, msg: &str) {
 pub fn starting() {
     let version = env!("CARGO_PKG_VERSION");
     let text = format!(
-        "Rewarp {version} {} starting on {}",
+        "Rewarp {version} {}{} starting on {}",
         program_name(),
+        if crate::store::is_store_app() { " (Store)" } else { "" },
         windows_name()
     );
     info("start", &text);
