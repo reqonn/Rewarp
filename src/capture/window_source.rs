@@ -29,6 +29,8 @@ pub(super) struct WgcCapture {
     device: IDirect3DDevice,
     /// Size of the pool's pictures.
     size: SizeInt32,
+    /// Whether Windows still draws its yellow border.
+    bordered: bool,
 }
 
 impl WgcCapture {
@@ -70,14 +72,21 @@ impl WgcCapture {
             }
         };
         // From here on dropping `capture` closes both.
-        let capture = Self { session, frames, device, size };
+        let mut capture = Self { session, frames, device, size, bordered: true };
         // Older Windows builds lack some of these; recording works anyway.
-        crate::store::ask_for_no_border();
-        let _ = capture.session.SetIsBorderRequired(false);
+        capture.hide_border();
         let _ = capture.session.SetIsCursorCaptureEnabled(cursor);
         let _ = capture.session.SetMinUpdateInterval(TimeSpan { Duration: 0 });
         capture.session.StartCapture()?;
         Ok(Some(capture))
+    }
+
+    /// The user of the Store version may allow it only while this runs.
+    fn hide_border(&mut self) {
+        if self.bordered && crate::store::may_hide_border() {
+            self.bordered = false;
+            let _ = self.session.SetIsBorderRequired(false);
+        }
     }
 
     pub(super) fn size(&self) -> (u32, u32) {
@@ -87,6 +96,7 @@ impl WgcCapture {
     /// Hands the newest picture to `use_it`; `None` if there is nothing new.
     /// The picture is only valid inside `use_it`.
     pub(super) fn latest<T>(&mut self, use_it: impl FnOnce(&ID3D11Texture2D) -> T) -> Option<T> {
+        self.hide_border();
         let frame = self.newest_frame()?;
         let size = frame.0.ContentSize().ok();
         let result = frame.texture().ok().map(|tex| use_it(&tex));

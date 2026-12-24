@@ -6,11 +6,13 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 use windows::core::{h, w, PCWSTR, PWSTR};
 use windows::ApplicationModel::{StartupTask, StartupTaskState};
 use windows::Graphics::Capture::{GraphicsCaptureAccess, GraphicsCaptureAccessKind};
+use windows::Security::Authorization::AppCapabilityAccess::{AppCapability, AppCapabilityAccessStatus};
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::Storage::Packaging::Appx::{GetCurrentPackageFamilyName, PACKAGE_FAMILY_NAME_MAX_LENGTH};
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
@@ -185,19 +187,44 @@ pub fn start_with_windows(on: bool) -> Result<(), String> {
     }
 }
 
+static NO_BORDER: AtomicBool = AtomicBool::new(false);
+
 /// Store apps have to ask before they may record a window without the yellow
-/// border. Windows only asks the user if that is switched off for all apps.
+/// border. Windows asks the user the first time, so this takes until they
+/// answer. For a thread of its own; recording goes on with the border.
 pub fn ask_for_no_border() {
-    static ASKED: OnceLock<()> = OnceLock::new();
-    if !is_store_app() {
-        return;
+    let ask = || GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Borderless)?.get();
+    match ask() {
+        Ok(answer) => NO_BORDER.store(answer == AppCapabilityAccessStatus::Allowed, Ordering::Release),
+        Err(e) => log::warn("store", &format!("recording without a border: {e}")),
     }
-    ASKED.get_or_init(|| {
-        let asked = GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Borderless).and_then(|wait| wait.get());
-        if let Err(e) = asked {
-            log::warn("store", &format!("recording without a border: {e}"));
-        }
-    });
+}
+
+/// Whether the microphone opens at once. In a Store app Windows asks the user
+/// the first time, and opening it takes until they answer. So they are asked on
+/// a thread of its own, and the other sound is recorded meanwhile.
+pub fn microphone_opens() -> bool {
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    if !is_store_app() {
+        return true;
+    }
+    let Ok(microphone) = AppCapability::Create(h!("microphone")) else { return true };
+    if microphone.CheckAccess() != Ok(AppCapabilityAccessStatus::UserPromptRequired) {
+        return true;
+    }
+    if !ASKED.swap(true, Ordering::AcqRel) {
+        std::thread::spawn(move || {
+            if let Err(e) = microphone.RequestAccessAsync().and_then(|wait| wait.get()) {
+                log::warn("store", &format!("asking for the microphone: {e}"));
+            }
+        });
+    }
+    false
+}
+
+/// Whether windows may be recorded without the border by now.
+pub fn may_hide_border() -> bool {
+    !is_store_app() || NO_BORDER.load(Ordering::Acquire)
 }
 
 #[cfg(test)]

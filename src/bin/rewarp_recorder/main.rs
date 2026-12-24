@@ -244,7 +244,9 @@ impl Threads {
             others.push(once("startup", keep_startup));
             // Not waited for: neither knows about the stop.
             spawn("scan", window::have_it_scanned);
-            if !rewarp::store::is_store_app() {
+            if rewarp::store::is_store_app() {
+                spawn("border", rewarp::store::ask_for_no_border);
+            } else {
                 spawn("old name", rewarp::old_name::clean_up);
             }
         }
