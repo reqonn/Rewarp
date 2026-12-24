@@ -67,6 +67,10 @@ impl Scrubber {
                     windows::Win32::System::Threading::THREAD_PRIORITY_BELOW_NORMAL,
                 );
             }
+            // Clips go by quickly when someone looks through them.
+            if !super::decoder::wait_for_room(&s1.stop) {
+                return;
+            }
             if let Ok(r) = VideoReader::open(&path) {
                 Worker::new(&s1, r, frame, size, ctx).run();
             }
@@ -239,7 +243,7 @@ impl<'a> Worker<'a> {
         self.r.set_target_dims(w, h);
         let (ow, oh) = self.r.effective_out_dims();
         let pixels = (ow as usize * oh as usize).max(1);
-        self.cache = Cache { max: (KEEP_BYTES / (pixels * 4)).clamp(24, 240), each: pixels * 4, ..Cache::default() };
+        self.cache = Cache { max: (KEEP_BYTES / (pixels * 4)).clamp(6, 240), each: pixels * 4, ..Cache::default() };
         self.pool.preallocate(pixels, 4);
         self.pos = None;
         self.goal = None;

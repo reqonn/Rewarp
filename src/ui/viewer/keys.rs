@@ -35,8 +35,8 @@ impl Presses {
                     (Key::F, false) => p.fullscreen = !p.fullscreen,
                     (Key::Delete, false) => p.delete = true,
                     (Key::Space, false) => p.space += 1,
-                    (Key::ArrowLeft, _) => p.back = true,
-                    (Key::ArrowRight, _) => p.forward = true,
+                    (Key::ArrowLeft, false) => p.back = true,
+                    (Key::ArrowRight, false) => p.forward = true,
                     (Key::Comma, _) => p.frames -= 1,
                     (Key::Period, _) => p.frames += 1,
                     _ => {}

@@ -21,7 +21,6 @@ use std::path::Path;
 
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, OnceLock};
-use std::thread;
 
 use egui::{ColorImage, TextureHandle};
 use rewarp::ipc::{RecorderState, Request};
@@ -41,6 +40,21 @@ pub enum NavTab {
     Favorites,
     Folders,
     Settings,
+}
+
+impl RewarpUiState {
+    /// What is open, for the log.
+    pub fn place(&self) -> &'static str {
+        if self.editor.is_some() {
+            "editor"
+        } else if self.photo.is_some() {
+            "screenshot editor"
+        } else if self.viewer.clip.is_some() {
+            "clip"
+        } else {
+            self.browsing.page.as_str()
+        }
+    }
 }
 
 impl NavTab {

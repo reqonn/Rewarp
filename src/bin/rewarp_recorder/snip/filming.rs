@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use rewarp::canvas::{Canvas, Font, Rgb};
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{CreateSolidBrush, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER};
+use windows::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, PostQuitMessage, RegisterClassW,
@@ -194,7 +194,9 @@ impl Lines {
                 ..Default::default()
             };
             // Fails if the class is there already, which is fine.
-            RegisterClassW(&description);
+            if RegisterClassW(&description) == 0 {
+                let _ = DeleteObject(description.hbrBackground);
+            }
             let style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED;
             for r in places {
                 let (w, h) = (r.right - r.left, r.bottom - r.top);

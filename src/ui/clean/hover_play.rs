@@ -1,5 +1,5 @@
-//! Preview playback when the pointer is on a clip card (like Medal): it
-//! starts at once from the beginning, plays smoothly and loops. Pressing or
+//! Preview playback when the pointer rests on a clip card: it starts from the
+//! beginning, plays smoothly and loops. Pressing or
 //! dragging the bar along the bottom of the thumbnail scrubs; letting go
 //! plays on from there.
 //!
@@ -8,6 +8,8 @@
 //! changes its volume, so switching it on or off is instant, with no reopen
 //! or restart. Only one preview exists at a time; leaving a card drops it.
 
+use std::time::{Duration, Instant};
+
 use egui::{Context, TextureHandle, TextureOptions};
 use rewarp::library::ClipRecord;
 use rewarp::player::VideoDecoder;
@@ -15,8 +17,15 @@ use rewarp::player::VideoDecoder;
 use crate::state::RewarpUiState;
 use crate::ui::scrub_pictures::ScrubPictures;
 
+/// The pointer has to stay this long. Moving across the page would otherwise
+/// open every clip on the way.
+const RESTS: Duration = Duration::from_millis(120);
+
 pub struct HoverPlay {
     clip_id: i64,
+    since: Instant,
+    /// Opened, or it was tried.
+    begun: bool,
     duration: f32,
     dec: Option<VideoDecoder>,
     seq: u64,
@@ -37,8 +46,8 @@ impl Drop for HoverPlay {
             // the decoder's worker.
             dec.set_audio_gain(0.0);
             std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(40));
-                drop(dec);
+                std::thread::sleep(Duration::from_millis(40));
+                dec.end();
             });
         }
     }
@@ -81,8 +90,10 @@ pub(super) fn frame_for(
     if !same_clip {
         state.clean.hover = Some(HoverPlay {
             clip_id: clip.id,
+            since: Instant::now(),
+            begun: false,
             duration: clip.secs.max(0.1),
-            dec: open_decoder(ctx, clip, want_w, gain),
+            dec: None,
             seq: 0,
             texture: None,
             pos: 0.0,
@@ -94,6 +105,15 @@ pub(super) fn frame_for(
     let Some(hp) = state.clean.hover.as_mut() else {
         return (None, 0.0);
     };
+    if !hp.begun {
+        let left = RESTS.saturating_sub(hp.since.elapsed());
+        if !left.is_zero() && scrub.is_none() {
+            ctx.request_repaint_after(left);
+            return (None, 0.0);
+        }
+        hp.begun = true;
+        hp.dec = open_decoder(ctx, clip, want_w, gain);
+    }
     let Some(dec) = hp.dec.as_ref() else {
         return (None, 0.0);
     };

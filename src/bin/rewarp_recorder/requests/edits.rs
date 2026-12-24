@@ -48,7 +48,7 @@ pub(super) fn trim(core: &Core, edit: &TrimEdit) -> Answer {
 
     if edit.overwrite {
         if to != from {
-            std::fs::remove_file(&from).map_err(|e| {
+            rewarp::library::rights::when_free(|| std::fs::remove_file(&from)).map_err(|e| {
                 let _ = std::fs::remove_file(&to);
                 format!("The clip is in use, nothing was changed: {e}")
             })?;

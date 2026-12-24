@@ -16,6 +16,7 @@ use super::mp4_parse::{
 };
 use super::pcm::FRAME_BYTES;
 use super::remade_sound::RemadeSound;
+use crate::library::rights::{is_refusal, when_free, REFUSED};
 use crate::library::Mark;
 use crate::mf::MediaFoundation;
 use super::{is_mix_track_name, MuxedSample, TempFile, WRITE_BUFFER};
@@ -102,7 +103,10 @@ pub(super) fn check_cancelled(spec: &ClipEditSpec) -> Result<(), String> {
 /// Gives the finished file its name. A clip that has the name already steps aside first and
 /// is deleted last, so there is a whole clip on the disk at every moment.
 pub(super) fn put_in_place(temp: TempFile, dst: &Path) -> Result<(), String> {
-    let failed = |e: std::io::Error| format!("replace clip: {e}");
+    let failed = |e: std::io::Error| {
+        crate::log::warn("remuxer", &format!("replace clip: {e}"));
+        if is_refusal(&e) { REFUSED.to_owned() } else { format!("replace clip: {e}") }
+    };
     if !dst.exists() {
         return temp.rename_to(dst).map_err(failed);
     }
@@ -113,7 +117,7 @@ pub(super) fn put_in_place(temp: TempFile, dst: &Path) -> Result<(), String> {
         Err(e) if e.kind() != ErrorKind::NotFound => return Err(failed(e)),
         _ => {}
     }
-    fs::rename(dst, &backup).map_err(failed)?;
+    when_free(|| fs::rename(dst, &backup)).map_err(failed)?;
     if let Err(e) = temp.rename_to(dst) {
         return Err(match fs::rename(&backup, dst) {
             Ok(()) => failed(e),

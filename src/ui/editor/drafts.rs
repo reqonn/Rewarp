@@ -2,7 +2,10 @@
 //! written down as soon as something was changed, so it is still there after
 //! closing the editor or the app, and is listed on the Projects page.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use rewarp::editor::{Media, Project};
 use rewarp::library::ClipRecord;
@@ -202,6 +205,18 @@ pub(super) fn load(id: &str, path_of: impl Fn(i64) -> Option<String>) -> Option<
     Some(Found { edit, name: d.name, clip: d.clip, lost, note })
 }
 
+/// One is written at a time, and never an older state over a newer one: the
+/// number of the last one written for each file.
+static WRITTEN: Mutex<Option<HashMap<PathBuf, u64>>> = Mutex::new(None);
+
+/// Whether state `no` of this file is newer than what was written.
+fn is_newest(written: &mut Option<HashMap<PathBuf, u64>>, to: &PathBuf, no: u64) -> bool {
+    let last = written.get_or_insert_with(HashMap::new).entry(to.clone()).or_default();
+    let newer = no > *last;
+    *last = no.max(*last);
+    newer
+}
+
 /// Writes the edit, or removes it when nothing was changed.
 pub(super) fn save(id: &str, clip: &ClipRecord, name: &str, p: &Project, media: &Media) -> Option<std::thread::JoinHandle<()>> {
     if scripted() {
@@ -209,7 +224,13 @@ pub(super) fn save(id: &str, clip: &ClipRecord, name: &str, p: &Project, media: 
     }
     let (to, p, fresh) = (file(id), p.clone(), Project::new(media.clone()));
     let (clip, name) = (clip.clone(), name.to_owned());
+    static NO: AtomicU64 = AtomicU64::new(1);
+    let no = NO.fetch_add(1, Ordering::Relaxed);
     Some(std::thread::spawn(move || {
+        let mut written = WRITTEN.lock().unwrap_or_else(PoisonError::into_inner);
+        if !is_newest(&mut written, &to, no) {
+            return;
+        }
         if p.same_edit(&fresh) {
             let _ = std::fs::remove_file(&to);
             return;
@@ -235,6 +256,15 @@ pub(super) fn save(id: &str, clip: &ClipRecord, name: &str, p: &Project, media: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_older_state_does_not_replace_a_newer_one() {
+        let (mut written, a, b) = (None, PathBuf::from("a"), PathBuf::from("b"));
+        assert!(is_newest(&mut written, &a, 2));
+        assert!(!is_newest(&mut written, &a, 1));
+        assert!(is_newest(&mut written, &b, 1));
+        assert!(is_newest(&mut written, &a, 3));
+    }
 
     #[test]
     fn pictures_another_project_shows_are_kept() {

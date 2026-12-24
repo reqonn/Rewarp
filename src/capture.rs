@@ -172,7 +172,13 @@ impl GpuCapturePipeline {
         let sharpen = if eco { 0.0 } else { cfg.video.sharpen.strength() };
         let mut stage = Stage::new(device, context, scaling, sharpen);
         stage.area = source.area;
-        let encoder = encoder.filter(|_| stage.open_pool());
+        let encoder = encoder.filter(|encoder| {
+            let opened = stage.open_pool();
+            if !opened {
+                encoder.discard();
+            }
+            opened
+        });
         let by_card = encoder.as_ref().is_none_or(|e| !e.software);
         let quality = Quality {
             constant: cfg.video.rate_control.by_quality(),
@@ -304,6 +310,14 @@ enum EncoderState {
     /// The thread starts with the first picture, whose time is its time 0.
     Waiting(HardwareEncoder),
     Running(EncodeThread),
+}
+
+impl Drop for Encoding {
+    fn drop(&mut self) {
+        if let EncoderState::Waiting(encoder) = &self.state {
+            encoder.discard();
+        }
+    }
 }
 
 impl Encoding {

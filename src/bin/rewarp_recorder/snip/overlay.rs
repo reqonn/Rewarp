@@ -1,7 +1,7 @@
 //! The frozen screen on which an area or a window is marked. A bare window of
 //! Windows, so it is there at once and needs next to nothing.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -285,9 +285,13 @@ impl Overlay {
 
 thread_local! {
     static OPEN: RefCell<Option<Overlay>> = const { RefCell::new(None) };
+    static OVER: Cell<bool> = const { Cell::new(false) };
 }
 
 static SHOWN: AtomicBool = AtomicBool::new(false);
+/// A game or a message that takes the front just after the bar opened does not
+/// close it. Esc and Enter work without the keyboard as well.
+const STAYS_OPEN: Duration = Duration::from_millis(500);
 
 pub(super) fn is_open() -> bool {
     SHOWN.load(Ordering::Relaxed)
@@ -297,6 +301,7 @@ pub(super) fn is_open() -> bool {
 pub(super) fn ask(overlay: Overlay, origin: POINT) -> Result<Answer, String> {
     let size = overlay.ready.whole();
     OPEN.set(Some(overlay));
+    OVER.set(false);
     SHOWN.store(true, Ordering::Relaxed);
     let shown = show(origin, size);
     SHOWN.store(false, Ordering::Relaxed);
@@ -356,8 +361,17 @@ fn show(origin: POINT, size: RECT) -> windows::core::Result<()> {
     Ok(())
 }
 
+/// It closes although nobody asked for that.
+fn interrupted(why: &str) {
+    if !OVER.get() {
+        rewarp::log::info("screenshot", &format!("bar closes: {why}"));
+        done();
+    }
+}
+
 /// Ends the loop in [`show`].
 fn done() {
+    OVER.set(true);
     // SAFETY: takes a number only.
     unsafe { PostQuitMessage(0) };
 }
@@ -470,8 +484,14 @@ unsafe extern "system" fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, l
             let _ = unsafe { ReleaseCapture() };
             choose(chosen);
         }
-        WM_RBUTTONUP | WM_DISPLAYCHANGE => done(),
-        WM_ACTIVATE if (wparam.0 & 0xffff) as u32 == WA_INACTIVE => done(),
+        WM_RBUTTONUP => done(),
+        WM_DISPLAYCHANGE => interrupted("the screen changed"),
+        WM_ACTIVATE if (wparam.0 & 0xffff) as u32 == WA_INACTIVE => {
+            let new = OPEN.with_borrow(|open| open.as_ref().is_some_and(|o| o.since.elapsed() < STAYS_OPEN));
+            if !new {
+                interrupted("another window came to the front");
+            }
+        }
         WM_KEYDOWN if wparam.0 == usize::from(VK_ESCAPE.0) => done(),
         WM_KEYDOWN if wparam.0 == usize::from(VK_RETURN.0) => whole_screen(),
         WM_SETCURSOR => {

@@ -1,6 +1,7 @@
 //! The tests play the recorder themselves: nothing here reaches a real one,
 //! the network, the settings folder or the clipboard.
 
+use std::thread;
 use rewarp::config::{AppConfig, Hotkey};
 use rewarp::library::Mark;
 use std::sync::atomic::AtomicUsize;

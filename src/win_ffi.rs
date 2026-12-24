@@ -81,8 +81,11 @@ struct MemoryCounters {
     page_faults: u32,
     peak_working_set: usize,
     working_set: usize,
-    /// Pool and page file numbers, which nobody here reads.
-    rest: [usize; 6],
+    /// Pool numbers, which nobody here reads.
+    pools: [usize; 4],
+    /// Memory that is ours alone, in RAM or not.
+    private: usize,
+    peak_private: usize,
 }
 
 /// `SYSTEM_POWER_STATUS`, declared here for the same reason.
@@ -188,6 +191,22 @@ pub fn trim_working_set() {
 
 /// Memory this process has in RAM, in MiB; 0.0 if Windows does not say.
 pub fn current_process_ram_mb() -> f32 {
+    memory_counters().map_or(0.0, |c| (c.working_set as f64 / (1024.0 * 1024.0)) as f32)
+}
+
+/// Memory that belongs to this process alone, in MiB; 0 if unknown.
+pub fn private_memory_mb() -> u64 {
+    memory_counters().map_or(0, |c| c.private as u64 >> 20)
+}
+
+/// Memory of the PC that is free, in MiB; 0 if unknown.
+pub fn free_memory_mb() -> u64 {
+    let mut status = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: the struct is writable and carries its own size.
+    unsafe { GlobalMemoryStatusEx(&mut status) }.map_or(0, |()| status.ullAvailPhys >> 20)
+}
+
+fn memory_counters() -> Option<MemoryCounters> {
     let size = std::mem::size_of::<MemoryCounters>() as u32;
     let mut counters = MemoryCounters {
         size,
@@ -196,10 +215,7 @@ pub fn current_process_ram_mb() -> f32 {
     // SAFETY: the struct has the layout Windows expects, is writable, and its
     // true size is passed along.
     let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess().0, &mut counters, size) };
-    if ok == 0 {
-        return 0.0;
-    }
-    (counters.working_set as f64 / (1024.0 * 1024.0)) as f32
+    (ok != 0).then_some(counters)
 }
 
 /// Lets the calling thread give way to others, such as the game's.

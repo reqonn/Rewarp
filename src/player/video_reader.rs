@@ -41,8 +41,22 @@ pub(super) struct VideoReader {
     format: Format,
     /// The size frames are wanted in.
     target: Option<(u32, u32)>,
+    /// Pictures in a row that the graphics card could not convert.
+    refused: u8,
     /// Last, so it goes after the reader.
     _mf: MediaFoundation,
+}
+
+/// After so many refused pictures in a row the card is not asked again.
+const MOST_REFUSED: u8 = 3;
+
+/// Decoding on the processor is many times the work, so the log says why. Once
+/// is enough: it is the same for every clip.
+fn tell_slow(why: &str) {
+    static TOLD: AtomicBool = AtomicBool::new(false);
+    if !TOLD.swap(true, Ordering::Relaxed) {
+        crate::log::warn("player", &format!("clips are played without the graphics card: {why}"));
+    }
 }
 
 /// One answer of the reader.
@@ -57,10 +71,20 @@ impl VideoReader {
     /// Decodes on the GPU, or on the CPU if that does not work.
     pub(super) fn open(path: &Path) -> Result<Self, String> {
         let mf = MediaFoundation::start()?;
-        let on_gpu = Blitter::new().and_then(|b| Some((source(path, Some(&b.manager), false).ok()?, b)));
-        match on_gpu {
-            Some((reader, blitter)) => Self::with(mf, reader, Some(blitter)),
-            None => Self::open_cpu(path),
+        let Some(blitter) = Blitter::new() else {
+            tell_slow("it cannot process video");
+            return Self::open_cpu(path);
+        };
+        match source(path, Some(&blitter.manager), false) {
+            Ok(reader) => Self::with(mf, reader, Some(blitter)),
+            Err(why) => {
+                let slow = Self::open_cpu(path);
+                // A clip that cannot be read at all says nothing about the card.
+                if slow.is_ok() {
+                    tell_slow(&why.to_string());
+                }
+                slow
+            }
         }
     }
 
@@ -73,7 +97,7 @@ impl VideoReader {
 
     fn with(mf: MediaFoundation, reader: IMFSourceReader, blitter: Option<Blitter>) -> Result<Self, String> {
         let format = read_format(&reader).ok_or("the clip has no readable picture format")?;
-        Ok(Self { reader, blitter, format, target: None, _mf: mf })
+        Ok(Self { reader, blitter, format, target: None, refused: 0, _mf: mf })
     }
 
     /// The size of the picture.
@@ -134,7 +158,14 @@ impl VideoReader {
         if let Some(blitter) = &mut self.blitter {
             let blit = Blit { see, out_w, out_h, fps, bt601, full_range };
             if let Some(done) = blitter.picture(frame, &blit, pool, exact) {
+                self.refused = 0;
                 return Some(done);
+            }
+            // Setting it up anew for every picture would stall the whole card.
+            self.refused += 1;
+            if self.refused >= MOST_REFUSED {
+                self.blitter = None;
+                tell_slow("it does not convert the pictures");
             }
         }
         // SAFETY: the data is read between locking and unlocking the buffer,

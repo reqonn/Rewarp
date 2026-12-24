@@ -57,7 +57,20 @@ impl Wanted<'_> {
     }
 }
 
+/// One of a graphics card keeps its memory until it is told that it is over.
+fn shut_down(mft: &IMFTransform) {
+    if let Ok(encoder) = mft.cast::<IMFShutdown>() {
+        // SAFETY: a plain call; nobody uses the encoder any more.
+        let _ = unsafe { encoder.Shutdown() };
+    }
+}
+
 impl HardwareEncoder {
+    /// Ends one that never got a picture.
+    pub(super) fn discard(&self) {
+        shut_down(&self.mft);
+    }
+
     /// Opens the chosen format, or H.264 if that does not work.
     pub(super) unsafe fn open(wanted: &Wanted, hw: &HardwareInfo, gpu: &IMFDXGIDeviceManager) -> Option<Self> {
         let first = choose_supported_codec(wanted.cfg.video.codec, hw);
@@ -155,8 +168,9 @@ unsafe fn open_encoder(codec: VideoCodec, wanted: &Wanted, gpu: &IMFDXGIDeviceMa
 
     // Some look at the settings before the formats, some after.
     set_quality(&mft, wanted, encoder_reports_full_range(&mft));
-    let full_range = set_output(&mft, codec, format, wanted)?;
-    let nv12 = set_input(&mft, wanted, full_range)?;
+    let formats = set_output(&mft, codec, format, wanted)
+        .and_then(|full_range| Ok((full_range, set_input(&mft, wanted, full_range)?)));
+    let (full_range, nv12) = formats.inspect_err(|_| shut_down(&mft))?;
     set_quality(&mft, wanted, full_range);
     if software {
         // The processor also runs the game: the fastest setting, and every
