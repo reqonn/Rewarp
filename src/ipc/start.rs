@@ -4,16 +4,26 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use windows::core::w;
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED};
 use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
 
 use super::{send_request, FormerState, Reply, Request};
 
+/// The mutex that a running recorder holds. One for tests has its own.
+pub fn recorder_mutex(scripted: bool) -> PCWSTR {
+    if scripted {
+        w!("Local\\RewarpCaptureDaemonSingleton-Dev")
+    } else {
+        w!("Local\\RewarpCaptureDaemonSingleton")
+    }
+}
+
 /// Whether a recorder runs, even if it does not answer yet.
 pub fn is_recorder_running() -> bool {
+    // SAFETY: only asks; the handle is closed at once.
     unsafe {
-        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, w!("Local\\RewarpCaptureDaemonSingleton")) {
+        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, recorder_mutex(crate::scripted::alone())) {
             Ok(held) => CloseHandle(held).is_ok(),
             // It runs with more rights than we do.
             Err(_) => GetLastError() == ERROR_ACCESS_DENIED,
