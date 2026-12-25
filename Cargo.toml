@@ -26,7 +26,7 @@ ab_glyph = "0.2"
 eframe = "0.29"
 egui = "0.29"
 egui-phosphor = { version = "0.7", default-features = false, features = ["fill", "bold"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 rten = "0.28"
 rten-tensor = "0.28"
 serde = { version = "1.0", features = ["derive"] }
