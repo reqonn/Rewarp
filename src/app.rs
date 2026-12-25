@@ -286,6 +286,11 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         rewarp::limits::follow(&self.state.snapshot.config.limits);
         dev::frame_mark(ctx, frame);
+        // The first ones load everything.
+        if self.frame > 10 {
+            let took = std::time::Duration::from_secs_f32(frame.info().cpu_usage.unwrap_or(0.0));
+            rewarp::health::frame_took(took, self.state.place());
+        }
         if let Some(mark) = FRAME_MARKS.get(self.frame as usize) {
             dev::boot_mark(mark);
         }
@@ -306,11 +311,13 @@ impl eframe::App for App {
         if self.script.is_some() || self.for_photo {
             return;
         }
+        // The window may have moved since the last frame.
+        let now = if self.is_normal { window_place::current() } else { None };
+        // The recorder may be busy; nobody should have to look at that.
+        rewarp::win_ffi::hide_own_window();
         ui::editor::keep_draft(&self.state);
         self.state.finish_sending(LAST_CHANGES);
         let mut config = self.config_to_save();
-        // The window may have moved since the last frame.
-        let now = if self.is_normal { window_place::current() } else { None };
         if let Some(place) = now.or(self.normal_place) {
             window_place::remember(&mut config, place);
         }

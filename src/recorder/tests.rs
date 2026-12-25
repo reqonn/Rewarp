@@ -483,24 +483,6 @@ fn after_a_lost_picture_video_waits_for_a_key_frame() {
 }
 
 #[test]
-fn a_format_change_waits_for_room() {
-    let (spooler, queue) = stuck_spooler();
-    for n in 0..QUEUE_LEN as i64 {
-        spooler.push(sound(n));
-    }
-    let late_reader = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(50));
-        queue.iter().last()
-    });
-    spooler.begin_stream(HD);
-    drop(spooler);
-    assert!(matches!(
-        late_reader.join().unwrap(),
-        Some(Item::Format(HD))
-    ));
-}
-
-#[test]
 fn a_disk_that_cannot_be_written_is_reported() {
     let dir = TestDir::new("write-error");
     let path = dir.join("read-only.spool");
@@ -530,6 +512,24 @@ fn room_for_a_second_copy_is_kept_free() {
     let full = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let spooler = RecordingSpooler::with_queue(PathBuf::new(), sender, None, full);
     assert_eq!(spooler.trouble(), Some("the disk is almost full"));
+}
+
+#[test]
+fn a_new_format_never_waits_and_comes_before_its_pictures() {
+    let (spooler, queue) = stuck_spooler();
+    for n in 0..QUEUE_LEN as i64 {
+        spooler.push(sound(n));
+    }
+    spooler.begin_stream(HD);
+    spooler.push(frame(1, true, 9));
+    assert_eq!(queue.try_iter().count(), QUEUE_LEN);
+    // There is room again. The first picture was lost, so a key frame is next.
+    spooler.push(frame(2, false, 9));
+    spooler.push(frame(3, true, 9));
+    let arrived: Vec<_> = queue.try_iter().collect();
+    assert!(matches!(arrived[0], Item::Format(HD)));
+    assert!(matches!(&arrived[1], Item::Packet(p) if p.pts_100ns == 3 * FRAME));
+    assert_eq!(arrived.len(), 2);
 }
 
 #[test]

@@ -48,10 +48,12 @@ pub(super) fn save_edits(state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLa
     state.close_clip_modal();
 }
 
-/// Lets go of the clip's file. The recorder can only put the new one in its
-/// place when nobody here holds it, so the decoder ends before the request goes.
+/// Lets go of the clip's file, which takes a moment. The recorder waits until it
+/// is free before it puts the new one in its place.
 fn release_file(state: &mut RewarpUiState, clip: &ClipRecord) {
-    drop(state.player.decoder.take());
+    if let Some(decoder) = state.player.decoder.take() {
+        decoder.end();
+    }
     state.player.texture = None;
     state.viewer.film.clear();
     state.viewer.scrub.clear();

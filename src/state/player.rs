@@ -83,9 +83,8 @@ impl Player {
     }
 
     pub fn close(&mut self) {
-        // It waits for its thread, which can take a moment.
         if let Some(old) = self.decoder.take() {
-            thread::spawn(move || drop(old));
+            old.end();
         }
         let (volume, muted) = (self.volume, self.muted);
         *self = Self { volume, muted, ..Self::default() };

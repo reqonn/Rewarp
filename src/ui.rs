@@ -82,6 +82,9 @@ pub fn render_photo_window(ctx: &egui::Context, state: &mut RewarpUiState) {
     helpers::set_language(state.snapshot.config.app.language);
     let now = ctx.input(|i| i.time);
     state.poll_background_ipc(ctx, now);
+    // That recording goes on is a matter of the app. Asked about here, where
+    // nothing shows the question, this window could never close.
+    state.frame.may_close = true;
     if closing::handle(ctx, state) == closing::Frame::Skip {
         return;
     }

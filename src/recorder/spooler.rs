@@ -9,7 +9,7 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 
 pub(super) const QUEUE_LEN: usize = 512;
@@ -27,6 +27,9 @@ pub struct RecordingSpooler {
     /// A picture is missing, so the ones after it are garbage up to the next
     /// key frame.
     skipping_video: AtomicBool,
+    /// Without this record the packets after it would be read in the wrong
+    /// format. It waits here while there is no room for it.
+    next_format: Mutex<Option<StreamFormat>>,
 }
 
 impl RecordingSpooler {
@@ -66,6 +69,7 @@ impl RecordingSpooler {
             almost_full,
             lost: AtomicU64::new(0),
             skipping_video: AtomicBool::new(false),
+            next_format: Mutex::new(None),
         }
     }
 
@@ -79,19 +83,39 @@ impl RecordingSpooler {
         ended.then_some("the disk could not be written")
     }
 
-    /// Waits for room if it has to: without this record the video after it
-    /// would be read in the wrong format.
+    /// Never waits either: the recorder stands still as long as this takes.
     pub fn begin_stream(&self, format: StreamFormat) {
+        *self.next_format() = Some(format);
         if let Some(queue) = &self.queue {
-            // Fails only when the writer is gone, which `trouble` reports.
-            let _ = queue.send(Item::Format(format));
+            self.format_is_told(queue);
         }
+    }
+
+    fn next_format(&self) -> std::sync::MutexGuard<'_, Option<StreamFormat>> {
+        self.next_format.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Passes a new format on. False when there is no room for it yet.
+    fn format_is_told(&self, queue: &SyncSender<Item>) -> bool {
+        let mut next = self.next_format();
+        let Some(format) = *next else { return true };
+        // An error means the writer is gone, which `trouble` reports.
+        let full = matches!(queue.try_send(Item::Format(format)), Err(TrySendError::Full(_)));
+        if !full {
+            *next = None;
+        }
+        !full
     }
 
     /// Never waits. If the disk cannot keep up, the packet is lost.
     pub fn push(&self, pkt: EncodedPacket) {
         let Some(queue) = &self.queue else { return };
         let is_video = pkt.is_video();
+        if !self.format_is_told(queue) {
+            self.skipping_video.fetch_or(is_video, Ordering::Relaxed);
+            self.count_lost();
+            return;
+        }
         if is_video && self.skipping_video.load(Ordering::Relaxed) && !pkt.opens_video() {
             self.count_lost();
             return;

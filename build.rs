@@ -16,7 +16,7 @@ const EMBEDDED_PROGRAMS: [&str; 2] = ["rewarp.exe", "rewarp-recorder.exe"];
 /// Each binary with the description Windows shows for it.
 const BINARIES: [(&str, &str); 3] = [
     ("rewarp", "Rewarp"),
-    ("rewarp-recorder", "Rewarp"),
+    ("rewarp-recorder", "Rewarp Recorder"),
     ("Rewarp-Setup", "Rewarp Setup"),
 ];
 

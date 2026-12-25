@@ -50,6 +50,26 @@ pub fn use_from_any_thread(device: &ID3D11Device) {
     }
 }
 
+/// What this program has on all graphics cards together, in MiB.
+pub fn memory_in_use_mb() -> u64 {
+    use windows::Win32::Graphics::Dxgi::{
+        IDXGIAdapter3, IDXGIFactory1, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL,
+        DXGI_QUERY_VIDEO_MEMORY_INFO,
+    };
+    // SAFETY: only asks; `info` outlives each call.
+    let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else { return 0 };
+    let cards = (0..).map_while(|i| unsafe { factory.EnumAdapters(i) }.ok()).filter_map(|card| card.cast::<IDXGIAdapter3>().ok());
+    let bytes: u64 = cards
+        .flat_map(|card| {
+            [DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL].map(|group| {
+                let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+                unsafe { card.QueryVideoMemoryInfo(0, group, &mut info) }.map_or(0, |()| info.CurrentUsage)
+            })
+        })
+        .sum();
+    bytes >> 20
+}
+
 /// The maker of the card a device is on; 0 if unknown.
 pub fn vendor_of(device: &ID3D11Device) -> u32 {
     let card = device.cast::<IDXGIDevice>().and_then(|d| unsafe { d.GetAdapter()?.GetDesc() });

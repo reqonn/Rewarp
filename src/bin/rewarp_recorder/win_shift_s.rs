@@ -40,6 +40,10 @@ const NO_KEY: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
 static RUNNING: Mutex<Option<u32>> = Mutex::new(None);
 /// The key that is down and that Windows was not told of, or 0.
 static HELD_BACK: AtomicU32 = AtomicU32::new(0);
+/// When a press of it came last.
+static LAST_PRESS: AtomicU32 = AtomicU32::new(0);
+/// A key that is held repeats faster than this (ms).
+const REPEATS_WITHIN: u32 = 1_200;
 /// Print Screen is one of the hotkeys already.
 static PRINT_IS_USED: AtomicBool = AtomicBool::new(false);
 /// Print Screen alone is for us as well.
@@ -51,6 +55,11 @@ fn look_at_print() {
     let used = PRINT_IS_USED.load(Ordering::Relaxed);
     let on = rewarp::win_ffi::reg_number(HKEY_CURRENT_USER, "Control Panel\\Keyboard", "PrintScreenKeyForSnippingEnabled") != Some(0);
     TAKES_PRINT.store(on && !used, Ordering::Relaxed);
+}
+
+/// Whether Win+Shift+S is ours.
+pub(super) fn is_on() -> bool {
+    RUNNING.lock().is_ok_and(|running| running.is_some())
 }
 
 pub(super) fn set(on: bool, print_is_used: bool) {
@@ -114,6 +123,16 @@ enum Verdict {
     Open,
 }
 
+/// The end of a key can get lost, as when the screen is locked meanwhile. The
+/// next press would count as a repeat and do nothing.
+fn forget_lost_end(key: u32, now: u32, held_back: &AtomicU32, last_press: &AtomicU32) {
+    if held_back.load(Ordering::Relaxed) == key && now.wrapping_sub(last_press.swap(now, Ordering::Relaxed)) > REPEATS_WITHIN {
+        held_back.store(0, Ordering::Relaxed);
+        log::info("hotkeys", "the end of the last screenshot key was missed");
+    }
+    last_press.store(now, Ordering::Relaxed);
+}
+
 /// `held`: the modifiers that are down.
 fn judge(key: u32, down: bool, held: impl FnOnce() -> u32, takes_print: bool, held_back: &AtomicU32) -> Verdict {
     let wanted = match key {
@@ -155,14 +174,18 @@ fn which_are_held(now: u32, seen: u32, bar_is_open: bool) -> u32 {
 unsafe extern "system" fn on_key(code: i32, message: WPARAM, event: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         // SAFETY: with this code `event` points to such a struct.
-        let key = unsafe { (*(event.0 as *const KBDLLHOOKSTRUCT)).vkCode };
+        let KBDLLHOOKSTRUCT { vkCode: key, time, .. } = unsafe { *(event.0 as *const KBDLLHOOKSTRUCT) };
         let down = matches!(message.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+        if down && HELD_BACK.load(Ordering::Relaxed) == key {
+            forget_lost_end(key, time, &HELD_BACK, &LAST_PRESS);
+        }
         note(key, down);
         let held = || which_are_held(hotkeys::held_modifiers(), SEEN.load(Ordering::Relaxed), snip::bar_is_open());
         match judge(key, down, held, TAKES_PRINT.load(Ordering::Relaxed), &HELD_BACK) {
             Verdict::Pass => {}
             Verdict::Swallow => return LRESULT(1),
             Verdict::Open => {
+                LAST_PRESS.store(time, Ordering::Relaxed);
                 // Not here: Windows only waits a moment for the answer, and
                 // then opens its own tool as well.
                 thread::spawn(|| {
@@ -216,6 +239,15 @@ mod tests {
         // Its end got lost.
         assert_eq!(key(b'S', true, 0), Verdict::Pass);
         assert_eq!(key(b'S', false, 0), Verdict::Pass);
+    }
+
+    #[test]
+    fn a_lost_end_does_not_swallow_the_next_press() {
+        let (back, last) = (AtomicU32::new(S), AtomicU32::new(u32::MAX - 100));
+        forget_lost_end(S, 400, &back, &last);
+        assert_eq!(back.load(Ordering::Relaxed), S, "it repeats");
+        forget_lost_end(S, 1_700, &back, &last);
+        assert_eq!(back.load(Ordering::Relaxed), 0);
     }
 
     #[test]

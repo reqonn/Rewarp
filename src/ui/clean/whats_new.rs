@@ -62,7 +62,21 @@ const PAGES: [Page; 2] = [
 ];
 
 /// Newest first. Only what somebody notices.
-const NEWS: [News; 19] = [
+const NEWS: [News; 21] = [
+    News {
+        version: "2.5.3",
+        icon: icons::SCREENSHOTS,
+        title: "Win + Shift + S fixed",
+        text: "The Rewarp screenshot tool opens, also where Windows opened its own.",
+        at: Some(NavTab::Settings),
+    },
+    News {
+        version: "2.5.3",
+        icon: icons::FOLDER,
+        title: "Safer clip saving",
+        text: "If the clips folder is full or blocked, they are saved in another folder.",
+        at: None,
+    },
     News {
         version: "2.5.2",
         icon: icons::SETTINGS,

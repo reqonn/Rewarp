@@ -20,6 +20,8 @@ pub enum Chime {
     Tick,
     MicOn,
     MicOff,
+    /// A clip or screenshot could not be saved.
+    Failed,
 }
 
 const fn note(start: f32, len: f32, freq: f32, gain: f32) -> Note {
@@ -42,13 +44,15 @@ impl Chime {
             // Two quick soft pips, rising; off: falling.
             Self::MicOn => const { &[note(0.0, 0.07, 659.25, 0.4), note(0.065, 0.09, 987.77, 0.4)] },
             Self::MicOff => const { &[note(0.0, 0.07, 987.77, 0.4), note(0.065, 0.09, 659.25, 0.4)] },
+            // Two low notes, falling.
+            Self::Failed => const { &[note(0.0, 0.16, 392.0, 0.55), note(0.12, 0.3, 261.63, 0.6)] },
         }
     }
 
     /// The switch in the settings it belongs to.
     fn switch(self) -> UiSound {
         match self {
-            Self::Clip => UiSound::Clip,
+            Self::Clip | Self::Failed => UiSound::Clip,
             Self::Screenshot => UiSound::Screenshot,
             Self::Bookmark => UiSound::Bookmark,
             Self::RecordStart => UiSound::RecordStart,
@@ -87,7 +91,7 @@ pub fn set_sounds(cfg: &crate::config::AppConfig) {
 
 pub fn play(chime: Chime) {
     if ENABLED.load(Relaxed) && OFF.load(Relaxed) & (1 << chime.switch() as u32) == 0 {
-        let own = OWN.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|o| o.sound == chime.switch()).cloned();
+        let own = OWN.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|o| chime != Chime::Failed && o.sound == chime.switch()).cloned();
         play_at(chime, own.as_ref(), VOLUME.load(Relaxed));
     }
 }
@@ -108,7 +112,7 @@ pub fn preview_sound(sound: UiSound, own: Option<&OwnSound>, volume_pct: u32) {
 }
 
 fn play_at(chime: Chime, own: Option<&OwnSound>, volume_pct: u32) {
-    static MADE: [OnceLock<Vec<[f32; 2]>>; 8] = [const { OnceLock::new() }; 8];
+    static MADE: [OnceLock<Vec<[f32; 2]>>; 9] = [const { OnceLock::new() }; 9];
     if volume_pct > 0 {
         let ours = || {
             MADE[chime as usize].get_or_init(|| match chime {

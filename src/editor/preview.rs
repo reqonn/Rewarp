@@ -483,19 +483,27 @@ impl Shared {
     }
 }
 
-/// Frames closer than a 60th of a second on screen are not shown.
+/// Frames closer together than the screen can show are left out: turning them
+/// into pictures is most of the work.
 fn step(speed: f32) -> f64 {
-    if speed > 1.0 { f64::from(speed) / 60.0 * 0.75 } else { 0.0 }
+    step_on(speed, crate::win_ffi::display_refresh_hz())
+}
+
+fn step_on(speed: f32, hz: u32) -> f64 {
+    // Sped up, a 60th of a second is close enough.
+    let hz = if speed > 1.0 { hz.min(70) } else { hz };
+    f64::from(speed) / (f64::from(hz.max(30)) * 1.15)
 }
 
 /// Reels for the tracks above at `t`: set up a little early and let go when
 /// their part is over.
-fn set_up_above(run: &Run, t: f64, reels: &mut Vec<(u64, Reel)>) {
+/// `kept`: those of the run before, whose files are still open.
+fn set_up_above(run: &Run, t: f64, reels: &mut Vec<(u64, Reel)>, kept: &mut Vec<(u64, Reel)>) {
     let p = &run.project;
     reels.retain(|(id, _)| p.layer(*id).is_some_and(|l| t < l.end()));
     for l in p.layers.iter().filter(|l| !p.media[l.part.media].still && t > l.at - PREPARE && t < l.end()) {
         if reels.iter().all(|r| r.0 != l.part.id) {
-            let reel = Reel::new();
+            let reel = kept.iter().position(|r| r.0 == l.part.id).map_or_else(Reel::new, |i| kept.swap_remove(i).1);
             let from = l.part.source_at((t - l.at).max(0.0));
             reel.start(Path::new(&p.media[l.part.media].path), from, step(l.part.speed), run.size);
             reels.push((l.part.id, reel));
@@ -504,9 +512,9 @@ fn set_up_above(run: &Run, t: f64, reels: &mut Vec<(u64, Reel)>) {
 }
 
 /// Hands out the pictures of the tracks above that are due at `t`.
-fn play_above(s: &Shared, run: &Run, t: f64, reels: &mut Vec<(u64, Reel)>) {
+fn play_above(s: &Shared, run: &Run, t: f64, reels: &mut Vec<(u64, Reel)>, kept: &mut Vec<(u64, Reel)>) {
     let p = &run.project;
-    set_up_above(run, t, reels);
+    set_up_above(run, t, reels, kept);
     for (id, reel) in reels.iter() {
         let Some(l) = p.layer(*id) else { continue };
         if t >= l.at {
@@ -520,6 +528,7 @@ fn play_above(s: &Shared, run: &Run, t: f64, reels: &mut Vec<(u64, Reel)>) {
 fn picture_loop(s: &Shared) {
     let mut slots = [Slot { reel: Reel::new(), part: None }, Slot { reel: Reel::new(), part: None }];
     let mut seen = 0;
+    let mut above: Vec<(u64, Reel)> = Vec::new();
     while let Some(run) = s.next_run(seen) {
         seen = run.no;
         let p = &run.project;
@@ -527,21 +536,23 @@ fn picture_loop(s: &Shared) {
         let mut on = 0;
         let total = p.total();
         let mut shown = false;
-        let mut above: Vec<(u64, Reel)> = Vec::new();
+        let mut kept = std::mem::take(&mut above);
         if !run.go {
             if let Some((i, at)) = p.part_at(run.from).filter(|(i, _)| !p.media[p.parts[*i].media].still) {
                 let part = &p.parts[i];
                 slots[on].reel.start(Path::new(&p.media[part.media].path), part.source_at(run.from - at), step(part.speed), run.size);
                 slots[on].part = Some(part.id);
             }
-            set_up_above(&run, run.from, &mut above);
+            set_up_above(&run, run.from, &mut above, &mut kept);
             if !s.goes(seen) {
                 continue;
             }
         }
         while let Some(now) = s.still(seen) {
             let t = s.clock(&now);
-            play_above(s, &run, t, &mut above);
+            play_above(s, &run, t, &mut above, &mut kept);
+            // What this run does not need by now can go.
+            kept.clear();
             // Nothing, or a picture that just stays, on the main track.
             let Some((i, at)) = p.part_at(t).filter(|(i, _)| !p.media[p.parts[*i].media].still) else {
                 shown = true;

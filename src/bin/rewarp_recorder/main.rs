@@ -25,6 +25,7 @@ mod testing;
 mod tray;
 mod upkeep;
 mod win_shift_s;
+mod windows_tool;
 mod window;
 
 // Many modules begin with `use super::*`, so what they share is imported here.
@@ -97,6 +98,9 @@ fn main() {
     let scripted = rewarp::scripted::alone();
     let restarted = crash::was_restarted();
     let elevated = rewarp::win_ffi::is_elevated();
+    if elevated && !scripted {
+        rewarp::library::rights::let_user_change(Path::new(&AppConfig::load_from_dir(&AppConfig::app_data_dir()).library.folder));
+    }
     if !scripted && (rewarp::old_name::hand_over(elevated) || elevated && goes_on_as_user()) {
         return;
     }

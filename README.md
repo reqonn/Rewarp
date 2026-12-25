@@ -59,8 +59,7 @@ and run it. You need Windows 11 and a graphics card from NVIDIA, AMD or Intel.
 
 > [!NOTE]
 > Rewarp is not signed yet, so Windows may show a warning: choose **More info**,
-> then **Run anyway**. It also asks for permission once, so that your hotkeys
-> work in every game. Every [release](https://github.com/reqonn/Rewarp/releases/latest)
+> then **Run anyway**. Every [release](https://github.com/reqonn/Rewarp/releases/latest)
 > has a VirusTotal scan you can check.
 
 ## Keys

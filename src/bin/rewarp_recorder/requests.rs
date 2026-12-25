@@ -110,16 +110,20 @@ fn answer(request: Request, core: &Core, stop: &AtomicBool) -> Answer {
             plain(&mut hold(core))
         }
         Request::Clip { id, change: ClipChange::Folder(collection) } => {
-            change_clip(core, id, |c| {
-                let (root, layout) = (&c.config.library.folder, c.config.library.layout());
-                c.library.move_clip(id, collection.as_deref(), Path::new(root), layout)
-            })?;
+            let (root, layout) = {
+                let c = hold(core);
+                (PathBuf::from(&c.config.library.folder), c.config.library.layout())
+            };
+            // A drive that sleeps takes seconds.
+            let moved = with_library(core, |library| library.move_clip(id, collection.as_deref(), &root, layout));
+            change_clip(core, id, |_| moved)?;
             plain(&mut hold(core))
         }
         Request::Clip { id, change: ClipChange::Title(title) } => {
+            let real_files = hold(core).config.library.real_files;
+            let renamed = with_library(core, |library| library.rename_clip(id, title.trim(), real_files));
             change_clip(core, id, |c| {
-                let clip = c.library.rename_clip(id, title.trim(), c.config.library.real_files)?;
-                c.push_event(format!("Renamed clip to {}", clip.title));
+                c.push_event(format!("Renamed clip to {}", renamed?.title));
                 Ok(())
             })?;
             say(&mut hold(core), "Clip renamed")

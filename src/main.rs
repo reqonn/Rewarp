@@ -32,6 +32,21 @@ fn main() {
     };
     rewarp::log::install_panic_hook("ui");
     rewarp::log::starting();
+    if !scripted && win_ffi::is_elevated() {
+        // A recorder that runs already has fewer rights and could not do it.
+        std::thread::spawn(|| {
+            use rewarp::config::AppConfig;
+            let folder = AppConfig::load_from_dir(&AppConfig::app_data_dir()).library.folder;
+            rewarp::library::rights::let_user_change(std::path::Path::new(&folder));
+        });
+    }
+    std::thread::spawn(|| {
+        let mut health = rewarp::health::Health::default();
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            health.look(String::new);
+        }
+    });
     app::run(role, scripted, setup_step(&args));
 }
 

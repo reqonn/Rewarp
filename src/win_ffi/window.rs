@@ -22,7 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     InternalGetWindowText, IsIconic, IsWindowVisible, IsZoomed, SetForegroundWindow,
     SetWindowLongW, SetWindowPlacement, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, GW_OWNER,
     HWND_NOTOPMOST, HWND_TOP, SET_WINDOW_POS_FLAGS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOOWNERZORDER, SWP_NOZORDER, SWP_SHOWWINDOW, SW_MAXIMIZE, SW_RESTORE, WINDOWPLACEMENT,
+    SWP_NOOWNERZORDER, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_RESTORE, WINDOWPLACEMENT,
     WS_EX_TOOLWINDOW, WS_MAXIMIZE,
 };
 
@@ -174,6 +174,14 @@ pub fn bring_own_window_to_front() {
     if let Some(hwnd) = find_own_main_hwnd() {
         // SAFETY: Windows checks the handle and may refuse, which is fine.
         let _ = unsafe { SetForegroundWindow(hwnd) };
+    }
+}
+
+/// Takes our window off the screen at once, while the last work is still done.
+pub fn hide_own_window() {
+    if let Some(hwnd) = find_own_main_hwnd() {
+        // SAFETY: Windows checks the handle.
+        let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
     }
 }
 

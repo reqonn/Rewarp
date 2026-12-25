@@ -7,6 +7,7 @@ mod files;
 mod import;
 mod marks;
 mod names;
+pub mod rights;
 mod sync;
 #[cfg(test)]
 mod tests;

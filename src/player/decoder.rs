@@ -3,10 +3,11 @@
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use egui::{Color32, ColorImage};
 
@@ -16,6 +17,12 @@ use super::frame_pool::FrameBufferPool;
 const FALLBACK_SECS: f32 = 30.0;
 const START_RATE: f32 = 1.0;
 const START_GAIN: f32 = 0.85;
+
+/// Players that are ending and still hold graphics memory.
+static ENDING: AtomicUsize = AtomicUsize::new(0);
+/// More than this, and a new one waits: going through clips quickly must not
+/// pile them up.
+const MOST_ENDING: usize = 1;
 
 pub(super) enum PlayerCmd {
     SetPlaying(bool),
@@ -131,6 +138,16 @@ impl VideoDecoder {
         Ok(Self { link, cmds, playing: AtomicBool::new(true), thread: Some(thread) })
     }
 
+    /// Ends it without waiting.
+    pub fn end(self) {
+        self.link.cancel.store(true, Ordering::Release);
+        ENDING.fetch_add(1, Ordering::AcqRel);
+        std::thread::spawn(move || {
+            drop(self);
+            ENDING.fetch_sub(1, Ordering::AcqRel);
+        });
+    }
+
     /// A worker that has already ended needs no more commands.
     fn send(&self, cmd: PlayerCmd) {
         let _ = self.cmds.send(cmd);
@@ -231,6 +248,19 @@ impl Drop for VideoDecoder {
     }
 }
 
+/// Waits until those that end have given their memory back. False when this
+/// one is no longer wanted either.
+pub(super) fn wait_for_room(cancel: &AtomicBool) -> bool {
+    let give_up = Instant::now() + Duration::from_secs(2);
+    while ENDING.load(Ordering::Acquire) > MOST_ENDING && Instant::now() < give_up {
+        if cancel.load(Ordering::Acquire) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(8));
+    }
+    !cancel.load(Ordering::Acquire)
+}
+
 fn usable_length(secs: f32) -> f32 {
     if secs.is_finite() && secs > 0.0 {
         secs
@@ -283,6 +313,15 @@ mod tests {
         assert_eq!(usable_length(-4.0), 30.0);
         assert_eq!(usable_length(f32::NAN), 30.0);
         assert_eq!(usable_length(12.5), 12.5);
+    }
+
+    #[test]
+    fn one_that_is_no_longer_wanted_is_not_opened() {
+        assert!(wait_for_room(&AtomicBool::new(false)));
+        assert!(!wait_for_room(&AtomicBool::new(true)));
+        let (decoder, sent) = recorded();
+        decoder.end();
+        assert!(matches!(sent.recv(), Ok(PlayerCmd::Stop)));
     }
 
     #[test]

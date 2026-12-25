@@ -26,6 +26,7 @@ pub(crate) enum Kind {
 }
 
 /// What all parts of one clip or recording have in common.
+#[derive(Clone)]
 pub(crate) struct ClipJob {
     pub(crate) game: String,
     /// `None`: one is made up for each file.

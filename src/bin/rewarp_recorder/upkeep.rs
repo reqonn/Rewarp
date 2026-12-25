@@ -44,6 +44,7 @@ pub(super) fn run_upkeep(core: &Arc<Mutex<DaemonCore>>, stop: &AtomicBool) {
     let (mut missing, mut disk_use, mut tags) =
         (Every::new(LOOK_FOR_MISSING), Every::new(COUNT_DISK_USE), Every::new(CHECK_TAGS));
     let mut to_check: Vec<i64> = Vec::new();
+    let mut health = rewarp::health::Health::default();
     while !stop.load(Ordering::Acquire) {
         if let (Ok(lib), Ok(cfg)) = (ClipLibrary::open_own(), core.lock().map(|g| g.config.clone())) {
             let root = PathBuf::from(&cfg.library.folder);
@@ -64,6 +65,11 @@ pub(super) fn run_upkeep(core: &Arc<Mutex<DaemonCore>>, stop: &AtomicBool) {
             }
             empty_trash(core, &lib, &cfg);
         }
+        health.look(|| {
+            let kept = core.lock().ok().map(|g| g.packet_sink.clone());
+            let kept = kept.and_then(|sink| sink.lock().ok().map(|s| s.ring_buffer.memory_bytes() >> 20)).unwrap_or(0);
+            format!("; {kept} MB of it are the replay")
+        });
         if !taken_hotkeys().is_empty() {
             post_to_tray(WM_RETRY_HOTKEYS);
         }

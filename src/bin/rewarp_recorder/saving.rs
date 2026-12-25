@@ -3,7 +3,7 @@
 mod names;
 mod write;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -93,7 +93,7 @@ pub(super) fn trigger_save_clip(core: &Core) -> Result<String, String> {
             hold(core).push_event(format!("Capturing {extra_secs}s post-clip..."));
             wait_for_more(core, Duration::from_secs(extra_secs.into()));
         }
-        save_wanted(core, wanted, None)
+        save_wanted(core, wanted, None).inspect_err(|_| play(Chime::Failed))
     });
     Ok(if extra_secs > 0 {
         format!("Saving clip in {extra_secs}s...")
@@ -175,6 +175,35 @@ fn collect_footage(sink: &Arc<Mutex<PacketSink>>, window_secs: u32, wait: Durati
     }
 }
 
+/// Folders for what the clips folder does not take, best first.
+pub(super) fn other_folders(root: &Path) -> Vec<PathBuf> {
+    // Tests stay out of the user's folders.
+    let all = if cfg!(test) {
+        vec![root.with_extension("other")]
+    } else {
+        vec![PathBuf::from(AppConfig::default().library.folder), AppConfig::app_data_dir().join("Clips")]
+    };
+    all.into_iter().filter(|folder| folder != root).collect()
+}
+
+/// The moment is gone for good if it is not written now, so a clips folder that
+/// is full, gone or not ours to write in must not be the end of it.
+fn write_somewhere(core: &Core, job: &ClipJob, part: &FootagePart, created: i64) -> Result<Written, String> {
+    let error = match write_part(core, job, part, created) {
+        Ok(clip) => return Ok(clip),
+        Err(e) => e,
+    };
+    log::warn("save", &format!("the clips folder does not take the clip: {error}"));
+    for folder in other_folders(&job.root) {
+        let there = ClipJob { root: folder.clone(), ..job.clone() };
+        if let Ok(clip) = write_part(core, &there, part, created) {
+            hold(core).push_event(format!("The clips folder could not be used. The clip is in {}", folder.display()));
+            return Ok(clip);
+        }
+    }
+    Err(error)
+}
+
 /// Writes each part as a file. One that fails does not stop the others.
 fn write_clip(core: &Core, job: &ClipJob, parts: &[FootagePart], now: i64) {
     let newest_end = parts.iter().map(|part| part.end_100ns).max().unwrap_or(0);
@@ -182,7 +211,7 @@ fn write_clip(core: &Core, job: &ClipJob, parts: &[FootagePart], now: i64) {
     let mut written = 0;
     for part in parts {
         let created = now - (newest_end - part.end_100ns) / TICKS_PER_SEC;
-        match write_part(core, job, part, created) {
+        match write_somewhere(core, job, part, created) {
             Ok(clip) => {
                 written += 1;
                 newest_clip = clip.id.or(newest_clip);
@@ -190,7 +219,10 @@ fn write_clip(core: &Core, job: &ClipJob, parts: &[FootagePart], now: i64) {
                     hold(core).push_event(format!("Saved clip: {}", clip.title));
                 }
             }
-            Err(e) => hold(core).push_event(format!("Clip save failed: {e}")),
+            Err(e) => {
+                play(Chime::Failed);
+                hold(core).push_event(format!("Clip save failed: {e}"));
+            }
         }
     }
     if written > 1 {
@@ -479,10 +511,28 @@ mod tests {
     }
 
     #[test]
+    fn a_clip_goes_elsewhere_when_the_folder_does_not_take_it() {
+        let core = TestCore::new();
+        core.hold().track_game(&game(1, "Quake"));
+        std::fs::write(core.clips_folder(), "a file is in the way").unwrap();
+        core.fill_buffer(2);
+        save_clip_named(&core.arc(), None).unwrap();
+        core.wait_for_saves();
+        let clips = core.hold().snapshot().library.clips;
+        assert_eq!(clips.len(), 1);
+        assert!(Path::new(&clips[0].file).starts_with(&other_folders(&core.clips_folder())[0]));
+        assert!(Path::new(&clips[0].file).exists());
+        assert!(core.events().iter().any(|e| e.starts_with("The clips folder could not be used")));
+    }
+
+    #[test]
     fn a_failed_write_is_told() {
         let core = TestCore::new();
         core.hold().track_game(&game(1, "Quake"));
         std::fs::create_dir_all(core.clips_folder()).unwrap();
+        for folder in other_folders(&core.clips_folder()) {
+            std::fs::write(folder, "a file is in the way").unwrap();
+        }
         std::fs::write(core.clips_folder().join("Quake"), "a file is in the way").unwrap();
         core.fill_buffer(2);
         save_clip_named(&core.arc(), None).unwrap();
