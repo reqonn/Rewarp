@@ -38,10 +38,10 @@ pub(super) fn replace(on: bool) {
     }
     if on {
         if let Ok(me) = std::env::current_exe() {
-            rewarp::screenshot_app::offer(&me);
+            rewarp::screenshot::app::offer(&me);
         }
-    } else if !rewarp::screenshot_app::is_chosen() {
-        rewarp::screenshot_app::withdraw();
+    } else if !rewarp::screenshot::app::is_chosen() {
+        rewarp::screenshot::app::withdraw();
     }
 }
 

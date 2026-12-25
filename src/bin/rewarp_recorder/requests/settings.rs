@@ -86,7 +86,7 @@ pub(super) fn update(core: &Core, mut new: AppConfig) -> Answer {
         sink.ring_buffer.set_budget(live.total_replay_window_secs(), replay_budget(&live, g.capture_dims));
         sink.sync_stats();
     }
-    rewarp::mic_fx::set_mic_on(new.sound.mic.on);
+    rewarp::audio::mic_fx::set_mic_on(new.sound.mic.on);
     rewarp::audio::set_sounds(&new);
     let old = std::mem::replace(&mut g.config, new.clone());
     // Before the slow work below: by its end a hotkey may have changed them.

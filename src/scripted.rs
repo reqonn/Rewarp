@@ -1,4 +1,4 @@
-//! Made-up input for scripted checks of a window, see `src/dev.rs` for the
+//! Made-up input for scripted checks of a window, see `src/bin/rewarp/dev.rs` for the
 //! switches and `tools/shot.ps1` for how they are used.
 
 /// A switch; only in debug builds or with `REWARP_DEV` set.

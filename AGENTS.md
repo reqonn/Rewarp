@@ -44,8 +44,8 @@ and a whole-file format buries the real change. Format only what you touch.
 4. **Every confirmation is a `ConfirmDialog`.** Title is a question, buttons
    name the action, destructive actions use `.destructive()`. Any other dialog
    window uses `ui_kit::modal` (dimmed backdrop, Esc and outside-click close,
-   one card style); numeric −/+ pills use `clean::widgets::stepper`.
-5. **One look everywhere.** Menus use `clean::widgets::popup_menu` /
+   one card style); numeric −/+ pills use `pages::widgets::stepper`.
+5. **One look everywhere.** Menus use `pages::widgets::popup_menu` /
    `menu_item` / `submenu`; pop-outs use `widgets::popout`; dropdowns use
    `widgets::dropdown`; every "x" is `ui_kit::close_button`. Hover must be visibly lighter (`color::HOVER` or
    `MENU_HOVER` on dark fills). No white outlines; tone-on-tone panels.
@@ -63,16 +63,20 @@ and a whole-file format buries the real change. Format only what you touch.
 8. **Nothing jumps.** Text keeps its position across states (no padding that
    only appears on hover); animations are short (≤ 0.16 s) and never block. A
    window placed by its own size (centred, growing upwards) calls
-   `ui_kit::settle`; scrolling pages use `clean::widgets::page_scroll`.
+   `ui_kit::settle`; scrolling pages use `pages::widgets::page_scroll`.
 9. **Don't ask what nobody needs to decide.** No formats, codecs or quality
    choices when saving; pick the best and do it. Descriptions in the settings
    are one short sentence.
 
 ## Code layout rules
 
-- New files stay under about 800 lines. `src/ui.rs` is being split up; when
-  you work on a screen, move it into its own module under `src/ui/` rather than
-  growing `ui.rs`.
+- New files stay under about 800 lines. A new screen gets its own
+  module under `src/bin/rewarp/ui/`.
+- `src/` itself is the library that all programs share; what only one program
+  needs goes into its folder in `src/bin/`.
+- Look at "Shared helpers" in `docs/ARCHITECTURE.md` before writing a helper.
+  The second place that needs the same code moves it there.
+- Every file starts with a `//!` line that says what it is for.
 - Shared logic goes in the lib crate (`src/lib.rs` modules) so the app, the
   daemon and the installer can all use it.
 - The UI process never blocks on disk, network or the daemon. Slow work runs
@@ -90,7 +94,7 @@ Rewarp runs next to games, so the UI must be cheap.
 - Keep IPC messages small: send changes, not the whole state, when possible.
   Snapshot polls use `GetSnapshotSince(clips_rev)`, which leaves the clip
   lists out when unchanged.
-- Audio: everything audible goes through `audio_out` (one steady stream).
+- Audio: everything audible goes through `audio::out` (one steady stream).
   Volume and mute are a live gain there, skips use `flush`; never open a
   second output or reset the device. Track mixing ramps its gains and goes
   through `soft_limit`, never a hard clamp.

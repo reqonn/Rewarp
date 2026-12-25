@@ -71,7 +71,7 @@ pub(super) unsafe fn register_all_hotkeys(hwnd: HWND, cfg: &AppConfig) {
     PTT_VK.store(talk.map_or(0, |(_, vk)| vk), Ordering::Relaxed);
     PTT_MODS.store(talk.map_or(0, |(mods, _)| mods), Ordering::Relaxed);
     // Without a key the microphone stays open rather than silent for good.
-    rewarp::mic_fx::set_gate_open(talk.is_none());
+    rewarp::audio::mic_fx::set_gate_open(talk.is_none());
 
     let mut in_use = Vec::new();
     let mut taken = Vec::new();
@@ -126,7 +126,7 @@ fn push_to_talk_pressed(vk: u16) {
     if modifiers(key_is_down) & wanted != wanted || WATCHING.swap(true, Ordering::AcqRel) {
         return;
     }
-    rewarp::mic_fx::set_gate_open(true);
+    rewarp::audio::mic_fx::set_gate_open(true);
     thread::spawn(move || {
         let mut up_for = 0;
         while up_for < 5 {
@@ -134,7 +134,7 @@ fn push_to_talk_pressed(vk: u16) {
             up_for = if key_is_down(vk) { 0 } else { up_for + 1 };
         }
         // Push to talk may have been switched off meanwhile: then stay open.
-        rewarp::mic_fx::set_gate_open(PTT_VK.load(Ordering::Relaxed) == 0);
+        rewarp::audio::mic_fx::set_gate_open(PTT_VK.load(Ordering::Relaxed) == 0);
         WATCHING.store(false, Ordering::Release);
     });
 }

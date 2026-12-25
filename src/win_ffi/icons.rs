@@ -4,7 +4,7 @@ use super::find_own_main_hwnd;
 use std::ffi::c_void;
 use windows::Win32::Foundation::{HWND, LPARAM, TRUE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    CreateBitmap, CreateDIBSection, DeleteObject, 
     DIB_RGB_COLORS, HBITMAP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -57,19 +57,7 @@ fn byte_count(width: u32, height: u32) -> Option<usize> {
 
 /// `pixels` must hold exactly `w * h` pixels.
 fn color_bitmap(pixels: &[u8], w: i32, h: i32) -> Option<Bitmap> {
-    let info = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: w,
-            // Negative: the first row is the top one.
-            biHeight: -h,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
+    let info = crate::canvas::top_down(w, h);
     let mut bits: *mut c_void = std::ptr::null_mut();
     // SAFETY: `info` and `bits` outlive the call. No device is needed because
     // the format has no palette.

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use rewarp::auto_clip::words::{WordWatch, PARTS, WHOLE};
 use rewarp::auto_clip::Highlight;
 use rewarp::log;
-use rewarp::screen_text::{Grey, TextReader};
+use rewarp::read_text::built_in::{Grey, TextReader};
 use rewarp::screenshot::{FrameSender, RawFrame};
 
 use super::core::hold;

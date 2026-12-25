@@ -7,7 +7,7 @@
 #   powershell -ExecutionPolicy Bypass -File tools/shot.ps1 -Out s.png -Tab settings -Settings storage
 #   powershell -ExecutionPolicy Bypass -File tools/shot.ps1 -Out c.png -Clip 0
 #
-# See src/dev.rs for what each option does.
+# See src/bin/rewarp/dev.rs for what each option does.
 param(
     [Parameter(Mandatory = $true)][string]$Out,
     [string]$Tab = "",

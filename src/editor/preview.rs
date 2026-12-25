@@ -16,7 +16,7 @@ use egui::ColorImage;
 use super::look;
 use super::mix::Mixer;
 use super::model::{Layer, Look, Project};
-use crate::audio_out::PcmOut;
+use crate::audio::out::PcmOut;
 use crate::player::{Reel, Scrubber};
 use crate::video_out::MediaFoundation;
 

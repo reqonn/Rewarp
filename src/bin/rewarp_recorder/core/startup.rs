@@ -8,7 +8,7 @@ use rewarp::capture::detect_hardware;
 use rewarp::config::AppConfig;
 use rewarp::library::ClipLibrary;
 use rewarp::win_ffi::is_start_with_windows_enabled;
-use rewarp::{log, mic_fx, report};
+use rewarp::{log, audio::mic_fx, report};
 
 use super::{DaemonCore, DESKTOP};
 use crate::hardware::{describe, sanitize_config_for_hardware, use_measurement};

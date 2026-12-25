@@ -6,8 +6,8 @@ use std::path::Path;
 
 use image::RgbaImage;
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC,
+    CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, 
+    DIB_RGB_COLORS, HBITMAP, HDC,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, GetIconInfo, PrivateExtractIconsW, HICON, ICONINFO,
@@ -97,19 +97,7 @@ impl Bitmap {
         if got == 0 || !fits {
             return None;
         }
-        let mut info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width,
-                // Negative: the first row is the top one.
-                biHeight: -height,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
+        let mut info = crate::canvas::top_down(width, height);
         let mut pixels = vec![[0u8; 4]; (width * height) as usize];
         let screen = Screen::new()?;
         // SAFETY: the buffer has four bytes for each pixel, as `info` says.

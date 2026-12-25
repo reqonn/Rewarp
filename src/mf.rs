@@ -7,6 +7,8 @@ use windows::core::{GUID, PCWSTR, PROPVARIANT, PWSTR};
 use windows::Win32::Media::MediaFoundation::{
     IMFActivate, IMFAttributes, IMFMediaType, IMFSourceReader, MFCreateSourceReaderFromURL, MFShutdown, MFStartup, MFTEnumEx, MFVideoArea, MFT_ENUM_FLAG,
     MFT_ENUM_FLAG_SORTANDFILTER, MFT_REGISTER_TYPE_INFO,
+    MFAudioFormat_PCM, MFCreateMediaType, MFMediaType_Audio, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE,
+    MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
     MFSTARTUP_NOSOCKET, MF_MT_GEOMETRIC_APERTURE, MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_MPEG_SEQUENCE_HEADER, MF_VERSION,
 };
 use windows::Win32::System::Com::{
@@ -145,4 +147,22 @@ pub fn visible(t: &IMFMediaType) -> Option<(u32, u32, u32, u32)> {
         let (w, h) = (a.Area.cx, a.Area.cy);
         (w > 0 && h > 0).then(|| (a.OffsetX.value.max(0) as u32, a.OffsetY.value.max(0) as u32, w as u32, h as u32))
     })
+}
+
+/// 48 kHz, stereo, 16 bit: what goes into the AAC encoder and comes out of it.
+///
+/// # Safety
+/// Media Foundation must be running.
+pub unsafe fn sound_type(kind: &GUID, bytes_per_sec: u32) -> windows::core::Result<IMFMediaType> {
+    let t = MFCreateMediaType()?;
+    t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+    t.SetGUID(&MF_MT_SUBTYPE, kind)?;
+    t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+    t.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, 48_000)?;
+    t.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+    t.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, bytes_per_sec)?;
+    if *kind == MFAudioFormat_PCM {
+        t.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
+    }
+    Ok(t)
 }

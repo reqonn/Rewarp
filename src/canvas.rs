@@ -9,6 +9,22 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::core::{w, PCWSTR};
 
+/// 32 bit for each pixel, the top row first.
+pub fn top_down(width: i32, height: i32) -> BITMAPINFO {
+    BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            biHeight: -height, // negative: top row first
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
 /// The screen's drawing context, given back when dropped.
 pub struct ScreenDc(pub HDC);
 
@@ -52,18 +68,7 @@ impl Canvas {
             return Err(FAILED.into());
         }
         let screen = ScreenDc::get()?;
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width,
-                biHeight: -height, // negative: top row first
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
+        let info = top_down(width, height);
         // SAFETY: the screen context is valid. `canvas` owns what was made so
         // far, so an early return frees it.
         unsafe {

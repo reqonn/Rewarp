@@ -1,5 +1,6 @@
 //! Copying a screen, and scaling pictures on the graphics card.
 
+use crate::gpu::texture_desc;
 use super::*;
 use windows::core::{Error, Result, HRESULT};
 use windows::Win32::Foundation::{BOOL, E_INVALIDARG, E_NOTIMPL};
@@ -125,16 +126,8 @@ pub(super) fn desc_of(tex: &ID3D11Texture2D) -> D3D11_TEXTURE2D_DESC {
 /// A plain picture on the card that shaders can read and draw into.
 pub(super) fn picture_desc(size: (u32, u32), format: DXGI_FORMAT) -> D3D11_TEXTURE2D_DESC {
     D3D11_TEXTURE2D_DESC {
-        Width: size.0,
-        Height: size.1,
-        MipLevels: 1,
-        ArraySize: 1,
-        Format: format,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-        Usage: D3D11_USAGE_DEFAULT,
         BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
-        CPUAccessFlags: 0,
-        MiscFlags: 0,
+        ..texture_desc(size, format)
     }
 }
 

@@ -91,8 +91,8 @@ const SAVES_END_WITHIN: Duration = Duration::from_secs(120);
 fn main() {
     rewarp::win_ffi::harden_dll_search_order();
     rewarp::win_ffi::enable_per_monitor_dpi_awareness();
-    if rewarp::screenshot_app::is_asked(std::env::args().skip(1)) {
-        return rewarp::screenshot_app::pass_on(std::env::args().skip(1));
+    if rewarp::screenshot::app::is_asked(std::env::args().skip(1)) {
+        return rewarp::screenshot::app::pass_on(std::env::args().skip(1));
     }
 
     // A scripted run stays beside the installed recorder and changes nothing

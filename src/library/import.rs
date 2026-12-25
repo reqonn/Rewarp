@@ -77,7 +77,7 @@ fn guess_game(file: &Path, source: &Path) -> String {
     game_of_folders(file, source)
         .or_else(|| {
             let stem = file.file_stem()?.to_string_lossy();
-            crate::known_games::by_file_name(&stem).map(str::to_string)
+            crate::game_detector::known::by_file_name(&stem).map(str::to_string)
         })
         .unwrap_or_else(|| "Imported".to_string())
 }

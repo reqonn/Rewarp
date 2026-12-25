@@ -11,7 +11,7 @@ path = "src/lib.rs"
 
 [[bin]]
 name = "rewarp"
-path = "src/main.rs"
+path = "src/bin/rewarp/main.rs"
 
 [[bin]]
 name = "rewarp-recorder"

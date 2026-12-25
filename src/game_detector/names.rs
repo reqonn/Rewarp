@@ -1,7 +1,7 @@
 //! The rules that tell a game from other windows, by title, class and program
 //! name. Nothing here asks Windows, so all of it can be tested.
 
-use crate::known_games;
+use crate::game_detector::known;
 
 const MAX_NAME_CHARS: usize = 36;
 
@@ -100,7 +100,7 @@ pub(super) fn judge_look(
     if (kind == Some(Kind::App) && lower != "roblox") || is_app_title(&lower) {
         return Verdict::No;
     }
-    let display_name = match known_games::by_title(title) {
+    let display_name = match known::by_title(title) {
         Some(name) => name.to_owned(),
         None if fullscreen || kind == Some(Kind::Engine) => shortened(title),
         None => return Verdict::No,

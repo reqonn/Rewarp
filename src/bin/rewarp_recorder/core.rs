@@ -21,7 +21,7 @@ use rewarp::library::{ClipLibrary, ClipRecord};
 use rewarp::recorder::RecordingSpooler;
 use rewarp::ring_buffer::{CompressedRingBuffer, StreamFormat};
 use rewarp::win_ffi::{qpc_now_100ns, unix_now_secs};
-use rewarp::{log, mic_fx};
+use rewarp::{log, audio::mic_fx};
 
 use super::hardware::{effective_config, replay_budget};
 use super::lifecycle::Background;

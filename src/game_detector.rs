@@ -1,6 +1,7 @@
 //! Finds out which window is a game: the one in front, or all that are open.
 
 mod apps;
+pub mod known;
 mod names;
 mod processes;
 

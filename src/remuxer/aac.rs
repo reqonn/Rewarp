@@ -1,8 +1,8 @@
 //! Encodes sound to AAC with Windows' own encoder. Knows nothing of files.
 
+use crate::mf;
 use std::mem::ManuallyDrop;
 
-use windows::core::GUID;
 use windows::Win32::Media::MediaFoundation::*;
 
 use crate::mf::{transforms, MediaFoundation};
@@ -46,8 +46,8 @@ impl AacEncoder {
         // SAFETY: COM calls with checked results.
         unsafe {
             let mft = find_encoder()?;
-            mft.SetInputType(0, &sound_type(&MFAudioFormat_PCM, 48_000 * 4).ok()?, 0).ok()?;
-            let aac = sound_type(&MFAudioFormat_AAC, bytes_per_sec).ok()?;
+            mft.SetInputType(0, &mf::sound_type(&MFAudioFormat_PCM, 48_000 * 4).ok()?, 0).ok()?;
+            let aac = mf::sound_type(&MFAudioFormat_AAC, bytes_per_sec).ok()?;
             aac.SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0).ok()?;
             mft.SetOutputType(0, &aac, 0).ok()?;
             let config = decoder_setup(&mft).unwrap_or_else(|| vec![0x11, 0x90]);
@@ -111,18 +111,6 @@ unsafe fn find_encoder() -> Option<IMFTransform> {
     let aac = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Audio, guidSubtype: MFAudioFormat_AAC };
     let found = transforms(MFT_CATEGORY_AUDIO_ENCODER, MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_LOCALMFT, None, Some(aac));
     found.iter().find_map(|a| a.ActivateObject().ok())
-}
-
-/// 48 kHz, stereo, 16 bit.
-unsafe fn sound_type(kind: &GUID, bytes_per_sec: u32) -> windows::core::Result<IMFMediaType> {
-    let t = MFCreateMediaType()?;
-    t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-    t.SetGUID(&MF_MT_SUBTYPE, kind)?;
-    t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
-    t.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, 48_000)?;
-    t.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
-    t.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, bytes_per_sec)?;
-    Ok(t)
 }
 
 /// What a decoder has to know; Windows puts 12 bytes of its own in front.

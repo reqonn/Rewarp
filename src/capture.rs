@@ -65,7 +65,7 @@ use shared::*;
 
 use crate::enhance::GpuEffect;
 use crate::game_detector::{is_window_alive, monitor_for_hwnd, monitor_size_of};
-use crate::screen_text::Area;
+use crate::read_text::built_in::Area;
 use crate::screenshot::{begin_readback, FrameSender, GpuReadback, ReadbackPoll};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16G16B16A16_FLOAT;
 
