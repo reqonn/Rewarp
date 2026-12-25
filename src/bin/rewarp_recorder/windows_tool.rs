@@ -1,5 +1,5 @@
 //! Windows' own screenshot tool, where ours was wanted. Until the user has
-//! chosen Rewarp as the app for screenshots (`screenshot_app`), Win+Shift+S and
+//! chosen Rewarp as the app for screenshots (`screenshot::app`), Win+Shift+S and
 //! Print Screen open the tool of Windows. This sees that, closes it and opens
 //! our bar.
 
