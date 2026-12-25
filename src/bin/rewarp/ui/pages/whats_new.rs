@@ -74,14 +74,14 @@ const NEWS: [News; 22] = [
         version: "2.5.3",
         icon: icons::SCREENSHOTS,
         title: "Win + Shift + S fixed",
-        text: "The Rewarp screenshot tool opens, also where Windows opened its own.",
+        text: "It always opens Rewarp now, not the Windows snipping tool.",
         at: Some(NavTab::Settings),
     },
     News {
         version: "2.5.3",
         icon: icons::FOLDER,
-        title: "Safer clip saving",
-        text: "If the clips folder is full or blocked, they are saved in another folder.",
+        title: "No more lost clips",
+        text: "If a clip can't be saved in your clips folder, it goes to your Videos folder.",
         at: None,
     },
     News {
