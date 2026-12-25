@@ -36,12 +36,11 @@ pub(super) fn replace(on: bool) {
     if rewarp::scripted::alone() || cfg!(test) {
         return;
     }
+    let Ok(me) = std::env::current_exe() else { return };
     if on {
-        if let Ok(me) = std::env::current_exe() {
-            rewarp::screenshot::app::offer(&me);
-        }
+        rewarp::screenshot::app::offer(&me);
     } else if !rewarp::screenshot::app::is_chosen() {
-        rewarp::screenshot::app::withdraw();
+        rewarp::screenshot::app::withdraw(&me);
     }
 }
 

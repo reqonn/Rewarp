@@ -23,14 +23,25 @@ const APP: &str = r"Software\Rewarp";
 const APPS: &str = r"Software\RegisteredApplications";
 const CHOICE: &str = "ms-settings:defaultapps?registeredAppUser=Rewarp";
 
+fn command(recorder: &Path) -> String {
+    format!("\"{}\" \"%1\"", recorder.display())
+}
+
+/// Whether Windows would start this very recorder, and not that of another
+/// Rewarp on the PC, as a portable one.
+fn is_offered(recorder: &Path) -> bool {
+    let now = reg_string(HKEY_CURRENT_USER, &format!(r"Software\Classes\{ID}\shell\open\command"), "");
+    now.is_some_and(|now| now.eq_ignore_ascii_case(&command(recorder)))
+}
+
 /// Offers Rewarp to Windows. `recorder` is the program it is to start.
 pub fn offer(recorder: &Path) {
-    let command = format!("\"{}\" \"%1\"", recorder.display());
-    let class = format!(r"Software\Classes\{ID}");
-    let open = format!(r"{class}\shell\open\command");
-    if reg_string(HKEY_CURRENT_USER, &open, "").as_deref() == Some(&command) && reg_string(HKEY_CURRENT_USER, APPS, "Rewarp").is_some() {
+    if is_offered(recorder) && reg_string(HKEY_CURRENT_USER, APPS, "Rewarp").is_some() {
         return;
     }
+    let command = command(recorder);
+    let class = format!(r"Software\Classes\{ID}");
+    let open = format!(r"{class}\shell\open\command");
     let icon = format!("{},0", recorder.with_file_name("rewarp.exe").display());
     let about = format!(r"{APP}\Capabilities");
     let all = [
@@ -53,8 +64,8 @@ pub fn offer(recorder: &Path) {
 }
 
 /// Nothing of it stays. Windows goes back to its own tool.
-pub fn withdraw() {
-    if reg_string(HKEY_CURRENT_USER, APPS, "Rewarp").is_none() {
+pub fn withdraw(recorder: &Path) {
+    if !is_offered(recorder) {
         return;
     }
     reg_delete_value(HKEY_CURRENT_USER, APPS, "Rewarp");
@@ -136,5 +147,21 @@ mod tests {
     fn windows_names_an_app() {
         assert_ne!(current(ASSOCSTR_PROGID).as_deref(), Some(""));
         assert!(is_chosen() || current(ASSOCSTR_PROGID).as_deref() != Some(ID));
+    }
+
+    /// Changes what Windows knows about Rewarp on this PC, and takes it back.
+    #[test]
+    #[ignore = "registers an app for the user"]
+    fn it_comes_and_goes() {
+        let (one, other) = (Path::new(r"C:\Nowhere\rewarp-recorder.exe"), Path::new(r"D:\Nowhere\rewarp-recorder.exe"));
+        assert!(reg_string(HKEY_CURRENT_USER, APPS, "Rewarp").is_none(), "Rewarp is offered already");
+        offer(one);
+        assert!(is_offered(one) && !is_offered(other) && !is_chosen());
+        let about = reg_string(HKEY_CURRENT_USER, APPS, "Rewarp").unwrap();
+        assert_eq!(reg_string(HKEY_CURRENT_USER, &(about + r"\UrlAssociations"), "ms-screenclip").as_deref(), Some(ID));
+        withdraw(other);
+        assert!(is_offered(one), "that of another Rewarp stays");
+        withdraw(one);
+        assert!(!is_offered(one) && reg_string(HKEY_CURRENT_USER, APPS, "Rewarp").is_none());
     }
 }
