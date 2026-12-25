@@ -2,6 +2,7 @@
 //! (AMD, Intel, older NVIDIA) or Windows' software H.264. Media Foundation
 //! also encodes the sound and writes the MP4 here.
 
+use crate::mf;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -63,20 +64,6 @@ unsafe fn video_type(s: &Settings, kind: &GUID) -> windows::core::Result<IMFMedi
     t.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
     t.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
     t.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
-    Ok(t)
-}
-
-unsafe fn audio_type(kind: &GUID, bytes_per_sec: u32) -> windows::core::Result<IMFMediaType> {
-    let t = MFCreateMediaType()?;
-    t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-    t.SetGUID(&MF_MT_SUBTYPE, kind)?;
-    t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
-    t.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, 48_000)?;
-    t.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
-    t.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, bytes_per_sec)?;
-    if *kind == MFAudioFormat_PCM {
-        t.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
-    }
     Ok(t)
 }
 
@@ -193,9 +180,9 @@ impl MfSink {
             .map_err(err("no encoder"))?;
 
         let audio = if s.audio_bps > 0 {
-            let t = audio_type(&MFAudioFormat_AAC, s.audio_bps / 8).map_err(err("sound type"))?;
+            let t = mf::sound_type(&MFAudioFormat_AAC, s.audio_bps / 8).map_err(err("sound type"))?;
             let i = writer.AddStream(&t).map_err(err("sound stream"))?;
-            let t = audio_type(&MFAudioFormat_PCM, 192_000).map_err(err("sound type"))?;
+            let t = mf::sound_type(&MFAudioFormat_PCM, 192_000).map_err(err("sound type"))?;
             writer.SetInputMediaType(i, &t, None).map_err(err("AAC encoder"))?;
             Some(i)
         } else {

@@ -12,8 +12,8 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
-    ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
-    NIM_MODIFY, NOTIFYICONDATAW,
+    ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_RESPECT_QUIET_TIME,
+    NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIN_BALLOONUSERCLICK, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
@@ -169,6 +169,26 @@ fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
     data
 }
 
+/// A warning from Windows beside the clock. For what somebody has to know
+/// while the window is closed. False while there is no icon to say it.
+pub(super) fn notify(title: &str, text: &str) -> bool {
+    let Some(hwnd) = tray_window() else { return false };
+    let mut data = icon_data(hwnd);
+    data.uFlags |= NIF_INFO;
+    data.dwInfoFlags = NIIF_WARNING | NIIF_RESPECT_QUIET_TIME;
+    fill(&mut data.szInfoTitle, title);
+    fill(&mut data.szInfo, text);
+    // SAFETY: the data is complete and says its size; the window is ours.
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool()
+}
+
+/// What fits of the text, with a 0 at the end.
+fn fill(place: &mut [u16], text: &str) {
+    let room = place.len() - 1;
+    place.fill(0);
+    place.iter_mut().zip(text.encode_utf16().take(room)).for_each(|(p, c)| *p = c);
+}
+
 /// Adds the icon, and tries again later if that fails: Explorer may not be up
 /// yet, or too busy at sign-in to answer in time.
 fn add_icon(hwnd: HWND) {
@@ -199,7 +219,7 @@ unsafe extern "system" fn on_message(
     unsafe {
         match message {
             WM_TRAY_ICON => match lparam.0 as u32 {
-                WM_LBUTTONUP => window::open(),
+                WM_LBUTTONUP | NIN_BALLOONUSERCLICK => window::open(),
                 WM_MOUSEMOVE => window::get_ready(),
                 WM_RBUTTONUP => {
                     if let Some(core) = core {
@@ -317,6 +337,15 @@ mod tests {
     fn posting_without_a_window_does_nothing() {
         assert!(tray_window().is_none());
         post(WM_CLOSE);
+    }
+
+    #[test]
+    fn a_long_notification_is_cut() {
+        let mut place = [7; 4];
+        fill(&mut place, "abcdef");
+        assert_eq!(place, [97, 98, 99, 0]);
+        fill(&mut place, "a");
+        assert_eq!(place, [97, 0, 0, 0]);
     }
 
     #[test]

@@ -1,17 +1,12 @@
-Bug fixes for screenshots, clips and the editor.
+Rewarp as the default screenshot app in Windows.
+
+### New
+- Rewarp can be set as the default app for Win + Shift + S and Print Screen in Screenshots settings
+- Warning when your clips drive is almost full, missing or over the storage limit
 
 ### Improved
-- Less graphics card use in the editor and when browsing clips
-- Better log files for finding problems
-- Recorder shown as "Rewarp Recorder" in Task Manager
-
-### Fixed
-- Photo editor window that could not be closed
-- Win + Shift + S sometimes not opening, or opening the Windows tool
-- Screenshots lost when the folder or clipboard could not be used
-- Clips lost when the clips folder was full or blocked
-- Older clips could not be trimmed ("Access is denied")
-- Rewarp slowing down or freezing with some clips in the editor
+- Clips are only saved in the folder you choose
+- Win + Shift + S no longer needs Rewarp to watch the keyboard
 
 **To install or update:** run `Rewarp-Setup-x64.exe` below, or click the bell in the app. Your clips and settings stay.
 

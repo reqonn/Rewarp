@@ -205,7 +205,7 @@ mod sound_checks {
     #[test]
     #[ignore]
     fn output_clock() {
-        let out = crate::audio_out::PcmOut::open(std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0)));
+        let out = crate::audio::out::PcmOut::open(std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0)));
         out.push_pcm(&vec![0_u8; 48_000 * 4 * 2]);
         let t = Instant::now();
         while out.played_bytes() == 0 && t.elapsed() < Duration::from_secs(2) {
@@ -586,7 +586,7 @@ mod quick_toggles {
 #[ignore = "needs REWARP_CLIP"]
 fn words_on_screen() {
     use crate::auto_clip::words::{moment_in, WordWatch, PARTS, WHOLE};
-    use crate::screen_text::{Grey, TextReader};
+    use crate::read_text::built_in::{Grey, TextReader};
     let clip = std::env::var("REWARP_CLIP").unwrap();
     let reader = TextReader::new().expect("no text recognition");
     let mut r = VideoReader::open(Path::new(&clip)).expect("open");

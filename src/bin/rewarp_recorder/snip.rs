@@ -41,9 +41,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::core::{hold, Core, ScreenArea, DESKTOP};
-use super::hotkeys;
 use super::lifecycle::{catching, Claim};
-use super::saving::other_folders;
+use super::saving::tell_not_saved;
 use super::screenshot::take_screenshot;
 
 pub(super) fn bar_is_open() -> bool {
@@ -191,10 +190,8 @@ fn ask(core: &Core, chosen: (bar::Take, choice::Shape)) -> Result<Asked, String>
     let overlay = overlay::Overlay::new(&frozen, choice, lang, scale_at(at).0)?.in_style(look.bar == SnipBar::Small).starting_with(chosen).with_scales(scales);
     // SAFETY: only asks.
     let front = unsafe { GetForegroundWindow() };
-    let quiet = hotkeys::RawInputPause::begin();
     rewarp::log::info("screenshot", &format!("bar opens after {} ms", asked.elapsed().as_millis()));
     let taken = overlay::ask(overlay, POINT { x: all.left, y: all.top });
-    drop(quiet);
     // SAFETY: a window that is gone only gives an error. The keyboard goes
     // back to where it was, as to a game.
     let _ = unsafe { SetForegroundWindow(front) };
@@ -215,7 +212,7 @@ fn ask(core: &Core, chosen: (bar::Take, choice::Shape)) -> Result<Asked, String>
     drop(frozen);
     let (scale, room) = scale_at(POINT { x: area.right - 1 + all.left, y: area.bottom - 1 + all.top });
     if taken.take == bar::Take::Text {
-        let words = rewarp::screen_text::words_in(&picture);
+        let words = rewarp::read_text::built_in::words_in(&picture);
         let copied = words.as_ref().is_some_and(|words| copy_text_to_clipboard(words));
         if copied {
             play(Chime::Screenshot);
@@ -308,21 +305,9 @@ fn write_shot(dir: &Path, name: &str, picture: &RawFrame) -> Result<PathBuf, Str
     Ok(path)
 }
 
-/// Writes a screenshot into `dir`, or elsewhere if that folder does not take it.
+/// Writes a screenshot into `dir`, or tells the user that it did not work.
 pub(super) fn save_shot(core: &Core, dir: &Path, name: &str, picture: &RawFrame) -> Result<PathBuf, String> {
-    let error = match write_shot(dir, name, picture) {
-        Ok(path) => return Ok(path),
-        Err(e) => e,
-    };
-    rewarp::log::warn("screenshot", &format!("the folder does not take it: {error}"));
-    for folder in other_folders(dir.parent().unwrap_or(dir)) {
-        let folder = folder.join("Screenshots");
-        if let Ok(path) = write_shot(&folder, name, picture) {
-            hold(core).push_event(format!("The clips folder could not be used. The screenshot is in {}", folder.display()));
-            return Ok(path);
-        }
-    }
-    Err(error)
+    write_shot(dir, name, picture).inspect_err(|_| tell_not_saved(core, "Screenshot not saved"))
 }
 
 /// Saving is off and there is no card, so the clipboard has the only copy. If

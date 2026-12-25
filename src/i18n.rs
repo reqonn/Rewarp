@@ -110,7 +110,7 @@ mod tests {
     /// Every `tr_ui("...")` literal in the UI is in the list.
     #[test]
     fn ui_strings_are_translated() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/rewarp");
         let mut files = vec![root.join("ui.rs")];
         rust_files(&root.join("ui"), &mut files);
         let mut missing = Vec::new();

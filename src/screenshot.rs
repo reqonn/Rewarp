@@ -1,6 +1,12 @@
 //! Still pictures: read back from the graphics card without waiting for it,
 //! or copied from the screen with GDI, and saved as PNG.
 
+pub mod app;
+pub mod original;
+pub mod small;
+pub mod trash;
+
+use crate::gpu::texture_desc;
 use std::ffi::c_void;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
@@ -11,7 +17,7 @@ use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ExtendedColorType, ImageEncoder};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use crate::canvas::{Canvas, ScreenDc};
-use crate::screen_text::Area;
+use crate::read_text::built_in::Area;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BOX,
     ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_CPU_ACCESS_READ,
@@ -19,7 +25,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_USAGE_STAGING,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, 
 };
 use windows::Win32::Graphics::Dxgi::DXGI_ERROR_WAS_STILL_DRAWING;
 use windows::Win32::Graphics::Gdi::{BitBlt, ClientToScreen, DeleteObject, CAPTUREBLT, SRCCOPY};
@@ -89,16 +95,9 @@ pub unsafe fn begin_readback(
     }
     let area = D3D11_BOX { left, top, front: 0, right, bottom, back: 1 };
     let copy = D3D11_TEXTURE2D_DESC {
-        Width: width,
-        Height: height,
-        MipLevels: 1,
-        ArraySize: 1,
-        Format: desc.Format,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
         Usage: D3D11_USAGE_STAGING,
-        BindFlags: 0,
         CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-        MiscFlags: 0,
+        ..texture_desc((width, height), desc.Format)
     };
     let mut staging = None;
     // SAFETY: the caller vouches for device, context and source; both textures

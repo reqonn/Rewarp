@@ -1,8 +1,9 @@
-//! Windows' own screenshot tool, where ours was wanted. While a program that
-//! runs as administrator is in front, no key press reaches our keyboard hook,
-//! and a very busy PC can lose one too. Then Windows opens its tool. This sees
-//! that, closes it and opens our bar.
+//! Windows' own screenshot tool, where ours was wanted. Until the user has
+//! chosen Rewarp as the app for screenshots (`screenshot::app`), Win+Shift+S and
+//! Print Screen open the tool of Windows. This sees that, closes it and opens
+//! our bar.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -14,17 +15,34 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetForegroundWindow, GetWindowTextW, IsWindow, IsWindowVisible, PostMessageW, WM_CLOSE,
 };
 
-use super::{hotkeys, win_shift_s};
+use super::hotkeys;
 
 const TOOL: &str = "SnippingTool.exe";
 /// Its full-screen window, which has one of these classes.
 const ITS_CLASSES: [&str; 2] = ["XamlWindow", "SnipOverlayRootWindow"];
 /// From here the user opens the tool on purpose: the Start menu, the search,
-/// the taskbar, and the tool's own "New".
-const ON_PURPOSE: [&str; 5] =
-    [TOOL, "explorer.exe", "StartMenuExperienceHost.exe", "SearchHost.exe", "ShellExperienceHost.exe"];
+/// the quick settings, and the tool's own "New".
+const ON_PURPOSE: [&str; 4] = [TOOL, "StartMenuExperienceHost.exe", "SearchHost.exe", "ShellExperienceHost.exe"];
+/// "New" hides the tool's window first, and another one is in front meanwhile.
+const NEW_WITHIN: Duration = Duration::from_secs(12);
 /// Until its window is gone, or it would be in the picture.
 const GONE_WITHIN: Duration = Duration::from_millis(1500);
+
+static REPLACE: AtomicBool = AtomicBool::new(false);
+
+/// Whether the user wants our bar instead.
+pub(super) fn replace(on: bool) {
+    REPLACE.store(on, Ordering::Relaxed);
+    if rewarp::scripted::alone() || cfg!(test) {
+        return;
+    }
+    let Ok(me) = std::env::current_exe() else { return };
+    if on {
+        rewarp::screenshot::app::offer(&me);
+    } else if !rewarp::screenshot::app::is_chosen() {
+        rewarp::screenshot::app::withdraw(&me);
+    }
+}
 
 /// The window in front, looked at about 60 times a second.
 #[derive(Default)]
@@ -32,6 +50,8 @@ pub(super) struct Watch {
     front: isize,
     /// The program that was in front before.
     program: String,
+    /// When the tool's ordinary window was in front last.
+    tool_open: Option<Instant>,
 }
 
 impl Watch {
@@ -46,11 +66,16 @@ impl Watch {
         self.front = front;
         let program = program_of(front);
         if program == TOOL && is_the_overlay(hwnd) {
-            if win_shift_s::is_on() && !super::snip::bar_is_open() && was_meant_for_us(&self.program) {
+            let new = self.tool_open.is_some_and(|at| at.elapsed() < NEW_WITHIN);
+            if REPLACE.load(Ordering::Relaxed) && !new && !super::snip::bar_is_open() && was_meant_for_us(&self.program) {
                 take_over(front);
             }
             // The one before stays: closing the tool brings it back.
             return;
+        }
+        // Also when it goes: it may have been open for long.
+        if program == TOOL || self.program == TOOL {
+            self.tool_open = Some(Instant::now());
         }
         self.program = program;
     }
@@ -100,8 +125,8 @@ mod tests {
 
     #[test]
     fn a_tool_opened_on_purpose_stays() {
-        assert!(was_meant_for_us("Taskmgr.exe") && was_meant_for_us("chrome.exe"));
-        for own in ["", "snippingtool.exe", "Explorer.EXE", "SearchHost.exe"] {
+        assert!(was_meant_for_us("Taskmgr.exe") && was_meant_for_us("explorer.exe"));
+        for own in ["", "snippingtool.exe", "SearchHost.exe"] {
             assert!(!was_meant_for_us(own), "{own}");
         }
     }

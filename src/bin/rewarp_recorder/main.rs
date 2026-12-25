@@ -24,7 +24,6 @@ mod snip;
 mod testing;
 mod tray;
 mod upkeep;
-mod win_shift_s;
 mod windows_tool;
 mod window;
 
@@ -44,7 +43,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Input::{
     GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER,
-    RIDEV_INPUTSINK, RIDEV_REMOVE, RID_INPUT, RIM_TYPEKEYBOARD,
+    RIDEV_INPUTSINK, RID_INPUT, RIM_TYPEKEYBOARD,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetMessagePos, RI_KEY_BREAK, WM_APP,
@@ -92,6 +91,9 @@ const SAVES_END_WITHIN: Duration = Duration::from_secs(120);
 fn main() {
     rewarp::win_ffi::harden_dll_search_order();
     rewarp::win_ffi::enable_per_monitor_dpi_awareness();
+    if rewarp::screenshot::app::is_asked(std::env::args().skip(1)) {
+        return rewarp::screenshot::app::pass_on(std::env::args().skip(1));
+    }
 
     // A scripted run stays beside the installed recorder and changes nothing
     // on the PC.
@@ -158,11 +160,7 @@ impl OnlyOne {
     /// `None` if another recorder has it. After a crash the old one gets ten
     /// seconds to go.
     fn claim(scripted: bool, restarted: bool) -> Option<Self> {
-        let name = if scripted {
-            r"Local\RewarpCaptureDaemonSingleton-Dev"
-        } else {
-            r"Local\RewarpCaptureDaemonSingleton"
-        };
+        let name = rewarp::ipc::recorder_mutex(scripted);
         let tries = if restarted { 100 } else { 1 };
         for n in 0..tries {
             if n > 0 {
@@ -175,17 +173,16 @@ impl OnlyOne {
         None
     }
 
-    fn try_claim(name: &str) -> Option<Self> {
+    fn try_claim(name: PCWSTR) -> Option<Self> {
         use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
-        let name = to_wide_null(name);
-        // SAFETY: the name ends with 0 and outlives the call. The error is
+        // SAFETY: the name is a text of ours that ends with 0. The error is
         // read before anything else can change it. Access denied means that a
         // recorder running as admin has the mutex.
         unsafe {
             let mutex = windows::Win32::System::Threading::CreateMutexW(
                 None,
                 true,
-                PCWSTR(name.as_ptr()),
+                name,
             );
             let existed = GetLastError() == ERROR_ALREADY_EXISTS;
             let claimed = Self(mutex.ok()?);

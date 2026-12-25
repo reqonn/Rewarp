@@ -2,13 +2,14 @@
 //! the player's), and the converter that scales any picture into an NV12
 //! texture on the GPU.
 
+use crate::gpu::texture_desc;
 use std::mem::ManuallyDrop;
 
 use windows::core::Interface;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_RATIONAL, 
 };
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory1};
 use windows::Win32::Media::MediaFoundation::IMFDXGIDeviceManager;
@@ -74,18 +75,7 @@ impl Gpu {
     }
 
     fn texture(&self, w: u32, h: u32, format: DXGI_FORMAT, usage: D3D11_USAGE, bind: i32, cpu: i32) -> Result<ID3D11Texture2D, String> {
-        let desc = D3D11_TEXTURE2D_DESC {
-            Width: w,
-            Height: h,
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: format,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            Usage: usage,
-            BindFlags: bind as u32,
-            CPUAccessFlags: cpu as u32,
-            MiscFlags: 0,
-        };
+        let desc = D3D11_TEXTURE2D_DESC { Usage: usage, BindFlags: bind as u32, CPUAccessFlags: cpu as u32, ..texture_desc((w, h), format) };
         let mut t = None;
         // SAFETY: valid description, result checked.
         unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut t)) }.map_err(err("texture"))?;

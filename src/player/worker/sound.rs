@@ -18,7 +18,7 @@ use super::super::audio_decode::{
 };
 use super::super::audio_mix::{mix_tracks_slice, ramp_gain};
 use super::super::stretch::Stretch;
-use crate::audio_out::PcmOut;
+use crate::audio::out::PcmOut;
 
 /// There is this much sound at first; more follows.
 const FIRST_SECS: f64 = 10.0;

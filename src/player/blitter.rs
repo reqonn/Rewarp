@@ -1,6 +1,7 @@
 //! Turns decoded pictures into screen-ready ones on the graphics card:
 //! crop, scale, convert to RGBA, then read back into memory.
 
+use crate::gpu::texture_desc;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -121,18 +122,7 @@ impl Card {
             let bind = D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0;
             (D3D11_USAGE_DEFAULT, bind, 0)
         };
-        let desc = D3D11_TEXTURE2D_DESC {
-            Width: size.0,
-            Height: size.1,
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: format,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            Usage: usage,
-            BindFlags: bind as u32,
-            CPUAccessFlags: cpu as u32,
-            MiscFlags: 0,
-        };
+        let desc = D3D11_TEXTURE2D_DESC { Usage: usage, BindFlags: bind as u32, CPUAccessFlags: cpu as u32, ..texture_desc(size, format) };
         let mut texture = None;
         // SAFETY: both pointers are valid for the call.
         unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut texture)).ok()? };

@@ -1,5 +1,6 @@
 //! Picture effects that run as compute shaders on the graphics card.
 
+use crate::gpu::texture_desc;
 use windows::core::{s, Interface, PCSTR};
 use windows::Win32::Graphics::Direct3D::Fxc::{D3DCompile, D3DCOMPILE_OPTIMIZATION_LEVEL3};
 use windows::Win32::Graphics::Direct3D::ID3DBlob;
@@ -7,10 +8,10 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11ComputeShader, ID3D11Device, ID3D11DeviceContext, ID3D11ShaderResourceView,
     ID3D11Texture2D, ID3D11UnorderedAccessView, D3D11_BIND_RENDER_TARGET,
     D3D11_BIND_SHADER_RESOURCE, D3D11_BIND_UNORDERED_ACCESS, D3D11_TEXTURE2D_DESC,
-    D3D11_USAGE_DEFAULT,
+    
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, 
 };
 
 /// Edge length of a thread group; the shaders use the same number.
@@ -191,20 +192,7 @@ impl GpuEffect {
         let bind = D3D11_BIND_SHADER_RESOURCE.0
             | D3D11_BIND_UNORDERED_ACCESS.0
             | D3D11_BIND_RENDER_TARGET.0;
-        let desc = D3D11_TEXTURE2D_DESC {
-            Width: size.0,
-            Height: size.1,
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: format,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            Usage: D3D11_USAGE_DEFAULT,
-            BindFlags: bind as u32,
-            ..Default::default()
-        };
+        let desc = D3D11_TEXTURE2D_DESC { BindFlags: bind as u32, ..texture_desc(size, format) };
         let mut shader = None;
         let mut output = None;
         let mut output_view = None;
@@ -363,19 +351,7 @@ mod tests {
             .flat_map(|y| (0..size.0).map(move |x| (x, y)))
             .map(|(x, y)| colour(x, y))
             .collect();
-        let desc = D3D11_TEXTURE2D_DESC {
-            Width: size.0,
-            Height: size.1,
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            BindFlags: bind.0 as u32,
-            ..Default::default()
-        };
+        let desc = D3D11_TEXTURE2D_DESC { BindFlags: bind.0 as u32, ..texture_desc(size, DXGI_FORMAT_R32G32B32A32_FLOAT) };
         let data = D3D11_SUBRESOURCE_DATA {
             pSysMem: pixels.as_ptr().cast(),
             SysMemPitch: size.0 * 16,

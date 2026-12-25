@@ -123,7 +123,7 @@ fn play_at(chime: Chime, own: Option<&OwnSound>, volume_pct: u32) {
         // One that is gone is no reason for silence.
         let sound = own.and_then(own_sounds::get).unwrap_or_else(|| ours());
         // Loudness is heard roughly by the square of the gain.
-        crate::audio_out::play(sound, (volume_pct as f32 / 100.0).powi(2));
+        crate::audio::out::play(sound, (volume_pct as f32 / 100.0).powi(2));
     }
 }
 

@@ -1,6 +1,7 @@
 //! Reads the text in a picture, in most writings of the world and with signs.
 //! Nothing stays in memory afterwards.
 
+pub mod built_in;
 mod models;
 
 use std::path::Path;

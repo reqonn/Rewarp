@@ -3,7 +3,7 @@
 //! the picture that is recorded anyway; nothing here reads or touches a game.
 
 use super::Highlight;
-use crate::screen_text::Area;
+use crate::read_text::built_in::Area;
 
 /// Games show what just happened in the middle: large above, small below.
 pub const WHOLE: Area = Area { left: 0.27, top: 0.08, right: 0.73, bottom: 0.90 };

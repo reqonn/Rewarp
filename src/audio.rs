@@ -2,6 +2,9 @@
 //! track, and copes with programs and devices that come and go.
 
 mod devices;
+pub mod mic_fx;
+pub mod mic_meter;
+pub mod out;
 pub mod own_sounds;
 mod routing;
 mod sessions;
@@ -20,7 +23,7 @@ use windows::Win32::Foundation::{HANDLE, WAIT_FAILED};
 use windows::Win32::System::Threading::WaitForMultipleObjects;
 
 use crate::config::{AppConfig, APP_TRACKS};
-use crate::mic_fx::MicFx;
+use crate::audio::mic_fx::MicFx;
 use crate::ring_buffer::{EncodedPacket, PacketTrack};
 use devices::Way;
 use routing::{volume_of, GameRoute, Plan};

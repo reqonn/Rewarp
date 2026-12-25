@@ -1,0 +1,172 @@
+//! The pop-up that plays one clip, with quick trim, copy, compress and delete.
+
+use super::*;
+use std::sync::Arc;
+
+mod action_row;
+pub(in crate::ui) mod actions;
+mod arrows;
+mod backdrop;
+pub(crate) mod compress;
+mod controls;
+mod copy_job;
+mod dialogs;
+pub(crate) mod film;
+mod fit;
+pub(crate) mod full_motion;
+mod fullscreen;
+mod header;
+mod hud;
+mod keys;
+mod layout;
+mod menus;
+mod neighbours;
+mod play;
+mod playback;
+mod progress;
+mod save;
+pub(crate) mod scrub;
+mod speed;
+mod status;
+pub(crate) mod still;
+pub(crate) mod swap;
+#[cfg(test)]
+pub(in crate::ui) mod tests;
+mod title;
+mod trim;
+mod video;
+mod window;
+
+pub(in crate::ui) use actions::*;
+use controls::*;
+use fit::{fit_picture, snap_secs_to_playhead};
+use layout::ModalLayout;
+use status::paint_player_status;
+
+const VIDEO_RADIUS: f32 = rewarp::ui_kit::theme::radius::MD;
+
+/// What all parts of the viewer read during one frame.
+#[derive(Clone, Copy)]
+struct ViewerFrame<'a> {
+    ctx: &'a egui::Context,
+    clip: &'a ClipRecord,
+    dur: f32,
+    now_secs: f64,
+    prev_clip_id: Option<i64>,
+    next_clip_id: Option<i64>,
+    has_unsaved_edits: bool,
+    trashed: bool,
+    modal_blocked: bool,
+    scrub_id: Id,
+}
+
+impl ViewerFrame<'_> {
+    fn is_trimmed(&self, state: &RewarpUiState) -> bool {
+        is_trimmed(state, self.dur)
+    }
+}
+
+fn is_trimmed(state: &RewarpUiState, dur: f32) -> bool {
+    state.viewer.trim.from > 0.05 || state.viewer.trim.to < dur - 0.05
+}
+
+pub(in crate::ui) fn render_clip_modal(ctx: &egui::Context, state: &mut RewarpUiState, now_secs: f64) {
+    let Some(id) = state.viewer.clip else { return };
+    let Some(clip) = shared_clip(ctx, state, id) else {
+        state.close_clip_modal();
+        return;
+    };
+    let smooth_pos = state.player.pos_secs;
+    let trashed = state.snapshot.library.trash.iter().any(|c| c.id == id);
+    let around = neighbours::cached(ctx, state, id, trashed);
+    let dur = clip.secs.max(0.5);
+    let f = ViewerFrame {
+        ctx,
+        clip: &clip,
+        dur,
+        now_secs,
+        prev_clip_id: around.prev,
+        next_clip_id: around.next,
+        has_unsaved_edits: is_trimmed(state, dur) || !state.viewer.muted_tracks.is_empty(),
+        trashed,
+        modal_blocked: state.viewer.ask_discard
+            || state.viewer.trim.ask_replace.is_some()
+            || state.pages.forever.is_some()
+            || state.pages.deleting.is_some()
+            || state.frame.close_notice
+            || crate::ui::editor::asks_to_close(ctx),
+        scrub_id: Id::new(("trim_scrub_drag", id)),
+    };
+    menus::begin_frame(state, &f);
+
+    if keys::handle(state, &f) == keys::Next::Stop {
+        return;
+    }
+    let ready = playback::update_player(state, &f);
+    let thumb = load_thumbnails(state, &f, &around);
+    if backdrop::prepare(state, &f) == backdrop::Picture::Awaited {
+        return;
+    }
+    if !trashed {
+        let mut film = std::mem::take(&mut state.viewer.film);
+        film.update(&f);
+        state.viewer.film = film;
+    }
+
+    let layout = ModalLayout::new(state, &f, smooth_pos, ready, thumb);
+    if state.viewer.fullscreen {
+        fullscreen::render_fullscreen(state, &f, &layout);
+        dialogs::render_discard_prompt(state, &f);
+        return;
+    }
+
+    if let Some(action) = window::render(state, &f, &layout) {
+        action.run(state, &f, &layout);
+    }
+    if state.viewer.clip == Some(id) {
+        dialogs::render_trim_replace_confirm(state, &f, &layout);
+        dialogs::render_discard_prompt(state, &f);
+    }
+}
+
+/// The open clip, copied out of the state only when it changed.
+fn shared_clip(ctx: &egui::Context, state: &RewarpUiState, id: i64) -> Option<Arc<ClipRecord>> {
+    let current = state.any_clip(id)?;
+    let slot = Id::new("viewer_open_clip");
+    let kept = ctx.data(|d| d.get_temp::<Arc<ClipRecord>>(slot));
+    if let Some(kept) = kept.filter(|k| **k == *current) {
+        return Some(kept);
+    }
+    let fresh = Arc::new(current.clone());
+    ctx.data_mut(|d| d.insert_temp(slot, fresh.clone()));
+    Some(fresh)
+}
+
+/// The clip's picture to show until the video is there. The neighbours' are
+/// loaded along, for the change of clip.
+fn load_thumbnails(
+    state: &mut RewarpUiState,
+    f: &ViewerFrame,
+    around: &neighbours::Around,
+) -> Option<egui::TextureHandle> {
+    for path in around.thumbs.iter().flatten() {
+        state.get_or_load_thumbnail(f.ctx, path);
+    }
+    // Thumbnails are 16:9, so they only stand in for clips of that shape.
+    let usable = f.clip.width == 0 || fit::is_16_9(f.clip.width as f32 / f.clip.height.max(1) as f32, 0.02);
+    usable.then(|| state.get_or_load_thumbnail(f.ctx, &f.clip.picture)).flatten()
+}
+
+pub(in crate::ui) fn format_file_size(bytes: u64) -> String {
+    let mb = bytes as f64 / 1_048_576.0;
+    if mb < 1024.0 {
+        format!("{mb:.1} MB")
+    } else {
+        format!("{:.1} GB", mb / 1024.0)
+    }
+}
+
+/// The video fills the lower part of the card, so only its bottom is rounded.
+fn video_rounding(radius: f32) -> Rounding {
+    Rounding { nw: 0.0, ne: 0.0, sw: radius, se: radius }
+}
