@@ -1,9 +1,8 @@
 name: Build & Publish Release
 
+# Only by hand. Publishing a draft makes its tag, and a build for that tag would
+# replace the scanned file with another one.
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
       tag:

@@ -8,6 +8,7 @@ mod import;
 mod marks;
 mod names;
 pub mod rights;
+mod room;
 mod sync;
 #[cfg(test)]
 mod tests;
@@ -17,6 +18,7 @@ pub use disk::*;
 pub use import::*;
 pub use marks::Mark;
 pub use names::*;
+pub use room::StorageWarning;
 
 // Some of these are here for the submodules, which import all of this file.
 use crate::remuxer::{probe_mp4_metadata, Mp4Metadata};

@@ -4,8 +4,10 @@
 2. Write `RELEASE_NOTES.md` as described below, and what people will notice in
    `NEWS` in `src/bin/rewarp/ui/pages/whats_new.rs` (shown once after the update).
 3. Run `tools/check.ps1`.
-4. Push a tag such as `v2.1.0`. The release workflow builds the installer, puts
-   it into a draft release with its checksums, and has VirusTotal scan it.
+4. Run the workflow "Build & Publish Release" on the branch, with a tag such as
+   `v2.1.0`. It builds the installer, puts it into a draft release with its
+   checksums, and has VirusTotal scan it. Do not push the tag yourself:
+   publishing the draft makes it.
 5. Look at the summary of that workflow run. If VirusTotal found something, scan
    it again with the workflow "Scan a release with VirusTotal". If it is still
    found, delete the draft, fix it, and go on with the next version number: a

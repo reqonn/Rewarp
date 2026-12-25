@@ -194,7 +194,13 @@ fn storage_card(ui: &mut Ui, state: &mut RewarpUiState, cell: Rect) {
     } else {
         format!("{used:.1} GB {}", tr_ui("used"))
     };
-    card_text(ui, cell, icons::STORAGE, false, "Storage", &line, cell.width() - 150.0);
+    let warning = state.snapshot.library.warning;
+    let title = warning.map_or("Storage", |w| w.title());
+    card_text(ui, cell, icons::STORAGE, false, title, &line, cell.width() - 150.0);
+    if warning.is_some() {
+        let tile = Pos2::new(cell.left() + space::LG + 34.0, cell.center().y - 16.0);
+        ui.painter().circle_filled(tile, 4.5, color::WARNING);
+    }
     let mut c = card_control(ui, cell, 70.0);
     let r = c.add(egui::Label::new(RichText::new(tr_ui("Manage")).font(text::body()).color(color::TEXT_MUTED)).sense(Sense::click()));
     if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {

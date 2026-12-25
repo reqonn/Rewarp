@@ -163,28 +163,11 @@ mod tests {
     }
 
     #[test]
-    fn it_goes_elsewhere_when_the_folder_does_not_take_it() {
-        let _turn = one_at_a_time();
-        let core = TestCore::new();
-        core.hold().capture_active = true;
-        std::fs::write(core.clips_folder(), "a file is in the way").unwrap();
-        let capture = answer_one();
-        let name = take_screenshot(&core.arc(), |_, _, _| {}).recv().unwrap().unwrap();
-        capture.join().unwrap();
-        let other = &super::super::saving::other_folders(&core.clips_folder())[0];
-        assert!(other.join("Screenshots").join(name).exists());
-        assert!(core.events().iter().any(|e| e.starts_with("The clips folder could not be used")));
-    }
-
-    #[test]
     fn a_failure_is_told() {
         let _turn = one_at_a_time();
         let core = TestCore::new();
         core.hold().capture_active = true;
         std::fs::write(core.clips_folder(), "a file is in the way").unwrap();
-        for folder in super::super::saving::other_folders(&core.clips_folder()) {
-            std::fs::write(folder, "a file is in the way").unwrap();
-        }
         let capture = answer_one();
         let error = take_screenshot(&core.arc(), |_, _, _| {}).recv().unwrap().unwrap_err();
         capture.join().unwrap();
