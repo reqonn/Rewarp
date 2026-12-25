@@ -41,8 +41,8 @@ pub(crate) fn f32_48k(channels: u16) -> WAVEFORMATEX {
 pub struct SoundStream {
     /// The device is gone; open a new one.
     pub lost: bool,
-    /// Nothing read yet: Windows marks the first sound as a gap.
-    fresh: bool,
+    /// Where the next sound begins; `None` until there was some.
+    next: Option<u64>,
     /// The recorded program (the root of its tree); 0 for a device.
     pub(super) program: u32,
     /// That program, and not everything but it.
@@ -118,7 +118,7 @@ impl SoundStream {
         client.Start()?;
         Ok(Self {
             lost: false,
-            fresh: true,
+            next: None,
             program: 0,
             only: false,
             heard: false,
@@ -145,17 +145,18 @@ impl SoundStream {
         // given back.
         unsafe {
             while let Some(frames) = self.next_packet() {
-                let (mut data, mut got, mut flags) = (std::ptr::null_mut(), 0, 0);
+                let (mut data, mut got, mut flags, mut at) = (std::ptr::null_mut(), 0, 0, 0);
                 if frames == 0 {
                     break;
                 }
-                if self.capture.GetBuffer(&mut data, &mut got, &mut flags, None, None).is_err() {
+                if self.capture.GetBuffer(&mut data, &mut got, &mut flags, Some(&mut at), None).is_err() {
                     self.lost = true;
                     break;
                 }
                 let frames = got as usize;
-                let first = std::mem::take(&mut self.fresh);
-                if flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0 && !first {
+                let expected = self.next.replace(at + u64::from(got));
+                let flagged = flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0;
+                if flagged && expected.is_some_and(|next| is_gap(next, at)) {
                     skipped("Windows dropped sound before it was read");
                 }
                 if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
@@ -194,6 +195,14 @@ impl Drop for SoundStream {
         // SAFETY: a plain call.
         let _ = unsafe { self.client.Stop() };
     }
+}
+
+/// Whether sound is missing between two pieces. Windows also reports a step of
+/// a single sample, with which it sets its clock right; nobody hears that.
+fn is_gap(expected: u64, at: u64) -> bool {
+    /// 5 ms.
+    const HEARD: u64 = 240;
+    at.saturating_sub(expected) >= HEARD
 }
 
 /// Sound that went missing, in the log so a report shows it. At most one line
@@ -380,6 +389,14 @@ mod tests {
                 assert!(told.unwrap().starts_with(&id), "{name}");
             }
         }
+    }
+
+    #[test]
+    fn a_clock_set_right_is_no_gap() {
+        assert!(!is_gap(48_000, 48_000));
+        assert!(!is_gap(48_000, 48_001));
+        assert!(!is_gap(48_000, 0), "the device started over");
+        assert!(is_gap(48_000, 48_480));
     }
 
     #[test]
