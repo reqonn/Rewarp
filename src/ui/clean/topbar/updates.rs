@@ -37,6 +37,7 @@ pub(super) fn updates_popout(ctx: &egui::Context, state: &mut RewarpUiState, anc
             UpdateStatus::Checking => (tr_ui("Checking for updates…").to_owned(), format!("{} {current}", tr_ui("You have"))),
             UpdateStatus::Error(info, e) => (format!("{} {}", tr_ui("Couldn't install"), info.version), e.clone()),
             UpdateStatus::CheckFailed(e) => (tr_ui("Couldn't check for updates").to_owned(), e.clone()),
+            _ if rewarp::store::is_store_app() => (format!("Rewarp {current}"), tr_ui("Updates come from the Microsoft Store.").to_owned()),
             _ => (tr_ui("You're up to date").to_owned(), format!("Rewarp {current}")),
         };
         egui::Frame::none()
@@ -57,7 +58,11 @@ pub(super) fn updates_popout(ctx: &egui::Context, state: &mut RewarpUiState, anc
                     UpdateStatus::Checking | UpdateStatus::Downloading(_) => {}
                     _ => {
                         ui.horizontal(|ui| {
-                            if ui.add(Button::secondary(tr_ui("Check now")).small()).clicked() {
+                            if rewarp::store::is_store_app() {
+                                if ui.add(Button::secondary(tr_ui("Open Store")).small()).clicked() {
+                                    rewarp::store::open_store_page();
+                                }
+                            } else if ui.add(Button::secondary(tr_ui("Check now")).small()).clicked() {
                                 state.trigger_update_check(true);
                             }
                             if ui.add(Button::ghost(tr_ui("What's new")).small()).clicked() {

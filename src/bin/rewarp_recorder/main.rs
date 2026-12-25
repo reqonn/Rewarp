@@ -96,6 +96,9 @@ fn main() {
     // A scripted run stays beside the installed recorder and changes nothing
     // on the PC.
     let scripted = rewarp::scripted::alone();
+    if !scripted && !rewarp::store::is_ready() {
+        return;
+    }
     let restarted = crash::was_restarted();
     let elevated = rewarp::win_ffi::is_elevated();
     if elevated && !scripted {
@@ -245,7 +248,11 @@ impl Threads {
             others.push(once("startup", keep_startup));
             // Not waited for: neither knows about the stop.
             spawn("scan", window::have_it_scanned);
-            spawn("old name", rewarp::old_name::clean_up);
+            if rewarp::store::is_store_app() {
+                spawn("border", rewarp::store::ask_for_no_border);
+            } else {
+                spawn("old name", rewarp::old_name::clean_up);
+            }
         }
         let (shared, stopping) = (core.clone(), stop.clone());
         others.push(spawn("recovery", move || {

@@ -58,6 +58,9 @@ fn photo_window_is_open() -> bool {
 
 impl RewarpUiState {
     pub fn trigger_update_check(&mut self, manual: bool) {
+        if rewarp::store::is_store_app() {
+            return;
+        }
         // A look at the server must not hide a download that is running.
         if matches!(self.settings.update, UpdateStatus::Downloading(_)) {
             return;
@@ -110,7 +113,8 @@ impl RewarpUiState {
 
     pub(super) fn update_check_due(&self) -> bool {
         use UpdateStatus::*;
-        matches!(self.settings.update, Idle | UpToDate | CheckFailed(_))
+        !rewarp::store::is_store_app()
+            && matches!(self.settings.update, Idle | UpToDate | CheckFailed(_))
             && self.updates.last_check.elapsed() >= LOOK_FOR_UPDATES_EVERY
     }
 

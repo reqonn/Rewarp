@@ -13,6 +13,8 @@ use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
+use crate::store;
+
 use super::{reg_delete_value, reg_first_byte, reg_set_string, reg_string, tasks, to_wide_null};
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -46,6 +48,9 @@ fn means_off(mark: u8) -> bool {
 /// Whether Windows' list has our entry on or off. `None` if it says nothing
 /// about it: there is none, it is new, or it was last switched in Rewarp.
 pub fn switched_in_windows(exe: &Path) -> Option<bool> {
+    if store::is_store_app() {
+        return store::starts_with_windows();
+    }
     says(mark()?, &entry()?, exe)
 }
 
@@ -58,6 +63,9 @@ fn says(mark: u8, entry: &str, exe: &Path) -> Option<bool> {
 }
 
 pub fn is_start_with_windows_enabled() -> bool {
+    if store::is_store_app() {
+        return store::starts_with_windows() == Some(true);
+    }
     (entry().is_some() && !mark().is_some_and(means_off)) || tasks::xml_of(STARTUP_NAME).is_some()
 }
 
@@ -74,6 +82,9 @@ fn is_being_developed(exe: &Path) -> bool {
 /// The user turns starting with Windows on or off in Rewarp. On also counts
 /// when it was switched off in Windows' list before.
 pub fn set_start_with_windows(on: bool, exe: &Path) -> Result<(), String> {
+    if store::is_store_app() {
+        return store::start_with_windows(on);
+    }
     if is_being_developed(exe) {
         return Ok(());
     }
@@ -92,7 +103,7 @@ pub fn set_start_with_windows(on: bool, exe: &Path) -> Result<(), String> {
 /// Makes sure the entry starts this program, which may have moved. Does not
 /// touch what the user has chosen in Windows' list.
 pub fn keep_start_with_windows(exe: &Path) -> Result<(), String> {
-    if is_being_developed(exe) {
+    if store::is_store_app() || is_being_developed(exe) {
         return Ok(());
     }
     let known = entry();
@@ -113,6 +124,9 @@ pub fn keep_start_with_windows(exe: &Path) -> Result<(), String> {
 /// Makes sure nothing starts this program. The entry of another copy of Rewarp,
 /// maybe a portable one, stays.
 pub fn keep_from_starting(exe: &Path) -> Result<(), String> {
+    if store::is_store_app() {
+        return Ok(());
+    }
     let ours = entry().is_some_and(|e| is_for(&e, exe)) || tasks::xml_of(STARTUP_NAME).is_some_and(|xml| starts(&xml, exe));
     if ours {
         return set_start_with_windows(false, exe);

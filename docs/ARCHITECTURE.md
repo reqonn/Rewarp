@@ -77,6 +77,7 @@ Shared by all three binaries.
 | `mic_fx` | Microphone noise reduction (RNNoise) and the push-to-talk gate. |
 | `test_dir` | Tests only: a folder that removes itself. |
 | `auto_clip` | Highlights (kill, multikill, ace, round won) from League's Live Client Data (`league`, read with WinHTTP in `live_client`) and Valve's Game State Integration (`gsi`; its cfg file in the game, `gsi_files`); `Combiner` makes one clip of a multikill. |
+| `store` | What is different in the version from the Microsoft Store. Packed by `tools/store.ps1`. |
 | `updater`, `discord_rpc`, `log`, `app_icon` | Update checks, Discord status, logging, icons. |
 
 ## The UI binary
