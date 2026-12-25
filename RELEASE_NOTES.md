@@ -6,6 +6,7 @@ Bug fixes for screenshots, clips and the editor.
 - Recorder shown as "Rewarp Recorder" in Task Manager
 
 ### Fixed
+- Photo editor window that could not be closed
 - Win + Shift + S sometimes not opening, or opening the Windows tool
 - Screenshots lost when the folder or clipboard could not be used
 - Clips lost when the clips folder was full or blocked

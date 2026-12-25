@@ -163,6 +163,20 @@ fn closing_asks_and_remembers_the_switch() {
 }
 
 #[test]
+fn the_photo_window_closes_while_replay_is_on() {
+    let (ctx, mut state) = (context(), RewarpUiState::for_tests());
+    state.link.up = true;
+    state.snapshot.capture.wanted = true;
+    let mut raw = input(vec![]);
+    raw.viewports.entry(raw.viewport_id).or_default().events.push(egui::ViewportEvent::Close);
+    // The x, or "Back", which has closed the picture already.
+    let output = ctx.run(raw, |ctx| render_photo_window(ctx, &mut state));
+    assert!(!commands(&output).contains(&ViewportCommand::CancelClose));
+    assert!(commands(&output).contains(&ViewportCommand::Close));
+    assert!(!state.frame.close_notice);
+}
+
+#[test]
 fn quit_waits_for_a_save() {
     let (ctx, mut state) = (context(), RewarpUiState::for_tests());
     state.frame.quit.store(true, std::sync::atomic::Ordering::Relaxed);
