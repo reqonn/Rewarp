@@ -62,7 +62,14 @@ const PAGES: [Page; 2] = [
 ];
 
 /// Newest first. Only what somebody notices.
-const NEWS: [News; 21] = [
+const NEWS: [News; 22] = [
+    News {
+        version: "2.5.4",
+        icon: icons::SCREENSHOTS,
+        title: "Default app for screenshots",
+        text: "Set Rewarp as the default for Win + Shift + S in Screenshots settings.",
+        at: Some(NavTab::Settings),
+    },
     News {
         version: "2.5.3",
         icon: icons::SCREENSHOTS,

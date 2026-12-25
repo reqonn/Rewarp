@@ -41,7 +41,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::core::{hold, Core, ScreenArea, DESKTOP};
-use super::hotkeys;
 use super::lifecycle::{catching, Claim};
 use super::saving::other_folders;
 use super::screenshot::take_screenshot;
@@ -191,10 +190,8 @@ fn ask(core: &Core, chosen: (bar::Take, choice::Shape)) -> Result<Asked, String>
     let overlay = overlay::Overlay::new(&frozen, choice, lang, scale_at(at).0)?.in_style(look.bar == SnipBar::Small).starting_with(chosen).with_scales(scales);
     // SAFETY: only asks.
     let front = unsafe { GetForegroundWindow() };
-    let quiet = hotkeys::RawInputPause::begin();
     rewarp::log::info("screenshot", &format!("bar opens after {} ms", asked.elapsed().as_millis()));
     let taken = overlay::ask(overlay, POINT { x: all.left, y: all.top });
-    drop(quiet);
     // SAFETY: a window that is gone only gives an error. The keyboard goes
     // back to where it was, as to a game.
     let _ = unsafe { SetForegroundWindow(front) };

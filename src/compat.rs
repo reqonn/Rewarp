@@ -216,10 +216,15 @@ fn free_space(clips: &Path) -> Check {
     }
 }
 
-/// Opens the Windows page that fixes a check. Only the pages named in this
-/// file, never text from elsewhere.
+/// Opens the Windows page that fixes a check.
 pub fn open_fix(check: &Check) {
-    let Some((_, page)) = check.fix else { return };
+    if let Some((_, page)) = check.fix {
+        open_page(page);
+    }
+}
+
+/// A page of Windows. Only ones named in our code, never text from elsewhere.
+pub(crate) fn open_page(page: &'static str) {
     if !(page.starts_with("ms-settings:") || page.starts_with("ms-windows-store:")) {
         return;
     }

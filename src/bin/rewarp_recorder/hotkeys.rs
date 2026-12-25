@@ -39,10 +39,6 @@ fn modifiers(is_down: impl Fn(u16) -> bool) -> u32 {
     MODIFIERS.iter().filter(|(_, keys)| keys.iter().any(|k| is_down(k.0))).map(|(bit, _)| bit).sum()
 }
 
-pub(super) fn held_modifiers() -> u32 {
-    modifiers(key_is_down)
-}
-
 fn key_is_down(vk: u16) -> bool {
     unsafe { GetAsyncKeyState(i32::from(vk)) < 0 }
 }
@@ -61,31 +57,6 @@ pub(super) unsafe fn register_raw_keyboard_input(hwnd: HWND) {
     // Any keyboard, also while another program is in front.
     let keyboards = RAWINPUTDEVICE { usUsagePage: 0x01, usUsage: 0x06, dwFlags: RIDEV_INPUTSINK, hwndTarget: hwnd };
     let _ = RegisterRawInputDevices(&[keyboards], std::mem::size_of::<RAWINPUTDEVICE>() as u32);
-}
-
-/// Windows calls no keyboard hook of a program that reads raw input while its
-/// own window has the keyboard. So this stops while our screenshot bar is open,
-/// or a second Win+Shift+S there would open the tool of Windows.
-pub(super) struct RawInputPause;
-
-impl RawInputPause {
-    pub(super) fn begin() -> Self {
-        let off = RAWINPUTDEVICE { usUsagePage: 0x01, usUsage: 0x06, dwFlags: RIDEV_REMOVE, hwndTarget: HWND::default() };
-        // SAFETY: one device of the size told.
-        if let Err(e) = unsafe { RegisterRawInputDevices(&[off], std::mem::size_of::<RAWINPUTDEVICE>() as u32) } {
-            rewarp::log::warn("hotkeys", &format!("raw input goes on: {e}"));
-        }
-        Self
-    }
-}
-
-impl Drop for RawInputPause {
-    fn drop(&mut self) {
-        if let Some(hwnd) = tray::tray_window() {
-            // SAFETY: the window lives as long as the recorder.
-            unsafe { register_raw_keyboard_input(hwnd) };
-        }
-    }
 }
 
 pub(super) unsafe fn unregister_all_hotkeys(hwnd: HWND) {
@@ -118,8 +89,7 @@ pub(super) unsafe fn register_all_hotkeys(hwnd: HWND, cfg: &AppConfig) {
             taken.push(combo.to_owned());
         }
     }
-    let print_is_used = in_use.iter().any(|(_, mods, vk)| *mods == 0 && *vk == win_shift_s::PRINT);
-    win_shift_s::set(cfg.screenshots.win_shift_s, print_is_used);
+    windows_tool::replace(cfg.screenshots.win_shift_s);
     if let Ok(mut hotkeys) = HOTKEYS.lock() {
         *hotkeys = in_use;
     }

@@ -6,6 +6,7 @@ use std::path::Path;
 use egui::Ui;
 use rewarp::config::{ScreenshotCard, ScreenshotSettings, SnipBar};
 use rewarp::read_text::{self, Stand};
+use rewarp::screenshot_app;
 use rewarp::ui_kit::theme::color;
 use rewarp::ui_kit::{Button, Toggle};
 
@@ -97,6 +98,27 @@ fn more_languages(ui: &mut Ui, now: f64) {
 /// Also in the first setup and in what is new.
 pub(in crate::ui::clean) fn replace_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     switch(ui, state, now, "Replace the Windows snipping tool", "Win + Shift + S and Print Screen open Rewarp instead.", |s| &mut s.win_shift_s);
+    let id = egui::Id::new("screenshot_app");
+    let known = ui.data(|d| d.get_temp::<(f64, bool)>(id)).filter(|(at, _)| (0.0..1.0).contains(&(now - at)));
+    let chosen = known.map_or_else(screenshot_app::is_chosen, |k| k.1);
+    if known.is_none() {
+        ui.data_mut(|d| d.insert_temp(id, (now, chosen)));
+    }
+    let on = state.snapshot.config.screenshots.win_shift_s;
+    if on == chosen {
+        return;
+    }
+    let (name, about) = if on {
+        ("Set as default app", "Choose Rewarp for MS-SCREENCLIP in the Windows settings.")
+    } else {
+        ("Rewarp is still the default app", "Choose Snipping Tool for MS-SCREENCLIP in the Windows settings.")
+    };
+    divider(ui);
+    row(ui, name, tr_ui(about), |ui| {
+        if ui.add(Button::secondary(tr_ui("Open Windows settings"))).clicked() {
+            screenshot_app::open_choice();
+        }
+    });
 }
 
 fn copy_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {

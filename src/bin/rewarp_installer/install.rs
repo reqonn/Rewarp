@@ -353,6 +353,7 @@ pub fn uninstall(keep: bool, progress: &AtomicU32) -> Result<(), String> {
     // Up to 2.5.1 it was a task, which may stay without administrator rights.
     // Left behind, it only fails to start something at the next sign-in.
     let _ = set_start_with_windows(false, Path::new(RECORDER_EXE));
+    rewarp::screenshot_app::withdraw();
     step(65);
     let Some(target) = target else {
         reg_delete_key(HKEY_CURRENT_USER, APP_KEY);
