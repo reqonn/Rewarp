@@ -47,6 +47,7 @@ impl DaemonCore {
                 clips: list(&self.clips),
                 trash: list(&self.trashed_clips),
                 used_bytes: self.disk_usage_bytes,
+                warning: self.storage_warning,
                 undo: self.pending_undo.map(|(id, _)| id),
                 backed_up_at: self.last_backup_unix,
                 backups_rev: self.backups_rev,

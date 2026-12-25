@@ -71,18 +71,18 @@ const NEWS: [News; 22] = [
         at: Some(NavTab::Settings),
     },
     News {
+        version: "2.5.4",
+        icon: icons::STORAGE,
+        title: "Storage warnings",
+        text: "Rewarp tells you when your clips drive is almost full or your limit is reached.",
+        at: Some(NavTab::Home),
+    },
+    News {
         version: "2.5.3",
         icon: icons::SCREENSHOTS,
         title: "Win + Shift + S fixed",
         text: "It always opens Rewarp now, not the Windows snipping tool.",
         at: Some(NavTab::Settings),
-    },
-    News {
-        version: "2.5.3",
-        icon: icons::FOLDER,
-        title: "No more lost clips",
-        text: "If a clip can't be saved in your clips folder, it goes to your Videos folder.",
-        at: None,
     },
     News {
         version: "2.5.2",

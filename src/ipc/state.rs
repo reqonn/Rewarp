@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::capture::HardwareInfo;
 use crate::config::AppConfig;
-use crate::library::ClipRecord;
+use crate::library::{ClipRecord, StorageWarning};
 
 /// Everything the window shows about the recorder.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -74,6 +74,9 @@ pub struct LibraryState {
     pub clips: Vec<ClipRecord>,
     pub trash: Vec<ClipRecord>,
     pub used_bytes: u64,
+    /// Not in the answer of a recorder from before 2.5.4.
+    #[serde(default)]
+    pub warning: Option<StorageWarning>,
     /// The clip that "Undo" brings back.
     pub undo: Option<i64>,
     pub backed_up_at: i64,

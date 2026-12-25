@@ -3,15 +3,17 @@
 mod names;
 mod write;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use rewarp::audio::{play, Chime};
-use rewarp::log;
 use rewarp::config::AppConfig;
+use rewarp::i18n::tr_dyn;
+use rewarp::library::StorageWarning;
+use rewarp::log;
 use rewarp::ring_buffer::{useful_parts, Footage, FootagePart};
 use rewarp::win_ffi::unix_now_secs;
 
@@ -175,33 +177,15 @@ fn collect_footage(sink: &Arc<Mutex<PacketSink>>, window_secs: u32, wait: Durati
     }
 }
 
-/// Folders for what the clips folder does not take, best first.
-pub(super) fn other_folders(root: &Path) -> Vec<PathBuf> {
-    // Tests stay out of the user's folders.
-    let all = if cfg!(test) {
-        vec![root.with_extension("other")]
-    } else {
-        vec![PathBuf::from(AppConfig::default().library.folder), AppConfig::app_data_dir().join("Clips")]
+/// Says that a clip or screenshot could not be written, also while the window is
+/// closed, and what helps. `what` is in English, for `i18n`.
+pub(super) fn tell_not_saved(core: &Core, what: &str) {
+    let (language, folder) = {
+        let c = hold(core);
+        (c.config.app.language, PathBuf::from(&c.config.library.folder))
     };
-    all.into_iter().filter(|folder| folder != root).collect()
-}
-
-/// The moment is gone for good if it is not written now, so a clips folder that
-/// is full, gone or not ours to write in must not be the end of it.
-fn write_somewhere(core: &Core, job: &ClipJob, part: &FootagePart, created: i64) -> Result<Written, String> {
-    let error = match write_part(core, job, part, created) {
-        Ok(clip) => return Ok(clip),
-        Err(e) => e,
-    };
-    log::warn("save", &format!("the clips folder does not take the clip: {error}"));
-    for folder in other_folders(&job.root) {
-        let there = ClipJob { root: folder.clone(), ..job.clone() };
-        if let Ok(clip) = write_part(core, &there, part, created) {
-            hold(core).push_event(format!("The clips folder could not be used. The clip is in {}", folder.display()));
-            return Ok(clip);
-        }
-    }
-    Err(error)
+    let advice = StorageWarning::look(&folder, 0, false, 0).map_or("Check your clips folder in Storage settings.", StorageWarning::advice);
+    super::tray::notify(tr_dyn(language, what), tr_dyn(language, advice));
 }
 
 /// Writes each part as a file. One that fails does not stop the others.
@@ -211,7 +195,7 @@ fn write_clip(core: &Core, job: &ClipJob, parts: &[FootagePart], now: i64) {
     let mut written = 0;
     for part in parts {
         let created = now - (newest_end - part.end_100ns) / TICKS_PER_SEC;
-        match write_somewhere(core, job, part, created) {
+        match write_part(core, job, part, created) {
             Ok(clip) => {
                 written += 1;
                 newest_clip = clip.id.or(newest_clip);
@@ -222,6 +206,7 @@ fn write_clip(core: &Core, job: &ClipJob, parts: &[FootagePart], now: i64) {
             Err(e) => {
                 play(Chime::Failed);
                 hold(core).push_event(format!("Clip save failed: {e}"));
+                tell_not_saved(core, "Clip not saved");
             }
         }
     }
@@ -511,28 +496,10 @@ mod tests {
     }
 
     #[test]
-    fn a_clip_goes_elsewhere_when_the_folder_does_not_take_it() {
-        let core = TestCore::new();
-        core.hold().track_game(&game(1, "Quake"));
-        std::fs::write(core.clips_folder(), "a file is in the way").unwrap();
-        core.fill_buffer(2);
-        save_clip_named(&core.arc(), None).unwrap();
-        core.wait_for_saves();
-        let clips = core.hold().snapshot().library.clips;
-        assert_eq!(clips.len(), 1);
-        assert!(Path::new(&clips[0].file).starts_with(&other_folders(&core.clips_folder())[0]));
-        assert!(Path::new(&clips[0].file).exists());
-        assert!(core.events().iter().any(|e| e.starts_with("The clips folder could not be used")));
-    }
-
-    #[test]
     fn a_failed_write_is_told() {
         let core = TestCore::new();
         core.hold().track_game(&game(1, "Quake"));
         std::fs::create_dir_all(core.clips_folder()).unwrap();
-        for folder in other_folders(&core.clips_folder()) {
-            std::fs::write(folder, "a file is in the way").unwrap();
-        }
         std::fs::write(core.clips_folder().join("Quake"), "a file is in the way").unwrap();
         core.fill_buffer(2);
         save_clip_named(&core.arc(), None).unwrap();

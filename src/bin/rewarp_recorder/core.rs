@@ -121,6 +121,7 @@ pub(super) struct DaemonCore {
     trashed_clips: Vec<ClipRecord>,
     clips_rev: u64,
     pub(super) disk_usage_bytes: u64,
+    pub(super) storage_warning: Option<rewarp::library::StorageWarning>,
     pub(super) pending_tags: Vec<i64>,
     /// (clip, when it was deleted)
     pub(super) pending_undo: Option<(i64, i64)>,
@@ -221,6 +222,7 @@ impl DaemonCore {
             // Far above any version a recorder before this one gave out.
             clips_rev: unix_now_secs().max(1) as u64 * 65_536,
             disk_usage_bytes: 0,
+            storage_warning: None,
             pending_tags: Vec::new(),
             pending_undo: None,
             last_backup_unix: 0,

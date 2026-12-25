@@ -42,7 +42,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::core::{hold, Core, ScreenArea, DESKTOP};
 use super::lifecycle::{catching, Claim};
-use super::saving::other_folders;
+use super::saving::tell_not_saved;
 use super::screenshot::take_screenshot;
 
 pub(super) fn bar_is_open() -> bool {
@@ -305,21 +305,9 @@ fn write_shot(dir: &Path, name: &str, picture: &RawFrame) -> Result<PathBuf, Str
     Ok(path)
 }
 
-/// Writes a screenshot into `dir`, or elsewhere if that folder does not take it.
+/// Writes a screenshot into `dir`, or tells the user that it did not work.
 pub(super) fn save_shot(core: &Core, dir: &Path, name: &str, picture: &RawFrame) -> Result<PathBuf, String> {
-    let error = match write_shot(dir, name, picture) {
-        Ok(path) => return Ok(path),
-        Err(e) => e,
-    };
-    rewarp::log::warn("screenshot", &format!("the folder does not take it: {error}"));
-    for folder in other_folders(dir.parent().unwrap_or(dir)) {
-        let folder = folder.join("Screenshots");
-        if let Ok(path) = write_shot(&folder, name, picture) {
-            hold(core).push_event(format!("The clips folder could not be used. The screenshot is in {}", folder.display()));
-            return Ok(path);
-        }
-    }
-    Err(error)
+    write_shot(dir, name, picture).inspect_err(|_| tell_not_saved(core, "Screenshot not saved"))
 }
 
 /// Saving is off and there is no card, so the clipboard has the only copy. If

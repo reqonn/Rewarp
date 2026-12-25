@@ -1,18 +1,25 @@
 //! The bell and its pop-out.
 
+use rewarp::library::StorageWarning;
+
 use super::*;
 
 pub(super) fn bell_button(ui: &mut Ui, state: &mut RewarpUiState) -> Rect {
     let has_update = matches!(state.settings.update, UpdateStatus::Available(_));
     let open = state.pages.updates_open;
     let (rect, resp) = icon_chip(ui, icons::NOTIFICATIONS, if open { color::TEXT } else { color::TEXT_MUTED }, open);
-    if has_update {
+    let warning = state.snapshot.library.warning;
+    if has_update || warning.is_some() {
         let at = rect.center() + Vec2::new(7.0, -7.0);
         // A gap around it, so it reads as a dot and not as part of the bell.
         ui.painter().circle_filled(at, 5.5, if open || resp.hovered() { color::SURFACE } else { color::SIDE });
-        ui.painter().circle_filled(at, 3.5, color::DANGER);
+        ui.painter().circle_filled(at, 3.5, if has_update { color::DANGER } else { color::WARNING });
     }
-    let tip = if has_update { "A new version is ready to install." } else { "Updates and activity" };
+    let tip = match warning {
+        _ if has_update => "A new version is ready to install.",
+        Some(w) => w.title(),
+        None => "Updates and activity",
+    };
     if resp.on_hover_text(tr_ui(tip)).clicked() {
         let was = state.pages.updates_open;
         close_all(state);
@@ -23,9 +30,30 @@ pub(super) fn bell_button(ui: &mut Ui, state: &mut RewarpUiState) -> Rect {
     rect
 }
 
+fn storage_warning(ui: &mut Ui, state: &mut RewarpUiState, warning: StorageWarning) {
+    egui::Frame::none()
+        .fill(color::INSET)
+        .rounding(Rounding::same(radius::SM))
+        .inner_margin(egui::Margin::same(space::MD))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(tr_ui(warning.title())).font(text::label()).color(color::WARNING));
+            ui.label(RichText::new(tr_ui(warning.advice())).font(text::caption()).color(color::TEXT_MUTED));
+            ui.add_space(space::XS);
+            if ui.add(Button::secondary(tr_ui("Open Storage settings")).small()).clicked() {
+                state.pages.updates_open = false;
+                state.open_settings(SettingsCategory::Storage, 0);
+            }
+        });
+    ui.add_space(space::XS);
+}
+
 pub(super) fn updates_popout(ctx: &egui::Context, state: &mut RewarpUiState, anchor: Rect) {
     let id = Id::new("page_updates_popout");
     let close = widgets::popout(ctx, id, anchor, 360.0, |ui| {
+        if let Some(warning) = state.snapshot.library.warning {
+            storage_warning(ui, state, warning);
+        }
         popout_heading(ui, "Updates");
         let current = rewarp::updater::CURRENT_VERSION;
         let (title, sub) = match &state.settings.update {
