@@ -5,7 +5,7 @@ use eframe::egui::{
     self, vec2, Align, Align2, Area, Frame, Id, Layout, Margin, Order, Rect, RichText, Rounding,
     Sense,
 };
-use rewarp::config::AppConfig;
+use rewarp::config::{AppConfig, Resolution, VideoCodec};
 use rewarp::ipc::RecorderState;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use std::time::Duration;
@@ -17,7 +17,7 @@ const LONGEST_STEP: f64 = 0.1;
 const BAR: egui::Vec2 = vec2(250.0, 3.0);
 
 /// Resolution, frame rate and codec.
-type Combination = [&'static str; 3];
+type Combination = (Resolution, u32, VideoCodec);
 
 #[derive(Clone, Copy, Default)]
 struct Warning {
@@ -46,7 +46,7 @@ impl Warning {
 fn combination_that_is_too_much(config: &AppConfig, budget: u64) -> Option<Combination> {
     let fits = budget == 0 || config.fits_encode_budget(budget);
     (!fits)
-        .then(|| [config.video.resolution.label(), config.video.fps.compact_label(), config.video.codec.short_name()])
+        .then(|| (config.video.resolution, config.video.fps.as_u32(), config.video.codec))
 }
 
 pub fn render(ctx: &egui::Context, snapshot: &RecorderState, now: f64) {
@@ -96,8 +96,8 @@ fn paint_bar(ui: &mut egui::Ui, part_left: f32) {
 mod tests {
     use super::*;
 
-    const A: Option<Combination> = Some(["1440p", "120fps", "HEVC"]);
-    const B: Option<Combination> = Some(["4K", "120fps", "HEVC"]);
+    const A: Option<Combination> = Some((Resolution::P1440, 120, VideoCodec::Hevc));
+    const B: Option<Combination> = Some((Resolution::K4, 120, VideoCodec::Hevc));
 
     /// How long it shows with a frame every 50 ms.
     fn run(warning: &mut Warning, from: f64, what: Option<Combination>, hold: bool) -> f64 {

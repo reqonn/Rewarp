@@ -238,9 +238,35 @@ pub(super) fn fps_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
                     picked = true;
                 }
             }
+            if kit::option(ui, "Custom", matches!(fps, FrameRate::Custom(_))) {
+                if !matches!(fps, FrameRate::Custom(_)) {
+                    state.snapshot.config.video.choose_size(res, FrameRate::Custom(fps.as_u32()));
+                    commit(state, now);
+                }
+                picked = true;
+            }
             picked
         });
     });
+    if let FrameRate::Custom(value) = fps {
+        use crate::ui::pages::widgets::{typed_stepper, Typed};
+        divider(ui);
+        row(ui, "Custom frame rate", tr_ui("1 to 120 fps."), |ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(DD_W, 36.0), egui::Sense::hover());
+            let range = FrameRate::CUSTOM_RANGE;
+            let edit = typed_stepper(ui, egui::Id::new("custom_fps"), rect, &fps.compact_label(), "60", value > *range.start(), value < *range.end());
+            let rate = match edit {
+                Some(Typed::Step(true)) => value.checked_add(1),
+                Some(Typed::Step(false)) => value.checked_sub(1),
+                Some(Typed::Text(s)) => s.trim().parse().ok(),
+                None => None,
+            };
+            if let Some(next) = rate.and_then(FrameRate::custom).filter(|&next| next != fps) {
+                state.snapshot.config.video.choose_size(res, next);
+                commit(state, now);
+            }
+        });
+    }
 }
 
 /// Preset tiles (resolution + frame rate).

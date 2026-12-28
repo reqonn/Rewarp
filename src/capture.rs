@@ -428,6 +428,18 @@ mod tests {
     }
 
     #[test]
+    fn custom_rate_keeps_time_after_a_stall() {
+        let start = 10 * SECOND;
+        let mut grid = TimeGrid::new(47);
+        for slot in 0..=47 {
+            let time = slot * SECOND / 47;
+            assert_eq!(grid.place(start + time), (start, time));
+        }
+        assert_eq!(grid.place(start + 2 * SECOND), (start, 2 * SECOND));
+        assert_eq!(grid.place(start + grid.time_of(95)), (start, 95 * SECOND / 47));
+    }
+
+    #[test]
     fn time_never_goes_back() {
         let mut grid = TimeGrid::new(60);
         grid.place(1000);

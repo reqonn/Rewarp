@@ -86,7 +86,10 @@ fn summary(p: &GameProfile) -> String {
         p.clip_length.map(|l| tr_ui(l.settings_label()).to_owned()),
         p.post_buffer.map(after),
         p.resolution.map(|r| tr_ui(r.label()).to_owned()),
-        p.fps.map(|f| tr_ui(f.label()).to_owned()),
+        p.fps.map(|f| match f {
+            FrameRate::Custom(n) => format!("{n} fps"),
+            rate => tr_ui(rate.label()).to_owned(),
+        }),
     ];
     let parts: Vec<String> = parts.into_iter().flatten().collect();
     if parts.is_empty() { tr_ui("Normal").to_owned() } else { parts.join("  ·  ") }
@@ -126,8 +129,11 @@ fn game(ui: &mut Ui, state: &mut RewarpUiState, i: usize, now: f64) -> bool {
     let res: Vec<(Option<Resolution>, &str)> = std::iter::once((None, "Normal"))
         .chain(Resolution::ALL.into_iter().rev().map(|r| (Some(r), r.label())))
         .collect();
+    let custom = p.fps.filter(|rate| matches!(rate, FrameRate::Custom(_)));
+    let custom_label = custom.map(FrameRate::compact_label);
     let fps: Vec<(Option<FrameRate>, &str)> = std::iter::once((None, "Normal"))
         .chain(FrameRate::ALL.into_iter().filter(|f| !(h264 && *f == FrameRate::Fps120)).map(|f| (Some(f), f.label())))
+        .chain(custom_label.as_deref().map(|label| (custom, label)))
         .collect();
     let tail: [(Option<u32>, &str); 5] =
         [(None, "Normal"), (Some(0), "Off"), (Some(5), "5 seconds"), (Some(10), "10 seconds"), (Some(15), "15 seconds")];

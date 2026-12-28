@@ -124,6 +124,8 @@ fn fps_factor(fps: FrameRate) -> f32 {
         FrameRate::Fps30 => 0.65,
         FrameRate::Fps60 => 1.0,
         FrameRate::Fps120 => 1.55,
+        FrameRate::Custom(fps) if fps <= 60 => 0.65 + 0.35 * (fps.max(30) - 30) as f32 / 30.0,
+        FrameRate::Custom(fps) => 1.0 + 0.55 * (fps - 60) as f32 / 60.0,
     }
 }
 

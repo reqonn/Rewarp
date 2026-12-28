@@ -421,6 +421,8 @@ pub(super) static TEXTS: &[(&str, &str, &str)] = &[
     ("Backups", "Sicherungen", "Αντίγραφα ασφαλείας"),
     ("Quality", "Qualität", "Ποιότητα"),
     ("Frame rate", "Bildrate", "Ρυθμός καρέ"),
+    ("Custom frame rate", "Eigene Bildrate", "Προσαρμοσμένος ρυθμός καρέ"),
+    ("1 to 120 fps.", "1 bis 120 fps.", "1 έως 120 fps."),
     ("Encoding", "Kodierung", "Κωδικοποίηση"),
     ("GPU", "GPU", "GPU"),
     ("Can't record", "Kann nicht aufnehmen", "Δεν κάνει εγγραφή"),

@@ -50,7 +50,7 @@ impl AppConfig {
     /// Many cards fall behind with H.264 at 120 fps whatever the pixel budget
     /// says, so it needs its own passed test.
     fn avoid_untested_h264_at_120(&mut self) {
-        if self.video.fps == Fps120 && !self.can_use_120fps() {
+        if self.video.fps.as_u32() == 120 && !self.can_use_120fps() {
             self.video.set_size(self.video.resolution, Fps60);
         }
     }
@@ -58,22 +58,24 @@ impl AppConfig {
 
 /// What to try, best first, for someone who chose this frame rate. No entry is
 /// faster than the choice: lowering the load must not raise anything.
-fn candidates(fps: FrameRate) -> &'static [(Resolution, FrameRate)] {
-    match fps {
-        Fps120 => &[(P1080, Fps120), (P720, Fps120), (P720, Fps60)],
-        Fps60 => &[(P1440, Fps60), (P1080, Fps60), (P720, Fps60)],
-        Fps30 => &[(P1440, Fps30), (P1080, Fps30), (P720, Fps30)],
-    }
-}
-
 fn best_fit(resolution: Resolution, fps: FrameRate, budget: u64) -> (Resolution, FrameRate) {
     let most_pixels = resolution.assumed_pixels();
-    candidates(fps)
-        .iter()
-        .copied()
+    let choices = match fps {
+        Fps120 => [(P1080, fps), (P720, fps), (P720, Fps60)],
+        _ => [(P1440, fps), (P1080, fps), (P720, fps)],
+    };
+    choices.into_iter()
         .filter(|(size, _)| size.assumed_pixels() <= most_pixels)
         .find(|&(size, rate)| fits_encode_budget(pixel_rate(size, rate), budget))
-        .unwrap_or((P720, Fps30))
+        .unwrap_or_else(|| {
+            let rate = match fps {
+                FrameRate::Custom(max) => (1..max).rev().map(FrameRate::Custom)
+                    .find(|&rate| fits_encode_budget(pixel_rate(P720, rate), budget))
+                    .unwrap_or(FrameRate::Custom(1)),
+                _ => Fps30,
+            };
+            (P720, rate)
+        })
 }
 
 #[cfg(test)]
@@ -81,6 +83,21 @@ mod tests {
     use super::*;
     use Resolution::{Native, K4};
     use VideoCodec::{Hevc, H264};
+
+    #[test]
+    fn custom_fps_counts_towards_the_budget_without_overriding_a_manual_choice() {
+        let fps = FrameRate::custom(48).unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.video.choose_size(P1080, fps);
+        assert!(cfg.fits_encode_budget(100_000_000));
+        assert!(!cfg.fits_encode_budget(50_000_000));
+        assert!(!cfg.downgrade_to_encode_budget(50_000_000));
+        cfg.video.own_choice = false;
+        assert!(cfg.downgrade_to_encode_budget(50_000_000));
+        assert_eq!((cfg.video.resolution, cfg.video.fps), (P720, fps));
+        assert_eq!(best_fit(P1080, FrameRate::Custom(25), 10_000_000), (P720, FrameRate::Custom(11)));
+        assert_eq!(best_fit(P1080, FrameRate::Custom(25), 1), (P720, FrameRate::Custom(1)));
+    }
 
     #[test]
     fn ten_percent_over_is_accepted() {
