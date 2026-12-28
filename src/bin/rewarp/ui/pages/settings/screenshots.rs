@@ -12,10 +12,12 @@ use rewarp::ui_kit::{Button, Toggle};
 
 use super::{commit, commit_soon};
 use super::kit::{self, card, divider, row};
+use super::recording::SLIDER_W;
 use crate::state::RewarpUiState;
 use crate::ui::tr_ui;
 
 const SECONDS: [(u32, &str); 3] = [(3, "3 s"), (5, "5 s"), (10, "10 s")];
+const VALUE_W: f32 = 80.0;
 
 pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "Capture", |ui| {
@@ -34,8 +36,8 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         row(ui, "Dynamic double-click", tr_ui("0 uses the Windows setting, or choose milliseconds."), |ui| {
             let mut value = state.snapshot.config.screenshots.dynamic_double_ms as f32;
             let label = if value == 0.0 { tr_ui("System").to_owned() } else { format!("{} ms", value as u32) };
-            kit::value_label(ui, &label, 80.0);
-            if kit::slider(ui, "dynamic_double_ms", &mut value, 0.0..=1000.0, 220.0) {
+            kit::value_label(ui, &label, VALUE_W);
+            if kit::slider(ui, "dynamic_double_ms", &mut value, 0.0..=1000.0, SLIDER_W) {
                 state.snapshot.config.screenshots.dynamic_double_ms = value.round() as u32;
                 commit_soon(ui, state, now);
             }
@@ -43,8 +45,8 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         divider(ui);
         row(ui, "Dynamic drag threshold", tr_ui("Pixels moved before selecting an area."), |ui| {
             let mut value = state.snapshot.config.screenshots.dynamic_drag_px as f32;
-            kit::value_label(ui, &format!("{} px", value as u32), 80.0);
-            if kit::slider(ui, "dynamic_drag_px", &mut value, 1.0..=30.0, 220.0) {
+            kit::value_label(ui, &format!("{} px", value as u32), VALUE_W);
+            if kit::slider(ui, "dynamic_drag_px", &mut value, 1.0..=30.0, SLIDER_W) {
                 state.snapshot.config.screenshots.dynamic_drag_px = value.round() as u32;
                 commit_soon(ui, state, now);
             }
