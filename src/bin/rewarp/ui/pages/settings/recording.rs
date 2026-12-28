@@ -251,7 +251,7 @@ pub(super) fn fps_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     if let FrameRate::Custom(value) = fps {
         use crate::ui::pages::widgets::{typed_stepper, Typed};
         divider(ui);
-        row(ui, "Custom frame rate", tr_ui("1 to 120 fps."), |ui| {
+        row(ui, "Custom frame rate", tr_ui("Enter frames per second."), |ui| {
             let (rect, _) = ui.allocate_exact_size(Vec2::new(DD_W, 36.0), egui::Sense::hover());
             let range = FrameRate::CUSTOM_RANGE;
             let edit = typed_stepper(ui, egui::Id::new("custom_fps"), rect, &fps.compact_label(), "60", value > *range.start(), value < *range.end());

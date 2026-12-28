@@ -119,7 +119,7 @@ mod tests {
             let toml = toml::to_string_pretty(&parsed.config).unwrap();
             assert_eq!(from_toml(&toml).unwrap().config.video.fps, value);
         }
-        for invalid in [0, 121] {
+        for invalid in [0] {
             let parsed = from_toml(&format!("[video]\nfps = {invalid}\nresolution = 'P720'")).unwrap();
             assert_eq!(parsed.config.video.fps, FrameRate::Fps60);
             assert_eq!(parsed.config.video.resolution, Resolution::P720);

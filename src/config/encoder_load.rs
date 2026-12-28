@@ -69,9 +69,11 @@ fn best_fit(resolution: Resolution, fps: FrameRate, budget: u64) -> (Resolution,
         .find(|&(size, rate)| fits_encode_budget(pixel_rate(size, rate), budget))
         .unwrap_or_else(|| {
             let rate = match fps {
-                FrameRate::Custom(max) => (1..max).rev().map(FrameRate::Custom)
-                    .find(|&rate| fits_encode_budget(pixel_rate(P720, rate), budget))
-                    .unwrap_or(FrameRate::Custom(1)),
+                FrameRate::Custom(max) => {
+                    let accepted = u128::from(budget) * ACCEPTED_PERCENT / 100;
+                    let fps = (accepted / u128::from(P720.assumed_pixels())).min(u128::from(max));
+                    FrameRate::Custom((fps as u32).max(1))
+                }
                 _ => Fps30,
             };
             (P720, rate)
