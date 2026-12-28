@@ -15,14 +15,14 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, ReleaseCapture, SetCapture, UnregisterHotKey, HOT_KEY_MODIFIERS, VK_ESCAPE, VK_RETURN,
+    GetDoubleClickTime, RegisterHotKey, ReleaseCapture, SetCapture, UnregisterHotKey, HOT_KEY_MODIFIERS, VK_ESCAPE, VK_RETURN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ClipCursor, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
     GetMessageW, LoadCursorW, PostQuitMessage, RegisterClassW, SetCursor, SetForegroundWindow, SetLayeredWindowAttributes, SetTimer,
     SetWindowDisplayAffinity, ShowWindow, IDC_ARROW, IDC_CROSS, LWA_ALPHA, MSG, SW_SHOW, SW_SHOWNOACTIVATE, WA_INACTIVE,
     WDA_EXCLUDEFROMCAPTURE, WM_ACTIVATE, WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSW,
+    CS_DBLCLKS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSW,
     WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -76,6 +76,8 @@ pub(super) struct Overlay {
     /// That of every screen.
     scales: Vec<(RECT, f32)>,
     choice: Choice,
+    /// A Dynamic photo click waits for Windows to identify a double-click.
+    pending_photo: Option<(RECT, Instant)>,
     result: Option<RECT>,
     since: Instant,
 }
@@ -103,6 +105,7 @@ impl Overlay {
             scale,
             scales: Vec::new(),
             choice,
+            pending_photo: None,
             result: None,
             since: Instant::now(),
         })
@@ -155,8 +158,34 @@ impl Overlay {
             Button::Area => self.choice.set_shape(Shape::Area),
             Button::Window => self.choice.set_shape(Shape::Window),
             Button::Screen => self.choice.set_shape(Shape::Screen),
+            Button::Dynamic => self.choice.set_shape(Shape::Dynamic),
             Button::Kind | Button::Where | Button::Delay | Button::Wait(_) | Button::Close => {}
         }
+    }
+
+    fn release(&mut self, pointer: POINT, now: Instant, double_click_time: Duration) -> Option<RECT> {
+        self.choice.point(pointer);
+        let dragging = self.choice.is_drawing();
+        let area = self.choice.release(pointer)?;
+        if self.take == Take::Photo && self.choice.shape() == Shape::Dynamic && !dragging {
+            self.pending_photo = Some((area, now + double_click_time));
+            return None;
+        }
+        Some(area)
+    }
+
+    fn pending_capture(&mut self, now: Instant) -> Option<RECT> {
+        let (area, until) = self.pending_photo?;
+        if now < until {
+            return None;
+        }
+        self.pending_photo = None;
+        Some(area)
+    }
+
+    fn finish_click(&mut self, double_click: bool) -> Option<RECT> {
+        let (area, _) = self.pending_photo.take()?;
+        Some(if double_click && !self.on_bar() { self.choice.screen() } else { area })
     }
 
     /// Opens this menu, or closes it when it is open.
@@ -340,6 +369,7 @@ fn show(origin: POINT, size: RECT) -> windows::core::Result<()> {
     unsafe {
         let instance = HINSTANCE::from(GetModuleHandleW(None)?);
         let description = WNDCLASSW {
+            style: CS_DBLCLKS,
             lpfnWndProc: Some(on_message),
             hInstance: instance,
             hCursor: LoadCursorW(None, IDC_CROSS)?,
@@ -421,7 +451,7 @@ fn change(hwnd: HWND, how: impl FnOnce(&mut Overlay)) {
 }
 
 fn choose(area: Option<RECT>) {
-    if area.is_some() {
+    if area.is_some() && !OVER.get() {
         OPEN.with_borrow_mut(|open| {
             if let Some(overlay) = open {
                 overlay.result = area;
@@ -470,8 +500,13 @@ unsafe extern "system" fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, l
         WM_PAINT => paint(hwnd),
         WM_ERASEBKGND => return LRESULT(1),
         WM_MOUSEMOVE => change(hwnd, |o| o.choice.point(pointer(lparam))),
-        WM_LBUTTONDOWN => {
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             change(hwnd, |o| o.choice.point(pointer(lparam)));
+            let pending = OPEN.with_borrow_mut(|open| open.as_mut()?.finish_click(message == WM_LBUTTONDBLCLK));
+            if pending.is_some() {
+                choose(pending);
+                return LRESULT(0);
+            }
             let (button, on_bar) = OPEN.with_borrow(|open| open.as_ref().map_or((None, false), |o| (o.button(), o.on_bar())));
             match button {
                 Some(Button::Kind) => change(hwnd, |o| o.toggle(Menu::Kind)),
@@ -491,7 +526,9 @@ unsafe extern "system" fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, l
         }
         WM_LBUTTONUP => {
             let mut chosen = None;
-            change(hwnd, |o| chosen = o.choice.release(pointer(lparam)));
+            // SAFETY: reads the system double-click interval.
+            let wait = Duration::from_millis(u64::from(unsafe { GetDoubleClickTime() }));
+            change(hwnd, |o| chosen = o.release(pointer(lparam), Instant::now(), wait));
             // SAFETY: gives up what was taken above.
             let _ = unsafe { ReleaseCapture() };
             choose(chosen);
@@ -513,9 +550,15 @@ unsafe extern "system" fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, l
             return LRESULT(1);
         }
         WM_TIMER if fading(hwnd) => {}
-        // SAFETY: only asks.
-        WM_TIMER if !cfg!(test) && unsafe { GetForegroundWindow() } != hwnd => ask_for_keys(hwnd),
-        WM_TIMER => {}
+        WM_TIMER => {
+            let pending = OPEN.with_borrow_mut(|open| open.as_mut()?.pending_capture(Instant::now()));
+            if pending.is_some() {
+                choose(pending);
+            // SAFETY: only asks.
+            } else if !cfg!(test) && unsafe { GetForegroundWindow() } != hwnd {
+                ask_for_keys(hwnd);
+            }
+        }
         // SAFETY: passes on what we got.
         _ => return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
     }
@@ -580,7 +623,7 @@ mod tests {
         let all = |o: &Overlay| o.bar.buttons(screen, o.open).into_iter().map(|(b, _)| b).collect::<Vec<_>>();
         assert_eq!(all(&o), [Button::Kind, Button::Where, Button::Delay, Button::Close]);
         o.toggle(Menu::Where);
-        assert_eq!(all(&o)[4..], [Button::Area, Button::Window, Button::Screen]);
+        assert_eq!(all(&o)[4..], [Button::Area, Button::Window, Button::Screen, Button::Dynamic]);
         o.pick(Button::Screen);
         o.toggle(Menu::Kind);
         o.pick(Button::Video);
@@ -591,16 +634,49 @@ mod tests {
     }
 
     #[test]
+    fn dynamic_photo_finishes_exactly_one_selection() {
+        let mut o = overlay();
+        let display = o.ready.whole();
+        let window = RECT { left: 50, top: 120, right: 200, bottom: 300 };
+        let from = POINT { x: 75, y: 150 };
+        let to = POINT { x: 100, y: 170 };
+        o.choice = Choice::new(display, &[window], vec![display], from);
+        o.pick(Button::Dynamic);
+        assert_eq!(o.choice.marked(), Some(window));
+        let now = Instant::now();
+        let wait = Duration::from_millis(500);
+
+        o.choice.press(from);
+        assert_eq!(o.release(from, now, wait), None);
+        assert_eq!(o.pending_capture(now), None);
+        assert_eq!(o.pending_capture(now + wait), Some(window));
+        assert_eq!(o.finish_click(true), None);
+
+        o.choice.press(from);
+        assert_eq!(o.release(from, now, wait), None);
+        assert_eq!(o.finish_click(true), Some(display));
+        assert_eq!(o.pending_capture(now + wait), None);
+
+        o.choice.press(from);
+        assert_eq!(o.release(from, now, wait), None);
+        assert_eq!(o.finish_click(false), Some(window));
+
+        o.choice.press(from);
+        assert_eq!(o.release(to, now, wait), Some(RECT { left: 75, top: 150, right: 101, bottom: 171 }));
+        assert_eq!(o.pending_capture(now + wait), None);
+    }
+
+    #[test]
     fn the_bar_has_the_size_of_the_screen_it_is_on() {
-        let (left, right) = (RECT { left: 0, top: 0, right: 1900, bottom: 300 }, RECT { left: 1900, top: 0, right: 3800, bottom: 300 });
-        let whole = RECT { right: 3800, ..left };
-        let frozen = RawFrame { width: 3800, height: 300, bgra: vec![200; 3800 * 300 * 4] };
+        let (left, right) = (RECT { left: 0, top: 0, right: 2200, bottom: 300 }, RECT { left: 2200, top: 0, right: 4400, bottom: 300 });
+        let whole = RECT { right: 4400, ..left };
+        let frozen = RawFrame { width: 4400, height: 300, bgra: vec![200; 4400 * 300 * 4] };
         let choice = Choice::new(whole, &[], vec![left, right], POINT { x: 5, y: 250 });
         // Opened on the small one of the two.
         let mut o = Overlay::new(&frozen, choice, AppLanguage::English, 2.0).unwrap().with_scales(vec![(left, 1.0), (right, 2.0)]);
         let wide = |o: &Overlay| { let p = o.bar.covers(o.choice.screen(), None)[0]; p.right - p.left };
         let small = wide(&o);
-        o.choice.point(POINT { x: 2000, y: 250 });
+        o.choice.point(POINT { x: 2300, y: 250 });
         o.fit_screen();
         // Letters are fitted to whole pixels, so not to the point.
         assert!((wide(&o) - small * 2).abs() <= small / 12, "{} {small}", wide(&o));

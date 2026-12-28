@@ -11,6 +11,7 @@ pub(super) enum Shape {
     Area,
     Window,
     Screen,
+    Dynamic,
 }
 
 /// All numbers are pixels from the top left of the frozen picture.
@@ -50,7 +51,8 @@ impl Choice {
     pub(super) fn point(&mut self, at: POINT) {
         self.pointer = at;
         if let Some(from) = self.pressed {
-            self.drawing |= self.shape == Shape::Area && ((at.x - from.x).abs() >= DRAWN || (at.y - from.y).abs() >= DRAWN);
+            self.drawing |= matches!(self.shape, Shape::Area | Shape::Dynamic)
+                && ((at.x - from.x).abs() >= DRAWN || (at.y - from.y).abs() >= DRAWN);
         }
     }
 
@@ -83,7 +85,7 @@ impl Choice {
         match self.shape {
             Shape::Area => return None,
             Shape::Screen => return Some(self.screen()),
-            Shape::Window => {}
+            Shape::Window | Shape::Dynamic => {}
         }
         self.windows.iter().copied().find(|w| holds(w, self.pointer))
     }
