@@ -290,6 +290,9 @@ group! {
 
 group! {
     ScreenshotSettings {
+        /// Zero follows the Windows double-click time.
+        dynamic_double_ms: u32 = 0,
+        dynamic_drag_px: u32 = 5,
         bar: SnipBar = SnipBar::Full,
         card: ScreenshotCard = ScreenshotCard::Picture,
         card_secs: u32 = 5,

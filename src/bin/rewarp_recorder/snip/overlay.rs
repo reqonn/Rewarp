@@ -77,7 +77,8 @@ pub(super) struct Overlay {
     scales: Vec<(RECT, f32)>,
     choice: Choice,
     /// A Dynamic photo click waits for Windows to identify a double-click.
-    pending_photo: Option<(RECT, Instant)>,
+    pending_photo: Option<(RECT, Instant, POINT)>,
+    double_ms: u32,
     result: Option<RECT>,
     since: Instant,
 }
@@ -106,9 +107,15 @@ impl Overlay {
             scales: Vec::new(),
             choice,
             pending_photo: None,
+            double_ms: 0,
             result: None,
             since: Instant::now(),
         })
+    }
+
+    pub(super) fn dynamic_double_ms(mut self, milliseconds: u32) -> Self {
+        self.double_ms = milliseconds.min(1000);
+        self
     }
 
     /// With these buttons chosen, as before a delay.
@@ -168,14 +175,14 @@ impl Overlay {
         let dragging = self.choice.is_drawing();
         let area = self.choice.release(pointer)?;
         if self.take == Take::Photo && self.choice.shape() == Shape::Dynamic && !dragging {
-            self.pending_photo = Some((area, now + double_click_time));
+            self.pending_photo = Some((area, now + double_click_time, pointer));
             return None;
         }
         Some(area)
     }
 
     fn pending_capture(&mut self, now: Instant) -> Option<RECT> {
-        let (area, until) = self.pending_photo?;
+        let (area, until, _) = self.pending_photo?;
         if now < until {
             return None;
         }
@@ -184,7 +191,7 @@ impl Overlay {
     }
 
     fn finish_click(&mut self, double_click: bool) -> Option<RECT> {
-        let (area, _) = self.pending_photo.take()?;
+        let (area, _, _) = self.pending_photo.take()?;
         Some(if double_click && !self.on_bar() { self.choice.screen() } else { area })
     }
 
@@ -502,7 +509,14 @@ unsafe extern "system" fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, l
         WM_MOUSEMOVE => change(hwnd, |o| o.choice.point(pointer(lparam))),
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             change(hwnd, |o| o.choice.point(pointer(lparam)));
-            let pending = OPEN.with_borrow_mut(|open| open.as_mut()?.finish_click(message == WM_LBUTTONDBLCLK));
+            let pending = OPEN.with_borrow_mut(|open| {
+                let o = open.as_mut()?;
+                let at = pointer(lparam);
+                let custom = o.double_ms != 0 && o.pending_photo.is_some_and(|(_, until, first)| {
+                    Instant::now() <= until && (at.x - first.x).abs() <= 4 && (at.y - first.y).abs() <= 4
+                });
+                o.finish_click(message == WM_LBUTTONDBLCLK || custom)
+            });
             if pending.is_some() {
                 choose(pending);
                 return LRESULT(0);
@@ -527,8 +541,11 @@ unsafe extern "system" fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, l
         WM_LBUTTONUP => {
             let mut chosen = None;
             // SAFETY: reads the system double-click interval.
-            let wait = Duration::from_millis(u64::from(unsafe { GetDoubleClickTime() }));
-            change(hwnd, |o| chosen = o.release(pointer(lparam), Instant::now(), wait));
+            let system_wait = unsafe { GetDoubleClickTime() };
+            change(hwnd, |o| {
+                let wait = Duration::from_millis(u64::from(if o.double_ms == 0 { system_wait } else { o.double_ms }));
+                chosen = o.release(pointer(lparam), Instant::now(), wait);
+            });
             // SAFETY: gives up what was taken above.
             let _ = unsafe { ReleaseCapture() };
             choose(chosen);

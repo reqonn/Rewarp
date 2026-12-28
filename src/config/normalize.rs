@@ -30,6 +30,8 @@ pub fn normalize_loaded_config(mut cfg: AppConfig) -> AppConfig {
         app.volume = app.volume.min(100);
     }
     cfg.video.quality = limit(cfg.video.quality, &QP_RANGE);
+    cfg.screenshots.dynamic_double_ms = cfg.screenshots.dynamic_double_ms.min(1000);
+    cfg.screenshots.dynamic_drag_px = cfg.screenshots.dynamic_drag_px.clamp(1, 30);
     cfg.sharing.mb = limit(cfg.sharing.mb, &COMPRESS_MB_RANGE);
     let limits = &mut cfg.limits;
     for mb in [&mut limits.replay_mb, &mut limits.editing_mb].into_iter().filter(|mb| **mb != 0) {

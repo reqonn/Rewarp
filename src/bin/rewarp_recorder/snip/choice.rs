@@ -24,12 +24,18 @@ pub(super) struct Choice {
     pointer: POINT,
     pressed: Option<POINT>,
     drawing: bool,
+    dynamic_drag_px: i32,
 }
 
 impl Choice {
     pub(super) fn new(whole: RECT, windows: &[RECT], screens: Vec<RECT>, pointer: POINT) -> Self {
         let windows = windows.iter().chain(&screens).filter_map(|w| overlap(*w, whole)).collect();
-        Self { shape: Shape::Area, whole, windows, screens, pointer, pressed: None, drawing: false }
+        Self { shape: Shape::Area, whole, windows, screens, pointer, pressed: None, drawing: false, dynamic_drag_px: DRAWN }
+    }
+
+    pub(super) fn dynamic_drag_px(mut self, pixels: u32) -> Self {
+        self.dynamic_drag_px = pixels.clamp(1, 30) as i32;
+        self
     }
 
     pub(super) fn shape(&self) -> Shape {
@@ -51,8 +57,9 @@ impl Choice {
     pub(super) fn point(&mut self, at: POINT) {
         self.pointer = at;
         if let Some(from) = self.pressed {
+            let threshold = if self.shape == Shape::Dynamic { self.dynamic_drag_px } else { DRAWN };
             self.drawing |= matches!(self.shape, Shape::Area | Shape::Dynamic)
-                && ((at.x - from.x).abs() >= DRAWN || (at.y - from.y).abs() >= DRAWN);
+                && ((at.x - from.x).abs() >= threshold || (at.y - from.y).abs() >= threshold);
         }
     }
 
@@ -134,6 +141,17 @@ mod tests {
 
     fn choice() -> Choice {
         Choice::new(rect(0, 0, 300, 100), &[FRONT, BACK], vec![LEFT, RIGHT], at(0, 0))
+    }
+
+    #[test]
+    fn dynamic_drag_respects_the_selected_distance() {
+        let mut c = choice().dynamic_drag_px(12);
+        c.set_shape(Shape::Dynamic);
+        c.press(at(40, 40));
+        c.point(at(50, 40));
+        assert!(!c.is_drawing());
+        c.point(at(52, 40));
+        assert!(c.is_drawing());
     }
 
     #[test]

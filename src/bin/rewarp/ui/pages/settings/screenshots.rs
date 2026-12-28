@@ -10,7 +10,7 @@ use rewarp::screenshot::app;
 use rewarp::ui_kit::theme::color;
 use rewarp::ui_kit::{Button, Toggle};
 
-use super::commit;
+use super::{commit, commit_soon};
 use super::kit::{self, card, divider, row};
 use crate::state::RewarpUiState;
 use crate::ui::tr_ui;
@@ -30,6 +30,25 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         });
         divider(ui);
         switch(ui, state, now, "Show mouse cursor", "Shows your cursor in the screenshot.", |s| &mut s.pointer);
+        divider(ui);
+        row(ui, "Dynamic double-click", tr_ui("0 uses the Windows setting, or choose milliseconds."), |ui| {
+            let mut value = state.snapshot.config.screenshots.dynamic_double_ms as f32;
+            let label = if value == 0.0 { tr_ui("System").to_owned() } else { format!("{} ms", value as u32) };
+            kit::value_label(ui, &label, 80.0);
+            if kit::slider(ui, "dynamic_double_ms", &mut value, 0.0..=1000.0, 220.0) {
+                state.snapshot.config.screenshots.dynamic_double_ms = value.round() as u32;
+                commit_soon(ui, state, now);
+            }
+        });
+        divider(ui);
+        row(ui, "Dynamic drag threshold", tr_ui("Pixels moved before selecting an area."), |ui| {
+            let mut value = state.snapshot.config.screenshots.dynamic_drag_px as f32;
+            kit::value_label(ui, &format!("{} px", value as u32), 80.0);
+            if kit::slider(ui, "dynamic_drag_px", &mut value, 1.0..=30.0, 220.0) {
+                state.snapshot.config.screenshots.dynamic_drag_px = value.round() as u32;
+                commit_soon(ui, state, now);
+            }
+        });
     });
     card(ui, "After a screenshot", |ui| {
         copy_row(ui, state, now);
