@@ -59,6 +59,7 @@ pub(super) enum Button {
     Area,
     Window,
     Screen,
+    Dynamic,
     Delay,
     /// In the menu of the delay.
     Wait(u32),
@@ -110,7 +111,7 @@ pub(super) struct Look {
 }
 
 const KINDS: [Button; 3] = [Button::Photo, Button::Video, Button::Text];
-const PLACES: [Button; 3] = [Button::Area, Button::Window, Button::Screen];
+const PLACES: [Button; 4] = [Button::Area, Button::Window, Button::Screen, Button::Dynamic];
 const FULL: [&[Button]; 4] = [&KINDS, &PLACES, &[Button::Delay], &[Button::Close]];
 const SMALL: [&[Button]; 4] = [&[Button::Kind], &[Button::Where], &[Button::Delay], &[Button::Close]];
 
@@ -125,6 +126,7 @@ impl Button {
             Self::Area | Self::Where => (icons::AREA, true),
             Self::Window => (icons::WINDOW, false),
             Self::Screen => (icons::DESKTOP, false),
+            Self::Dynamic => (icons::POINTER, false),
             Self::Close => (icons::CLOSE, true),
         }
     }
@@ -139,6 +141,7 @@ impl Button {
             Self::Area | Self::Where => "Area",
             Self::Window => "Window",
             Self::Screen => "Screen",
+            Self::Dynamic => "Dynamic",
             Self::Wait(_) | Self::Close => "",
         }
     }
@@ -151,9 +154,10 @@ impl Button {
             Self::Text => "Copies text from your screen",
             Self::Area => "Select an area",
             Self::Kind => "Photo, video or copy text",
-            Self::Where => "Area, window or screen",
+            Self::Where => "Capture mode",
             Self::Window => "Captures a window",
             Self::Screen => "Captures a full screen",
+            Self::Dynamic => "Click a window or drag an area",
             Self::Delay | Self::Wait(_) => "Delay before capture",
             Self::Close => "Close (Esc)",
         }
@@ -167,6 +171,7 @@ impl Button {
             Self::Area => look.shape == Shape::Area,
             Self::Window => look.shape == Shape::Window,
             Self::Screen => look.shape == Shape::Screen,
+            Self::Dynamic => look.shape == Shape::Dynamic,
             Self::Kind | Self::Where => true,
             Self::Delay => look.open == Some(Menu::Delay),
             Self::Wait(_) | Self::Close => false,
@@ -196,6 +201,8 @@ fn next_step(look: Look) -> &'static str {
         (Shape::Area, Take::Photo) => "Drag to select an area",
         (Shape::Area, Take::Video) => "Drag to select the area to record",
         (Shape::Area, Take::Text) => "Drag over the text you want to copy",
+        (Shape::Dynamic, Take::Photo) => "Click a window, drag an area or double-click the screen",
+        (Shape::Dynamic, _) => "Click a window or drag an area",
     }
 }
 
@@ -221,7 +228,7 @@ struct Parts {
 
 impl Bar {
     /// Width of a screen on which it has some room, in points.
-    pub(super) const NEEDS: f32 = 900.0;
+    pub(super) const NEEDS: f32 = 1000.0;
 
     pub(super) fn new(scale: f32, lang: AppLanguage, small: bool) -> Self {
         let px = |points: f32| (points * scale).round() as i32;
@@ -410,7 +417,7 @@ mod tests {
         for (scale, lang, small) in langs.iter().flat_map(|(s, l)| [(*s, *l, false), (*s, *l, true)]) {
             let bar = Bar::new(scale, lang, small);
             let parts = bar.parts(screen);
-            assert_eq!((parts.buttons.len(), parts.grooves.len()), if small { (4, 0) } else { (8, 2) });
+            assert_eq!((parts.buttons.len(), parts.grooves.len()), if small { (4, 0) } else { (9, 2) });
             assert!(parts.buttons.windows(2).all(|b| b[0].1.right <= b[1].1.left));
             assert!(parts.buttons.iter().all(|(_, b)| within(b, &parts.whole)));
             let wide = parts.whole.right - parts.whole.left;

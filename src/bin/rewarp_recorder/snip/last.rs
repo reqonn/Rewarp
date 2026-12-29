@@ -19,7 +19,7 @@ fn file() -> PathBuf {
 
 pub(super) fn chosen() -> Chosen {
     let known = LAST.lock().ok().and_then(|last| *last);
-    known.or_else(|| read(&file())).unwrap_or((Take::Photo, Shape::Area))
+    known.or_else(|| read(&file())).unwrap_or((Take::Photo, Shape::Dynamic))
 }
 
 pub(super) fn keep(chosen: Chosen) {

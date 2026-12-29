@@ -7,6 +7,10 @@ use std::ops::RangeInclusive;
 
 /// Qualities that can be chosen; lower numbers look better.
 pub const QP_RANGE: RangeInclusive<u32> = 14..=32;
+/// Dynamic photo click delay in milliseconds; 0 follows Windows.
+pub const DYNAMIC_DOUBLE_MS_RANGE: RangeInclusive<u32> = 0..=1000;
+/// Pixels moved before a Dynamic drag selects an area.
+pub const DYNAMIC_DRAG_PX_RANGE: RangeInclusive<u32> = 1..=30;
 const COMPRESS_MB_RANGE: RangeInclusive<u32> = 5..=1000;
 /// Less would make everything load again all the time.
 const LIMIT_MB_RANGE: RangeInclusive<u32> = 64..=65_536;
@@ -30,6 +34,8 @@ pub fn normalize_loaded_config(mut cfg: AppConfig) -> AppConfig {
         app.volume = app.volume.min(100);
     }
     cfg.video.quality = limit(cfg.video.quality, &QP_RANGE);
+    cfg.screenshots.dynamic_double_ms = limit(cfg.screenshots.dynamic_double_ms, &DYNAMIC_DOUBLE_MS_RANGE);
+    cfg.screenshots.dynamic_drag_px = limit(cfg.screenshots.dynamic_drag_px, &DYNAMIC_DRAG_PX_RANGE);
     cfg.sharing.mb = limit(cfg.sharing.mb, &COMPRESS_MB_RANGE);
     let limits = &mut cfg.limits;
     for mb in [&mut limits.replay_mb, &mut limits.editing_mb].into_iter().filter(|mb| **mb != 0) {
@@ -118,6 +124,14 @@ mod tests {
         }
         for (from, to) in [(5, 14), (20, 20), (40, 32)] {
             assert_eq!(normalized(|c| c.video.quality = from).video.quality, to);
+        }
+        for (from, to) in [(0, 0), (450, 450), (1500, 1000)] {
+            let cfg = normalized(|c| c.screenshots.dynamic_double_ms = from);
+            assert_eq!(cfg.screenshots.dynamic_double_ms, to);
+        }
+        for (from, to) in [(0, 1), (12, 12), (31, 30)] {
+            let cfg = normalized(|c| c.screenshots.dynamic_drag_px = from);
+            assert_eq!(cfg.screenshots.dynamic_drag_px, to);
         }
         for (from, to) in [(0, 0), (1, 64), (256, 256)] {
             assert_eq!(normalized(|c| c.limits.replay_mb = from).limits.replay_mb, to);

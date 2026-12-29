@@ -1,5 +1,6 @@
 //! What is being marked: an area drawn with the mouse, or the window under it.
 
+use rewarp::config::DYNAMIC_DRAG_PX_RANGE;
 use windows::Win32::Foundation::{POINT, RECT};
 
 /// Less than this is a click with a shaky hand.
@@ -11,6 +12,7 @@ pub(super) enum Shape {
     Area,
     Window,
     Screen,
+    Dynamic,
 }
 
 /// All numbers are pixels from the top left of the frozen picture.
@@ -23,12 +25,18 @@ pub(super) struct Choice {
     pointer: POINT,
     pressed: Option<POINT>,
     drawing: bool,
+    dynamic_drag_px: i32,
 }
 
 impl Choice {
     pub(super) fn new(whole: RECT, windows: &[RECT], screens: Vec<RECT>, pointer: POINT) -> Self {
         let windows = windows.iter().chain(&screens).filter_map(|w| overlap(*w, whole)).collect();
-        Self { shape: Shape::Area, whole, windows, screens, pointer, pressed: None, drawing: false }
+        Self { shape: Shape::Area, whole, windows, screens, pointer, pressed: None, drawing: false, dynamic_drag_px: DRAWN }
+    }
+
+    pub(super) fn dynamic_drag_px(mut self, pixels: u32) -> Self {
+        self.dynamic_drag_px = pixels.clamp(*DYNAMIC_DRAG_PX_RANGE.start(), *DYNAMIC_DRAG_PX_RANGE.end()) as i32;
+        self
     }
 
     pub(super) fn shape(&self) -> Shape {
@@ -50,7 +58,9 @@ impl Choice {
     pub(super) fn point(&mut self, at: POINT) {
         self.pointer = at;
         if let Some(from) = self.pressed {
-            self.drawing |= self.shape == Shape::Area && ((at.x - from.x).abs() >= DRAWN || (at.y - from.y).abs() >= DRAWN);
+            let threshold = if self.shape == Shape::Dynamic { self.dynamic_drag_px } else { DRAWN };
+            self.drawing |= matches!(self.shape, Shape::Area | Shape::Dynamic)
+                && ((at.x - from.x).abs() >= threshold || (at.y - from.y).abs() >= threshold);
         }
     }
 
@@ -83,7 +93,7 @@ impl Choice {
         match self.shape {
             Shape::Area => return None,
             Shape::Screen => return Some(self.screen()),
-            Shape::Window => {}
+            Shape::Window | Shape::Dynamic => {}
         }
         self.windows.iter().copied().find(|w| holds(w, self.pointer))
     }
@@ -132,6 +142,17 @@ mod tests {
 
     fn choice() -> Choice {
         Choice::new(rect(0, 0, 300, 100), &[FRONT, BACK], vec![LEFT, RIGHT], at(0, 0))
+    }
+
+    #[test]
+    fn dynamic_drag_respects_the_selected_distance() {
+        let mut c = choice().dynamic_drag_px(12);
+        c.set_shape(Shape::Dynamic);
+        c.press(at(40, 40));
+        c.point(at(50, 40));
+        assert!(!c.is_drawing());
+        c.point(at(52, 40));
+        assert!(c.is_drawing());
     }
 
     #[test]
