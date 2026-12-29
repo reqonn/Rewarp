@@ -8,6 +8,7 @@ use std::path::Path;
 use super::mkv_read::{self, MkvHead};
 use super::mp4_boxes::box_bytes;
 use super::MuxedSample;
+use crate::config::VIDEO_TIMESCALE;
 
 /// A recording of a whole day with every sound track stays below this.
 const MAX_MOOV: u64 = 512 << 20;
@@ -175,7 +176,7 @@ fn parse_trak(trak: &[u8]) -> Option<ParsedTrack> {
     let samples = read_samples(stbl)?;
     let stsd = find(stbl, b"stsd").unwrap_or(&[]);
     let (timescale, mdhd_duration) =
-        find(mdia, b"mdhd").and_then(read_times).unwrap_or((90_000, 0));
+        find(mdia, b"mdhd").and_then(read_times).unwrap_or((VIDEO_TIMESCALE, 0));
     let (width, height) = picture_size(trak, stsd);
     Some(ParsedTrack {
         is_video,
@@ -429,7 +430,7 @@ fn quick_mkv_metadata(head: &MkvHead) -> Option<Mp4Metadata> {
         duration_secs: duration as f32,
         width,
         height,
-        fps: fps?.clamp(1, 1000),
+        fps: fps?.clamp(1, VIDEO_TIMESCALE),
         codec: codec.to_string(),
         track_count,
     })
@@ -459,7 +460,7 @@ fn frame_rate(video: &ParsedTrack, duration: f64) -> u32 {
     } else {
         60.0
     };
-    rate.round().clamp(1.0, 1000.0) as u32
+    rate.round().clamp(1.0, f64::from(VIDEO_TIMESCALE)) as u32
 }
 
 /// A header that lies about the length is worth knowing when somebody reports a clip.

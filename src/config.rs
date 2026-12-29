@@ -30,5 +30,5 @@ pub use settings::{
 };
 pub use video::{
     ContainerFormat, FrameRate, RateControl, Resolution, SharpenLevel, MBPS_RANGE, recommended_mbps,
-    VideoCodec, VideoQuality,
+    VideoCodec, VideoQuality, VIDEO_TIMESCALE,
 };

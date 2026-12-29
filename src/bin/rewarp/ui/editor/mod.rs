@@ -130,7 +130,7 @@ fn media_of(clip: &ClipRecord, name: &str) -> Media {
         secs: f64::from(clip.secs.max(0.2)),
         width: clip.width.max(16),
         height: clip.height.max(16),
-        fps: clip.fps.max(10),
+        fps: if clip.fps == 0 { 60 } else { clip.fps },
         still: false,
         clip: (clip.id > 0).then_some(clip.id),
     }

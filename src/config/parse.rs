@@ -108,6 +108,29 @@ mod tests {
     use super::*;
     use crate::config::{ClipLength, FrameRate, Resolution, UiSound};
 
+    #[test]
+    fn custom_fps_and_existing_presets_round_trip() {
+        for (toml, value) in [("48", FrameRate::Custom(48)), ("165", FrameRate::Custom(165)), ("\"Fps60\"", FrameRate::Fps60)] {
+            let parsed = from_toml(&format!("[video]\nfps = {toml}")).unwrap();
+            assert_eq!(parsed.config.video.fps, value);
+            assert!(parsed.reset_keys.is_empty());
+            let json = serde_json::to_string(&parsed.config).unwrap();
+            assert_eq!(from_json(&json).unwrap().config.video.fps, value);
+            let toml = toml::to_string_pretty(&parsed.config).unwrap();
+            assert_eq!(from_toml(&toml).unwrap().config.video.fps, value);
+        }
+        let highest = *FrameRate::CUSTOM_RANGE.end();
+        let parsed = from_toml(&format!("[video]\nfps = {highest}")).unwrap();
+        assert_eq!(parsed.config.video.fps, FrameRate::Custom(highest));
+        assert!(parsed.reset_keys.is_empty());
+        for invalid in [0, highest + 1] {
+            let parsed = from_toml(&format!("[video]\nfps = {invalid}\nresolution = 'P720'")).unwrap();
+            assert_eq!(parsed.config.video.fps, FrameRate::Fps60);
+            assert_eq!(parsed.config.video.resolution, Resolution::P720);
+            assert_eq!(parsed.reset_keys, ["video.fps"]);
+        }
+    }
+
     #[track_caller]
     fn toml(text: &str) -> AppConfig {
         let parsed = from_toml(text).unwrap();

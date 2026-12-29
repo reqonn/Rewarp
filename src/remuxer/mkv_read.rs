@@ -6,13 +6,11 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 
-use crate::config::VideoCodec;
+use crate::config::{VideoCodec, VIDEO_TIMESCALE};
 
 use super::mp4_boxes::{box_bytes, build_aac_stsd, build_pcm_sowt_stsd, video_stsd};
 use super::mp4_parse::ParsedTrack;
 use super::MuxedSample;
-
-const VIDEO_TIMESCALE: u32 = 90_000;
 /// Nothing in a track header comes close to this.
 const MAX_HEADER: u64 = 4 * 1024 * 1024;
 
@@ -226,7 +224,7 @@ impl MkvHead {
     /// Width, height, frames per second, codec and number of tracks.
     pub(super) fn video(&self) -> Option<(u32, u32, Option<u32>, &'static str, usize)> {
         let t = self.tracks.iter().find(|t| t.kind == 1)?;
-        let fps = (t.frame_ns > 0).then(|| (1e9 / t.frame_ns as f64).round().clamp(1.0, 1000.0) as u32);
+        let fps = (t.frame_ns > 0).then(|| (1e9 / t.frame_ns as f64).round().clamp(1.0, f64::from(VIDEO_TIMESCALE)) as u32);
         let codec = t.video_codec().map_or("MKV", VideoCodec::short_name);
         let count = self.tracks.iter().filter(|t| matches!(t.kind, 1 | 2)).count();
         Some((t.width, t.height, fps, codec, count))

@@ -12,10 +12,9 @@ use super::pcm::frames_in;
 use super::sound::{Sound, SoundFormat};
 use super::video_nals::ParamSets;
 use super::{flush_to_disk, save_new_file, MuxedSample, WRITE_BUFFER};
-use crate::config::{AppNames, VideoCodec};
+use crate::config::{AppNames, VideoCodec, VIDEO_TIMESCALE};
 use crate::ring_buffer::{EncodedPacket, PacketTrack, StreamFormat};
 
-const VIDEO_TIMESCALE: u32 = 90_000;
 const SHORTEST_SPAN: i64 = 100_000;
 const SHORTEST_LAST_FRAME: i64 = 50_000;
 const SHORTEST_SOUND: i64 = 480;

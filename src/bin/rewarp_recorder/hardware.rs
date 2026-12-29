@@ -121,7 +121,7 @@ fn limit_for_processor(config: &mut AppConfig, budget: u64) {
             _ => Resolution::P1080,
         };
         let fps = match config.video.fps {
-            FrameRate::Fps120 => FrameRate::Fps60,
+            faster if faster.as_u32() > 60 => FrameRate::Fps60,
             slower => slower,
         };
         config.video.set_size(resolution, fps);
@@ -140,7 +140,8 @@ fn limit_for_processor(config: &mut AppConfig, budget: u64) {
 
 /// Whether both settings give the same video.
 pub(super) fn same_stream(a: &AppConfig, b: &AppConfig) -> bool {
-    (a.video.resolution, a.video.fps, a.video.codec) == (b.video.resolution, b.video.fps, b.video.codec)
+    (a.video.resolution, a.video.fps.as_u32(), a.video.codec)
+        == (b.video.resolution, b.video.fps.as_u32(), b.video.codec)
 }
 
 /// Memory for the replay buffer at the size of the video, (0, 0) while that

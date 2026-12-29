@@ -160,7 +160,7 @@ fn nearly(a: (u32, u32), b: (u32, u32)) -> bool {
 #[derive(PartialEq)]
 struct OpenedFor {
     resolution: rewarp::config::Resolution,
-    fps: rewarp::config::FrameRate,
+    fps: u32,
     codec: VideoCodec,
     rate: (rewarp::config::RateControl, u32, u32, u32),
     /// The card can change by itself: laptops switch one off and on.
@@ -183,7 +183,7 @@ impl OpenedFor {
         let cfg = &live.cfg;
         Self {
             resolution: cfg.video.resolution,
-            fps: cfg.video.fps,
+            fps: cfg.video.fps.as_u32(),
             codec: cfg.video.codec,
             rate: (cfg.video.rate_control, cfg.video.quality, cfg.video.mbps, cfg.video.max_mbps),
             card: live.hardware.gpu.name.clone(),

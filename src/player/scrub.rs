@@ -30,6 +30,11 @@ const FAR: f32 = 0.7;
 /// A frame and its time in seconds.
 pub type ScrubFrame = (f32, Arc<ColorImage>);
 
+/// Seconds per frame for a clip rate. Unknown rates (0) use 60 fps.
+pub fn frame_secs(fps: u32) -> f32 {
+    1.0 / if fps == 0 { 60.0 } else { fps as f32 }
+}
+
 #[derive(Default)]
 struct Wish {
     /// Wanted time, and how fast the pointer moves (clip seconds per second,
@@ -60,7 +65,7 @@ impl Scrubber {
     /// `size`: the box in pixels the picture is shown in.
     pub fn open(path: &Path, fps: u32, size: (u32, u32), ctx: egui::Context) -> Self {
         let s = Arc::new(Shared::default());
-        let frame = 1.0 / fps.clamp(10, 240) as f32;
+        let frame = frame_secs(fps);
         let (s1, path) = (s.clone(), path.to_path_buf());
         thread::spawn(move || {
             crate::win_ffi::lower_thread_priority();
@@ -390,6 +395,13 @@ impl<'a> Worker<'a> {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn frame_times_follow_the_clip_rate() {
+        for (fps, expected) in [(0, 1.0 / 60.0), (1, 1.0), (60, 1.0 / 60.0), (1000, 1.0 / 1000.0)] {
+            assert!((frame_secs(fps) - expected).abs() < 1e-7, "{fps}");
+        }
+    }
 
     #[test]
     fn cache_returns_the_frame_on_screen() {

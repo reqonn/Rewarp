@@ -2,6 +2,8 @@
 //!
 //! Variant names are what the settings file holds. Renaming one needs an alias.
 
+use std::borrow::Cow;
+
 use super::choices::choices;
 
 choices! {
@@ -65,23 +67,53 @@ pub(super) fn pixels((width, height): (u32, u32)) -> u64 {
     u64::from(width) * u64::from(height)
 }
 
-choices! {
-    /// Frames per second of a recording.
-    FrameRate {
-        Fps30 = "30 fps",
-        Fps60 = "60 fps",
-        Fps120 = "120 fps",
-    }
+/// MP4 video tracks count time in 90,000 ticks per second. It divides evenly by
+/// 24, 25, 30, 50 and 60. Faster frame rates than this cannot be stored exactly
+/// in MP4, so it is also the upper limit for custom capture rates.
+pub const VIDEO_TIMESCALE: u32 = 90_000;
+
+/// Frames per second of a recording. Keep the existing preset names on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum FrameRate {
+    Fps30,
+    Fps60,
+    Fps120,
+    #[serde(untagged)]
+    Custom(#[serde(deserialize_with = "read_custom_fps")] u32),
+}
+
+fn read_custom_fps<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let fps = <u32 as serde::Deserialize>::deserialize(d)?;
+    FrameRate::custom(fps).map(FrameRate::as_u32).ok_or_else(|| {
+        serde::de::Error::custom(format!("frame rate must be between 1 and {VIDEO_TIMESCALE} fps"))
+    })
 }
 
 impl FrameRate {
+    pub const ALL: [Self; 3] = [Self::Fps30, Self::Fps60, Self::Fps120];
+    /// The MP4 video timescale is the upper limit for a frame rate.
+    pub const CUSTOM_RANGE: std::ops::RangeInclusive<u32> = 1..=VIDEO_TIMESCALE;
+
+    pub fn custom(fps: u32) -> Option<Self> {
+        Self::CUSTOM_RANGE.contains(&fps).then_some(Self::Custom(fps))
+    }
+
     pub fn as_u32(self) -> u32 {
-        [30, 60, 120][self as usize]
+        match self { Self::Fps30 => 30, Self::Fps60 => 60, Self::Fps120 => 120, Self::Custom(fps) => fps }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self { Self::Fps30 => "30 fps", Self::Fps60 => "60 fps", Self::Fps120 => "120 fps", Self::Custom(_) => "Custom" }
     }
 
     /// For places where the frame rate follows a resolution.
-    pub fn compact_label(self) -> &'static str {
-        ["30fps", "60fps", "120fps"][self as usize]
+    pub fn compact_label(self) -> Cow<'static, str> {
+        match self {
+            Self::Fps30 => "30fps".into(),
+            Self::Fps60 => "60fps".into(),
+            Self::Fps120 => "120fps".into(),
+            Self::Custom(fps) => format!("{fps}fps").into(),
+        }
     }
 }
 
@@ -166,6 +198,11 @@ pub fn recommended_mbps(resolution: Resolution, fps: FrameRate) -> u32 {
         FrameRate::Fps30 => row[0],
         FrameRate::Fps60 => row[1],
         FrameRate::Fps120 => row[2],
+        FrameRate::Custom(fps) if fps <= 60 => row[0] + (row[1] - row[0]) * (fps.max(30) - 30) / 30,
+        FrameRate::Custom(fps) => {
+            let extra = u64::from(row[2] - row[1]) * u64::from(fps - 60) / 60;
+            (u64::from(row[1]) + extra).min(u64::from(*MBPS_RANGE.end())) as u32
+        }
     }
 }
 

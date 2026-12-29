@@ -6,13 +6,11 @@ use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
 
-use crate::config::VideoCodec;
+use crate::config::{VideoCodec, VIDEO_TIMESCALE};
 
 use super::mp4_boxes::{begin_mdat, build_aac_stsd, build_moov, build_video_stsd, finish_mdat, write_box, Kind, Track};
 use super::video_nals::{av1_sequence_header, strip_av1_delimiters, ParamSets};
 use super::MuxedSample;
-
-const TIMESCALE: u32 = 90_000;
 /// Samples in one AAC packet.
 pub(crate) const AAC_FRAME: u64 = 1024;
 
@@ -44,7 +42,7 @@ pub(crate) fn index_bytes(frames: u64, audio_packets: u64) -> u64 {
 }
 
 fn ticks(pts_100ns: i64) -> i64 {
-    (pts_100ns * i64::from(TIMESCALE) + 5_000_000).div_euclid(10_000_000)
+    (pts_100ns * i64::from(VIDEO_TIMESCALE) + 5_000_000).div_euclid(10_000_000)
 }
 
 /// Decode times and display offsets for packets in decode order. The n-th
@@ -170,7 +168,7 @@ impl Mp4Writer {
         let stsd = build_video_stsd(self.codec, width, height, &self.params);
         let sound_stsd = build_aac_stsd(&self.asc);
         let kind = Kind::Video { width, height };
-        let mut tracks = vec![Track { kind, timescale: TIMESCALE, ticks: total, stsd: &stsd, samples: &samples }];
+        let mut tracks = vec![Track { kind, timescale: VIDEO_TIMESCALE, ticks: total, stsd: &stsd, samples: &samples }];
         if !self.audio.is_empty() {
             let kind = Kind::Sound { name: "Sound", on: true };
             tracks.push(Track {

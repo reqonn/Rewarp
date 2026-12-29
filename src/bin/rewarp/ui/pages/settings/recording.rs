@@ -12,6 +12,7 @@ use rewarp::ui_kit::Toggle;
 use super::kit::{self, card, divider, row};
 use super::{commit, commit_soon};
 use crate::ui::pages::screens::recorded_size;
+use crate::ui::pages::widgets::{typed_stepper, Typed};
 use crate::state::{RewarpUiState};
 use crate::ui::{format_kbps, tr_ui};
 
@@ -238,9 +239,36 @@ pub(super) fn fps_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
                     picked = true;
                 }
             }
+            if kit::option(ui, "Custom", matches!(fps, FrameRate::Custom(_))) {
+                if !matches!(fps, FrameRate::Custom(_)) {
+                    state.snapshot.config.video.choose_size(res, FrameRate::Custom(fps.as_u32()));
+                    commit(state, now);
+                }
+                picked = true;
+            }
             picked
         });
     });
+    if let FrameRate::Custom(value) = fps {
+        divider(ui);
+        row(ui, "Custom frame rate", tr_ui("Enter frames per second."), |ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(DD_W, 36.0), egui::Sense::hover());
+            let range = FrameRate::CUSTOM_RANGE;
+            let can_down = value > *range.start();
+            let can_up = value < *range.end();
+            let edit = typed_stepper(ui, egui::Id::new("custom_fps"), rect, &fps.compact_label(), "60", can_down, can_up);
+            let rate = match edit {
+                Some(Typed::Step(true)) => value.checked_add(1),
+                Some(Typed::Step(false)) => value.checked_sub(1),
+                Some(Typed::Text(s)) => s.trim().parse().ok(),
+                None => None,
+            };
+            if let Some(next) = rate.and_then(FrameRate::custom).filter(|&next| next != fps) {
+                state.snapshot.config.video.choose_size(res, next);
+                commit(state, now);
+            }
+        });
+    }
 }
 
 /// Preset tiles (resolution + frame rate).

@@ -113,6 +113,20 @@ fn comma_and_period_step_one_frame_inside_the_trim() {
 }
 
 #[test]
+fn frame_steps_follow_custom_rates() {
+    for fps in [1, 1000] {
+        let mut v = Viewer::new();
+        v.state.snapshot.library.clips[1].fps = fps;
+        v.state.player.playing = false;
+        v.state.player.pos_secs = 5.0;
+        v.frame(vec![]);
+        v.key(Key::Period);
+        let want = 5.0 + 1.0 / fps as f32;
+        assert!((v.state.player.pos_secs - want).abs() < 1e-4, "fps {fps}: got {}, want {want}", v.state.player.pos_secs);
+    }
+}
+
+#[test]
 fn a_favorite_is_only_deleted_after_the_tick() {
     let gone = |v: &mut Viewer| v.state.sent().into_iter().filter(|r| matches!(r, Request::Clip { change: ClipChange::ToTrash, .. })).count();
     let mut v = Viewer::new();

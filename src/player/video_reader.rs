@@ -14,6 +14,7 @@ use super::blitter::{Blit, Blitter};
 use super::frame_pool::FrameBufferPool;
 use super::pixels::{bgra_image, Crop, Nv12};
 use super::room::Place;
+use crate::config::VIDEO_TIMESCALE;
 use crate::mf::{open_reader, seek, unpack, visible, MediaFoundation};
 
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
@@ -374,7 +375,7 @@ fn read_format(reader: &IMFSourceReader) -> Option<Format> {
         Some(Format {
             see,
             stride: t.GetUINT32(&MF_MT_DEFAULT_STRIDE).map_or(0, |s| (s as i32).unsigned_abs()).max(stored_w),
-            fps: frames.checked_div(secs).filter(|f| *f > 0).map_or(60, |f| f.clamp(15, 1000)),
+            fps: frames.checked_div(secs).filter(|f| *f > 0).map_or(60, |f| f.min(VIDEO_TIMESCALE)),
             bt601: t.GetUINT32(&MF_MT_YUV_MATRIX).is_ok_and(|m| m == MFVideoTransferMatrix_BT601.0 as u32),
             full_range: t.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE).is_ok_and(|r| r == MFNominalRange_0_255.0 as u32),
             nv12,

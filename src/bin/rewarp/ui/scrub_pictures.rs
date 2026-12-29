@@ -4,7 +4,7 @@
 
 use egui::{Context, TextureFilter, TextureHandle, TextureOptions};
 use rewarp::library::ClipRecord;
-use rewarp::player::Scrubber;
+use rewarp::player::{frame_secs, Scrubber};
 use rewarp::ui_kit::show_picture;
 
 /// Mipmaps keep the small hover card crisp: it shows the full-size picture.
@@ -26,7 +26,7 @@ impl ScrubPictures {
         let path = std::path::Path::new(&clip.file);
         Self {
             engine: Scrubber::open(path, clip.fps, size, ctx.clone()),
-            frame_secs: 1.0 / clip.fps.clamp(10, 240) as f32,
+            frame_secs: frame_secs(clip.fps),
             tex: None,
             shown: f32::INFINITY,
             asked: f32::INFINITY,

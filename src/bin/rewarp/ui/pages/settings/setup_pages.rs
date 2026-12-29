@@ -116,7 +116,11 @@ pub(in crate::ui::pages) fn finish(ui: &mut Ui, state: &mut RewarpUiState, now: 
     let cfg = &state.snapshot.config;
     let mic = if cfg.sound.mic.on { tr_ui("Microphone on") } else { tr_ui("Microphone off") };
     let folder = widgets::fit(ui, &cfg.library.folder, text::body(), 320.0);
-    let summary = [tr_ui(cfg.video.resolution.label()), tr_ui(cfg.video.fps.label()), mic, folder.as_str()].join("  \u{b7}  ");
+    let fps = match cfg.video.fps {
+        rewarp::config::FrameRate::Custom(n) => format!("{n} fps").into(),
+        rate => std::borrow::Cow::Borrowed(tr_ui(rate.label())),
+    };
+    let summary = [tr_ui(cfg.video.resolution.label()), &fps, mic, folder.as_str()].join("  \u{b7}  ");
     note(ui, &summary);
 }
 

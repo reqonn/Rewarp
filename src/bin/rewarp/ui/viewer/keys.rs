@@ -2,6 +2,7 @@
 
 use super::*;
 use egui::text_edit::TextEditState;
+use rewarp::player::frame_secs;
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Next {
@@ -136,10 +137,9 @@ fn step_frames(state: &mut RewarpUiState, f: &ViewerFrame, frames: i32) {
     if state.player.playing {
         play::set_playing(state, false);
     }
-    let fps = (f.clip.fps as f32).clamp(10.0, 240.0);
     let start = state.viewer.trim.from;
     let end = state.viewer.trim.to.max(start);
-    let t = (state.player.pos_secs + frames as f32 / fps).clamp(start, end);
+    let t = (state.player.pos_secs + frames as f32 * frame_secs(f.clip.fps)).clamp(start, end);
     state.player.pos_secs = t;
     scrub::drag(state, f, t);
 }

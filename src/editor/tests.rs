@@ -716,6 +716,16 @@ fn a_picture_can_be_pulled_to_both_sides() {
 }
 
 #[test]
+fn top_frame_rate_follows_custom_clip_rates() {
+    for fps in [5, 300] {
+        let p = Project::new(Media { fps, ..media("a", 10.0) });
+        assert_eq!(p.top_fps(), fps);
+    }
+    let p = Project::new(Media { fps: 0, ..media("a", 10.0) });
+    assert_eq!(p.top_fps(), 60);
+}
+
+#[test]
 fn a_drawing_can_be_there_for_a_single_frame() {
     let still = |name: &str| Media::picture(name.into(), name.into(), 320, 180);
     for fps in [30, 60, 144] {

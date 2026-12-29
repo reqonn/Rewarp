@@ -345,7 +345,7 @@ pub(super) unsafe fn set_quality(mft: &IMFTransform, wanted: &Wanted, full_range
         set(&CODECAPI_AVEncCommonMaxBitRate, VARIANT::from(bits));
         set(&CODECAPI_AVEncCommonBufferSize, VARIANT::from(bits / 2));
     }
-    set(&CODECAPI_AVEncMPVGOPSize, VARIANT::from((fps * KEYFRAME_SECS).max(15)));
+    set(&CODECAPI_AVEncMPVGOPSize, VARIANT::from(fps.saturating_mul(KEYFRAME_SECS).max(1)));
     set(&CODECAPI_AVLowLatencyMode, VARIANT::from(fps < 100));
     set(&CODECAPI_AVEncMPVDefaultBPictureCount, VARIANT::from(0_u32));
     set(&CODECAPI_AVEncH264CABACEnable, VARIANT::from(true));

@@ -65,7 +65,8 @@ impl Pacer {
             }
         };
         self.rounds += 1;
-        let due = origin + self.rounds * 10_000_000 / self.fps;
+        let elapsed = i128::from(self.rounds) * 10_000_000 / i128::from(self.fps);
+        let due = (i128::from(origin) + elapsed).clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
         if (due - now).abs() > 4 * 10_000_000 / self.fps {
             self.origin = Some(now);
             self.rounds = 0;
