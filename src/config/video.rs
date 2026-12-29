@@ -80,12 +80,13 @@ pub enum FrameRate {
 fn read_custom_fps<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
     let fps = <u32 as serde::Deserialize>::deserialize(d)?;
     FrameRate::custom(fps).map(FrameRate::as_u32)
-        .ok_or_else(|| serde::de::Error::custom("frame rate must be greater than zero"))
+        .ok_or_else(|| serde::de::Error::custom("frame rate must be between 1 and 10000000 fps"))
 }
 
 impl FrameRate {
     pub const ALL: [Self; 3] = [Self::Fps30, Self::Fps60, Self::Fps120];
-    pub const CUSTOM_RANGE: std::ops::RangeInclusive<u32> = 1..=u32::MAX;
+    /// Capture timestamps use 100 ns units, so a frame must take at least one.
+    pub const CUSTOM_RANGE: std::ops::RangeInclusive<u32> = 1..=10_000_000;
 
     pub fn custom(fps: u32) -> Option<Self> {
         Self::CUSTOM_RANGE.contains(&fps).then_some(Self::Custom(fps))

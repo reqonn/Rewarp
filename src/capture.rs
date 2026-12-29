@@ -384,7 +384,7 @@ impl TimeGrid {
 
     /// Computed from the slot each time, so rounding never adds up.
     fn time_of(&self, slot: i64) -> i64 {
-        slot * SECOND / self.fps
+        (i128::from(slot) * i128::from(SECOND) / i128::from(self.fps)).min(i128::from(i64::MAX)) as i64
     }
 
     /// Start of the video, and the time since then for a picture taken `now`.
@@ -400,7 +400,8 @@ impl TimeGrid {
         self.slot = if passed <= self.time_of(next) + self.duration() * 3 / 4 {
             next
         } else {
-            let nearest = (passed * self.fps + SECOND / 2) / SECOND;
+            let nearest = ((i128::from(passed) * i128::from(self.fps) + i128::from(SECOND / 2)) / i128::from(SECOND))
+                .clamp(0, i128::from(i64::MAX)) as i64;
             nearest.max(next)
         };
         (start, self.time_of(self.slot))
@@ -437,6 +438,15 @@ mod tests {
         }
         assert_eq!(grid.place(start + 2 * SECOND), (start, 2 * SECOND));
         assert_eq!(grid.place(start + grid.time_of(95)), (start, 95 * SECOND / 47));
+    }
+
+    #[test]
+    fn high_rate_timestamps_remain_valid_after_a_long_recording() {
+        let mut grid = TimeGrid::new(10_000_000);
+        grid.place(0);
+        let day = 86_400 * SECOND;
+        assert_eq!(grid.place(day), (0, day));
+        assert_eq!(grid.time_of(day), day);
     }
 
     #[test]

@@ -110,7 +110,7 @@ mod tests {
 
     #[test]
     fn custom_fps_and_existing_presets_round_trip() {
-        for (toml, value) in [("48", FrameRate::Custom(48)), ("\"Fps60\"", FrameRate::Fps60)] {
+        for (toml, value) in [("48", FrameRate::Custom(48)), ("165", FrameRate::Custom(165)), ("\"Fps60\"", FrameRate::Fps60)] {
             let parsed = from_toml(&format!("[video]\nfps = {toml}")).unwrap();
             assert_eq!(parsed.config.video.fps, value);
             assert!(parsed.reset_keys.is_empty());
@@ -119,7 +119,7 @@ mod tests {
             let toml = toml::to_string_pretty(&parsed.config).unwrap();
             assert_eq!(from_toml(&toml).unwrap().config.video.fps, value);
         }
-        for invalid in [0] {
+        for invalid in [0, 10_000_001] {
             let parsed = from_toml(&format!("[video]\nfps = {invalid}\nresolution = 'P720'")).unwrap();
             assert_eq!(parsed.config.video.fps, FrameRate::Fps60);
             assert_eq!(parsed.config.video.resolution, Resolution::P720);
