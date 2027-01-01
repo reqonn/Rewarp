@@ -91,7 +91,11 @@ impl WgcCapture {
         // Older Windows builds lack some of these; recording works anyway.
         capture.hide_border();
         let _ = capture.session.SetIsCursorCaptureEnabled(cursor);
-        let _ = capture.session.SetMinUpdateInterval(TimeSpan { Duration: 0 });
+        // A picture whenever something changes. Some versions of Windows 11 only heed a 0
+        // that comes after another number, and else give no more than 60 a second.
+        for shortest in [10_000, 0] {
+            let _ = capture.session.SetMinUpdateInterval(TimeSpan { Duration: shortest });
+        }
         capture.session.StartCapture()?;
         Ok(Some(capture))
     }
@@ -224,6 +228,7 @@ mod tests {
         let (device, _) = gpu::create_device(None).unwrap();
         for rate in [60, 120] {
             let mut capture = WgcCapture::of_monitor(&device, None, true, rate).expect("a capture");
+            assert_eq!(capture.session.MinUpdateInterval().map(|shortest| shortest.Duration), Ok(0));
             let (mut pace, mut by_places) = (Pacer::new(rate), [(0, 0); 2]);
             for second in 0..8 {
                 let (mut got, before) = (0, capture.places);
