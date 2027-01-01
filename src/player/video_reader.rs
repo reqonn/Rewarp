@@ -292,8 +292,7 @@ impl VideoReader {
     /// where pictures are missing it began long before.
     pub(super) fn next_frame_for(&mut self, min_pts: f32, wanted: f32, pool: &FrameBufferPool, stop: &AtomicBool) -> Option<Next> {
         if self.shutter.opens() || self.shutter.holds(min_pts) {
-            let blurred = self.next_blurred_at(min_pts, pool, stop);
-            return blurred.map(|(pts, picture)| Next { pts, picture, passed: true });
+            return self.next_blurred_for(min_pts, wanted, pool, stop);
         }
         let (mut empty, mut passed) = (0, false);
         while empty < MOST_EMPTY && !stop.load(Ordering::Acquire) {
@@ -324,11 +323,17 @@ impl VideoReader {
 
     /// Whether a frame is still on the screen `secs` into the clip.
     fn lasts_until(&self, secs: f32, frame: &IMFSample) -> bool {
+        self.end_of(frame) > f64::from(secs)
+    }
+
+    /// Until when a frame is on the screen. Times are rounded: one that begins a
+    /// little later than asked for is meant too, so this is a little early.
+    fn end_of(&self, frame: &IMFSample) -> f64 {
         let usual = 1.0 / f64::from(self.format.fps);
         // SAFETY: plain calls.
         let (begin, length) = unsafe { (frame.GetSampleTime().unwrap_or(0), frame.GetSampleDuration().unwrap_or(0)) };
         let length = if length > 0 { length as f64 / 1e7 } else { usual };
-        begin as f64 / 1e7 + length > f64::from(secs) + CLOSE.min(usual / 4.0)
+        begin as f64 / 1e7 + length - CLOSE.min(usual / 4.0)
     }
 
     /// Jumps to the frame that is on the screen at `secs`, which is also the one
