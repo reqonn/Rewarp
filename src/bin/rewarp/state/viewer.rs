@@ -118,6 +118,11 @@ impl RewarpUiState {
         }
     }
 
+    /// The clip that is open has no sound. False as long as that is not known.
+    pub fn open_clip_is_silent(&self) -> bool {
+        self.player.decoder.as_ref().is_some_and(|d| d.audio_tracks_gen() > 0 && d.audio_tracks().is_empty())
+    }
+
     /// The marked places of the clip that is open.
     pub fn open_clip_marks(&self) -> &[Mark] {
         let clip = self.viewer.clip.and_then(|id| self.any_clip(id));

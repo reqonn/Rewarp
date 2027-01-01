@@ -167,7 +167,8 @@ impl Sound {
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => {
                 self.loader = None;
-                return None;
+                // Nothing came at all: the clip has no sound.
+                return self.tracks.is_empty().then(Vec::new);
             }
         };
         // Already past (or nearly at) the end of what there was.
@@ -342,6 +343,21 @@ mod tests {
         let info = AudioTrackInfo { track_idx: 0, label: String::new() };
         let track = PreloadedAudioTrack { info, from: byte_at(from), pcm: vec![0; byte_at(secs)] };
         Loaded { tracks: vec![track], out: None, more, last }
+    }
+
+    #[test]
+    fn a_clip_without_sound_is_known_as_one() {
+        let (mut silent, _wanted, tx) = long_clip();
+        assert!(silent.loading() && silent.poll(0.0).is_none());
+        drop(tx);
+        assert!(silent.poll(0.0).is_some_and(|tracks| tracks.is_empty()));
+        assert!(!silent.loading() && silent.poll(0.0).is_none());
+        // The end of one that has some is nothing new.
+        let (mut heard, _wanted, tx) = long_clip();
+        tx.send(loaded(0.0, 1.0, true, false)).unwrap();
+        assert!(heard.poll(0.0).is_some_and(|tracks| tracks.len() == 1));
+        drop(tx);
+        assert!(heard.poll(0.0).is_none());
     }
 
     #[test]

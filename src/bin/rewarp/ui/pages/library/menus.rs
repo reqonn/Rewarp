@@ -191,9 +191,10 @@ pub(in crate::ui) fn render_clip_menu(ctx: &egui::Context, state: &mut RewarpUiS
     });
     if let Some(at) = exp_at {
         let secs = if viewing { state.viewer.trim.to - state.viewer.trim.from } else { clip.secs };
+        let silent = viewing && state.open_clip_is_silent();
         widgets::submenu(ctx, id.with("export"), at, at.x - MENU_W - 6.0, 220.0, |ui| {
             for (mb, use_for) in crate::ui::COMPRESS_SIZES {
-                let possible = crate::ui::compress_is_possible(&clip, secs, &crate::ui::compress_options(state, mb));
+                let possible = crate::ui::compress_is_possible(&clip, secs, silent, &crate::ui::compress_options(state, mb));
                 let kind = if possible { ItemKind::Normal } else { ItemKind::Disabled };
                 if menu_item(ui, &format!("{mb} MB"), kind, Some(tr_ui(use_for))) {
                     act = Some(Act::Compress(mb));
