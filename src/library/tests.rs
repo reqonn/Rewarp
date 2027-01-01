@@ -395,6 +395,24 @@ fn a_clip_that_was_copied_first_is_there_once_when_the_old_one_is_gone() {
 }
 
 #[test]
+fn a_clip_whose_edit_was_cut_off_is_back() {
+    let dir = TestDir::new("aside");
+    let root: &Path = &dir;
+    let library = memory();
+    let file = root.join("a.mp4");
+    put(&file, b"clip");
+    library.sync_folder(root, Layout::Together).unwrap();
+    let (id, clip) = (library.clips("", []).unwrap()[0].id, fs::read(&file).unwrap());
+    // One that could not be deleted long ago, and the clip itself.
+    fs::write(root.join("a.mp4.bak"), b"older").unwrap();
+    fs::rename(&file, root.join("a.mp4.bak2")).unwrap();
+    library.sync_folder(root, Layout::Together).unwrap();
+    assert_eq!(library.clips("", []).unwrap()[0].id, id);
+    assert_eq!(fs::read(&file).unwrap(), clip);
+    assert!(root.join("a.mp4.bak").exists() && !root.join("a.mp4.bak2").exists());
+}
+
+#[test]
 fn a_clip_sorted_in_the_explorer_is_sorted_in_the_app() {
     let dir = TestDir::new("sorted_outside");
     let root: &Path = &dir;

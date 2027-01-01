@@ -4,8 +4,7 @@
 
 use rewarp::backup::{self, Kind, LibraryBackup};
 use rewarp::clip_tag::{self, ClipTag};
-use rewarp::library::{is_told_by_file, Layout, StorageWarning};
-use windows::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
+use rewarp::library::{is_told_by_file, rights, Layout, StorageWarning};
 
 use super::*;
 
@@ -124,13 +123,6 @@ fn remove_missing(
     }
 }
 
-/// Somebody has the file open. Mostly the window, which starts together with
-/// this and shows the newest ones.
-fn is_in_use<T>(done: &std::io::Result<T>) -> bool {
-    let code = done.as_ref().err().and_then(std::io::Error::raw_os_error);
-    [ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION].iter().any(|in_use| code == Some(in_use.0 as i32))
-}
-
 /// Writes the details of clips into their files where they are not up to date:
 /// of those that were changed, or whose file was busy the last time, and of those
 /// to `check`. Returns how many of them were from a version whose clips play
@@ -157,7 +149,8 @@ fn update_files(
         // A video from elsewhere is left alone while there is nothing to remember.
         let is_plain = written.is_none() && !changed.contains(&clip.id) && is_told_by_file(&clip, root, layout);
         let tagged = if is_plain || written.as_ref() == Some(&now) { Ok(()) } else { clip_tag::write(file, &now) };
-        if is_in_use(&grouped) || is_in_use(&tagged) {
+        // Mostly by the window, which starts together with this and shows the newest ones.
+        if [grouped.as_ref().err(), tagged.as_ref().err()].into_iter().flatten().any(rights::is_in_use) {
             busy.push(clip.id);
         } else if let Err(e) = tagged {
             // Asked for again with the next check: trying all the time does not help.

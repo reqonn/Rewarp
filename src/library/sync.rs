@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::clip_tag::{self, ClipTag};
+use crate::remuxer::put_back;
 use std::collections::HashMap;
 
 impl ClipLibrary {
@@ -26,7 +27,7 @@ impl ClipLibrary {
             .into_iter()
             .filter(|c| is_inside(root, Path::new(&c.file)))
             // Not allowed to look is not gone.
-            .partition(|c| Path::new(&c.file).try_exists().unwrap_or(true));
+            .partition(|c| Path::new(&c.file).try_exists().unwrap_or(true) || put_back(Path::new(&c.file)));
         let (gone_from_trash, mut missing): (Vec<_>, Vec<_>) = missing.into_iter().partition(|c| trashed.contains(&c.id));
         if present.is_empty() && missing.len() >= 5 {
             let n = missing.len();

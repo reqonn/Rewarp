@@ -6,10 +6,12 @@
 mod finish;
 mod folders;
 
+use std::ffi::OsString;
 use std::fmt::Display;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 
@@ -24,10 +26,13 @@ use super::capture_loop::FORCE_IDR_REQUEST;
 use super::core::{hold, Core, DaemonCore, Phase, DESKTOP};
 use super::lifecycle::{Claim, Work};
 use super::requests::finish_recording;
-use super::saving::{free_space_near, next_number};
+use super::saving::{free_space_near, next_number, tell_trouble};
 
+#[cfg(test)]
+pub(super) use finish::save_interrupted;
 pub(super) use finish::{finish_in_background, recover_recordings};
-pub(super) use folders::{left_folder, unfinished};
+pub(super) use folders::left_folder;
+use folders::unfinished;
 
 const MIB: u64 = 1 << 20;
 const MIN_FREE_MIB: u64 = 2048;
@@ -38,6 +43,13 @@ const COUNTDOWN_STEP: Duration = Duration::from_millis(if cfg!(test) { 20 } else
 const START_TRIES: u32 = 3;
 
 const CLOSING: &str = "The recorder is closing";
+
+/// The files of the recordings of this run, by name.
+static OF_THIS_RUN: Mutex<Vec<OsString>> = Mutex::new(Vec::new());
+
+fn is_of_this_run(spool: &Path) -> bool {
+    spool.file_name().is_some_and(|name| hold(&OF_THIS_RUN).iter().any(|own| own == name))
+}
 
 /// The record key: stops a recording, cancels a countdown, or starts either.
 pub(super) fn toggle_recording(core: &Core) -> Result<String, String> {
@@ -178,6 +190,10 @@ fn start_claimed(core: &Core) -> Result<String, String> {
         }
         Err(e) => {
             hold(core).push_event(e.clone());
+            if e != CLOSING {
+                play(Chime::Failed);
+                tell_trouble(core, "Recording not started");
+            }
             Err(e)
         }
     }
@@ -267,7 +283,9 @@ fn make_spool(plan: &Plan) -> Result<RecordingSpooler, String> {
     fs::create_dir_all(&dir).map_err(|e| failed_to_start(&e))?;
     let started_unix = unix_now_secs();
     let ending = if plan.container == ContainerFormat::Mp4 { LIVE } else { "spool" };
-    let path = dir.join(format!(".recording_{started_unix}_{}.{ending}", next_number()));
+    let name = format!(".recording_{started_unix}_{}.{ending}", next_number());
+    let path = dir.join(&name);
+    hold(&OF_THIS_RUN).push(name.into());
     let details = SpoolMeta {
         target: plan.target.clone(),
         started_unix,
@@ -280,6 +298,7 @@ fn make_spool(plan: &Plan) -> Result<RecordingSpooler, String> {
         app_names: plan.separate_audio.clone().unwrap_or_default(),
         parts_saved: 0,
         ready: None,
+        marks: Vec::new(),
     };
     RecordingSpooler::start(path.clone(), &details).map_err(|e| {
         remove_spool(&path);
@@ -341,13 +360,13 @@ pub(super) fn end_recording_in_trouble(core: &Core) {
         recording
     };
     finish_recording(core, recording);
+    tell_trouble(core, "Recording stopped");
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::testing::{game, one_at_a_time, record_secs, TestCore};
     use super::*;
-    use std::path::Path;
 
     #[test]
     fn a_recording_starts_and_becomes_a_clip() {

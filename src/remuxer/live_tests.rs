@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use super::tests::{decoded_mix, frame_data, loudness, movie, packet, sample_data, save, tone, video, CODECS, SEC};
 use super::*;
 use crate::config::VideoCodec;
-use crate::recorder::{leftover_spools, put_aside_spools_without_details, read_spool_meta, read_spool_parts, spool_dir, RecordingSpooler, SpoolMeta};
+use crate::recorder::{leftover_spools, put_aside_spools_without_details, read_spool_meta, read_spool_parts, spool_dir, RecordingSpooler, SpoolMark, SpoolMeta};
 use crate::ring_buffer::PacketTrack;
 use crate::test_dir::TestDir;
 
@@ -23,6 +23,7 @@ fn details(codec: VideoCodec, separate: bool) -> SpoolMeta {
         started_unix: 1_700_000_000,
         parts_saved: 0,
         ready: None,
+        marks: Vec::new(),
     }
 }
 
@@ -215,8 +216,11 @@ fn a_recording_without_sound_is_ready_too() {
     let details = details(VideoCodec::Av1, true);
     let spooler = start(&dir, &details);
     push(&spooler, video(details.codec, 90, 30, 15));
+    let mark = SpoolMark { clock_100ns: 8 * SEC, lead_100ns: 0, what: None };
+    spooler.mark(mark.clone());
     let spool = spooler.finish();
-    assert!(read_spool_meta(&spool).unwrap().ready.is_some());
+    let beside = read_spool_meta(&spool).unwrap();
+    assert!(beside.ready.is_some() && beside.marks == [mark]);
     let meta = probe_mp4_metadata(&both(&dir, &spool, &details)[0]).unwrap();
     assert_eq!((meta.duration_secs, meta.track_count), (3.0, 1));
 }

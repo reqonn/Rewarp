@@ -1,13 +1,13 @@
 //! The recorder's end of a spool: hands packets to the writer thread.
 
 use super::writer::{Item, SpoolWriter};
-use super::files::write_spool_meta;
+use super::files::{create, is_live, write_spool_meta};
 use super::live_file::{LiveFile, NewLive};
-use super::{SpoolMeta, LIVE, LOG};
+use super::{SpoolMark, SpoolMeta, LOG};
 use crate::log;
 use crate::ring_buffer::{EncodedPacket, StreamFormat};
 use std::fs::{self, File};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -42,10 +42,8 @@ impl RecordingSpooler {
         }
         // Without them the recording could not be saved after a crash.
         write_spool_meta(&spool_path, meta).map_err(|e| format!("write details failed: {e}"))?;
-        let file =
-            File::create(&spool_path).map_err(|e| format!("create spool file failed: {e}"))?;
-        let live = spool_path.extension().is_some_and(|ending| ending == LIVE);
-        Self::with_writer(spool_path, file, live.then(|| meta.clone()))
+        let file = create(&spool_path).map_err(|e| format!("create spool file failed: {e}"))?;
+        Self::with_writer(spool_path, file, Some(meta.clone()))
     }
 
     #[cfg(test)]
@@ -53,15 +51,15 @@ impl RecordingSpooler {
         Self::with_writer(path, file, None)
     }
 
-    fn with_writer(path: PathBuf, file: File, live: Option<SpoolMeta>) -> Result<Self, String> {
+    fn with_writer(path: PathBuf, file: File, details: Option<SpoolMeta>) -> Result<Self, String> {
         let almost_full = Arc::new(AtomicBool::new(false));
-        let folder = path.parent().unwrap_or(Path::new("")).to_path_buf();
-        let live = live.map(|meta| NewLive::new(&path, meta)).transpose().map_err(|e| format!("create sound file failed: {e}"))?;
+        let live = details.as_ref().filter(|_| is_live(&path)).map(|details| NewLive::new(&path, details));
+        let live = live.transpose().map_err(|e| format!("create sound file failed: {e}"))?;
         let (sender, receiver) = sync_channel(QUEUE_LEN);
-        let full = almost_full.clone();
+        let (spool, full) = (path.clone(), almost_full.clone());
         let writer = thread::Builder::new()
             .name("spool-writer".into())
-            .spawn(move || SpoolWriter::new(file, folder, full, live.map(LiveFile::from)).run(&receiver))
+            .spawn(move || SpoolWriter::new(file, spool, details, full, live.map(LiveFile::from)).run(&receiver))
             .map_err(|e| format!("start spool writer failed: {e}"))?;
         Ok(Self::with_queue(path, sender, Some(writer), almost_full))
     }
@@ -139,6 +137,14 @@ impl RecordingSpooler {
         }
         if is_video {
             self.skipping_video.store(full, Ordering::Relaxed);
+        }
+    }
+
+    /// Notes a bookmark beside the recording, as after a crash nobody else knows
+    /// it. Never waits.
+    pub fn mark(&self, mark: SpoolMark) {
+        if let Some(queue) = &self.queue {
+            let _ = queue.try_send(Item::Mark(mark));
         }
     }
 

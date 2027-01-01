@@ -4,16 +4,17 @@
 //! MP4 cannot be finished, or after a crash, nothing is missing to save the
 //! recording from its packets.
 
-use super::files::{sound_path, sum_of, write_spool_meta};
+use super::files::{create, sound_path, sum_of};
 use super::writer::put_record;
 use super::{ReadyClip, SpoolMeta, HEADER_LEN, KIND_ENCODED, KIND_END, KIND_PICTURE, LOG, SECOND, SHORTEST};
+use crate::config::AppNames;
 use crate::log;
 use crate::remuxer::live::{begin_file, has_lengths, Batch, LiveClip};
 use crate::remuxer::to_lengths;
 use crate::ring_buffer::{EncodedPacket, StreamFormat};
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const SOUND_BUFFER: usize = 256 * 1024;
 /// 48 kHz, stereo, 16 bits.
@@ -21,21 +22,22 @@ const SOUND_PER_SEC: u64 = 192_000;
 
 /// What can still go to another thread.
 pub(super) struct NewLive {
-    path: PathBuf,
-    meta: SpoolMeta,
+    format: StreamFormat,
+    separate: Option<AppNames>,
     sound: File,
 }
 
 impl NewLive {
-    pub fn new(path: &Path, meta: SpoolMeta) -> io::Result<Self> {
-        Ok(Self { path: path.to_path_buf(), meta, sound: File::create(sound_path(path))? })
+    pub fn new(path: &Path, meta: &SpoolMeta) -> io::Result<Self> {
+        let separate = meta.separate_audio.then(|| meta.app_names.clone());
+        Ok(Self { format: meta.format(), separate, sound: create(&sound_path(path))? })
     }
 }
 
 pub(super) struct LiveFile {
-    path: PathBuf,
-    meta: SpoolMeta,
     format: StreamFormat,
+    /// The names of the programs with their own track. `None`: one track only.
+    separate: Option<AppNames>,
     sound: BufWriter<File>,
     mdat: u64,
     /// `None` once it was given up. Lives only on the writer's thread.
@@ -46,9 +48,9 @@ pub(super) struct LiveFile {
 }
 
 impl From<NewLive> for LiveFile {
-    fn from(NewLive { path, meta, sound }: NewLive) -> Self {
+    fn from(NewLive { format, separate, sound }: NewLive) -> Self {
         let sound = BufWriter::with_capacity(SOUND_BUFFER, sound);
-        Self { path, format: meta.format(), meta, sound, mdat: 0, clip: None, span: None, sounds: Vec::new() }
+        Self { format, separate, sound, mdat: 0, clip: None, span: None, sounds: Vec::new() }
     }
 }
 
@@ -56,8 +58,7 @@ impl LiveFile {
     /// Gives how long the file is so far. Must run on the writer's thread.
     pub fn begin(&mut self, file: &mut BufWriter<File>) -> Result<u64, String> {
         self.mdat = begin_file(file).map_err(|e| format!("write spool failed: {e}"))?;
-        let separate = self.meta.separate_audio.then(|| self.meta.app_names.clone());
-        self.clip = LiveClip::new(self.format, separate);
+        self.clip = LiveClip::new(self.format, self.separate.clone());
         Ok(self.mdat + crate::remuxer::live::GAP)
     }
 
@@ -65,7 +66,7 @@ impl LiveFile {
     /// packets: as it came, if Windows cannot encode it, in tracks as long as
     /// the video, with the mix as one more.
     pub fn room_for_sound(&self) -> u64 {
-        let tracks = if self.meta.separate_audio { self.sounds.len() + 1 } else { 1 };
+        let tracks = if self.separate.is_some() { self.sounds.len() + 1 } else { 1 };
         let secs = self.span.map_or(0, |(from, to)| to.saturating_sub(from).max(0) / SECOND + 1);
         if self.sounds.is_empty() { 0 } else { secs as u64 * SOUND_PER_SEC * tracks as u64 }
     }
@@ -137,14 +138,13 @@ impl LiveFile {
         self.sound.get_ref().sync_data()
     }
 
-    /// Makes the file an MP4, if it can be one. Says so in the details, which
-    /// is what counts.
-    pub fn end(&mut self, file: &mut BufWriter<File>, at: u64) -> Result<(), String> {
-        let Some(batches) = self.with(LiveClip::last_sound) else { return Ok(()) };
+    /// Makes the file an MP4, if it can be one. It is one once the details say so.
+    pub fn end(&mut self, file: &mut BufWriter<File>, at: u64) -> Result<Option<ReadyClip>, String> {
+        let Some(batches) = self.with(LiveClip::last_sound) else { return Ok(None) };
         let at = self.put_batches(file, at, &batches)?;
-        let Some(done) = self.clip.take().and_then(LiveClip::finish) else { return Ok(()) };
+        let Some(done) = self.clip.take().and_then(LiveClip::finish) else { return Ok(None) };
         if done.end_100ns.saturating_sub(done.start_100ns) < SHORTEST {
-            return Ok(());
+            return Ok(None);
         }
         // Whoever reads the records stops here.
         let mut header = [0; HEADER_LEN];
@@ -157,7 +157,7 @@ impl LiveFile {
         if file.get_ref().metadata().map(|m| m.len()).ok() != Some(whole) {
             return Err("the finished recording has the wrong length".into());
         }
-        self.meta.ready = Some(ReadyClip {
+        Ok(Some(ReadyClip {
             format: done.format,
             start_100ns: done.start_100ns,
             end_100ns: done.end_100ns,
@@ -165,7 +165,6 @@ impl LiveFile {
             bytes: whole,
             tables: done.moov.len() as u64,
             tables_sum: sum_of(&done.moov),
-        });
-        write_spool_meta(&self.path, &self.meta).map_err(|e| format!("write details failed: {e}"))
+        }))
     }
 }

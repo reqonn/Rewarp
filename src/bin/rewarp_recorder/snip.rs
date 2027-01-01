@@ -48,7 +48,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::core::{hold, Core, DaemonCore, ScreenArea, DESKTOP};
 use super::corner::{By, Room};
 use super::lifecycle::{catching, Claim};
-use super::saving::tell_not_saved;
+use super::saving::tell_trouble;
 use super::screenshot::{shoot, take_screenshot};
 
 pub(super) use tool::{open as open_tool, restyle};
@@ -448,7 +448,7 @@ fn write_shot(dir: &Path, name: &str, picture: &RawFrame) -> Result<PathBuf, Str
 /// user is told.
 pub(super) fn save_shot(core: &Core, dir: &Path, name: &str, picture: &RawFrame) -> Result<PathBuf, String> {
     write_shot(dir, name, picture).inspect_err(|_| {
-        tell_not_saved(core, if copy(picture, &[]) { "Screenshot copied, but not saved" } else { "Screenshot not saved" });
+        tell_trouble(core, if copy(picture, &[]) { "Screenshot copied, but not saved" } else { "Screenshot not saved" });
     })
 }
 

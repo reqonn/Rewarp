@@ -8,16 +8,16 @@ use rewarp::library::remove_unfinished_files;
 use rewarp::log;
 use rewarp::win_ffi::copy_file_to_clipboard;
 use rewarp::recorder::{
-    check_recording_packets, clips_root_of, read_spool_meta, put_spool_aside, read_spool_parts, remove_spool,
-    update_spool_meta, RecordingCheck, RECORDING_TOO_SHORT_MSG,
+    check_recording_packets, clips_root_of, keep_spool, put_spool_aside, read_spool_meta, read_spool_parts,
+    remove_spool, update_spool_meta, RecordingCheck, RECORDING_TOO_SHORT_MSG,
 };
 
 use crate::core::{hold, Bookmark, Core, TICKS_PER_SEC};
 use crate::lifecycle::{catching, go_on_in_background, stopped};
 use crate::requests::make_room;
-use crate::saving::{move_in, write_part, ClipJob, Kind, Written};
+use crate::saving::{move_in, tell_trouble, write_part, ClipJob, Kind, Written};
 
-use super::Stopped;
+use super::{unfinished, Stopped};
 
 const RECOVERED_TITLE: &str = "Recovered recording";
 
@@ -38,7 +38,8 @@ pub(crate) fn finish_in_background(core: &Core, recording: Stopped) {
     go_on_in_background(core, work, "save recording", failed, move |core| {
         let spool = spooler.finish();
         let marks = hold(core).bookmarks.iter().copied().collect();
-        let saved = save_spool(core, &spool, None, marks)?;
+        let saved = save_spool(core, &spool, None, marks);
+        let saved = saved.inspect_err(|_| tell_trouble(core, "Recording not saved"))?;
         let copied = saved.as_ref().filter(|_| copy).map(|clip| copy_file_to_clipboard(&clip.file.to_string_lossy()));
         let mut c = hold(core);
         match saved {
@@ -58,7 +59,8 @@ pub(crate) fn finish_in_background(core: &Core, recording: Stopped) {
 }
 
 /// Saves every part of a recording and then removes its files. Gives the
-/// first clip, or `None` if there was nothing worth saving.
+/// first clip, or `None` if there was nothing worth saving. Without `marks`
+/// those noted beside the recording count.
 fn save_spool(
     core: &Core,
     spool: &Path,
@@ -66,6 +68,7 @@ fn save_spool(
     marks: Vec<Bookmark>,
 ) -> Result<Option<Written>, String> {
     let mut details = read_spool_meta(spool).ok_or("the recording's details are missing")?;
+    let marks = if marks.is_empty() { details.marks.iter().map(Bookmark::from).collect() } else { marks };
     let job = ClipJob {
         game: details.target.clone(),
         title: title.map(str::to_owned),
@@ -89,8 +92,10 @@ fn save_spool(
             Err(e) => log::warn("save", &format!("the recording is saved from its packets: {e}")),
         }
     }
+    let kept = keep_spool(spool).map_err(|e| format!("open recording: {e}"))?;
     let parts = read_spool_parts(spool, &details)?;
     if parts.is_empty() && std::fs::metadata(spool).is_ok_and(|m| m.len() > MOST_WITHOUT_PICTURES) {
+        drop(kept);
         put_spool_aside(spool, "has no part that can be read");
         return Err("it cannot be read".into());
     }
@@ -111,6 +116,7 @@ fn save_spool(
         details.parts_saved = index + 1;
         update_spool_meta(spool, &details);
     }
+    drop(kept);
     if is_damaged {
         // It held more than could be read.
         put_spool_aside(spool, "is damaged");
@@ -126,11 +132,19 @@ fn save_spool(
     Ok(first)
 }
 
-/// Saves the recordings an earlier run could not finish. `spools` must have
-/// been listed before this run could record anything itself.
-pub(crate) fn recover_recordings(core: &Core, spools: Vec<PathBuf>, stop: &AtomicBool) {
-    let folder = PathBuf::from(&hold(core).config.library.folder);
+/// Saves the recordings an earlier run could not finish. They are looked for
+/// here, where nothing waits: a network drive that is not there needs a minute
+/// to say so.
+pub(crate) fn recover_recordings(core: &Core, stop: &AtomicBool) {
+    let (data_dir, folder) = {
+        let c = hold(core);
+        (c.data_dir().to_path_buf(), PathBuf::from(&c.config.library.folder))
+    };
     remove_unfinished_files(&folder);
+    save_interrupted(core, unfinished(&data_dir, &folder), stop);
+}
+
+pub(crate) fn save_interrupted(core: &Core, spools: Vec<PathBuf>, stop: &AtomicBool) {
     for spool in spools {
         if stopped(stop) {
             return;
@@ -172,6 +186,7 @@ mod tests {
             app_names: Default::default(),
             parts_saved: 0,
             ready: None,
+            marks: Vec::new(),
         };
         let spooler = RecordingSpooler::start(path, &details).unwrap();
         let mut time = 0;
@@ -188,7 +203,16 @@ mod tests {
 
     fn recover(core: &TestCore) {
         let spools = leftover_spools(&core.clips_folder());
-        recover_recordings(&core.arc(), spools, &AtomicBool::new(false));
+        save_interrupted(&core.arc(), spools, &AtomicBool::new(false));
+    }
+
+    #[test]
+    fn what_was_cut_off_is_found_at_the_start() {
+        let core = TestCore::new();
+        make_spool(&core, "Quake", &[60]);
+        recover_recordings(&core.arc(), &AtomicBool::new(false));
+        assert_eq!(core.hold().snapshot().library.clips.len(), 1);
+        assert!(leftover_spools(&core.clips_folder()).is_empty());
     }
 
     #[test]
@@ -310,7 +334,7 @@ mod tests {
     fn a_stop_leaves_the_rest_for_the_next_start() {
         let core = TestCore::new();
         let spool = make_spool(&core, "Quake", &[60]);
-        recover_recordings(&core.arc(), vec![spool.clone()], &AtomicBool::new(true));
+        save_interrupted(&core.arc(), vec![spool.clone()], &AtomicBool::new(true));
         assert!(spool.exists());
     }
 
@@ -366,6 +390,7 @@ mod tests {
             app_names: Default::default(),
             parts_saved: 0,
             ready: None,
+            marks: Vec::new(),
         };
         let loud: Vec<u8> = (0..48_000_u32).flat_map(|n| ((n * 37 % 20_000) as i16 - 10_000).to_le_bytes().repeat(2)).collect();
         let (before, most) = most_memory_during(|| {

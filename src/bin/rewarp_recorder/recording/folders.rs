@@ -5,8 +5,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use rewarp::recorder::{leftover_spools, put_aside_spools_without_details};
+use rewarp::log;
+use rewarp::recorder::{is_in_use, leftover_spools, put_aside_spools_without_details};
 
+use super::is_of_this_run;
 use crate::core::hold;
 
 const FILE: &str = "recording-folders.txt";
@@ -27,8 +29,8 @@ pub(crate) fn left_folder(data_dir: &Path, folder: &Path) {
     }
 }
 
-/// Unfinished recordings in the clips folder and in those used before it. A
-/// folder without any is forgotten, but not one on a drive that is missing.
+/// Recordings that were cut off, in the clips folder and in those used before
+/// it. A folder without any is forgotten, but not one on a drive that is missing.
 pub(crate) fn unfinished(data_dir: &Path, clips_folder: &Path) -> Vec<PathBuf> {
     let look = |folder: &Path| {
         put_aside_spools_without_details(folder);
@@ -50,6 +52,13 @@ pub(crate) fn unfinished(data_dir: &Path, clips_folder: &Path) -> Vec<PathBuf> {
     if still != before {
         write(data_dir, &still);
     }
+    spools.retain(|spool| !is_of_this_run(spool));
+    let all = spools.len();
+    // Another user of this PC can have the same clips folder, or another PC.
+    spools.retain(|spool| !is_in_use(spool));
+    if spools.len() < all {
+        log::info("save", &format!("{} recording(s) of another Rewarp are left alone", all - spools.len()));
+    }
     spools
 }
 
@@ -67,7 +76,7 @@ fn write(data_dir: &Path, folders: &[PathBuf]) {
         fs::create_dir_all(data_dir).and_then(|()| fs::write(file, lines.join("\n")))
     };
     if let Err(e) = written {
-        rewarp::log::warn("save", &format!("folders with recordings not noted: {e}"));
+        log::warn("save", &format!("folders with recordings not noted: {e}"));
     }
 }
 
@@ -102,5 +111,23 @@ mod tests {
         left_folder(dir.path(), &old);
         assert_eq!(unfinished(dir.path(), &old), [spool.clone()]);
         assert_eq!(remembered(dir.path()), [gone]);
+    }
+
+    #[test]
+    fn a_recording_that_runs_was_not_cut_off() {
+        use rewarp::recorder::{keep_spool, read_spool_meta, spool_dir, RecordingSpooler};
+        let dir = TestDir::new();
+        let [old, new] = ["old", "new"].map(|name| dir.path().join(name));
+        fs::create_dir_all(&new).unwrap();
+        let spool = spool_dir(&old).join(".recording_1_1.rec");
+        fs::write(spool.with_extension("json"), DETAILS).unwrap();
+        let running = RecordingSpooler::start(spool.clone(), &read_spool_meta(&spool).unwrap()).unwrap();
+        left_folder(dir.path(), &old);
+        assert!(unfinished(dir.path(), &new).is_empty());
+        running.finish();
+        let saving = keep_spool(&spool).unwrap();
+        assert!(unfinished(dir.path(), &new).is_empty());
+        drop(saving);
+        assert_eq!(unfinished(dir.path(), &new), [spool], "the folder is still known");
     }
 }

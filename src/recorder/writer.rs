@@ -1,14 +1,15 @@
 //! The writing end of a spool. Runs on its own thread, where a slow disk
 //! disturbs nobody.
 
+use super::files::{update_spool_meta, write_spool_meta};
 use super::live_file::LiveFile;
-use super::{HEADER_LEN, KINDS, KIND_FORMAT, LOG, MOST_DATA};
+use super::{SpoolMark, SpoolMeta, HEADER_LEN, KINDS, KIND_FORMAT, LOG, MOST_DATA};
 use crate::ring_buffer::{EncodedPacket, StreamFormat};
 use crate::{library, log};
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{BufWriter, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Arc;
@@ -23,11 +24,14 @@ const SPARE_DISK_SPACE: u64 = 1024 * 1024 * 1024;
 pub(super) enum Item {
     Packet(EncodedPacket),
     Format(StreamFormat),
+    Mark(SpoolMark),
 }
 
 pub(super) struct SpoolWriter {
     file: BufWriter<File>,
-    folder: PathBuf,
+    spool: PathBuf,
+    /// As they are beside the file.
+    details: Option<SpoolMeta>,
     almost_full: Arc<AtomicBool>,
     written: u64,
     /// Whether the first key frame has come.
@@ -40,10 +44,17 @@ pub(super) struct SpoolWriter {
 }
 
 impl SpoolWriter {
-    pub(super) fn new(file: File, folder: PathBuf, almost_full: Arc<AtomicBool>, live: Option<LiveFile>) -> Self {
+    pub(super) fn new(
+        file: File,
+        spool: PathBuf,
+        details: Option<SpoolMeta>,
+        almost_full: Arc<AtomicBool>,
+        live: Option<LiveFile>,
+    ) -> Self {
         Self {
             file: BufWriter::with_capacity(BUFFER_LEN, file),
-            folder,
+            spool,
+            details,
             almost_full,
             written: 0,
             started: false,
@@ -64,6 +75,7 @@ impl SpoolWriter {
             match queue.recv_timeout(SAVE_EVERY) {
                 Ok(Item::Packet(packet)) => self.packet(packet)?,
                 Ok(Item::Format(format)) => self.format(format)?,
+                Ok(Item::Mark(mark)) => self.mark(mark),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return self.end(),
             }
@@ -95,10 +107,24 @@ impl SpoolWriter {
     /// what makes it a file that needs no saving.
     fn end(&mut self) -> Result<(), String> {
         self.save()?;
-        match &mut self.live {
-            Some(live) => live.end(&mut self.file, self.written),
-            None => Ok(()),
+        let ready = match &mut self.live {
+            Some(live) => live.end(&mut self.file, self.written)?,
+            None => None,
+        };
+        let (Some(details), true) = (&mut self.details, ready.is_some()) else { return Ok(()) };
+        details.ready = ready;
+        write_spool_meta(&self.spool, details).map_err(|e| format!("write details failed: {e}"))
+    }
+
+    /// Into the details at once: a recording can be cut off at any time.
+    fn mark(&mut self, mark: SpoolMark) {
+        let Some(details) = &mut self.details else { return };
+        match details.marks.last_mut() {
+            // The same moment, which turned out to be more than that.
+            Some(last) if last.clock_100ns == mark.clock_100ns => *last = mark,
+            _ => details.marks.push(mark),
         }
+        update_spool_meta(&self.spool, details);
     }
 
     /// The encoder needs longer than the sound, so the first sound arrives
@@ -178,7 +204,7 @@ impl SpoolWriter {
     }
 
     fn check_space(&self) {
-        let free = library::free_disk_space_bytes(&self.folder);
+        let free = library::free_disk_space_bytes(self.spool.parent().unwrap_or(Path::new("")));
         // Also when the recording is an MP4 already: it may still become one that
         // is saved from its packets.
         let written = self.written + self.live.as_ref().map_or(0, LiveFile::room_for_sound);

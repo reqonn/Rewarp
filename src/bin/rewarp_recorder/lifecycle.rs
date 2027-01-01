@@ -274,7 +274,8 @@ pub(super) fn finish_saves(core: &Core, at_most: Duration) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::recording::{recover_recordings, stop_recording_locked, toggle_recording};
+    use super::super::core::TICKS_PER_SEC;
+    use super::super::recording::{save_interrupted, stop_recording_locked, toggle_recording};
     use super::super::requests::finish_recording;
     use super::super::testing::{one_at_a_time, record_secs, TestCore};
     use super::*;
@@ -300,14 +301,19 @@ mod tests {
         let core = TestCore::new();
         toggle_recording(&core.arc()).unwrap();
         record_secs(&core, 1080, 0, 3);
+        core.hold().config.replay.bookmark_lead_secs = 0;
+        core.hold().add_bookmark(2 * TICKS_PER_SEC);
         assert!(finish_saves(&core.arc(), Duration::from_secs(20)));
         // On the drive, for the next start: nothing was saved as a clip now.
         assert!(core.hold().snapshot().library.clips.is_empty());
         let spools = leftover_spools(&core.clips_folder());
         assert_eq!(spools.len(), 1);
-        recover_recordings(&core.arc(), spools, &AtomicBool::new(false));
+        // A new run knows nothing of them.
+        core.hold().bookmarks.clear();
+        save_interrupted(&core.arc(), spools, &AtomicBool::new(false));
         let clips = core.hold().snapshot().library.clips;
         assert_eq!((clips.len(), clips[0].secs), (1, 3.0));
+        assert_eq!(clips[0].marks.iter().map(|mark| mark.ms).collect::<Vec<_>>(), [2000]);
     }
 
     #[test]

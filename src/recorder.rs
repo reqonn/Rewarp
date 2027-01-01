@@ -14,7 +14,8 @@ mod writer;
 
 pub(crate) use files::recording_folder;
 pub use files::{
-    clips_root_of, leftover_spools, read_spool_meta, remove_spool, spool_dir, update_spool_meta, ReadyClip, SpoolMeta, put_aside_spools_without_details, put_spool_aside,
+    clips_root_of, is_in_use, keep_spool, leftover_spools, put_aside_spools_without_details, put_spool_aside,
+    read_spool_meta, remove_spool, spool_dir, update_spool_meta, ReadyClip, SpoolMark, SpoolMeta,
 };
 pub use reader::read_spool_parts;
 pub use spooler::RecordingSpooler;

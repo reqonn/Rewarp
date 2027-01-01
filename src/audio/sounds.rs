@@ -20,7 +20,7 @@ pub enum Chime {
     Tick,
     MicOn,
     MicOff,
-    /// A clip or screenshot could not be saved.
+    /// Something could not be saved or recorded.
     Failed,
 }
 

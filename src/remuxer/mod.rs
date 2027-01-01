@@ -36,6 +36,7 @@ mod tests;
 mod video_nals;
 
 pub(crate) use aac::AacEncoder;
+pub(crate) use edit::put_back;
 pub use edit::{
     edit_mp4_lossless, edit_mp4_with_segments, kept_bookmarks, kept_secs, ClipEditSpec,
 };
