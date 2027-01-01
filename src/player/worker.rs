@@ -511,6 +511,8 @@ impl Worker {
         match self.video.read_next_frame_paced(&self.link.pool, after, at_most, &self.link.cancel) {
             Ok(Some((pts, picture))) => {
                 self.decode_errors = 0;
+                // It may come too late to be shown, but the clip gives some.
+                self.gave_picture = true;
                 self.total = self.total.max(pts);
                 self.decoded = pts;
                 self.queue.push_back(Frame { pts, picture });
@@ -626,7 +628,7 @@ impl Worker {
 mod tests {
     use super::*;
     use crate::player::decoder::{VideoDecoder, LONGEST_JUMP};
-    use crate::test_card::film;
+    use crate::test_card::{film, film_with_gaps};
     use crate::test_dir::TestDir;
 
     /// What was cut off does not flash up in between, neither on a PC that needs
@@ -639,6 +641,29 @@ mod tests {
             return;
         }
         [LONGEST_JUMP, Duration::ZERO].into_iter().for_each(|longest_jump| go_round(&clip, longest_jump));
+    }
+
+    /// Nothing moves in the whole stretch, and the jumps take too long to get there.
+    #[test]
+    fn a_stretch_inside_of_one_picture_shows_it() {
+        let dir = TestDir::new("stays");
+        let clip = dir.join("a.mp4");
+        let times: Vec<f64> = (0..31).map(|n| f64::from(n) / 30.0).chain([2.0, 2.1]).collect();
+        if film_with_gaps(&clip, &times).is_none() {
+            return;
+        }
+        let how = How { most_fps: 60, sound: false, longest_jump: Duration::ZERO };
+        let player = VideoDecoder::open(&clip, 1.3, Some(egui::Context::default()), how).unwrap();
+        player.set_range(1.2, 1.5);
+        // The 31st is as grey as this.
+        let is_right = |last: Option<u8>| last.is_some_and(|grey| grey.abs_diff(120) < 4);
+        let (mut seen, mut last, began) = (0, None, Instant::now());
+        // Long enough for some rounds.
+        while began.elapsed() < Duration::from_millis(1500) || !is_right(last) && began.elapsed() < Duration::from_secs(30) {
+            last = player.take_latest_frame(&mut seen).map(|picture| picture[(32, 32)].g()).or(last);
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(is_right(last) && !player.open_failed(), "{last:?}");
     }
 
     fn go_round(clip: &Path, longest_jump: Duration) {

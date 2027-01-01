@@ -7,7 +7,7 @@ use super::super::model::{Media, Project};
 use super::super::render;
 use super::*;
 use crate::remuxer::test_files::one_after_the_other;
-use crate::test_card::{film, wall};
+use crate::test_card::{film, film_with_gaps, wall};
 use crate::test_dir::TestDir;
 use crate::transcoder::source::probe;
 use crate::video_out::MediaFoundation;
@@ -80,6 +80,31 @@ fn one_late(path: &Path, wanted: Wanted) -> Vec<((u32, u32), Vec<u8>)> {
         });
     }
     out
+}
+
+/// Where pictures are missing the one before them is still there, also when a part
+/// begins.
+#[test]
+fn a_part_begins_with_the_picture_that_is_there() {
+    let _mf = MediaFoundation::start().unwrap();
+    let dir = TestDir::new("part-stays");
+    let (path, out) = (dir.join("a.mp4"), dir.join("out.mp4"));
+    let times: Vec<f64> = (0..10).chain(25..45).map(|n| f64::from(n) / 30.0).collect();
+    if film_with_gaps(&path, &times).is_none() {
+        return;
+    }
+    let of = crate::editor::media::video(&path, "a").unwrap();
+    let project = Project::of_stretches(vec![(of, vec![(0.5, 1.2)])]).unwrap();
+    let options = render::Options { quality: 12, ..Default::default() };
+    render::render(&project, &out, options, &AtomicU32::new(0), &AtomicBool::new(false)).unwrap();
+    let begin = crate::remuxer::probe_mp4_frame_times(&out);
+    assert!(begin[0] < 0.001 && (begin[1] - (times[10] - 0.5)).abs() < 0.002, "{begin:?}");
+    let sharp = Wanted { gpu: None, blurs: None, light: Exposure::NONE };
+    let (before, made) = (one_late(&path, sharp), one_late(&out, sharp));
+    for (n, was) in [(0, 9), (1, 10), (2, 11)] {
+        let (made, was) = (made[n].1[32 * 64 + 32], before[was].1[32 * 64 + 32]);
+        assert!(made.abs_diff(was) < 4, "picture {n}: {made} instead of {was}");
+    }
 }
 
 #[test]

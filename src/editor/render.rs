@@ -251,20 +251,26 @@ impl Job<'_> {
             // How often this part really changes picture on the timeline.
             let seen = (f64::from(info.fps) * speed).round().clamp(1.0, 2000.0) as u32;
             let mut picker = Picker::new(seen, fps);
-            let from = part.start - 0.4 / f64::from(info.fps.max(1));
+            let one = 1.0 / f64::from(info.fps.max(1));
+            let (from, late) = (part.start - 0.4 * one, part.start + 0.6 * one);
             let mut any = false;
-            // The last picture before the part. It stays on when the part has
-            // none of its own: one very short, or after the picture ended.
+            // The last picture before the part. It stays on when the part does not
+            // begin with one of its own: where pictures are missing, when it is
+            // very short, or after the picture ended.
             let mut before = None;
+            let mut ahead = None;
             loop {
-                let next = src.next().map_err(Fail::Clip)?.filter(|f| f.secs < part.end - 0.0005);
-                let (f, stays) = match next {
-                    Some(f) => (f, false),
-                    None if any => break,
-                    None => match before.take() {
-                        Some(f) => (f, true),
-                        None => break,
-                    },
+                let next = match ahead.take() {
+                    Some(f) => Some(f),
+                    None => src.next().map_err(Fail::Clip)?.filter(|f| f.secs < part.end - 0.0005),
+                };
+                let (f, stays) = match (next, before.take()) {
+                    (next, Some(f)) if next.as_ref().is_none_or(|next| next.secs > late) => {
+                        ahead = next;
+                        (f, true)
+                    }
+                    (Some(f), _) => (f, false),
+                    (None, _) => break,
                 };
                 if self.cancel.load(Ordering::Acquire) {
                     return Err(Fail::Encoder(CANCELLED.to_owned()));
@@ -273,7 +279,6 @@ impl Job<'_> {
                     before = Some(f);
                     continue;
                 }
-                before = None;
                 // The first picture of a part starts it, so no gap shows.
                 let local = if any { ((f.secs - part.start) / speed).max(0.0) } else { 0.0 };
                 if !picker.keep(local) {
