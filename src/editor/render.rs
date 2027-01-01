@@ -2,6 +2,7 @@
 //! the encoder on the GPU; only frames with titles, bars, a fade or other
 //! tracks take the way through `Canvas`. Must run on a background thread.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
@@ -116,7 +117,6 @@ pub(super) fn make(project: &Project, out: &Path, o: Options, progress: &AtomicU
     let gpu = Gpu::new().map_err(|e| crate::log::warn("editor", &format!("no GPU: {e}"))).ok();
     // Better a sharp video than none.
     let blurs = gpu.as_ref().filter(|gpu| project.has_blur() && can_blur(gpu));
-    let blur_is_missing = project.has_blur() && blurs.is_none();
     let mut last = Why::from("No video encoder available".to_owned());
     'all: for (backend, codec) in attempts(o.codec) {
         for device in [gpu.as_ref(), None] {
@@ -129,6 +129,7 @@ pub(super) fn make(project: &Project, out: &Path, o: Options, progress: &AtomicU
                 backend,
                 gpu: device,
                 blurs,
+                blur_is_missing: Cell::new(project.has_blur() && blurs.is_none()),
                 progress,
                 cancel,
             };
@@ -136,7 +137,7 @@ pub(super) fn make(project: &Project, out: &Path, o: Options, progress: &AtomicU
                 Ok(bytes) => {
                     std::fs::rename(&temp, out).map_err(|e| format!("save result: {e}"))?;
                     progress.store(100, Ordering::Release);
-                    return Ok(Rendered { bytes, blur_is_missing });
+                    return Ok(Rendered { bytes, blur_is_missing: job.blur_is_missing.get() });
                 }
                 Err(fail) => {
                     let full = out.parent().and_then(crate::library::free_disk_space_bytes).is_some_and(|b| b < 64 << 20);
@@ -191,6 +192,8 @@ struct Job<'a> {
     gpu: Option<&'a Gpu>,
     /// Makes the motion blur, also where the rest goes without the card.
     blurs: Option<&'a Gpu>,
+    /// See `Rendered`.
+    blur_is_missing: Cell<bool>,
     progress: &'a AtomicU32,
     cancel: &'a AtomicBool,
 }
@@ -209,6 +212,11 @@ fn push_sound(out: &mut VideoOut, mixer: &mut Mixer, until: f64) -> Result<(), F
 }
 
 impl Job<'_> {
+    /// To be told after each picture of a film.
+    fn note(&self, film: &Film) {
+        self.blur_is_missing.set(self.blur_is_missing.get() || film.blur_is_missing);
+    }
+
     fn run(&self, to: &Path) -> Result<u64, Fail> {
         let p = &self.project;
         let total = p.total();
@@ -277,6 +285,7 @@ impl Job<'_> {
                 let pts = (t * 1e7) as i64;
                 let level = part.level(local);
                 let pixels = src.pixels(&f).map_err(Fail::Clip)?;
+                self.note(&src);
                 if level >= 0.999 && covers(&placed) && part.look.is_plain() && canvas.no_title(t) {
                     match &pixels {
                         Pixels::Texture(tex, slice, pic) => out.push_texture(tex, *slice, cut(*pic, &placed.from), pts)?,
@@ -329,6 +338,9 @@ impl Job<'_> {
                     }
                 };
                 let pixels = open[k].at(q.source_at(local)).map_err(Fail::Clip)?;
+                if let Kind::Film { src, .. } = &open[k].kind {
+                    self.note(src);
+                }
                 pictures.push((pixels, *q, q.level(local), open[k].clear()));
             }
             let mut drawn = pictures.iter().map(|(pixels, part, level, clear)| pixels.as_ref().map(|pixels| Drawn {

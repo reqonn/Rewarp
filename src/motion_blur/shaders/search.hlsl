@@ -18,7 +18,8 @@ float differs(int2 corner, int2 size) {
             int2 p = corner + int2(x, y);
             float there = all(uint2(p) < uint2(size)) ? 1.0 : 0.0;
             float3 d = (patch[y * 8 + x] - Then.Load(int3(p, 0)).xyz) * there;
-            sum += min(abs(d.x), 0.3) + 0.5 * (abs(d.y) + abs(d.z));
+            d.x = clamp(d.x, -0.3, 0.3);
+            sum += abs(d.x) + 0.5 * (abs(d.y) + abs(d.z));
             drift += d.x;
             seen += there;
         }
