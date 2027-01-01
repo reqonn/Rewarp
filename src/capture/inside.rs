@@ -1,6 +1,8 @@
 //! The inside of a window: a game in a window is recorded without its title bar
 //! and borders.
 
+use std::time::{Duration, Instant};
+
 use super::sizes::{size_of_area, usable};
 use super::*;
 use windows::Win32::Foundation::POINT;
@@ -11,9 +13,10 @@ use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, IsIconic};
 /// Left, top, right and bottom in a picture.
 pub(super) type Part = [u32; 4];
 
-/// So many pictures in a row may not fit to the window. It is no longer just
-/// changing then.
-const PATIENCE: u32 = 15;
+/// For so long the pictures may not fit to the window. It is no longer just
+/// changing then. Not a number of pictures: some windows draw only a few a
+/// second, and when none came for a whole one the screen is copied instead.
+const PATIENCE: Duration = Duration::from_millis(250);
 
 /// What to record of a picture of a window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,33 +33,29 @@ pub(super) struct Cutter {
     hwnd: isize,
     /// What was found last, and for pictures of which size.
     last: Option<((u32, u32), Inside)>,
-    unclear: u32,
+    /// The first picture came that fits to nothing.
+    unclear: Option<Instant>,
 }
 
 impl Cutter {
     pub(super) fn new(hwnd: isize) -> Self {
-        Self { hwnd, last: None, unclear: 0 }
+        Self { hwnd, last: None, unclear: None }
     }
 
     /// Asks Windows each time. That takes a few millionths of a second.
     pub(super) fn cut(&mut self, picture: (u32, u32)) -> Inside {
-        self.cut_by(picture, places(self.hwnd))
+        self.cut_by(picture, places(self.hwnd), Instant::now())
     }
 
-    fn cut_by(&mut self, picture: (u32, u32), places: Option<(RECT, RECT)>) -> Inside {
+    fn cut_by(&mut self, picture: (u32, u32), places: Option<(RECT, RECT)>, now: Instant) -> Inside {
         let found = places.and_then(|(whole, inside)| part_of(picture, whole, inside));
-        if let Some(found) = found {
-            (self.last, self.unclear) = (Some((picture, found)), 0);
-            return found;
+        let before = || self.last.filter(|(size, _)| *size == picture).map(|(_, before)| before);
+        if let Some(inside) = found.or_else(before) {
+            (self.last, self.unclear) = (Some((picture, inside)), None);
+            return inside;
         }
-        match self.last {
-            Some((size, before)) if size == picture => before,
-            _ if self.unclear >= PATIENCE => Inside::All,
-            _ => {
-                self.unclear += 1;
-                Inside::NotNow
-            }
-        }
+        let waited = now.duration_since(*self.unclear.get_or_insert(now));
+        if waited < PATIENCE { Inside::NotNow } else { Inside::All }
     }
 
     /// How much of a picture of this size is recorded, before there is one.
@@ -147,19 +146,31 @@ mod tests {
     fn a_window_that_just_changes_waits_for_the_next_picture() {
         let (small, small_inside) = (rect(0, 0, 1282, 752), rect(1, 31, 1281, 751));
         let full = rect(0, 0, 1920, 1080);
-        let mut cutter = Cutter::new(0);
+        let (mut cutter, begun) = (Cutter::new(0), Instant::now());
+        let mut cut = |picture, places, ms| cutter.cut_by(picture, places, begun + Duration::from_millis(ms));
         let part = Inside::Part([1, 31, 1281, 751]);
-        assert_eq!(cutter.cut_by((1282, 752), Some((small, small_inside))), part);
+        assert_eq!(cut((1282, 752), Some((small, small_inside)), 0), part);
         // The window is ahead of its pictures, and minimised ones have no place.
-        assert_eq!(cutter.cut_by((1282, 752), Some((full, full))), part);
-        assert_eq!(cutter.cut_by((1282, 752), None), part);
-        assert_eq!(cutter.cut_by((1920, 1080), Some((full, full))), Inside::All);
-        // The other way round nobody knows, but not forever.
-        for _ in 0..PATIENCE {
-            assert_eq!(cutter.cut_by((1282, 752), Some((full, full))), Inside::NotNow);
+        assert_eq!(cut((1282, 752), Some((full, full)), 10), part);
+        assert_eq!(cut((1282, 752), None, 20), part);
+        assert_eq!(cut((1920, 1080), Some((full, full)), 30), Inside::All);
+        // The other way round nobody knows, but not forever. It counts from the
+        // first of them, and begins anew with the next change.
+        for (at, then) in [(5000, Inside::NotNow), (5010, Inside::NotNow), (5240, Inside::NotNow), (5250, Inside::All)] {
+            assert_eq!(cut((1282, 752), Some((full, full)), at), then, "{at} ms");
         }
-        assert_eq!(cutter.cut_by((1282, 752), Some((full, full))), Inside::All);
-        assert_eq!(cutter.cut_by((1282, 752), Some((small, small_inside))), part);
+        assert_eq!(cut((1282, 752), Some((small, small_inside)), 5260), part);
+        assert_eq!(cut((1920, 1080), Some((small, small_inside)), 9000), Inside::NotNow);
+    }
+
+    /// Ten pictures a second and a size that Windows never tells: before the
+    /// second is over in which the screen would be copied instead.
+    #[test]
+    fn a_window_that_draws_slowly_is_recorded_in_time() {
+        let (mut cutter, begun) = (Cutter::new(0), Instant::now());
+        let odd = rect(0, 0, 1290, 760);
+        let first = (0..).find(|n| cutter.cut_by((1282, 752), Some((odd, odd)), begun + Duration::from_millis(n * 100)) == Inside::All);
+        assert!(first.is_some_and(|n| n * 100 < 500), "{first:?}");
     }
 
     unsafe extern "system" fn note(hwnd: HWND, all: LPARAM) -> BOOL {
