@@ -58,6 +58,8 @@ pub struct CompressPreview {
     pub mb: f64,
     /// 0 is poor, 1 is like the original.
     pub quality: f32,
+    /// False for a clip that is too long for the limit.
+    pub fits: bool,
 }
 
 /// Where the small copy goes. Also makes the folder and clears old copies.

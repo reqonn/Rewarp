@@ -22,7 +22,7 @@ const CONTROL_W: f32 = 246.0;
 const MORE: &str = "compress_more";
 
 /// Size in MB the clip (or what is left of it after trimming) has now.
-pub(crate) fn size_now_mb(clip: &ClipRecord, secs: f32) -> f64 {
+fn size_now_mb(clip: &ClipRecord, secs: f32) -> f64 {
     let part = (secs / clip.secs.max(0.1)).clamp(0.0, 1.0);
     clip.bytes as f64 * f64::from(part) / MB
 }
@@ -48,9 +48,14 @@ fn plan(clip: &ClipRecord, secs: f32, o: CompressOptions) -> CompressPreview {
 
 /// The clip fits as it is. Then only a smaller picture or frame rate that was
 /// chosen is worth doing, or a clip Discord may not play (HEVC and AV1).
-pub(crate) fn is_pointless(clip: &ClipRecord, now_mb: f64, o: &CompressOptions) -> bool {
+fn is_pointless(clip: &ClipRecord, now_mb: f64, o: &CompressOptions) -> bool {
     let smaller = (1..clip.width.min(clip.height)).contains(&o.height) || (1..clip.fps).contains(&o.fps);
     f64::from(o.max_mb) >= now_mb && !smaller && clip.codec == "H.264"
+}
+
+/// Whether compressing the clip to this size does something and can work.
+pub(crate) fn is_possible(clip: &ClipRecord, secs: f32, o: &CompressOptions) -> bool {
+    !is_pointless(clip, size_now_mb(clip, secs), o) && plan(clip, secs, *o).fits
 }
 
 /// Label of the button: "Compress", or how far it is.
@@ -138,8 +143,9 @@ fn card(ctx: &egui::Context, state: &mut RewarpUiState, f: &ViewerFrame, anchor:
                     let pointless = is_pointless(clip, now_mb, &o);
                     result_line(ui, &p, pointless);
                     ui.add_space(space::MD);
-                    let b = Button::accent(tr_ui("Compress and copy")).full_width().enabled(!pointless);
-                    go = ui.add(b).clicked() && !pointless;
+                    let can = !pointless && p.fits;
+                    let b = Button::accent(tr_ui("Compress and copy")).full_width().enabled(can);
+                    go = ui.add(b).clicked() && can;
                 });
         });
     rewarp::ui_kit::settle(&area.response);
@@ -263,8 +269,9 @@ fn result_line(ui: &mut Ui, p: &CompressPreview, pointless: bool) {
     let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::hover());
     ui.painter().rect_filled(r, Rounding::same(radius::MD), color::INSET);
     let left = Pos2::new(r.left() + space::MD, r.center().y);
-    if pointless {
-        ui.painter().text(left, egui::Align2::LEFT_CENTER, tr_ui("This clip is already smaller than that."), text::body(), color::TEXT_MUTED);
+    if pointless || !p.fits {
+        let why = if pointless { "This clip is already smaller than that." } else { "This clip is too long for that size." };
+        ui.painter().text(left, egui::Align2::LEFT_CENTER, tr_ui(why), text::body(), color::TEXT_MUTED);
         return;
     }
     let line = format!("{} {}p {}fps  \u{b7}  {}", tr_ui("About"), p.width.min(p.height), p.fps, show_mb(p.mb));
@@ -303,5 +310,15 @@ mod tests {
         assert!(!is_pointless(&clip, 30.0, &to(20, 0, 0)));
         assert!(!is_pointless(&clip, 8.0, &to(20, height / 2, 0)));
         assert!(!is_pointless(&clip, 8.0, &to(20, 0, fps / 2)));
+    }
+
+    #[test]
+    fn only_sizes_that_can_work_are_offered() {
+        let clip = ClipRecord { codec: "H.264".into(), secs: 1800.0, bytes: 4_000 << 20, ..crate::ui::viewer::tests::clip(1) };
+        let to = |max_mb| CompressOptions { max_mb, height: 0, fps: 0, codec: CompressCodec::Auto };
+        assert!(!is_possible(&clip, 1800.0, &to(20)), "half an hour in 20 MB");
+        assert!(is_possible(&clip, 1800.0, &to(100)));
+        assert!(is_possible(&clip, 30.0, &to(20)), "only half a minute of it");
+        assert!(!is_possible(&clip, 30.0, &to(100)), "that part is smaller already");
     }
 }
