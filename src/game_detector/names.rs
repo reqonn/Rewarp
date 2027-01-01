@@ -50,12 +50,53 @@ fn is_app_title(title: &str) -> bool {
     is_whole || has_part.iter().any(|part| title.contains(part))
 }
 
+/// Files that a player or a viewer has in its title, and no game.
+const SHOWN_FILES: &[&str] = &[
+    "mp4", "mkv", "avi", "mov", "webm", "wmv", "m4v", "flv", "mpg", "mpeg", "mp3", "m4a", "wav", "flac",
+    "jpg", "jpeg", "png", "gif", "webp", "bmp", "pdf", "ppt", "pptx", "pps", "ppsx", "odp", "doc", "docx",
+];
+
+/// What comes with a game and has its name, but is not the game.
+const BESIDE_GAMES: &[&str] =
+    &["launcher", "server", "studio", "editor", "installer", "setup", "wiki", "tracker"];
+
+/// The endings of the files in a title, as the "mp4" of "Ace.mp4 - VLC". A
+/// version such as "v1.812" has no letters there.
+fn file_endings(title: &str) -> impl Iterator<Item = &str> {
+    title.split([' ', '"', '*', ',', '|', '(', ')', '[', ']']).filter_map(|word| {
+        let (name, ending) = word.rsplit_once('.')?;
+        let is_ending = (2..=5).contains(&ending.len())
+            && ending.bytes().all(|b| b.is_ascii_alphanumeric())
+            && ending.bytes().any(|b| b.is_ascii_alphabetic());
+        (is_ending && !name.is_empty()).then_some(ending)
+    })
+}
+
+/// Whether the window of a player or a viewer has this title.
+fn shows_a_file(title: &str) -> bool {
+    file_endings(title).any(|ending| SHOWN_FILES.iter().any(|known| ending.eq_ignore_ascii_case(known)))
+}
+
+/// Whether a title only mentions a game: "Fortnite - Notes", "valorant.psd",
+/// "Minecraft Launcher". A game in a window has its bare name there.
+fn is_about_a_game(title: &str) -> bool {
+    let has_two_parts = [" - ", " – ", " — "].iter().any(|dash| title.contains(dash));
+    let is_beside = |word: &str| BESIDE_GAMES.iter().any(|beside| word.eq_ignore_ascii_case(beside));
+    has_two_parts
+        || file_endings(title).next().is_some()
+        || title.split(|c: char| !c.is_alphanumeric()).any(is_beside)
+}
+
 /// Endings Unreal Engine gives its programs, longest first.
 const UNREAL_ENDINGS: &[&str] =
     &["-win64-shipping", "_win64_shipping", "-shipping", "_shipping", "-win64", "_win64"];
 
 /// Endings that say what a program is rather than which game it belongs to.
 const ROLE_ENDINGS: &[&str] = &["client", "application", "launcher", "game"];
+
+/// Programs of many games are called just that, and it is in the names of many
+/// other things.
+const COMMON_NAMES: &[&str] = &["client", "application", "launcher", "game", "main", "play", "player", "start"];
 
 /// How a found game is called.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,7 +128,7 @@ pub(super) fn judge_look(
         return Verdict::Never;
     }
     let listed = |entry: &&String| entry_matches(entry, title) || entry_matches(entry, class);
-    if ignored.iter().any(|entry| listed(&entry)) {
+    if ignored.iter().any(|entry| !is_program(entry) && listed(&entry)) {
         return Verdict::Never;
     }
     if let Some(entry) = custom.iter().find(listed) {
@@ -99,13 +140,14 @@ pub(super) fn judge_look(
 
     let lower = title.to_ascii_lowercase();
     // The Roblox of the Microsoft Store runs in a frame that apps use.
-    if (kind == Some(Kind::App) && lower != "roblox") || is_app_title(&lower) {
+    if (kind == Some(Kind::App) && lower != "roblox") || is_app_title(&lower) || shows_a_file(title) {
         return Verdict::No;
     }
+    let looks_like_one = fullscreen || kind == Some(Kind::Engine);
     let display_name = match known::by_title(title) {
-        Some(name) => name.to_owned(),
-        None if fullscreen || kind == Some(Kind::Engine) => shortened(title),
-        None => return Verdict::No,
+        Some(name) if looks_like_one || !is_about_a_game(title) => name.to_owned(),
+        _ if looks_like_one => shortened(title),
+        _ => return Verdict::No,
     };
     Verdict::Game(Look { exe_name: class.to_owned(), display_name })
 }
@@ -130,20 +172,22 @@ pub(super) fn judge_program(
         Verdict::No => None,
         Verdict::Game(look) => Some(look),
     };
-    let Some(exe) = exe else { return by_look };
-    if is_ours(exe) || is_browser(exe) || ignored.iter().any(|entry| entry_matches(entry, exe)) {
+    let is_ignored = |name: &str| ignored.iter().any(|entry| ignores(entry, name));
+    // Without the program its title has to do.
+    let Some(exe) = exe else { return by_look.filter(|look| !is_ignored(&look.display_name)) };
+    if is_ours(exe) || is_browser(exe) || is_ignored(exe) {
         return None;
     }
     let program = |display_name| Look { exe_name: normalize_game_entry(exe), display_name };
     if custom.iter().any(|entry| entry_matches(entry, exe)) {
         return Some(program(readable_name(exe)));
     }
-    // Steam's windows look like a game's. One the user has added is one.
+    // Steam's windows look like a game's, and so does a film in full screen. One
+    // the user has added is one.
     let is_added = |look: &Look| custom.iter().any(|entry| normalize_game_entry(entry) == look.exe_name);
-    let by_look = by_look.filter(|look| !apps::is_never_a_game(exe) || is_added(look));
-    let roblox = is_roblox(exe)
-        && !ignored.iter().any(|entry| entry.to_ascii_lowercase().contains("roblox"));
-    by_look.or_else(|| roblox.then(|| program("Roblox".to_owned())))
+    let is_other = apps::is_never_a_game(exe) || is_player_or_editor(exe);
+    let by_look = by_look.filter(|look| !is_other || is_added(look));
+    by_look.or_else(|| is_roblox(exe).then(|| program("Roblox".to_owned())))
 }
 
 fn is_roblox(exe: &str) -> bool {
@@ -160,6 +204,29 @@ pub(super) fn is_browser(exe: &str) -> bool {
         "arc" | "thorium" | "duckduckgo" | "maxthon" | "iexplore" => true,
         // Firefox and its relatives.
         "firefox" | "zen" | "floorp" | "librewolf" | "waterfox" | "palemoon" => true,
+        _ => false,
+    }
+}
+
+/// What fills the screen, or has a game's window or name, and is none. Nothing
+/// that people play through, such as Parsec. Whoever wants one of these
+/// recorded can add it to the games.
+fn is_player_or_editor(exe: &str) -> bool {
+    let name = normalize_game_entry(exe).to_ascii_lowercase();
+    match name.strip_suffix(".exe").unwrap_or(&name) {
+        // Films and music.
+        "vlc" | "mpv" | "mpvnet" | "ffplay" | "smplayer" | "wmplayer" | "microsoft.media.player" => true,
+        "mpc-hc" | "mpc-hc64" | "mpc-be" | "mpc-be64" | "video.ui" => true,
+        "potplayer" | "potplayer64" | "potplayermini" | "potplayermini64" => true,
+        "kodi" | "plex" | "plex htpc" | "stremio" | "stremio-shell-ng" => true,
+        // Pictures, slides and documents.
+        "photos" | "microsoft.photos" | "i_view32" | "i_view64" => true,
+        "powerpnt" | "acrobat" | "acrord32" => true,
+        // Calls, and the screens of other PCs.
+        "zoom" | "ms-teams" | "mstsc" | "msrdc" | "anydesk" | "teamviewer" | "rustdesk" => true,
+        // What makes videos and games.
+        "obs64" | "resolve" | "adobe premiere pro" | "afterfx" | "capcut" => true,
+        "robloxstudiobeta" | "unrealeditor" | "ue4editor" | "unrealeditorfortnite-win64-shipping" => true,
         _ => false,
     }
 }
@@ -188,26 +255,45 @@ fn readable_name(entry: &str) -> String {
     }
 }
 
-/// Whether an entry of the user's list means the thing called `name`.
+/// Whether an entry of a list is the file name of a program.
+fn is_program(entry: &str) -> bool {
+    let entry = normalize_game_entry(entry);
+    bare_name(&entry).len() < entry.len()
+}
+
+/// Whether an entry of the games means the thing called `name`. That is taken
+/// loosely: the launcher stands for its game too.
 fn entry_matches(entry: &str, name: &str) -> bool {
+    // "hl.exe" is the name of one program, "gta" the start of many.
+    let least = if is_program(entry) { 4 } else { 2 };
     let (entry, name) = (match_key(entry), match_key(name));
-    if entry.len() >= 2 && name.contains(&entry) {
+    if entry == name {
+        return !entry.is_empty();
+    }
+    let letters = |text: &str| text.chars().count();
+    if letters(&entry) >= least && !COMMON_NAMES.contains(&entry.as_str()) && name.contains(&entry) {
         return true;
     }
     ROLE_ENDINGS
         .iter()
         .find_map(|ending| entry.strip_suffix(ending))
-        .is_some_and(|rest| rest.len() >= 4 && name.contains(rest))
+        .is_some_and(|rest| letters(rest) >= 4 && name.contains(rest))
 }
 
-/// Lower case letters and digits of the bare name.
+/// Whether an entry of the ignored ones means the thing called `name`. A
+/// program means only itself: without its launcher a game is still a game.
+fn ignores(entry: &str, name: &str) -> bool {
+    if !is_program(entry) {
+        return entry_matches(entry, name);
+    }
+    let (entry, name) = (match_key(entry), match_key(name));
+    !entry.is_empty() && entry == name
+}
+
+/// Lower case letters and digits of the bare name, in any script.
 fn match_key(text: &str) -> String {
     let text = normalize_game_entry(text);
-    bare_name(&text)
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .map(|c| c.to_ascii_lowercase())
-        .collect()
+    bare_name(&text).chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
 fn bare_name(file_name: &str) -> &str {
@@ -285,8 +371,71 @@ mod tests {
         let expected = Look { exe_name: "notes.exe".into(), display_name: "notes".into() };
         assert_eq!(look, Verdict::Game(expected));
 
-        let ignored = list(&[r"C:\Riot\VALORANT.exe"]);
-        assert_eq!(judge_look("VALORANT", "UnrealWindow", true, &[], &ignored), Verdict::Never);
+        let look = judge_look("VALORANT", "UnrealWindow", true, &[], &list(&["Valorant"]));
+        assert_eq!(look, Verdict::Never);
+    }
+
+    #[test]
+    fn a_title_that_only_mentions_a_game_is_no_game() {
+        for title in [
+            "Valorant 2027-01-01 14-06-36.mp4 - VLC media player",
+            "Fortnite montage – CapCut",
+            "valorant.psd @ 100% (RGB/8)",
+            "server.cfg (minecraft)",
+            "Minecraft Launcher",
+            "Minecraft server",
+            "Roblox Studio",
+        ] {
+            assert_eq!(shown(title, "SomethingElse", false), None, "{title}");
+        }
+        for (title, name) in [
+            ("Apex Legends", "Apex Legends"),
+            ("ELDEN RING™", "Elden Ring"),
+            ("Minecraft* 1.21.4", "Minecraft"),
+            ("Marvel's Spider-Man Remastered v1.812.1.0", "Spider-Man"),
+            ("Rocket League (64-bit, DX11, Cooked)", "Rocket League"),
+            ("Cyberpunk 2077 (C) 2020 by CD Projekt RED", "Cyberpunk 2077"),
+        ] {
+            assert_eq!(shown(title, "SomethingElse", false).as_deref(), Some(name));
+        }
+        // By its window it is the game, whatever else the title says.
+        let title = "Minecraft 1.21.4 - Multiplayer (3rd-party Server)";
+        assert_eq!(shown(title, "GLFW30", false).as_deref(), Some("Minecraft"));
+    }
+
+    #[test]
+    fn a_film_in_full_screen_is_no_game() {
+        assert_eq!(shown("Holiday.mkv - Some Player", "SomethingElse", true), None);
+        assert_eq!(shown(r"D:\Clips\Valorant.MP4", "SDL_app", true), None);
+        assert_eq!(shown("Slides.pptx", "screenClass", true), None);
+        // Emulators show the file of the game.
+        assert!(shown("Dolphin | Zelda.iso", "SomethingElse", true).is_some());
+
+        let film = judge_look("Holiday", "Qt5152QWindowIcon", true, &[], &[]);
+        for player in ["vlc.exe", "mpc-hc64.exe", "POWERPNT.EXE", "UnrealEditor.exe"] {
+            assert_eq!(judge_program(film.clone(), Some(player), &[], &[]), None, "{player}");
+            // Unless the user says so.
+            assert!(judge_program(film.clone(), Some(player), &list(&[player]), &[]).is_some());
+        }
+        assert!(judge_program(film, Some("parsecd.exe"), &[], &[]).is_some());
+    }
+
+    #[test]
+    fn to_ignore_a_program_means_only_that_one() {
+        let found = |title, class, exe, ignored: &str| {
+            let ignored = list(&[ignored]);
+            judge_program(judge_look(title, class, true, &[], &ignored), exe, &[], &ignored).is_some()
+        };
+        let minecraft = ("Minecraft 1.21", "GLFW30", Some("javaw.exe"));
+        assert!(found(minecraft.0, minecraft.1, minecraft.2, "MinecraftLauncher.exe"));
+        assert!(!found(minecraft.0, minecraft.1, minecraft.2, "javaw.exe"));
+        assert!(!found(minecraft.0, minecraft.1, minecraft.2, "minecraft"));
+        assert!(found("Highland", "SomeClass", Some("highland.exe"), "hl.exe"));
+        // Also when Windows does not tell which program it is.
+        for exe in [Some("VALORANT-Win64-Shipping.exe"), None] {
+            assert!(!found("VALORANT", "UnrealWindow", exe, r"C:\Riot\VALORANT.exe"));
+            assert!(found("VALORANT", "UnrealWindow", exe, "RiotClientServices.exe"));
+        }
     }
 
     #[test]
@@ -344,7 +493,9 @@ mod tests {
             judge_program(Verdict::No, Some("robloxplayerbeta.exe"), &[], &list(ignored))
         };
         assert_eq!(decide(&[]).unwrap().display_name, "Roblox");
-        assert_eq!(decide(&["Roblox Studio"]), None);
+        assert_eq!(decide(&["Roblox"]), None);
+        assert_eq!(decide(&["RobloxPlayerBeta.exe"]), None);
+        assert!(decide(&["RobloxStudioBeta.exe", "Roblox Studio"]).is_some());
     }
 
     #[test]
@@ -379,5 +530,25 @@ mod tests {
         assert!(!entry_matches("OsuGame.exe", "osu"));
         assert!(!entry_matches("x", "xbox"));
         assert!(!entry_matches("", "anything"));
+        assert!(entry_matches("gta", "GTA5.exe"));
+    }
+
+    #[test]
+    fn a_common_or_short_program_name_means_no_other() {
+        for entry in ["Game.exe", "hl.exe", "Player.exe", "x.exe"] {
+            assert!(entry_matches(entry, entry), "{entry}");
+        }
+        assert!(!entry_matches("Game.exe", "GameBar.exe"));
+        assert!(!entry_matches("Game.exe", "Epic Games Launcher"));
+        assert!(!entry_matches("hl.exe", "Highlights"));
+        assert!(!entry_matches("Player.exe", "Media Player"));
+    }
+
+    #[test]
+    fn names_in_any_script_are_told_apart() {
+        assert!(entry_matches("東方紅魔郷.exe", "東方紅魔郷.exe"));
+        assert!(!entry_matches("東方紅魔郷.exe", "東方妖々夢.exe"));
+        assert!(ignores("ИГРА.exe", "игра.exe"));
+        assert!(!ignores("ИГРА.exe", "другая.exe"));
     }
 }
