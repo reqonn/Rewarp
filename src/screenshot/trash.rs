@@ -25,13 +25,30 @@ pub fn folder(screenshots: &Path) -> PathBuf {
 /// Moves a screenshot to the Trash. Returns where it is now.
 pub fn discard(file: &Path) -> io::Result<PathBuf> {
     let to = moved(file, &folder(file.parent().unwrap_or(Path::new(""))))?;
-    let now = FileTimes::new().set_created(SystemTime::now());
-    if let Err(e) = File::options().write(true).open(&to).and_then(|f| f.set_times(now)) {
+    if let Err(e) = write_down(&to, SystemTime::now()) {
         // Without its time it could be thrown away at once.
         moved(&to, file.parent().unwrap_or(Path::new("")))?;
         return Err(e);
     }
     Ok(to)
+}
+
+/// That a picture was deleted at `when`.
+fn write_down(file: &Path, when: SystemTime) -> io::Result<()> {
+    File::options().write(true).open(file)?.set_times(FileTimes::new().set_created(when))
+}
+
+/// When a picture in the Trash was deleted. One that somebody put there by hand
+/// still has the time it was made and would be thrown away at once: its time
+/// begins when it is seen.
+fn deleted_at(file: &Path, about: &Metadata) -> Option<SystemTime> {
+    let (created, changed) = (about.created().ok()?, about.modified().ok()?);
+    if created > changed {
+        return Some(created);
+    }
+    let now = SystemTime::now();
+    let _ = write_down(file, now);
+    Some(now)
 }
 
 /// Puts one from the Trash back.
@@ -47,7 +64,7 @@ pub fn restore(file: &Path) -> io::Result<PathBuf> {
 /// versions left.
 pub fn waiting(screenshots: &Path) -> Vec<(PathBuf, SystemTime)> {
     bring_along(screenshots);
-    pictures_in(&folder(screenshots)).filter_map(|(file, about)| Some((file, about.created().ok()?))).collect()
+    pictures_in(&folder(screenshots)).filter_map(|(file, about)| deleted_at(&file, &about).map(|when| (file, when))).collect()
 }
 
 /// Up to version 2.6 this folder and the one of the originals were in sight
@@ -61,8 +78,8 @@ fn bring_along(screenshots: &Path) {
     original::out_of_sight(&before);
     let to = folder(screenshots);
     for (file, _) in pictures_in(&before) {
-        // The time it was deleted stays on the file; only on another drive it begins
-        // again. What cannot be moved now is moved the next time.
+        // The time it was deleted stays on the file. What cannot be moved now is
+        // moved the next time.
         if let Err(e) = moved(&file, &to) {
             crate::log::warn_once("screenshot", &format!("a deleted one cannot be moved: {e}"));
         }
@@ -138,7 +155,8 @@ mod tests {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, text).unwrap();
         let when = SystemTime::now() - Duration::from_secs(hours_ago * 3600);
-        File::options().write(true).open(file).unwrap().set_times(FileTimes::new().set_created(when)).unwrap();
+        let taken = when - Duration::from_secs(3600);
+        File::options().write(true).open(file).unwrap().set_times(FileTimes::new().set_created(when).set_modified(taken)).unwrap();
         fs::metadata(file).unwrap().created().unwrap()
     }
 
@@ -195,6 +213,24 @@ mod tests {
         assert!(original::place(&dir.join("c.png")).exists());
         assert_eq!(in_sight(&dir), ["a.png", "c.png"]);
         assert_eq!(throw_away(&dir, Duration::from_secs(1000 * 3600)), 0);
+    }
+
+    #[test]
+    fn what_somebody_put_there_waits_from_now_on() {
+        let clips = TestDir::new("shot-by-hand");
+        let dir = clips.join("Screenshots");
+        let file = folder(&dir).join("old.png");
+        let before = write_deleted(&file, "old", 9000);
+        let long = Duration::from_secs(30 * 86_400);
+        // Made and written in one go, as pictures are, and then moved by hand.
+        let taken = FileTimes::new().set_modified(before + Duration::from_millis(2));
+        File::options().write(true).open(&file).unwrap().set_times(taken).unwrap();
+        assert_eq!(throw_away(&dir, long), 0);
+        let since = waiting(&dir)[0].1;
+        assert!(since > before + long && waiting(&dir)[0].1 == since, "it does not begin again every time");
+        // One that Rewarp put there is due.
+        write_deleted(&file, "old", 9000);
+        assert_eq!(throw_away(&dir, long), 1);
     }
 
     #[test]

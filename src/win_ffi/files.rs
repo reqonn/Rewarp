@@ -2,14 +2,16 @@
 
 use super::{find_own_main_hwnd, os_to_wide_null, to_wide_null, verbatim_path, ComApartment};
 use std::ffi::OsString;
+use std::fs::{self, File, FileTimes};
 use std::io::ErrorKind;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::fs::FileTimesExt;
 use std::path::{Path, PathBuf};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
 use windows::Win32::Storage::FileSystem::{
-    GetFileAttributesW, MoveFileExW, SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN, FILE_FLAGS_AND_ATTRIBUTES,
-    INVALID_FILE_ATTRIBUTES, MOVEFILE_COPY_ALLOWED, MOVE_FILE_FLAGS,
+    CopyFileW, GetFileAttributesW, MoveFileExW, SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN,
+    FILE_FLAGS_AND_ATTRIBUTES, INVALID_FILE_ATTRIBUTES, MOVE_FILE_FLAGS,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::DataExchange::{
@@ -378,20 +380,38 @@ fn is_missing(path: &Path) -> bool {
 /// Renames a file. Other than `std::fs::rename` this never replaces one that has
 /// the name already, however late that came.
 pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
-    move_with(from, to, MOVE_FILE_FLAGS(0))
-}
-
-/// The same, but the new place may be on another drive. Then it is copied.
-pub fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
-    move_with(from, to, MOVEFILE_COPY_ALLOWED)
-}
-
-fn move_with(from: &Path, to: &Path, how: MOVE_FILE_FLAGS) -> std::io::Result<()> {
-    let [from, to] = [from, to].map(|path| os_to_wide_null(verbatim_path(path).as_os_str()));
     // SAFETY: both texts end with a zero and live until the call returns.
-    let renamed = unsafe { MoveFileExW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr()), how) };
+    on_two_files(from, to, |from, to| unsafe { MoveFileExW(from, to, MOVE_FILE_FLAGS(0)) })
+}
+
+/// The same, but the new place may be on another drive.
+pub fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    const ANOTHER_DRIVE: i32 = 17;
+    match rename_new(from, to) {
+        Err(e) if e.raw_os_error() == Some(ANOTHER_DRIVE) => copy_over(from, to),
+        done => done,
+    }
+}
+
+/// Windows can do this by itself (`MOVEFILE_COPY_ALLOWED`), but then says that
+/// all went well when the old file could not be deleted, and there are two.
+fn copy_over(from: &Path, to: &Path) -> std::io::Result<()> {
+    // SAFETY: as above.
+    on_two_files(from, to, |from, to| unsafe { CopyFileW(from, to, true) })?;
+    let made = verbatim_path(from).metadata().and_then(|about| about.created());
+    if let Ok(made) = made {
+        let times = FileTimes::new().set_created(made);
+        let _ = File::options().write(true).open(verbatim_path(to)).and_then(|f| f.set_times(times));
+    }
+    fs::remove_file(verbatim_path(from)).inspect_err(|_| {
+        let _ = fs::remove_file(verbatim_path(to));
+    })
+}
+
+fn on_two_files(from: &Path, to: &Path, call: impl FnOnce(PCWSTR, PCWSTR) -> windows::core::Result<()>) -> std::io::Result<()> {
+    let [from, to] = [from, to].map(|path| os_to_wide_null(verbatim_path(path).as_os_str()));
     // The lower half is the number that Windows itself gives, as in all errors of files.
-    renamed.map_err(|e| std::io::Error::from_raw_os_error(e.code().0 & 0xFFFF))
+    call(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr())).map_err(|e| std::io::Error::from_raw_os_error(e.code().0 & 0xFFFF))
 }
 
 /// Moves a file or folder to the Recycle Bin without asking anything.
@@ -437,6 +457,7 @@ fn shell_delete(path: &Path) -> (i32, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
 
     /// A folder of its own for one test, removed afterwards.
     struct TempFolder(PathBuf);
@@ -515,8 +536,6 @@ mod tests {
 
     #[test]
     fn a_new_name_never_replaces_a_file() {
-        use std::fs;
-        use std::os::windows::fs::OpenOptionsExt;
         let folder = TempFolder::new("rename");
         let file = |name: &str| folder.0.join(name);
         fs::write(file("a"), "a").expect("file");
@@ -536,6 +555,29 @@ mod tests {
         fs::create_dir_all(verbatim_path(&deep)).expect("deep folder");
         rename_new(&file("A"), &deep.join("a")).unwrap();
         assert_eq!(fs::read(verbatim_path(&deep.join("a"))).unwrap(), b"a");
+    }
+
+    /// As if the new place was on another drive.
+    #[test]
+    fn what_is_copied_over_is_there_once() {
+        let folder = TempFolder::new("drive");
+        let [a, b, c] = ["a", "b", "c"].map(|name| folder.0.join(name));
+        fs::write(&a, "a").expect("file");
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(90 * 86_400);
+        File::options().write(true).open(&a).unwrap().set_times(FileTimes::new().set_created(long_ago)).unwrap();
+        let made = |file: &Path| file.metadata().unwrap().created().unwrap();
+        let before = made(&a);
+        copy_over(&a, &b).unwrap();
+        assert!(!a.exists() && fs::read(&b).unwrap() == b"a" && made(&b) == before);
+        fs::write(&c, "c").expect("file");
+        assert_eq!(copy_over(&b, &c).unwrap_err().kind(), ErrorKind::AlreadyExists);
+        assert_eq!((fs::read(&b).unwrap(), fs::read(&c).unwrap()), (b"a".to_vec(), b"c".to_vec()));
+        fs::remove_file(&c).unwrap();
+        // Another program has it open and does not let it go.
+        let held = fs::OpenOptions::new().read(true).share_mode(1).open(&b).expect("open");
+        assert_eq!(copy_over(&b, &c).unwrap_err().raw_os_error(), Some(32));
+        assert!(b.exists() && !c.exists());
+        drop(held);
     }
 
     #[test]
