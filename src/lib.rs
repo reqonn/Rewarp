@@ -20,6 +20,7 @@ pub mod video_out;
 // Screenshots.
 pub mod canvas;
 pub mod photo;
+pub mod picture_file;
 pub mod read_text;
 pub mod screenshot;
 
