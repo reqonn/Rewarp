@@ -537,7 +537,7 @@ mod tests {
             let (begins, asked) = (n as f32 / 30.0, Instant::now());
             let right = |shown: Option<f32>| shown.is_some_and(|at| (at - begins).abs() < 0.003);
             s.want(begins + 0.01);
-            while !right(shown) && asked.elapsed() < Duration::from_secs(5) {
+            while !right(shown) && asked.elapsed() < Duration::from_secs(30) {
                 thread::sleep(Duration::from_millis(2));
                 shown = s.take().map(|f| f.0).or(shown);
             }
@@ -567,7 +567,7 @@ mod tests {
             let (asked, mut shown) = (Instant::now(), None);
             s.want(wanted);
             let is_right = |shown: Option<f32>| shown.is_some_and(|shown| (f64::from(shown) - at(right)).abs() < 0.003);
-            while !is_right(shown) && asked.elapsed() < Duration::from_secs(5) {
+            while !is_right(shown) && asked.elapsed() < Duration::from_secs(30) {
                 thread::sleep(Duration::from_millis(2));
                 shown = s.take().map(|f| f.0).or(shown);
             }

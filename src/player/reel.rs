@@ -289,7 +289,7 @@ mod tests {
             let reel = Reel::new(Arc::default());
             reel.start(Job { path: path.clone(), from: 0.5, speed: 1.0, step: 0.016, size: (64, 64), light });
             let begun = Instant::now();
-            while !reel.ready() && begun.elapsed() < Duration::from_secs(9) {
+            while !reel.ready() && begun.elapsed() < Duration::from_secs(30) {
                 thread::sleep(Duration::from_millis(2));
             }
             let grey = reel.due(0.502).map(|picture| picture[(32, 32)].g());

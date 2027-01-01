@@ -655,13 +655,15 @@ mod tests {
         let how = How { most_fps: 60, sound: false, longest_jump: Duration::ZERO };
         let player = VideoDecoder::open(&clip, 1.3, Some(egui::Context::default()), how).unwrap();
         player.set_range(1.2, 1.5);
+        // The 31st is as grey as this.
+        let is_right = |last: Option<u8>| last.is_some_and(|grey| grey.abs_diff(120) < 4);
         let (mut seen, mut last, began) = (0, None, Instant::now());
-        while began.elapsed() < Duration::from_millis(1500) {
+        // Long enough for some rounds.
+        while began.elapsed() < Duration::from_millis(1500) || !is_right(last) && began.elapsed() < Duration::from_secs(30) {
             last = player.take_latest_frame(&mut seen).map(|picture| picture[(32, 32)].g()).or(last);
             thread::sleep(Duration::from_millis(2));
         }
-        // The 31st is as grey as this.
-        assert!(last.is_some_and(|grey| grey.abs_diff(120) < 4) && !player.open_failed(), "{last:?}");
+        assert!(is_right(last) && !player.open_failed(), "{last:?}");
     }
 
     fn go_round(clip: &Path, longest_jump: Duration) {

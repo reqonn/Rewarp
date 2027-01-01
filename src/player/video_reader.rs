@@ -56,6 +56,8 @@ pub(super) struct VideoReader {
     target: Option<(u32, u32)>,
     /// Pictures in a row that the graphics card could not convert.
     refused: u8,
+    /// When the picture began that the card may hand out next.
+    before: f32,
     shutter: blurred::Shutter,
     /// Was read but not used yet, so it comes first.
     back: Option<(f32, IMFSample)>,
@@ -131,7 +133,7 @@ impl VideoReader {
     fn with(mf: MediaFoundation, reader: IMFSourceReader, blitter: Option<Blitter>) -> Result<Self, String> {
         let format = read_format(&reader).ok_or("the clip has no readable picture format")?;
         let place = blitter.is_some().then(Place::take);
-        Ok(Self { reader, blitter, format, target: None, refused: 0, shutter: Default::default(), back: None, _place: place, _mf: mf })
+        Ok(Self { reader, blitter, format, target: None, refused: 0, before: 0.0, shutter: Default::default(), back: None, _place: place, _mf: mf })
     }
 
     /// The size of the picture, the right way up.
@@ -194,6 +196,15 @@ impl VideoReader {
     fn picture(&mut self, frame: &IMFSample, pool: &FrameBufferPool, exact: bool) -> Option<ColorImage> {
         let stored = self.as_stored(frame, pool, exact)?;
         Some(self.upright(stored, pool))
+    }
+
+    /// For playing: the one before this frame where that began just before it.
+    /// Otherwise it would show what was passed over, or what is from before the
+    /// stretch that plays.
+    fn quick_picture(&mut self, pts: f32, frame: &IMFSample, pool: &FrameBufferPool) -> Option<ColorImage> {
+        let passed = is_long(self.before, f64::from(pts));
+        self.before = pts;
+        self.picture(frame, pool, passed || is_long(pts, self.end_of(frame)))
     }
 
     fn upright(&self, stored: ColorImage, pool: &FrameBufferPool) -> ColorImage {
@@ -271,8 +282,7 @@ impl VideoReader {
             match self.read() {
                 Read::Frame(pts, frame) if pts < min_pts && !self.stays(pts, &frame, min_pts) => passed = Some((pts, frame)),
                 Read::Frame(pts, frame) => {
-                    let exact = is_long(pts, self.end_of(&frame));
-                    if let Some(picture) = self.picture(&frame, pool, exact) {
+                    if let Some(picture) = self.quick_picture(pts, &frame, pool) {
                         return Ok(Some((pts.max(min_pts), picture)));
                     }
                     empty += 1;
@@ -282,7 +292,7 @@ impl VideoReader {
                 Read::Failed => break Err(()),
             }
         };
-        let late = passed.and_then(|(pts, frame)| Some((pts, self.picture(&frame, pool, false)?)));
+        let late = passed.and_then(|(pts, frame)| Some((pts, self.picture(&frame, pool, true)?)));
         if late.is_some() { Ok(late) } else { why }
     }
 
@@ -586,6 +596,30 @@ mod tests {
             reader.seek(0.5);
             assert!(is(&reader.next_frame_at(0.5, &pool, &go_on).unwrap(), 3, times[3]));
             assert!(is(&reader.next_frame_at(0.51, &pool, &go_on).unwrap(), 4, times[4]));
+        }
+    }
+
+    /// On a PC that is too slow for it, or just for a moment.
+    #[test]
+    fn what_was_passed_over_is_not_shown_instead_of_the_next() {
+        let dir = crate::test_dir::TestDir::new("reader-late");
+        let clip = dir.join("a.mp4");
+        let times: Vec<f64> = (0..40).map(|n| f64::from(n) / 30.0).collect();
+        if crate::test_card::film_with_gaps(&clip, &times).is_none() {
+            return;
+        }
+        let (pool, go_on, long) = (FrameBufferPool::new(), AtomicBool::new(false), Duration::from_secs(9));
+        for open in [VideoReader::open_cpu, VideoReader::open] {
+            let mut reader = open(&clip).unwrap();
+            let mut next = |from: f32, at_most: Duration, n: usize| {
+                let (at, picture) = reader.read_next_frame_paced(&pool, from, at_most, &go_on).unwrap().unwrap();
+                let grey = picture[(32, 32)].g();
+                assert!((f64::from(at) - times[n]).abs() < 0.001 && grey.abs_diff(20 + (n % 20) as u8 * 10) < 5, "{at} s: {grey}, not picture {n}");
+            };
+            // No time at all: it hands out how far it got.
+            next(0.795, Duration::ZERO, 0);
+            next(0.795, long, 24);
+            next(1.095, long, 33);
         }
     }
 
