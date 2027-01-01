@@ -225,10 +225,28 @@ begin
   SetPreviousData(PreviousDataKey, HadSnipping, '1');
 end;
 
-{ An update leaves the entry as it is. }
-function StartsWithWindows: Boolean;
+{ The program in a command line. }
+function ProgramOf(Command: String): String;
 begin
-  Result := not IsPortable and not Updates and IsOn[StartupSwitch];
+  Result := Command;
+  if Copy(Command, 1, 1) = '"' then begin
+    Delete(Command, 1, 1);
+    Result := Copy(Command, 1, Pos('"', Command + '"') - 1);
+  end;
+end;
+
+{ An update leaves the entry as it is, unless it leads nowhere: somebody has
+  moved the folder, or its drive has another letter now. }
+function StartsWithWindows: Boolean;
+var
+  Command: String;
+begin
+  if IsPortable then
+    Result := False
+  else if Updates then
+    Result := RegQueryStringValue(HKCU, RunKey, StartName, Command) and not FileExists(ProgramOf(Command))
+  else
+    Result := IsOn[StartupSwitch];
 end;
 
 function OpensRewarp: Boolean;
@@ -349,11 +367,7 @@ end;
 { Whether the program this command starts is right in the folder. }
 function IsIn(Folder, Command: String): Boolean;
 begin
-  if Copy(Command, 1, 1) = '"' then begin
-    Delete(Command, 1, 1);
-    Command := Copy(Command, 1, Pos('"', Command + '"') - 1);
-  end;
-  Result := CompareText(ExtractFileDir(Command), RemoveBackslashUnlessRoot(Folder)) = 0;
+  Result := CompareText(ExtractFileDir(ProgramOf(Command)), RemoveBackslashUnlessRoot(Folder)) = 0;
 end;
 
 function AllTasks: Variant;
