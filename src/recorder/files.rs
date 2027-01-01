@@ -122,8 +122,9 @@ pub(super) fn create(path: &Path) -> io::Result<File> {
 }
 
 /// Keeps a finished recording where it is, for as long as clips are made of it.
+/// Only one can: another PC with the same clips folder may find it as well.
 pub fn keep_spool(spool: &Path) -> io::Result<File> {
-    File::options().read(true).share_mode(FILE_SHARE_READ.0).open(spool)
+    File::options().read(true).write(true).share_mode(FILE_SHARE_READ.0).open(spool)
 }
 
 /// Whether this recording still runs or is being saved: by this Rewarp, or by

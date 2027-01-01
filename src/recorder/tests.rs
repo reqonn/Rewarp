@@ -429,6 +429,7 @@ fn nobody_takes_away_a_recording_in_use() {
         // While clips are made of it.
         let kept = keep_spool(&spool).unwrap();
         assert!(is_kept() && read(&spool).is_empty());
+        assert!(keep_spool(&spool).is_err(), "another PC does not make them as well");
         drop(kept);
         remove_spool(&spool);
         assert_eq!(fs::read_dir(spool_dir(&dir)).unwrap().count(), 0);

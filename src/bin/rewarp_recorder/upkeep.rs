@@ -2,9 +2,11 @@
 //! in the clip files, backups after changes, what is due in the Trash. On a thread
 //! and a database connection of its own, so nothing here holds up recording.
 
+use std::collections::BTreeSet;
+
 use rewarp::backup::{self, Kind, LibraryBackup};
 use rewarp::clip_tag::{self, ClipTag};
-use rewarp::library::{is_told_by_file, rights, Layout, StorageWarning};
+use rewarp::library::{is_inside, is_told_by_file, rights, Layout, StorageWarning};
 
 use super::*;
 
@@ -62,10 +64,13 @@ pub(super) fn run_upkeep(core: &Arc<Mutex<DaemonCore>>, stop: &AtomicBool) {
             if room.is_due() {
                 warn_of_no_room(core, &lib, &cfg, &mut warned);
             }
-            if to_check.is_empty() && (tags.is_due() || checked != root) {
+            if checked != root {
                 checked.clone_from(&root);
-                // The newest is taken first, from the end.
-                to_check = lib.list_active_clips().unwrap_or_default().iter().rev().map(|c| c.id).collect();
+                to_check.clear();
+                tags = Every::new(CHECK_TAGS);
+            }
+            if to_check.is_empty() && tags.is_due() {
+                to_check = clips_to_check(&lib, &root);
             }
             let now = to_check.len().saturating_sub(TAGS_PER_TICK);
             mended += update_files(core, &lib, (&root, layout), &to_check.split_off(now));
@@ -86,6 +91,12 @@ pub(super) fn run_upkeep(core: &Arc<Mutex<DaemonCore>>, stop: &AtomicBool) {
         tell_taken.look();
         sleep_unless_stopped(stop, TICK);
     }
+}
+
+/// The clips in the clips folder. The newest is taken first, from the end.
+fn clips_to_check(lib: &ClipLibrary, root: &Path) -> Vec<i64> {
+    let clips = lib.list_active_clips().unwrap_or_default();
+    clips.iter().rev().filter(|c| is_inside(root, Path::new(&c.file))).map(|c| c.id).collect()
 }
 
 /// Each thing is said once by Windows; the window shows it for as long as it
@@ -115,10 +126,14 @@ fn remove_missing(
     (root, layout): (&Path, Layout),
     seen_missing: &mut std::collections::HashSet<i64>,
 ) {
-    if let Ok((n @ 1.., _)) = lib.prune_missing(root, layout, Some(seen_missing)) {
-        if let Ok(mut g) = core.lock() {
-            g.clips_dirty = true;
-            g.push_event(format!("Library updated: {n} missing clip(s) removed"));
+    let Ok(found) = lib.prune_missing(root, layout, Some(seen_missing)) else { return };
+    if found.gone + found.moved == 0 {
+        return;
+    }
+    if let Ok(mut g) = core.lock() {
+        g.clips_dirty = true;
+        if found.gone > 0 {
+            g.push_event(format!("Library updated: {} missing clip(s) removed", found.gone));
         }
     }
 }
@@ -134,9 +149,7 @@ fn update_files(
     check: &[i64],
 ) -> usize {
     let changed = core.lock().map(|mut g| std::mem::take(&mut g.pending_tags)).unwrap_or_default();
-    let mut ids = [changed.as_slice(), check].concat();
-    ids.sort_unstable();
-    ids.dedup();
+    let ids: BTreeSet<i64> = changed.iter().chain(check).copied().collect();
     let (mut busy, mut mended) = (Vec::new(), 0);
     for clip in ids.into_iter().filter_map(|id| lib.get_by_id(id).ok().flatten()) {
         let file = Path::new(&clip.file);
@@ -297,7 +310,7 @@ mod tests {
         let shown = std::fs::File::options().read(true).share_mode(OTHERS_MAY_READ).open(&file).unwrap();
         let update = |check: &[i64]| update_files(&core.arc(), &lib, (&root, Layout::Together), check);
         assert_eq!(update(&[id, id]), 0);
-        assert_eq!(core.hold().pending_tags, [id]);
+        assert!(core.hold().pending_tags.iter().eq(&[id]));
         drop(shown);
         assert_eq!(update(&[]), 1);
         assert!(core.hold().pending_tags.is_empty());
@@ -337,6 +350,19 @@ mod tests {
         locked(false);
         update(&[id]);
         assert!(clip_tag::read(&file).is_some_and(|tag| !tag.favorite));
+    }
+
+    #[test]
+    fn clips_of_an_earlier_folder_are_not_looked_through() {
+        let core = TestCore::new();
+        let root = core.clips_folder();
+        std::fs::create_dir_all(&root).unwrap();
+        let lib = ClipLibrary::open(&root.join("clips.db")).unwrap();
+        let about = Mp4Metadata { duration_secs: 1.0, width: 1920, height: 1080, fps: 60, codec: "HEVC".into(), track_count: 1 };
+        let add = |folder: &Path, at: i64| lib.register_clip(&folder.join("a.mp4"), folder, "a", "Hades", &about, at).unwrap().id;
+        let before = root.with_file_name("before");
+        let ids = [add(&root.join("Hades"), 1), add(&before, 2), add(&root, 3)];
+        assert_eq!(clips_to_check(&lib, &root), [ids[0], ids[2]], "the newest is last");
     }
 
     #[test]

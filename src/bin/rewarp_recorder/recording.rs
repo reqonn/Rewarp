@@ -283,7 +283,9 @@ fn make_spool(plan: &Plan) -> Result<RecordingSpooler, String> {
     fs::create_dir_all(&dir).map_err(|e| failed_to_start(&e))?;
     let started_unix = unix_now_secs();
     let ending = if plan.container == ContainerFormat::Mp4 { LIVE } else { "spool" };
-    let name = format!(".recording_{started_unix}_{}.{ending}", next_number());
+    // Another PC with the same clips folder may start one in the same second.
+    let number = format!("{}{:03}", std::process::id(), next_number() % 1000);
+    let name = format!(".recording_{started_unix}_{number}.{ending}");
     let path = dir.join(&name);
     hold(&OF_THIS_RUN).push(name.into());
     let details = SpoolMeta {

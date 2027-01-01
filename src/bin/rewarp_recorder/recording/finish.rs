@@ -8,7 +8,7 @@ use rewarp::library::remove_unfinished_files;
 use rewarp::log;
 use rewarp::win_ffi::copy_file_to_clipboard;
 use rewarp::recorder::{
-    check_recording_packets, clips_root_of, keep_spool, put_spool_aside, read_spool_meta, read_spool_parts,
+    check_recording_packets, clips_root_of, is_in_use, keep_spool, put_spool_aside, read_spool_meta, read_spool_parts,
     remove_spool, update_spool_meta, RecordingCheck, RECORDING_TOO_SHORT_MSG,
 };
 
@@ -149,6 +149,10 @@ pub(crate) fn save_interrupted(core: &Core, spools: Vec<PathBuf>, stop: &AtomicB
         if stopped(stop) {
             return;
         }
+        // Those before it took a while: another PC may be at this one by now.
+        if is_in_use(&spool) || !spool.exists() {
+            continue;
+        }
         let _work = hold(core).background.begin();
         let saved = catching(|| save_spool(core, &spool, Some(RECOVERED_TITLE), Vec::new()));
         match saved {
@@ -285,8 +289,8 @@ mod tests {
         use std::os::windows::fs::OpenOptionsExt;
         let core = TestCore::new();
         let spool = make_ready(&core);
-        // Others may read it, but not take it away.
-        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&spool).unwrap();
+        // Others may read and write it, but not take it away.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1 | 2).open(&spool).unwrap();
         recover(&core);
         drop(held);
         assert_eq!(read_spool_meta(&spool).unwrap().parts_saved, 1);

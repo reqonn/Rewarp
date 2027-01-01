@@ -394,6 +394,77 @@ fn a_clip_that_was_copied_first_is_there_once_when_the_old_one_is_gone() {
     assert_eq!(left.collect::<Vec<_>>(), wanted);
 }
 
+/// It would be deleted for good a few days later, in the place it was put.
+#[test]
+fn a_deleted_clip_that_somebody_moves_is_wanted_again() {
+    let dir = TestDir::new("moved_from_trash");
+    let root: &Path = &dir;
+    let library = memory();
+    for name in ["Hades/a.mp4", "Hades/b.mp4", "Hades/c.mp4"] {
+        put(&root.join(name), name.as_bytes());
+    }
+    library.sync_folder(root, Layout::ByGame).unwrap();
+    for clip in library.list_active_clips().unwrap() {
+        library.write_tag(clip.id).unwrap();
+        library.soft_delete_clip(clip.id, 50).unwrap();
+    }
+    fs::create_dir_all(root.join("Keep")).unwrap();
+    for (old, new) in [("Hades/a.mp4", "Keep/a.mp4"), ("Hades/b.mp4", "Hades/good one.mp4"), ("Hades/c.mp4", "c.mp4")] {
+        fs::rename(root.join(old), root.join(new)).unwrap();
+    }
+    library.sync_folder(root, Layout::ByGame).unwrap();
+    assert!(library.list_deleted_clips().unwrap().is_empty());
+    let mut left: Vec<_> = library.list_active_clips().unwrap().into_iter().map(|c| c.file).collect();
+    left.sort();
+    let wanted = [root.join("Hades/good one.mp4"), root.join("Keep/a.mp4"), root.join("c.mp4")];
+    assert!(left.iter().zip(&wanted).all(|(a, b)| Path::new(a) == b) && left.len() == 3, "{left:?}");
+}
+
+#[test]
+fn the_list_changed_when_a_clip_has_another_place() {
+    let dir = TestDir::new("moved_told");
+    let root: &Path = &dir;
+    let library = memory();
+    put(&root.join("Hades/a.mp4"), b"clip");
+    library.sync_folder(root, Layout::ByGame).unwrap();
+    let look = || library.prune_missing(root, Layout::ByGame, None).unwrap();
+    assert_eq!((look().gone, look().moved), (0, 0));
+    fs::create_dir_all(root.join("Quake")).unwrap();
+    fs::rename(root.join("Hades/a.mp4"), root.join("Quake/a.mp4")).unwrap();
+    let seen = look();
+    assert_eq!((seen.gone, seen.moved), (0, 1));
+    assert!(Path::new(&library.list_active_clips().unwrap()[0].file) == root.join("Quake/a.mp4"));
+}
+
+#[test]
+fn pictures_of_other_programs_stay() {
+    let dir = TestDir::new("foreign_pictures");
+    let pictures = dir.join(PICTURES);
+    fs::create_dir_all(&pictures).unwrap();
+    let own = ["a_036a66bc.jpg", "a_036a66bc_v2.jpg", "An ace_036a66bc_v3.jpg"];
+    let others = ["1000004321.jpg", "holiday.jpg", "holiday_2024_v3.jpg", "a_036a66bc_v3.png", ".nomedia"];
+    for name in own.iter().chain(&others) {
+        fs::write(pictures.join(name), "picture").unwrap();
+    }
+    memory().sync_folder(&dir, Layout::Together).unwrap();
+    assert!(own.iter().all(|name| !pictures.join(name).exists()));
+    assert!(others.iter().all(|name| pictures.join(name).exists()));
+}
+
+#[test]
+fn a_deleted_clip_is_not_put_back_from_a_copy() {
+    let dir = TestDir::new("trash_aside");
+    let root: &Path = &dir;
+    let library = memory();
+    let file = root.join("a.mp4");
+    put(&file, b"clip");
+    library.sync_folder(root, Layout::Together).unwrap();
+    library.soft_delete_clip(library.clips("", []).unwrap()[0].id, 50).unwrap();
+    fs::rename(&file, root.join("a.mp4.bak")).unwrap();
+    library.sync_folder(root, Layout::Together).unwrap();
+    assert!(root.join("a.mp4.bak").exists() && !file.exists() && listed(&library).is_empty());
+}
+
 #[test]
 fn a_clip_whose_edit_was_cut_off_is_back() {
     let dir = TestDir::new("aside");

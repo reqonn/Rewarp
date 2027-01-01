@@ -37,21 +37,15 @@ pub(crate) fn unfinished(data_dir: &Path, clips_folder: &Path) -> Vec<PathBuf> {
         leftover_spools(folder)
     };
     let mut spools = look(clips_folder);
-    let before = remembered(data_dir);
-    let still: Vec<PathBuf> = before
-        .iter()
-        .filter(|folder| folder.as_path() != clips_folder)
-        .filter(|folder| {
-            let found = look(folder);
-            let keep = !found.is_empty() || !folder.is_dir();
-            spools.extend(found);
-            keep
-        })
-        .cloned()
-        .collect();
-    if still != before {
-        write(data_dir, &still);
+    let mut done = Vec::new();
+    for folder in remembered(data_dir) {
+        let found = if folder == clips_folder { Vec::new() } else { look(&folder) };
+        if found.is_empty() && folder.is_dir() {
+            done.push(folder);
+        }
+        spools.extend(found);
     }
+    forget(data_dir, &done);
     spools.retain(|spool| !is_of_this_run(spool));
     let all = spools.len();
     // Another user of this PC can have the same clips folder, or another PC.
@@ -60,6 +54,18 @@ pub(crate) fn unfinished(data_dir: &Path, clips_folder: &Path) -> Vec<PathBuf> {
         log::info("save", &format!("{} recording(s) of another Rewarp are left alone", all - spools.len()));
     }
     spools
+}
+
+/// Read anew for it: looking can take long, and another folder may have been
+/// left meanwhile.
+fn forget(data_dir: &Path, done: &[PathBuf]) {
+    if done.is_empty() {
+        return;
+    }
+    let _alone = hold(&CHANGES);
+    let mut folders = remembered(data_dir);
+    folders.retain(|folder| !done.contains(folder));
+    write(data_dir, &folders);
 }
 
 fn remembered(data_dir: &Path) -> Vec<PathBuf> {
@@ -110,7 +116,12 @@ mod tests {
         // Back in the old folder nothing is listed twice.
         left_folder(dir.path(), &old);
         assert_eq!(unfinished(dir.path(), &old), [spool.clone()]);
-        assert_eq!(remembered(dir.path()), [gone]);
+        assert_eq!(remembered(dir.path()), [gone.clone()]);
+
+        // Somebody changed the folder while this looked.
+        left_folder(dir.path(), &old);
+        forget(dir.path(), &[gone]);
+        assert_eq!(remembered(dir.path()), [old]);
     }
 
     #[test]

@@ -307,7 +307,7 @@ mod tests {
         core.hold().pending_tags.clear();
         let restored = all(&two, ClipChange::OutOfTrash).state.unwrap();
         assert_eq!((restored.library.clips.len(), restored.library.trash.len()), (3, 0));
-        assert_eq!(core.hold().pending_tags, two);
+        assert!(core.hold().pending_tags.iter().eq(&two));
 
         // One of them is gone: the other is changed all the same.
         assert!(!all(&[99, ids[2]], ClipChange::Star).ok);
@@ -328,7 +328,7 @@ mod tests {
         assert_eq!(message(&restored), "Clip restored");
         let snapshot = restored.state.unwrap();
         assert_eq!((snapshot.library.clips.len(), snapshot.library.undo), (1, None));
-        assert_eq!(core.hold().pending_tags, [id]);
+        assert!(core.hold().pending_tags.iter().eq(&[id]));
     }
 
     #[test]
