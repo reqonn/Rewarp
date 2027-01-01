@@ -26,7 +26,8 @@ float differs(Patch patch, int2 corner, int2 size) {
         // Below 0 is a very large number here.
         float there = all(uint2(p) < uint2(size)) ? 1.0 : 0.0;
         float3 d = (patch[i] - Then.Load(int3(p, 0)).xyz) * there;
-        sum += min(abs(d.x), 0.3) + 0.5 * (abs(d.y) + abs(d.z));
+        d.x = clamp(d.x, -0.3, 0.3);
+        sum += abs(d.x) + 0.5 * (abs(d.y) + abs(d.z));
         drift += d.x;
         seen += there;
     }

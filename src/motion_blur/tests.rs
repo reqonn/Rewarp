@@ -110,6 +110,25 @@ fn what_moves_leaves_a_trace_and_the_rest_stays() {
     }
 }
 
+/// A flash makes everything brighter and is no reason to look elsewhere. But black
+/// is not white in another light.
+#[test]
+fn black_is_not_taken_for_white() {
+    let mut lab = Lab::new();
+    // How far inside the black box a pixel is, or outside when below 0.
+    let inside = |x: i32, y: i32, n: i32| {
+        let (x, y) = (x + n * STEP.0 - 150, y + n * STEP.1 - 70);
+        x.min(y).min(99 - x).min(79 - y)
+    };
+    let picture = |n: i32| all(|x, y| if inside(x, y, n) >= 0 { 0.0 } else { 1.0 });
+    (0..3).for_each(|n| lab.take(f64::from(n), &picture(n)));
+    let (made, before, w) = (lab.picture(1.0, 1.0), picture(1), SIZE.0 as i32);
+    let away_from_the_edge = |i: &usize| inside(*i as i32 % w, *i as i32 / w, 1).abs() > STEP.0;
+    let wrong = (0..before.len()).filter(away_from_the_edge).filter(|i| (made[*i] - before[*i]).abs() > 0.05).count();
+    let traces = (0..before.len()).filter(|i| (0.2..0.8).contains(&made[*i])).count();
+    assert!(wrong == 0 && traces > 500, "{wrong} wrong, {traces} in between");
+}
+
 #[test]
 fn several_pictures_make_one_when_it_goes_fast() {
     let mut lab = Lab::new();
