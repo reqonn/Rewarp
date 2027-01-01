@@ -132,6 +132,7 @@ fn media_of(clip: &ClipRecord, name: &str) -> Media {
         height: clip.height.max(16),
         fps: clip.fps.max(10),
         still: false,
+        upright: false,
         clip: (clip.id > 0).then_some(clip.id),
     }
 }

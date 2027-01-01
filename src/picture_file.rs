@@ -9,11 +9,16 @@ use image::{DynamicImage, ImageDecoder, ImageReader, ImageResult, Limits};
 
 /// Goes by what is in the file, not by its ending.
 pub fn open(path: &Path) -> ImageResult<DynamicImage> {
-    read(ImageReader::open(path)?)
+    open_turned(path, true)
+}
+
+/// `upright: false` leaves it as it lies in the file.
+pub fn open_turned(path: &Path, upright: bool) -> ImageResult<DynamicImage> {
+    read(ImageReader::open(path)?, upright)
 }
 
 pub fn from_bytes(bytes: &[u8]) -> ImageResult<DynamicImage> {
-    read(ImageReader::new(Cursor::new(bytes)))
+    read(ImageReader::new(Cursor::new(bytes)), true)
 }
 
 /// Width and height, without reading the picture itself.
@@ -23,12 +28,14 @@ pub fn size(path: &Path) -> ImageResult<(u32, u32)> {
     Ok(if matches!(turn, Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH) { (h, w) } else { (w, h) })
 }
 
-fn read<'a>(file: ImageReader<impl BufRead + Seek + 'a>) -> ImageResult<DynamicImage> {
+fn read<'a>(file: ImageReader<impl BufRead + Seek + 'a>, upright: bool) -> ImageResult<DynamicImage> {
     let (decoder, turn) = begin(file)?;
     // A file that claims to be huge must not take all the memory.
     Limits::default().reserve(decoder.total_bytes())?;
     let mut picture = DynamicImage::from_decoder(decoder)?;
-    picture.apply_orientation(turn);
+    if upright {
+        picture.apply_orientation(turn);
+    }
     Ok(picture)
 }
 
@@ -39,24 +46,25 @@ fn begin<'a>(file: ImageReader<impl BufRead + Seek + 'a>) -> ImageResult<(impl I
     Ok((decoder, turn))
 }
 
+/// A JPEG of 64x32, its left half red and its right half blue, with this note
+/// (1 to 8, as in Exif).
+#[cfg(test)]
+pub(crate) fn photo(note: u8) -> Vec<u8> {
+    let picture = image::RgbImage::from_fn(64, 32, |x, _| image::Rgb(if x < 32 { [250, 0, 0] } else { [0, 0, 250] }));
+    let mut jpeg = Cursor::new(Vec::new());
+    picture.write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
+    let mut jpeg = jpeg.into_inner();
+    // One entry, number 0x112, as a short.
+    let exif = [b"Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0".as_slice(), &[note, 0, 0, 0, 0, 0, 0]].concat();
+    let head = [&[0xFF, 0xE1], &(exif.len() as u16 + 2).to_be_bytes()[..]].concat();
+    jpeg.splice(2..2, [head, exif].concat());
+    jpeg
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_dir::TestDir;
-
-    /// A JPEG of 64x32, its left half red and its right half blue, with this
-    /// note (1 to 8, as in Exif).
-    fn photo(note: u8) -> Vec<u8> {
-        let picture = image::RgbImage::from_fn(64, 32, |x, _| image::Rgb(if x < 32 { [250, 0, 0] } else { [0, 0, 250] }));
-        let mut jpeg = Cursor::new(Vec::new());
-        picture.write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
-        let mut jpeg = jpeg.into_inner();
-        // One entry, number 0x112, as a short.
-        let exif = [b"Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0".as_slice(), &[note, 0, 0, 0, 0, 0, 0]].concat();
-        let head = [&[0xFF, 0xE1], &(exif.len() as u16 + 2).to_be_bytes()[..]].concat();
-        jpeg.splice(2..2, [head, exif].concat());
-        jpeg
-    }
 
     #[test]
     fn photos_stand_the_way_they_were_taken() {
@@ -80,6 +88,8 @@ mod tests {
             std::fs::write(&path, photo(note)).unwrap();
             let picture = open(&path).unwrap();
             assert_eq!((size(&path).unwrap(), (picture.width(), picture.height())), (size_then, size_then), "{note}");
+            let lying = open_turned(&path, false).unwrap();
+            assert_eq!((lying.width(), lying.height()), (64, 32), "{note}");
         }
         // The ending may be wrong.
         let path = dir.join("really a photo.png");

@@ -729,6 +729,7 @@ mod bench {
             height: of.height,
             fps: of.fps,
             still: false,
+            upright: false,
             clip: None,
         };
         let mut project = Project::new(media);

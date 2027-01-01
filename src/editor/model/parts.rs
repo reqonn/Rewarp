@@ -14,6 +14,10 @@ pub struct Media {
     /// A picture instead of a video.
     #[serde(default)]
     pub still: bool,
+    /// Follows the note in a photo that says how to turn it. Edits of versions
+    /// that did not know it keep looking as they did.
+    #[serde(default)]
+    pub upright: bool,
     /// Its clip in the library, which keeps the number when the file gets
     /// another name or folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -29,7 +33,7 @@ pub const STILL_SECS: f64 = 5.0;
 
 impl Media {
     pub fn picture(path: String, name: String, width: u32, height: u32) -> Self {
-        Self { path, name, secs: STILL_MOST, width, height, fps: 30, still: true, clip: None }
+        Self { path, name, secs: STILL_MOST, width, height, fps: 30, still: true, upright: true, clip: None }
     }
 
     /// How much of it is used when it is added.
