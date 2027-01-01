@@ -56,7 +56,7 @@ impl Pacer {
 
     /// Rounds are counted from the start, so small errors never add up. More
     /// than four rounds off, it starts over instead of catching up in a rush.
-    fn next_due(&mut self, now: i64) -> i64 {
+    pub(crate) fn next_due(&mut self, now: i64) -> i64 {
         let origin = match self.origin {
             Some(o) => o,
             None => {

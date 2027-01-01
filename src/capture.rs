@@ -195,7 +195,7 @@ impl GpuCapturePipeline {
                 "capture",
                 &format!("source={name} window={window:?} in={in_w}x{in_h} out={width}x{height} hdr={hdr}"),
             );
-            let wanted = Wanted { width, height, cfg, vendor_id, card, eco, colours: None };
+            let wanted = Wanted { width, height, cfg, vendor_id, card, budget: hw.pixels_per_sec, eco, colours: None };
             // SAFETY: `manager` belongs to the device the pictures are on.
             (natural, kept, unsafe { HardwareEncoder::open(&wanted, hw, &manager) })
         };
@@ -310,8 +310,12 @@ impl GpuCapturePipeline {
             self.reinit_pending = true;
         }
         lap("the recorder");
-        if let Some(picture) = self.next_picture() {
-            self.encode(picture);
+        // After a hiccup the missed ticks come in a rush. Pictures taken then
+        // would belong to a time that is not there yet.
+        if !self.grid.is_ahead(qpc_now_100ns()) {
+            if let Some(picture) = self.next_picture() {
+                self.encode(picture);
+            }
         }
         let packets = self.encoding.finished();
         lap("the encoder");
@@ -467,6 +471,12 @@ impl TimeGrid {
         slot * SECOND / self.fps
     }
 
+    /// The next place is so far in the future that a picture taken `now` does
+    /// not belong there.
+    fn is_ahead(&self, now: i64) -> bool {
+        self.start.is_some_and(|start| now - start < self.time_of(self.slot + 1) - self.duration() * 3 / 4)
+    }
+
     /// Start of the video, and the time since then for a picture taken `now`.
     fn place(&mut self, now: i64) -> (i64, i64) {
         let Some(start) = self.start else {
@@ -504,6 +514,32 @@ mod tests {
             assert_eq!(grid.time_of(119), 9_916_666);
             grid.place(start + SECOND + 166_666);
             assert_eq!(grid.slot, 122);
+        }
+    }
+
+    /// A hiccup costs the pictures that were missed and nothing else: what comes
+    /// after it is shown when it happened, in time with the sound.
+    #[test]
+    fn pictures_stay_in_their_time_after_a_hiccup() {
+        let frame = SECOND / 60;
+        for frames_long in [0.5, 1.0, 1.9, 2.5, 3.4, 3.9, 4.5, 9.0] {
+            let (mut pace, mut grid, mut now) = (crate::pace::Pacer::new(60), TimeGrid::new(60), 5 * SECOND);
+            let mut taken = Vec::new();
+            for tick in 0..60 {
+                now = now.max(pace.next_due(now));
+                if tick == 20 {
+                    now += (frames_long * frame as f64) as i64;
+                }
+                if !grid.is_ahead(now) {
+                    let (start, shown) = grid.place(now);
+                    taken.push((now - start, shown));
+                }
+                now += frame / 10;
+            }
+            let off = taken.iter().map(|(at, shown)| (at - shown).abs()).max().unwrap();
+            assert!(off <= frame * 3 / 4, "{frames_long} frames: {} ms off", off / 10_000);
+            let gap = taken.windows(2).map(|w| w[1].1 - w[0].1).max().unwrap();
+            assert!(gap as f64 <= (frames_long + 1.6) * frame as f64, "{frames_long} frames: nothing for {} ms", gap / 10_000);
         }
     }
 

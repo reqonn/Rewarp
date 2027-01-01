@@ -29,6 +29,9 @@ pub(super) struct Wanted<'a> {
     pub(super) vendor_id: u32,
     /// The card the pictures are on.
     pub(super) card: Option<LUID>,
+    /// How many pixels a second its encoder manages when only speed counts;
+    /// 0 if that was not measured.
+    pub(super) budget: u64,
     pub(super) eco: bool,
     /// Pictures of a finished clip keep the colours it has. A recording gets
     /// the usual ones.
@@ -48,23 +51,27 @@ impl Wanted<'_> {
         classify_vendor(self.vendor_id)
     }
 
-    /// AMD's H.264 encoder needs much longer for a picture than its HEVC one.
-    fn is_slow(&self, codec: VideoCodec) -> bool {
-        codec == VideoCodec::H264 && self.vendor() == GpuVendor::Amd
-    }
-
     /// Whether there is so little time for a picture that only speed counts.
     fn hurries(&self, codec: VideoCodec) -> bool {
-        self.fps() > if self.is_slow(codec) { 60 } else { 99 }
+        const FULL_HD_60: f64 = 1920.0 * 1080.0 * 60.0;
+        let load = f64::from(self.width) * f64::from(self.height) * f64::from(self.fps());
+        // AMD's H.264 encoder needs much longer than its HEVC one. Else there
+        // is enough time up to 1440p at 60 fps, also next to a game.
+        let slow = codec == VideoCodec::H264 && self.vendor() == GpuVendor::Amd;
+        let most = FULL_HD_60 * if slow { 1.01 } else { 1.8 };
+        // The better picture takes about twice as long as what was measured,
+        // and a game slows it down once more.
+        load > most || self.budget > 0 && load * 4.0 > self.budget as f64
     }
 
-    /// 100 is the best picture, 0 the least work.
+    /// 100 is the best picture, 0 the least work. Measured with NVIDIA's:
+    /// from 75 on, HEVC takes so long that pictures are lost at 1080p and
+    /// 60 fps already, and the video looks no better for its size.
     fn quality_vs_speed(&self, codec: VideoCodec) -> u32 {
         match () {
             () if self.hurries(codec) => 10,
             () if self.eco => 25,
-            () if self.is_slow(codec) => 50,
-            () => 75,
+            () => 50,
         }
     }
 
@@ -462,18 +469,37 @@ mod tests {
 
     #[test]
     fn speed_counts_when_there_is_little_time() {
-        let speed = |vendor_id, codec, fps, eco| {
+        let speed = |vendor_id, codec, (width, height, fps), budget, eco| {
             let mut cfg = AppConfig::default();
             cfg.video.fps = FrameRate::Custom(fps);
-            let wanted = Wanted { width: 1920, height: 1080, cfg: &cfg, vendor_id, card: None, eco, colours: None };
+            let wanted = Wanted { width, height, cfg: &cfg, vendor_id, card: None, budget, eco, colours: None };
             (wanted.quality_vs_speed(codec), wanted.hurries(codec))
         };
         use VideoCodec::{Hevc, H264};
-        for (vendor, codec) in [(gpu::NVIDIA, H264), (gpu::AMD, Hevc), (gpu::INTEL, H264)] {
-            assert_eq!([60, 90, 120].map(|fps| speed(vendor, codec, fps, false)), [(75, false), (75, false), (10, true)]);
+        let (enough, little) = ((50, false), (10, true));
+        for (vendor, codec) in [(gpu::NVIDIA, Hevc), (gpu::NVIDIA, H264), (gpu::AMD, Hevc), (gpu::INTEL, H264)] {
+            for (size, then) in [
+                ((1920, 1080, 60), enough),
+                ((1920, 1080, 90), enough),
+                ((2560, 1440, 60), enough),
+                ((1280, 720, 120), enough),
+                ((1920, 1080, 120), little),
+                ((2560, 1440, 90), little),
+                ((3840, 2160, 60), little),
+                ((3440, 1440, 60), little),
+            ] {
+                assert_eq!(speed(vendor, codec, size, 0, false), then, "{codec:?} {size:?}");
+            }
         }
-        assert_eq!([30, 60, 75, 120].map(|fps| speed(gpu::AMD, H264, fps, false)), [(50, false), (50, false), (10, true), (10, true)]);
-        assert_eq!((speed(gpu::AMD, H264, 60, true), speed(gpu::NVIDIA, H264, 60, true)), ((25, false), (25, false)));
+        let on_amd = |size| speed(gpu::AMD, H264, size, 0, false);
+        assert_eq!([(1920, 1080, 30), (1920, 1080, 60), (1280, 720, 120)].map(on_amd), [enough; 3]);
+        assert_eq!([(1920, 1080, 75), (1920, 1080, 120), (2560, 1440, 60)].map(on_amd), [little; 3]);
+        assert_eq!([gpu::AMD, gpu::NVIDIA].map(|vendor| speed(vendor, H264, (1920, 1080, 60), 0, true)), [(25, false); 2]);
+        // A weak card has less time, a strong one not more than that.
+        let on_card = |budget, size| speed(gpu::INTEL, Hevc, size, budget, false);
+        assert_eq!([1_000_000_000, 250_000_000].map(|budget| on_card(budget, (1920, 1080, 60))), [enough, little]);
+        assert_eq!([250_000_000, 4_000_000_000].map(|budget| on_card(budget, (1280, 720, 60))), [enough; 2]);
+        assert_eq!(on_card(4_000_000_000, (3840, 2160, 60)), little);
     }
 
     #[test]

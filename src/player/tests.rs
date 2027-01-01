@@ -93,10 +93,11 @@ fn record(ready: Sender<()>, measure: &AtomicBool, stop: &AtomicBool) -> Pace {
     };
     let mut pipeline =
         GpuCapturePipeline::open(&cfg, &hw, Default::default()).expect("recording starts");
+    let timer = HighResTimer::new();
     for _ in 0..WARM_UP_FRAMES {
         pipeline.capture_and_encode_frame();
+        sleep_until(Instant::now() + FRAME_TIME, timer.as_ref());
     }
-    let timer = HighResTimer::new();
     let _ = ready.send(());
 
     let mut pace: Option<Pace> = None;
