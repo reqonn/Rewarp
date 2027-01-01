@@ -380,16 +380,25 @@ pub(super) fn quality_for_qp(qp: u32) -> u32 {
     if qp < 12 { 94 + (12 - qp.max(BEST_QP)) * 3 / 2 } else { 118_u32.saturating_sub(qp * 2).max(40) }
 }
 
-/// The quality from here on. NVIDIA's encoder says yes to the QP and ignores
-/// it, it only follows the 0 to 100 scale; others follow the QP. Of the QPs,
-/// key frames get a little better one, the ones in between a little worse.
+/// The quality from here on. NVIDIA's encoder says yes to the QPs and ignores
+/// them, it only follows the 0 to 100 scale; others follow the QPs.
 pub(super) unsafe fn set_qp(api: &ICodecAPI, qp: u32) {
     let _ = api.SetValue(&CODECAPI_AVEncCommonQuality, &VARIANT::from(quality_for_qp(qp)));
-    let (key, between) = (u64::from(qp.saturating_sub(2).max(1)), u64::from((qp + 1).min(51)));
-    let packed = key | u64::from(qp) << 16 | between << 32;
-    if api.SetValue(&CODECAPI_AVEncVideoEncodeQP, &VARIANT::from(packed)).is_err() {
+    let (any, by_kind) = packed_qps(qp);
+    if api.SetValue(&CODECAPI_AVEncVideoEncodeQP, &VARIANT::from(any)).is_err() {
         let _ = api.SetValue(&CODECAPI_AVEncVideoEncodeQP, &VARIANT::from(qp));
     }
+    let _ = api.SetValue(&CODECAPI_AVEncVideoEncodeFrameTypeQP, &VARIANT::from(by_kind));
+}
+
+/// The QPs as Windows wants to have them, 16 bits for each. First: the one for all
+/// pictures, which is the only one some encoders look at, then those for key
+/// frames, ordinary ones and ones that refer to later ones. Second: the same
+/// without the one for all. Key frames get a little better one.
+fn packed_qps(qp: u32) -> (u64, u64) {
+    let kinds = [qp.saturating_sub(2).max(1), qp, (qp + 1).min(51)];
+    let by_kind = kinds.iter().rev().fold(0, |all, qp| all << 16 | u64::from(*qp));
+    (by_kind << 16 | u64::from(qp), by_kind)
 }
 
 /// The lowest QP in use.
@@ -483,6 +492,15 @@ mod tests {
         assert!(all.windows(2).all(|p| p[0].0 < p[1].0 && p[0].1 > p[1].1 && p[0].2 >= p[1].2), "{all:?}");
         assert_eq!((all[0], all[4]), ((8, 100, 95), (12, 94, 60)));
         assert_eq!(all.last(), Some(&(30, 58, 60)));
+    }
+
+    /// One place off, an encoder that only looks at the first one made larger files
+    /// than asked for.
+    #[test]
+    fn the_first_qp_is_the_one_for_all_pictures() {
+        assert_eq!(packed_qps(18), (0x0013_0012_0010_0012, 0x0013_0012_0010));
+        assert_eq!(packed_qps(1).0 & 0xFFFF_FFFF, 0x0001_0001);
+        assert_eq!(packed_qps(51).1 >> 32, 51);
     }
 
     #[test]
