@@ -165,9 +165,10 @@ pub(super) fn corrected(p: &Plan, size: f64, limit: f64) -> Option<u32> {
     (bps != p.video_bps).then_some(bps)
 }
 
-/// What [`super::compress`] will make of a clip. Pure and cheap.
-pub fn preview_compress(clip: CompressSource, o: CompressOptions) -> CompressPreview {
-    let p = make(clip, o, true, 1.0);
+/// What [`super::compress`] will make of a clip. Pure and cheap. `has_audio`:
+/// also when that is not known.
+pub fn preview_compress(clip: CompressSource, o: CompressOptions, has_audio: bool) -> CompressPreview {
+    let p = make(clip, o, has_audio, 1.0);
     let secs = f64::from(clip.secs.max(0.3));
     let bytes = f64::from(p.video_bps) * secs / 8.0 + other_bytes(secs, p.fps, p.audio_bps);
     CompressPreview {
@@ -245,7 +246,7 @@ mod tests {
         for mb in [8, 10, 20, 50, 500] {
             for secs in [3.0, 30.0, 300.0] {
                 let c = clip(2560, 1440, 120, secs, 40.0);
-                let v = preview_compress(c, auto(mb));
+                let v = preview_compress(c, auto(mb), true);
                 assert!(v.mb <= f64::from(mb) * CEILING, "{mb} MB {secs} s: {}", v.mb);
             }
         }
@@ -255,7 +256,7 @@ mod tests {
     fn a_clip_that_is_too_long_is_known_before() {
         let fits = |mins: f32, max_mb, height, fps| {
             let o = CompressOptions { height, fps, ..auto(max_mb) };
-            preview_compress(clip(1920, 1080, 60, mins * 60.0, 20.0), o).fits
+            preview_compress(clip(1920, 1080, 60, mins * 60.0, 20.0), o, true).fits
         };
         assert!(fits(0.5, 5, 0, 0) && fits(10.0, 20, 0, 0) && fits(10.0, 20, 1080, 60) && fits(60.0, 100, 0, 0));
         assert!(!fits(30.0, 20, 0, 0) && !fits(30.0, 20, 480, 30) && !fits(10.0, 5, 0, 0));
@@ -270,7 +271,7 @@ mod tests {
     fn small_clips_do_not_grow() {
         let c = clip(1920, 1080, 60, 2.0, 0.8);
         for codec in [CompressCodec::Auto, CompressCodec::H264, CompressCodec::Av1] {
-            let v = preview_compress(c, CompressOptions { codec, ..auto(100) });
+            let v = preview_compress(c, CompressOptions { codec, ..auto(100) }, true);
             assert!(v.mb * 1_048_576.0 <= c.bytes as f64 * 1.01, "{codec:?}: {} MB", v.mb);
         }
     }
@@ -299,7 +300,7 @@ mod tests {
     #[test]
     fn a_smaller_picture_or_rate_makes_a_smaller_file() {
         let c = clip(1920, 1080, 60, 30.0, 33.0);
-        let mb = |max_mb, height, fps| preview_compress(c, CompressOptions { height, fps, ..auto(max_mb) }).mb;
+        let mb = |max_mb, height, fps| preview_compress(c, CompressOptions { height, fps, ..auto(max_mb) }, true).mb;
         for limit in [20, 50, 100] {
             assert!((mb(limit, 1080, 60) - mb(limit, 0, 0)).abs() < 0.01, "the clip's own size and rate change nothing");
             assert!(mb(limit, 720, 0) < mb(limit, 1080, 0) * 0.75, "{limit}");
@@ -312,7 +313,7 @@ mod tests {
     #[test]
     fn tight_limits_are_used_up() {
         let c = clip(1920, 1080, 60, 300.0, 20.0);
-        let v = preview_compress(c, CompressOptions { height: 720, ..auto(20) });
+        let v = preview_compress(c, CompressOptions { height: 720, ..auto(20) }, true);
         assert!(v.mb > 19.0, "{}", v.mb);
     }
 
@@ -328,7 +329,7 @@ mod tests {
     #[test]
     fn h264_needs_more_bits_for_the_same_look() {
         let c = clip(1920, 1080, 60, 60.0, 20.0);
-        let quality = |codec| preview_compress(c, CompressOptions { codec, ..auto(20) }).quality;
+        let quality = |codec| preview_compress(c, CompressOptions { codec, ..auto(20) }, true).quality;
         assert!(quality(CompressCodec::Hevc) > quality(CompressCodec::H264));
         assert_eq!(quality(CompressCodec::Auto), quality(CompressCodec::H264));
     }

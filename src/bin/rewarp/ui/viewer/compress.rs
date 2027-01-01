@@ -33,8 +33,8 @@ pub(crate) fn saved_options(state: &RewarpUiState, mb: u32) -> CompressOptions {
     CompressOptions { max_mb: mb, height: c.sharing.height, fps: c.sharing.fps, codec: CompressCodec::Auto }
 }
 
-/// How the result will look.
-fn plan(clip: &ClipRecord, secs: f32, o: CompressOptions) -> CompressPreview {
+/// How the result will look. `silent`: the clip has no sound that needs room too.
+fn plan(clip: &ClipRecord, secs: f32, silent: bool, o: CompressOptions) -> CompressPreview {
     let source = CompressSource {
         width: clip.width.max(2),
         height: clip.height.max(2),
@@ -43,7 +43,7 @@ fn plan(clip: &ClipRecord, secs: f32, o: CompressOptions) -> CompressPreview {
         bytes: clip.bytes,
         full_secs: clip.secs.max(0.5),
     };
-    preview_compress(source, o)
+    preview_compress(source, o, !silent)
 }
 
 /// The clip fits as it is. Then only a smaller picture or frame rate that was
@@ -54,8 +54,8 @@ fn is_pointless(clip: &ClipRecord, now_mb: f64, o: &CompressOptions) -> bool {
 }
 
 /// Whether compressing the clip to this size does something and can work.
-pub(crate) fn is_possible(clip: &ClipRecord, secs: f32, o: &CompressOptions) -> bool {
-    !is_pointless(clip, size_now_mb(clip, secs), o) && plan(clip, secs, *o).fits
+pub(crate) fn is_possible(clip: &ClipRecord, secs: f32, silent: bool, o: &CompressOptions) -> bool {
+    !is_pointless(clip, size_now_mb(clip, secs), o) && plan(clip, secs, silent, *o).fits
 }
 
 /// Label of the button: "Compress", or how far it is.
@@ -96,7 +96,7 @@ pub(super) fn begin(state: &mut RewarpUiState, f: &ViewerFrame, o: CompressOptio
 fn card(ctx: &egui::Context, state: &mut RewarpUiState, f: &ViewerFrame, anchor: Rect) {
     let clip = f.clip;
     let secs = (state.viewer.trim.to - state.viewer.trim.from).max(0.1);
-    let now_mb = size_now_mb(clip, secs);
+    let (now_mb, silent) = (size_now_mb(clip, secs), state.open_clip_is_silent());
     let saved = state.snapshot.config.sharing.mb;
     // The last size used, unless the clip is smaller: then the next one down
     // that does something.
@@ -139,7 +139,7 @@ fn card(ctx: &egui::Context, state: &mut RewarpUiState, f: &ViewerFrame, anchor:
                     custom_size(ui, &mut o.max_mb);
                     more_options(ui, clip, &mut o);
                     ui.add_space(space::MD);
-                    let p = plan(clip, secs, o);
+                    let p = plan(clip, secs, silent, o);
                     let pointless = is_pointless(clip, now_mb, &o);
                     result_line(ui, &p, pointless);
                     ui.add_space(space::MD);
@@ -316,9 +316,10 @@ mod tests {
     fn only_sizes_that_can_work_are_offered() {
         let clip = ClipRecord { codec: "H.264".into(), secs: 1800.0, bytes: 4_000 << 20, ..crate::ui::viewer::tests::clip(1) };
         let to = |max_mb| CompressOptions { max_mb, height: 0, fps: 0, codec: CompressCodec::Auto };
-        assert!(!is_possible(&clip, 1800.0, &to(20)), "half an hour in 20 MB");
-        assert!(is_possible(&clip, 1800.0, &to(100)));
-        assert!(is_possible(&clip, 30.0, &to(20)), "only half a minute of it");
-        assert!(!is_possible(&clip, 30.0, &to(100)), "that part is smaller already");
+        assert!(!is_possible(&clip, 1800.0, false, &to(20)), "half an hour in 20 MB");
+        assert!(is_possible(&clip, 1800.0, true, &to(20)), "its sound alone would have filled them");
+        assert!(is_possible(&clip, 1800.0, false, &to(100)));
+        assert!(is_possible(&clip, 30.0, false, &to(20)), "only half a minute of it");
+        assert!(!is_possible(&clip, 30.0, false, &to(100)), "that part is smaller already");
     }
 }

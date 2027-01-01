@@ -385,7 +385,7 @@ mod quality_checks {
             bytes,
             full_secs: secs,
         };
-        println!("{what}: shown as {:.1} MB", crate::transcoder::preview_compress(source, o).mb);
+        println!("{what}: shown as {:.1} MB", crate::transcoder::preview_compress(source, o, true).mb);
         let codec = match o.codec {
             CompressCodec::Hevc => VideoCodec::Hevc,
             CompressCodec::Av1 => VideoCodec::Av1,
