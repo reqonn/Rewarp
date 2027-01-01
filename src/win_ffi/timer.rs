@@ -6,7 +6,8 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod, TIMERR_NOERROR};
 use windows::Win32::System::Threading::{
     CreateWaitableTimerExW, SetWaitableTimer, WaitForSingleObject,
-    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, THREAD_PRIORITY, THREAD_PRIORITY_ABOVE_NORMAL, TIMER_ALL_ACCESS,
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, SYNCHRONIZATION_SYNCHRONIZE, THREAD_PRIORITY,
+    THREAD_PRIORITY_ABOVE_NORMAL, TIMER_MODIFY_STATE,
 };
 
 /// The resolution asked for, in milliseconds.
@@ -83,10 +84,11 @@ impl HighResTimer {
     }
 
     fn with_flags(flags: u32) -> Option<Self> {
+        // To set it and to wait for it.
+        let rights = TIMER_MODIFY_STATE | SYNCHRONIZATION_SYNCHRONIZE;
         // SAFETY: no name and no security settings; the handle goes straight
         // into the value that closes it.
-        let handle =
-            unsafe { CreateWaitableTimerExW(None, PCWSTR::null(), flags, TIMER_ALL_ACCESS.0) };
+        let handle = unsafe { CreateWaitableTimerExW(None, PCWSTR::null(), flags, rights.0) };
         handle.ok().map(|handle| Self { handle })
     }
 

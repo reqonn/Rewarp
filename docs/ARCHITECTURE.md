@@ -147,7 +147,7 @@ Use these instead of writing the same again.
 | A graphics device or texture | `gpu::create_device`, `gpu::texture_desc` |
 | Media Foundation: starting it, media types, finding encoders | `mf` |
 | A bitmap for GDI | `canvas` |
-| Registry, monitors, clipboard, file pickers, start-up entry | `win_ffi` |
+| Registry, monitors, clipboard, file pickers, opening files and folders, start-up entry | `win_ffi` |
 | Web requests | `https`; one connection for many of them: `https::line` |
 | Processor cores and memory limits | `limits`, `threads` |
 | A folder for a test | `test_dir::TestDir` |

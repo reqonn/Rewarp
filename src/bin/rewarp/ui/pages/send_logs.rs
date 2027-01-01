@@ -33,12 +33,12 @@ impl SendLogs {
     }
 }
 
-/// Opens the log as it would be sent, in Notepad.
+/// Opens the log as it would be sent, as a text file.
 fn show_what_is_sent() {
     std::thread::spawn(|| {
         let file = std::env::temp_dir().join("rewarp-log-to-send.txt");
         if std::fs::write(&file, rewarp::report::prepare().log).is_ok() {
-            let _ = std::process::Command::new(rewarp::win_ffi::system_exe("notepad.exe")).arg(&file).spawn();
+            rewarp::win_ffi::open_text_file(&file);
         }
     });
 }
