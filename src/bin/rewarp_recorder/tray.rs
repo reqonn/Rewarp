@@ -9,17 +9,17 @@ use std::time::Duration;
 use rewarp::app_icon::render_icon_rgba;
 use rewarp::log;
 use rewarp::win_ffi::{create_hicon_from_rgba, destroy_hicon, to_wide_null};
-use windows::core::{w, PCWSTR};
+use windows::core::w;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
-    ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_RESPECT_QUIET_TIME,
+    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_RESPECT_QUIET_TIME,
     NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIN_BALLOONUSERCLICK, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GetMessageW, KillTimer, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
-    SetTimer, TranslateMessage, ENDSESSION_CLOSEAPP, HICON, IDI_APPLICATION, MSG, MSGFLT_ALLOW, SW_SHOWNORMAL, WINDOW_EX_STYLE,
+    SetTimer, TranslateMessage, ENDSESSION_CLOSEAPP, HICON, IDI_APPLICATION, MSG, MSGFLT_ALLOW, WINDOW_EX_STYLE,
     WM_APP, WM_CLOSE, WM_DESTROY, WM_DRAWITEM, WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP, WM_MEASUREITEM,
     WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
@@ -328,18 +328,7 @@ fn open_clips_folder(core: &Core) {
     let folder = hold(core).config.library.folder.clone();
     // Explorer opens Documents when the folder does not exist.
     let _ = std::fs::create_dir_all(&folder);
-    let folder = to_wide_null(&folder);
-    // SAFETY: the strings end with 0 and outlive the call.
-    unsafe {
-        ShellExecuteW(
-            None,
-            w!("explore"),
-            PCWSTR(folder.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        );
-    }
+    rewarp::win_ffi::open_folder(folder.as_ref());
 }
 
 #[cfg(test)]

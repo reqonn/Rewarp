@@ -1,12 +1,10 @@
 //! Files as the user meets them in Explorer: show, copy, hide, throw away.
 
-use super::{find_own_main_hwnd, os_to_wide_null, to_wide_null, verbatim_path, windows_dir, ComApartment};
+use super::{find_own_main_hwnd, os_to_wide_null, to_wide_null, verbatim_path, ComApartment};
 use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
 use windows::Win32::Storage::FileSystem::{
@@ -34,6 +32,26 @@ pub fn open_windows_settings(page: &str) {
     let page = to_wide_null(page);
     // SAFETY: the text lives until the call returns.
     unsafe { ShellExecuteW(None, w!("open"), PCWSTR(page.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+}
+
+/// Opens a text file of ours in the program that is set for them.
+pub fn open_text_file(file: &Path) -> bool {
+    open_with_shell(w!("open"), file)
+}
+
+/// Opens a folder in Explorer.
+pub fn open_folder(folder: &Path) -> bool {
+    // Not "open": next to a program of the same name that would start it.
+    open_with_shell(w!("explore"), folder)
+}
+
+fn open_with_shell(what: PCWSTR, path: &Path) -> bool {
+    let _com = ComApartment::enter();
+    let path = os_to_wide_null(shell_path(path).as_os_str());
+    // SAFETY: both texts end in a zero and live until the call returns.
+    let result = unsafe { ShellExecuteW(None, what, PCWSTR(path.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+    // Everything up to 32 is an error.
+    result.0 as usize > 32
 }
 
 /// Clipboard format for a list of files.
@@ -79,15 +97,9 @@ pub(super) fn shell_path(path: &Path) -> PathBuf {
 pub fn reveal_in_explorer(file_path: &str) -> bool {
     let plain = plain_path(Path::new(file_path));
     if verbatim_path(&plain).exists() {
-        let full = shell_path(&plain);
-        return select_through_shell(&full) || start_explorer(&select_argument(&full));
+        return select_through_shell(&shell_path(&plain)) || plain.parent().is_some_and(open_folder);
     }
-    match plain.parent() {
-        Some(folder) if verbatim_path(folder).is_dir() => {
-            start_explorer(&quoted(&shell_path(folder)))
-        }
-        _ => false,
-    }
+    plain.parent().is_some_and(|folder| verbatim_path(folder).is_dir() && open_folder(folder))
 }
 
 /// An item id list the shell gave us, freed with the value.
@@ -122,28 +134,6 @@ fn select_through_shell(path: &Path) -> bool {
     // SAFETY: `item` stays alive during the call. Without a child list, the
     // item itself is what gets selected in its folder.
     unsafe { SHOpenFolderAndSelectItems(item.0, None, 0) }.is_ok()
-}
-
-fn quoted(path: &Path) -> OsString {
-    let mut text = OsString::from("\"");
-    text.push(path);
-    text.push("\"");
-    text
-}
-
-fn select_argument(path: &Path) -> OsString {
-    let mut text = OsString::from("/select,");
-    text.push(quoted(path));
-    text
-}
-
-/// Starts Explorer with an argument it gets letter for letter. Explorer reads
-/// its command line in its own way and does not know escaped quotes.
-fn start_explorer(argument: &OsString) -> bool {
-    Command::new(windows_dir().join("explorer.exe"))
-        .raw_arg(argument)
-        .spawn()
-        .is_ok()
 }
 
 /// Movable global memory, freed with the value unless it was given away.
@@ -494,12 +484,6 @@ mod tests {
             assert_eq!(plain_path(Path::new(given)).to_str(), Some(expected));
         }
         assert_eq!(shell_path(Path::new("C:/a/b")).to_str(), Some(r"C:\a\b"));
-    }
-
-    #[test]
-    fn explorer_gets_unescaped_quotes() {
-        let argument = select_argument(Path::new(r"C:\my clips\a,b.mp4"));
-        assert_eq!(argument.to_str(), Some(r#"/select,"C:\my clips\a,b.mp4""#));
     }
 
     #[test]

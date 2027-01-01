@@ -281,21 +281,6 @@ pub fn handle_count() -> u32 {
     unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut count) }.map_or(0, |()| count)
 }
 
-/// Where Windows is installed.
-fn windows_dir() -> PathBuf {
-    std::env::var_os("SystemRoot")
-        .filter(|root| !root.is_empty())
-        .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
-}
-
-/// Full path of a program that comes with Windows.
-///
-/// Starting it by full path means a program of the same name next to ours
-/// cannot take its place. Does not check that the file exists.
-pub fn system_exe(name: &str) -> PathBuf {
-    windows_dir().join("System32").join(name)
-}
-
 /// From now on, loads DLLs named without a path from System32 only.
 ///
 /// Otherwise a DLL dropped next to our program, for example in the Downloads
@@ -434,10 +419,5 @@ mod tests {
     #[test]
     fn no_window_has_no_process() {
         assert_eq!(window_pid(0), None);
-    }
-
-    #[test]
-    fn system_programs_are_found() {
-        assert!(system_exe("cmd.exe").is_file());
     }
 }
