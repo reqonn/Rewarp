@@ -132,10 +132,17 @@ impl Request {
         self.patience() > Duration::from_secs(Self::SOME_WORK)
     }
 
-    /// What counts is the moment the user asked for it, and it has nothing to do
-    /// with what was asked before.
+    /// What counts is the moment the user asked for it.
     pub fn is_for_now(&self) -> bool {
-        self.is_question() || matches!(self, Self::SaveClip | Self::Record | Self::Screenshot | Self::SnippingTool)
+        let at_once = matches!(self, Self::SaveClip | Self::Screenshot | Self::SnippingTool);
+        at_once || self.is_question() || self.sets_recording() && !matches!(self, Self::Settings(_))
+    }
+
+    /// Decides what is recorded from then on, so these have to come in the order
+    /// they were asked for: no recording begins with a microphone that was
+    /// switched off before.
+    pub fn sets_recording(&self) -> bool {
+        matches!(self, Self::Settings(_) | Self::Record | Self::Replay(_) | Self::Microphone(_) | Self::Source(_) | Self::PinGame(_))
     }
 
     const SOME_WORK: u64 = 15;
@@ -245,6 +252,7 @@ mod tests {
         assert_eq!(Request::BackUp.patience().as_secs(), 15);
         assert_eq!(Request::State.patience().as_secs(), 3);
         assert!(Request::EmptyTrash.takes_long() && !Request::BackUp.takes_long());
-        assert!(Request::SaveClip.is_for_now() && !Request::Replay(true).is_for_now());
+        assert!(Request::SaveClip.is_for_now() && Request::Microphone(false).is_for_now());
+        assert!(!Request::Settings(AppConfig::default()).is_for_now() && !Request::EmptyTrash.is_for_now());
     }
 }

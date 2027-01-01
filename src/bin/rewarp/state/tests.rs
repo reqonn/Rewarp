@@ -492,9 +492,8 @@ fn a_clip_is_saved_while_others_are_imported() {
     assert!(!recorder.next().overtakes);
     state.dispatch_ipc(Request::MoveLibrary { to: "D:/clips".into() }, 0.0);
     let long = recorder.next();
-    // Settings have to come in the order they were made.
     state.dispatch_ipc(Request::Microphone(true), 0.0);
-    assert!(!long.overtakes && !recorder.next().overtakes);
+    assert!(!long.overtakes && recorder.next().overtakes);
     state.dispatch_ipc(Request::Record, 0.0);
     let fast = recorder.next();
     assert!(fast.overtakes);
@@ -513,6 +512,34 @@ fn a_clip_is_saved_while_others_are_imported() {
     state.dispatch_ipc(Request::SaveClip, 0.2);
     let all: Vec<Outgoing> = recorder.requests.try_iter().collect();
     assert!(!all.last().unwrap().overtakes, "nothing long is left");
+}
+
+#[test]
+fn a_recording_never_begins_before_the_microphone_is_off() {
+    let (mut state, recorder) = test_state();
+    let ctx = egui::Context::default();
+    // Sent, but not answered yet when a long import begins.
+    state.dispatch_ipc(Request::Microphone(false), 0.0);
+    let mute = recorder.next();
+    state.dispatch_ipc(Request::Import { folders: Vec::new(), move_files: false }, 0.0);
+    let import = recorder.next();
+    assert!(!mute.overtakes && !import.overtakes);
+    state.dispatch_ipc(Request::Record, 0.0);
+    let record = recorder.next();
+    assert!(!record.overtakes, "it waits for the microphone");
+    state.dispatch_ipc(Request::SaveClip, 0.0);
+    assert!(recorder.next().overtakes, "what was recorded already does not change");
+    recorder.answer(&mute, response(None));
+    state.poll_background_ipc(&ctx, 0.1);
+    recorder.requests.try_iter().for_each(drop);
+    state.dispatch_ipc(Request::Record, 0.1);
+    assert!(!recorder.next().overtakes, "it stops what the other one begins");
+
+    recorder.answer(&record, response(None));
+    state.poll_background_ipc(&ctx, 0.2);
+    recorder.requests.try_iter().for_each(drop);
+    state.dispatch_ipc(Request::Settings(AppConfig::default()), 0.2);
+    assert!(!recorder.next().overtakes, "they also say where clips belong");
 }
 
 #[test]
