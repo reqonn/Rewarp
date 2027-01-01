@@ -141,7 +141,7 @@ pub(super) fn black_picture(
 
 /// Pictures between capturing and encoding. A fifth of a second of them gets over
 /// most hiccups of the encoder, but at 4K they would eat the game's video memory.
-fn pool_size((width, height): (u32, u32), fps: u32) -> usize {
+pub(super) fn pool_size((width, height): (u32, u32), fps: u32) -> usize {
     const MEMORY: u64 = 96 << 20;
     let picture = (u64::from(width) * u64::from(height) * 3 / 2).max(1);
     (MEMORY / picture).clamp(6, u64::from(fps / 5).clamp(12, 30)) as usize

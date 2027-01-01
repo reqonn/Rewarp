@@ -274,24 +274,23 @@ unsafe fn set_up(
         if works_alone {
             let _ = settings.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1);
         }
-        let _ = settings.SetUINT32(&MF_LOW_LATENCY, u32::from(wanted.by_quality() && !wanted.hurries(codec)));
+        let at_once = id.is_some() && wanted.by_quality() && !wanted.hurries(codec);
+        let _ = settings.SetUINT32(&MF_LOW_LATENCY, u32::from(at_once));
     }
     let _ = mft.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, gpu.as_raw() as usize);
 
+    let set_all = |full_range: bool| {
+        set_quality(&mft, codec, wanted, full_range);
+        if id.is_none() {
+            spare_processor(&mft);
+        }
+    };
     // Some look at the settings before the formats, some after.
-    set_quality(&mft, codec, wanted, wants_full_range(&mft, codec, wanted));
+    set_all(wants_full_range(&mft, codec, wanted));
     let formats = set_output(&mft, codec, format, wanted)
         .and_then(|full_range| Ok((full_range, set_input(&mft, codec, wanted, full_range)?)));
     let (full_range, nv12) = formats.inspect_err(|_| shut_down(&mft))?;
-    set_quality(&mft, codec, wanted, full_range);
-    if id.is_none() {
-        // The processor also runs the game: the fastest setting, and every
-        // frame out at once.
-        if let Ok(api) = mft.cast::<ICodecAPI>() {
-            let _ = api.SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &VARIANT::from(0_u32));
-            let _ = api.SetValue(&CODECAPI_AVLowLatencyMode, &VARIANT::from(true));
-        }
-    }
+    set_all(full_range);
 
     let _ = mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
     let _ = mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
@@ -310,6 +309,19 @@ unsafe fn set_up(
         ),
     );
     Ok(HardwareEncoder { mft, events, codec, id, nv12, full_range, setup })
+}
+
+/// For Windows' own encoder: the processor also runs the game. By itself the encoder uses
+/// all of its threads and keeps a picture for each, often more than there are places for.
+/// Then it waits for the next one, which never comes, and there is no video at all.
+unsafe fn spare_processor(mft: &IMFTransform) {
+    /// Enough for 4K at 60 fps on a fast one.
+    const THREADS: u32 = 4;
+    let Ok(api) = mft.cast::<ICodecAPI>() else { return };
+    let _ = api.SetValue(&CODECAPI_AVEncNumWorkerThreads, &VARIANT::from(THREADS));
+    let _ = api.SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &VARIANT::from(0_u32));
+    // All threads on one picture would give it back at once, for up to twice the work.
+    let _ = api.SetValue(&CODECAPI_AVLowLatencyMode, &VARIANT::from(false));
 }
 
 /// Whether the encoder can do full range colours.
@@ -506,6 +518,7 @@ unsafe fn set_quality(mft: &IMFTransform, codec: VideoCodec, wanted: &Wanted, fu
 
 #[cfg(test)]
 mod tests {
+    use super::super::packets::drain_encoder;
     use super::*;
     use crate::config::{FrameRate, QP_RANGE};
 
@@ -531,6 +544,62 @@ mod tests {
         assert_eq!(packed_qps(18), (0x0013_0012_0010_0012, 0x0013_0012_0010));
         assert_eq!(packed_qps(1).0 & 0xFFFF_FFFF, 0x0001_0001);
         assert_eq!(packed_qps(51).1 >> 32, 51);
+    }
+
+    /// It keeps some pictures to itself. If it wanted more than there are places for, it
+    /// would wait for the next one for ever. Needs no graphics card.
+    #[test]
+    fn the_processor_gives_video_before_all_places_are_taken() {
+        let _com = crate::mf::Com::start();
+        crate::mf::keep_running();
+        // SAFETY: test only; without a card in it the manager is good for nothing, but valid.
+        let manager = unsafe {
+            let (mut token, mut manager) = (0, None);
+            MFCreateDXGIDeviceManager(&mut token, &mut manager).unwrap();
+            manager.unwrap()
+        };
+        FORCE_SOFTWARE.set(true);
+        for (width, height, fps) in [(1280, 720, 60), (1920, 1080, 60), (1920, 1080, 120), (2560, 1440, 60), (3840, 2160, 60)] {
+            for budget in [0, 200_000_000] {
+                let mut cfg = AppConfig::default();
+                cfg.video.fps = FrameRate::Custom(fps);
+                let wanted = Wanted { width, height, cfg: &cfg, vendor_id: 0, card: None, budget, eco: false, colours: None };
+                // SAFETY: the manager outlives the encoder.
+                let Ok(mut encoder) = (unsafe { open_encoder(VideoCodec::H264, &wanted, &manager) }) else {
+                    return; // Windows N without the media pack
+                };
+                // One place is for the next picture, and one for the last one, which may come again.
+                let places = surface::pool_size((width, height), fps) - 2;
+                let packets = first_packets(&mut encoder, (width, height, fps), places);
+                assert!(packets > 0, "{width}x{height} at {fps} fps: {places} pictures and no video");
+                encoder.close();
+            }
+        }
+        FORCE_SOFTWARE.set(false);
+    }
+
+    /// Gives the encoder this many grey pictures and counts what comes out.
+    fn first_packets(encoder: &mut HardwareEncoder, (width, height, fps): (u32, u32, u32), pictures: usize) -> usize {
+        let (bytes, step) = (width * height * 3 / 2, SECOND / i64::from(fps));
+        let (mut times, mut came) = (VecDeque::new(), 0);
+        for n in 0..pictures as i64 {
+            // SAFETY: test only; the buffer is as large as the picture.
+            unsafe {
+                let (sample, buffer) = (MFCreateSample().unwrap(), MFCreateMemoryBuffer(bytes).unwrap());
+                let mut at = std::ptr::null_mut();
+                buffer.Lock(&mut at, None, None).unwrap();
+                std::ptr::write_bytes(at, 128, bytes as usize);
+                buffer.Unlock().unwrap();
+                buffer.SetCurrentLength(bytes).unwrap();
+                sample.AddBuffer(&buffer).unwrap();
+                sample.SetSampleTime(n * step).unwrap();
+                sample.SetSampleDuration(step).unwrap();
+                times.push_back(n * step);
+                encoder.mft.ProcessInput(0, &sample, 0).unwrap();
+                came += drain_encoder(encoder, 0, step, &mut times, None).len();
+            }
+        }
+        came
     }
 
     #[test]
