@@ -41,6 +41,7 @@ impl Project {
             pos: middle(),
             turn: 0.0,
             look: Look::default(),
+            blur: 0.0,
             crop: None,
             hides: None,
             sounds: Vec::new(),
@@ -131,6 +132,12 @@ impl Project {
         for l in &mut self.layers {
             l.lane = used.iter().position(|u| *u == l.lane).map_or(1, |i| i + 1);
         }
+    }
+
+    /// The same motion blur for every video.
+    pub fn blur_all(&mut self, much: f32) {
+        let still: Vec<bool> = self.media.iter().map(|m| m.still).collect();
+        self.all_parts_mut().filter(|p| !still[p.media]).for_each(|p| p.blur = much);
     }
 
     pub fn add_title(&mut self, text: &str, at: f64) -> u64 {

@@ -9,10 +9,11 @@ use std::sync::Arc;
 use image::RgbaImage;
 
 use super::canvas::{cut, cut_memory, Canvas, Drawn};
+use super::film::{Film, Moment, Wanted};
 use super::mix::Mixer;
 use super::model::{Look, Media, Part, Placed, Project};
 use crate::config::VideoCodec;
-use crate::transcoder::source::{self, Frame, Info, Picker, Pixels, Source};
+use crate::transcoder::source::{self, Info, Picker, Pixels};
 use crate::video_out::{attempts, cpu, Backend, Gpu, MediaFoundation, Rate, Settings, VideoOut};
 
 pub const CANCELLED: &str = "Cancelled";
@@ -84,6 +85,7 @@ pub fn render(project: &Project, out: &Path, o: Options, progress: &AtomicU32, c
                 codec,
                 backend,
                 gpu: device,
+                card: gpu.as_ref(),
                 progress,
                 cancel,
             };
@@ -144,6 +146,8 @@ struct Job<'a> {
     codec: VideoCodec,
     backend: Backend,
     gpu: Option<&'a Gpu>,
+    /// Makes the motion blur also where the rest goes without the card.
+    card: Option<&'a Gpu>,
     progress: &'a AtomicU32,
     cancel: &'a AtomicBool,
 }
@@ -190,7 +194,8 @@ impl Job<'_> {
             let part = &p.parts[i];
             let info = self.infos[part.media].as_ref().ok_or_else(|| Fail::Clip("a clip is missing".to_owned()))?;
             let speed = f64::from(part.speed);
-            let mut src = Source::open(Path::new(&p.media[part.media].path), info, self.gpu, part.start).map_err(Fail::Clip)?;
+            let wanted = Wanted { gpu: self.gpu, blurs: self.card, open: p.shutter(part, fps) };
+            let mut src = Film::open(Path::new(&p.media[part.media].path), info, wanted, part.start).map_err(Fail::Clip)?;
             let placed = p.place(part, size.0 as f32 / size.1 as f32);
             // How often this part really changes picture on the timeline.
             let seen = (f64::from(info.fps) * speed).round().clamp(1.0, 2000.0) as u32;
@@ -201,7 +206,7 @@ impl Job<'_> {
             // none of its own: one very short, or after the picture ended.
             let mut before = None;
             loop {
-                let next = src.next().map_err(Fail::Clip)?.filter(|f| f.pts_100ns as f64 / 1e7 < part.end - 0.0005);
+                let next = src.next().map_err(Fail::Clip)?.filter(|f| f.secs < part.end - 0.0005);
                 let (f, stays) = match next {
                     Some(f) => (f, false),
                     None if any => break,
@@ -213,14 +218,13 @@ impl Job<'_> {
                 if self.cancel.load(Ordering::Acquire) {
                     return Err(Fail::Encoder(CANCELLED.to_owned()));
                 }
-                let secs = f.pts_100ns as f64 / 1e7;
-                if secs < from && !stays {
+                if f.secs < from && !stays {
                     before = Some(f);
                     continue;
                 }
                 before = None;
                 // The first picture of a part starts it, so no gap shows.
-                let local = if any { ((secs - part.start) / speed).max(0.0) } else { 0.0 };
+                let local = if any { ((f.secs - part.start) / speed).max(0.0) } else { 0.0 };
                 if !picker.keep(local) {
                     continue;
                 }
@@ -276,7 +280,8 @@ impl Job<'_> {
                 let k = match open.iter().position(|f| f.part == q.id) {
                     Some(k) => k,
                     None => {
-                        open.push(Feed::open(q, &p.media[q.media], self.infos[q.media].as_ref(), self.gpu, q.source_at(local)).map_err(Fail::Clip)?);
+                        let wanted = Wanted { gpu: self.gpu, blurs: self.card, open: p.shutter(q, fps) };
+                        open.push(Feed::open(q, &p.media[q.media], self.infos[q.media].as_ref(), wanted, q.source_at(local)).map_err(Fail::Clip)?);
                         open.len() - 1
                     }
                 };
@@ -326,7 +331,8 @@ pub fn frame(project: &Project, t: f64) -> Result<RgbaImage, String> {
         let m = &p.media[q.media];
         let info = if m.still { None } else { Some(source::probe(Path::new(&m.path), m.secs as f32)?) };
         let local = (t - at).max(0.0);
-        let mut feed = Feed::open(q, m, info.as_ref(), gpu.as_ref(), q.source_at(local))?;
+        let wanted = Wanted { gpu: gpu.as_ref(), blurs: gpu.as_ref(), open: p.shutter(q, p.top_fps()) };
+        let mut feed = Feed::open(q, m, info.as_ref(), wanted, q.source_at(local))?;
         let pixels = feed.at(q.source_at(local))?;
         let clear = feed.clear();
         shown.push((feed, pixels, q, clear, q.level(local)));
@@ -362,17 +368,17 @@ struct Feed {
 enum Kind {
     /// Also as it is, when one can see through it.
     Still(Arc<Vec<u8>>, u32, u32, Option<Arc<RgbaImage>>),
-    Film { src: Box<Source>, now: Option<Frame>, next: Option<Frame> },
+    Film { src: Box<Film>, now: Option<Moment>, next: Option<Moment> },
 }
 
 impl Feed {
-    fn open(p: &Part, m: &Media, info: Option<&Info>, gpu: Option<&Gpu>, from: f64) -> Result<Self, String> {
+    fn open(p: &Part, m: &Media, info: Option<&Info>, wanted: Wanted, from: f64) -> Result<Self, String> {
         let path = Path::new(&m.path);
         let kind = if m.still {
             let (d, w, h, clear) = still(path, &p.look)?;
             Kind::Still(Arc::new(d), w, h, clear)
         } else {
-            let mut src = Source::open(path, info.ok_or("a clip is missing")?, gpu, from)?;
+            let mut src = Film::open(path, info.ok_or("a clip is missing")?, wanted, from)?;
             let next = src.next()?;
             Kind::Film { src: Box::new(src), now: None, next }
         };
@@ -388,7 +394,7 @@ impl Feed {
         match &mut self.kind {
             Kind::Still(d, w, h, _) => Ok(Some(Pixels::Memory(d.clone(), *w, *h))),
             Kind::Film { src, now, next } => {
-                while next.as_ref().is_some_and(|f| now.is_none() || f.pts_100ns as f64 / 1e7 <= secs + 0.002) {
+                while next.as_ref().is_some_and(|f| now.is_none() || f.secs <= secs + 0.002) {
                     // The one before goes back to the decoder first.
                     *now = None;
                     *now = next.take();

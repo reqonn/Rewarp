@@ -1,9 +1,10 @@
 //! The video editor's engine: the project (`model`), its sound (`mix`), its
 //! titles (`titles`), colours (`look`), the live preview (`preview`, fed by `player::Reel`) and the
-//! finished file (`render`, frame by frame in `canvas`). Preview and file use the same layout, sound and
+//! finished file (`render`, frame by frame in `canvas`, out of `film`). Preview and file use the same layout, sound and
 //! titles, so what you see is what you get. No UI code in here.
 
 mod canvas;
+mod film;
 pub mod hide;
 pub mod look;
 pub mod media;

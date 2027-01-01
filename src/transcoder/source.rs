@@ -157,6 +157,7 @@ pub struct Frame {
     sample: IMFSample,
 }
 
+#[derive(Clone)]
 pub enum Pixels {
     Texture(ID3D11Texture2D, u32, PictureIn),
     /// Tightly packed NV12 of the clip's size.

@@ -87,6 +87,10 @@ pub struct Part {
     pub turn: f32,
     #[serde(default)]
     pub look: Look,
+    /// Motion blur, from 0 to 1: the share of the time from one picture to the
+    /// next that a camera's shutter would be open.
+    #[serde(default)]
+    pub blur: f32,
     /// What of its picture shows: left, top, width and height as shares of it.
     /// `None`: all.
     #[serde(default, skip_serializing_if = "Option::is_none")]

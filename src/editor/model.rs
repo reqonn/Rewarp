@@ -258,7 +258,7 @@ impl Project {
     /// Whether both play the same way: pictures in order and sound. What is
     /// only drawn (titles, shape, zoom) does not count.
     pub fn same_playback(&self, o: &Self) -> bool {
-        let key = |p: &Part| (p.media, p.start, p.end, p.speed, (p.volume, p.fade_in, p.fade_out, p.sounds.clone()), p.look);
+        let key = |p: &Part| (p.media, p.start, p.end, p.speed, (p.volume, p.fade_in, p.fade_out, p.sounds.clone()), (p.look, p.blur));
         let above = |l: &Layer| (key(&l.part), l.part.id, l.at, l.lane);
         if !self.layers.iter().map(above).eq(o.layers.iter().map(above)) {
             return false;

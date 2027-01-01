@@ -1,0 +1,113 @@
+//! A wall that moves past the camera, with and without motion blur. These end
+//! early on machines without a real graphics card.
+
+use std::sync::atomic::{AtomicBool, AtomicU32};
+
+use super::super::model::{Media, Project};
+use super::super::render;
+use super::*;
+use crate::test_card::{film, wall};
+use crate::test_dir::TestDir;
+use crate::transcoder::source::probe;
+use crate::video_out::MediaFoundation;
+
+const SIZE: (u32, u32) = (320, 192);
+const FRAMES: u32 = 24;
+
+fn clip(dir: &TestDir) -> Option<(std::path::PathBuf, Info)> {
+    let path = dir.join("a.mp4");
+    film(&path, SIZE, FRAMES, |n, x, y| (wall((x + n * 12) as i32, y as i32) * 255.0) as u8)?;
+    let info = probe(&path, 0.8).unwrap();
+    Some((path, info))
+}
+
+/// Every moment from `start` on, with the brightness of its picture.
+fn all(path: &Path, info: &Info, wanted: Wanted, start: f64) -> Vec<(f64, Vec<u8>)> {
+    let mut film = Film::open(path, info, wanted, start).unwrap();
+    let mut out = Vec::new();
+    while let Some(moment) = film.next().unwrap() {
+        let Pixels::Memory(data, w, h) = film.pixels(&moment).unwrap() else { panic!("not in memory") };
+        assert_eq!((w, h), SIZE);
+        out.push((moment.secs, data[..(w * h) as usize].to_vec()));
+    }
+    out
+}
+
+/// How different pixels beside and below each other are on average.
+fn contrast(light: &[u8]) -> (f32, f32) {
+    let (w, h) = (SIZE.0 as usize, SIZE.1 as usize);
+    let places = || (16..h - 16).flat_map(|y| (32..w - 32).map(move |x| y * w + x));
+    let mean = |step: usize| places().map(|i| f32::from(light[i].abs_diff(light[i + step]))).sum::<f32>() / places().count() as f32;
+    (mean(1), mean(w))
+}
+
+#[test]
+fn blurred_pictures_come_at_the_same_moments() {
+    let _mf = MediaFoundation::start().unwrap();
+    let Ok(gpu) = Gpu::new() else { return };
+    let dir = TestDir::new("film-blur");
+    let Some((path, info)) = clip(&dir) else { return };
+    let sharp = Wanted { gpu: None, blurs: Some(&gpu), open: 0.0 };
+    let blurred = Wanted { open: 1.0 / 30.0, ..sharp };
+    let (a, b) = (all(&path, &info, sharp, 0.0), all(&path, &info, blurred, 0.0));
+    let times = |v: &[(f64, Vec<u8>)]| v.iter().map(|m| m.0).collect::<Vec<_>>();
+    assert_eq!((a.len(), times(&a)), (FRAMES as usize, times(&b)));
+    for (n, (a, b)) in a.iter().zip(&b).enumerate() {
+        let (before, now) = (contrast(&a.1), contrast(&b.1));
+        assert!(now.0 < before.0 * 0.6, "picture {n} is not blurred along its way: {before:?} {now:?}");
+        assert!(now.1 > before.1 * 0.3, "picture {n} is blurred across its way: {before:?} {now:?}");
+    }
+    // Begun in the middle it is the same picture.
+    let late = all(&path, &info, blurred, a[12].0);
+    let at = late.iter().position(|m| m.0 == a[12].0).unwrap();
+    for n in [0, 3] {
+        let most = late[at + n].1.iter().zip(&b[12 + n].1).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(most <= Some(2), "{n} later: {most:?}");
+    }
+}
+
+#[test]
+fn a_saved_edit_is_blurred_where_it_should_be() {
+    let _mf = MediaFoundation::start().unwrap();
+    if Gpu::new().is_err() {
+        return;
+    }
+    let dir = TestDir::new("saved-blur");
+    let Some((path, _)) = clip(&dir) else { return };
+    let of = Media { secs: f64::from(FRAMES) / 30.0, still: false, fps: 30, ..Media::picture(path.to_string_lossy().into_owned(), "a".into(), SIZE.0, SIZE.1) };
+    let mut project = Project::new(of);
+    let second = project.split(0.4).unwrap();
+    project.any_mut(second).unwrap().blur = 1.0;
+    let out = dir.join("out.mp4");
+    render::render(&project, &out, render::Options { quality: 12, ..Default::default() }, &AtomicU32::new(0), &AtomicBool::new(false)).unwrap();
+    let info = probe(&out, 0.8).unwrap();
+    let made = all(&out, &info, Wanted { gpu: None, blurs: None, open: 0.0 }, 0.0);
+    assert_eq!(made.len(), FRAMES as usize);
+    let along: Vec<f32> = made.iter().map(|m| contrast(&m.1).0).collect();
+    let (sharp, blurred) = along.split_at(12);
+    let least = sharp.iter().copied().fold(f32::MAX, f32::min);
+    assert!(blurred.iter().all(|v| *v < least * 0.7), "{along:?}");
+}
+
+/// Saves some seconds of a clip of your own and tells how long that takes:
+/// `REWARP_TEST_CLIP=<mp4> REWARP_TEST_BLUR=0.5 REWARP_DUMP_DIR=<dir>
+/// cargo test --release --lib save_bench -- --ignored --nocapture`, from the
+/// second `REWARP_DUMP_FROM` on
+#[test]
+#[ignore = "needs a clip of your own"]
+fn save_bench() {
+    let set = |name: &str| std::env::var(name).ok();
+    let number = |name: &str, or: f64| set(name).and_then(|v| v.parse().ok()).unwrap_or(or);
+    let (Some(path), Some(dir)) = (set("REWARP_TEST_CLIP"), set("REWARP_DUMP_DIR")) else { return };
+    let of = crate::remuxer::probe_mp4_metadata(Path::new(&path)).expect("clip");
+    let (from, secs) = (number("REWARP_DUMP_FROM", 0.0), number("REWARP_TEST_SECS", 4.0));
+    let media = Media { secs: f64::from(of.duration_secs), still: false, fps: of.fps, ..Media::picture(path, "clip".into(), of.width, of.height) };
+    let mut project = Project::of_stretches(vec![(media, vec![(from, from + secs)])]).unwrap();
+    for (name, blur) in [("sharp", 0.0), ("blurred", number("REWARP_TEST_BLUR", 0.5))] {
+        project.parts[0].blur = blur as f32;
+        let out = Path::new(&dir).join(format!("{name}.mp4"));
+        let began = std::time::Instant::now();
+        let bytes = render::render(&project, &out, render::Options::default(), &AtomicU32::new(0), &AtomicBool::new(false)).unwrap();
+        println!("{name}: {secs} s at {}x{} {} fps in {:.1} s, {:.1} MB", of.width, of.height, of.fps, began.elapsed().as_secs_f64(), bytes as f64 / 1_048_576.0);
+    }
+}

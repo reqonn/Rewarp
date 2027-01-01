@@ -38,6 +38,8 @@ struct Wish {
     last: Option<(f32, Instant)>,
     /// New picture size in pixels.
     size: Option<(u32, u32)>,
+    /// How long the shutter is open from now on.
+    open: Option<f64>,
     /// Free the kept frames.
     forget: bool,
 }
@@ -97,6 +99,12 @@ impl Scrubber {
     /// The pictures are shown at another size from now on.
     pub fn resize(&self, size: (u32, u32)) {
         self.tell(|w| w.size = Some(size));
+    }
+
+    /// Motion blur as if a camera had its shutter open for `secs` seconds of
+    /// the clip; 0 is none.
+    pub(crate) fn set_shutter(&self, secs: f64) {
+        self.tell(|w| w.open = Some(secs));
     }
 
     /// Frees the kept frames; the next wish starts afresh.
@@ -226,6 +234,8 @@ struct Worker<'a> {
     /// Last frame read, while reading on from it makes sense.
     pos: Option<f32>,
     goal: Option<Goal>,
+    /// As in [`Scrubber::set_shutter`].
+    open: f64,
     /// Newest wish, and the time of the last picture handed out.
     at: f32,
     shown: f32,
@@ -246,6 +256,7 @@ impl<'a> Worker<'a> {
             cache: Cache::default(),
             pos: None,
             goal: None,
+            open: 0.0,
             at: 0.0,
             shown: f32::INFINITY,
             stride: 1.0,
@@ -263,6 +274,18 @@ impl<'a> Worker<'a> {
         self.cache = Cache { max: (KEEP_BYTES / (pixels * 4)).clamp(6, 240), each: pixels * 4, ..Cache::default() };
         self.pos = None;
         self.goal = None;
+    }
+
+    fn set_shutter(&mut self, open: f64) {
+        self.open = open;
+        self.r.set_shutter(open);
+        self.cache.clear();
+        self.goal = None;
+        // While the amount is being chosen the picture is the same one.
+        match self.r.again(self.shown, &self.pool) {
+            Some(img) => drop(self.cache.put(self.shown, img, self.at)),
+            None => self.pos = None,
+        }
     }
 
     /// How far before the wanted time a kept frame may start.
@@ -302,7 +325,7 @@ impl<'a> Worker<'a> {
     fn take_wish(&mut self) -> bool {
         let s = self.s;
         let Ok(mut w) = s.wish.lock() else { return false };
-        while self.goal.is_none() && w.at.is_none() && w.size.is_none() && !w.forget && !s.stop.load(Ordering::Acquire) {
+        while self.goal.is_none() && w.at.is_none() && w.size.is_none() && w.open.is_none() && !w.forget && !s.stop.load(Ordering::Acquire) {
             let Ok(g) = s.wake.wait(w) else { return false };
             w = g;
         }
@@ -311,7 +334,8 @@ impl<'a> Worker<'a> {
             self.cache.clear();
             self.goal = None;
         }
-        if size.is_some() && w.at.is_none() {
+        let open = w.open.take().filter(|open| *open != self.open);
+        if (size.is_some() || open.is_some()) && w.at.is_none() {
             w.at = Some((self.at, 0.0));
         }
         let Some((t, speed)) = w.at else {
@@ -319,6 +343,9 @@ impl<'a> Worker<'a> {
         };
         if let Some(size) = size {
             self.set_size(size);
+        }
+        if let Some(open) = open {
+            self.set_shutter(open);
         }
         // Up to 90 pictures a second: skip frames nobody could see.
         self.stride = (speed.abs() * 0.011 / self.frame).round().clamp(1.0, 6.0);

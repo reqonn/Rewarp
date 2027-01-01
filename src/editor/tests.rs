@@ -800,3 +800,28 @@ fn frames_of_a_clip() {
         picture.save(std::path::Path::new(&folder).join(format!("frame_{at}.png"))).unwrap();
     }
 }
+
+#[test]
+fn the_shutter_is_open_for_a_share_of_every_picture() {
+    let mut p = project();
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    assert_eq!(p.shutter(&p.parts[0], 60), 0.0, "off at first");
+    p.parts[0].blur = 0.5;
+    assert!(near(p.shutter(&p.parts[0], 60), 0.5 / 60.0));
+    // Sped up, more of the file goes by from one picture to the next.
+    p.parts[0].speed = 4.0;
+    assert!(near(p.shutter(&p.parts[0], 60), 2.0 / 60.0));
+    // Slowed down it still reaches to the next picture there is.
+    p.parts[0].speed = 0.25;
+    assert!(near(p.shutter(&p.parts[0], 60), 0.5 / 60.0));
+    assert!(near(p.shutter(&p.parts[0], 30), 0.5 / 60.0), "a fourth of two pictures is less than one");
+    // A change of it is heard of by the preview.
+    let mut other = p.clone();
+    other.parts[0].blur = 0.25;
+    assert!(p.same_playback(&p.clone()) && !p.same_playback(&other));
+    // Drafts of older versions have none.
+    let mut old = serde_json::to_value(&p).unwrap();
+    old["parts"][0].as_object_mut().unwrap().remove("blur").unwrap();
+    let old: Project = serde_json::from_value(old).unwrap();
+    assert_eq!(old.parts[0].blur, 0.0);
+}

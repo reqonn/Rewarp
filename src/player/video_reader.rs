@@ -10,12 +10,15 @@ use egui::ColorImage;
 use windows::core::GUID;
 use windows::Win32::Media::MediaFoundation::*;
 
-use super::blitter::{Blit, Blitter};
+use super::blitter::Blitter;
 use super::frame_pool::FrameBufferPool;
 use super::pixels::{bgra_image, Crop, Nv12};
+use super::processor::Blit;
 use super::room::Place;
 use crate::mf::{open_reader, seek, unpack, visible, MediaFoundation};
 use crate::turn::Turn;
+
+mod blurred;
 
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 const ALL: u32 = MF_SOURCE_READER_ALL_STREAMS.0 as u32;
@@ -48,6 +51,7 @@ pub(super) struct VideoReader {
     target: Option<(u32, u32)>,
     /// Pictures in a row that the graphics card could not convert.
     refused: u8,
+    shutter: blurred::Shutter,
     /// Counts it for as long as it holds graphics memory.
     _place: Option<Place>,
     /// Last, so it goes after the reader.
@@ -120,7 +124,7 @@ impl VideoReader {
     fn with(mf: MediaFoundation, reader: IMFSourceReader, blitter: Option<Blitter>) -> Result<Self, String> {
         let format = read_format(&reader).ok_or("the clip has no readable picture format")?;
         let place = blitter.is_some().then(Place::take);
-        Ok(Self { reader, blitter, format, target: None, refused: 0, _place: place, _mf: mf })
+        Ok(Self { reader, blitter, format, target: None, refused: 0, shutter: Default::default(), _place: place, _mf: mf })
     }
 
     /// The size of the picture, the right way up.
@@ -149,8 +153,9 @@ impl VideoReader {
     /// Goes to the key frame before `secs`.
     pub(super) fn seek(&mut self, secs: f32) {
         if let Some(blitter) = &mut self.blitter {
-            blitter.forget_waiting();
+            blitter.forget();
         }
+        self.shutter.forget();
         let _ = seek(&self.reader, (f64::from(secs.max(0.0)) * 1e7) as i64);
     }
 
@@ -177,22 +182,32 @@ impl VideoReader {
     /// to get.
     fn picture(&mut self, frame: &IMFSample, pool: &FrameBufferPool, exact: bool) -> Option<ColorImage> {
         let stored = self.as_stored(frame, pool, exact)?;
+        Some(self.upright(stored, pool))
+    }
+
+    fn upright(&self, stored: ColorImage, pool: &FrameBufferPool) -> ColorImage {
         let turn = self.format.turn;
         if turn.is_none() {
-            return Some(stored);
+            return stored;
         }
         let [w, h] = stored.size;
         let mut pixels = pool.take(w * h);
         turn.pixels(&stored.pixels, w, &mut pixels);
         pool.recycle_image(stored);
-        Some(ColorImage { size: turn.size((w, h)).into(), pixels })
+        ColorImage { size: turn.size((w, h)).into(), pixels }
+    }
+
+    /// How the graphics card has to convert the pictures.
+    fn blit(&self) -> Blit {
+        let Format { see, turn, fps, bt601, full_range, .. } = self.format;
+        let (out_w, out_h) = turn.size(self.effective_out_dims());
+        Blit { see, out_w, out_h, fps, bt601, full_range }
     }
 
     fn as_stored(&mut self, frame: &IMFSample, pool: &FrameBufferPool, exact: bool) -> Option<ColorImage> {
-        let Format { see, turn, stride, fps, bt601, full_range, nv12 } = self.format;
-        let (out_w, out_h) = turn.size(self.effective_out_dims());
+        let Format { see, stride, full_range, nv12, .. } = self.format;
+        let blit = self.blit();
         if let Some(blitter) = &mut self.blitter {
-            let blit = Blit { see, out_w, out_h, fps, bt601, full_range };
             if let Some(done) = blitter.picture(frame, &blit, pool, exact) {
                 self.refused = 0;
                 return Some(done);
@@ -213,7 +228,7 @@ impl VideoReader {
             let data = if data.is_null() { &[][..] } else { std::slice::from_raw_parts(data, len as usize) };
             let image = if nv12 {
                 let picture = Nv12::new(data, see, stride, full_range);
-                picture.map(|p| if out_w < see.w { p.half(see, pool) } else { p.full(see, pool) })
+                picture.map(|p| if blit.out_w < see.w { p.half(see, pool) } else { p.full(see, pool) })
             } else {
                 bgra_image(data, see.w, see.h, stride, pool)
             };
@@ -262,6 +277,9 @@ impl VideoReader {
     /// decoded but not converted, which is cheap. Unlike the paced reader it
     /// always returns that frame's own picture. `None` at the end or on errors.
     pub(super) fn next_frame_at(&mut self, min_pts: f32, pool: &FrameBufferPool, stop: &AtomicBool) -> Option<(f32, ColorImage)> {
+        if self.shutter.opens() || self.shutter.holds(min_pts) {
+            return self.next_blurred_at(min_pts, pool, stop);
+        }
         let mut empty = 0;
         while empty < MOST_EMPTY && !stop.load(Ordering::Acquire) {
             match self.read() {
