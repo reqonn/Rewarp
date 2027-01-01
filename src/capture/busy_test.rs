@@ -92,7 +92,7 @@ fn a_screenshot_costs_no_pictures() {
                 asked.push(s.spawn(move || rx.recv().ok().and_then(|read| read()).map(|_| ms(at.elapsed()))));
             }
             let (start, before) = (Instant::now(), pipe.grid.slot);
-            let next = pipe.stage.take_in(&picture).flatten().or_else(|| pipe.stage.repeat());
+            let next = pipe.stage.take_in(&picture, None).flatten().or_else(|| pipe.stage.repeat());
             let taken = start.elapsed();
             if let Some(next) = next {
                 pipe.encode(next);
@@ -148,7 +148,7 @@ fn a_game_that_takes_all_of_the_card_costs_no_pictures() {
             let (mut late, mut worst, mut used) = (0, 0, Vec::new());
             for n in 0..SECS * pipe.fps {
                 let before = pipe.grid.slot;
-                if let Some(next) = pipe.stage.take_in(&picture).flatten().or_else(|| pipe.stage.repeat()) {
+                if let Some(next) = pipe.stage.take_in(&picture, None).flatten().or_else(|| pipe.stage.repeat()) {
                     pipe.encode(next);
                 }
                 pipe.encoding.finished();

@@ -7,6 +7,7 @@
 mod asked;
 mod encoder;
 mod hardware;
+mod inside;
 mod laps;
 mod losses;
 mod packets;
@@ -332,7 +333,7 @@ impl GpuCapturePipeline {
         let stage = &mut self.stage;
         let seen_before = stage.seen_any;
         // SAFETY: `sources` and `stage` were made for the same device.
-        let new = unsafe { self.sources.next(seen_before, |tex| stage.take_in(tex)) };
+        let new = unsafe { self.sources.next(seen_before, |tex, part| stage.take_in(tex, part)) };
         lap("giving the picture back");
         // Before the first picture the size may have been a guess.
         let first = (!seen_before && stage.seen_any && stage.area.is_none()).then_some(stage.scaling.from);
@@ -742,11 +743,31 @@ mod tests {
         stage.area = Some([300, 200, 500, 300]);
         assert!(stage.open_pool());
         let picture = |size| surface::black_picture(&device, &context, size).unwrap();
-        let tex = stage.cut_out(&picture((1280, 720)), &desc_of(&picture((1280, 720)))).unwrap();
+        let tex = stage.cut_out(&picture((1280, 720)), &desc_of(&picture((1280, 720))), None).unwrap();
         assert_eq!((desc_of(&tex).Width, desc_of(&tex).Height), (200, 100));
-        assert!(stage.take_in(&picture((1280, 720))).unwrap().is_some());
+        assert!(stage.take_in(&picture((1280, 720)), None).unwrap().is_some());
         assert_eq!(stage.resized, None);
-        assert!(stage.take_in(&picture((400, 300))).is_none(), "the area is not there");
+        assert!(stage.take_in(&picture((400, 300)), None).is_none(), "the area is not there");
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn only_the_inside_of_a_window_is_used() {
+        let (device, context) = gpu::create_device(None).unwrap();
+        let scaling = Scaling { from: (1280, 720), to: (1280, 720), shown: (1280, 720), fps: 60, nv12: true, full_range: false };
+        let mut stage = Stage::new(device.clone(), context.clone(), scaling, 0.0);
+        assert!(stage.open_pool());
+        let picture = |size| surface::black_picture(&device, &context, size).unwrap();
+        for _ in 0..2 {
+            assert!(stage.take_in(&picture((1282, 752)), Some([1, 31, 1281, 751])).unwrap().is_some());
+            assert_eq!(stage.resized, None);
+        }
+        // It was maximised, and then got the whole screen.
+        assert!(stage.take_in(&picture((1920, 1032)), Some([0, 23, 1920, 1031])).unwrap().is_some());
+        assert_eq!(stage.resized.take(), Some((1920, 1008)));
+        assert!(stage.take_in(&picture((1920, 1080)), None).unwrap().is_some());
+        assert_eq!(stage.resized.take(), Some((1920, 1080)));
+        assert!(stage.take_in(&picture((1282, 752)), Some([0, 23, 1920, 1031])).is_none(), "the picture is smaller");
     }
 
     #[test]
@@ -782,17 +803,17 @@ mod tests {
 
         // Too small is ignored; an odd new size rebuilds the pool.
         let picture = |size| surface::black_picture(&device, &context, size).unwrap();
-        assert!(stage.take_in(&picture((300, 200))).is_none());
+        assert!(stage.take_in(&picture((300, 200)), None).is_none());
         let source = picture((1001, 701));
-        let mut held = vec![stage.take_in(&source).unwrap().unwrap()];
+        let mut held = vec![stage.take_in(&source, None).unwrap().unwrap()];
         assert_eq!(stage.resized.take(), Some((1001, 701)));
         assert!(stage.seen_any);
 
         // Fill the pool: the next picture is kept, and nothing is sent.
         while held.len() < count {
-            held.push(stage.take_in(&source).unwrap().unwrap());
+            held.push(stage.take_in(&source, None).unwrap().unwrap());
         }
-        assert!(stage.take_in(&source).unwrap().is_none());
+        assert!(stage.take_in(&source, None).unwrap().is_none());
         assert!(stage.spare.as_ref().unwrap().waiting);
         assert!(stage.repeat().is_none(), "the encoder still has them all");
         stage.slots.give_back(held[0].slot.unwrap());

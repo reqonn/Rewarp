@@ -6,6 +6,7 @@
 
 use super::asked::Asked;
 use super::hardware::other_card_showing;
+use super::inside::Part;
 use super::surface::{is_hdr_by, BlackCheck, TURNED};
 use super::*;
 use crate::game_detector::monitor_for_hwnd;
@@ -180,15 +181,16 @@ impl Sources {
     }
 
     /// Hands the next picture to `use_it`; `None` if there is nothing new. To be
-    /// called once for each picture that is wanted. `use_it` returns `None` for
-    /// a picture it cannot use; it may then be called again with a better one.
-    /// `seen_any`: there was a picture before.
+    /// called once for each picture that is wanted. `use_it` also gets the part to
+    /// record if that is not all. It returns `None` for a picture it cannot use;
+    /// it may then be called again with a better one. `seen_any`: there was a
+    /// picture before.
     ///
     /// Safety: the device must still be the one given to `open`.
     pub(super) unsafe fn next<T>(
         &mut self,
         seen_any: bool,
-        mut use_it: impl FnMut(&ID3D11Texture2D) -> Option<T>,
+        mut use_it: impl FnMut(&ID3D11Texture2D, Option<Part>) -> Option<T>,
     ) -> Option<T> {
         let now = qpc_now_100ns();
         let in_front = is_in_front(self.window, GetForegroundWindow().0 as isize);
@@ -213,12 +215,12 @@ impl Sources {
                 let look = full && now >= self.next_black_check;
                 let (black, device) = (&mut self.black, &self.device);
                 let next_look = &mut self.next_black_check;
-                let frame = capture.next(|tex| {
+                let frame = capture.next(|tex, part| {
                     if look {
                         *next_look = now + BLACK_CHECK_EVERY;
                         black.start(device, tex);
                     }
-                    use_it(tex)
+                    use_it(tex, part)
                 });
                 if frame.is_some() {
                     self.health.picture(now);
@@ -230,7 +232,7 @@ impl Sources {
             Active::Copy { .. } if hidden => None,
             Active::Copy { copy, .. } => {
                 let wait = if seen_any { 0 } else { FIRST_PICTURE_WAIT_MS };
-                copy.latest(wait, use_it)
+                copy.latest(wait, |tex| use_it(tex, None))
             }
         }
     }

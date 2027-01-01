@@ -1,6 +1,7 @@
 //! What happens to a picture between the source and the encoder: cutting,
 //! scaling, sharpening, and handing copies to whoever wants to look at it.
 
+use super::inside::Part;
 use super::*;
 
 /// A picture for the encoder. `slot` goes back when it has been read.
@@ -95,15 +96,16 @@ impl Stage {
         }
     }
 
-    /// Takes a new picture from the source. The outer `None` means it was not
-    /// usable at all; the inner one that it could not be put into the pool.
-    pub(super) fn take_in(&mut self, tex: &ID3D11Texture2D) -> Option<Option<Picture>> {
+    /// Takes a new picture from the source, or the part of it that counts. The
+    /// outer `None` means it was not usable at all; the inner one that it could
+    /// not be put into the pool.
+    pub(super) fn take_in(&mut self, tex: &ID3D11Texture2D, part: Option<Part>) -> Option<Option<Picture>> {
         lap("the next picture");
         let whole = desc_of(tex);
         if !usable((whole.Width, whole.Height)) {
             return None;
         }
-        let tex = &self.cut_out(tex, &whole)?;
+        let tex = &self.cut_out(tex, &whole, part)?;
         let desc = desc_of(tex);
         let size = (desc.Width, desc.Height);
         self.seen_any = true;
@@ -131,8 +133,8 @@ impl Stage {
 
     /// The part that is wanted. `None` when the picture does not have it, as
     /// after the screen got another resolution.
-    pub(super) fn cut_out(&mut self, tex: &ID3D11Texture2D, desc: &D3D11_TEXTURE2D_DESC) -> Option<ID3D11Texture2D> {
-        let Some(area) = self.area else { return Some(tex.clone()) };
+    pub(super) fn cut_out(&mut self, tex: &ID3D11Texture2D, desc: &D3D11_TEXTURE2D_DESC, part: Option<Part>) -> Option<ID3D11Texture2D> {
+        let Some(area) = self.area.or(part) else { return Some(tex.clone()) };
         let [left, top, right, bottom] = area;
         if right > desc.Width || bottom > desc.Height || right <= left || bottom <= top {
             return None;
@@ -141,7 +143,8 @@ impl Stage {
         if size == (desc.Width, desc.Height) {
             return Some(tex.clone());
         }
-        if self.part.as_ref().is_none_or(|part| desc_of(part).Format != desc.Format) {
+        let suits = |part: D3D11_TEXTURE2D_DESC| (part.Width, part.Height) == size && part.Format == desc.Format;
+        if !self.part.as_ref().is_some_and(|part| suits(desc_of(part))) {
             self.part = surface::new_texture(&self.device, &surface::picture_desc(size, desc.Format)).ok();
         }
         let part = self.part.clone()?;

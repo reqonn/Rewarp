@@ -312,13 +312,13 @@ fn ways() {
             drop(dup);
             match WgcCapture::of_window(&device, window.0 as isize, false, 60) {
                 Some(mut c) => watch("window capture", |s| {
-                    c.next(|t| s.look(&device, &context, t));
+                    c.next(|t, _| s.look(&device, &context, t));
                 }),
                 None => println!("  window capture refused"),
             }
             match WgcCapture::of_monitor(&device, monitor, false, 60) {
                 Some(mut c) => watch("screen capture", |s| {
-                    c.next(|t| s.look(&device, &context, t));
+                    c.next(|t, _| s.look(&device, &context, t));
                 }),
                 None => println!("  screen capture refused"),
             }
@@ -347,7 +347,7 @@ fn every_kind_of_full_screen_is_recorded() {
             let (start, mut way, mut blacks, mut slowest) = (Instant::now(), "", Vec::new(), 0);
             let mut tick = |seen: &mut Seen| {
                 let (before, call) = (seen.black, Instant::now());
-                let got = sources.next(true, |t| Some(seen.look(&device, &context, t)));
+                let got = sources.next(true, |t, _| Some(seen.look(&device, &context, t)));
                 slowest = slowest.max(call.elapsed().as_millis());
                 if way != sources.name() {
                     way = sources.name();
@@ -396,7 +396,7 @@ fn leaving_full_screen_shows_no_desktop() {
         let (mut other, mut late) = (0, 0);
         while start.elapsed() < Duration::from_millis(6800) {
             let mut seen = Seen::default();
-            sources.next(true, |t| Some(seen.look(&device, &context, t)));
+            sources.next(true, |t, _| Some(seen.look(&device, &context, t)));
             for c in seen.colours {
                 // BGRA: the game's green and blue never change.
                 let is_game = c[0].abs_diff(51) < 4 && c[1].abs_diff(76) < 4;

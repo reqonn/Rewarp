@@ -1,5 +1,6 @@
 //! Pictures of one window or one screen, from Windows Graphics Capture.
 
+use super::inside::{Cutter, Inside, Part};
 use super::turns::Turns;
 use super::*;
 use crate::game_detector::is_window_alive;
@@ -31,6 +32,8 @@ pub(super) struct WgcCapture {
     size: SizeInt32,
     places: i32,
     turns: Turns<Frame>,
+    /// `None` for a whole screen.
+    cutter: Option<Cutter>,
     /// Whether Windows still draws its yellow border.
     bordered: bool,
 }
@@ -48,7 +51,9 @@ impl WgcCapture {
         }
         // SAFETY: a window that closed meanwhile gives an error, nothing worse.
         let item = maker().and_then(|maker| unsafe { maker.CreateForWindow(HWND(hwnd as *mut _)) });
-        told(item.and_then(|item| Self::start(device, &item, cursor, rate)))
+        let mut capture = told(item.and_then(|item| Self::start(device, &item, cursor, rate)))?;
+        capture.cutter = Some(Cutter::new(hwnd));
+        Some(capture)
     }
 
     /// `None` as monitor means the primary one.
@@ -82,7 +87,7 @@ impl WgcCapture {
             }
         };
         // From here on dropping `capture` closes both.
-        let mut capture = Self { session, frames, device, size, places, turns, bordered: true };
+        let mut capture = Self { session, frames, device, size, places, turns, cutter: None, bordered: true };
         // Older Windows builds lack some of these; recording works anyway.
         capture.hide_border();
         let _ = capture.session.SetIsCursorCaptureEnabled(cursor);
@@ -99,19 +104,27 @@ impl WgcCapture {
         }
     }
 
+    /// The size of what is recorded of it.
     pub(super) fn size(&self) -> (u32, u32) {
-        (self.size.Width.max(0) as u32, self.size.Height.max(0) as u32)
+        let whole = in_pixels(self.size);
+        self.cutter.as_ref().map_or(whole, |cutter| cutter.size_in(whole))
     }
 
-    /// Hands the picture whose turn it is to `use_it`; `None` if there is
-    /// nothing new. To be called once for each picture that is wanted. The
-    /// picture is only valid inside `use_it`.
-    pub(super) fn next<T>(&mut self, use_it: impl FnOnce(&ID3D11Texture2D) -> T) -> Option<T> {
+    /// Hands the picture whose turn it is to `use_it`, with the part of it to
+    /// record if that is not all; `None` if there is nothing new. To be called
+    /// once for each picture that is wanted. The picture is only valid inside
+    /// `use_it`.
+    pub(super) fn next<T>(&mut self, use_it: impl FnOnce(&ID3D11Texture2D, Option<Part>) -> T) -> Option<T> {
         self.hide_border();
         let new = self.new_frames();
         let frame = self.turns.next(new)?;
         let size = frame.0.ContentSize().unwrap_or(self.size);
-        let result = frame.texture().ok().map(|tex| use_it(&tex));
+        let inside = self.cutter.as_mut().map_or(Inside::All, |cutter| cutter.cut(in_pixels(size)));
+        let result = match inside {
+            Inside::All => frame.texture().ok().map(|tex| use_it(&tex, None)),
+            Inside::Part(part) => frame.texture().ok().map(|tex| use_it(&tex, Some(part))),
+            Inside::NotNow => None,
+        };
         // Back to Windows before the pool changes.
         drop(frame);
         self.fit_pool(size);
@@ -145,6 +158,10 @@ impl WgcCapture {
             (self.size, self.places) = (size, places);
         }
     }
+}
+
+fn in_pixels(size: SizeInt32) -> (u32, u32) {
+    (size.Width.max(0) as u32, size.Height.max(0) as u32)
 }
 
 impl Drop for WgcCapture {
@@ -211,7 +228,7 @@ mod tests {
             for second in 0..8 {
                 let (mut got, before) = (0, capture.places);
                 for _ in 0..rate {
-                    got += u32::from(capture.next(|_| ()).is_some());
+                    got += u32::from(capture.next(|_, _| ()).is_some());
                     pace.wait();
                 }
                 println!("{rate} a second, second {second}: {got} pictures, room for {before}, then {}", capture.places);
