@@ -8,6 +8,7 @@ use windows::Win32::Media::MediaFoundation::*;
 
 use super::source::{open_reader, seek};
 use crate::audio::limiter::{to_i16, Limiter, AHEAD};
+use crate::mf::sound_begins;
 
 const RATE: i64 = 48_000;
 
@@ -165,11 +166,8 @@ impl Track {
     /// Adds decoded sound at its own time: cut where it begins too early,
     /// silence where there is a gap.
     fn place(&mut self, pcm: &[u8], ts: i64) {
-        let at = (ts * RATE + 5_000_000).div_euclid(10_000_000) - self.start;
+        let at = sound_begins(ts, (self.end > 0).then_some(self.start + self.end)) - self.start;
         let count = (pcm.len() / 4) as i64;
-        // Rounded times wander by a sample or two; that is no gap.
-        let gap = at - self.end;
-        let at = if gap.abs() < 48 && self.end > 0 { self.end } else { at };
         let skip = (self.end - at).clamp(0, count);
         if at > self.end {
             let silence = (at - self.end).min(RATE * 600) as usize * 2;

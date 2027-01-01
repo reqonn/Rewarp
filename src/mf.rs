@@ -132,6 +132,17 @@ pub fn seek(reader: &IMFSourceReader, at: i64) -> windows::core::Result<()> {
     unsafe { reader.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(at)) }
 }
 
+/// Sound that is off by less than this, in samples, just follows on: 30 ms. Nobody
+/// notices that, but everybody hears the clicks of sound that is torn or cut.
+const UNEVEN: i64 = 1_440;
+
+/// The sample at 48 kHz that a piece of decoded sound begins with. `at`: its own
+/// time, in 100 ns units. `end`: where the sound before it ends, if there is any.
+pub fn sound_begins(at: i64, end: Option<i64>) -> i64 {
+    let begins = at.saturating_mul(48).saturating_add(5_000).div_euclid(10_000);
+    end.filter(|end| (begins - end).abs() < UNEVEN).unwrap_or(begins)
+}
+
 /// Two numbers kept in one, as Media Foundation does with sizes and rates.
 pub fn unpack(v: u64) -> (u32, u32) {
     ((v >> 32) as u32, v as u32)
@@ -176,4 +187,23 @@ pub unsafe fn sound_type(kind: &GUID, bytes_per_sec: u32) -> windows::core::Resu
         t.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
     }
     Ok(t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sound_follows_on_unless_there_is_a_pause() {
+        let time = |samples: i64| samples * 10_000 / 48;
+        // The first one begins where it says, also before the clip.
+        assert_eq!([-1_024, 0, 300].map(|at| sound_begins(time(at), None)), [-1_024, 0, 300]);
+        // Times that are rounded or a little uneven do not tear it.
+        for off in [-900, -1, 0, 1, 900] {
+            assert_eq!(sound_begins(time(48_000 + off), Some(48_000)), 48_000, "{off} samples off");
+        }
+        // A pause, and something that was there already.
+        assert_eq!([72_000, 40_000].map(|at| sound_begins(time(at), Some(48_000))), [72_000, 40_000]);
+        assert!(sound_begins(i64::MAX, Some(0)) > 0 && sound_begins(i64::MIN, Some(0)) < 0);
+    }
 }
