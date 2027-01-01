@@ -137,7 +137,7 @@ pub(super) fn make(project: &Project, out: &Path, o: Options, progress: &AtomicU
                     let (why, go_on) = match fail {
                         // Another encoder does not help with a clip that cannot
                         // be read; reading it without the GPU might.
-                        Fail::Clip(e) => (e.into(), device.is_some()),
+                        Fail::Clip(why) => (why, device.is_some()),
                         Fail::Sound(why) => (why, false),
                         Fail::Encoder(e) => (e.into(), true),
                     };
@@ -158,7 +158,7 @@ pub(super) fn make(project: &Project, out: &Path, o: Options, progress: &AtomicU
 
 /// Why a try failed: reading a clip or its sound, or making the new file.
 enum Fail {
-    Clip(String),
+    Clip(Why),
     Sound(Why),
     Encoder(String),
 }
@@ -166,6 +166,12 @@ enum Fail {
 impl From<String> for Fail {
     fn from(e: String) -> Self {
         Self::Encoder(e)
+    }
+}
+
+impl Fail {
+    fn clip(e: String) -> Self {
+        Self::Clip(e.into())
     }
 }
 
@@ -220,9 +226,9 @@ impl Job<'_> {
         }
         for (i, at) in p.starts().enumerate() {
             let part = &p.parts[i];
-            let info = self.infos[part.media].as_ref().ok_or_else(|| Fail::Clip("a clip is missing".to_owned()))?;
+            let info = self.infos[part.media].as_ref().ok_or_else(|| Fail::clip("a clip is missing".to_owned()))?;
             let speed = f64::from(part.speed);
-            let mut src = Source::open(Path::new(&p.media[part.media].path), info, self.gpu, part.start).map_err(Fail::Clip)?;
+            let mut src = Source::open(Path::new(&p.media[part.media].path), info, self.gpu, part.start).map_err(Fail::clip)?;
             let placed = p.place(part, size.0 as f32 / size.1 as f32);
             // How often this part really changes picture on the timeline.
             let seen = (f64::from(info.fps) * speed).round().clamp(1.0, 2000.0) as u32;
@@ -233,7 +239,7 @@ impl Job<'_> {
             // none of its own: one very short, or after the picture ended.
             let mut before = None;
             loop {
-                let next = src.next().map_err(Fail::Clip)?.filter(|f| f.pts_100ns as f64 / 1e7 < part.end - 0.0005);
+                let next = src.next().map_err(Fail::clip)?.filter(|f| f.pts_100ns as f64 / 1e7 < part.end - 0.0005);
                 let (f, stays) = match next {
                     Some(f) => (f, false),
                     None if any => break,
@@ -261,7 +267,7 @@ impl Job<'_> {
                 push_sound(&mut out, &mut mixer, t + SOUND_AHEAD)?;
                 let pts = (t * 1e7) as i64;
                 let level = part.level(local);
-                let pixels = src.pixels(&f).map_err(Fail::Clip)?;
+                let pixels = src.pixels(&f).map_err(Fail::clip)?;
                 if level >= 0.999 && covers(&placed) && part.look.is_plain() && canvas.no_title(t) {
                     match &pixels {
                         Pixels::Texture(tex, slice, pic) => out.push_texture(tex, *slice, cut(*pic, &placed.from), pts)?,
@@ -279,7 +285,7 @@ impl Job<'_> {
             // Nothing to show at all only matters at the very start; later on
             // the picture before simply stays.
             if !any && i == 0 {
-                return Err(Fail::Clip(format!("No pictures in {}", p.media[part.media].name)));
+                return Err(Fail::Clip(Why::about(&p.media[part.media].name, |clip| format!("there are no pictures in {clip}"))));
             }
         }
         push_sound(&mut out, &mut mixer, f64::INFINITY)?;
@@ -308,11 +314,11 @@ impl Job<'_> {
                 let k = match open.iter().position(|f| f.part == q.id) {
                     Some(k) => k,
                     None => {
-                        open.push(Feed::open(q, &p.media[q.media], self.infos[q.media].as_ref(), self.gpu, q.source_at(local)).map_err(Fail::Clip)?);
+                        open.push(Feed::open(q, &p.media[q.media], self.infos[q.media].as_ref(), self.gpu, q.source_at(local)).map_err(Fail::clip)?);
                         open.len() - 1
                     }
                 };
-                let pixels = open[k].at(q.source_at(local)).map_err(Fail::Clip)?;
+                let pixels = open[k].at(q.source_at(local)).map_err(Fail::clip)?;
                 pictures.push((pixels, *q, q.level(local), open[k].clear()));
             }
             let mut drawn = pictures.iter().map(|(pixels, part, level, clear)| pixels.as_ref().map(|pixels| Drawn {
