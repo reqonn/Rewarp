@@ -5,7 +5,7 @@ mod settings_file;
 mod snapshot;
 mod startup;
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -138,7 +138,7 @@ pub(super) struct DaemonCore {
     clips_rev: u64,
     pub(super) disk_usage_bytes: u64,
     pub(super) storage_warning: Option<rewarp::library::StorageWarning>,
-    pub(super) pending_tags: Vec<i64>,
+    pub(super) pending_tags: BTreeSet<i64>,
     /// (clip, when it was deleted)
     pub(super) pending_undo: Option<(i64, i64)>,
     pub(super) last_backup_unix: i64,
@@ -243,7 +243,7 @@ impl DaemonCore {
             clips_rev: unix_now_secs().max(1) as u64 * 65_536,
             disk_usage_bytes: 0,
             storage_warning: None,
-            pending_tags: Vec::new(),
+            pending_tags: BTreeSet::new(),
             pending_undo: None,
             last_backup_unix: 0,
             backups_rev: 0,
@@ -594,9 +594,7 @@ impl DaemonCore {
 
     /// Leaves writing a clip's details into its file to the upkeep.
     pub(super) fn tag_later(&mut self, id: i64) {
-        if !self.pending_tags.contains(&id) {
-            self.pending_tags.push(id);
-        }
+        self.pending_tags.insert(id);
     }
 }
 
@@ -773,7 +771,7 @@ mod tests {
         let mut c = core.hold();
         c.tag_later(99);
         c.tag_later(99);
-        assert_eq!(c.pending_tags, [99]);
+        assert!(c.pending_tags.iter().eq(&[99]));
     }
 
     #[test]

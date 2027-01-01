@@ -160,6 +160,16 @@ pub fn thumb_path_for(clips_root: &Path, video_path: &Path) -> PathBuf {
         .join(format!("{stem}_{hash:08x}_v3.jpg"))
 }
 
+/// Whether a file is named as [`thumb_path_for`] does it, or did in an earlier
+/// version: without the number at the end, or with another one.
+pub(super) fn is_own_picture(file: &Path) -> bool {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let Some(name) = name.strip_suffix(".jpg") else { return false };
+    let name = name.strip_suffix("_v2").or(name.strip_suffix("_v3")).unwrap_or(name);
+    let hash = name.rsplit_once('_').map_or("", |(_, hash)| hash);
+    hash.len() == 8 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// Makes the preview picture of a clip unless there is one. Slow, as it
 /// decodes video. A clip without a picture is still a clip, so a failure is
 /// only in the log; callers look whether the file is there.

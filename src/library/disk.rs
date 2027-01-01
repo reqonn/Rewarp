@@ -60,10 +60,10 @@ pub fn clips_folder_in(folder: &Path) -> PathBuf {
 /// are looked at, as there may be very many.
 fn has_own_clips(dir: &Path) -> bool {
     const MOST: usize = 300;
-    if dir.join(PICTURES).is_dir() {
+    let list = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+    if list(&dir.join(PICTURES)).iter().any(|file| is_own_picture(file)) {
         return true;
     }
-    let list = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
     let (below, files): (Vec<_>, Vec<_>) = list(dir).into_iter().partition(|path| path.is_dir());
     let all = files.into_iter().chain(below.iter().flat_map(|dir| list(dir)));
     let clips = all.filter(|file| file.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mp4")));
@@ -134,8 +134,14 @@ mod tests {
         fs::create_dir_all(dir.join("Hades")).unwrap();
         let file = dir.join("Hades").join("a.mp4");
         fs::write(&file, [&12_u32.to_be_bytes()[..], b"ftypisom"].concat()).unwrap();
+        // Phones and other programs have a folder of this name, too.
+        fs::create_dir_all(dir.join(PICTURES)).unwrap();
+        fs::write(dir.join(PICTURES).join("1000004321.jpg"), "picture").unwrap();
         assert!(!has_own_clips(&dir));
         crate::clip_tag::write(&file, &crate::clip_tag::ClipTag::default()).unwrap();
+        assert!(has_own_clips(&dir));
+        fs::remove_file(&file).unwrap();
+        fs::write(thumb_path_for(&dir, &file), "picture").unwrap();
         assert!(has_own_clips(&dir));
     }
 }

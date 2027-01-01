@@ -5,10 +5,23 @@ use crate::clip_tag::{self, ClipTag};
 use crate::remuxer::put_back;
 use std::collections::HashMap;
 
+/// What became of the clips on the list.
+pub struct Looked {
+    /// So many were taken off the list: their files are gone.
+    pub gone: usize,
+    /// So many have another file now.
+    pub moved: usize,
+    /// Those that are where they were.
+    pub(super) present: Vec<ClipRecord>,
+}
+
+impl Looked {
+    const NOTHING: Self = Self { gone: 0, moved: 0, present: Vec::new() };
+}
+
 impl ClipLibrary {
     /// Removes clips whose file is gone. With `seen_missing`, only those that
     /// were missing the last time too (a file may be replaced right now).
-    /// Returns how many, and the clips that are there.
     ///
     /// When every clip is missing, it is the drive that is gone: an error, and
     /// nothing is removed.
@@ -17,17 +30,19 @@ impl ClipLibrary {
         root: &Path,
         layout: Layout,
         seen_missing: Option<&mut HashSet<i64>>,
-    ) -> Result<(usize, Vec<ClipRecord>), String> {
+    ) -> Result<Looked, String> {
         if !root.is_dir() {
-            return Ok((0, Vec::new()));
+            return Ok(Looked::NOTHING);
         }
-        let trashed: HashSet<i64> = self.list_deleted_clips()?.iter().map(|c| c.id).collect();
+        let trashed = self.ids_in_trash()?;
+        // A deleted one is not put back from a copy that lies beside it.
+        let is_back = |c: &ClipRecord| !trashed.contains(&c.id) && put_back(Path::new(&c.file));
         let (present, missing): (Vec<_>, Vec<_>) = self
             .clips("", [])?
             .into_iter()
             .filter(|c| is_inside(root, Path::new(&c.file)))
             // Not allowed to look is not gone.
-            .partition(|c| Path::new(&c.file).try_exists().unwrap_or(true) || put_back(Path::new(&c.file)));
+            .partition(|c| Path::new(&c.file).try_exists().unwrap_or(true) || is_back(c));
         let (gone_from_trash, mut missing): (Vec<_>, Vec<_>) = missing.into_iter().partition(|c| trashed.contains(&c.id));
         if present.is_empty() && missing.len() >= 5 {
             let n = missing.len();
@@ -41,13 +56,15 @@ impl ClipLibrary {
         missing.extend(gone_from_trash);
         // The drive can have gone while this looked.
         if !root.is_dir() {
-            return Ok((0, Vec::new()));
+            return Ok(Looked::NOTHING);
         }
-        if !missing.is_empty() {
-            self.follow_moved(&scan_media_files(root), root, layout)?;
-        }
+        let moved = if missing.is_empty() { 0 } else { self.follow_moved(&scan_media_files(root), root, layout)? };
         let gone = missing.iter().filter(|clip| self.forget_lost(clip)).count();
-        Ok((gone, present))
+        Ok(Looked { gone, moved, present })
+    }
+
+    fn ids_in_trash(&self) -> Result<HashSet<i64>, String> {
+        Ok(self.list_deleted_clips()?.iter().map(|c| c.id).collect())
     }
 
     /// Takes a clip whose file is gone off the list. False if it has another
@@ -64,8 +81,10 @@ impl ClipLibrary {
     /// Clips that were moved or renamed outside Rewarp, alone or with the whole
     /// clips folder. They stay the clips they were, with all the user added and
     /// in every project. `files` is what there is in the clips folder now.
-    fn follow_moved(&self, files: &[PathBuf], root: &Path, layout: Layout) -> Result<(), String> {
+    /// Returns for how many of them the list changed.
+    fn follow_moved(&self, files: &[PathBuf], root: &Path, layout: Layout) -> Result<usize, String> {
         let clips = self.clips("", [])?;
+        let trashed = self.ids_in_trash()?;
         let listed: HashSet<String> = clips.iter().map(|c| c.file.to_lowercase()).collect();
         let name_of = |file: &Path| file.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
         type ByName<'a> = HashMap<String, Vec<&'a Path>>;
@@ -83,17 +102,23 @@ impl ClipLibrary {
             let old = Path::new(&clip.file);
             let name = name_of(old);
             let is_it = |file: &&Path| !file.as_os_str().eq_ignore_ascii_case(old) && is_same_clip(clip, file);
-            let among = |files: &ByName| files.get(&name).and_then(|files| files.iter().position(is_it));
-            if let Some(at) = among(&new) {
+            // A deleted clip only comes along with the whole clips folder. Somebody
+            // who moves or renames its file alone wants to keep it: then it is a
+            // new one.
+            let with_all = |file: &Path| !is_inside(root, old) && file.strip_prefix(root).is_ok_and(|inside| old.ends_with(inside));
+            let may_be = |file: &&Path| !trashed.contains(&clip.id) || with_all(file);
+            let in_new = new.get(&name).and_then(|files| files.iter().position(|file| may_be(file) && is_it(file)));
+            let among = |files: &ByName| files.get(&name).is_some_and(|files| files.iter().any(is_it));
+            if let Some(at) = in_new {
                 if is_gone(clip) {
                     let file = new.get_mut(&name).map(|files| files.swap_remove(at));
                     file.map_or(Ok(()), |file| self.moved_to(clip, file, root, layout))?;
                     moved += 1;
                 }
-            } else if among(&known).is_some() {
+            } else if among(&known) {
                 // Copied first, and the old folder was deleted later.
                 twice += usize::from(is_gone(clip) && self.forget_lost(clip));
-            } else if is_inside(root, old) {
+            } else if is_inside(root, old) && !trashed.contains(&clip.id) {
                 left.push(clip);
             }
         }
@@ -114,7 +139,7 @@ impl ClipLibrary {
             let line = format!("{moved} clips are in another place now, {twice} were on the list twice");
             crate::log::info("library", &line);
         }
-        Ok(())
+        Ok(moved + twice)
     }
 
     /// The file of a clip is here now. Its picture may have come along with the
@@ -156,7 +181,7 @@ impl ClipLibrary {
         self.bring_out_recordings(root);
         self.follow_moved(&scan_media_files(root), root, layout)?;
         let (present, pruned) = match self.prune_missing(root, layout, None) {
-            Ok((gone, present)) => {
+            Ok(Looked { gone, present, .. }) => {
                 if gone > 0 {
                     crate::log::info("library", &format!("{gone} clips taken off the list: their files are gone"));
                 }
@@ -244,7 +269,8 @@ impl ClipLibrary {
             used.insert(PathBuf::from(clip.picture));
         }
         for file in entries.flatten().map(|e| e.path()) {
-            if file.is_file() && !used.contains(&file) {
+            // Other programs keep pictures in folders of this name as well.
+            if is_own_picture(&file) && !used.contains(&file) && file.is_file() {
                 let _ = fs::remove_file(file);
             }
         }
