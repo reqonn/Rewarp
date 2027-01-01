@@ -28,7 +28,7 @@ pub(super) struct Outgoing {
     pub(super) request: Request,
     question: bool,
     changes_before: u64,
-    /// Something long was asked for before, and is not answered yet.
+    /// Goes ahead of something long that was asked for before.
     pub(super) overtakes: bool,
 }
 
@@ -131,6 +131,8 @@ pub(super) struct RecorderLink {
     changes_open: Cell<u32>,
     long_open: Cell<u32>,
     in_turn_open: Cell<u32>,
+    /// Requests that overtook others and were not answered yet.
+    fast_open: Cell<u32>,
     /// Backups that are being restored, oldest first: the clips folder at the
     /// time each was asked for. Settings wait until they are done.
     restoring: Vec<String>,
@@ -164,6 +166,7 @@ impl RecorderLink {
             changes_open: Cell::new(0),
             long_open: Cell::new(0),
             in_turn_open: Cell::new(0),
+            fast_open: Cell::new(0),
             restoring: Vec::new(),
             not_saved: None,
             last_question_at: f64::NEG_INFINITY,
@@ -196,7 +199,9 @@ impl RecorderLink {
         let long = request.takes_long();
         // A clip saved after an import would not have the right moment any more.
         let has_to_wait = request.sets_recording() && self.in_turn_open.get() > 0;
-        let overtakes = self.long_open.get() > 0 && request.is_for_now() && !has_to_wait;
+        // Those on the fast way keep their order too, also when the long one is done.
+        let fast_way = self.long_open.get() > 0 || self.fast_open.get() > 0;
+        let overtakes = fast_way && request.is_for_now() && !has_to_wait;
         let lane = self.fast.as_ref().filter(|_| overtakes).unwrap_or(&self.requests);
         let outgoing = Outgoing { request, question, changes_before, overtakes };
         let in_turn = outgoing.is_in_turn();
@@ -204,6 +209,7 @@ impl RecorderLink {
         if lane.send(outgoing).is_ok() {
             self.long_open.set(self.long_open.get() + u32::from(long));
             self.in_turn_open.set(self.in_turn_open.get() + u32::from(in_turn));
+            self.fast_open.set(self.fast_open.get() + u32::from(overtakes));
             self.changes_sent.set(changes_before);
             self.questions_open
                 .set(self.questions_open.get() + u32::from(question));
@@ -224,7 +230,8 @@ impl RecorderLink {
     fn counted(&self, answer: Answer) -> Answer {
         let open = if answer.question { &self.questions_open } else { &self.changes_open };
         open.set(open.get().saturating_sub(1));
-        for (open, was) in [(&self.long_open, answer.long), (&self.in_turn_open, answer.in_turn)] {
+        let others = [(&self.long_open, answer.long), (&self.in_turn_open, answer.in_turn), (&self.fast_open, answer.overtook)];
+        for (open, was) in others {
             open.set(open.get().saturating_sub(u32::from(was)));
         }
         answer
