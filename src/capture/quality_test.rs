@@ -2,7 +2,8 @@
 //! measured on real frames
 //! (written by `dump_frames`):
 //! `REWARP_FRAMES=<dir of 1080p png> cargo test --lib encoder_listens -- --ignored --nocapture`
-//! `REWARP_LEVELS=10,14,20` compares these CQ levels instead of the modes.
+//! `REWARP_LEVELS=10,14,20` compares these CQ levels instead of the modes, and
+//! `REWARP_MAKER=intel` uses the card of that maker instead of the main one.
 
 use super::worker::{EncodeJob, EncodeThread, Quality};
 use super::*;
@@ -18,9 +19,12 @@ fn encoder_listens() {
     unsafe {
         let _ = RoInitialize(RO_INIT_MULTITHREADED);
         crate::mf::keep_running();
-        let (device, context) = gpu::create_device(None).unwrap();
-        let manager = gpu::share_with_media_foundation(&device).unwrap();
+        let maker = std::env::var("REWARP_MAKER").unwrap_or_default();
+        hardware::FORCE_CARD.set([("nvidia", gpu::NVIDIA), ("amd", gpu::AMD), ("intel", gpu::INTEL)].into_iter().find(|m| m.0 == maker).map(|m| m.1));
         let hw = detect_hardware("");
+        let (device, context, card) = hardware::open_recording_device(&hw.gpu.name).unwrap();
+        let manager = gpu::share_with_media_foundation(&device).unwrap();
+        println!("on {card}, {:?}", hw.codecs);
         let scaling = Scaling { from: (1920, 1080), to: (1920, 1080), shown: (1920, 1080), fps: 60, nv12: true, full_range: false };
         let mut scalers: Vec<Scaler> = Vec::new();
         let mut pictures = Vec::new();
