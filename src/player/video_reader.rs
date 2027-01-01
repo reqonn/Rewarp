@@ -15,7 +15,7 @@ use super::frame_pool::FrameBufferPool;
 use super::pixels::{bgra_image, Crop, Nv12};
 use super::processor::Blit;
 use super::room::Place;
-use crate::mf::{open_reader, seek, unpack, visible, MediaFoundation};
+use crate::mf::{is_stored_as, open_reader, seek, unpack, visible, MediaFoundation};
 use crate::turn::Turn;
 
 mod blurred;
@@ -457,12 +457,14 @@ fn read_format(reader: &IMFSourceReader) -> Option<Format> {
         let nv12 = t.GetGUID(&MF_MT_SUBTYPE).ok()? == MFVideoFormat_NV12;
         let (stored_w, stored_h) = unpack(t.GetUINT64(&MF_MT_FRAME_SIZE).ok()?);
         let own = reader.GetNativeMediaType(VIDEO, 0).ok();
-        // Decoders often give the stored size only; the file knows better.
-        let see = visible(&t).or_else(|| {
+        // Decoders often give the stored size only. The file knows better, but only
+        // what the size is at its beginning.
+        let in_file = || {
             let own = own.as_ref()?;
-            visible(own).or_else(|| own.GetUINT64(&MF_MT_FRAME_SIZE).ok().map(unpack).map(|(w, h)| (0, 0, w, h)))
-        });
-        let (x, y, w, h) = see.unwrap_or((0, 0, stored_w, stored_h));
+            let see = visible(own).or_else(|| own.GetUINT64(&MF_MT_FRAME_SIZE).ok().map(unpack).map(|(w, h)| (0, 0, w, h)));
+            see.filter(|(x, y, w, h)| is_stored_as((x + w, y + h), (stored_w, stored_h)))
+        };
+        let (x, y, w, h) = visible(&t).or_else(in_file).unwrap_or((0, 0, stored_w, stored_h));
         let see = Crop { x, y, w: w.min(stored_w.saturating_sub(x)), h: h.min(stored_h.saturating_sub(y)) };
         if !(2..=16384).contains(&see.w) || !(2..=16384).contains(&see.h) {
             return None;

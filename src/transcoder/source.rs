@@ -10,7 +10,7 @@ use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Media::MediaFoundation::*;
 
 pub use crate::mf::{open_reader, seek};
-use crate::mf::{unpack, visible};
+use crate::mf::{is_stored_as, unpack, visible};
 use crate::turn::Turn;
 use crate::video_out::{cpu, gpu::Converter, Gpu, PictureIn};
 
@@ -231,7 +231,9 @@ impl Source {
         let t = self.reader.GetCurrentMediaType(VIDEO).map_err(|e| format!("video type: {e}"))?;
         let subtype = t.GetGUID(&MF_MT_SUBTYPE).unwrap_or(MFVideoFormat_NV12);
         let coded = t.GetUINT64(&MF_MT_FRAME_SIZE).map(unpack).unwrap_or(self.layout.coded);
-        let (x, y, w, h) = visible(&t).unwrap_or((0, 0, self.size.0, self.size.1));
+        // A decoder that does not say what is seen of them.
+        let (w, h) = if is_stored_as(self.size, coded) { self.size } else { coded };
+        let (x, y, w, h) = visible(&t).unwrap_or((0, 0, w, h));
         let pic = PictureIn {
             x: x & !1,
             y: y & !1,
