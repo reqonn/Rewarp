@@ -407,12 +407,13 @@ impl<'a> Worker<'a> {
         }
         // Never read past the very frame that is wanted.
         let from = from.min((goal.to - self.frame * 0.95).max(0.0));
-        // The very next frame is read, so the one before is there until then.
-        let before = self.pos.filter(|p| from <= p + self.frame * 0.51);
-        let Some((pts, img)) = self.r.next_frame_at(from, &self.pool, &self.s.stop) else {
-            // End of the clip: its last frame is the answer.
-            if let Some(before) = before.filter(|_| !self.s.stop.load(Ordering::Acquire)) {
-                self.cache.lasts(before, f32::INFINITY);
+        let before = self.pos;
+        let Some(next) = self.r.next_frame_for(from, goal.to, &self.pool, &self.s.stop) else {
+            // End of the clip: its last frame is the answer. It is the one from
+            // before if none can have been passed.
+            let last = before.filter(|p| from <= p + self.frame * 0.51 && !self.s.stop.load(Ordering::Acquire));
+            if let Some(last) = last {
+                self.cache.lasts(last, f32::INFINITY);
             }
             let last = self.cache.frames.iter().next_back().map(|(k, f)| (secs(*k), f.img.clone()));
             if let Some(f) = last.filter(|_| goal.show) {
@@ -422,11 +423,13 @@ impl<'a> Worker<'a> {
             self.goal = None;
             return;
         };
+        let pts = next.pts;
         self.pos = Some(pts);
-        if let Some(old) = self.cache.put(pts, img, self.at) {
+        if let Some(old) = self.cache.put(pts, next.picture, self.at) {
             self.pool.recycle_image(old);
         }
-        if let Some(before) = before {
+        // Nothing came between, so the one before is there until now.
+        if let Some(before) = before.filter(|_| !next.passed) {
             self.cache.lasts(before, pts);
         }
         if pts + self.frame * 0.9 >= goal.to {
@@ -450,7 +453,7 @@ impl<'a> Worker<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_card::film;
+    use crate::test_card::{film, film_with_gaps};
     use crate::test_dir::TestDir;
     use std::time::Duration;
 
@@ -503,6 +506,31 @@ mod tests {
             assert!(right(shown), "{shown:?} s instead of {begins} s");
             // So slowly that it does not read ahead.
             thread::sleep(Duration::from_millis(220).saturating_sub(asked.elapsed()));
+        }
+    }
+
+    /// Where pictures are missing, or nothing moved for a while.
+    #[test]
+    fn a_picture_stays_until_the_next_one_begins() {
+        let dir = TestDir::new("scrub-gaps");
+        let clip = dir.join("a.mp4");
+        let at = |n: u32| f64::from(n) / 30.0;
+        // After picture 9 comes nothing for half a second, and after 69 for one.
+        let times: Vec<f64> = (0..10).map(at).chain((25..70).map(at)).chain((99..110).map(at)).collect();
+        if film_with_gaps(&clip, &times).is_none() {
+            return;
+        }
+        // On the way from the beginning, and by a jump over more than it reads.
+        for (wanted, right) in [(0.45, 9), (0.8, 9), (2.45, 69), (3.2, 69)] {
+            let s = Scrubber::open(&clip, 30, (64, 64), egui::Context::default());
+            let (asked, mut shown) = (Instant::now(), None);
+            s.want(wanted);
+            let is_right = |shown: Option<f32>| shown.is_some_and(|shown| (f64::from(shown) - at(right)).abs() < 0.003);
+            while !is_right(shown) && asked.elapsed() < Duration::from_secs(5) {
+                thread::sleep(Duration::from_millis(2));
+                shown = s.take().map(|f| f.0).or(shown);
+            }
+            assert!(is_right(shown), "{shown:?} s at {wanted} s instead of picture {right}");
         }
     }
 
