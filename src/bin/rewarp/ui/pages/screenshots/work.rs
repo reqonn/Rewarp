@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 use egui::ColorImage;
+use rewarp::picture_file;
 use rewarp::screenshot::trash;
 use rewarp::win_ffi::{copy_files_to_clipboard, copy_picture_to_clipboard};
 
@@ -134,7 +135,7 @@ pub(super) fn shots_in(folder: &Path) -> Vec<Shot> {
     let known = names::Notes::load().unwrap_or_default();
     let shot = |path: PathBuf, meta: std::fs::Metadata| {
         let (name, game) = names::read(&path, &known);
-        let size = image::image_dimensions(&path).unwrap_or_default();
+        let size = picture_file::size(&path).unwrap_or_default();
         let favorite = known.is_favorite(&path);
         Some(Shot { favorite, made: meta.modified().ok()?, bytes: meta.len(), size, name, game, path })
     };
@@ -147,7 +148,7 @@ pub(super) fn shots_in(folder: &Path) -> Vec<Shot> {
 }
 
 fn read(path: &Path, most: u32) -> Option<ColorImage> {
-    let mut picture = image::open(path).ok()?;
+    let mut picture = picture_file::open(path).ok()?;
     if picture.width() > most || picture.height() > most {
         picture = picture.thumbnail(most, most);
     }
@@ -156,7 +157,7 @@ fn read(path: &Path, most: u32) -> Option<ColorImage> {
 }
 
 fn copy(path: &Path) -> bool {
-    let Ok(picture) = image::open(path) else { return false };
+    let Ok(picture) = picture_file::open(path) else { return false };
     let mut picture = picture.into_rgba8();
     picture.pixels_mut().for_each(|p| p.0.swap(0, 2));
     let png = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) { std::fs::read(path).unwrap_or_default() } else { Vec::new() };

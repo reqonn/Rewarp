@@ -140,7 +140,7 @@ impl Default for Strips {
 
 /// Reads a picture file, at most `most` wide or high.
 fn read(path: &str, most: u32) -> Option<ColorImage> {
-    let img = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?;
+    let img = rewarp::picture_file::open(Path::new(path)).ok()?;
     let img = if img.width().max(img.height()) > most { img.thumbnail(most, most) } else { img };
     let img = img.to_rgba8();
     Some(ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()))

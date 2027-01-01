@@ -410,8 +410,7 @@ impl Feed {
 /// seen through is in its colours already: the black behind it has none.
 #[allow(clippy::type_complexity)]
 fn still(path: &Path, look: &Look) -> Result<(Vec<u8>, u32, u32, Option<Arc<RgbaImage>>), String> {
-    let img = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).map_err(|e| format!("picture: {e}"))?;
-    let img = img.decode().map_err(|e| format!("picture: {e}"))?;
+    let img = crate::picture_file::open(path).map_err(|e| format!("picture: {e}"))?;
     let img = if img.width().max(img.height()) > 4096 { img.thumbnail(4096, 4096) } else { img };
     let (w, h) = ((img.width() & !1).max(2), (img.height() & !1).max(2));
     let mut img = img.into_rgba8();
