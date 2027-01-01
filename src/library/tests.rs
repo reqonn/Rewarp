@@ -420,6 +420,58 @@ fn a_deleted_clip_that_somebody_moves_is_wanted_again() {
     assert!(left.iter().zip(&wanted).all(|(a, b)| Path::new(a) == b) && left.len() == 3, "{left:?}");
 }
 
+/// Somebody takes files out of the clips folder and then uses their new folder.
+#[test]
+fn a_deleted_clip_comes_along_only_with_the_whole_folder() {
+    let dir = TestDir::new("taken_along");
+    let old = dir.join("old");
+    let library = memory();
+    for (name, is_deleted) in [("a.mp4", true), ("b.mp4", false), ("c.mp4", true), ("d.mp4", false), ("e.mp4", true)] {
+        let file = old.join("Hades").join(name);
+        put(&file, name.as_bytes());
+        let clip = library.register_clip(&file, &old, name, "Hades", &meta(1920, 1080), 5).unwrap();
+        if is_deleted {
+            library.soft_delete_clip(clip.id, 50).unwrap();
+        }
+    }
+    let cases = [
+        ("alone", vec!["a.mp4"], false),
+        ("with another, while there are more in the old folder", vec!["b.mp4", "c.mp4"], false),
+        ("with the last ones", vec!["d.mp4", "e.mp4"], true),
+    ];
+    for (case, names, is_deleted) in cases {
+        let new = dir.join(case).join("Hades");
+        fs::create_dir_all(&new).unwrap();
+        for name in &names {
+            fs::rename(old.join("Hades").join(name), new.join(name)).unwrap();
+        }
+        library.sync_folder(&dir.join(case), Layout::ByGame).unwrap();
+        let taken = new.join(names.last().unwrap());
+        let in_trash = library.list_deleted_clips().unwrap().iter().any(|clip| Path::new(&clip.file) == taken);
+        let on_list = library.list_active_clips().unwrap().iter().any(|clip| Path::new(&clip.file) == taken);
+        assert_eq!((in_trash, on_list), (is_deleted, !is_deleted), "{case}");
+    }
+}
+
+#[test]
+fn another_video_at_the_place_of_a_deleted_clip_is_a_new_one() {
+    let dir = TestDir::new("replaced");
+    let root: &Path = &dir;
+    let library = memory();
+    let file = root.join("a.mp4");
+    put(&file, b"clip");
+    library.sync_folder(root, Layout::Together).unwrap();
+    let deleted = library.clips("", []).unwrap()[0].id;
+    library.soft_delete_clip(deleted, 50).unwrap();
+    library.sync_folder(root, Layout::Together).unwrap();
+    assert_eq!(library.list_deleted_clips().unwrap().len(), 1, "it is the clip");
+
+    put(&file, b"another video");
+    library.sync_folder(root, Layout::Together).unwrap();
+    assert!(library.list_deleted_clips().unwrap().is_empty());
+    assert_eq!(listed(&library).len(), 1);
+}
+
 #[test]
 fn the_list_changed_when_a_clip_has_another_place() {
     let dir = TestDir::new("moved_told");
@@ -441,8 +493,8 @@ fn pictures_of_other_programs_stay() {
     let dir = TestDir::new("foreign_pictures");
     let pictures = dir.join(PICTURES);
     fs::create_dir_all(&pictures).unwrap();
-    let own = ["a_036a66bc.jpg", "a_036a66bc_v2.jpg", "An ace_036a66bc_v3.jpg"];
-    let others = ["1000004321.jpg", "holiday.jpg", "holiday_2024_v3.jpg", "a_036a66bc_v3.png", ".nomedia"];
+    let own = ["a_036a66bc.jpg", "a_036a66bc_v2.jpg", "An ace_036a66bc_v3.jpg", "An ace_03616675_v3.jpg"];
+    let others = ["1000004321.jpg", "holiday.jpg", "holiday_20261225.jpg", "holiday_2024_v3.jpg", "a_036a66bc_v3.png", ".nomedia"];
     for name in own.iter().chain(&others) {
         fs::write(pictures.join(name), "picture").unwrap();
     }

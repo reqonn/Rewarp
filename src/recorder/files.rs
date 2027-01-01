@@ -116,9 +116,9 @@ impl SpoolMeta {
 }
 
 /// A new file of a recording. Others may read it, but not move or remove it
-/// while it is written.
-pub(super) fn create(path: &Path) -> io::Result<File> {
-    File::options().write(true).create(true).truncate(true).share_mode(FILE_SHARE_READ.0).open(path)
+/// while it is written. An error when there is one of that name.
+pub(super) fn create_new(path: &Path) -> io::Result<File> {
+    File::options().write(true).create_new(true).share_mode(FILE_SHARE_READ.0).open(path)
 }
 
 /// Keeps a finished recording where it is, for as long as clips are made of it.

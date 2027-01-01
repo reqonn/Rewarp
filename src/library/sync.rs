@@ -98,28 +98,35 @@ impl ClipLibrary {
         // drive is gone.
         let is_gone = |clip: &ClipRecord| !Path::new(&clip.file).try_exists().unwrap_or(true);
         let (mut left, mut moved, mut twice) = (Vec::new(), 0, 0);
-        for clip in &clips {
-            let old = Path::new(&clip.file);
-            let name = name_of(old);
-            let is_it = |file: &&Path| !file.as_os_str().eq_ignore_ascii_case(old) && is_same_clip(clip, file);
-            // A deleted clip only comes along with the whole clips folder. Somebody
-            // who moves or renames its file alone wants to keep it: then it is a
-            // new one.
-            let with_all = |file: &Path| !is_inside(root, old) && file.strip_prefix(root).is_ok_and(|inside| old.ends_with(inside));
-            let may_be = |file: &&Path| !trashed.contains(&clip.id) || with_all(file);
-            let in_new = new.get(&name).and_then(|files| files.iter().position(|file| may_be(file) && is_it(file)));
-            let among = |files: &ByName| files.get(&name).is_some_and(|files| files.iter().any(is_it));
-            if let Some(at) = in_new {
-                if is_gone(clip) {
-                    let file = new.get_mut(&name).map(|files| files.swap_remove(at));
-                    file.map_or(Ok(()), |file| self.moved_to(clip, file, root, layout))?;
-                    moved += 1;
+        // Where the clips folder was before.
+        let mut before = HashSet::new();
+        let (deleted, kept): (Vec<_>, Vec<_>) = clips.iter().partition(|clip| trashed.contains(&clip.id));
+        for (clips, are_deleted) in [(kept, false), (deleted, true)] {
+            before.retain(|folder: &PathBuf| scan_media_files(folder).is_empty());
+            for clip in clips {
+                let old = Path::new(&clip.file);
+                let name = name_of(old);
+                let is_it = |file: &&Path| !file.as_os_str().eq_ignore_ascii_case(old) && is_same_clip(clip, file);
+                // A deleted clip only comes along with the whole clips folder, which the
+                // other clips in it show. Somebody who moves or renames its file wants to
+                // keep it: then it is a new one.
+                let may_be = |file: &&Path| !are_deleted || folder_before(root, old, file).is_some_and(|folder| before.contains(&folder));
+                let in_new = new.get(&name).and_then(|files| files.iter().position(|file| may_be(file) && is_it(file)));
+                let among = |files: &ByName| files.get(&name).is_some_and(|files| files.iter().any(is_it));
+                if let Some(at) = in_new {
+                    if is_gone(clip) {
+                        if let Some(file) = new.get_mut(&name).map(|files| files.swap_remove(at)) {
+                            self.moved_to(clip, file, root, layout)?;
+                            before.extend(folder_before(root, old, file));
+                        }
+                        moved += 1;
+                    }
+                } else if among(&known) {
+                    // Copied first, and the old folder was deleted later.
+                    twice += usize::from(is_gone(clip) && self.forget_lost(clip));
+                } else if is_inside(root, old) && !are_deleted {
+                    left.push(clip);
                 }
-            } else if among(&known) {
-                // Copied first, and the old folder was deleted later.
-                twice += usize::from(is_gone(clip) && self.forget_lost(clip));
-            } else if is_inside(root, old) && !trashed.contains(&clip.id) {
-                left.push(clip);
             }
         }
         // With another name only its info tells which one it is.
@@ -180,6 +187,9 @@ impl ClipLibrary {
         }
         self.bring_out_recordings(root);
         self.follow_moved(&scan_media_files(root), root, layout)?;
+        for clip in self.list_deleted_clips()?.iter().filter(|clip| is_another(clip)) {
+            self.forget_lost(clip);
+        }
         let (present, pruned) = match self.prune_missing(root, layout, None) {
             Ok(Looked { gone, present, .. }) => {
                 if gone > 0 {
@@ -278,11 +288,26 @@ impl ClipLibrary {
     }
 }
 
+/// Where the clips folder was when this file had the same place in it. `None`
+/// where that cannot be.
+fn folder_before(root: &Path, old: &Path, now: &Path) -> Option<PathBuf> {
+    let inside = now.strip_prefix(root).ok().filter(|inside| !is_inside(root, old) && old.ends_with(inside))?;
+    old.ancestors().nth(inside.components().count()).map(Path::to_path_buf)
+}
+
 /// Whether a file with the name of this clip is that clip.
 fn is_same_clip(clip: &ClipRecord, file: &Path) -> bool {
-    let by_tag = clip_tag::read(file).is_some_and(|tag| tag.created_unix == clip.made_at);
-    let sizes = || [clip_tag::content_len(file), fs::metadata(file).map_or(0, |m| m.len())];
-    by_tag || clip.bytes > 0 && sizes().contains(&clip.bytes)
+    let is_as_large = |bytes: u64| clip.bytes > 0 && bytes == clip.bytes;
+    is_as_large(fs::metadata(file).map_or(0, |m| m.len()))
+        || is_as_large(clip_tag::content_len(file))
+        || clip_tag::read(file).is_some_and(|tag| tag.created_unix == clip.made_at)
+}
+
+/// Whether another video lies where this clip was, put there by somebody. In
+/// doubt it is the clip: when its size is not known or the file cannot be read.
+pub(super) fn is_another(clip: &ClipRecord) -> bool {
+    let file = Path::new(&clip.file);
+    clip.bytes > 0 && fs::File::open(file).is_ok() && !is_same_clip(clip, file)
 }
 
 fn warn_unreadable(file: &Path, bytes: u64, why: &str) {

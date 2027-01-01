@@ -39,11 +39,16 @@ pub(crate) fn unfinished(data_dir: &Path, clips_folder: &Path) -> Vec<PathBuf> {
     let mut spools = look(clips_folder);
     let mut done = Vec::new();
     for folder in remembered(data_dir) {
-        let found = if folder == clips_folder { Vec::new() } else { look(&folder) };
+        // Another one may be chosen at this moment: then it has to be known that
+        // recordings are left in this one.
+        let is_this = folder == clips_folder;
+        let found = if is_this { leftover_spools(&folder) } else { look(&folder) };
         if found.is_empty() && folder.is_dir() {
             done.push(folder);
         }
-        spools.extend(found);
+        if !is_this {
+            spools.extend(found);
+        }
     }
     forget(data_dir, &done);
     spools.retain(|spool| !is_of_this_run(spool));
@@ -116,12 +121,14 @@ mod tests {
         // Back in the old folder nothing is listed twice.
         left_folder(dir.path(), &old);
         assert_eq!(unfinished(dir.path(), &old), [spool.clone()]);
-        assert_eq!(remembered(dir.path()), [gone.clone()]);
-
-        // Somebody changed the folder while this looked.
-        left_folder(dir.path(), &old);
+        // Another folder may have been chosen while this looked.
+        assert_eq!(remembered(dir.path()), [old.clone(), gone.clone()]);
         forget(dir.path(), &[gone]);
-        assert_eq!(remembered(dir.path()), [old]);
+        assert_eq!(remembered(dir.path()), [old.clone()]);
+
+        fs::remove_file(spool).unwrap();
+        assert!(unfinished(dir.path(), &old).is_empty());
+        assert!(!dir.path().join(FILE).exists(), "it was saved");
     }
 
     #[test]
