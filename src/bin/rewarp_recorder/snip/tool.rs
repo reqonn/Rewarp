@@ -12,7 +12,7 @@ use std::time::Duration;
 use rewarp::canvas::Canvas;
 use rewarp::config::{Hotkey, SnipBar};
 use rewarp::screenshot::app::{self, Wish};
-use rewarp::win_ffi::hotkey_hint;
+use rewarp::win_ffi::{hotkey_hint, window_pid};
 use windows::core::{w, GUID, PCWSTR, PROPVARIANT};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmFlush, DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED};
@@ -274,10 +274,17 @@ fn apart(corner: POINT) -> POINT {
 
 // ---- from outside ----
 
-/// The window, also of another program.
+/// The window, also of another program. Tests look for their own: when they run twice at the
+/// same time, one would close the window of the other and wait for ever.
 fn find() -> Option<HWND> {
-    // SAFETY: the name is constant.
-    unsafe { FindWindowW(CLASS, None) }.ok()
+    let mut after = HWND::default();
+    loop {
+        // SAFETY: the name is constant, and the window before may be gone.
+        after = unsafe { FindWindowExW(None, after, CLASS, None) }.ok()?;
+        if !cfg!(test) || window_pid(after.0 as isize) == Some(std::process::id()) {
+            return Some(after);
+        }
+    }
 }
 
 /// The same as a click on "New". False if the window is not there to be clicked.
