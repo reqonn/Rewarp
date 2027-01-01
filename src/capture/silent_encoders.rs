@@ -1,14 +1,14 @@
-//! Encoders that Windows lists, that open and take every setting, and then give no video.
-//! Intel's driver offers AV1 on chips that cannot do it, a driver can be broken, and with
-//! two chips of one maker in the PC an encoder may belong to the other one.
+//! Encoders that Windows lists, that open and take every setting, and then are of no use.
+//! A driver can be broken, with two chips of one maker in the PC an encoder may belong to
+//! the other one, and Intel's driver has an AV1 encoder for chips without one, which is far
+//! too slow.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use super::worker::sample_of;
+use super::worker::{EncodeJob, EncodeThread, Quality};
 use super::*;
-use windows::Win32::Foundation::E_OUTOFMEMORY;
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12;
+use crate::video_out::Gpu;
 use windows::Win32::Graphics::Dxgi::IDXGIAdapter;
 
 /// Which one of the encoders that are listed for a card. After a restart of the driver the
@@ -106,35 +106,42 @@ pub(super) fn how_bad(encoder: EncoderId) -> usize {
 
 // ---- AV1 on Intel's chips ----
 
-/// Whether the AV1 encoder that is listed for this Intel card refuses pictures, because the
-/// chip has none. Only a clear no counts: the choice of the user depends on it. Takes a
-/// moment the first time.
-pub(super) fn refuses_av1(card: LUID) -> bool {
+/// Whether the AV1 encoder that is listed for this Intel card is too slow to record a game.
+/// Only the newer chips have one of their own. For the others the driver lists one that works
+/// on the part of the chip that also draws the game: at 1080p it makes 10 to 30 pictures a
+/// second, and next to a game hardly any. Only a clear answer counts, as the choice of the
+/// user depends on it. Takes up to a second the first time.
+pub(super) fn av1_is_too_slow(card: LUID) -> bool {
     /// A driver that hangs must not keep the recorder from starting.
     const PATIENCE: Duration = Duration::from_secs(5);
     static KNOWN: Mutex<Vec<(LUID, bool)>> = Mutex::new(Vec::new());
     let known = || KNOWN.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, refuses)) = known().iter().find(|(of, _)| *of == card) {
-        return *refuses;
+    if let Some((_, slow)) = known().iter().find(|(of, _)| *of == card) {
+        return *slow;
     }
     let (answer, heard) = mpsc::channel();
     thread::spawn(move || {
         let _com = crate::mf::Com::start();
-        let _ = answer.send(hardware::adapter_of(card).is_some_and(|adapter| takes_picture(&adapter) == Some(false)));
+        let _ = answer.send(hardware::adapter_of(card).is_some_and(|adapter| av1_keeps_up(&adapter) == Some(false)));
     });
-    let refuses = heard.recv_timeout(PATIENCE).unwrap_or(false);
-    if refuses {
-        crate::log::info("capture", "the driver offers AV1, but the graphics card cannot record it");
+    let slow = heard.recv_timeout(PATIENCE).unwrap_or(false);
+    if slow {
+        crate::log::info("capture", "the graphics card has no AV1 encoder of its own, and the one of the driver is too slow");
     }
-    known().push((card, refuses));
-    refuses
+    known().push((card, slow));
+    slow
 }
 
-/// Hands the card's AV1 encoder one black picture. `None` if nobody knows.
-fn takes_picture(adapter: &IDXGIAdapter) -> Option<bool> {
-    const SIZE: (u32, u32) = (1280, 720);
+/// Tries the card's AV1 encoder with some detailed pictures. `None` if nobody knows.
+fn av1_keeps_up(adapter: &IDXGIAdapter) -> Option<bool> {
+    const SIZE: (u32, u32) = (1920, 1080);
+    const AT_ONCE: usize = 8;
+    /// The first packet can take longer: the card may have to wake up.
+    const FIRST_WITHIN: Duration = Duration::from_secs(1);
+    const REST_WITHIN: Duration = Duration::from_millis(150);
     let (device, _context) = gpu::create_device(Some(adapter)).ok()?;
-    let manager = gpu::share_with_media_foundation(&device).ok()?;
+    let gpu = Gpu::from_device(&device).ok()?;
+    let pictures = detailed_pictures(&gpu, SIZE).ok()?;
     let cfg = AppConfig::default();
     let wanted = Wanted {
         width: SIZE.0,
@@ -146,42 +153,55 @@ fn takes_picture(adapter: &IDXGIAdapter) -> Option<bool> {
         eco: false,
         colours: None,
     };
-    // SAFETY: `manager` belongs to `device`, which both outlive the encoder.
-    let encoder = unsafe { open_encoder(VideoCodec::Av1, &wanted, &manager) }.ok()?;
-    if !asks_for_a_picture(&encoder) {
-        encoder.discard();
-        return None;
+    // SAFETY: the pictures, the manager and the encoder are all of this device.
+    let encoder = unsafe { open_encoder(VideoCodec::Av1, &wanted, &gpu.manager) }.ok()?;
+    let quality = Quality { constant: false, qp: base_qp(&cfg), cap_bps: 0, fps: 60 };
+    let thread = EncodeThread::start(encoder, Arc::new(Slots::new(0)), AT_ONCE, Arc::default(), quality, 0);
+    let (mut sent, mut came) = (0, Vec::new());
+    let mut give_up = Instant::now() + FIRST_WITHIN;
+    while !are_fast(&came) && Instant::now() < give_up {
+        let next = |n: usize| {
+            let (tex, at) = (pictures[n % pictures.len()].clone(), n as i64 * SECOND / 60);
+            EncodeJob { tex, slot: None, rel_pts: at, abs_pts: at, duration: SECOND / 60 }
+        };
+        while thread.send(next(sent)).is_ok() {
+            sent += 1;
+        }
+        let new = thread.finished().count();
+        if came.is_empty() && new > 0 {
+            give_up = Instant::now() + REST_WITHIN;
+        }
+        came.extend(std::iter::repeat_n(Instant::now(), new));
+        thread::sleep(Duration::from_millis(1));
     }
-    let format = if encoder.nv12 { DXGI_FORMAT_NV12 } else { DXGI_FORMAT_B8G8R8A8_UNORM };
-    let sample = surface::new_texture(&device, &surface::picture_desc(SIZE, format)).and_then(|tex| {
-        // SAFETY: only wraps the picture.
-        unsafe { sample_of(&EncodeJob { tex, slot: None, rel_pts: 0, abs_pts: 0, duration: SECOND / 60 }) }
-    });
-    // SAFETY: a plain call; the picture is on the encoder's card.
-    let taken = sample.map(|sample| unsafe { encoder.mft.ProcessInput(0, &sample, 0) });
-    encoder.close();
+    drop(thread);
     // SAFETY: only asks. A card that is gone says nothing about its encoder.
-    let is_there = unsafe { device.GetDeviceRemovedReason() }.is_ok();
-    match taken.ok().filter(|_| is_there)? {
-        Ok(()) => Some(true),
-        // It may have no room just now.
-        Err(e) => (![MF_E_NOTACCEPTING, MF_E_HW_MFT_FAILED_START_STREAMING, E_OUTOFMEMORY].contains(&e.code())).then_some(false),
-    }
+    unsafe { device.GetDeviceRemovedReason() }.ok().map(|()| are_fast(&came))
 }
 
-fn asks_for_a_picture(encoder: &HardwareEncoder) -> bool {
-    const SOON: Duration = Duration::from_secs(1);
-    let Some(events) = &encoder.events else { return true };
-    let give_up = Instant::now() + SOON;
-    while Instant::now() < give_up {
-        // SAFETY: only asks, without waiting.
-        match unsafe { events.GetEvent(MF_EVENT_FLAG_NO_WAIT).and_then(|event| event.GetType()) } {
-            Ok(kind) if kind == METransformNeedInput.0 as u32 => return true,
-            Ok(_) => {}
-            Err(_) => thread::sleep(Duration::from_millis(2)),
-        }
-    }
-    false
+/// Whether four packets in a row came as fast as from a real encoder, which needs about 25 ms
+/// for them. The fastest of the others, on a chip three times as large as the one this was
+/// measured on, would need more than 100.
+fn are_fast(came: &[Instant]) -> bool {
+    came.windows(5).any(|row| row[4] - row[0] < Duration::from_millis(60))
+}
+
+/// Full of detail and with nothing in common: with plain ones a slow encoder looks fast.
+fn detailed_pictures(gpu: &Gpu, size: (u32, u32)) -> Result<Vec<ID3D11Texture2D>, String> {
+    const APART: usize = 1_000_003;
+    let bytes = (size.0 * size.1 * 3 / 2) as usize;
+    let mut last = 1_u32;
+    let noise = std::iter::repeat_with(|| {
+        last = last.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        64 + (last >> 26) as u8
+    });
+    let noise: Vec<u8> = noise.take(bytes + 3 * APART).collect();
+    (0..4)
+        .map(|n| {
+            let picture = gpu.nv12_texture(size.0, size.1)?;
+            gpu.write_nv12(&picture, &noise[n * APART..], size).map(|()| picture)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -253,19 +273,19 @@ mod tests {
         gpu::card_of(&hardware::open_recording_device(card).unwrap().0).unwrap()
     }
 
-    /// A chip without AV1 whose driver offers it.
-    fn intel_without_av1() -> Option<HardwareInfo> {
-        hardware::FORCE_CARD.set(Some(gpu::INTEL));
-        let hw = detect_hardware("");
-        hardware::FORCE_CARD.set(None);
-        let listed = !encoders(MFVideoFormat_AV1, Some(number_of(&hw.gpu.name))).is_empty();
-        println!("{}: {:?}, AV1 listed: {listed}", hw.gpu.name, hw.codecs);
-        (hw.gpu.vendor == gpu::INTEL && listed && !hw.codecs.av1).then_some(hw)
+    #[test]
+    fn a_real_encoder_is_told_from_a_slow_one() {
+        let start = Instant::now();
+        let at = |times: &[u64]| times.iter().map(|ms| start + Duration::from_millis(*ms)).collect::<Vec<_>>();
+        assert!(are_fast(&at(&[0, 6, 12, 18, 24])));
+        assert!(are_fast(&at(&[0, 70, 76, 83, 90, 97])), "the PC was busy for a moment");
+        assert!(!are_fast(&at(&[0, 26, 52, 78, 104, 130])));
+        assert!(!are_fast(&at(&[0, 90])) && !are_fast(&[]));
     }
 
     #[test]
-    #[ignore = "needs a graphics card with AV1, or one of Intel without it"]
-    fn only_av1_that_works_is_offered() {
+    #[ignore = "needs a graphics card whose driver has AV1"]
+    fn every_av1_encoder_is_judged() {
         let _com = crate::mf::Com::start();
         crate::mf::keep_running();
         for card in detect_hardware("").choices {
@@ -273,20 +293,33 @@ mod tests {
             if encoders(MFVideoFormat_AV1, Some(luid)).is_empty() {
                 continue;
             }
+            for _ in 0..3 {
+                let start = Instant::now();
+                let keeps_up = av1_keeps_up(&hardware::adapter_of(luid).unwrap());
+                println!("{card} keeps up with AV1: {keeps_up:?}, known after {:?}", start.elapsed());
+                assert!(keeps_up.is_some());
+            }
             let start = Instant::now();
-            let takes = takes_picture(&hardware::adapter_of(luid).unwrap());
-            println!("{card} takes AV1 pictures: {takes:?}, asked in {:?}", start.elapsed());
-            assert!(takes.is_some());
+            let quick = hardware::detect_hardware_quickly(&card);
+            let (took, close) = (start.elapsed(), detect_hardware(&card));
+            println!("quickly: {:?} in {took:?}, closely: {:?}", quick.codecs, close.codecs);
+            assert!(quick.codecs.av1 && (close.codecs.av1 || quick.needs_a_closer_look()));
         }
-        intel_without_av1();
     }
 
     /// With an encoder that really gives nothing: the next one takes over by itself.
     #[test]
-    #[ignore = "needs an Intel chip without AV1 and a screen"]
+    #[ignore = "needs an Intel chip whose driver has AV1, and a screen"]
     fn the_next_encoder_takes_over() {
-        let Some(mut hw) = intel_without_av1() else { return println!("no such chip here") };
+        hardware::FORCE_CARD.set(Some(gpu::INTEL));
+        let mut hw = detect_hardware("");
+        hardware::FORCE_CARD.set(None);
+        let listed = !encoders(MFVideoFormat_AV1, Some(number_of(&hw.gpu.name))).is_empty();
+        if hw.gpu.vendor != gpu::INTEL || !listed {
+            return println!("no such chip here");
+        }
         hw.codecs.av1 = true;
+        encoder::TELL_ALL.set(true);
         let cfg = AppConfig { video: VideoSettings { codec: VideoCodec::Av1, ..Default::default() }, ..AppConfig::default() };
         let mut used = Vec::new();
         for _ in 0..3 {

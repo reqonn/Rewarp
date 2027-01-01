@@ -4,8 +4,8 @@ use std::path::Path;
 use std::fs;
 
 use rewarp::audio::{enumerate_input_devices, enumerate_output_devices, full_name, set_sounds};
-use rewarp::capture::detect_hardware;
-use rewarp::config::AppConfig;
+use rewarp::capture::{detect_hardware, detect_hardware_quickly};
+use rewarp::config::{AppConfig, VideoCodec};
 use rewarp::library::{rights::when_free, ClipLibrary};
 use rewarp::{audio::gate, log, report};
 
@@ -21,7 +21,9 @@ impl DaemonCore {
         gate::set_mic_on(config.sound.mic.on);
         set_sounds(&config);
 
-        let mut hardware = detect_hardware(&config.video.gpu);
+        // Without AV1 there is nothing to wait for; `watch_hardware` looks closely later.
+        let look = if config.video.codec == VideoCodec::Av1 { detect_hardware } else { detect_hardware_quickly };
+        let mut hardware = look(&config.video.gpu);
         use_measurement(&mut config, &mut hardware);
         sanitize_config_for_hardware(&mut config, &hardware);
         log::info("hardware", &describe(&hardware, &config));
