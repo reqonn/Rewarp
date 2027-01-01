@@ -46,6 +46,8 @@ pub(super) struct Sources {
     monitor: Option<HMONITOR>,
     cursor: bool,
     hdr: bool,
+    /// Pictures a second that are wanted.
+    fps: u32,
     full_screen: FullScreen,
     asked: Asked,
     health: Health,
@@ -113,14 +115,15 @@ impl Sources {
         monitor: Option<HMONITOR>,
         cursor: bool,
         hdr: bool,
+        fps: u32,
     ) -> Self {
         let now = qpc_now_100ns();
         let active = opening_order(window.is_some(), cursor, hdr)
             .iter()
             .find_map(|way| match way {
-                Way::Window => WgcCapture::of_window(device, window?, cursor)
+                Way::Window => WgcCapture::of_window(device, window?, cursor, fps)
                     .map(|capture| Active::Window { capture, whole_screen: false }),
-                Way::Screen => WgcCapture::of_monitor(device, monitor, cursor)
+                Way::Screen => WgcCapture::of_monitor(device, monitor, cursor, fps)
                     .map(|capture| Active::Window { capture, whole_screen: true }),
                 Way::Copy => ScreenCopy::open(device, monitor, hdr)
                     .ok()
@@ -137,6 +140,7 @@ impl Sources {
             monitor,
             cursor,
             hdr,
+            fps,
             full_screen: FullScreen::default(),
             asked: Asked::new(d3d_full_screen),
             health: Health::new(now),
@@ -175,12 +179,13 @@ impl Sources {
         matches!(self.active, Active::Copy { .. })
     }
 
-    /// Hands the newest picture to `use_it`; `None` if there is nothing new.
-    /// `use_it` returns `None` for a picture it cannot use; it may then be
-    /// called again with a better one. `seen_any`: there was a picture before.
+    /// Hands the next picture to `use_it`; `None` if there is nothing new. To be
+    /// called once for each picture that is wanted. `use_it` returns `None` for
+    /// a picture it cannot use; it may then be called again with a better one.
+    /// `seen_any`: there was a picture before.
     ///
     /// Safety: the device must still be the one given to `open`.
-    pub(super) unsafe fn latest<T>(
+    pub(super) unsafe fn next<T>(
         &mut self,
         seen_any: bool,
         mut use_it: impl FnMut(&ID3D11Texture2D) -> Option<T>,
@@ -201,14 +206,14 @@ impl Sources {
         match &mut self.active {
             Active::Window { capture, whole_screen } => {
                 if hidden && *whole_screen {
-                    // Taken and dropped, so it does not show up later.
-                    capture.latest(|_| ());
+                    // So nothing of it shows up later.
+                    capture.skip();
                     return None;
                 }
                 let look = full && now >= self.next_black_check;
                 let (black, device) = (&mut self.black, &self.device);
                 let next_look = &mut self.next_black_check;
-                let frame = capture.latest(|tex| {
+                let frame = capture.next(|tex| {
                     if look {
                         *next_look = now + BLACK_CHECK_EVERY;
                         black.start(device, tex);
@@ -230,7 +235,7 @@ impl Sources {
         }
     }
 
-    /// Safety: as for `latest`.
+    /// Safety: as for `next`.
     unsafe fn switch_if_needed(&mut self, now: i64, in_front: bool, full: bool) {
         match &self.active {
             Active::Window { .. } => {
@@ -267,7 +272,7 @@ impl Sources {
         }
     }
 
-    /// Safety: as for `latest`.
+    /// Safety: as for `next`.
     unsafe fn go_to_copy(&mut self, now: i64, why: Why) {
         // The game may have moved to another screen since the start.
         let monitor = self.window.and_then(monitor_for_hwnd).or(self.monitor);
@@ -302,8 +307,8 @@ impl Sources {
             return;
         }
         let capture = match self.window {
-            Some(hwnd) => WgcCapture::of_window(&self.device, hwnd, self.cursor),
-            None => WgcCapture::of_monitor(&self.device, self.monitor, self.cursor),
+            Some(hwnd) => WgcCapture::of_window(&self.device, hwnd, self.cursor, self.fps),
+            None => WgcCapture::of_monitor(&self.device, self.monitor, self.cursor, self.fps),
         };
         let Some(capture) = capture else {
             // Most likely the game is closing.

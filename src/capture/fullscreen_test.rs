@@ -310,15 +310,15 @@ fn ways() {
             });
             println!("    {} errors {:?}", errors.len(), errors.iter().take(14).collect::<Vec<_>>());
             drop(dup);
-            match WgcCapture::of_window(&device, window.0 as isize, false) {
+            match WgcCapture::of_window(&device, window.0 as isize, false, 60) {
                 Some(mut c) => watch("window capture", |s| {
-                    c.latest(|t| s.look(&device, &context, t));
+                    c.next(|t| s.look(&device, &context, t));
                 }),
                 None => println!("  window capture refused"),
             }
-            match WgcCapture::of_monitor(&device, monitor, false) {
+            match WgcCapture::of_monitor(&device, monitor, false, 60) {
                 Some(mut c) => watch("screen capture", |s| {
-                    c.latest(|t| s.look(&device, &context, t));
+                    c.next(|t| s.look(&device, &context, t));
                 }),
                 None => println!("  screen capture refused"),
             }
@@ -342,12 +342,12 @@ fn every_kind_of_full_screen_is_recorded() {
             let (_game, window) = start_game(mode, screen_to_test());
             let window = window.0 as isize;
             let monitor = crate::game_detector::monitor_for_hwnd(window);
-            let mut sources = Sources::open(&device, Some(window), monitor, cursor, false);
+            let mut sources = Sources::open(&device, Some(window), monitor, cursor, false, 60);
             let mut pace = crate::pace::Pacer::new(60);
             let (start, mut way, mut blacks, mut slowest) = (Instant::now(), "", Vec::new(), 0);
             let mut tick = |seen: &mut Seen| {
                 let (before, call) = (seen.black, Instant::now());
-                let got = sources.latest(true, |t| Some(seen.look(&device, &context, t)));
+                let got = sources.next(true, |t| Some(seen.look(&device, &context, t)));
                 slowest = slowest.max(call.elapsed().as_millis());
                 if way != sources.name() {
                     way = sources.name();
@@ -391,12 +391,12 @@ fn leaving_full_screen_shows_no_desktop() {
         let (_game, window) = start_game(Mode::Exclusive, screen_to_test());
         let window = window.0 as isize;
         let monitor = crate::game_detector::monitor_for_hwnd(window);
-        let mut sources = Sources::open(&device, Some(window), monitor, true, false);
+        let mut sources = Sources::open(&device, Some(window), monitor, true, false, 60);
         let start = Instant::now();
         let (mut other, mut late) = (0, 0);
         while start.elapsed() < Duration::from_millis(6800) {
             let mut seen = Seen::default();
-            sources.latest(true, |t| Some(seen.look(&device, &context, t)));
+            sources.next(true, |t| Some(seen.look(&device, &context, t)));
             for c in seen.colours {
                 // BGRA: the game's green and blue never change.
                 let is_game = c[0].abs_diff(51) < 4 && c[1].abs_diff(76) < 4;

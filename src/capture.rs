@@ -17,6 +17,7 @@ mod slots;
 mod sources;
 mod stage;
 mod surface;
+mod turns;
 mod window_source;
 mod worker;
 
@@ -158,8 +159,9 @@ impl GpuCapturePipeline {
 
         let monitor = chosen_monitor(cfg, source.window);
         let hdr = surface::is_hdr(&device, monitor);
+        let fps = cfg.video.fps.as_u32().max(1);
         // SAFETY: `device` was made just above.
-        let sources = unsafe { Sources::open(&device, source.window, monitor, cfg.video.pointer, hdr) };
+        let sources = unsafe { Sources::open(&device, source.window, monitor, cfg.video.pointer, hdr, fps) };
 
         let codec = choose_supported_codec(cfg.video.codec, hw);
         let native = cfg.video.resolution.is_native();
@@ -177,7 +179,6 @@ impl GpuCapturePipeline {
         let shown = sources.size();
         let known = source.area.map(size_of_area).or_else(|| source_size(native, &source, shown.filter(|_| is_there)));
         let from = known.unwrap_or_else(|| likely_size(native, &source, shown, preset));
-        let fps = cfg.video.fps.as_u32().max(1);
         let name = sources.name();
         let (window, (in_w, in_h)) = (source.window, even(from));
 
@@ -331,7 +332,7 @@ impl GpuCapturePipeline {
         let stage = &mut self.stage;
         let seen_before = stage.seen_any;
         // SAFETY: `sources` and `stage` were made for the same device.
-        let new = unsafe { self.sources.latest(seen_before, |tex| stage.take_in(tex)) };
+        let new = unsafe { self.sources.next(seen_before, |tex| stage.take_in(tex)) };
         lap("giving the picture back");
         // Before the first picture the size may have been a guess.
         let first = (!seen_before && stage.seen_any && stage.area.is_none()).then_some(stage.scaling.from);
