@@ -276,6 +276,27 @@ mod tests {
         assert!(effort.now() == 0 && !effort.rests());
     }
 
+    /// Where pictures are missing it began long before the place to begin at.
+    #[test]
+    fn it_begins_with_the_picture_that_is_there() {
+        let dir = crate::test_dir::TestDir::new("reel-stays");
+        let path = dir.join("a.mp4");
+        let times = [0, 1, 2, 3, 30, 31, 32].map(|n| f64::from(n) / 30.0);
+        if crate::test_card::film_with_gaps(&path, &times).is_none() {
+            return;
+        }
+        for light in [Exposure::NONE, Exposure::of(0.5 / 30.0)] {
+            let reel = Reel::new(Arc::default());
+            reel.start(Job { path: path.clone(), from: 0.5, speed: 1.0, step: 0.016, size: (64, 64), light });
+            let begun = Instant::now();
+            while !reel.ready() && begun.elapsed() < Duration::from_secs(9) {
+                thread::sleep(Duration::from_millis(2));
+            }
+            let grey = reel.due(0.502).map(|picture| picture[(32, 32)].g());
+            assert!(grey.is_some_and(|grey| grey.abs_diff(50) < 5), "{grey:?}, {light:?}");
+        }
+    }
+
     #[test]
     fn a_slow_start_does_not_count_as_too_slow() {
         let run = |first: u64, others: u64| {

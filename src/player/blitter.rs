@@ -397,6 +397,12 @@ impl Blitter {
         chain.slots.get_mut(begun.0)?.read(&self.card, size, chain.swap, pool)
     }
 
+    /// As if the card had given up.
+    #[cfg(test)]
+    pub(super) fn lose_blur(&mut self) {
+        self.chain.iter_mut().for_each(|chain| chain.blur = None);
+    }
+
     /// Direct3D frees released textures only once unbound and at the next flush.
     fn release_chain(&mut self) {
         if self.chain.take().is_some() {

@@ -31,6 +31,9 @@ const TYPE_CHANGED: u32 =
 const MOST_EMPTY: u32 = 12;
 /// Times are rounded: a picture that begins this much later, in seconds, is meant too.
 const CLOSE: f64 = 0.002;
+/// Whoever looks at a picture for longer than this, in seconds, sees if it is the
+/// wrong one.
+const LONG: f64 = 0.05;
 
 /// What the decoder delivers.
 #[derive(Clone, Copy)]
@@ -246,7 +249,8 @@ impl VideoReader {
     }
 
     /// The next frame at or after `min_pts`, or an earlier one when finding it
-    /// takes longer than `at_most`. `Ok(None)`: the end, or cancelled.
+    /// takes longer than `at_most`. One that began before and still stays for a
+    /// while counts as beginning there. `Ok(None)`: the end, or cancelled.
     pub(super) fn read_next_frame_paced(
         &mut self,
         pool: &FrameBufferPool,
@@ -265,10 +269,11 @@ impl VideoReader {
                 break Err(());
             }
             match self.read() {
-                Read::Frame(pts, frame) if pts < min_pts => passed = Some((pts, frame)),
+                Read::Frame(pts, frame) if pts < min_pts && !self.stays(pts, &frame, min_pts) => passed = Some((pts, frame)),
                 Read::Frame(pts, frame) => {
-                    if let Some(picture) = self.picture(&frame, pool, false) {
-                        return Ok(Some((pts, picture)));
+                    let exact = is_long(pts, self.end_of(&frame));
+                    if let Some(picture) = self.picture(&frame, pool, exact) {
+                        return Ok(Some((pts.max(min_pts), picture)));
                     }
                     empty += 1;
                 }
@@ -281,9 +286,10 @@ impl VideoReader {
         if late.is_some() { Ok(late) } else { why }
     }
 
-    /// Reads on to the first frame at or after `min_pts`; the ones before it are
-    /// decoded but not converted, which is cheap. Unlike the paced reader it
-    /// always returns that frame's own picture. `None` at the end or on errors.
+    /// Reads on to the first frame at or after `min_pts`, or to one that stays for
+    /// a while and is on the screen then; the ones before it are decoded but not
+    /// converted, which is cheap. Unlike the paced reader it always returns that
+    /// frame's own picture and time. `None` at the end or on errors.
     pub(super) fn next_frame_at(&mut self, min_pts: f32, pool: &FrameBufferPool, stop: &AtomicBool) -> Option<(f32, ColorImage)> {
         self.next_frame_for(min_pts, f32::INFINITY, pool, stop).map(|next| (next.pts, next.picture))
     }
@@ -297,7 +303,9 @@ impl VideoReader {
         let (mut empty, mut passed) = (0, false);
         while empty < MOST_EMPTY && !stop.load(Ordering::Acquire) {
             match self.read() {
-                Read::Frame(pts, frame) if pts + 0.0005 < min_pts && !self.lasts_until(wanted, &frame) => {
+                Read::Frame(pts, frame)
+                    if pts + 0.0005 < min_pts && !self.stays(pts, &frame, min_pts) && !self.lasts_until(wanted, &frame) =>
+                {
                     passed = true;
                     continue;
                 }
@@ -324,6 +332,12 @@ impl VideoReader {
     /// Whether a frame is still on the screen `secs` into the clip.
     fn lasts_until(&self, secs: f32, frame: &IMFSample) -> bool {
         self.end_of(frame) > f64::from(secs)
+    }
+
+    /// The same for one that is there longer than others: pictures are missing
+    /// after it, or nothing moved.
+    fn stays(&self, pts: f32, frame: &IMFSample, secs: f32) -> bool {
+        is_long(pts, self.end_of(frame)) && self.lasts_until(secs, frame)
     }
 
     /// Until when a frame is on the screen. Times are rounded: one that begins a
@@ -382,6 +396,10 @@ impl VideoReader {
         let (pts, frame) = closest?;
         Some(Landed { pts, picture: self.picture(&frame, pool, true)?, there: !late })
     }
+}
+
+fn is_long(begin: f32, end: f64) -> bool {
+    end - f64::from(begin) > LONG
 }
 
 /// What came next.
@@ -537,6 +555,37 @@ mod tests {
                 (landed, steps) = (next, steps + 1);
             }
             assert!(steps > 3 && (f64::from(landed.pts) - times[right]).abs() < 0.001, "{} s for {at} s", landed.pts);
+        }
+    }
+
+    /// Pictures are missing, or nothing moved for a while. In ordinary playback, too,
+    /// which is one picture behind for the rest.
+    #[test]
+    fn a_picture_that_stays_is_the_right_one() {
+        let dir = crate::test_dir::TestDir::new("reader-stays");
+        let clip = dir.join("a.mp4");
+        let times = [0, 1, 2, 3, 30, 31, 32, 45, 46].map(|n| f64::from(n) / 30.0);
+        if crate::test_card::film_with_gaps(&clip, &times).is_none() {
+            return;
+        }
+        let (pool, go_on, long) = (FrameBufferPool::new(), AtomicBool::new(false), Duration::from_secs(9));
+        let is = |(at, picture): &(f32, ColorImage), n: usize, begins: f64| {
+            picture[(32, 32)].g().abs_diff(20 + n as u8 * 10) < 5 && (f64::from(*at) - begins).abs() < 0.001
+        };
+        for open in [VideoReader::open_cpu, VideoReader::open] {
+            let mut reader = open(&clip).unwrap();
+            let (mut at, mut played) = (0.0, Vec::new());
+            while let Ok(Some(next)) = reader.read_next_frame_paced(&pool, at, long, &go_on) {
+                at = next.0 + 0.015;
+                played.push(next);
+            }
+            assert!(played.len() == times.len() && [3, 6].iter().all(|n| is(&played[*n], *n, times[*n])));
+            // Begun in the middle of it.
+            reader.seek(0.5);
+            assert!(is(&reader.read_next_frame_paced(&pool, 0.5, long, &go_on).unwrap().unwrap(), 3, 0.5));
+            reader.seek(0.5);
+            assert!(is(&reader.next_frame_at(0.5, &pool, &go_on).unwrap(), 3, times[3]));
+            assert!(is(&reader.next_frame_at(0.51, &pool, &go_on).unwrap(), 4, times[4]));
         }
     }
 

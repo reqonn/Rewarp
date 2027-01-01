@@ -146,7 +146,7 @@ struct Kept {
 struct Cache {
     frames: BTreeMap<u32, Kept>,
     max: usize,
-    /// Bytes of one frame, and of all that are kept.
+    /// Bytes of the largest frame, and of all that are kept.
     each: usize,
     held: Held,
 }
@@ -160,6 +160,11 @@ fn secs(key: u32) -> f32 {
 }
 
 impl Cache {
+    /// For frames of so many bytes.
+    fn of(each: usize) -> Self {
+        Self { max: (KEEP_BYTES / each.max(1)).clamp(6, 240), each, ..Self::default() }
+    }
+
     /// The frame on screen at `t`: the last one starting at or before it. Where
     /// nobody knows when the next one begins, at most `reach` earlier.
     fn at(&self, t: f32, reach: f32) -> Option<ScrubFrame> {
@@ -177,11 +182,19 @@ impl Cache {
     /// Adds a frame; the ones furthest from `around` make room. Returns a
     /// buffer to reuse.
     fn put(&mut self, t: f32, img: ColorImage, around: f32) -> Option<ColorImage> {
+        let bytes = img.pixels.len() * 4;
+        if bytes > self.each {
+            // The pictures of the clip get larger from here on.
+            let Self { max, each, .. } = Self::of(bytes);
+            (self.max, self.each) = (max, each);
+        }
         self.frames.insert(key(t), Kept { img: Arc::new(img), until: 0.0 });
         let (mid, most, mut out) = (key(around), self.most(), None);
         while self.frames.len() > most {
-            let (Some(&a), Some(&b)) = (self.frames.keys().next(), self.frames.keys().next_back()) else { break };
-            out = self.frames.remove(if a.abs_diff(mid) > b.abs_diff(mid) { &a } else { &b });
+            let (Some((&a, first)), Some((&b, _))) = (self.frames.first_key_value(), self.frames.last_key_value()) else { break };
+            // One that stays for long began long ago and is still close.
+            let before = mid.saturating_sub(a.max(key(first.until)));
+            out = self.frames.remove(if before > b.saturating_sub(mid) { &a } else { &b });
         }
         self.held.set(self.frames.len() * self.each);
         Arc::try_unwrap(out?.img).ok()
@@ -270,8 +283,7 @@ impl<'a> Worker<'a> {
     fn set_size(&mut self, (w, h): (u32, u32)) {
         self.r.set_target_dims(w, h);
         let (ow, oh) = self.r.effective_out_dims();
-        let pixels = (ow as usize * oh as usize).max(1);
-        self.cache = Cache { max: (KEEP_BYTES / (pixels * 4)).clamp(6, 240), each: pixels * 4, ..Cache::default() };
+        self.cache = Cache::of(ow as usize * oh as usize * 4);
         self.pos = None;
         self.goal = None;
     }
@@ -425,12 +437,12 @@ impl<'a> Worker<'a> {
         };
         let pts = next.pts;
         self.pos = Some(pts);
-        if let Some(old) = self.cache.put(pts, next.picture, self.at) {
-            self.pool.recycle_image(old);
-        }
         // Nothing came between, so the one before is there until now.
         if let Some(before) = before.filter(|_| !next.passed) {
             self.cache.lasts(before, pts);
+        }
+        if let Some(old) = self.cache.put(pts, next.picture, self.at) {
+            self.pool.recycle_image(old);
         }
         if pts + self.frame * 0.9 >= goal.to {
             self.goal = None;
@@ -459,7 +471,7 @@ mod tests {
 
     #[test]
     fn cache_returns_the_frame_on_screen() {
-        let mut c = Cache { max: 150, ..Default::default() };
+        let mut c = Cache { max: 150, each: 4, ..Default::default() };
         for i in 0..200 {
             c.put(i as f32 / 60.0, ColorImage::new([1, 1], egui::Color32::BLACK), 3.0);
         }
@@ -474,7 +486,7 @@ mod tests {
 
     #[test]
     fn a_frame_stays_until_the_next_one() {
-        let mut c = Cache { max: 9, ..Default::default() };
+        let mut c = Cache { max: 9, each: 4, ..Default::default() };
         c.put(1.0, ColorImage::new([1, 1], egui::Color32::BLACK), 1.0);
         let shown = |c: &Cache, t: f32| c.at(t, 0.016).map(|f| f.0);
         assert_eq!((shown(&c, 1.01), shown(&c, 1.02)), (Some(1.0), None));
@@ -484,6 +496,32 @@ mod tests {
         // The last one of the clip.
         c.lasts(1.0, f32::INFINITY);
         assert_eq!(shown(&c, 9.0), Some(1.0));
+    }
+
+    /// Dragged backwards to just before the end of a gap, with little room.
+    #[test]
+    fn a_frame_that_lasts_is_not_the_first_to_go() {
+        let picture = || ColorImage::new([1, 1], egui::Color32::BLACK);
+        let mut c = Cache { max: 3, each: 4, ..Default::default() };
+        c.put(0.9, picture(), 2.9);
+        c.put(1.0, picture(), 2.9);
+        c.lasts(1.0, 3.0);
+        for n in 0..5 {
+            c.put(3.0 + n as f32 / 60.0, picture(), 2.9);
+        }
+        assert_eq!((c.frames.len(), c.at(2.9, 0.016).map(|f| f.0)), (3, Some(1.0)));
+    }
+
+    #[test]
+    fn larger_frames_do_not_take_more_memory() {
+        let mut c = Cache::of(64 * 36 * 4);
+        let mut put = |from: u32, size: [usize; 2]| {
+            (from..from + 300).for_each(|n| drop(c.put(n as f32 / 60.0, ColorImage::new(size, egui::Color32::BLACK), 9.0)));
+            (c.frames.len(), c.frames.values().map(|kept| kept.img.pixels.len() * 4).sum::<usize>())
+        };
+        assert_eq!(put(0, [64, 36]).0, 240);
+        let (frames, bytes) = put(300, [1280, 720]);
+        assert!(frames < 240 && bytes <= KEEP_BYTES, "{frames} with {bytes} bytes");
     }
 
     #[test]
