@@ -12,11 +12,11 @@ pub(super) struct HardwareEncoder {
     /// at a time.
     pub(super) events: Option<IMFMediaEventGenerator>,
     pub(super) codec: VideoCodec,
+    /// Which one it is. `None` for Windows' own, on the processor.
+    pub(super) id: Option<EncoderId>,
     /// Takes NV12 pictures, or else ordinary ones.
     pub(super) nv12: bool,
     pub(super) full_range: bool,
-    /// Windows' own, on the processor.
-    pub(super) software: bool,
     /// Put in front of key frames that come without.
     pub(super) setup: Setup,
 }
@@ -120,12 +120,10 @@ impl HardwareEncoder {
         }
     }
 
-    /// Opens the chosen format, or H.264 if that does not work.
+    /// Opens the chosen format, or the next best one if that does not work.
     pub(super) unsafe fn open(wanted: &Wanted, hw: &HardwareInfo, gpu: &IMFDXGIDeviceManager) -> Option<Self> {
-        let first = choose_supported_codec(wanted.cfg.video.codec, hw);
-        let codecs = [first, VideoCodec::H264];
-        let found = codecs[..if first == VideoCodec::H264 { 1 } else { 2 }].iter().find_map(|codec| {
-            let opened = open_encoder(*codec, wanted, gpu);
+        let found = codecs_to_try(wanted.cfg.video.codec, hw).into_iter().find_map(|codec| {
+            let opened = open_encoder(codec, wanted, gpu);
             if let Err(e) = &opened {
                 crate::log::warn(
                     "capture",
@@ -144,6 +142,14 @@ impl HardwareEncoder {
     }
 }
 
+fn codecs_to_try(requested: VideoCodec, hw: &HardwareInfo) -> Vec<VideoCodec> {
+    const BEST_FIRST: [VideoCodec; 3] = [VideoCodec::Av1, VideoCodec::Hevc, VideoCodec::H264];
+    let from = BEST_FIRST.iter().position(|codec| *codec == requested).unwrap_or(0);
+    let mut codecs: Vec<_> = BEST_FIRST[from..].iter().map(|codec| choose_supported_codec(*codec, hw)).collect();
+    codecs.dedup();
+    codecs
+}
+
 /// What can be encoded, coming closest to what was chosen.
 pub(super) fn choose_supported_codec(requested: VideoCodec, hw: &HardwareInfo) -> VideoCodec {
     match requested {
@@ -153,27 +159,44 @@ pub(super) fn choose_supported_codec(requested: VideoCodec, hw: &HardwareInfo) -
     }
 }
 
-/// The encoder of the graphics card's maker, then any other on the same card.
-/// With their names.
-unsafe fn find_encoders(format: GUID, wanted: &Wanted) -> Vec<(IMFActivate, String)> {
+/// One that can be opened.
+struct Listed {
+    encoder: IMFActivate,
+    name: String,
+    /// `None` for Windows' own.
+    id: Option<EncoderId>,
+}
+
+impl Listed {
+    unsafe fn new(encoder: IMFActivate, id: Option<EncoderId>) -> Self {
+        let name = crate::mf::text(&encoder, &MFT_FRIENDLY_NAME_Attribute).unwrap_or_default().to_ascii_lowercase();
+        Self { name: if id.is_some() { name } else { format!("software: {name}") }, encoder, id }
+    }
+}
+
+/// The encoder of the graphics card's maker, then any other on the same card. None if they
+/// gave no video lately.
+unsafe fn find_encoders(codec: VideoCodec, format: GUID, wanted: &Wanted) -> Vec<Listed> {
+    if silent_encoders::is_left_out(wanted.card, codec) {
+        return Vec::new();
+    }
     let names: &[&str] = match wanted.vendor() {
         GpuVendor::Nvidia => &["nvidia", "nvenc"],
         GpuVendor::Amd => &["amd", "amf"],
         GpuVendor::Intel => &["intel", "quick sync", "qsv"],
         GpuVendor::Unknown => &[""],
     };
-    let mut found: Vec<(IMFActivate, String)> = encoders(format, wanted.card)
+    let mut found: Vec<Listed> = encoders(format, wanted.card)
         .into_iter()
-        .filter(|a| {
-            let card = encoder_vendor(a);
+        .enumerate()
+        .filter(|(_, encoder)| {
+            let card = encoder_vendor(encoder);
             wanted.vendor_id == 0 || card == 0 || card == wanted.vendor_id
         })
-        .map(|a| {
-            let name = crate::mf::text(&a, &MFT_FRIENDLY_NAME_Attribute).unwrap_or_default().to_ascii_lowercase();
-            (a, name)
-        })
+        .map(|(place, encoder)| Listed::new(encoder, Some(EncoderId { card: wanted.card, codec, place })))
         .collect();
-    found.sort_by_key(|(_, name)| !names.iter().any(|n| name.contains(n)));
+    let by_maker = |listed: &Listed| names.iter().any(|n| listed.name.contains(n));
+    found.sort_by_key(|listed| (listed.id.map(silent_encoders::how_bad), !by_maker(listed)));
     found
 }
 
@@ -184,12 +207,8 @@ thread_local! {
 }
 
 /// Windows' H.264 encoder on the processor, for when the card has none that works.
-unsafe fn software_encoders() -> Vec<(IMFActivate, String)> {
-    let named = |a: IMFActivate| {
-        let name = crate::mf::text(&a, &MFT_FRIENDLY_NAME_Attribute).unwrap_or_default().to_ascii_lowercase();
-        (a, format!("software: {name}"))
-    };
-    software_h264_encoders().into_iter().map(named).collect()
+unsafe fn software_encoders() -> Vec<Listed> {
+    software_h264_encoders().into_iter().map(|encoder| Listed::new(encoder, None)).collect()
 }
 
 /// Opens exactly this format, with the first encoder that takes it.
@@ -204,17 +223,16 @@ pub(super) unsafe fn open_encoder(
         VideoCodec::H264 => MFVideoFormat_H264,
     };
     #[cfg(test)]
-    let hardware = if FORCE_SOFTWARE.with(std::cell::Cell::get) { Vec::new() } else { find_encoders(format, wanted) };
+    let hardware = if FORCE_SOFTWARE.with(std::cell::Cell::get) { Vec::new() } else { find_encoders(codec, format, wanted) };
     #[cfg(not(test))]
-    let hardware = find_encoders(format, wanted);
+    let hardware = find_encoders(codec, format, wanted);
     let mut result = Err(windows::Win32::Foundation::E_NOINTERFACE.into());
-    for (software, found) in [(false, hardware), (true, if codec == VideoCodec::H264 { software_encoders() } else { Vec::new() })] {
-        for (encoder, name) in found {
-            result = encoder.ActivateObject().and_then(|mft| set_up((mft, &name), codec, format, software, wanted, gpu));
-            match &result {
-                Ok(_) => return result,
-                Err(e) => crate::log::warn("capture", &format!("{name} does not take {}x{}: {e}", wanted.width, wanted.height)),
-            }
+    let software = if codec == VideoCodec::H264 { software_encoders() } else { Vec::new() };
+    for Listed { encoder, name, id } in hardware.into_iter().chain(software) {
+        result = encoder.ActivateObject().and_then(|mft| set_up((mft, &name), codec, format, id, wanted, gpu));
+        match &result {
+            Ok(_) => return result,
+            Err(e) => crate::log::warn("capture", &format!("{name} does not take {}x{}: {e}", wanted.width, wanted.height)),
         }
     }
     result
@@ -225,7 +243,7 @@ unsafe fn set_up(
     (mft, name): (IMFTransform, &str),
     codec: VideoCodec,
     format: GUID,
-    software: bool,
+    id: Option<EncoderId>,
     wanted: &Wanted,
     gpu: &IMFDXGIDeviceManager,
 ) -> windows::core::Result<HardwareEncoder> {
@@ -245,7 +263,7 @@ unsafe fn set_up(
         .and_then(|full_range| Ok((full_range, set_input(&mft, wanted, full_range)?)));
     let (full_range, nv12) = formats.inspect_err(|_| shut_down(&mft))?;
     set_quality(&mft, codec, wanted, full_range);
-    if software {
+    if id.is_none() {
         // The processor also runs the game: the fastest setting, and every
         // frame out at once.
         if let Ok(api) = mft.cast::<ICodecAPI>() {
@@ -270,7 +288,7 @@ unsafe fn set_up(
             codec.short_name()
         ),
     );
-    Ok(HardwareEncoder { mft, events, codec, nv12, full_range, software, setup })
+    Ok(HardwareEncoder { mft, events, codec, id, nv12, full_range, setup })
 }
 
 /// Whether the encoder can do full range colours.
@@ -465,6 +483,21 @@ mod tests {
         assert!(all.windows(2).all(|p| p[0].0 < p[1].0 && p[0].1 > p[1].1 && p[0].2 >= p[1].2), "{all:?}");
         assert_eq!((all[0], all[4]), ((8, 100, 95), (12, 94, 60)));
         assert_eq!(all.last(), Some(&(30, 58, 60)));
+    }
+
+    #[test]
+    fn the_next_best_codec_is_tried_after_the_chosen_one() {
+        use VideoCodec::{Av1, Hevc, H264};
+        let order = |requested, hevc, av1| {
+            let codecs = hardware::Codecs { h264: true, hevc, av1 };
+            codecs_to_try(requested, &HardwareInfo { codecs, ..Default::default() })
+        };
+        assert_eq!(order(Av1, true, true), [Av1, Hevc, H264]);
+        assert_eq!(order(Av1, true, false), [Hevc, H264]);
+        assert_eq!(order(Av1, false, true), [Av1, H264]);
+        assert_eq!(order(Hevc, true, true), [Hevc, H264]);
+        assert_eq!(order(Hevc, false, true), [H264]);
+        assert_eq!(order(H264, true, true), [H264]);
     }
 
     #[test]

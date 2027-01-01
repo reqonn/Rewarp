@@ -144,7 +144,13 @@ pub fn detect_hardware(wanted: &str) -> HardwareInfo {
 
     let cards = real_cards();
     let recording = recording_index(&cards, wanted);
-    let can_encode = |format| !encoders_for(format, &cards, recording).is_empty();
+    let card = recording.and_then(|i| cards.get(i));
+    // Intel's driver also lists AV1 for chips that do not have it.
+    let only_listed = |format| {
+        let on_intel = card.filter(|card| card.vendor == gpu::INTEL && format == MFVideoFormat_AV1);
+        on_intel.is_some_and(|card| silent_encoders::refuses_av1(card.luid))
+    };
+    let can_encode = |format| !encoders_for(format, &cards, recording).is_empty() && !only_listed(format);
     // Clips must also play on this PC, and Windows may lack the decoder.
     let mut need_extension = Vec::new();
     let mut can_use = |codec, format| {
@@ -163,7 +169,7 @@ pub fn detect_hardware(wanted: &str) -> HardwareInfo {
         choices: choices(&cards),
         ..HardwareInfo::default()
     };
-    if let Some(card) = recording.and_then(|i| cards.get(i)) {
+    if let Some(card) = card {
         info.gpu = card.shown();
     }
     if info.has_encoder() && !info.can_choose(&info.gpu.name) {
@@ -235,6 +241,10 @@ fn real_cards() -> Vec<Card> {
         .map_while(|i| unsafe { factory.EnumAdapters1(i) }.ok())
         .filter_map(describe_card)
         .collect()
+}
+
+pub(super) fn adapter_of(card: LUID) -> Option<IDXGIAdapter> {
+    real_cards().into_iter().find(|c| c.luid == card)?.adapter.cast().ok()
 }
 
 /// Whether Windows has a driver for a graphics card. Without one it draws

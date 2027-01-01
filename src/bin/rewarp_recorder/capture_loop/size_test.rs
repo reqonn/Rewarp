@@ -303,3 +303,29 @@ fn every_frame_rate_is_reached() {
         assert!(rate > most * 0.93, "{wanted} fps: only {rate:.1}");
     }
 }
+
+/// Intel's driver offers AV1 on chips that cannot do it, and nothing ever comes out. Here
+/// that is not found out before.
+#[test]
+#[ignore = "needs an Intel chip without AV1, and shows a white window for a while"]
+fn a_codec_that_gives_nothing_does_not_end_the_recording() {
+    let _turn = one_at_a_time();
+    let cards = rewarp::capture::detect_hardware("").choices;
+    let on_intel = cards.iter().map(|name| rewarp::capture::detect_hardware(name)).find(|hw| hw.gpu.vendor == rewarp::gpu::INTEL);
+    let Some(mut hardware) = on_intel.filter(|hw| !hw.codecs.av1) else { return println!("no such chip here") };
+    hardware.codecs.av1 = true;
+    let mut stand = Stand::new(Resolution::P1080, FrameRate::Fps60, (1280, 720));
+    {
+        let mut c = stand.core.hold();
+        c.config.video.gpu.clone_from(&hardware.gpu.name);
+        c.config.video.codec = VideoCodec::Av1;
+        c.hardware = hardware;
+    }
+    stand.begin();
+    stand.run(Duration::from_secs(12));
+    let codec = stand.core.hold().capture_codec;
+    let made: Vec<_> = stand.end().iter().map(|part| (part.size, part.secs)).collect();
+    println!("{codec:?}: {made:?}");
+    assert_eq!((codec, made.len()), (Some(VideoCodec::Hevc), 1));
+    assert!(made[0].1 > 4.0);
+}

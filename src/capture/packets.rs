@@ -543,9 +543,9 @@ mod tests {
                 mft,
                 events: None,
                 codec: VideoCodec::H264,
+                id: None,
                 nv12: true,
                 full_range: false,
-                software: true,
                 setup: Setup::default(),
             };
             let (mut times, mut packets) = (VecDeque::new(), Vec::new());
@@ -633,7 +633,7 @@ mod tests {
         mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0).unwrap();
         mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).unwrap();
         let mut encoder =
-            HardwareEncoder { mft, events: None, codec, nv12: true, full_range: false, software: false, setup: Setup::default() };
+            HardwareEncoder { mft, events: None, codec, id: None, nv12: true, full_range: false, setup: Setup::default() };
         let (mut times, mut packets) = (VecDeque::new(), Vec::new());
         let (mut fed, mut ready) = (0, 0usize);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
