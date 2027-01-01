@@ -7,6 +7,7 @@
 mod asked;
 mod encoder;
 mod hardware;
+mod inside;
 mod laps;
 mod losses;
 mod packets;
@@ -17,6 +18,7 @@ mod slots;
 mod sources;
 mod stage;
 mod surface;
+mod turns;
 mod window_source;
 mod worker;
 
@@ -158,8 +160,9 @@ impl GpuCapturePipeline {
 
         let monitor = chosen_monitor(cfg, source.window);
         let hdr = surface::is_hdr(&device, monitor);
+        let fps = cfg.video.fps.as_u32().max(1);
         // SAFETY: `device` was made just above.
-        let sources = unsafe { Sources::open(&device, source.window, monitor, cfg.video.pointer, hdr) };
+        let sources = unsafe { Sources::open(&device, source.window, monitor, cfg.video.pointer, hdr, fps) };
 
         let codec = choose_supported_codec(cfg.video.codec, hw);
         let native = cfg.video.resolution.is_native();
@@ -177,7 +180,6 @@ impl GpuCapturePipeline {
         let shown = sources.size();
         let known = source.area.map(size_of_area).or_else(|| source_size(native, &source, shown.filter(|_| is_there)));
         let from = known.unwrap_or_else(|| likely_size(native, &source, shown, preset));
-        let fps = cfg.video.fps.as_u32().max(1);
         let name = sources.name();
         let (window, (in_w, in_h)) = (source.window, even(from));
 
@@ -195,7 +197,7 @@ impl GpuCapturePipeline {
                 "capture",
                 &format!("source={name} window={window:?} in={in_w}x{in_h} out={width}x{height} hdr={hdr}"),
             );
-            let wanted = Wanted { width, height, cfg, vendor_id, card, eco, colours: None };
+            let wanted = Wanted { width, height, cfg, vendor_id, card, budget: hw.pixels_per_sec, eco, colours: None };
             // SAFETY: `manager` belongs to the device the pictures are on.
             (natural, kept, unsafe { HardwareEncoder::open(&wanted, hw, &manager) })
         };
@@ -310,8 +312,12 @@ impl GpuCapturePipeline {
             self.reinit_pending = true;
         }
         lap("the recorder");
-        if let Some(picture) = self.next_picture() {
-            self.encode(picture);
+        // After a hiccup the missed ticks come in a rush. Pictures taken then
+        // would belong to a time that is not there yet.
+        if !self.grid.is_ahead(qpc_now_100ns()) {
+            if let Some(picture) = self.next_picture() {
+                self.encode(picture);
+            }
         }
         let packets = self.encoding.finished();
         lap("the encoder");
@@ -327,7 +333,7 @@ impl GpuCapturePipeline {
         let stage = &mut self.stage;
         let seen_before = stage.seen_any;
         // SAFETY: `sources` and `stage` were made for the same device.
-        let new = unsafe { self.sources.latest(seen_before, |tex| stage.take_in(tex)) };
+        let new = unsafe { self.sources.next(seen_before, |tex, part| stage.take_in(tex, part)) };
         lap("giving the picture back");
         // Before the first picture the size may have been a guess.
         let first = (!seen_before && stage.seen_any && stage.area.is_none()).then_some(stage.scaling.from);
@@ -370,10 +376,28 @@ impl GpuCapturePipeline {
     }
 }
 
+/// Whether the encoder of the card opens right now. Takes a moment.
+pub fn encoder_opens(cfg: &AppConfig, hw: &HardwareInfo) -> bool {
+    let _com = crate::mf::Com::start();
+    crate::mf::keep_running();
+    let opened = hardware::open_recording_device(&hw.gpu.name);
+    let Ok((manager, device)) = opened.and_then(|(device, ..)| Ok((gpu::share_with_media_foundation(&device)?, device))) else {
+        return false;
+    };
+    let (width, height) = cfg.video.resolution.resolved_dimensions((1920, 1080));
+    let (vendor_id, card) = (gpu::vendor_of(&device), gpu::card_of(&device));
+    let wanted = Wanted { width, height, cfg, vendor_id, card, budget: hw.pixels_per_sec, eco: false, colours: None };
+    // SAFETY: `manager` belongs to `device`.
+    unsafe { HardwareEncoder::open(&wanted, hw, &manager) }.is_some_and(|encoder| {
+        encoder.discard();
+        !encoder.software
+    })
+}
+
 fn chosen_monitor(cfg: &AppConfig, window: Option<isize>) -> Option<HMONITOR> {
     match window {
         Some(hwnd) => monitor_for_hwnd(hwnd),
-        None => crate::win_ffi::find_monitor(&cfg.video.screen).map(|m| HMONITOR(m.handle as *mut _)),
+        None => crate::win_ffi::screen_or_main(&cfg.video.screen).map(|screen| HMONITOR(screen as *mut _)),
     }
 }
 
@@ -467,6 +491,12 @@ impl TimeGrid {
         slot * SECOND / self.fps
     }
 
+    /// The next place is so far in the future that a picture taken `now` does
+    /// not belong there.
+    fn is_ahead(&self, now: i64) -> bool {
+        self.start.is_some_and(|start| now - start < self.time_of(self.slot + 1) - self.duration() * 3 / 4)
+    }
+
     /// Start of the video, and the time since then for a picture taken `now`.
     fn place(&mut self, now: i64) -> (i64, i64) {
         let Some(start) = self.start else {
@@ -504,6 +534,32 @@ mod tests {
             assert_eq!(grid.time_of(119), 9_916_666);
             grid.place(start + SECOND + 166_666);
             assert_eq!(grid.slot, 122);
+        }
+    }
+
+    /// A hiccup costs the pictures that were missed and nothing else: what comes
+    /// after it is shown when it happened, in time with the sound.
+    #[test]
+    fn pictures_stay_in_their_time_after_a_hiccup() {
+        let frame = SECOND / 60;
+        for frames_long in [0.5, 1.0, 1.9, 2.5, 3.4, 3.9, 4.5, 9.0] {
+            let (mut pace, mut grid, mut now) = (crate::pace::Pacer::new(60), TimeGrid::new(60), 5 * SECOND);
+            let mut taken = Vec::new();
+            for tick in 0..60 {
+                now = now.max(pace.next_due(now));
+                if tick == 20 {
+                    now += (frames_long * frame as f64) as i64;
+                }
+                if !grid.is_ahead(now) {
+                    let (start, shown) = grid.place(now);
+                    taken.push((now - start, shown));
+                }
+                now += frame / 10;
+            }
+            let off = taken.iter().map(|(at, shown)| (at - shown).abs()).max().unwrap();
+            assert!(off <= frame * 3 / 4, "{frames_long} frames: {} ms off", off / 10_000);
+            let gap = taken.windows(2).map(|w| w[1].1 - w[0].1).max().unwrap();
+            assert!(gap as f64 <= (frames_long + 1.6) * frame as f64, "{frames_long} frames: nothing for {} ms", gap / 10_000);
         }
     }
 
@@ -687,11 +743,31 @@ mod tests {
         stage.area = Some([300, 200, 500, 300]);
         assert!(stage.open_pool());
         let picture = |size| surface::black_picture(&device, &context, size).unwrap();
-        let tex = stage.cut_out(&picture((1280, 720)), &desc_of(&picture((1280, 720)))).unwrap();
+        let tex = stage.cut_out(&picture((1280, 720)), &desc_of(&picture((1280, 720))), None).unwrap();
         assert_eq!((desc_of(&tex).Width, desc_of(&tex).Height), (200, 100));
-        assert!(stage.take_in(&picture((1280, 720))).unwrap().is_some());
+        assert!(stage.take_in(&picture((1280, 720)), None).unwrap().is_some());
         assert_eq!(stage.resized, None);
-        assert!(stage.take_in(&picture((400, 300))).is_none(), "the area is not there");
+        assert!(stage.take_in(&picture((400, 300)), None).is_none(), "the area is not there");
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn only_the_inside_of_a_window_is_used() {
+        let (device, context) = gpu::create_device(None).unwrap();
+        let scaling = Scaling { from: (1280, 720), to: (1280, 720), shown: (1280, 720), fps: 60, nv12: true, full_range: false };
+        let mut stage = Stage::new(device.clone(), context.clone(), scaling, 0.0);
+        assert!(stage.open_pool());
+        let picture = |size| surface::black_picture(&device, &context, size).unwrap();
+        for _ in 0..2 {
+            assert!(stage.take_in(&picture((1282, 752)), Some([1, 31, 1281, 751])).unwrap().is_some());
+            assert_eq!(stage.resized, None);
+        }
+        // It was maximised, and then got the whole screen.
+        assert!(stage.take_in(&picture((1920, 1032)), Some([0, 23, 1920, 1031])).unwrap().is_some());
+        assert_eq!(stage.resized.take(), Some((1920, 1008)));
+        assert!(stage.take_in(&picture((1920, 1080)), None).unwrap().is_some());
+        assert_eq!(stage.resized.take(), Some((1920, 1080)));
+        assert!(stage.take_in(&picture((1282, 752)), Some([0, 23, 1920, 1031])).is_none(), "the picture is smaller");
     }
 
     #[test]
@@ -727,17 +803,17 @@ mod tests {
 
         // Too small is ignored; an odd new size rebuilds the pool.
         let picture = |size| surface::black_picture(&device, &context, size).unwrap();
-        assert!(stage.take_in(&picture((300, 200))).is_none());
+        assert!(stage.take_in(&picture((300, 200)), None).is_none());
         let source = picture((1001, 701));
-        let mut held = vec![stage.take_in(&source).unwrap().unwrap()];
+        let mut held = vec![stage.take_in(&source, None).unwrap().unwrap()];
         assert_eq!(stage.resized.take(), Some((1001, 701)));
         assert!(stage.seen_any);
 
         // Fill the pool: the next picture is kept, and nothing is sent.
         while held.len() < count {
-            held.push(stage.take_in(&source).unwrap().unwrap());
+            held.push(stage.take_in(&source, None).unwrap().unwrap());
         }
-        assert!(stage.take_in(&source).unwrap().is_none());
+        assert!(stage.take_in(&source, None).unwrap().is_none());
         assert!(stage.spare.as_ref().unwrap().waiting);
         assert!(stage.repeat().is_none(), "the encoder still has them all");
         stage.slots.give_back(held[0].slot.unwrap());

@@ -6,12 +6,13 @@
 
 use super::asked::Asked;
 use super::hardware::other_card_showing;
+use super::inside::Part;
 use super::surface::{is_hdr_by, BlackCheck, TURNED};
 use super::*;
 use crate::game_detector::monitor_for_hwnd;
 use std::time::Duration;
-use windows::core::{Error, Result};
-use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+use windows::core::{Error, Result, HRESULT};
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, DXGI_ERROR_NOT_FOUND};
 use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
@@ -29,6 +30,10 @@ const DEAD_WINDOW_AFTER: i64 = 1000 * MS;
 const DEAD_ANYWAY_AFTER: i64 = 3000 * MS;
 /// After a copy failed, leave it alone for this long.
 const COPY_BAN: i64 = 10_000 * MS;
+/// The same for the first times: while a game changes the mode of the screen,
+/// Windows refuses every copy, and that is soon over.
+const COPY_SOON: i64 = 500 * MS;
+const REFUSED_SOON: u32 = 10;
 /// Pause between tries to capture a window again.
 const RETURN_EVERY: i64 = 500 * MS;
 /// Time one call may spend on getting a lost copy back.
@@ -42,6 +47,8 @@ pub(super) struct Sources {
     monitor: Option<HMONITOR>,
     cursor: bool,
     hdr: bool,
+    /// Pictures a second that are wanted.
+    fps: u32,
     full_screen: FullScreen,
     asked: Asked,
     health: Health,
@@ -51,6 +58,8 @@ pub(super) struct Sources {
     black: BlackCheck,
     next_black_check: i64,
     no_copy_before: i64,
+    /// How often in a row the screen could not be copied.
+    refused: u32,
     no_return_before: i64,
     /// The screen has to be copied, which only this other card can do.
     other_card: Option<String>,
@@ -107,14 +116,15 @@ impl Sources {
         monitor: Option<HMONITOR>,
         cursor: bool,
         hdr: bool,
+        fps: u32,
     ) -> Self {
         let now = qpc_now_100ns();
         let active = opening_order(window.is_some(), cursor, hdr)
             .iter()
             .find_map(|way| match way {
-                Way::Window => WgcCapture::of_window(device, window?, cursor)
+                Way::Window => WgcCapture::of_window(device, window?, cursor, fps)
                     .map(|capture| Active::Window { capture, whole_screen: false }),
-                Way::Screen => WgcCapture::of_monitor(device, monitor, cursor)
+                Way::Screen => WgcCapture::of_monitor(device, monitor, cursor, fps)
                     .map(|capture| Active::Window { capture, whole_screen: true }),
                 Way::Copy => ScreenCopy::open(device, monitor, hdr)
                     .ok()
@@ -131,6 +141,7 @@ impl Sources {
             monitor,
             cursor,
             hdr,
+            fps,
             full_screen: FullScreen::default(),
             asked: Asked::new(d3d_full_screen),
             health: Health::new(now),
@@ -138,6 +149,7 @@ impl Sources {
             black: BlackCheck::default(),
             next_black_check: now,
             no_copy_before: now,
+            refused: 0,
             no_return_before: now,
             other_card: None,
         }
@@ -168,15 +180,17 @@ impl Sources {
         matches!(self.active, Active::Copy { .. })
     }
 
-    /// Hands the newest picture to `use_it`; `None` if there is nothing new.
-    /// `use_it` returns `None` for a picture it cannot use; it may then be
-    /// called again with a better one. `seen_any`: there was a picture before.
+    /// Hands the next picture to `use_it`; `None` if there is nothing new. To be
+    /// called once for each picture that is wanted. `use_it` also gets the part to
+    /// record if that is not all. It returns `None` for a picture it cannot use;
+    /// it may then be called again with a better one. `seen_any`: there was a
+    /// picture before.
     ///
     /// Safety: the device must still be the one given to `open`.
-    pub(super) unsafe fn latest<T>(
+    pub(super) unsafe fn next<T>(
         &mut self,
         seen_any: bool,
-        mut use_it: impl FnMut(&ID3D11Texture2D) -> Option<T>,
+        mut use_it: impl FnMut(&ID3D11Texture2D, Option<Part>) -> Option<T>,
     ) -> Option<T> {
         let now = qpc_now_100ns();
         let in_front = is_in_front(self.window, GetForegroundWindow().0 as isize);
@@ -194,19 +208,19 @@ impl Sources {
         match &mut self.active {
             Active::Window { capture, whole_screen } => {
                 if hidden && *whole_screen {
-                    // Taken and dropped, so it does not show up later.
-                    capture.latest(|_| ());
+                    // So nothing of it shows up later.
+                    capture.skip();
                     return None;
                 }
                 let look = full && now >= self.next_black_check;
                 let (black, device) = (&mut self.black, &self.device);
                 let next_look = &mut self.next_black_check;
-                let frame = capture.latest(|tex| {
+                let frame = capture.next(|tex, part| {
                     if look {
                         *next_look = now + BLACK_CHECK_EVERY;
                         black.start(device, tex);
                     }
-                    use_it(tex)
+                    use_it(tex, part)
                 });
                 if frame.is_some() {
                     self.health.picture(now);
@@ -218,12 +232,12 @@ impl Sources {
             Active::Copy { .. } if hidden => None,
             Active::Copy { copy, .. } => {
                 let wait = if seen_any { 0 } else { FIRST_PICTURE_WAIT_MS };
-                copy.latest(wait, use_it)
+                copy.latest(wait, |tex| use_it(tex, None))
             }
         }
     }
 
-    /// Safety: as for `latest`.
+    /// Safety: as for `next`.
     unsafe fn switch_if_needed(&mut self, now: i64, in_front: bool, full: bool) {
         match &self.active {
             Active::Window { .. } => {
@@ -233,8 +247,9 @@ impl Sources {
                 self.health.tick(now, full);
                 self.health.wait_for_window(now, in_front);
                 if now >= self.no_copy_before {
-                    if let Some(why) = self.health.needs_copy(now, self.window_works) {
-                        self.go_to_copy(now, why);
+                    match self.health.needs_copy(now, self.window_works) {
+                        Some(why) => self.go_to_copy(now, why),
+                        None => self.refused = 0,
                     }
                 }
             }
@@ -259,7 +274,7 @@ impl Sources {
         }
     }
 
-    /// Safety: as for `latest`.
+    /// Safety: as for `next`.
     unsafe fn go_to_copy(&mut self, now: i64, why: Why) {
         // The game may have moved to another screen since the start.
         let monitor = self.window.and_then(monitor_for_hwnd).or(self.monitor);
@@ -268,7 +283,8 @@ impl Sources {
             Err(e) => {
                 // For example a laptop whose screen is on the other card.
                 crate::log::warn_once("capture", &format!("the screen cannot be copied instead of the window: {e}"));
-                self.no_copy_before = now + COPY_BAN;
+                self.refused += 1;
+                self.no_copy_before = now + pause_after_refusal(e.code(), self.refused);
                 if why == Why::FullScreen {
                     self.other_card = monitor.and_then(|m| other_card_showing(&self.device, m));
                 }
@@ -284,6 +300,7 @@ impl Sources {
             }
         }
         self.active = Active::Copy { copy, why };
+        self.refused = 0;
         self.black = BlackCheck::default();
     }
 
@@ -292,8 +309,8 @@ impl Sources {
             return;
         }
         let capture = match self.window {
-            Some(hwnd) => WgcCapture::of_window(&self.device, hwnd, self.cursor),
-            None => WgcCapture::of_monitor(&self.device, self.monitor, self.cursor),
+            Some(hwnd) => WgcCapture::of_window(&self.device, hwnd, self.cursor, self.fps),
+            None => WgcCapture::of_monitor(&self.device, self.monitor, self.cursor, self.fps),
         };
         let Some(capture) = capture else {
             // Most likely the game is closing.
@@ -337,6 +354,14 @@ fn copy_ends(still_full: bool, gave_up: bool) -> Option<CopyEnd> {
     } else {
         gave_up.then_some(CopyEnd::GaveUp)
     }
+}
+
+/// How long not to ask for a copy of the screen after Windows said no for the
+/// `times`th time.
+fn pause_after_refusal(why: HRESULT, times: u32) -> i64 {
+    // The screen is on another card, or turned. That will not change soon.
+    let for_good = [DXGI_ERROR_NOT_FOUND, TURNED].contains(&why);
+    if for_good || times > REFUSED_SOON { COPY_BAN } else { COPY_SOON }
 }
 
 /// Whether the game has the screen to itself.
@@ -441,31 +466,34 @@ impl Health {
 /// When to try again after the screen could not be copied.
 #[derive(Default)]
 struct Retry {
-    failures: u32,
+    /// The first failure of this row.
+    since: Option<i64>,
+    /// How often it failed after that had gone on for too long.
+    given_up: u32,
     next_try: i64,
 }
 
 impl Retry {
-    /// Windows refuses for a moment at every mode change, so many failures
-    /// in a row are still normal.
-    const NORMAL_FAILURES: u32 = 60;
+    /// Windows refuses for a moment at every mode change, so for this long
+    /// nothing but failures is still normal.
+    const NORMAL: i64 = 2000 * MS;
 
     fn may_try(&self, now: i64) -> bool {
         now >= self.next_try
     }
 
     fn gave_up(&self) -> bool {
-        self.failures > Self::NORMAL_FAILURES
+        self.given_up > 0
     }
 
     /// True for the first failure of a row.
     fn failed(&mut self, now: i64) -> bool {
-        self.failures = self.failures.saturating_add(1);
-        if self.gave_up() {
-            let doublings = (self.failures - Self::NORMAL_FAILURES - 1).min(3);
-            self.next_try = now + ((500 * MS) << doublings);
+        let first = self.since.is_none();
+        if now - *self.since.get_or_insert(now) >= Self::NORMAL {
+            self.next_try = now + ((500 * MS) << self.given_up.min(3));
+            self.given_up += 1;
         }
-        self.failures == 1
+        first
     }
 }
 
@@ -665,6 +693,8 @@ impl Drop for HeldFrame<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::Foundation::E_ACCESSDENIED;
+    use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_UNSUPPORTED};
 
     #[test]
     fn opening_orders() {
@@ -804,17 +834,33 @@ mod tests {
 
     #[test]
     fn retries_slow_down() {
-        let mut retry = Retry::default();
-        assert!(retry.failed(0));
-        for _ in 1..60 {
-            assert!(!retry.failed(0));
+        // However many pictures a second there are to be.
+        for fps in [30, 60, 120] {
+            let mut retry = Retry::default();
+            let start = 7 * SECOND;
+            assert!(retry.failed(start));
+            for n in 1..2 * fps {
+                let now = start + n * SECOND / fps;
+                assert!(!retry.failed(now));
+                assert!(!retry.gave_up() && retry.may_try(now), "{fps} fps, {n}");
+            }
+            let now = start + 2 * SECOND;
+            for wait in [500, 1000, 2000, 4000, 4000] {
+                retry.failed(now);
+                assert!(retry.gave_up());
+                assert!(!retry.may_try(now + wait * MS - 1));
+                assert!(retry.may_try(now + wait * MS));
+            }
         }
-        assert!(!retry.gave_up() && retry.may_try(0));
-        for wait in [500, 1000, 2000, 4000, 4000] {
-            retry.failed(0);
-            assert!(retry.gave_up());
-            assert!(!retry.may_try(wait * MS - 1));
-            assert!(retry.may_try(wait * MS));
+    }
+
+    #[test]
+    fn a_copy_refused_once_is_soon_asked_for_again() {
+        for busy in [DXGI_ERROR_ACCESS_LOST, E_ACCESSDENIED, DXGI_ERROR_UNSUPPORTED] {
+            assert_eq!([1, 10, 11].map(|times| pause_after_refusal(busy, times)), [COPY_SOON, COPY_SOON, COPY_BAN]);
+        }
+        for for_good in [DXGI_ERROR_NOT_FOUND, TURNED] {
+            assert_eq!(pause_after_refusal(for_good, 1), COPY_BAN);
         }
     }
 }

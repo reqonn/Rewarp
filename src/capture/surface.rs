@@ -154,12 +154,12 @@ pub(super) fn black_picture(
     Ok(tex)
 }
 
-/// Pictures between capturing and encoding. More of them survive a longer
-/// hiccup of the encoder, but at 4K they would eat the game's video memory.
-pub(super) fn pool_size(width: u32, height: u32) -> usize {
+/// Pictures between capturing and encoding. A fifth of a second of them gets over
+/// most hiccups of the encoder, but at 4K they would eat the game's video memory.
+fn pool_size((width, height): (u32, u32), fps: u32) -> usize {
     const MEMORY: u64 = 96 << 20;
     let picture = (u64::from(width) * u64::from(height) * 3 / 2).max(1);
-    (MEMORY / picture).clamp(6, 12) as usize
+    (MEMORY / picture).clamp(6, u64::from(fps / 5).clamp(12, 30)) as usize
 }
 
 // ---- Scaler ----
@@ -223,7 +223,7 @@ impl Scaler {
             BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
             ..picture_desc(scaling.to, format)
         };
-        let pool = (0..pool_size(scaling.to.0, scaling.to.1))
+        let pool = (0..pool_size(scaling.to, scaling.fps))
             .map(|_| {
                 let tex = new_texture(device, &desc)?;
                 let view = output_view(&video, &shapes, &tex)?;
@@ -367,7 +367,7 @@ impl Pool {
             return unsafe { Scaler::new(device, context, scaling) }.map(Self::Scaled);
         }
         let desc = picture_desc(scaling.to, DXGI_FORMAT_B8G8R8A8_UNORM);
-        (0..pool_size(scaling.to.0, scaling.to.1))
+        (0..pool_size(scaling.to, scaling.fps))
             .map(|_| new_texture(device, &desc))
             .collect::<Result<_>>()
             .map(Self::Copied)
@@ -524,10 +524,11 @@ mod tests {
 
     #[test]
     fn pool_sizes() {
-        assert_eq!(pool_size(1920, 1080), 12);
-        assert_eq!(pool_size(3840, 2160), 8);
-        assert_eq!(pool_size(7680, 4320), 6);
-        assert_eq!(pool_size(0, 0), 12);
+        assert_eq!([30, 60, 120, 144, 240].map(|fps| pool_size((1920, 1080), fps)), [12, 12, 24, 28, 30]);
+        assert_eq!([60, 120].map(|fps| pool_size((2560, 1440), fps)), [12, 18]);
+        assert_eq!([60, 120].map(|fps| pool_size((3840, 2160), fps)), [8, 8]);
+        assert_eq!(pool_size((7680, 4320), 120), 6);
+        assert_eq!(pool_size((0, 0), 60), 12);
     }
 
     #[test]

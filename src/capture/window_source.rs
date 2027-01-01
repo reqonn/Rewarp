@@ -1,5 +1,7 @@
 //! Pictures of one window or one screen, from Windows Graphics Capture.
 
+use super::inside::{Cutter, Inside, Part};
+use super::turns::Turns;
 use super::*;
 use crate::game_detector::is_window_alive;
 use windows::core::Result;
@@ -21,14 +23,17 @@ use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemIntero
 
 /// Also right for HDR screens: Windows converts the pictures itself.
 const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
-const BUFFERS: i32 = 2;
 
 pub(super) struct WgcCapture {
     session: GraphicsCaptureSession,
     frames: Direct3D11CaptureFramePool,
     device: IDirect3DDevice,
-    /// Size of the pool's pictures.
+    /// Size of the pool's pictures, and how many it has.
     size: SizeInt32,
+    places: i32,
+    turns: Turns<Frame>,
+    /// `None` for a whole screen.
+    cutter: Option<Cutter>,
     /// Whether Windows still draws its yellow border.
     bordered: bool,
 }
@@ -39,28 +44,31 @@ fn told(made: Result<Option<WgcCapture>>) -> Option<WgcCapture> {
 }
 
 impl WgcCapture {
-    pub(super) fn of_window(device: &ID3D11Device, hwnd: isize, cursor: bool) -> Option<Self> {
+    /// `rate`: how often a second a picture is wanted.
+    pub(super) fn of_window(device: &ID3D11Device, hwnd: isize, cursor: bool, rate: u32) -> Option<Self> {
         if !supported() || !is_window_alive(hwnd) {
             return None;
         }
         // SAFETY: a window that closed meanwhile gives an error, nothing worse.
         let item = maker().and_then(|maker| unsafe { maker.CreateForWindow(HWND(hwnd as *mut _)) });
-        told(item.and_then(|item| Self::start(device, &item, cursor)))
+        let mut capture = told(item.and_then(|item| Self::start(device, &item, cursor, rate)))?;
+        capture.cutter = Some(Cutter::new(hwnd));
+        Some(capture)
     }
 
     /// `None` as monitor means the primary one.
-    pub(super) fn of_monitor(device: &ID3D11Device, monitor: Option<HMONITOR>, cursor: bool) -> Option<Self> {
+    pub(super) fn of_monitor(device: &ID3D11Device, monitor: Option<HMONITOR>, cursor: bool, rate: u32) -> Option<Self> {
         let monitor = monitor.unwrap_or_else(primary_monitor);
         if !supported() || !monitor_exists(monitor) {
             return None;
         }
         // SAFETY: an unplugged monitor gives an error, nothing worse.
         let item = maker().and_then(|maker| unsafe { maker.CreateForMonitor(monitor) });
-        told(item.and_then(|item| Self::start(device, &item, cursor)))
+        told(item.and_then(|item| Self::start(device, &item, cursor, rate)))
     }
 
     /// `Ok(None)` if the item has no usable size.
-    fn start(device: &ID3D11Device, item: &GraphicsCaptureItem, cursor: bool) -> Result<Option<Self>> {
+    fn start(device: &ID3D11Device, item: &GraphicsCaptureItem, cursor: bool, rate: u32) -> Result<Option<Self>> {
         let size = item.Size()?;
         if size.Width <= 0 || size.Height <= 0 {
             return Ok(None);
@@ -68,7 +76,9 @@ impl WgcCapture {
         let dxgi: IDXGIDevice = device.cast()?;
         // SAFETY: `dxgi` is live; the result is owned.
         let device: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi)? }.cast()?;
-        let frames = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, FORMAT, BUFFERS, size)?;
+        let turns = Turns::new(rate);
+        let places = turns.places();
+        let frames = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, FORMAT, places, size)?;
         let session = match frames.CreateCaptureSession(item) {
             Ok(session) => session,
             Err(e) => {
@@ -77,7 +87,7 @@ impl WgcCapture {
             }
         };
         // From here on dropping `capture` closes both.
-        let mut capture = Self { session, frames, device, size, bordered: true };
+        let mut capture = Self { session, frames, device, size, places, turns, cutter: None, bordered: true };
         // Older Windows builds lack some of these; recording works anyway.
         capture.hide_border();
         let _ = capture.session.SetIsCursorCaptureEnabled(cursor);
@@ -94,59 +104,75 @@ impl WgcCapture {
         }
     }
 
+    /// The size of what is recorded of it.
     pub(super) fn size(&self) -> (u32, u32) {
-        (self.size.Width.max(0) as u32, self.size.Height.max(0) as u32)
+        let whole = in_pixels(self.size);
+        self.cutter.as_ref().map_or(whole, |cutter| cutter.size_in(whole))
     }
 
-    /// Hands the newest picture to `use_it`; `None` if there is nothing new.
-    /// The picture is only valid inside `use_it`.
-    pub(super) fn latest<T>(&mut self, use_it: impl FnOnce(&ID3D11Texture2D) -> T) -> Option<T> {
+    /// Hands the picture whose turn it is to `use_it`, with the part of it to
+    /// record if that is not all; `None` if there is nothing new. To be called
+    /// once for each picture that is wanted. The picture is only valid inside
+    /// `use_it`.
+    pub(super) fn next<T>(&mut self, use_it: impl FnOnce(&ID3D11Texture2D, Option<Part>) -> T) -> Option<T> {
         self.hide_border();
-        let frame = self.newest_frame()?;
-        let size = frame.0.ContentSize().ok();
-        let result = frame.texture().ok().map(|tex| use_it(&tex));
+        let new = self.new_frames();
+        let frame = self.turns.next(new)?;
+        let size = frame.0.ContentSize().unwrap_or(self.size);
+        let inside = self.cutter.as_mut().map_or(Inside::All, |cutter| cutter.cut(in_pixels(size)));
+        let result = match inside {
+            Inside::All => frame.texture().ok().map(|tex| use_it(&tex, None)),
+            Inside::Part(part) => frame.texture().ok().map(|tex| use_it(&tex, Some(part))),
+            Inside::NotNow => None,
+        };
         // Back to Windows before the pool changes.
         drop(frame);
-        if let Some(size) = size {
-            self.follow_size(size);
-        }
+        self.fit_pool(size);
         result
     }
 
-    fn newest_frame(&self) -> Option<Frame> {
-        let mut newest = None;
-        // Closing older frames lets new ones arrive while we look, so stop
-        // after a few instead of chasing a very fast game.
-        for _ in 0..BUFFERS * 2 {
-            let Ok(frame) = self.frames.TryGetNextFrame() else {
-                break;
-            };
-            newest = Some(Frame(frame));
-        }
-        newest
+    /// Takes all there is and uses none of it.
+    pub(super) fn skip(&mut self) {
+        self.turns.forget();
+        drop(self.new_frames());
     }
 
-    /// Makes the next pictures as large as the window is now.
-    fn follow_size(&mut self, size: SizeInt32) {
+    /// The oldest first.
+    fn new_frames(&self) -> Vec<Frame> {
+        (0..self.places).map_while(|_| self.frames.TryGetNextFrame().ok()).map(Frame).collect()
+    }
+
+    /// Makes the next pictures as large as the window is now, with room for as
+    /// many as are needed.
+    fn fit_pool(&mut self, size: SizeInt32) {
         let usable = size.Width >= MIN_SOURCE.0 as i32 && size.Height >= MIN_SOURCE.1 as i32;
-        if size == self.size || !usable {
+        let size = if usable { size } else { self.size };
+        let places = self.turns.places();
+        if (size, places) == (self.size, self.places) {
             return;
         }
-        // On failure the old size stays, and the next picture tries again.
-        if self.frames.Recreate(&self.device, FORMAT, BUFFERS, size).is_ok() {
-            self.size = size;
+        // The one that waits belongs to the old pool.
+        self.turns.forget();
+        // On failure the old one stays, and the next picture tries again.
+        if self.frames.Recreate(&self.device, FORMAT, places, size).is_ok() {
+            (self.size, self.places) = (size, places);
         }
     }
 }
 
+fn in_pixels(size: SizeInt32) -> (u32, u32) {
+    (size.Width.max(0) as u32, size.Height.max(0) as u32)
+}
+
 impl Drop for WgcCapture {
     fn drop(&mut self) {
+        self.turns.forget();
         let _ = self.session.Close();
         let _ = self.frames.Close();
     }
 }
 
-/// A frame that always goes back to Windows; it has only `BUFFERS` of them.
+/// A frame that always goes back to Windows; it has only a few of them.
 struct Frame(Direct3D11CaptureFrame);
 
 impl Frame {
@@ -180,4 +206,40 @@ fn monitor_exists(monitor: HMONITOR) -> bool {
     let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
     // SAFETY: `info` has its size set; a wrong handle only gives an error.
     unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pace::Pacer;
+
+    /// Counts what Windows gives of the screen, without looking at it. Shows no
+    /// window; something should move on the screen meanwhile.
+    #[test]
+    #[ignore = "takes pictures of the screen for some seconds"]
+    fn pictures_keep_coming_when_they_are_taken_in_turn() {
+        // SAFETY: no pointers; fails harmlessly if the thread is set up already.
+        let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+        let _timer = crate::win_ffi::TimerPeriodGuard::acquire_1ms();
+        let (device, _) = gpu::create_device(None).unwrap();
+        for rate in [60, 120] {
+            let mut capture = WgcCapture::of_monitor(&device, None, true, rate).expect("a capture");
+            let (mut pace, mut by_places) = (Pacer::new(rate), [(0, 0); 2]);
+            for second in 0..8 {
+                let (mut got, before) = (0, capture.places);
+                for _ in 0..rate {
+                    got += u32::from(capture.next(|_, _| ()).is_some());
+                    pace.wait();
+                }
+                println!("{rate} a second, second {second}: {got} pictures, room for {before}, then {}", capture.places);
+                if before == capture.places {
+                    let sum = &mut by_places[(before - 2) as usize];
+                    *sum = (sum.0 + got, sum.1 + 1);
+                }
+            }
+            println!("  pictures and seconds with room for two {:?}, for three {:?}", by_places[0], by_places[1]);
+            capture.skip();
+            assert!(capture.turns.next(Vec::new()).is_none());
+        }
+    }
 }

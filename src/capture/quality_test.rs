@@ -103,6 +103,7 @@ fn encoder_listens() {
                 cfg: &cfg,
                 vendor_id: gpu::vendor_of(&device),
                 card: gpu::card_of(&device),
+                budget: 0,
                 eco: false,
                 colours: None,
             };
