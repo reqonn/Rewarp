@@ -8,6 +8,8 @@ mod change;
 mod history;
 mod parts;
 mod picture;
+#[cfg(test)]
+mod tests;
 
 pub use history::*;
 pub use parts::*;
@@ -210,6 +212,13 @@ impl Project {
         self.starts().enumerate().find(|&(i, at)| i == last || t < at + self.parts[i].len())
     }
 
+    /// The place on the main track of a video that is added while looking at
+    /// `t`: after the part there, or in front of it at its very start. Where
+    /// only other tracks go on it is the last one.
+    pub fn place_for_new(&self, t: f64) -> usize {
+        self.part_at(t).map_or(self.parts.len(), |(i, at)| if t - at < 0.05 && i > 0 { i } else { i + 1 })
+    }
+
     /// The video and the time in it that show at `t`.
     pub fn source_at(&self, t: f64) -> Option<(usize, f64)> {
         let (i, at) = self.part_at(t)?;
@@ -256,7 +265,8 @@ impl Project {
         }
         // Videos that were only imported do not play.
         let n = self.media.len().min(o.media.len());
-        self.media[..n] == o.media[..n] && self.music == o.music && self.tracks == o.tracks && self.parts.iter().map(key).eq(o.parts.iter().map(key))
+        // Text plays as well when there is nothing else.
+        self.media[..n] == o.media[..n] && self.total() == o.total() && self.music == o.music && self.tracks == o.tracks && self.parts.iter().map(key).eq(o.parts.iter().map(key))
     }
 
     /// Whether both make the same video. Ids do not count.

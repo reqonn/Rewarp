@@ -153,7 +153,8 @@ impl Job<'_> {
     fn run(&self, to: &Path) -> Result<u64, Fail> {
         let p = &self.project;
         let total = p.total();
-        let size = out_size(p, &self.o);
+        // Not always the format that was wished for.
+        let size = out_size(p, &Options { codec: self.codec, ..self.o });
         let top = p.top_fps();
         let fps = if self.o.fps == 0 { top } else { self.o.fps.min(top) };
         let settings = Settings {
@@ -169,9 +170,7 @@ impl Job<'_> {
         let mut out = VideoOut::open(to, settings, self.backend, self.gpu)?;
         let mut mixer = Mixer::new(p.clone(), 0.0);
         let mut canvas = Canvas::new(p.clone(), size);
-        // Other tracks and pictures: every frame is put together at an even
-        // pace. Else the frames of the clips go through at their own times.
-        if !p.layers.is_empty() || p.parts.is_empty() || p.parts.iter().any(|x| p.media[x.media].still) {
+        if needs_every_frame(p, fps) {
             self.every_frame(&mut out, &mut mixer, &mut canvas, fps)?;
             return Ok(out.finish()?.bytes);
         }
@@ -297,6 +296,21 @@ impl Job<'_> {
         }
         Ok(())
     }
+}
+
+/// Whether every frame has to be put together at an even pace: with other
+/// tracks and pictures, or when something fades over a part in slow motion.
+/// Else the frames of the clips go through at their own times.
+fn needs_every_frame(p: &Project, fps: u32) -> bool {
+    /// Enough for a fade to look smooth.
+    const SMOOTH: u32 = 30;
+    let fades_over_few = |(at, part): (f64, &Part)| {
+        let pictures = f64::from(p.media[part.media].fps) * f64::from(part.speed);
+        let has_title = p.titles.iter().any(|t| t.at < at + part.len() && t.at + t.secs > at);
+        pictures < f64::from(fps.min(SMOOTH)) * 0.95 && (has_title || part.fade_in > 0.0 || part.fade_out > 0.0)
+    };
+    let stands = |part: &Part| p.media[part.media].still;
+    !p.layers.is_empty() || p.parts.is_empty() || p.parts.iter().any(stands) || p.starts().zip(&p.parts).any(fades_over_few)
 }
 
 /// One picture of the finished video.

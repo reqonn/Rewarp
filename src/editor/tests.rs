@@ -599,6 +599,37 @@ fn editor_renders() {
     }
 }
 
+/// A fade only went on with each new picture of the clip.
+#[test]
+fn fades_and_titles_are_smooth_over_slow_motion() {
+    use std::sync::atomic::{AtomicBool, AtomicU32};
+    let dir = crate::test_dir::TestDir::new("edit-slow");
+    let (path, out) = (dir.join("a.mp4"), dir.join("out.mp4"));
+    if crate::test_card::film(&path, (320, 192), 15, |_, _, _| 200).is_none() {
+        return;
+    }
+    let mut p = Project::new(super::media::video(&path, "clip").unwrap());
+    p.parts[0].speed = 0.25;
+    let pictures = |p: &Project| {
+        super::render::render(p, &out, Default::default(), &AtomicU32::new(0), &AtomicBool::new(false)).unwrap();
+        crate::remuxer::probe_mp4_frame_times(&out).len()
+    };
+    assert_eq!(pictures(&p), 15, "nothing moves but the clip");
+    p.parts[0].fade_in = 1.0;
+    assert_eq!(pictures(&p), 60, "two seconds, 30 a second");
+    p.parts[0].fade_in = 0.0;
+    p.add_title("Slow", 0.5);
+    assert_eq!(pictures(&p), 60);
+}
+
+/// Encoders take less for H.264 than for HEVC, and any card may lack HEVC.
+#[test]
+fn a_wide_video_gets_smaller_for_h264() {
+    let wide = Project::new(Media { width: 5120, height: 1440, ..media("a", 1.0) });
+    let size = |codec| super::render::out_size(&wide, &super::render::Options { codec, ..Default::default() });
+    assert_eq!((size(VideoCodec::Hevc), size(VideoCodec::H264)), ((5120, 1440), (4096, 1152)));
+}
+
 #[test]
 fn a_montage_holds_only_its_stretches() {
     let videos = vec![

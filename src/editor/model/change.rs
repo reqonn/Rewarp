@@ -44,6 +44,7 @@ impl Project {
             crop: None,
             hides: None,
             sounds: Vec::new(),
+            unmuted: Vec::new(),
             focus: None,
         }
     }
@@ -171,6 +172,7 @@ impl Project {
             speed: 1.0,
             of_clip: false,
             sounds: Vec::new(),
+            unmuted: Vec::new(),
         });
         id
     }
@@ -202,6 +204,7 @@ impl Project {
                 speed: p.speed,
                 of_clip: true,
                 sounds: (0..names.len()).filter(|n| *n != i).map(|n| (n, -1.0)).collect(),
+                unmuted: Vec::new(),
             });
             if let Some(p) = self.any_mut(part) {
                 p.set_sound(i, None);
@@ -228,11 +231,10 @@ impl Project {
 
     /// Silences all of these, or lets them be heard again when none is.
     pub fn mute_all(&mut self, ids: &[u64]) {
-        let parts = self.parts.iter_mut().chain(self.layers.iter_mut().map(|l| &mut l.part));
-        let parts = parts.filter(|q| ids.contains(&q.id)).map(|q| &mut q.volume);
-        let mut all: Vec<&mut f32> = parts.chain(self.music.iter_mut().filter(|m| ids.contains(&m.id)).map(|m| &mut m.volume)).collect();
-        let now = if all.iter().any(|v| **v > 0.0) { 0.0 } else { 1.0 };
-        all.iter_mut().for_each(|v| **v = now);
+        let parts = || self.all_parts().map(|q| (q.id, q.volume));
+        let on = parts().chain(self.music.iter().map(|m| (m.id, m.volume))).any(|(id, volume)| volume > 0.0 && ids.contains(&id));
+        self.all_parts_mut().filter(|q| ids.contains(&q.id)).for_each(|q| q.mute(on));
+        self.music.iter_mut().filter(|m| ids.contains(&m.id)).for_each(|m| m.mute(on));
     }
 
     /// Everything that can be cut in two at `t`: not at its very edge.

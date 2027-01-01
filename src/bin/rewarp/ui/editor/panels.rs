@@ -204,5 +204,5 @@ fn frame(ui: &mut Ui, e: &mut Editor) {
         e.h.edit("edges", |p| p.edges = edges);
         e.h.settle();
     }
-    hint(ui, "Crop zooms in until nothing is left around it.");
+    hint(ui, "Fill zooms in until nothing is left around it.");
 }
