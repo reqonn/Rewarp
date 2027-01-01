@@ -324,29 +324,31 @@ impl<'a> Worker<'a> {
     /// False when the thread should end.
     fn take_wish(&mut self) -> bool {
         let s = self.s;
-        let Ok(mut w) = s.wish.lock() else { return false };
-        while self.goal.is_none() && w.at.is_none() && w.size.is_none() && w.open.is_none() && !w.forget && !s.stop.load(Ordering::Acquire) {
-            let Ok(g) = s.wake.wait(w) else { return false };
-            w = g;
-        }
-        let (size, forget) = (w.size.take(), std::mem::take(&mut w.forget));
+        let (size, open, forget) = {
+            let Ok(mut w) = s.wish.lock() else { return false };
+            while self.goal.is_none() && w.at.is_none() && w.size.is_none() && w.open.is_none() && !w.forget && !s.stop.load(Ordering::Acquire) {
+                let Ok(g) = s.wake.wait(w) else { return false };
+                w = g;
+            }
+            (w.size.take(), w.open.take().filter(|open| *open != self.open), std::mem::take(&mut w.forget))
+        };
         if forget {
             self.cache.clear();
             self.goal = None;
         }
-        let open = w.open.take().filter(|open| *open != self.open);
-        if (size.is_some() || open.is_some()) && w.at.is_none() {
-            w.at = Some((self.at, 0.0));
-        }
-        let Some((t, speed)) = w.at else {
-            return true;
-        };
+        // Without the lock: the graphics card takes a moment, and the window
+        // would have to wait for it with its next wish.
         if let Some(size) = size {
             self.set_size(size);
         }
         if let Some(open) = open {
             self.set_shutter(open);
         }
+        let Ok(mut w) = s.wish.lock() else { return false };
+        if (size.is_some() || open.is_some()) && w.at.is_none() {
+            w.at = Some((self.at, 0.0));
+        }
+        let Some((t, speed)) = w.at else { return true };
         // Up to 90 pictures a second: skip frames nobody could see.
         self.stride = (speed.abs() * 0.011 / self.frame).round().clamp(1.0, 6.0);
         let hit = self.cache.at(t, self.reach_unread());
