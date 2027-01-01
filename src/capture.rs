@@ -16,6 +16,7 @@ mod packets;
 mod probe;
 mod remake;
 mod screen_copy;
+mod silent_encoders;
 mod sizes;
 mod slots;
 mod sources;
@@ -51,6 +52,7 @@ mod shared {
     pub(super) use super::hardware::{
         classify_vendor, encoder_vendor, encoders, software_h264_encoders, GpuVendor,
     };
+    pub(super) use super::silent_encoders::EncoderId;
     pub(super) use super::slots::{Slot, Slots};
     pub(super) use super::sources::Sources;
     pub(super) use super::surface::{desc_of, duplicate_monitor, Pool, Scaler, Scaling};
@@ -241,7 +243,7 @@ impl GpuCapturePipeline {
             }
             opened
         });
-        let by_card = encoder.as_ref().is_none_or(|e| !e.software);
+        let by_card = encoder.as_ref().is_none_or(|e| e.id.is_some());
         let quality = Quality {
             constant: cfg.video.rate_control.by_quality(),
             qp: base_qp(cfg),
@@ -281,6 +283,15 @@ impl GpuCapturePipeline {
     /// Whether an encoder is running, also Windows' software one.
     pub fn has_hardware_encoder(&self) -> bool {
         !matches!(self.encoding.state, EncoderState::Missing)
+    }
+
+    /// No video came for some seconds. If this encoder gave none at all, the next one is used
+    /// from now on, the second time in a row also of another codec; then this is true.
+    pub fn try_next_encoder(&self) -> bool {
+        /// More than any encoder keeps to itself.
+        const ENOUGH: u32 = 20;
+        let Encoding { encoder, unanswered, .. } = &self.encoding;
+        encoder.filter(|_| unanswered.is_some_and(|n| n >= ENOUGH)).is_some_and(silent_encoders::gave_nothing)
     }
 
     /// Why the graphics card cannot be used any more, if so: its driver was
@@ -397,7 +408,7 @@ pub fn encoder_opens(cfg: &AppConfig, hw: &HardwareInfo) -> bool {
     // SAFETY: `manager` belongs to `device`.
     unsafe { HardwareEncoder::open(&wanted, hw, &manager) }.is_some_and(|encoder| {
         encoder.discard();
-        !encoder.software
+        encoder.id.is_some()
     })
 }
 
@@ -413,8 +424,12 @@ fn chosen_monitor(cfg: &AppConfig, window: Option<isize>) -> Option<HMONITOR> {
 /// The encoder and its thread.
 struct Encoding {
     state: EncoderState,
+    /// `None` for Windows' own.
+    encoder: Option<EncoderId>,
     quality: Quality,
     force_idr: Arc<AtomicBool>,
+    /// How many pictures there were for it until now. `None` once it gave a packet.
+    unanswered: Option<u32>,
 }
 
 enum EncoderState {
@@ -434,8 +449,9 @@ impl Drop for Encoding {
 
 impl Encoding {
     fn new(encoder: Option<HardwareEncoder>, quality: Quality) -> Self {
+        let id = encoder.as_ref().and_then(|e| e.id);
         let state = encoder.map_or(EncoderState::Missing, EncoderState::Waiting);
-        Self { state, quality, force_idr: Arc::default() }
+        Self { state, encoder: id, quality, force_idr: Arc::default(), unanswered: Some(0) }
     }
 
     fn send(&mut self, job: EncodeJob, stage: &Stage, start: i64) {
@@ -453,6 +469,9 @@ impl Encoding {
         let EncoderState::Running(thread) = &self.state else {
             return;
         };
+        if let Some(n) = &mut self.unanswered {
+            *n += 1;
+        }
         // Too far behind: this one picture is left out. Later ones may refer
         // to it, so the video needs a fresh start.
         if let Err(job) = thread.send(job) {
@@ -467,11 +486,13 @@ impl Encoding {
         if let EncoderState::Running(thread) = &self.state { thread.refused() } else { 0 }
     }
 
-    fn finished(&self) -> Vec<EncodedPacket> {
-        match &self.state {
-            EncoderState::Running(thread) => thread.finished().collect(),
-            _ => Vec::new(),
+    fn finished(&mut self) -> Vec<EncodedPacket> {
+        let EncoderState::Running(thread) = &self.state else { return Vec::new() };
+        let packets: Vec<_> = thread.finished().collect();
+        if !packets.is_empty() && self.unanswered.take().is_some() {
+            self.encoder.into_iter().for_each(silent_encoders::gave_video);
         }
+        packets
     }
 }
 

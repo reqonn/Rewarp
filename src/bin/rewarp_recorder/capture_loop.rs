@@ -524,17 +524,19 @@ impl Capture {
     }
 
     fn restart_if_stalled(&mut self) {
-        let encodes = self.pipeline.as_ref().is_some_and(|p| p.has_hardware_encoder());
-        if encodes && self.last_video.elapsed() >= self.stall_limit {
-            let lost = self.pipeline.as_ref().and_then(GpuCapturePipeline::lost_card);
-            let why = lost.map_or(String::new(), |e| format!(" (the graphics driver stopped: {e})"));
-            rewarp::log::warn("capture", &format!("no video for {} s; restarting capture{why}", self.stall_limit.as_secs()));
-            self.pipeline = None;
-            self.failed_at = None;
-            self.last_video = Instant::now();
-            // Less often if that does not help.
-            self.stall_limit = (self.stall_limit * 2).min(Duration::from_secs(60));
+        let Some(pipeline) = self.pipeline.as_ref().filter(|p| p.has_hardware_encoder()) else { return };
+        if self.last_video.elapsed() < self.stall_limit {
+            return;
         }
+        let lost = pipeline.lost_card();
+        let why = lost.as_ref().map_or(String::new(), |e| format!(" (the graphics driver stopped: {e})"));
+        rewarp::log::warn("capture", &format!("no video for {} s; restarting capture{why}", self.stall_limit.as_secs()));
+        let next_encoder = lost.is_none() && pipeline.try_next_encoder();
+        self.pipeline = None;
+        self.failed_at = None;
+        self.last_video = Instant::now();
+        // Less often if that does not help, unless another encoder gets its chance.
+        self.stall_limit = if next_encoder { STALLED } else { (self.stall_limit * 2).min(Duration::from_secs(60)) };
     }
 
     /// `size`: the source's, when it is known better than Windows tells.
