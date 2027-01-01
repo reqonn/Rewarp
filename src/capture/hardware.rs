@@ -211,6 +211,8 @@ struct Card {
     adapter: IDXGIAdapter1,
     name: String,
     vendor: u32,
+    /// The maker's number for this kind of chip.
+    chip: u32,
     vram_mb: u32,
     /// Windows' number for this very card; a new one after a driver restart.
     luid: LUID,
@@ -252,6 +254,7 @@ fn describe_card(adapter: IDXGIAdapter1) -> Option<Card> {
     Some(Card {
         name: from_wide_slice(&desc.Description).trim().to_owned(),
         vendor: desc.VendorId,
+        chip: desc.DeviceId,
         vram_mb: u32::try_from(desc.DedicatedVideoMemory >> 20).unwrap_or(u32::MAX),
         luid: desc.AdapterLuid,
         adapter,
@@ -485,13 +488,37 @@ fn encoders_for(format: GUID, cards: &[Card], recording: Option<usize>) -> Vec<I
 /// The maker of the card an encoder belongs to; 0 if it does not say.
 pub(super) fn encoder_vendor(encoder: &IMFActivate) -> u32 {
     mf::text(encoder, &MFT_ENUM_HARDWARE_VENDOR_ID_Attribute)
-        .and_then(|text| parse_vendor(&text))
+        .and_then(|text| number_after("VEN_", &text))
         .unwrap_or(0)
 }
 
-/// Reads the number out of `VEN_10DE`, whatever follows it.
-fn parse_vendor(text: &str) -> Option<u32> {
-    let (_, rest) = text.split_once("VEN_")?;
+/// The chip an encoder says it is on, as in `PCI\VEN_1002&DEV_7550&…`. AMD's say it, but
+/// the name of that value is written down nowhere, so all of them are looked at.
+fn encoder_chip(encoder: &IMFActivate) -> Option<u32> {
+    let name = |i| {
+        let mut name = GUID::zeroed();
+        // SAFETY: only fills in `name`; past the last value this is an error.
+        unsafe { encoder.GetItemByIndex(i, &mut name, None) }.ok().map(|()| name)
+    };
+    let texts = (0..).map_while(name).filter_map(|name| mf::text(encoder, &name));
+    texts.map(|text| text.to_ascii_uppercase()).find_map(|text| number_after("DEV_", &text))
+}
+
+/// Leaves out encoders of other chips, and puts those first that are known to be on this
+/// one. With two chips of AMD in the PC, its driver can list the encoders of both for each
+/// of them, and the wrong one takes pictures but never gives anything back.
+fn leave_out_other_chips<T>(encoders: &mut Vec<T>, chip: u32, chip_of: impl Fn(&T) -> Option<u32>) {
+    let is_here = |encoder: &T| chip_of(encoder) == Some(chip);
+    // If none is, the numbers may mean something else.
+    if encoders.iter().any(is_here) {
+        encoders.retain(|encoder| chip_of(encoder).is_none_or(|other| other == chip));
+        encoders.sort_by_key(|encoder| !is_here(encoder));
+    }
+}
+
+/// Reads the number out of `VEN_10DE`, whatever is around it.
+fn number_after(mark: &str, text: &str) -> Option<u32> {
+    let (_, rest) = text.split_once(mark)?;
     let end = rest.find(|c: char| !c.is_ascii_hexdigit()).unwrap_or(rest.len());
     u32::from_str_radix(&rest[..end], 16).ok()
 }
@@ -530,6 +557,7 @@ fn encoders_of_card(format: GUID, card: &Card) -> Vec<IMFActivate> {
     // Windows adds its own DirectX 12 encoder (maker: Microsoft) to every
     // card. `encoder.rs` never uses it, so it must not count as an encoder.
     found.retain(|e| [0, card.vendor].contains(&encoder_vendor(e)));
+    leave_out_other_chips(&mut found, card.chip, encoder_chip);
     found
 }
 
@@ -592,11 +620,29 @@ mod tests {
     }
 
     #[test]
-    fn vendor_text_is_read() {
-        assert_eq!(parse_vendor("VEN_10DE"), Some(0x10DE));
-        assert_eq!(parse_vendor("VEN_1002&DEV_743F"), Some(0x1002));
-        assert_eq!(parse_vendor("VEN_"), None);
-        assert_eq!(parse_vendor("something"), None);
+    fn numbers_of_makers_and_chips_are_read() {
+        assert_eq!(number_after("VEN_", "VEN_10DE"), Some(0x10DE));
+        let path = r"PCI\VEN_1002&DEV_7550&SUBSYS_24111458&REV_C0";
+        assert_eq!(["VEN_", "DEV_"].map(|mark| number_after(mark, path)), [Some(0x1002), Some(0x7550)]);
+        assert_eq!(number_after("VEN_", "VEN_"), None);
+        assert_eq!(number_after("VEN_", "something"), None);
+    }
+
+    #[test]
+    fn encoders_of_another_chip_are_left_out() {
+        const BUILT_IN: u32 = 0x13C0;
+        const CARD: u32 = 0x7550;
+        let left = |chips: &[Option<u32>], chip| {
+            let mut encoders: Vec<_> = chips.iter().copied().enumerate().collect();
+            leave_out_other_chips(&mut encoders, chip, |encoder| encoder.1);
+            encoders.into_iter().map(|(place, _)| place).collect::<Vec<_>>()
+        };
+        let both = [Some(BUILT_IN), None, Some(CARD)];
+        assert_eq!(left(&both, CARD), [2, 1]);
+        assert_eq!(left(&both, BUILT_IN), [0, 1]);
+        // None says that it is on this one: then nothing is known.
+        assert_eq!(left(&both, 0x2D58), [0, 1, 2]);
+        assert_eq!(left(&[None, None], CARD), [0, 1]);
     }
 
     #[test]
