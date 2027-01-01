@@ -1,0 +1,227 @@
+//! What the motion blur needs of the graphics card: pictures that programs read
+//! and write, and the programs.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::thread;
+
+use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM};
+
+use crate::enhance::program;
+use crate::gpu::texture_desc;
+
+/// Edge length of a thread group in the programs.
+const GROUP: u32 = 8;
+/// As many programs are made at the same time.
+const HANDS: usize = 4;
+
+/// What the programs get told; `common.hlsl` has the same list and says what
+/// each of them means.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(super) struct Told {
+    pub reach: [i32; 2],
+    pub scale: i32,
+    pub below: i32,
+    pub from: f32,
+    pub to: f32,
+    pub share: f32,
+    pub most: i32,
+    pub before: i32,
+    pub after: i32,
+    pub pace: f32,
+    pub wide: f32,
+}
+
+/// A picture, or any other table of values, on the card.
+pub(super) struct Sheet {
+    pub texture: ID3D11Texture2D,
+    pub read: ID3D11ShaderResourceView,
+    write: ID3D11UnorderedAccessView,
+    pub size: (u32, u32),
+}
+
+fn told(e: windows::core::Error) -> String {
+    format!("motion blur: {e}")
+}
+
+impl Sheet {
+    pub fn new(device: &ID3D11Device, size: (u32, u32), format: DXGI_FORMAT) -> Result<Self, String> {
+        // Also something to draw on: video processors only take such pictures.
+        let bind = D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_UNORDERED_ACCESS.0 | D3D11_BIND_RENDER_TARGET.0;
+        let desc = D3D11_TEXTURE2D_DESC { BindFlags: bind as u32, ..texture_desc((size.0.max(1), size.1.max(1)), format) };
+        let (mut texture, mut read, mut write) = (None, None, None);
+        // SAFETY: valid descriptions and places for the answers.
+        unsafe {
+            device.CreateTexture2D(&desc, None, Some(&mut texture)).map_err(told)?;
+            let texture: &ID3D11Texture2D = texture.as_ref().ok_or("no texture")?;
+            device.CreateShaderResourceView(texture, None, Some(&mut read)).map_err(told)?;
+            device.CreateUnorderedAccessView(texture, None, Some(&mut write)).map_err(told)?;
+        }
+        Ok(Self { texture: texture.ok_or("no texture")?, read: read.ok_or("no view")?, write: write.ok_or("no view")?, size })
+    }
+
+    /// Exact numbers, also below 0.
+    pub fn exact(device: &ID3D11Device, size: (u32, u32)) -> Result<Self, String> {
+        Self::new(device, size, DXGI_FORMAT_R16G16B16A16_FLOAT)
+    }
+
+    /// Four values from 0 to 1.
+    pub fn small(device: &ID3D11Device, size: (u32, u32)) -> Result<Self, String> {
+        Self::new(device, size, DXGI_FORMAT_R8G8B8A8_UNORM)
+    }
+}
+
+/// The programs, in the order of [`CODE`].
+#[derive(Clone, Copy)]
+pub(super) enum Step {
+    Prepare,
+    Halve,
+    Sweep,
+    Choose,
+    Camera,
+    Search,
+    Refine,
+    Agree,
+    Polish,
+    Spread,
+    Judge,
+    Join,
+    Calm,
+    Fastest,
+    Around,
+    Place,
+    Settle,
+    ExposeFirst,
+    Expose,
+    Add,
+    Develop,
+}
+
+const COMMON: &str = include_str!("shaders/common.hlsl");
+const COMPARE: &str = include_str!("shaders/compare.hlsl");
+const TRUST: &str = include_str!("shaders/trust.hlsl");
+const BEND: &str = include_str!("shaders/bend.hlsl");
+const EXPOSE: &str = include_str!("shaders/expose.hlsl");
+
+/// What comes in front of each, and the program itself.
+const CODE: [(&[&str], &str); 21] = [
+    (&[], include_str!("shaders/prepare.hlsl")),
+    (&[], include_str!("shaders/halve.hlsl")),
+    (&[], include_str!("shaders/sweep.hlsl")),
+    (&[], include_str!("shaders/choose.hlsl")),
+    (&[BEND], include_str!("shaders/camera.hlsl")),
+    (&[], include_str!("shaders/search.hlsl")),
+    (&[COMPARE, BEND], include_str!("shaders/refine.hlsl")),
+    (&[COMPARE], include_str!("shaders/agree.hlsl")),
+    (&[COMPARE], include_str!("shaders/polish.hlsl")),
+    (&[BEND], include_str!("shaders/spread.hlsl")),
+    (&[TRUST], include_str!("shaders/judge.hlsl")),
+    (&[TRUST], include_str!("shaders/join.hlsl")),
+    (&[], include_str!("shaders/calm.hlsl")),
+    (&[], include_str!("shaders/fastest.hlsl")),
+    (&[], include_str!("shaders/around.hlsl")),
+    (&[], include_str!("shaders/place.hlsl")),
+    (&[], include_str!("shaders/settle.hlsl")),
+    (&["#define FIRST\n"], EXPOSE),
+    (&[], EXPOSE),
+    (&[], include_str!("shaders/add.hlsl")),
+    (&[], include_str!("shaders/develop.hlsl")),
+];
+
+type Compiled = Vec<Arc<[u8]>>;
+
+/// Made once; it takes the processor a moment.
+fn compiled() -> Result<&'static Compiled, String> {
+    static DONE: OnceLock<Result<Compiled, String>> = OnceLock::new();
+    DONE.get_or_init(compile).as_ref().map_err(Clone::clone)
+}
+
+fn compile() -> Result<Compiled, String> {
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut made = Vec::new();
+        loop {
+            let n = next.fetch_add(1, Ordering::Relaxed);
+            let Some((front, body)) = CODE.get(n) else { return made };
+            made.push((n, program(&format!("{COMMON}{}{body}", front.concat()))));
+        }
+    };
+    let mut made: Vec<_> = thread::scope(|s| {
+        let hands: Vec<_> = (0..HANDS).map(|_| s.spawn(work)).collect();
+        hands.into_iter().flat_map(|hand| hand.join().unwrap_or_default()).collect()
+    });
+    made.sort_by_key(|(n, _)| *n);
+    if made.len() != CODE.len() {
+        return Err("motion blur: not all programs were made".to_owned());
+    }
+    made.into_iter().map(|(_, program)| program).collect()
+}
+
+/// The programs on one card.
+pub(super) struct Programs {
+    all: Vec<ID3D11ComputeShader>,
+    told: ID3D11Buffer,
+    between: ID3D11SamplerState,
+}
+
+impl Programs {
+    pub fn new(device: &ID3D11Device) -> Result<Self, String> {
+        let size = std::mem::size_of::<Told>() as u32;
+        let buffer = D3D11_BUFFER_DESC { ByteWidth: size, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
+        let sampler = D3D11_SAMPLER_DESC {
+            Filter: D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT,
+            AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+            AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+            AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+            ComparisonFunc: D3D11_COMPARISON_NEVER,
+            ..Default::default()
+        };
+        let all = compiled()?.iter().map(|code| {
+            let mut made = None;
+            // SAFETY: the code and the place for the answer are valid.
+            unsafe { device.CreateComputeShader(code, None, Some(&mut made)) }.map_err(told)?;
+            made.ok_or_else(|| "no program".to_owned())
+        });
+        let all = all.collect::<Result<_, String>>()?;
+        let (mut told_buffer, mut between) = (None, None);
+        // SAFETY: as above.
+        unsafe {
+            device.CreateBuffer(&buffer, None, Some(&mut told_buffer)).map_err(told)?;
+            device.CreateSamplerState(&sampler, Some(&mut between)).map_err(told)?;
+        }
+        Ok(Self { all, told: told_buffer.ok_or("no buffer")?, between: between.ok_or("no sampler")? })
+    }
+
+    /// Runs one of them for every value of the first sheet it writes.
+    pub fn run(&self, context: &ID3D11DeviceContext, step: Step, told: &Told, read: &[Option<&Sheet>], write: &[&Sheet]) {
+        const MOST_READ: usize = 8;
+        let Some(size) = write.first().map(|w| w.size) else { return };
+        let views: Vec<Option<ID3D11ShaderResourceView>> = read.iter().map(|s| s.map(|s| s.read.clone())).collect();
+        let outputs: Vec<Option<ID3D11UnorderedAccessView>> = write.iter().map(|s| Some(s.write.clone())).collect();
+        let groups = match step {
+            Step::Choose | Step::Camera | Step::Judge => (1, 1),
+            // One group for each.
+            Step::Search => size,
+            _ => (size.0.div_ceil(GROUP), size.1.div_ceil(GROUP)),
+        };
+        // SAFETY: everything belongs to one card and outlives the calls. What
+        // was bound is let go of again, so nothing is read while it is written.
+        unsafe {
+            context.UpdateSubresource(&self.told, 0, None, std::ptr::from_ref(told).cast(), 0, 0);
+            context.CSSetShader(&self.all[step as usize], None);
+            context.CSSetConstantBuffers(0, Some(&[Some(self.told.clone())]));
+            context.CSSetSamplers(0, Some(&[Some(self.between.clone())]));
+            context.CSSetShaderResources(0, Some(&views));
+            context.CSSetUnorderedAccessViews(0, outputs.len() as u32, Some(outputs.as_ptr()), None);
+            context.Dispatch(groups.0, groups.1, 1);
+            let none: [Option<ID3D11UnorderedAccessView>; 2] = [None, None];
+            context.CSSetUnorderedAccessViews(0, 2, Some(none.as_ptr()), None);
+            context.CSSetShaderResources(0, Some(&[const { None }; MOST_READ]));
+            context.CSSetConstantBuffers(0, Some(&[None]));
+            context.CSSetSamplers(0, Some(&[None]));
+            context.CSSetShader(None, None);
+        }
+    }
+}

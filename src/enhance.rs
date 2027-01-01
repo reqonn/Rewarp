@@ -289,6 +289,11 @@ fn compiled(code: &str) -> Result<Arc<[u8]>, String> {
     Ok(program)
 }
 
+/// The same for code that whoever asks keeps the program of.
+pub(crate) fn program(code: &str) -> Result<Arc<[u8]>, String> {
+    compile(code).map(|made| blob_bytes(&made).into())
+}
+
 fn compile(code: &str) -> Result<ID3DBlob, String> {
     let mut program = None;
     let mut messages = None;
@@ -333,9 +338,8 @@ fn blob_bytes(blob: &ID3DBlob) -> &[u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::Foundation::HMODULE;
-    use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
-    use windows::Win32::Graphics::Direct3D11::*;
+    use crate::test_card::{read_back, software_device, texture};
+    use windows::Win32::Graphics::Direct3D11::D3D11_BIND_FLAG;
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32G32B32A32_FLOAT;
 
     #[test]
@@ -373,27 +377,7 @@ mod tests {
         }
     }
 
-    /// Windows' software renderer, so the results do not need a card.
-    fn software_device() -> (ID3D11Device, ID3D11DeviceContext) {
-        let mut device = None;
-        let mut context = None;
-        unsafe {
-            D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_WARP,
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_FLAG(0),
-                None,
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                Some(&mut context),
-            )
-        }
-        .unwrap();
-        (device.unwrap(), context.unwrap())
-    }
-
+    /// A picture with exact numbers.
     fn picture(
         device: &ID3D11Device,
         size: (u32, u32),
@@ -404,48 +388,7 @@ mod tests {
             .flat_map(|y| (0..size.0).map(move |x| (x, y)))
             .map(|(x, y)| colour(x, y))
             .collect();
-        let desc = D3D11_TEXTURE2D_DESC { BindFlags: bind.0 as u32, ..texture_desc(size, DXGI_FORMAT_R32G32B32A32_FLOAT) };
-        let data = D3D11_SUBRESOURCE_DATA {
-            pSysMem: pixels.as_ptr().cast(),
-            SysMemPitch: size.0 * 16,
-            SysMemSlicePitch: 0,
-        };
-        let mut texture = None;
-        unsafe { device.CreateTexture2D(&desc, Some(&data), Some(&mut texture)) }.unwrap();
-        texture.unwrap()
-    }
-
-    /// The bytes of a texture with four bytes for each pixel, in its order.
-    fn read_back(
-        device: &ID3D11Device,
-        context: &ID3D11DeviceContext,
-        texture: &ID3D11Texture2D,
-    ) -> Vec<[u8; 4]> {
-        let mut desc = D3D11_TEXTURE2D_DESC::default();
-        unsafe {
-            texture.GetDesc(&mut desc);
-            desc.Usage = D3D11_USAGE_STAGING;
-            desc.BindFlags = 0;
-            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-            let mut copy = None;
-            device
-                .CreateTexture2D(&desc, None, Some(&mut copy))
-                .unwrap();
-            let copy = copy.unwrap();
-            context.CopyResource(&copy, texture);
-            let mut map = D3D11_MAPPED_SUBRESOURCE::default();
-            context
-                .Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut map))
-                .unwrap();
-            let mut pixels = Vec::new();
-            for y in 0..desc.Height as usize {
-                let row = map.pData.cast::<u8>().add(y * map.RowPitch as usize);
-                let row = std::slice::from_raw_parts(row, desc.Width as usize * 4);
-                pixels.extend(row.as_chunks::<4>().0);
-            }
-            context.Unmap(&copy, 0);
-            pixels
-        }
+        texture(device, size, DXGI_FORMAT_R32G32B32A32_FLOAT, bind, &pixels)
     }
 
     fn near(a: u8, b: f32) -> bool {

@@ -67,6 +67,25 @@ pub fn use_from_any_thread(device: &ID3D11Device) {
     }
 }
 
+/// Keeps the other threads from drawing with a device between calls that belong
+/// together.
+pub struct Hold<'a>(&'a ID3D11Multithread);
+
+impl<'a> Hold<'a> {
+    pub fn of(device: &'a ID3D11Multithread) -> Self {
+        // SAFETY: left again when this is dropped.
+        unsafe { device.Enter() };
+        Self(device)
+    }
+}
+
+impl Drop for Hold<'_> {
+    fn drop(&mut self) {
+        // SAFETY: pairs with the `Enter` above.
+        unsafe { self.0.Leave() };
+    }
+}
+
 /// What this program has on the graphics cards, in MiB.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct CardMemory {
@@ -123,6 +142,14 @@ fn memory_on(card: &IDXGIAdapter) -> Option<CardMemory> {
 pub fn vendor_of(device: &ID3D11Device) -> u32 {
     let card = device.cast::<IDXGIDevice>().and_then(|d| unsafe { d.GetAdapter()?.GetDesc() });
     card.map_or(0, |c| c.VendorId)
+}
+
+/// Whether the card of a device has memory of its own, and not only what it
+/// borrows from the PC. Those without are many times slower.
+pub fn has_own_memory(device: &ID3D11Device) -> bool {
+    // SAFETY: calls on live objects; every result is owned.
+    let card = device.cast::<IDXGIDevice>().and_then(|d| unsafe { d.GetAdapter()?.GetDesc() });
+    card.is_ok_and(|c| c.DedicatedVideoMemory >= 1 << 30)
 }
 
 /// Windows' number for the very card a device is on.
