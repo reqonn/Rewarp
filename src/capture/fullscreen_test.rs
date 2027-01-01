@@ -32,7 +32,7 @@ enum Mode {
     Borderless,
 }
 
-fn see_real_pixels() {
+pub(super) fn see_real_pixels() {
     use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
 }
@@ -229,13 +229,13 @@ fn watch(name: &str, mut one: impl FnMut(&mut Seen)) {
     println!("  {name:<16} {:>4} pictures, {:>4} black, {:>3} colours", seen.pictures, seen.black, seen.colours.len());
 }
 
-fn screen_at(area: RECT) -> HMONITOR {
+pub(super) fn screen_at(area: RECT) -> HMONITOR {
     use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
     let centre = windows::Win32::Foundation::POINT { x: (area.left + area.right) / 2, y: (area.top + area.bottom) / 2 };
     unsafe { MonitorFromPoint(centre, MONITOR_DEFAULTTONEAREST) }
 }
 
-fn screen_to_test() -> RECT {
+pub(super) fn screen_to_test() -> RECT {
     let n = std::env::var("REWARP_TEST_SCREEN").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     let screens = crate::win_ffi::monitors();
     crate::win_ffi::monitor_rect(HMONITOR(screens[n].handle as *mut _)).unwrap()
@@ -310,15 +310,15 @@ fn ways() {
             });
             println!("    {} errors {:?}", errors.len(), errors.iter().take(14).collect::<Vec<_>>());
             drop(dup);
-            match WgcCapture::of_window(&device, window.0 as isize, false, 60) {
+            match WgcCapture::of_window(&device, window.0 as isize, false, 60, false) {
                 Some(mut c) => watch("window capture", |s| {
-                    c.next(|t, _| s.look(&device, &context, t));
+                    c.next(false, |t, _| s.look(&device, &context, t));
                 }),
                 None => println!("  window capture refused"),
             }
-            match WgcCapture::of_monitor(&device, monitor, false, 60) {
+            match WgcCapture::of_monitor(&device, monitor, false, 60, false) {
                 Some(mut c) => watch("screen capture", |s| {
-                    c.next(|t, _| s.look(&device, &context, t));
+                    c.next(false, |t, _| s.look(&device, &context, t));
                 }),
                 None => println!("  screen capture refused"),
             }
@@ -342,7 +342,7 @@ fn every_kind_of_full_screen_is_recorded() {
             let (_game, window) = start_game(mode, screen_to_test());
             let window = window.0 as isize;
             let monitor = crate::game_detector::monitor_for_hwnd(window);
-            let mut sources = Sources::open(&device, Some(window), monitor, cursor, false, 60);
+            let mut sources = Sources::open(&device, Some(window), monitor, cursor, 60);
             let mut pace = crate::pace::Pacer::new(60);
             let (start, mut way, mut blacks, mut slowest) = (Instant::now(), "", Vec::new(), 0);
             let mut tick = |seen: &mut Seen| {
@@ -391,7 +391,7 @@ fn leaving_full_screen_shows_no_desktop() {
         let (_game, window) = start_game(Mode::Exclusive, screen_to_test());
         let window = window.0 as isize;
         let monitor = crate::game_detector::monitor_for_hwnd(window);
-        let mut sources = Sources::open(&device, Some(window), monitor, true, false, 60);
+        let mut sources = Sources::open(&device, Some(window), monitor, true, 60);
         let start = Instant::now();
         let (mut other, mut late) = (0, 0);
         while start.elapsed() < Duration::from_millis(6800) {
@@ -527,5 +527,5 @@ fn an_exclusive_game_is_recorded_on_the_card_of_its_screen() {
         pace.wait();
     }
     println!("{packets} frames, {}", pipe.sources.name());
-    assert!(pipe.other_card.is_none() && pipe.sources.copies_screen() && packets > 100);
+    assert!(pipe.other_card.is_none() && pipe.sources.name() == "screen copy" && packets > 100);
 }

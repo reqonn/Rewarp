@@ -6,9 +6,11 @@
 
 mod asked;
 mod encoder;
+mod glance;
 mod hardware;
 mod inside;
 mod laps;
+mod light;
 mod losses;
 mod packets;
 mod probe;
@@ -30,6 +32,8 @@ mod busy_test;
 mod cards_test;
 #[cfg(test)]
 mod fullscreen_test;
+#[cfg(test)]
+mod hdr_test;
 #[cfg(test)]
 mod remake_test;
 #[cfg(test)]
@@ -162,10 +166,10 @@ impl GpuCapturePipeline {
             .ok()?;
 
         let monitor = chosen_monitor(cfg, source.window);
-        let hdr = surface::is_hdr(&device, monitor);
         let fps = cfg.video.fps.as_u32().max(1);
         // SAFETY: `device` was made just above.
-        let sources = unsafe { Sources::open(&device, source.window, monitor, cfg.video.pointer, hdr, fps) };
+        let sources = unsafe { Sources::open(&device, source.window, monitor, cfg.video.pointer, fps) };
+        let white = sources.white();
 
         let codec = choose_supported_codec(cfg.video.codec, hw);
         let native = cfg.video.resolution.is_native();
@@ -198,7 +202,7 @@ impl GpuCapturePipeline {
             let (width, height) = kept.unwrap_or(natural);
             crate::log::info(
                 "capture",
-                &format!("source={name} window={window:?} in={in_w}x{in_h} out={width}x{height} hdr={hdr}"),
+                &format!("source={name} window={window:?} in={in_w}x{in_h} out={width}x{height} hdr={white:?}"),
             );
             let wanted = Wanted { width, height, cfg, vendor_id, card, budget: hw.pixels_per_sec, eco, colours: None };
             // SAFETY: `manager` belongs to the device the pictures are on.
@@ -246,8 +250,7 @@ impl GpuCapturePipeline {
         };
         Some(Self {
             encoding: Encoding::new(encoder, quality),
-            // Window capture gives ordinary colours even on an HDR screen.
-            hdr_active: hdr && sources.copies_screen(),
+            hdr_active: white.is_some(),
             sources,
             stage,
             _manager: manager,
@@ -335,6 +338,7 @@ impl GpuCapturePipeline {
     fn next_picture(&mut self) -> Option<Picture> {
         let stage = &mut self.stage;
         let seen_before = stage.seen_any;
+        (stage.white, stage.highlights) = (self.sources.white().unwrap_or(1.0), self.sources.has_highlights());
         // SAFETY: `sources` and `stage` were made for the same device.
         let new = unsafe { self.sources.next(seen_before, |tex, part| stage.take_in(tex, part)) };
         lap("giving the picture back");
