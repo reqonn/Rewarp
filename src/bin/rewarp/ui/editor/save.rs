@@ -55,7 +55,10 @@ pub(super) fn poll(state: &mut RewarpUiState, now: f64) {
     let done = match job.rx.try_recv() {
         Ok(r) => r,
         Err(mpsc::TryRecvError::Empty) => return,
-        Err(_) => Err("it stopped unexpectedly".to_owned()),
+        Err(_) => {
+            rewarp::log::warn("editor", "saving stopped unexpectedly");
+            Err("it stopped unexpectedly".to_owned())
+        }
     };
     let Some(job) = state.editor_save.take() else { return };
     match done {
@@ -65,10 +68,8 @@ pub(super) fn poll(state: &mut RewarpUiState, now: f64) {
             state.banner = Some((format!("{} {name}", tr_ui(NOT_ADDED)), now + 4.0));
         }
         Err(e) if e == CANCELLED => state.banner = Some(("Stopped".to_owned(), now)),
-        Err(e) => {
-            rewarp::log::warn("editor", &format!("not saved: {e}"));
-            state.banner = Some((format!("Could not save the edit: {e}"), now));
-        }
+        // Logged where it went wrong, without the name of the clip that can be in it.
+        Err(e) => state.banner = Some((format!("Could not save the edit: {e}"), now)),
     }
 }
 

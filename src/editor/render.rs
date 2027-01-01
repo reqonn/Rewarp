@@ -51,8 +51,38 @@ pub fn out_size(p: &Project, o: &Options) -> (u32, u32) {
 /// Renders into `out`. `progress` goes from 0 to 100. A file that did not get
 /// finished is removed.
 pub fn render(project: &Project, out: &Path, o: Options, progress: &AtomicU32, cancel: &AtomicBool) -> Result<u64, String> {
+    make(project, out, o, progress, cancel).map_err(|why| {
+        if why.told != CANCELLED {
+            crate::log::warn("editor", &format!("not saved: {}", why.logged));
+        }
+        why.told
+    })
+}
+
+/// Why there is no new file, as the user is told and as it is logged. Reports are
+/// made of the log, so it says nothing about what a clip is called.
+#[derive(Debug)]
+pub(super) struct Why {
+    pub told: String,
+    pub logged: String,
+}
+
+impl Why {
+    /// `text`: with what stands for the clip or song in it.
+    fn about(name: &str, text: impl Fn(&str) -> String) -> Self {
+        Self { told: text(&format!("\"{name}\"")), logged: text("<name>") }
+    }
+}
+
+impl From<String> for Why {
+    fn from(text: String) -> Self {
+        Self { told: text.clone(), logged: text }
+    }
+}
+
+pub(super) fn make(project: &Project, out: &Path, o: Options, progress: &AtomicU32, cancel: &AtomicBool) -> Result<u64, Why> {
     if project.is_empty() {
-        return Err("There is nothing to save".to_owned());
+        return Err("There is nothing to save".to_owned().into());
     }
     let _mf = MediaFoundation::start()?;
     let infos: Vec<Option<Info>> = project
@@ -62,18 +92,20 @@ pub fn render(project: &Project, out: &Path, o: Options, progress: &AtomicU32, c
         .map(|(i, m)| {
             // Files that are no longer used may be gone.
             let used = project.uses(i) && !m.still;
-            used.then(|| source::probe(Path::new(&m.path), m.secs as f32).map_err(|e| format!("{}: {e}", m.name))).transpose()
+            let unread = |e: String| Why::about(&m.name, |clip| format!("the clip {clip} cannot be read: {e}"));
+            used.then(|| source::probe(Path::new(&m.path), m.secs as f32).map_err(unread)).transpose()
         })
         .collect::<Result<_, _>>()?;
     for m in &project.music {
-        super::media::music_secs(Path::new(&m.path)).map_err(|_| format!("the music \"{}\" cannot be read", m.name))?;
+        let unread = |_| Why::about(&m.name, |song| format!("the music {song} cannot be read"));
+        super::media::music_secs(Path::new(&m.path)).map_err(unread)?;
     }
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("create folder: {e}"))?;
     }
     let temp = PathBuf::from(format!("{}.part", out.display()));
     let gpu = Gpu::new().map_err(|e| crate::log::warn("editor", &format!("no GPU: {e}"))).ok();
-    let mut last = "No video encoder available".to_owned();
+    let mut last = Why::from("No video encoder available".to_owned());
     'all: for (backend, codec) in attempts(o.codec) {
         for device in [gpu.as_ref(), None] {
             progress.store(0, Ordering::Release);
@@ -97,20 +129,20 @@ pub fn render(project: &Project, out: &Path, o: Options, progress: &AtomicU32, c
                     let full = out.parent().and_then(crate::library::free_disk_space_bytes).is_some_and(|b| b < 64 << 20);
                     let _ = std::fs::remove_file(&temp);
                     if cancel.load(Ordering::Acquire) {
-                        return Err(CANCELLED.to_owned());
+                        return Err(CANCELLED.to_owned().into());
                     }
                     if full {
-                        return Err("the disk is full".to_owned());
+                        return Err("the disk is full".to_owned().into());
                     }
-                    let (e, go_on) = match fail {
+                    let (why, go_on) = match fail {
                         // Another encoder does not help with a clip that cannot
                         // be read; reading it without the GPU might.
-                        Fail::Clip(e) => (e, device.is_some()),
-                        Fail::Sound(e) => (e, false),
-                        Fail::Encoder(e) => (e, true),
+                        Fail::Clip(e) => (e.into(), device.is_some()),
+                        Fail::Sound(why) => (why, false),
+                        Fail::Encoder(e) => (e.into(), true),
                     };
-                    crate::log::warn("editor", &format!("{backend:?} {codec:?} failed: {e}"));
-                    last = e;
+                    crate::log::warn("editor", &format!("{backend:?} {codec:?} failed: {}", why.logged));
+                    last = why;
                     if !go_on {
                         break 'all;
                     }
@@ -127,7 +159,7 @@ pub fn render(project: &Project, out: &Path, o: Options, progress: &AtomicU32, c
 /// Why a try failed: reading a clip or its sound, or making the new file.
 enum Fail {
     Clip(String),
-    Sound(String),
+    Sound(Why),
     Encoder(String),
 }
 
@@ -157,8 +189,8 @@ fn push_sound(out: &mut VideoOut, mixer: &mut Mixer, until: f64) -> Result<(), F
         let Some(pcm) = mixer.read(4800) else { break };
         out.push_audio(&pcm)?;
     }
-    let lost = |name: &str| Err(Fail::Sound(format!("the sound of \"{name}\" cannot be read")));
-    mixer.unread().map_or(Ok(()), lost)
+    let lost = |name: &str| Why::about(name, |clip| format!("the sound of {clip} cannot be read"));
+    mixer.unread().map_or(Ok(()), |name| Err(Fail::Sound(lost(name))))
 }
 
 impl Job<'_> {
