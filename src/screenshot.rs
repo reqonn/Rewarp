@@ -141,9 +141,9 @@ pub fn unique_screenshot_path(dir: &Path, file_name: &str) -> PathBuf {
     if !first.exists() {
         return first;
     }
-    let stem = file_name.strip_suffix(".png").unwrap_or(file_name);
+    let (stem, ending) = file_name.rsplit_once('.').unwrap_or((file_name, "png"));
     (2..=999)
-        .map(|n| dir.join(format!("{stem} ({n}).png")))
+        .map(|n| dir.join(format!("{stem} ({n}).{ending}")))
         .find(|path| !path.exists())
         .unwrap_or(first)
 }
@@ -238,6 +238,9 @@ mod tests {
         assert_eq!(unique_screenshot_path(dir.path(), "a.png"), dir.path().join("a (2).png"));
         fs::write(dir.path().join("a (2).png"), "x").unwrap();
         assert_eq!(unique_screenshot_path(dir.path(), "a.png"), dir.path().join("a (3).png"));
+        // One that somebody put there.
+        fs::write(dir.path().join("v1.5.jpg"), "x").unwrap();
+        assert_eq!(unique_screenshot_path(dir.path(), "v1.5.jpg"), dir.path().join("v1.5 (2).jpg"));
     }
 
     #[test]
