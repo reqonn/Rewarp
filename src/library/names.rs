@@ -23,7 +23,7 @@ const MAX_NUMBERED: u32 = 9999;
 
 /// A path with one kind of slash, no long-path prefix and no slash at the end,
 /// so that two spellings of one place look the same (except for case).
-fn plain_text(path: &Path) -> String {
+pub(super) fn plain_text(path: &Path) -> String {
     let text = path.to_string_lossy().replace('/', "\\");
     let text = match text.strip_prefix(r"\\?\") {
         None => text,
