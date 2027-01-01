@@ -20,6 +20,10 @@ pub(super) struct EncodeJob {
 // SAFETY: the device is set to be used from several threads.
 unsafe impl Send for EncodeJob {}
 
+/// A driver that hangs never comes back. Its thread is then left to itself:
+/// waiting for it would be the end of every recording until the next start.
+const HANGS_AFTER: Duration = Duration::from_secs(5);
+
 /// How good the picture should be, and the size it may not go over.
 #[derive(Clone, Copy)]
 pub(super) struct Quality {
@@ -29,7 +33,7 @@ pub(super) struct Quality {
     pub(super) fps: u32,
 }
 
-/// The running thread. Dropping it stops and waits for it.
+/// The running thread. Dropping it stops and waits for it, unless it hangs.
 pub(super) struct EncodeThread {
     jobs: Option<mpsc::SyncSender<EncodeJob>>,
     packets: mpsc::Receiver<EncodedPacket>,
@@ -103,10 +107,22 @@ impl Drop for EncodeThread {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         self.jobs = None;
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
+        if self.handle.take().is_some_and(|thread| !ends_within(thread, HANGS_AFTER)) {
+            crate::log::warn("capture", "the encoder does not answer any more and is left behind");
         }
     }
+}
+
+fn ends_within(thread: JoinHandle<()>, time: Duration) -> bool {
+    let give_up = Instant::now() + time;
+    while !thread.is_finished() {
+        if Instant::now() >= give_up {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    let _ = thread.join();
+    true
 }
 
 struct Worker {
@@ -364,6 +380,18 @@ pub(super) unsafe fn sample_of(job: &EncodeJob) -> windows::core::Result<IMFSamp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_thread_that_hangs_holds_up_nobody() {
+        let (go_on, wait) = mpsc::channel::<()>();
+        let hangs = thread::spawn(move || {
+            let _ = wait.recv();
+        });
+        assert!(!ends_within(hangs, Duration::from_millis(20)));
+        drop(go_on);
+        assert!(ends_within(thread::spawn(|| ()), Duration::from_secs(20)));
+        assert!(ends_within(thread::spawn(|| std::panic::resume_unwind(Box::new(()))), Duration::from_secs(20)));
+    }
 
     #[test]
     fn a_picture_without_a_packet_goes_with_the_next_one() {

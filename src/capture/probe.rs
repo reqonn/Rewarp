@@ -1,7 +1,7 @@
 //! Measures once how fast this PC can encode, by really recording for a moment.
 
 use super::*;
-use crate::config::{FrameRate, Resolution, SharpenLevel};
+use crate::config::{EncoderSpeed, FrameRate, Resolution, SharpenLevel};
 use crate::pace::Pacer;
 use crate::win_ffi::TimerPeriodGuard;
 
@@ -18,22 +18,25 @@ const MIN_FOR_120: u64 = 85_536_000;
 /// From here on 1080p should reach 120 fps.
 const MIN_FOR_1080P120: u64 = 1920 * 1080 * 114;
 
-/// Pixels per second this PC can encode, and whether H.264 at 120 fps works.
-/// `(0, false)` if nothing could be measured.
-pub fn probe_encode_budget(hw: &HardwareInfo) -> (u64, bool) {
+/// How fast this PC records, and on what: the processor, if the encoder of the
+/// card does not open. `None` if nothing could be measured.
+pub fn probe_encode_budget(hw: &HardwareInfo) -> Option<EncoderSpeed> {
     let _fine_timer = TimerPeriodGuard::acquire_1ms();
     let codec = if hw.codecs.hevc { VideoCodec::Hevc } else { VideoCodec::H264 };
-    let mut best = 0;
+    let mut best = EncoderSpeed::default();
     for size in SIZES {
         let Some(speed) = measure(hw, codec, size, MEASURE_TIME) else {
             continue;
         };
-        best = best.max(speed.pixels_per_sec());
+        if speed.pixels_per_sec() > best.pixels_per_sec {
+            (best.pixels_per_sec, best.measured_on) = (speed.pixels_per_sec(), speed.recorded_on.clone());
+        }
         if speed.fps >= FAST_ENOUGH_FPS {
             break;
         }
     }
-    (best, h264_reaches_120(hw, best))
+    best.h264_at_120 = h264_reaches_120(hw, best.pixels_per_sec);
+    (best.pixels_per_sec > 0).then_some(best)
 }
 
 fn h264_reaches_120(hw: &HardwareInfo, best: u64) -> bool {
@@ -55,6 +58,7 @@ struct Speed {
     fps: f64,
     width: u32,
     height: u32,
+    recorded_on: String,
 }
 
 impl Speed {
@@ -96,7 +100,8 @@ fn measure(hw: &HardwareInfo, codec: VideoCodec, size: Resolution, time: i64) ->
     if !pipeline.has_seen_picture() {
         return None;
     }
-    Some(Speed { fps: arrivals.fps()?, width: pipeline.width, height: pipeline.height })
+    let recorded_on = pipeline.recorded_on.clone();
+    Some(Speed { fps: arrivals.fps()?, width: pipeline.width, height: pipeline.height, recorded_on })
 }
 
 /// Counts packets from the first one on, so the encoder's start does not count.
@@ -150,9 +155,9 @@ mod tests {
             let speed = measure(&hw, VideoCodec::H264, size, MEASURE_TIME).expect("a picture");
             println!("{}x{}: {:.0} fps", speed.width, speed.height, speed.fps);
         }
-        let (budget, smooth_120) = probe_encode_budget(&hw);
-        println!("{} Mpix/s, 120 fps: {smooth_120}", budget / 1_000_000);
-        assert!(budget > 0);
+        let speed = probe_encode_budget(&hw).expect("a measurement");
+        println!("{} Mpix/s on {}, 120 fps: {}", speed.pixels_per_sec / 1_000_000, speed.measured_on, speed.h264_at_120);
+        assert_eq!(speed.measured_on, hw.measured_as());
     }
 
     #[test]
@@ -164,7 +169,7 @@ mod tests {
         assert_eq!(arrivals.fps(), None);
         arrivals.add(60, 6 * SECOND + SECOND / 2);
         assert_eq!(arrivals.fps(), Some(120.0));
-        let speed = Speed { fps: 119.9996, width: 1920, height: 1080 };
+        let speed = Speed { fps: 119.9996, width: 1920, height: 1080, recorded_on: String::new() };
         assert_eq!(speed.pixels_per_sec(), 248_831_171);
     }
 }

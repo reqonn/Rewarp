@@ -112,14 +112,6 @@ pub fn screen_or_main(name: &str) -> Option<isize> {
     screens.iter().find(|m| m.name == name).or(screens.first()).map(|m| m.handle)
 }
 
-/// The screen called `name`; `None` when it is not connected.
-pub fn find_monitor(name: &str) -> Option<Monitor> {
-    if name.is_empty() {
-        return None;
-    }
-    monitors().into_iter().find(|m| m.name == name)
-}
-
 /// Where a screen is on the desktop.
 pub fn monitor_rect(screen: HMONITOR) -> Option<RECT> {
     let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };

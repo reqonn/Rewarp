@@ -374,10 +374,28 @@ impl GpuCapturePipeline {
     }
 }
 
+/// Whether the encoder of the card opens right now. Takes a moment.
+pub fn encoder_opens(cfg: &AppConfig, hw: &HardwareInfo) -> bool {
+    let _com = crate::mf::Com::start();
+    crate::mf::keep_running();
+    let opened = hardware::open_recording_device(&hw.gpu.name);
+    let Ok((manager, device)) = opened.and_then(|(device, ..)| Ok((gpu::share_with_media_foundation(&device)?, device))) else {
+        return false;
+    };
+    let (width, height) = cfg.video.resolution.resolved_dimensions((1920, 1080));
+    let (vendor_id, card) = (gpu::vendor_of(&device), gpu::card_of(&device));
+    let wanted = Wanted { width, height, cfg, vendor_id, card, budget: hw.pixels_per_sec, eco: false, colours: None };
+    // SAFETY: `manager` belongs to `device`.
+    unsafe { HardwareEncoder::open(&wanted, hw, &manager) }.is_some_and(|encoder| {
+        encoder.discard();
+        !encoder.software
+    })
+}
+
 fn chosen_monitor(cfg: &AppConfig, window: Option<isize>) -> Option<HMONITOR> {
     match window {
         Some(hwnd) => monitor_for_hwnd(hwnd),
-        None => crate::win_ffi::find_monitor(&cfg.video.screen).map(|m| HMONITOR(m.handle as *mut _)),
+        None => crate::win_ffi::screen_or_main(&cfg.video.screen).map(|screen| HMONITOR(screen as *mut _)),
     }
 }
 
