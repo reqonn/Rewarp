@@ -262,14 +262,24 @@ impl VideoReader {
     /// decoded but not converted, which is cheap. Unlike the paced reader it
     /// always returns that frame's own picture. `None` at the end or on errors.
     pub(super) fn next_frame_at(&mut self, min_pts: f32, pool: &FrameBufferPool, stop: &AtomicBool) -> Option<(f32, ColorImage)> {
-        let mut empty = 0;
+        self.next_frame_for(min_pts, f32::INFINITY, pool, stop).map(|next| (next.pts, next.picture))
+    }
+
+    /// The same, but does not pass the frame that is on the screen at `wanted`:
+    /// where pictures are missing it began long before.
+    pub(super) fn next_frame_for(&mut self, min_pts: f32, wanted: f32, pool: &FrameBufferPool, stop: &AtomicBool) -> Option<Next> {
+        let (mut empty, mut passed) = (0, false);
         while empty < MOST_EMPTY && !stop.load(Ordering::Acquire) {
             match self.read() {
-                Read::Frame(pts, _) if pts + 0.0005 < min_pts => continue,
+                Read::Frame(pts, frame) if pts + 0.0005 < min_pts && !self.lasts_until(wanted, &frame) => {
+                    passed = true;
+                    continue;
+                }
                 Read::Frame(pts, frame) => {
                     if let Some(picture) = self.picture(&frame, pool, true) {
-                        return Some((pts, picture));
+                        return Some(Next { pts, picture, passed });
                     }
+                    passed = true;
                 }
                 Read::Nothing => {}
                 Read::End | Read::Failed => return None,
@@ -340,6 +350,14 @@ impl VideoReader {
         let (pts, frame) = closest?;
         Some(Landed { pts, picture: self.picture(&frame, pool, true)?, there: !late })
     }
+}
+
+/// What came next.
+pub(super) struct Next {
+    pub(super) pts: f32,
+    pub(super) picture: ColorImage,
+    /// There were others between it and the one read before.
+    pub(super) passed: bool,
 }
 
 /// Where a jump got to.

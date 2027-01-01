@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use egui::ColorImage;
 
@@ -19,6 +20,7 @@ const START_RATE: f32 = 1.0;
 const START_GAIN: f32 = 0.85;
 /// Enough for a preview on a card. Clips can have more than twice as many.
 const PREVIEW_FPS: u32 = 60;
+pub(super) const LONGEST_JUMP: Duration = Duration::from_millis(450);
 
 /// How a clip is opened.
 #[derive(Clone, Copy)]
@@ -27,6 +29,8 @@ pub(super) struct How {
     pub(super) most_fps: u32,
     /// Its sound is loaded at once.
     pub(super) sound: bool,
+    /// A jump that takes longer shows the picture it got to.
+    pub(super) longest_jump: Duration,
 }
 
 pub(super) enum PlayerCmd {
@@ -130,16 +134,16 @@ impl VideoDecoder {
         duration_hint_secs: f32,
         ctx: Option<egui::Context>,
     ) -> Result<Self, String> {
-        Self::open(path, duration_hint_secs, ctx, How { most_fps: u32::MAX, sound: true })
+        Self::open(path, duration_hint_secs, ctx, How { most_fps: u32::MAX, sound: true, longest_jump: LONGEST_JUMP })
     }
 
     /// For a preview: 60 pictures a second at most, and its sound is only loaded
     /// once it is loud enough to be heard.
     pub fn open_preview(path: &Path, duration_hint_secs: f32, ctx: egui::Context) -> Result<Self, String> {
-        Self::open(path, duration_hint_secs, Some(ctx), How { most_fps: PREVIEW_FPS, sound: false })
+        Self::open(path, duration_hint_secs, Some(ctx), How { most_fps: PREVIEW_FPS, sound: false, longest_jump: LONGEST_JUMP })
     }
 
-    fn open(path: &Path, secs: f32, ctx: Option<egui::Context>, how: How) -> Result<Self, String> {
+    pub(super) fn open(path: &Path, secs: f32, ctx: Option<egui::Context>, how: How) -> Result<Self, String> {
         let path = path.to_path_buf();
         let secs = usable_length(secs);
         Self::start(how.sound, move |cmds, link| super::worker::run(path, secs, how, cmds, link, ctx))

@@ -28,3 +28,25 @@ pub fn film(path: &Path, (w, h): (u32, u32), frames: u32, grey: impl Fn(u32, u32
     out.finish().unwrap();
     Some(())
 }
+
+/// A small grey video whose pictures begin at these times, in seconds.
+pub fn film_with_gaps(path: &Path, times: &[f64]) -> Option<()> {
+    let _mf = MediaFoundation::start().ok()?;
+    let settings = Settings {
+        width: 64,
+        height: 64,
+        fps: 30.0,
+        codec: VideoCodec::H264,
+        rate: Rate::Quality(12),
+        audio_bps: 0,
+        secs: times.last()? + 0.1,
+        tune: None,
+    };
+    let mut out = VideoOut::open(path, settings, Backend::Software, None).ok()?;
+    for (n, at) in times.iter().enumerate() {
+        let grey = 20 + (n % 20) as u8 * 10;
+        out.push_bgra(&[grey, grey, grey, 255].repeat(64 * 64), 64 * 4, 64, 64, (at * 1e7).round() as i64).unwrap();
+    }
+    out.finish().unwrap();
+    Some(())
+}

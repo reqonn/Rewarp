@@ -24,9 +24,8 @@ use sound::Sound;
 const SHORTEST: f32 = 0.05;
 /// After this many broken frames in a row, the clip counts as over.
 const MAX_DECODE_ERRORS: u32 = 8;
-/// A jump that takes longer shows the picture it got to. While paused it then
-/// goes on in steps, so that a click is never waited for.
-const LONGEST_JUMP: Duration = Duration::from_millis(450);
+/// A jump that takes too long goes on in steps while paused, so that a click is
+/// never waited for.
 const JUMP_STEP: Duration = Duration::from_millis(60);
 /// How often sound is passed on while no pictures are needed. Less than what
 /// is queued ahead.
@@ -56,7 +55,7 @@ impl Clock {
 struct Worker {
     path: PathBuf,
     dur_hint: f32,
-    most_fps: u32,
+    how: How,
     link: Link,
     ctx: Option<egui::Context>,
     cmds: Receiver<PlayerCmd>,
@@ -82,6 +81,8 @@ struct Worker {
     /// Time of the newest decoded frame, and of the clip when one was last shown.
     decoded: f32,
     shown: f32,
+    /// The stretch started over here. What begins earlier was cut off.
+    not_before: f32,
     keyframes: Vec<f32>,
     /// The last jump to a keyframe made to catch up.
     caught_up: Option<(Instant, f32)>,
@@ -154,6 +155,7 @@ pub(super) fn run(
         missed: false,
         decoded: 0.0,
         shown: 0.0,
+        not_before: 0.0,
         keyframes: crate::remuxer::probe_mp4_keyframe_times(&path),
         caught_up: None,
         last_seek: None,
@@ -163,7 +165,7 @@ pub(super) fn run(
         last_hz_check: now,
         timer: HighResTimer::new(),
         fine_timer: None,
-        most_fps: how.most_fps,
+        how,
         path,
         dur_hint,
         video,
@@ -458,8 +460,9 @@ impl Worker {
         }
         let newest = asked.then_some((link.seek_seq.as_ref(), seq));
         self.decoded = t;
+        self.not_before = if asked { 0.0 } else { t };
         self.landing = None;
-        let landed = self.video.seek_and_land(t, LONGEST_JUMP, &link.pool, &link.cancel, newest);
+        let landed = self.video.seek_and_land(t, self.how.longest_jump, &link.pool, &link.cancel, newest);
         if landed.is_none() {
             link.with(|g| g.pos_secs = t);
         }
@@ -467,7 +470,12 @@ impl Worker {
             self.land(landed, t, seq);
         } else if let Some(landed) = landed {
             self.decoded = landed.pts.clamp(0.0, self.total);
-            self.show(landed.picture, t);
+            if landed.there {
+                self.show(landed.picture, t);
+            } else {
+                // The old picture stays until the first right one is there.
+                link.pool.recycle_image(landed.picture);
+            }
         }
         self.shown = t;
         self.last_sync = Instant::now();
@@ -495,7 +503,7 @@ impl Worker {
 
     /// The shortest time between two frames worth decoding for this screen.
     fn frame_gap(&self) -> f32 {
-        let most = if self.link.unfocused.load(Ordering::Acquire) { 60 } else { self.most_fps };
+        let most = if self.link.unfocused.load(Ordering::Acquire) { 60 } else { self.how.most_fps };
         1.0 / (self.display_hz.min(most).max(30) as f32 * 1.15)
     }
 
@@ -561,14 +569,19 @@ impl Worker {
         self.caught_up = Some((Instant::now(), key));
     }
 
-    /// Shows the newest frame that is due, if any.
+    /// Shows the newest frame that is due, if any. Decoding can be so late that
+    /// it is one from outside of the stretch, which never shows.
     fn show_due(&mut self, now: f32) -> bool {
-        let mut due = None;
-        while self.queue.front().is_some_and(|f| f.pts <= now) {
+        let (mut due, (_, to)) = (None, self.range());
+        while self.queue.front().is_some_and(|f| f.pts <= now && f.pts < to) {
             let skipped = std::mem::replace(&mut due, self.queue.pop_front());
             self.recycle(skipped);
         }
         let Some(frame) = due else { return false };
+        if frame.pts < self.not_before {
+            self.recycle(Some(frame));
+            return false;
+        }
         self.shown = now;
         self.show(frame.picture, now);
         true
@@ -612,11 +625,12 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::player::VideoDecoder;
+    use crate::player::decoder::{VideoDecoder, LONGEST_JUMP};
     use crate::test_card::film;
     use crate::test_dir::TestDir;
 
-    /// What was cut off before the beginning does not flash up in between.
+    /// What was cut off does not flash up in between, neither on a PC that needs
+    /// long for every jump.
     #[test]
     fn a_stretch_starts_over_at_its_own_beginning() {
         let dir = TestDir::new("player-range");
@@ -624,7 +638,12 @@ mod tests {
         if film(&clip, (64, 64), 45, |n, _, _| (16 + n * 5) as u8).is_none() {
             return;
         }
-        let player = VideoDecoder::open_preview(&clip, 1.5, egui::Context::default()).unwrap();
+        [LONGEST_JUMP, Duration::ZERO].into_iter().for_each(|longest_jump| go_round(&clip, longest_jump));
+    }
+
+    fn go_round(clip: &Path, longest_jump: Duration) {
+        let how = How { most_fps: 60, sound: false, longest_jump };
+        let player = VideoDecoder::open(clip, 1.5, Some(egui::Context::default()), how).unwrap();
         player.set_range(0.81, 1.19);
         let (mut seen, mut numbers, began) = (0, Vec::new(), Instant::now());
         let rounds = |numbers: &[u32]| numbers.windows(2).filter(|w| w[1] < w[0]).count();
