@@ -164,6 +164,14 @@ pub fn visible(t: &IMFMediaType) -> Option<(u32, u32, u32, u32)> {
     })
 }
 
+/// Whether pictures of this size are stored like that: in whole blocks, so with a
+/// little more at the right and below. Else the clip has another size by now than
+/// at its beginning.
+pub fn is_stored_as(size: (u32, u32), stored: (u32, u32)) -> bool {
+    const BLOCK: u32 = 128;
+    (size.0..size.0 + BLOCK).contains(&stored.0) && (size.1..size.1 + BLOCK).contains(&stored.1)
+}
+
 /// How the pictures of a clip have to be turned. Only the format in the file
 /// says so, not the one a decoder makes of it.
 pub fn turn(in_file: &IMFMediaType) -> Turn {
@@ -192,6 +200,18 @@ pub unsafe fn sound_type(kind: &GUID, bytes_per_sec: u32) -> windows::core::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clip_that_grows_is_not_cut_to_the_size_it_had() {
+        // Blocks of 16, 64 and 128 pixels.
+        for stored in [(1920, 1080), (1920, 1088), (1984, 1152)] {
+            assert!(is_stored_as((1920, 1080), stored), "{stored:?}");
+        }
+        assert!(is_stored_as((1300, 720), (1408, 768)));
+        for (size, stored) in [((1280, 720), (1920, 1088)), ((1920, 1080), (1280, 720)), ((1080, 1920), (1920, 1088))] {
+            assert!(!is_stored_as(size, stored), "{size:?} {stored:?}");
+        }
+    }
 
     #[test]
     fn sound_follows_on_unless_there_is_a_pause() {
