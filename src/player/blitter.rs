@@ -273,12 +273,12 @@ impl Chain {
         Some(())
     }
 
-    /// Takes a picture in for `begin`. `playing`: they have to be there in time.
-    fn take_in(&mut self, card: &Card, from: &Decoded, secs: f64, open: f64, playing: bool) -> Result<(), String> {
+    /// Takes a picture in for `begin`.
+    fn take_in(&mut self, card: &Card, from: &Decoded, secs: f64, open: f64) -> Result<(), String> {
         if self.blur.is_none() {
             // Takes a moment the first time, so not while the card is held.
             let format = if self.swap { DXGI_FORMAT_B8G8R8A8_UNORM } else { DXGI_FORMAT_R8G8B8A8_UNORM };
-            let care = if playing && !has_own_memory(&card.device) { Care::Light } else { Care::Quick };
+            let care = if self.blit.quick { Care::Light } else { Care::Quick };
             self.blur = Some(MotionBlur::new(&card.device, (self.blit.out_w, self.blit.out_h), format, care)?);
         }
         if self.blur.as_ref().is_some_and(|blur| !blur.wants(secs, open)) {
@@ -363,10 +363,9 @@ impl Blitter {
     }
 
     /// Takes the next `frame` of the clip in, so that `begin` can blur it.
-    /// `playing`: many follow each other and have to be there in time.
-    pub(super) fn take_in(&mut self, frame: &IMFSample, blit: &Blit, secs: f64, open: f64, playing: bool) -> Result<(), String> {
+    pub(super) fn take_in(&mut self, frame: &IMFSample, blit: &Blit, secs: f64, open: f64) -> Result<(), String> {
         let (from, card) = (Decoded::from_sample(frame).ok_or("the picture is not on the card")?, self.card.clone());
-        self.chain_for(blit, &from).ok_or("the card does not convert the pictures")?.take_in(&card, &from, secs, open, playing)
+        self.chain_for(blit, &from).ok_or("the card does not convert the pictures")?.take_in(&card, &from, secs, open)
     }
 
     /// Whether `frame` is of the same kind as those before it. Another one makes
@@ -427,7 +426,7 @@ mod tests {
 
     fn blit(see: (u32, u32), out: (u32, u32)) -> Blit {
         let see = Crop { x: 0, y: 0, w: see.0, h: see.1 };
-        Blit { see, out_w: out.0, out_h: out.1, fps: 60, bt601: false, full_range: false }
+        Blit { see, out_w: out.0, out_h: out.1, fps: 60, bt601: false, full_range: false, quick: false }
     }
 
     /// One NV12 texture with a slice per colour (Y, Cb, Cr), as samples.

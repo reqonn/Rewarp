@@ -65,7 +65,7 @@ Shared by all three binaries.
 | `remuxer::sound_group` | The mix and the separate tracks are one group of alternatives in the file, with only the mix switched on; without it iPhones play two of them at once. Mends clips from before 2.6, called by `upkeep`. |
 | `player` | Video playback for the clip viewer, editor and previews. Public API re-exported from `player/mod.rs`. |
 | `player::decoder`, `worker` | `VideoDecoder`, the UI's handle, and the playback thread behind it (clock, A/V sync, seeking; its sound in `worker/sound`). |
-| `player::video_reader`, `blitter` | Reads a clip's pictures, on the GPU or (`open_cpu`, for thumbnails) on the CPU; scaling on the GPU and zero-copy frames. `video_reader/blurred` reads a little ahead for motion blur; while it plays, the card begins with the next picture before the last one is fetched, and a card without memory of its own gets at most 1280x720. |
+| `player::video_reader`, `blitter` | Reads a clip's pictures, on the GPU or (`open_cpu`, for thumbnails) on the CPU; scaling on the GPU and zero-copy frames. `video_reader/blurred` reads a little ahead for motion blur; while it plays, the card begins with the next picture before the last one is fetched. Where that takes too long the pictures get smaller (`MOST`), and only then sharp; a card without memory of its own begins with 1280x720. |
 | `player::card`, `processor` | The graphics device that all open clips share, and the part of it that scales pictures and converts colours. |
 | `player::audio_decode`, `audio_mix` | Decoding audio tracks to PCM; mixing them with ramped gains. |
 | `player::stills`, `filmstrip` | Thumbnails, posters and warm-up; the pictures of the trim strip. |

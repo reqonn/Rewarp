@@ -20,6 +20,8 @@ use crate::turn::Turn;
 
 mod blurred;
 
+pub(super) use blurred::NO_BLUR;
+
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 const ALL: u32 = MF_SOURCE_READER_ALL_STREAMS.0 as u32;
 const END: u32 = MF_SOURCE_READERF_ENDOFSTREAM.0 as u32;
@@ -207,7 +209,7 @@ impl VideoReader {
     fn blit(&self) -> Blit {
         let Format { see, turn, fps, bt601, full_range, .. } = self.format;
         let (out_w, out_h) = turn.size(self.effective_out_dims());
-        Blit { see, out_w, out_h, fps, bt601, full_range }
+        Blit { see, out_w, out_h, fps, bt601, full_range, quick: self.shutter.is_quick() }
     }
 
     fn as_stored(&mut self, frame: &IMFSample, pool: &FrameBufferPool, exact: bool) -> Option<ColorImage> {

@@ -31,7 +31,7 @@ pub use audio_decode::{AudioTrackInfo, TrackSound, decode_audio_tracks_for_expor
 pub use decoder::VideoDecoder;
 pub use filmstrip::Filmstrip;
 pub use frame_pool::{free_frames, kept_frames_mb, recycle};
-pub(crate) use reel::{Job, Reel};
+pub(crate) use reel::{Effort, Job, Reel};
 pub use room::open_videos;
 pub use scrub::{Scrubber, frame_secs};
 pub(crate) use stretch::Stretch;

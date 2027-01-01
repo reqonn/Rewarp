@@ -17,7 +17,7 @@ use super::look;
 use super::mix::Mixer;
 use super::model::{Layer, Look, Part, Project};
 use crate::audio::out::PcmOut;
-use crate::player::{Job, Reel, Scrubber};
+use crate::player::{Effort, Job, Reel, Scrubber};
 use crate::video_out::MediaFoundation;
 
 /// Sound mixed ahead of what is heard.
@@ -108,8 +108,8 @@ struct Shared {
     st: Mutex<State>,
     wake: Condvar,
     quit: AtomicBool,
-    /// Motion blur takes this PC too long while it plays.
-    slow: Arc<AtomicBool>,
+    /// How much motion blur this PC can play.
+    effort: Arc<Effort>,
     sound: PcmOut,
     ctx: egui::Context,
 }
@@ -216,7 +216,7 @@ impl Preview {
             st: Mutex::default(),
             wake: Condvar::new(),
             quit: AtomicBool::new(false),
-            slow: Arc::default(),
+            effort: Arc::default(),
             sound: PcmOut::open(gain.clone()),
             ctx,
         });
@@ -248,7 +248,7 @@ impl Preview {
 
     /// Motion blur shows while paused only, as this PC is too slow to play it.
     pub fn blur_rests(&self) -> bool {
-        self.s.slow.load(Ordering::Acquire)
+        self.s.effort.rests()
     }
 
     /// Volume of the preview only, 0 to 1.
@@ -273,7 +273,7 @@ impl Preview {
             return;
         }
         self.size = size;
-        self.s.slow.store(false, Ordering::Release);
+        self.s.effort.start_over();
         self.stills.iter().for_each(|s| s.1.resize(size));
         self.above.values_mut().for_each(|s| {
             s.0.resize(size);
@@ -540,7 +540,7 @@ fn set_up_above(s: &Shared, run: &Run, t: f64, reels: &mut Vec<(u64, Reel)>, kep
     reels.retain(|(id, _)| p.layer(*id).is_some_and(|l| t < l.end()));
     for l in p.layers.iter().filter(|l| !p.media[l.part.media].still && t > l.at - PREPARE && t < l.end()) {
         if reels.iter().all(|r| r.0 != l.part.id) {
-            let reel = kept.iter().position(|r| r.0 == l.part.id).map_or_else(|| Reel::new(s.slow.clone()), |i| kept.swap_remove(i).1);
+            let reel = kept.iter().position(|r| r.0 == l.part.id).map_or_else(|| Reel::new(s.effort.clone()), |i| kept.swap_remove(i).1);
             reel.start(job(p, &l.part, l.part.source_at((t - l.at).max(0.0)), run.size));
             reels.push((l.part.id, reel));
         }
@@ -562,7 +562,7 @@ fn play_above(s: &Shared, run: &Run, t: f64, reels: &mut Vec<(u64, Reel)>, kept:
 }
 
 fn picture_loop(s: &Shared) {
-    let mut slots = [(); 2].map(|()| Slot { reel: Reel::new(s.slow.clone()), part: None });
+    let mut slots = [(); 2].map(|()| Slot { reel: Reel::new(s.effort.clone()), part: None });
     let mut seen = 0;
     let mut above: Vec<(u64, Reel)> = Vec::new();
     while let Some(run) = s.next_run(seen) {

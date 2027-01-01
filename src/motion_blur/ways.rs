@@ -8,7 +8,7 @@ use super::card::{Programs, Sheet, Step, Told};
 /// How closely the ways are looked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Care {
-    /// While it plays on a card without memory of its own.
+    /// While it plays on a card that is hardly in time.
     Light,
     /// For the preview otherwise: several times as fast as `Full`.
     Quick,
@@ -20,7 +20,7 @@ impl Care {
     /// The largest level is at most this wide or high.
     fn largest(self) -> u32 {
         match self {
-            Self::Light => 480,
+            Self::Light => 320,
             Self::Quick => 640,
             Self::Full => 1280,
         }
@@ -169,6 +169,6 @@ mod tests {
         let largest = |size, care| level_sizes(size, scale_for(size, care))[0];
         assert_eq!(level_sizes((1920, 1080), scale_for((1920, 1080), Care::Quick)), [(480, 270), (240, 135), (120, 68), (60, 34)]);
         assert_eq!((largest((1280, 720), Care::Quick), largest((1280, 720), Care::Light)), ((640, 360), (320, 180)));
-        assert_eq!(largest((1920, 1080), Care::Light), (480, 270));
+        assert_eq!(largest((960, 540), Care::Light), (240, 135));
     }
 }
