@@ -52,6 +52,29 @@ impl Tune {
             peak: 3.0,
         }
     }
+
+    /// For a file with a size limit. Spatial adaptive quantisation takes bits
+    /// from the details of H.264, which has none to spare there: without it
+    /// game clips of the same size look clearly better (`compress_quality`).
+    /// A bigger reservoir leaves more for the hectic parts.
+    pub fn small_file(codec: VideoCodec) -> Self {
+        match codec {
+            VideoCodec::H264 => Self { aq: 0, b_frames: 2, vbv_secs: 8.0, peak: 6.0, ..Self::best() },
+            _ => Self::best(),
+        }
+    }
+
+    /// Peak rate and reservoir in bits for an average rate. More than
+    /// [`Tune::best`] allows is only used while 1080p60 H.264 stays within
+    /// level 4.2, which phones and TVs can play.
+    fn room(&self, bps: u32) -> (u32, u32) {
+        const PEAK_4_2: f64 = 60e6;
+        const RESERVOIR_4_2: f64 = 75e6;
+        let (bps, usual) = (f64::from(bps), Self::best());
+        let peak = (bps * self.peak).min((bps * usual.peak).max(PEAK_4_2)).min(200e6);
+        let reservoir = (bps * self.vbv_secs).min((bps * usual.vbv_secs).max(RESERVOIR_4_2)).min(800e6);
+        (peak as u32, reservoir as u32)
+    }
 }
 
 struct Slot {
@@ -180,8 +203,7 @@ impl Nvenc {
         match rate {
             Rate::Bitrate(bps) => {
                 rc.average_bitrate = bps;
-                rc.max_bitrate = (f64::from(bps) * t.peak).min(200e6) as u32;
-                rc.vbv_size = (f64::from(bps) * t.vbv_secs).min(800e6) as u32;
+                (rc.max_bitrate, rc.vbv_size) = t.room(bps);
                 rc.vbv_initial = rc.vbv_size / 2;
                 rc.target_quality = 0;
             }
@@ -265,7 +287,7 @@ impl Nvenc {
     pub fn set_bitrate(&mut self, bps: u32) -> Result<(), String> {
         let Some((pc, re)) = &mut self.running else { return Ok(()) };
         pc.config.rc.average_bitrate = bps;
-        pc.config.rc.max_bitrate = (f64::from(bps) * self.tune.peak).min(200e6) as u32;
+        pc.config.rc.max_bitrate = self.tune.room(bps).0;
         re.init.config = &mut pc.config;
         // SAFETY: both structs are owned by `self`.
         let e = unsafe { self.f.reconfigure.ok_or(MISSING)?(self.enc, &mut **re) };
@@ -408,6 +430,25 @@ impl Drop for Nvenc {
             if let Some(f) = self.f.destroy {
                 f(self.enc);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn small_files_stay_playable_on_phones() {
+        let (small, best) = (Tune::small_file(VideoCodec::H264), Tune::best());
+        assert_eq!(small.room(5_000_000), (30_000_000, 40_000_000));
+        // Level 4.2 allows 62.5 Mbit/s and a reservoir of 78 Mbit.
+        for bps in [10_000_000, 13_000_000, 18_000_000] {
+            let (peak, reservoir) = small.room(bps);
+            assert!(peak <= 62_500_000 && reservoir <= 78_125_000, "{bps}: {peak} {reservoir}");
+        }
+        for bps in [25_000_000, 50_000_000, 150_000_000] {
+            assert_eq!(small.room(bps), best.room(bps));
         }
     }
 }

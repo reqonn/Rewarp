@@ -29,7 +29,7 @@ mod window_buttons;
 pub(crate) use modals::hold_zoom_notice;
 pub(crate) use style::install_style;
 pub(crate) use viewer::compress::{
-    saved_options as compress_options, size_now_mb, SIZES as COMPRESS_SIZES,
+    is_pointless as compress_is_pointless, saved_options as compress_options, size_now_mb, SIZES as COMPRESS_SIZES,
 };
 pub(crate) use viewer::film::FilmCache;
 pub(crate) use viewer::has_unsaved_trim;

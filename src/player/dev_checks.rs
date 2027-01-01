@@ -225,6 +225,7 @@ mod sound_checks {
 
 #[cfg(test)]
 mod quality_checks {
+    use crate::config::VideoCodec;
     use std::sync::atomic::AtomicU32;
     use std::sync::Arc;
 
@@ -303,13 +304,14 @@ mod quality_checks {
         (sum / f64::from(n), err as f64 / (f64::from(n) * 64.0))
     }
 
-    /// `20`, `20:720`, `20:1080:30`, `20:0:0:h264`.
+    /// `20`, `20:720`, `20:1080:30`, `20:0:0:hevc`.
     fn options(s: &str) -> CompressOptions {
         let mut p = s.split(':');
         let mut num = || p.next().and_then(|v| v.parse().ok()).unwrap_or(0);
         let (max_mb, height, fps) = (num(), num(), num());
         let codec = match p.next() {
             Some("h264") => CompressCodec::H264,
+            Some("hevc") => CompressCodec::Hevc,
             Some("av1") => CompressCodec::Av1,
             _ => CompressCodec::Auto,
         };
@@ -317,9 +319,9 @@ mod quality_checks {
     }
 
     /// `preset=7 ultra=1 pass=2 la=32 b=4 aq=8 taq=1 vbv=4 peak=3 hardware software cpu`
-    fn force(s: &str) -> Force {
+    fn force(s: &str, codec: VideoCodec) -> Force {
         let mut f = Force::default();
-        let mut t = Tune::best();
+        let mut t = Tune::small_file(codec);
         for (k, v) in s.split_whitespace().map(|w| w.split_once('=').unwrap_or((w, "1"))) {
             let n: f64 = v.parse().expect("number");
             match k {
@@ -384,10 +386,15 @@ mod quality_checks {
             full_secs: secs,
         };
         println!("{what}: shown as {:.1} MB", crate::transcoder::preview_compress(source, o).mb);
+        let codec = match o.codec {
+            CompressCodec::Hevc => VideoCodec::Hevc,
+            CompressCodec::Av1 => VideoCodec::Av1,
+            CompressCodec::Auto | CompressCodec::H264 => VideoCodec::H264,
+        };
         let out = std::env::temp_dir().join(format!("rewarp_q_{}_{}.mp4", what.replace(':', "_"), enc.replace([' ', '='], "_")));
         let t = Instant::now();
         let progress = Arc::new(AtomicU32::new(0));
-        let made = crate::transcoder::compress_with(src, &out, o, None, secs, &progress, &AtomicBool::new(false), None, force(enc));
+        let made = crate::transcoder::compress_with(src, &out, o, None, secs, &progress, &AtomicBool::new(false), None, force(enc, codec));
         let took = t.elapsed().as_secs_f32();
         let (made, bytes) = match made {
             Ok(v) => v,

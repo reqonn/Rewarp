@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+mod demand;
 mod plan;
 mod run;
 pub(crate) mod sound;
@@ -17,7 +18,8 @@ const EXPORTS_KEPT: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompressCodec {
-    /// The best that plays in Discord and browsers.
+    /// What plays everywhere: H.264. Discord on a PC and browsers play HEVC
+    /// only where the graphics card and Windows can, and many phones no AV1.
     Auto,
     H264,
     Hevc,
@@ -54,7 +56,6 @@ pub struct CompressPreview {
     pub height: u32,
     pub fps: u32,
     pub mb: f64,
-    pub hevc: bool,
     /// 0 is poor, 1 is like the original.
     pub quality: f32,
 }
