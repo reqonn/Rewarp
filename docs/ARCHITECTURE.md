@@ -65,7 +65,7 @@ Shared by all three binaries.
 | `player` | Video playback for the clip viewer, editor and previews. Public API re-exported from `player/mod.rs`. |
 | `player::decoder`, `worker` | `VideoDecoder`, the UI's handle, and the playback thread behind it (clock, A/V sync, seeking; its sound in `worker/sound`). |
 | `player::video_reader`, `blitter` | Reads a clip's pictures, on the GPU or (`open_cpu`, for thumbnails) on the CPU; scaling on the GPU and zero-copy frames. |
-| `player::audio_decode`, `audio_mix` | Decoding audio tracks to PCM; mixing them with ramped gains. |
+| `player::audio_decode`, `audio_mix` | Decoding audio tracks to PCM, each piece at the time the file gives for it (`mf::sound_begins`); mixing them with ramped gains. |
 | `player::stills`, `filmstrip` | Thumbnails, posters and warm-up; the pictures of the trim strip. |
 | `player::pixels`, `frame_pool` | Pixel format conversion on the CPU; picture memory that goes round (`recycle` gives it back). |
 | `player::room` | How many videos are open at once: new ones wait while earlier ones are still closing, but never for ever. Whatever opens videos waits there and ends them with `call_off`. |

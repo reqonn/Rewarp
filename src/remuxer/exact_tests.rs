@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::edit::{CHANGED, STILL_SAVING, TOO_SHORT};
-use super::mp4_boxes::with_pasp;
+use super::mp4_boxes::{box_bytes, build_moov, with_pasp, Kind, Track};
+use super::mp4_parse::ParsedTrack;
 use super::tests::{edit_with, files_in, frame_data, movie, recording, sample_data, save, tone, trim, video, CODECS, SEC};
 use super::video_nals::{push_nal, strip_av1_delimiters};
 use super::*;
@@ -311,6 +312,51 @@ fn sound_stays_with_its_picture() {
         }
         let late = edited(0.4, &[(0.8, 1.1), (1.3, 1.6), (1.9, 2.4), (2.7, 3.2)]);
         assert!(late.abs() < 0.0115, "after four cuts: {late} s late");
+    }
+}
+
+/// A copy of a clip with a second of nothing after packet `n` of its sound: that packet
+/// lasts longer. Other recorders write pauses like this, and sound that begins late.
+fn with_pause(clip: &Path, n: usize) -> PathBuf {
+    let mut movie = movie(clip);
+    for track in movie.tracks.iter_mut().filter(|track| !track.is_video) {
+        track.samples[n].duration_ticks += track.timescale;
+    }
+    let described = |track| {
+        let ParsedTrack { is_video, width, height, timescale, stsd_box: stsd, handler_name: name, samples, .. }: &ParsedTrack = track;
+        let (width, height, timescale) = (*width, *height, *timescale);
+        let kind = if *is_video { Kind::Video { width, height, turned: None } } else { Kind::Sound { name, on: true } };
+        Track { kind, timescale, ticks: samples.iter().map(|sample| u64::from(sample.duration_ticks)).sum(), stsd, samples }
+    };
+    let index = build_moov(&movie.tracks.iter().map(described).collect::<Vec<_>>(), true);
+    let mut file = fs::read(clip).unwrap();
+    // The old index counts as room that is not used, and the new one goes to the end.
+    let old = file.windows(4).position(|w| w == b"moov").unwrap();
+    file[old..old + 4].copy_from_slice(b"free");
+    file.extend(box_bytes(*b"moov", &index));
+    let path = clip.with_file_name(format!("pause-{n}.mp4"));
+    fs::write(&path, file).unwrap();
+    path
+}
+
+/// What comes after the pause used to be heard at once.
+#[test]
+fn sound_after_a_pause_is_heard_at_its_time() {
+    let dir = TestDir::new("exact-pause");
+    let (source, target) = (dir.join("clip.mp4"), dir.join("edit.mp4"));
+    let mut packets = video(VideoCodec::H264, 210, 30, 15);
+    packets.extend(tone(PacketTrack::GameAudio, 440.0, 6).into_iter().filter(|packet| packet.pts_100ns >= 10 * SEC));
+    save(&source, &packets, VideoCodec::H264, false);
+    assert!((onset(&source) - 3.0).abs() < 0.03);
+    // Right at the beginning, and in the middle.
+    for packet in [0, 60] {
+        let paused = with_pause(&source, packet);
+        assert!((onset(&paused) - 4.0).abs() < 0.03, "after packet {packet}: {}", onset(&paused));
+        for volumes in [&[][..], &[(0, 0.9)]] {
+            let spec = ClipEditSpec { track_volumes: volumes, ..trim(0.7, 6.5) };
+            edit_with(&paused, &target, &spec, &new_pictures(VideoCodec::H264)).unwrap();
+            assert!((onset(&target) - 3.3).abs() < 0.03, "after packet {packet}, {volumes:?}: {}", onset(&target));
+        }
     }
 }
 
