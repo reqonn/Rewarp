@@ -484,7 +484,8 @@ fn a_clip_is_saved_while_others_are_imported() {
     state.dispatch_ipc(Request::MoveLibrary { to: "D:/clips".into() }, 0.0);
     let long = recorder.next();
     state.dispatch_ipc(Request::Microphone(true), 0.0);
-    assert!(!long.overtakes && recorder.next().overtakes);
+    let microphone = recorder.next();
+    assert!(!long.overtakes && microphone.overtakes);
     state.dispatch_ipc(Request::Record, 0.0);
     let fast = recorder.next();
     assert!(fast.overtakes);
@@ -498,7 +499,9 @@ fn a_clip_is_saved_while_others_are_imported() {
     assert_eq!(state.snapshot.config.library.folder, "D:/clips");
     assert!(state.snapshot.config.sound.mic.on);
 
-    recorder.answer(&long, response(None));
+    for asked in [long, microphone].into_iter().chain(recorder.requests.try_iter()) {
+        recorder.answer(&asked, response(None));
+    }
     state.poll_background_ipc(&ctx, 0.2);
     state.dispatch_ipc(Request::SaveClip, 0.2);
     let all: Vec<Outgoing> = recorder.requests.try_iter().collect();
@@ -531,6 +534,29 @@ fn a_recording_never_begins_before_the_microphone_is_off() {
     recorder.requests.try_iter().for_each(drop);
     state.dispatch_ipc(Request::Settings(AppConfig::default()), 0.2);
     assert!(!recorder.next().overtakes, "they also say where clips belong");
+}
+
+/// Both go ahead of an import. That ends while the first is still waiting.
+#[test]
+fn what_overtook_an_import_keeps_its_order_when_that_ends() {
+    let (mut state, recorder) = test_state();
+    let ctx = egui::Context::default();
+    state.dispatch_ipc(Request::Import { folders: Vec::new(), move_files: false }, 0.0);
+    let import = recorder.next();
+    state.dispatch_ipc(Request::Microphone(false), 0.0);
+    let mute = recorder.next();
+    recorder.answer(&import, response(None));
+    state.poll_background_ipc(&ctx, 0.1);
+    recorder.requests.try_iter().for_each(|question| recorder.answer(&question, response(None)));
+    state.dispatch_ipc(Request::Record, 0.1);
+    let record = recorder.next();
+    assert!(mute.overtakes && record.overtakes, "it waits behind the microphone");
+
+    recorder.answer(&mute, response(None));
+    recorder.answer(&record, response(None));
+    state.poll_background_ipc(&ctx, 0.2);
+    state.dispatch_ipc(Request::Record, 0.2);
+    assert!(!recorder.requests.try_iter().last().unwrap().overtakes, "nothing is left to overtake");
 }
 
 #[test]
