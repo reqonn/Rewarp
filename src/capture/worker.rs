@@ -85,6 +85,12 @@ impl EncodeThread {
         Self { jobs: Some(jobs), packets, refused, stop, handle: Some(handle) }
     }
 
+    /// One without an encoder behind it.
+    #[cfg(test)]
+    pub(super) fn of(jobs: mpsc::SyncSender<EncodeJob>, packets: mpsc::Receiver<EncodedPacket>) -> Self {
+        Self { jobs: Some(jobs), packets, refused: Arc::default(), stop: Arc::default(), handle: None }
+    }
+
     /// Gives the job back if the encoder is too far behind.
     pub(super) fn send(&self, job: EncodeJob) -> Result<(), EncodeJob> {
         let Some(jobs) = &self.jobs else { return Err(job) };

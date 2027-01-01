@@ -288,10 +288,8 @@ impl GpuCapturePipeline {
     /// No video came for some seconds. If this encoder gave none at all, the next one is used
     /// from now on, the second time in a row also of another codec; then this is true.
     pub fn try_next_encoder(&self) -> bool {
-        /// More than any encoder keeps to itself.
-        const ENOUGH: u32 = 20;
-        let Encoding { encoder, unanswered, .. } = &self.encoding;
-        encoder.filter(|_| unanswered.is_some_and(|n| n >= ENOUGH)).is_some_and(silent_encoders::gave_nothing)
+        let encoding = &self.encoding;
+        encoding.encoder.filter(|_| encoding.gives_nothing()).is_some_and(silent_encoders::gave_nothing)
     }
 
     /// Why the graphics card cannot be used any more, if so: its driver was
@@ -428,8 +426,8 @@ struct Encoding {
     encoder: Option<EncoderId>,
     quality: Quality,
     force_idr: Arc<AtomicBool>,
-    /// How many pictures there were for it until now. `None` once it gave a packet.
-    unanswered: Option<u32>,
+    /// Ticks since it got its first picture. `None` once it gave a packet.
+    silent: Option<u32>,
 }
 
 enum EncoderState {
@@ -451,7 +449,7 @@ impl Encoding {
     fn new(encoder: Option<HardwareEncoder>, quality: Quality) -> Self {
         let id = encoder.as_ref().and_then(|e| e.id);
         let state = encoder.map_or(EncoderState::Missing, EncoderState::Waiting);
-        Self { state, encoder: id, quality, force_idr: Arc::default(), unanswered: Some(0) }
+        Self { state, encoder: id, quality, force_idr: Arc::default(), silent: Some(0) }
     }
 
     fn send(&mut self, job: EncodeJob, stage: &Stage, start: i64) {
@@ -469,9 +467,6 @@ impl Encoding {
         let EncoderState::Running(thread) = &self.state else {
             return;
         };
-        if let Some(n) = &mut self.unanswered {
-            *n += 1;
-        }
         // Too far behind: this one picture is left out. Later ones may refer
         // to it, so the video needs a fresh start.
         if let Err(job) = thread.send(job) {
@@ -489,10 +484,19 @@ impl Encoding {
     fn finished(&mut self) -> Vec<EncodedPacket> {
         let EncoderState::Running(thread) = &self.state else { return Vec::new() };
         let packets: Vec<_> = thread.finished().collect();
-        if !packets.is_empty() && self.unanswered.take().is_some() {
+        if packets.is_empty() {
+            // Not only the ticks with a picture: one that keeps them all soon has every place
+            // there is for them.
+            self.silent.iter_mut().for_each(|ticks| *ticks += 1);
+        } else if self.silent.take().is_some() {
             self.encoder.into_iter().for_each(silent_encoders::gave_video);
         }
         packets
+    }
+
+    /// Not a packet within a second, which is more than any encoder takes for the first one.
+    fn gives_nothing(&self) -> bool {
+        self.silent.is_some_and(|ticks| ticks >= self.quality.fps)
     }
 }
 
@@ -517,6 +521,27 @@ mod tests {
         assert_eq!(sizing(false, true).video((1366, 768)), full_hd);
         assert_eq!(sizing(false, true).video((3440, 1440)), full_hd);
         assert_eq!(even((1367, 769)), (1366, 768));
+    }
+
+    /// It takes as many pictures as there are places, and then there is none for the next.
+    #[test]
+    fn an_encoder_that_keeps_every_picture_gives_nothing() {
+        let (jobs, _kept) = mpsc::sync_channel(4);
+        let (give, packets) = mpsc::channel();
+        let quality = Quality { constant: false, qp: 20, cap_bps: 0, fps: 60 };
+        let mut encoding = Encoding::new(None, quality);
+        let ticks = |encoding: &mut Encoding, n: u32| (0..n).map(|_| encoding.finished().len()).sum::<usize>();
+        ticks(&mut encoding, 600);
+        assert!(!encoding.gives_nothing(), "nobody gave it a picture");
+        encoding.state = EncoderState::Running(EncodeThread::of(jobs, packets));
+        ticks(&mut encoding, 59);
+        assert!(!encoding.gives_nothing());
+        ticks(&mut encoding, 1);
+        assert!(encoding.gives_nothing());
+        let (track, data) = (crate::ring_buffer::PacketTrack::Video, vec![0].into());
+        give.send(EncodedPacket { track, pts_100ns: 0, dts_100ns: 0, duration_100ns: 1, is_idr_keyframe: true, data }).unwrap();
+        assert_eq!(ticks(&mut encoding, 600), 1);
+        assert!(!encoding.gives_nothing(), "it may stop later on, but it works");
     }
 
     #[test]
