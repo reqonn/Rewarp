@@ -615,6 +615,9 @@ fn a_video_never_lacks_sound_that_cannot_be_read() {
     crate::test_card::spoil_sound(&path);
     assert_eq!(save(&p).unwrap_err(), "the sound of \"Ace\" cannot be read");
     assert!(!out.exists());
+    // Reports are made of the log.
+    let logged = |p: &Project| super::render::make(p, &out, Default::default(), &AtomicU32::new(0), &AtomicBool::new(false)).unwrap_err().logged;
+    assert_eq!(logged(&p), "the sound of <name> cannot be read");
     // With its sound off there is nothing to miss.
     p.parts[0].mute(true);
     save(&p).unwrap();
