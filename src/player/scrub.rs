@@ -17,6 +17,7 @@ use super::frame_pool::FrameBufferPool;
 use super::room::{call_off, wait_for_room, Guest};
 use super::video_reader::VideoReader;
 use crate::editor::memory::{self, Held};
+use crate::motion_blur::Exposure;
 
 /// Memory for kept frames: about 120 at the size of a floating player.
 const KEEP_BYTES: usize = 280 * 1024 * 1024;
@@ -38,8 +39,8 @@ struct Wish {
     last: Option<(f32, Instant)>,
     /// New picture size in pixels.
     size: Option<(u32, u32)>,
-    /// How long the shutter is open from now on.
-    open: Option<f64>,
+    /// What the shutter lets in from now on.
+    light: Option<Exposure>,
     /// Free the kept frames.
     forget: bool,
 }
@@ -101,10 +102,9 @@ impl Scrubber {
         self.tell(|w| w.size = Some(size));
     }
 
-    /// Motion blur as if a camera had its shutter open for `secs` seconds of
-    /// the clip; 0 is none.
-    pub(crate) fn set_shutter(&self, secs: f64) {
-        self.tell(|w| w.open = Some(secs));
+    /// Motion blur as a camera makes it.
+    pub(crate) fn set_shutter(&self, light: Exposure) {
+        self.tell(|w| w.light = Some(light));
     }
 
     /// Frees the kept frames; the next wish starts afresh.
@@ -235,7 +235,7 @@ struct Worker<'a> {
     pos: Option<f32>,
     goal: Option<Goal>,
     /// As in [`Scrubber::set_shutter`].
-    open: f64,
+    light: Exposure,
     /// Newest wish, and the time of the last picture handed out.
     at: f32,
     shown: f32,
@@ -256,7 +256,7 @@ impl<'a> Worker<'a> {
             cache: Cache::default(),
             pos: None,
             goal: None,
-            open: 0.0,
+            light: Exposure::NONE,
             at: 0.0,
             shown: f32::INFINITY,
             stride: 1.0,
@@ -276,9 +276,9 @@ impl<'a> Worker<'a> {
         self.goal = None;
     }
 
-    fn set_shutter(&mut self, open: f64) {
-        self.open = open;
-        self.r.set_shutter(open);
+    fn set_shutter(&mut self, light: Exposure) {
+        self.light = light;
+        self.r.set_shutter(light);
         self.cache.clear();
         self.goal = None;
         // While the amount is being chosen the picture is the same one.
@@ -324,29 +324,31 @@ impl<'a> Worker<'a> {
     /// False when the thread should end.
     fn take_wish(&mut self) -> bool {
         let s = self.s;
-        let Ok(mut w) = s.wish.lock() else { return false };
-        while self.goal.is_none() && w.at.is_none() && w.size.is_none() && w.open.is_none() && !w.forget && !s.stop.load(Ordering::Acquire) {
-            let Ok(g) = s.wake.wait(w) else { return false };
-            w = g;
-        }
-        let (size, forget) = (w.size.take(), std::mem::take(&mut w.forget));
+        let (size, light, forget) = {
+            let Ok(mut w) = s.wish.lock() else { return false };
+            while self.goal.is_none() && w.at.is_none() && w.size.is_none() && w.light.is_none() && !w.forget && !s.stop.load(Ordering::Acquire) {
+                let Ok(g) = s.wake.wait(w) else { return false };
+                w = g;
+            }
+            (w.size.take(), w.light.take().filter(|light| *light != self.light), std::mem::take(&mut w.forget))
+        };
         if forget {
             self.cache.clear();
             self.goal = None;
         }
-        let open = w.open.take().filter(|open| *open != self.open);
-        if (size.is_some() || open.is_some()) && w.at.is_none() {
-            w.at = Some((self.at, 0.0));
-        }
-        let Some((t, speed)) = w.at else {
-            return true;
-        };
+        // Without the lock: the graphics card takes a moment, and the window
+        // would have to wait for it with its next wish.
         if let Some(size) = size {
             self.set_size(size);
         }
-        if let Some(open) = open {
-            self.set_shutter(open);
+        if let Some(light) = light {
+            self.set_shutter(light);
         }
+        let Ok(mut w) = s.wish.lock() else { return false };
+        if (size.is_some() || light.is_some()) && w.at.is_none() {
+            w.at = Some((self.at, 0.0));
+        }
+        let Some((t, speed)) = w.at else { return true };
         // Up to 90 pictures a second: skip frames nobody could see.
         self.stride = (speed.abs() * 0.011 / self.frame).round().clamp(1.0, 6.0);
         let hit = self.cache.at(t, self.reach_unread());

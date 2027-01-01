@@ -5,7 +5,7 @@ RWTexture2D<float4> Around : register(u0);
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
-    int2 size = size_of(Around);
+    int2 size = Target;
     if (any(int2(id.xy) >= size)) return;
     float4 best = 0.0;
     float most = 0.0;

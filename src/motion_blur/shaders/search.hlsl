@@ -9,23 +9,28 @@ RWTexture2D<float4> Found : register(u0);
 groupshared float3 patch[64];
 groupshared float3 best[64];
 
+// As in `compare.hlsl`, but with every pixel, or those of every second row:
+// there are few blocks, and everything else starts from them.
 float differs(int2 corner, int2 size) {
     float sum = 0.0, drift = 0.0, seen = 0.0;
-    [loop] for (int i = 0; i < 64; i++) {
-        int2 p = corner + int2(i & 7, i >> 3);
-        float there = all(p >= 0) && all(p < size) ? 1.0 : 0.0;
-        float3 d = (patch[i] - at(Then, p, size).xyz) * there;
-        sum += min(abs(d.x), 0.3) + 0.5 * (abs(d.y) + abs(d.z));
-        drift += d.x;
-        seen += there;
+    [loop] for (int y = 0; y < 8; y += Below) {
+        [unroll] for (int x = 0; x < 8; x++) {
+            int2 p = corner + int2(x, y);
+            float there = all(uint2(p) < uint2(size)) ? 1.0 : 0.0;
+            float3 d = (patch[y * 8 + x] - Then.Load(int3(p, 0)).xyz) * there;
+            sum += min(abs(d.x), 0.3) + 0.5 * (abs(d.y) + abs(d.z));
+            drift += d.x;
+            seen += there;
+        }
     }
-    if (seen < 20.0) return 0.5;
-    return (sum - 0.7 * abs(drift)) / seen + (64.0 - seen) * 0.0008;
+    float most = 64.0 / Below;
+    if (seen < most * 0.3) return 0.5;
+    return (sum - 0.7 * abs(drift)) / seen + (1.0 - seen / most) * 0.05;
 }
 
 [numthreads(64, 1, 1)]
 void main(uint3 block : SV_GroupID, uint thread : SV_GroupIndex) {
-    int2 size = size_of(Now), corner = int2(block.xy) * BLOCK - 2;
+    int2 size = Source, corner = int2(block.xy) * BLOCK - 2;
     patch[thread] = at(Now, corner + int2(thread & 7, thread >> 3), size).xyz;
     GroupMemoryBarrierWithGroupSync();
 

@@ -20,6 +20,8 @@ pub(super) struct Blit {
     pub(super) bt601: bool,
     /// Values go from 0 to 255, else TV range.
     pub(super) full_range: bool,
+    /// For a card that is hardly in time: the quickest way, not the best one.
+    pub(super) quick: bool,
 }
 
 pub(super) fn fits(blit: &Blit, desc: &D3D11_TEXTURE2D_DESC) -> bool {
@@ -37,7 +39,7 @@ pub(super) fn fits(blit: &Blit, desc: &D3D11_TEXTURE2D_DESC) -> bool {
 /// brightness and colour separately, which gives thin lines wrong colours.
 pub(super) fn size_before_shrinking(blit: &Blit) -> Option<(u32, u32)> {
     let Crop { w, h, .. } = blit.see;
-    (blit.out_w < w && blit.out_h < h)
+    (blit.out_w < w && blit.out_h < h && !blit.quick)
         .then(|| (w.min(blit.out_w.saturating_mul(2)), h.min(blit.out_h.saturating_mul(2))))
 }
 
@@ -57,7 +59,7 @@ pub(super) fn processor_kinds(
         OutputFrameRate: rate,
         OutputWidth: size.0,
         OutputHeight: size.1,
-        Usage: if blit.fps > 90 || same_size {
+        Usage: if blit.fps > 90 || same_size || blit.quick {
             D3D11_VIDEO_USAGE_PLAYBACK_NORMAL
         } else {
             D3D11_VIDEO_USAGE_OPTIMAL_QUALITY

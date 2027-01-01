@@ -10,17 +10,17 @@
 use std::collections::VecDeque;
 
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D};
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_R10G10B10A2_UNORM};
 
 mod card;
 mod ways;
 
-use card::{Programs, Sheet, Step, Told};
+use card::{Programs, Sheet, Step, Told, GROUP};
 pub use ways::Care;
 use ways::{level_sizes, scale_for, Levels, Search, Way};
 
-/// Samples along the way, for the short piece first and then for all of it.
-const SAMPLES: (i32, i32) = (12, 24);
+/// Most steps along the way.
+const STEPS: i32 = 16;
 /// Pixels of the largest level in a tile.
 const TILE: u32 = 16;
 /// How far apart the pixels are that are compared to clear up the ways, for each
@@ -32,6 +32,33 @@ const CLOSE: f64 = 0.0004;
 const KEPT: usize = 2;
 /// An exposure is made of about this many pictures, even where more fall into it.
 const MOST: f64 = 4.0;
+/// As many pairs of pictures are looked at to see whether one that is further off
+/// still shows the same place. Enough for both halves of an exposure.
+const PAIRS: usize = 6;
+
+/// What the shutter lets in for each picture of a video.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Exposure {
+    /// How long it is open, in seconds of the video. 0: no motion blur.
+    pub open: f64,
+    /// Pictures that begin before this one, or at the end or later, give no light:
+    /// they were cut away. In seconds of the video.
+    pub from: f64,
+    pub to: f64,
+}
+
+impl Exposure {
+    pub const NONE: Self = Self::of(0.0);
+
+    /// Open for so long, over the whole video.
+    pub const fn of(open: f64) -> Self {
+        Self { open, from: f64::MIN, to: f64::MAX }
+    }
+
+    pub fn is_none(&self) -> bool {
+        self.open <= 0.0
+    }
+}
 
 /// A picture that was taken in.
 struct Shot {
@@ -59,9 +86,17 @@ pub struct MotionBlur {
     hidden: [Sheet; 2],
     tiles: [Sheet; 2],
     places: [Sheet; 2],
-    exposed: [Sheet; 2],
-    /// Only there when several pictures were added to one.
-    sums: Option<[Sheet; 2]>,
+    /// What the pixels of each group have in common: the way in the middle of
+    /// all, how far the others are from it, whether one is special, and whether
+    /// all that passes them goes the same way.
+    common: [Sheet; 2],
+    special: Sheet,
+    even: Sheet,
+    /// The light of a short piece of the way.
+    exposed: Sheet,
+    /// The light of one exposure and the sums so far. Only there when several
+    /// pictures were added to one.
+    sums: Option<[Sheet; 3]>,
     done: Sheet,
 }
 
@@ -83,13 +118,16 @@ pub fn reach(open: f64, frame: f64) -> f64 {
     open / 2.0 + open / MOST + frame * 1.6
 }
 
-/// Which pictures an exposure of `open` seconds around `middle` is made of.
-/// Each stands for the time that is closer to it than to any other.
-fn pieces(times: &[f64], middle: f64, open: f64) -> Vec<Piece> {
+/// Which pictures an exposure around `middle` is made of. Each stands for the
+/// time that is closer to it than to any other.
+fn pieces(times: &[f64], middle: f64, Exposure { open, from, to }: Exposure) -> Vec<Piece> {
     let (begin, end) = (middle - open / 2.0, middle + open / 2.0);
     let step = |i: usize| times.get(i + 1).map(|t| t - times[i]).filter(|s| *s > 0.0);
+    // The one that is there when the part begins started a little earlier.
+    let first = times.iter().rposition(|t| *t <= from + CLOSE).unwrap_or(0);
+    let counts = |i: usize, secs: f64| i >= first && secs < to - CLOSE || (secs - middle).abs() < CLOSE;
     let mut out = Vec::new();
-    for (i, &secs) in times.iter().enumerate() {
+    for (i, &secs) in times.iter().enumerate().filter(|(i, secs)| counts(*i, **secs)) {
         let (before, after) = (i.checked_sub(1).and_then(step), step(i));
         let Some(usual) = before.or(after) else { continue };
         let (before, after) = (before.unwrap_or(usual), after.unwrap_or(usual));
@@ -117,6 +155,7 @@ impl MotionBlur {
         let levels = level_sizes(size, scale);
         let level = levels[0];
         let tiles = (level.0.div_ceil(TILE), level.1.div_ceil(TILE));
+        let groups = (size.0.div_ceil(GROUP), size.1.div_ceil(GROUP));
         let exact = |size| Sheet::exact(device, size);
         Ok(Self {
             device: device.clone(),
@@ -124,7 +163,7 @@ impl MotionBlur {
             format,
             scale,
             programs: Programs::new(device)?,
-            search: Search::new(device, &levels)?,
+            search: Search::new(device, &levels, care)?,
             levels,
             shots: VecDeque::new(),
             spare: Vec::new(),
@@ -133,7 +172,10 @@ impl MotionBlur {
             hidden: [exact(level)?, exact(level)?],
             tiles: [exact(tiles)?, exact(tiles)?],
             places: [Sheet::small(device, size)?, Sheet::small(device, size)?],
-            exposed: [exact(size)?, exact(size)?],
+            common: [exact(groups)?, exact(groups)?],
+            special: Sheet::small(device, groups)?,
+            even: Sheet::small(device, groups)?,
+            exposed: Sheet::new(device, size, DXGI_FORMAT_R10G10B10A2_UNORM)?,
             sums: None,
             done: Sheet::new(device, size, format)?,
         })
@@ -200,11 +242,11 @@ impl MotionBlur {
     }
 
     /// The picture of `secs`, blurred by what moves while the shutter is open
-    /// for `open` seconds around it. It is good until the next call.
-    pub fn picture(&mut self, context: &ID3D11DeviceContext, secs: f64, open: f64) -> Result<&ID3D11Texture2D, String> {
-        let at = self.place(secs, open).ok_or("that picture is gone")?;
+    /// around it. It is good until the next call.
+    pub fn picture(&mut self, context: &ID3D11DeviceContext, secs: f64, light: Exposure) -> Result<&ID3D11Texture2D, String> {
+        let at = self.place(secs, light.open).ok_or("that picture is gone")?;
         let times: Vec<f64> = self.shots.iter().map(|s| s.secs).collect();
-        let pieces = pieces(&times, secs, open);
+        let pieces = pieces(&times, secs, light);
         if pieces.is_empty() {
             return Ok(&self.shots[at].picture.texture);
         }
@@ -213,20 +255,25 @@ impl MotionBlur {
                 self.find_ways(context, first)?;
             }
         }
-        if pieces.len() > 1 && self.sums.is_none() {
-            self.sums = Some([Sheet::exact(&self.device, self.size)?, Sheet::exact(&self.device, self.size)?]);
-        }
-        let sums = self.sums.as_ref().filter(|_| pieces.len() > 1);
-        for (n, p) in pieces.iter().enumerate() {
-            self.expose(context, p);
-            if let Some(sums) = sums {
-                let told = Told { share: p.share, ..Told::default() };
-                let so_far = (n > 0).then_some(&sums[1 - n % 2]);
-                self.programs.run(context, Step::Add, &told, &[Some(&self.exposed[1]), so_far], &[&sums[n % 2]]);
+        if let [one] = pieces[..] {
+            self.expose(context, &one, Step::ExposeAlone, &self.done);
+        } else {
+            if self.sums.is_none() {
+                let sheet = || Sheet::exact(&self.device, self.size);
+                self.sums = Some([sheet()?, sheet()?, sheet()?]);
             }
+            let [light, sums @ ..] = self.sums.as_ref().ok_or("no sums")?;
+            for (n, p) in pieces.iter().enumerate() {
+                self.expose(context, p, Step::Expose, light);
+                // Nothing comes in from beyond a cut.
+                let pairs = at.min(p.shot)..at.max(p.shot);
+                let judged: Vec<_> = pairs.take(PAIRS).map(|i| self.shots[i].next.as_ref().map(|ways| &ways[0].judged)).collect();
+                let told = Told { share: p.share, below: judged.len() as i32, ..Told::default() };
+                let so_far = (n > 0).then_some(&sums[1 - n % 2]);
+                self.programs.run(context, Step::Add, &told, &[&[Some(light), so_far][..], &judged].concat(), &[&sums[n % 2]]);
+            }
+            self.programs.run(context, Step::Develop, &Told::default(), &[Some(&sums[(pieces.len() - 1) % 2])], &[&self.done]);
         }
-        let light = sums.map_or(&self.exposed[1], |sums| &sums[(pieces.len() - 1) % 2]);
-        self.programs.run(context, Step::Develop, &Told::default(), &[Some(light)], &[&self.done]);
         // Those before are needed for the next one at most.
         let first = pieces.first().map_or(at, |p| p.shot).min(at);
         for _ in 0..first.saturating_sub(KEPT) {
@@ -252,7 +299,8 @@ impl MotionBlur {
         Ok(())
     }
 
-    fn expose(&self, context: &ID3D11DeviceContext, p: &Piece) {
+    /// Collects the light of a piece with the last of the programs.
+    fn expose(&self, context: &ID3D11DeviceContext, p: &Piece, last: Step, to: &Sheet) {
         let shot = &self.shots[p.shot];
         let after = shot.next.as_ref();
         let before = p.shot.checked_sub(1).and_then(|i| self.shots[i].next.as_ref());
@@ -273,18 +321,22 @@ impl MotionBlur {
             run(Step::Calm, &Told { below: apart, ..told }, &read, &[&self.ways[1 - n % 2], &self.hidden[1 - n % 2]]);
         }
         let (ways, hidden) = (&self.ways[APART.len() % 2], &self.hidden[APART.len() % 2]);
+        let [middle, kind] = &self.common;
+        run(Step::Alike, &told, &[Some(ways), Some(hidden)], &[middle, kind]);
         run(Step::Fastest, &told, &[Some(ways)], &[&self.tiles[0]]);
         run(Step::Around, &told, &[Some(&self.tiles[0])], &[&self.tiles[1]]);
         let (earlier, later) = (p.shot.checked_sub(1).map(|i| &self.shots[i]), self.shots.get(p.shot + 1));
         let pictures = [Some(&shot.picture), later.map(|s| &s.picture), earlier.map(|s| &s.picture)];
         let levels = [Some(shot), later, earlier].map(|s| s.and_then(|s| s.levels.0.get(1)));
-        run(Step::Place, &told, &[&[Some(ways), Some(hidden)][..], &pictures, &levels].concat(), &[&self.places[0]]);
-        run(Step::Settle, &told, &[Some(&self.places[0]), Some(&shot.picture)], &[&self.places[1]]);
-        let short = (p.to - p.from) / SAMPLES.1 as f32 / 2.0;
-        let around = [ways, &self.places[1], &self.tiles[1]].map(Some);
+        run(Step::Place, &told, &[&[Some(ways), Some(hidden)][..], &pictures, &levels, &[Some(kind)]].concat(), &[&self.places[0]]);
+        self.programs.clear(context, &self.special);
+        run(Step::Settle, &told, &[Some(&self.places[0]), Some(&shot.picture)], &[&self.places[1], &self.special]);
+        let told = Told { from: p.from, to: p.to, most: STEPS, ..told };
+        run(Step::Even, &told, &[middle, kind, &self.special].map(Some), &[&self.even]);
+        let around = [ways, &self.places[1], &self.tiles[1], &self.even].map(Some);
         let with = |first| [&[Some(first)][..], &around].concat();
-        run(Step::ExposeFirst, &Told { from: -short, to: short, most: SAMPLES.0, ..told }, &with(&shot.picture), &[&self.exposed[0]]);
-        run(Step::Expose, &Told { from: p.from, to: p.to, most: SAMPLES.1, ..told }, &with(&self.exposed[0]), &[&self.exposed[1]]);
+        run(Step::ExposeFirst, &told, &with(&shot.picture), &[&self.exposed]);
+        run(last, &told, &with(&self.exposed), &[to]);
     }
 }
 

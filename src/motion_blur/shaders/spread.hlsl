@@ -25,58 +25,58 @@ float differs(float3 c, float2 where, float2 size) {
     return min(d.x + 0.5 * (d.y + d.z), 0.25);
 }
 
+// How badly two ways fit what is around a pixel: nine of 5 x 5 tell, spread
+// evenly.
+float2 cost(int2 p, int2 size, float3 here, float2 one, float2 other) {
+    float2 sum = 0.0;
+    float all_weight = 0.0;
+    [unroll] for (int i = 0; i < 25; i += 3) {
+        int2 o = int2(i % 5, i / 5) - 2, q = clamp(p + o, int2(0, 0), size - 1);
+        float3 c = Now.Load(int3(q, 0)).xyz;
+        float weight = counts(c, here, o);
+        all_weight += weight;
+        sum += weight * float2(differs(c, q + one, size), differs(c, q + other, size));
+    }
+    return sum / all_weight;
+}
+
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
-    int2 size = size_of(Now), grid = size_of(Found), p = int2(id.xy);
+    int2 size = Target, grid = size_of(Found), p = int2(id.xy);
     if (any(p >= size)) return;
     float2 g = (float2(p) + 0.5) / BLOCK - 0.5;
     int2 first = int2(floor(g));
     float2 part = g - first;
-    // Of the four blocks around it, and how near each is.
-    float2 tried[4];
-    float near[4], cost[4];
-    int k;
-    [unroll] for (k = 0; k < 4; k++) {
-        int2 o = int2(k & 1, k >> 1);
-        near[k] = (o.x ? part.x : 1.0 - part.x) * (o.y ? part.y : 1.0 - part.y);
-        tried[k] = at(Found, first + o, grid).xy;
-        cost[k] = 0.0;
-    }
+    // Of the four blocks around it, the nearest first, and how near each is.
+    int2 nearest = part < 0.5 ? int2(0, 0) : int2(1, 1), farthest = 1 - nearest;
+    float2 close = max(part, 1.0 - part), away = 1.0 - close;
+    float2 a = at(Found, first + nearest, grid).xy, b = at(Found, first + int2(farthest.x, nearest.y), grid).xy;
+    float2 c = at(Found, first + int2(nearest.x, farthest.y), grid).xy, d = at(Found, first + farthest, grid).xy;
+    float4 near = float4(close.x * close.y, away.x * close.y, close.x * away.y, away.x * away.y);
+
     float3 here = Now.Load(int3(p, 0)).xyz;
-    float still = 0.0, all_weight = 0.0;
-    int i;
-    [loop] for (i = 0; i < 25; i++) {
-        int2 o = int2(uint(i) % 5, uint(i) / 5) - 2, q = clamp(p + o, int2(0, 0), size - 1);
-        float3 c = Now.Load(int3(q, 0)).xyz;
-        float weight = counts(c, here, o);
-        all_weight += weight;
-        still += weight * differs(c, q, size);
-        [unroll] for (k = 0; k < 4; k++) cost[k] += weight * differs(c, q + tried[k], size);
-    }
-    still /= all_weight;
+    float2 costs = cost(p, size, here, 0.0, a);
+    float still = costs.x, fits = still, lowest = still + 0.008;
     float2 best = 0.0;
-    float fits = still, lowest = still + 0.008;
-    [unroll] for (k = 0; k < 4; k++) {
-        float one = cost[k] / all_weight;
-        // In an even area everything fits: then the nearest block counts.
-        float with = one + 0.004 * (1.0 - near[k]);
-        if (with < lowest) {
-            lowest = with;
-            fits = one;
-            best = tried[k];
-        }
+    // In an even area everything fits: then the nearest block counts.
+    if (costs.y + 0.004 * (1.0 - near.x) < lowest) {
+        lowest = costs.y + 0.004 * (1.0 - near.x);
+        fits = costs.y;
+        best = a;
+    }
+    [branch] if (length(b - a) + length(c - a) + length(d - a) > 0.0) {
+        costs = cost(p, size, here, b, c);
+        float last = cost(p, size, here, d, 0.0).x;
+        float3 with = float3(costs, last) + 0.004 * (1.0 - near.yzw);
+        if (with.x < lowest) { lowest = with.x; fits = costs.x; best = b; }
+        if (with.y < lowest) { lowest = with.y; fits = costs.y; best = c; }
+        if (with.z < lowest) { lowest = with.z; fits = last; best = d; }
     }
     [branch] if (fits > 0.01) {
         [loop] for (int f = 0; f < 9; f++) {
             float2 by = f < 8 ? at(Found, int2(g + 0.5) + FAR[f % 8], grid).xy : bent(Bend, (float2(p) + 0.5) / size);
             if (length(by - best) < 0.3) continue;
-            float one = 0.0;
-            [loop] for (i = 0; i < 25; i++) {
-                int2 o = int2(uint(i) % 5, uint(i) / 5) - 2, q = clamp(p + o, int2(0, 0), size - 1);
-                float3 c = Now.Load(int3(q, 0)).xyz;
-                one += counts(c, here, o) * differs(c, q + by, size);
-            }
-            one /= all_weight;
+            float one = cost(p, size, here, by, by).x;
             if (one + 0.006 < lowest) {
                 lowest = one + 0.006;
                 fits = one;
@@ -89,21 +89,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     float either = 0.0;
     [branch] if (any(best != 0.0) && still < fits + 0.004) {
         float2 by = normalize(best) * 1.5;
-        float one = 0.0;
-        [loop] for (i = 0; i < 25; i++) {
-            int2 o = int2(uint(i) % 5, uint(i) / 5) - 2, q = clamp(p + o, int2(0, 0), size - 1);
-            float3 c = Now.Load(int3(q, 0)).xyz;
-            one += counts(c, here, o) * differs(c, q + by, size);
-        }
-        either = one / all_weight > 3.0 * (still + 0.006) ? 1.0 : 0.0;
+        either = cost(p, size, here, by, by).x > 3.0 * (still + 0.006) ? 1.0 : 0.0;
     }
     // Between blocks that move alike it changes smoothly.
-    float2 sum = 0.0;
-    float total = 0.0;
-    [unroll] for (k = 0; k < 4; k++) {
-        float alike = near[k] * (1.0 - smoothstep(0.5, 2.0, length(tried[k] - best)));
-        sum += tried[k] * alike;
-        total += alike;
-    }
+    float4 alike = near * (1.0 - smoothstep(0.5, 2.0, float4(length(a - best), length(b - best), length(c - best), length(d - best))));
+    float total = dot(alike, 1.0);
+    float2 sum = a * alike.x + b * alike.y + c * alike.z + d * alike.w;
     Moves[id.xy] = float4(all(best == 0.0) || total < 0.05 ? best : sum / total, fits, either);
 }

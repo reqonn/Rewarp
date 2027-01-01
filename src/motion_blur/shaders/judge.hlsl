@@ -28,7 +28,7 @@ float speaks(int2 p, float2 way) {
 
 [numthreads(32, 18, 1)]
 void main(uint3 id : SV_GroupThreadID, uint index : SV_GroupIndex) {
-    int2 size = size_of(Moves), p = int2((float2(id.xy) + 0.5) / PLACES * size);
+    int2 size = Source, p = int2((float2(id.xy) + 0.5) / PLACES * size);
     float4 there = Moves.Load(int3(p, 0));
     float3 own = float3(there.xy, trust(there, at(Back, int2(round(float2(p) + there.xy)), size)));
     seen[index] = own;

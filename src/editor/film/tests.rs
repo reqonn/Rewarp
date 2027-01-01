@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32};
 use super::super::model::{Media, Project};
 use super::super::render;
 use super::*;
+use crate::remuxer::test_files::one_after_the_other;
 use crate::test_card::{film, wall};
 use crate::test_dir::TestDir;
 use crate::transcoder::source::probe;
@@ -47,8 +48,8 @@ fn blurred_pictures_come_at_the_same_moments() {
     let Ok(gpu) = Gpu::new() else { return };
     let dir = TestDir::new("film-blur");
     let Some((path, info)) = clip(&dir) else { return };
-    let sharp = Wanted { gpu: None, blurs: Some(&gpu), open: 0.0 };
-    let blurred = Wanted { open: 1.0 / 30.0, ..sharp };
+    let sharp = Wanted { gpu: None, blurs: Some(&gpu), light: Exposure::NONE };
+    let blurred = Wanted { light: Exposure::of(1.0 / 30.0), ..sharp };
     let (a, b) = (all(&path, &info, sharp, 0.0), all(&path, &info, blurred, 0.0));
     let times = |v: &[(f64, Vec<u8>)]| v.iter().map(|m| m.0).collect::<Vec<_>>();
     assert_eq!((a.len(), times(&a)), (FRAMES as usize, times(&b)));
@@ -66,6 +67,47 @@ fn blurred_pictures_come_at_the_same_moments() {
     }
 }
 
+/// Size and brightness of all pictures, one asked for when the next is known
+/// already, as it is done where pictures of several tracks come together.
+fn one_late(path: &Path, wanted: Wanted) -> Vec<((u32, u32), Vec<u8>)> {
+    let mut film = Film::open(path, &probe(path, 0.8).unwrap(), wanted, 0.0).unwrap();
+    let (mut out, mut next) = (Vec::new(), film.next().unwrap());
+    while let Some(now) = next {
+        next = film.next().unwrap();
+        out.push(match film.pixels(&now).unwrap() {
+            Pixels::Memory(data, w, h) => ((w, h), data[..(w * h) as usize].to_vec()),
+            Pixels::Texture(_, _, pic) => ((pic.width, pic.height), Vec::new()),
+        });
+    }
+    out
+}
+
+#[test]
+fn a_clip_may_change_its_size() {
+    let _mf = MediaFoundation::start().unwrap();
+    let Ok(gpu) = Gpu::new() else { return };
+    let dir = TestDir::new("film-size");
+    let [first, second, both] = ["1.mp4", "2.mp4", "both.mp4"].map(|name| dir.join(name));
+    for (path, size) in [(&first, SIZE), (&second, (256, 256))] {
+        if film(path, size, 12, |n, x, y| (wall((x + n * 12) as i32, y as i32) * 255.0) as u8).is_none() {
+            return;
+        }
+    }
+    one_after_the_other([&first, &second], &both);
+    for light in [Exposure::NONE, Exposure::of(1.0 / 30.0)] {
+        for decoder in [None, Some(&gpu)] {
+            let wanted = Wanted { gpu: decoder, blurs: Some(&gpu), light };
+            let (alone, made) = ([one_late(&first, wanted), one_late(&second, wanted)].concat(), one_late(&both, wanted));
+            assert_eq!(made.len(), 24);
+            for (n, (alone, made)) in alone.iter().zip(&made).enumerate() {
+                assert_eq!(alone.0, made.0, "picture {n}, {light:?}");
+                let most = alone.1.iter().zip(&made.1).map(|(a, b)| a.abs_diff(*b)).max();
+                assert!(most <= Some(2), "picture {n}, {light:?}: {most:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_saved_edit_is_blurred_where_it_should_be() {
     let _mf = MediaFoundation::start().unwrap();
@@ -79,9 +121,10 @@ fn a_saved_edit_is_blurred_where_it_should_be() {
     let second = project.split(0.4).unwrap();
     project.any_mut(second).unwrap().blur = 1.0;
     let out = dir.join("out.mp4");
-    render::render(&project, &out, render::Options { quality: 12, ..Default::default() }, &AtomicU32::new(0), &AtomicBool::new(false)).unwrap();
+    let made = render::render(&project, &out, render::Options { quality: 12, ..Default::default() }, &AtomicU32::new(0), &AtomicBool::new(false)).unwrap();
+    assert!(!made.blur_is_missing);
     let info = probe(&out, 0.8).unwrap();
-    let made = all(&out, &info, Wanted { gpu: None, blurs: None, open: 0.0 }, 0.0);
+    let made = all(&out, &info, Wanted { gpu: None, blurs: None, light: Exposure::NONE }, 0.0);
     assert_eq!(made.len(), FRAMES as usize);
     let along: Vec<f32> = made.iter().map(|m| contrast(&m.1).0).collect();
     let (sharp, blurred) = along.split_at(12);
@@ -107,7 +150,7 @@ fn save_bench() {
         project.parts[0].blur = blur as f32;
         let out = Path::new(&dir).join(format!("{name}.mp4"));
         let began = std::time::Instant::now();
-        let bytes = render::render(&project, &out, render::Options::default(), &AtomicU32::new(0), &AtomicBool::new(false)).unwrap();
+        let bytes = render::render(&project, &out, render::Options::default(), &AtomicU32::new(0), &AtomicBool::new(false)).unwrap().bytes;
         println!("{name}: {secs} s at {}x{} {} fps in {:.1} s, {:.1} MB", of.width, of.height, of.fps, began.elapsed().as_secs_f64(), bytes as f64 / 1_048_576.0);
     }
 }

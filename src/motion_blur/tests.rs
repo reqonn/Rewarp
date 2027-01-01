@@ -75,7 +75,11 @@ impl Lab {
     }
 
     fn picture(&mut self, secs: f64, open: f64) -> Vec<f32> {
-        let made = self.blur.picture(&self.context, secs, open).unwrap().clone();
+        self.part(secs, Exposure::of(open))
+    }
+
+    fn part(&mut self, secs: f64, light: Exposure) -> Vec<f32> {
+        let made = self.blur.picture(&self.context, secs, light).unwrap().clone();
         read_back(&self.device, &self.context, &made).into_iter().map(|p| f32::from(p[1]) / 255.0).collect()
     }
 }
@@ -134,6 +138,28 @@ fn nothing_is_mixed_across_a_cut() {
     assert!(off(&made, before) < 0.01, "{}", off(&made, before));
 }
 
+/// Sped up, where several pictures make one.
+#[test]
+fn nothing_comes_in_from_beyond_a_cut_or_the_part() {
+    let mut lab = Lab::new();
+    let white = vec![1.0; (SIZE.0 * SIZE.1) as usize];
+    (0..4).for_each(|n| lab.take(f64::from(n), &sharp(n, 0)));
+    (4..7).for_each(|n| lab.take(f64::from(n), &white));
+    // As if the part ended there.
+    let mut alone = Lab::new();
+    (0..6).for_each(|n| alone.take(f64::from(n), &sharp(n, 0)));
+    let (made, right) = (lab.picture(3.0, 3.0), alone.part(3.0, Exposure { to: 4.0, ..Exposure::of(3.0) }));
+    assert!(off(&made, &right) < 0.02, "{}", off(&made, &right));
+
+    // The part begins with the third picture: it takes those from there on.
+    let mut whole = Lab::new();
+    (0..7).for_each(|n| whole.take(f64::from(n), &if n < 2 { white.clone() } else { sharp(n, 0) }));
+    let light = Exposure { from: 2.01, to: 6.0, ..Exposure::of(3.0) };
+    let made = whole.part(2.0, light);
+    let bright = |picture: &[f32]| picture.iter().sum::<f32>() / picture.len() as f32;
+    assert!((bright(&made) - bright(&sharp(2, 0))).abs() < 0.03, "{} {}", bright(&made), bright(&sharp(2, 0)));
+}
+
 #[test]
 fn a_picture_that_stands_still_stays_as_it_is() {
     let mut lab = Lab::new();
@@ -155,7 +181,7 @@ fn a_picture_looks_the_same_wherever_it_was_come_from() {
         }
     }
     lab.blur.forget();
-    assert!(lab.blur.newest().is_none() && lab.blur.picture(&lab.context, 5.0, 0.5).is_err());
+    assert!(lab.blur.newest().is_none() && lab.blur.picture(&lab.context, 5.0, Exposure::of(0.5)).is_err());
     (4..7).for_each(|n| lab.take(f64::from(n), &sharp(n, 0)));
     assert!(lab.picture(5.0, 0.5) == played[5]);
 }
@@ -163,6 +189,7 @@ fn a_picture_looks_the_same_wherever_it_was_come_from() {
 #[test]
 fn a_short_exposure_takes_one_picture() {
     let times = [0.0, 1.0, 2.0, 3.0];
+    let pieces = |times: &[f64], middle, open| super::pieces(times, middle, Exposure::of(open));
     let one = pieces(&times, 1.0, 0.5);
     assert_eq!(one, [Piece { shot: 1, from: -0.25, to: 0.25, share: 1.0, pace: 1.0 }]);
     // At the ends there is only one side to go by.
@@ -174,6 +201,7 @@ fn a_short_exposure_takes_one_picture() {
 #[test]
 fn a_long_exposure_takes_all_that_fall_into_it() {
     let times: Vec<f64> = (0..9).map(f64::from).collect();
+    let pieces = |times: &[f64], middle, open| super::pieces(times, middle, Exposure::of(open));
     let many = pieces(&times, 4.0, 3.0);
     assert_eq!(many.iter().map(|p| p.shot).collect::<Vec<_>>(), [3, 4, 5]);
     assert!(many.iter().all(|p| (p.from, p.to) == (-0.5, 0.5) && (p.share - 1.0 / 3.0).abs() < 1e-6));
@@ -184,9 +212,26 @@ fn a_long_exposure_takes_all_that_fall_into_it() {
 }
 
 #[test]
+fn what_was_cut_away_gives_no_light() {
+    let times: Vec<f64> = (0..9).map(f64::from).collect();
+    let shots = |middle: f64, from: f64, to: f64| {
+        let all = pieces(&times, middle, Exposure { open: 3.0, from, to });
+        assert!((all.iter().map(|p| p.share).sum::<f32>() - 1.0).abs() < 1e-5);
+        all.iter().map(|p| p.shot).collect::<Vec<_>>()
+    };
+    assert_eq!(shots(4.0, 0.0, 9.0), [3, 4, 5]);
+    // The part begins a little after a picture did, and then right with it.
+    assert_eq!((shots(4.0, 4.3, 9.0), shots(4.0, 4.0, 9.0), shots(4.0, 3.9, 9.0)), (vec![4, 5], vec![4, 5], vec![3, 4, 5]));
+    assert_eq!((shots(4.0, 0.0, 5.0), shots(4.0, 0.0, 5.1)), (vec![3, 4], vec![3, 4, 5]));
+    // It is asked for itself: then it has to be there.
+    assert_eq!(shots(4.0, 5.0, 9.0), [4, 5]);
+    assert_eq!(shots(4.0, 0.0, 4.0), [3, 4]);
+}
+
+#[test]
 fn a_gap_does_not_stretch_the_blur() {
     // Half a second is missing after the second picture.
-    let uneven = pieces(&[0.0, 0.1, 0.6], 0.1, 0.05);
+    let uneven = pieces(&[0.0, 0.1, 0.6], 0.1, Exposure::of(0.05));
     assert_eq!(uneven.len(), 1);
     assert!((uneven[0].from + 0.25).abs() < 1e-6 && (uneven[0].to - 0.05).abs() < 1e-6);
     assert!((uneven[0].pace - 5.0).abs() < 1e-6);

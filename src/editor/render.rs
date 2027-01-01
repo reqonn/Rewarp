@@ -9,7 +9,7 @@ use std::sync::Arc;
 use image::RgbaImage;
 
 use super::canvas::{cut, cut_memory, Canvas, Drawn};
-use super::film::{Film, Moment, Wanted};
+use super::film::{can_blur, Film, Moment, Wanted};
 use super::mix::Mixer;
 use super::model::{Look, Media, Part, Placed, Project};
 use crate::config::VideoCodec;
@@ -49,9 +49,17 @@ pub fn out_size(p: &Project, o: &Options) -> (u32, u32) {
     (s(w), s(h))
 }
 
+/// What came out.
+#[derive(Debug, Clone, Copy)]
+pub struct Rendered {
+    pub bytes: u64,
+    /// There should be motion blur, but nothing in this PC can make it.
+    pub blur_is_missing: bool,
+}
+
 /// Renders into `out`. `progress` goes from 0 to 100. A file that did not get
 /// finished is removed.
-pub fn render(project: &Project, out: &Path, o: Options, progress: &AtomicU32, cancel: &AtomicBool) -> Result<u64, String> {
+pub fn render(project: &Project, out: &Path, o: Options, progress: &AtomicU32, cancel: &AtomicBool) -> Result<Rendered, String> {
     make(project, out, o, progress, cancel).map_err(|why| {
         if why.told != CANCELLED {
             crate::log::warn("editor", &format!("not saved: {}", why.logged));
@@ -81,7 +89,7 @@ impl From<String> for Why {
     }
 }
 
-pub(super) fn make(project: &Project, out: &Path, o: Options, progress: &AtomicU32, cancel: &AtomicBool) -> Result<u64, Why> {
+pub(super) fn make(project: &Project, out: &Path, o: Options, progress: &AtomicU32, cancel: &AtomicBool) -> Result<Rendered, Why> {
     if project.is_empty() {
         return Err("There is nothing to save".to_owned().into());
     }
@@ -106,6 +114,9 @@ pub(super) fn make(project: &Project, out: &Path, o: Options, progress: &AtomicU
     }
     let temp = PathBuf::from(format!("{}.part", out.display()));
     let gpu = Gpu::new().map_err(|e| crate::log::warn("editor", &format!("no GPU: {e}"))).ok();
+    // Better a sharp video than none.
+    let blurs = gpu.as_ref().filter(|gpu| project.has_blur() && can_blur(gpu));
+    let blur_is_missing = project.has_blur() && blurs.is_none();
     let mut last = Why::from("No video encoder available".to_owned());
     'all: for (backend, codec) in attempts(o.codec) {
         for device in [gpu.as_ref(), None] {
@@ -117,7 +128,7 @@ pub(super) fn make(project: &Project, out: &Path, o: Options, progress: &AtomicU
                 codec,
                 backend,
                 gpu: device,
-                card: gpu.as_ref(),
+                blurs,
                 progress,
                 cancel,
             };
@@ -125,7 +136,7 @@ pub(super) fn make(project: &Project, out: &Path, o: Options, progress: &AtomicU
                 Ok(bytes) => {
                     std::fs::rename(&temp, out).map_err(|e| format!("save result: {e}"))?;
                     progress.store(100, Ordering::Release);
-                    return Ok(bytes);
+                    return Ok(Rendered { bytes, blur_is_missing });
                 }
                 Err(fail) => {
                     let full = out.parent().and_then(crate::library::free_disk_space_bytes).is_some_and(|b| b < 64 << 20);
@@ -178,8 +189,8 @@ struct Job<'a> {
     codec: VideoCodec,
     backend: Backend,
     gpu: Option<&'a Gpu>,
-    /// Makes the motion blur also where the rest goes without the card.
-    card: Option<&'a Gpu>,
+    /// Makes the motion blur, also where the rest goes without the card.
+    blurs: Option<&'a Gpu>,
     progress: &'a AtomicU32,
     cancel: &'a AtomicBool,
 }
@@ -226,7 +237,7 @@ impl Job<'_> {
             let part = &p.parts[i];
             let info = self.infos[part.media].as_ref().ok_or_else(|| Fail::Clip("a clip is missing".to_owned()))?;
             let speed = f64::from(part.speed);
-            let wanted = Wanted { gpu: self.gpu, blurs: self.card, open: p.shutter(part, fps) };
+            let wanted = Wanted { gpu: self.gpu, blurs: self.blurs, light: p.shutter(part, fps) };
             let mut src = Film::open(Path::new(&p.media[part.media].path), info, wanted, part.start).map_err(Fail::Clip)?;
             let placed = p.place(part, size.0 as f32 / size.1 as f32);
             // How often this part really changes picture on the timeline.
@@ -312,7 +323,7 @@ impl Job<'_> {
                 let k = match open.iter().position(|f| f.part == q.id) {
                     Some(k) => k,
                     None => {
-                        let wanted = Wanted { gpu: self.gpu, blurs: self.card, open: p.shutter(q, fps) };
+                        let wanted = Wanted { gpu: self.gpu, blurs: self.blurs, light: p.shutter(q, fps) };
                         open.push(Feed::open(q, &p.media[q.media], self.infos[q.media].as_ref(), wanted, q.source_at(local)).map_err(Fail::Clip)?);
                         open.len() - 1
                     }
@@ -363,7 +374,7 @@ pub fn frame(project: &Project, t: f64) -> Result<RgbaImage, String> {
         let m = &p.media[q.media];
         let info = if m.still { None } else { Some(source::probe(Path::new(&m.path), m.secs as f32)?) };
         let local = (t - at).max(0.0);
-        let wanted = Wanted { gpu: gpu.as_ref(), blurs: gpu.as_ref(), open: p.shutter(q, p.top_fps()) };
+        let wanted = Wanted { gpu: gpu.as_ref(), blurs: gpu.as_ref(), light: p.shutter(q, p.top_fps()) };
         let mut feed = Feed::open(q, m, info.as_ref(), wanted, q.source_at(local))?;
         let pixels = feed.at(q.source_at(local))?;
         let clear = feed.clear();

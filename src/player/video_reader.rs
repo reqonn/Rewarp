@@ -20,6 +20,8 @@ use crate::turn::Turn;
 
 mod blurred;
 
+pub(super) use blurred::NO_BLUR;
+
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 const ALL: u32 = MF_SOURCE_READER_ALL_STREAMS.0 as u32;
 const END: u32 = MF_SOURCE_READERF_ENDOFSTREAM.0 as u32;
@@ -52,6 +54,8 @@ pub(super) struct VideoReader {
     /// Pictures in a row that the graphics card could not convert.
     refused: u8,
     shutter: blurred::Shutter,
+    /// Was read but not used yet, so it comes first.
+    back: Option<(f32, IMFSample)>,
     /// Counts it for as long as it holds graphics memory.
     _place: Option<Place>,
     /// Last, so it goes after the reader.
@@ -124,7 +128,7 @@ impl VideoReader {
     fn with(mf: MediaFoundation, reader: IMFSourceReader, blitter: Option<Blitter>) -> Result<Self, String> {
         let format = read_format(&reader).ok_or("the clip has no readable picture format")?;
         let place = blitter.is_some().then(Place::take);
-        Ok(Self { reader, blitter, format, target: None, refused: 0, shutter: Default::default(), _place: place, _mf: mf })
+        Ok(Self { reader, blitter, format, target: None, refused: 0, shutter: Default::default(), back: None, _place: place, _mf: mf })
     }
 
     /// The size of the picture, the right way up.
@@ -156,10 +160,14 @@ impl VideoReader {
             blitter.forget();
         }
         self.shutter.forget();
+        self.back = None;
         let _ = seek(&self.reader, (f64::from(secs.max(0.0)) * 1e7) as i64);
     }
 
     fn read(&mut self) -> Read {
+        if let Some((pts, frame)) = self.back.take() {
+            return Read::Frame(pts, frame);
+        }
         let (mut flags, mut at, mut sample) = (0, 0, None);
         // SAFETY: a plain call with room for its answers.
         let read = unsafe { self.reader.ReadSample(VIDEO, 0, None, Some(&mut flags), Some(&mut at), Some(&mut sample)) };
@@ -201,7 +209,7 @@ impl VideoReader {
     fn blit(&self) -> Blit {
         let Format { see, turn, fps, bt601, full_range, .. } = self.format;
         let (out_w, out_h) = turn.size(self.effective_out_dims());
-        Blit { see, out_w, out_h, fps, bt601, full_range }
+        Blit { see, out_w, out_h, fps, bt601, full_range, quick: self.shutter.is_quick() }
     }
 
     fn as_stored(&mut self, frame: &IMFSample, pool: &FrameBufferPool, exact: bool) -> Option<ColorImage> {

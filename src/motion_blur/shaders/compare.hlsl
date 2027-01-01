@@ -3,32 +3,34 @@
 Texture2D<float4> Now : register(t0);
 Texture2D<float4> Then : register(t1);
 
-// Every second pixel of 8 x 8, like the black fields of a chess board.
-static const int SAMPLES = 32;
-typedef float3 Patch[SAMPLES];
+// 16 pixels spread over 8 x 8.
+typedef float3 Patch[16];
 
-int2 field(int i) {
+int2 spread_out(int i) {
     int y = i >> 2;
-    return int2(((i & 3) << 1) + (y & 1), y);
+    return int2(((i & 3) << 1) + (y & 1), y << 1);
 }
 
-void take(int2 corner, int2 size, out Patch patch) {
-    [loop] for (int i = 0; i < SAMPLES; i++) patch[i] = at(Now, corner + field(i), size).xyz;
+Patch patch_at(int2 corner, int2 size) {
+    Patch patch;
+    [unroll] for (int i = 0; i < 16; i++) patch[i] = at(Now, corner + spread_out(i), size).xyz;
+    return patch;
 }
 
 // 0 is a perfect fit. Flashes change the brightness of everything, so that
 // counts little.
 float differs(Patch patch, int2 corner, int2 size) {
     float sum = 0.0, drift = 0.0, seen = 0.0;
-    [loop] for (int i = 0; i < SAMPLES; i++) {
-        int2 p = corner + field(i);
-        float there = all(p >= 0) && all(p < size) ? 1.0 : 0.0;
-        float3 d = (patch[i] - at(Then, p, size).xyz) * there;
+    [unroll] for (int i = 0; i < 16; i++) {
+        int2 p = corner + spread_out(i);
+        // Below 0 is a very large number here.
+        float there = all(uint2(p) < uint2(size)) ? 1.0 : 0.0;
+        float3 d = (patch[i] - Then.Load(int3(p, 0)).xyz) * there;
         sum += min(abs(d.x), 0.3) + 0.5 * (abs(d.y) + abs(d.z));
         drift += d.x;
         seen += there;
     }
     // Mostly outside the picture: nothing can be said.
-    if (seen < SAMPLES * 0.3) return 0.5;
-    return (sum - 0.7 * abs(drift)) / seen + (1.0 - seen / SAMPLES) * 0.05;
+    if (seen < 16 * 0.3) return 0.5;
+    return (sum - 0.7 * abs(drift)) / seen + (1.0 - seen / 16) * 0.05;
 }

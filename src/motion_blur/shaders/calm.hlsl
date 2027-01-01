@@ -38,7 +38,7 @@ Sum gather(int2 p, int apart, int2 size, float3 here, float4 like, out float all
     Sum s = (Sum)0;
     all_weight = 0.0;
     still = 0.0;
-    [loop] for (int i = 0; i < 25; i++) {
+    [unroll] for (int i = 0; i < 25; i += 2) {
         int2 o = around(i), q = p + o * apart;
         float4 way = at(Ways, q, size), hidden = at(Hidden, q, size);
         float weight = counts(q, o, size, here, hidden.z);
@@ -54,7 +54,7 @@ Sum gather(int2 p, int apart, int2 size, float3 here, float4 like, out float all
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
-    int2 size = size_of(Calm), p = int2(id.xy);
+    int2 size = Target, p = int2(id.xy);
     if (any(p >= size)) return;
     float4 own = Ways.Load(int3(p, 0)), known = Hidden.Load(int3(p, 0));
     // From far away only what is not known yet.
@@ -73,10 +73,10 @@ void main(uint3 id : SV_DispatchThreadID) {
     // Most go another way than this one: the one that most of them agree on.
     [branch] if (most < 0.8 * all_weight) {
         float4 best = own;
-        [loop] for (int k = 0; k < 25; k += 2) {
+        [loop] for (int k = 0; k < 25; k += 3) {
             float4 like = at(Ways, p + around(k) * apart, size);
             float agree = 0.0;
-            [loop] for (int i = 0; i < 25; i++) {
+            [unroll] for (int i = 0; i < 25; i += 2) {
                 int2 o = around(i), q = p + o * apart;
                 agree += counts(q, o, size, here, at(Hidden, q, size).z) * alike(at(Ways, q, size), like);
             }

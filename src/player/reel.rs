@@ -4,7 +4,7 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -13,13 +13,16 @@ use egui::ColorImage;
 
 use super::frame_pool::FrameBufferPool;
 use super::room::{call_off, wait_for_room, Guest};
-use super::video_reader::VideoReader;
+use super::video_reader::{VideoReader, NO_BLUR};
+use crate::motion_blur::Exposure;
 
 /// Frames read ahead.
 const AHEAD: usize = 6;
 /// A picture this much too late, in seconds of playback, means that making them
 /// takes too long.
 const LATE: f64 = 0.12;
+/// Least seconds of the clip from one picture to the next.
+const SHORTEST: f64 = 0.0005;
 
 /// What to read.
 #[derive(Clone, PartialEq)]
@@ -32,9 +35,34 @@ pub(crate) struct Job {
     pub step: f64,
     /// The box the picture is shown in.
     pub size: (u32, u32),
-    /// How long a camera's shutter would be open for each of them, in seconds
-    /// of the file. 0: no motion blur.
-    pub open: f64,
+    /// What a camera's shutter would let in for each of them.
+    pub light: Exposure,
+}
+
+/// How many steps down the work for motion blur is, while it plays. It goes
+/// down where a PC takes too long, until there is none left.
+#[derive(Default)]
+pub(crate) struct Effort(AtomicU8);
+
+impl Effort {
+    /// It only shows while paused.
+    pub(crate) fn rests(&self) -> bool {
+        self.now() >= NO_BLUR
+    }
+
+    /// Something changed that makes it worth trying again.
+    pub(crate) fn start_over(&self) {
+        self.0.store(0, Ordering::Release);
+    }
+
+    fn now(&self) -> u8 {
+        self.0.load(Ordering::Acquire)
+    }
+
+    /// This one was too slow. Two that play at once can both find that out.
+    fn is_too_slow(&self, step: u8) {
+        self.0.fetch_max(step + 1, Ordering::AcqRel);
+    }
 }
 
 #[derive(Default)]
@@ -52,8 +80,7 @@ struct Shared {
     wake: Condvar,
     /// Breaks off reading when a new job came in.
     stop: AtomicBool,
-    /// This PC is too slow for motion blur while it plays.
-    slow: Arc<AtomicBool>,
+    effort: Arc<Effort>,
     guest: Guest,
 }
 
@@ -62,10 +89,9 @@ pub(crate) struct Reel {
 }
 
 impl Reel {
-    /// `slow` is set when motion blur takes this PC too long to play it. From
-    /// then on the pictures stay sharp.
-    pub(crate) fn new(slow: Arc<AtomicBool>) -> Self {
-        let s = Arc::new(Shared { inner: Mutex::default(), wake: Condvar::new(), stop: AtomicBool::new(false), slow, guest: Guest::default() });
+    /// `effort` goes down when motion blur takes this PC too long to play it.
+    pub(crate) fn new(effort: Arc<Effort>) -> Self {
+        let s = Arc::new(Shared { inner: Mutex::default(), wake: Condvar::new(), stop: AtomicBool::new(false), effort, guest: Guest::default() });
         let w = s.clone();
         thread::spawn(move || work(&w));
         Self { s }
@@ -153,11 +179,19 @@ impl Pace {
     }
 }
 
+/// Sets the size and the shutter for a job. Gives the step the work for motion
+/// blur is on, or `None` when the pictures are sharp.
+fn adjust(r: &mut VideoReader, job: &Job, effort: &Effort) -> Option<u8> {
+    r.set_target_dims(job.size.0, job.size.1);
+    let down = r.play_with_shutter(job.light, job.step.max(SHORTEST), effort.now());
+    (!job.light.is_none() && down < NO_BLUR).then_some(down)
+}
+
 fn work(s: &Shared) {
     let mut open: Option<(PathBuf, VideoReader)> = None;
     let pool = FrameBufferPool::shared();
     let mut at = 0.0_f64;
-    let (mut step, mut speed, mut blurred) = (0.0_f64, 1.0_f64, false);
+    let (mut playing, mut blurred) = (None::<Job>, None);
     let mut pace = Pace::default();
     loop {
         let job = {
@@ -190,15 +224,14 @@ fn work(s: &Shared) {
                 }
                 continue;
             };
-            r.set_target_dims(j.size.0, j.size.1);
-            blurred = j.open > 0.0 && !s.slow.load(Ordering::Acquire);
-            r.set_shutter(if blurred { j.open } else { 0.0 });
+            (blurred, pace) = (adjust(r, &j, &s.effort), Pace::default());
             r.seek(j.from as f32);
             // The frame on screen at `from` may have begun just before it.
             at = j.from - 0.004;
-            (step, speed, pace) = (j.step, f64::from(j.speed), Pace::default());
+            playing = Some(j);
         }
-        let Some((_, r)) = &mut open else { continue };
+        let (Some((_, r)), Some(j)) = (&mut open, &playing) else { continue };
+        let (step, speed) = (j.step.max(SHORTEST), f64::from(j.speed));
         let (began, before) = (Instant::now(), at);
         let frame = r.next_frame_at(at as f32, &pool, &s.stop);
         let made = began.elapsed();
@@ -211,16 +244,16 @@ fn work(s: &Shared) {
             continue;
         };
         let pts = f64::from(pts);
-        at = pts + step.max(0.0005);
+        at = pts + step;
         pace.add(made, (at - before) / speed);
         if let Some(asked) = g.asked.filter(|asked| asked - pts > LATE * speed) {
             // What is over by now is not worth making any more.
             at = at.max(asked);
-            if blurred && pace.too_slow() {
-                blurred = false;
-                r.set_shutter(0.0);
-                s.slow.store(true, Ordering::Release);
-                crate::log::info("player", "motion blur takes too long to play it, so it only shows while paused");
+            if let Some(down) = blurred.filter(|_| pace.too_slow()) {
+                s.effort.is_too_slow(down);
+                (blurred, pace) = (adjust(r, j, &s.effort), Pace::default());
+                let now = if blurred.is_some() { "plays in a smaller size" } else { "only shows while paused" };
+                crate::log::info("player", &format!("motion blur took too long and {now} from now on"));
             }
         }
         g.frames.push_back((pts, img));
@@ -230,6 +263,18 @@ fn work(s: &Shared) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_at_once_go_down_one_step() {
+        let effort = Effort::default();
+        effort.is_too_slow(1);
+        effort.is_too_slow(1);
+        assert!(effort.now() == 2 && !effort.rests());
+        effort.is_too_slow(2);
+        assert!(effort.rests());
+        effort.start_over();
+        assert!(effort.now() == 0 && !effort.rests());
+    }
 
     #[test]
     fn a_slow_start_does_not_count_as_too_slow() {

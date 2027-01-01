@@ -8,7 +8,9 @@ use super::card::{Programs, Sheet, Step, Told};
 /// How closely the ways are looked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Care {
-    /// While it plays: several times as fast.
+    /// While it plays on a card that is hardly in time.
+    Light,
+    /// For the preview otherwise: several times as fast as `Full`.
     Quick,
     /// For a video that is kept.
     Full,
@@ -18,6 +20,7 @@ impl Care {
     /// The largest level is at most this wide or high.
     fn largest(self) -> u32 {
         match self {
+            Self::Light => 320,
             Self::Quick => 640,
             Self::Full => 1280,
         }
@@ -85,10 +88,12 @@ pub(super) struct Search {
     /// Two for every level, from the largest.
     grids: Vec<[Sheet; 2]>,
     reach: [i32; 2],
+    /// Only every so many rows are compared in the first search.
+    rows: i32,
 }
 
 impl Search {
-    pub fn new(device: &ID3D11Device, sizes: &[(u32, u32)]) -> Result<Self, String> {
+    pub fn new(device: &ID3D11Device, sizes: &[(u32, u32)], care: Care) -> Result<Self, String> {
         let last = sizes[sizes.len() - 1];
         // Nearly a third of the picture from one to the next.
         let reach = [(last.0 as f32 * 0.3).ceil() as i32, (last.1 as f32 * 0.25).ceil() as i32];
@@ -102,6 +107,7 @@ impl Search {
             bends: [Sheet::exact(device, (TERMS, 1))?, Sheet::exact(device, (TERMS, 1))?],
             grids: sizes.iter().map(grid).collect::<Result<_, String>>()?,
             reach,
+            rows: if care == Care::Full { 1 } else { 2 },
         })
     }
 
@@ -115,7 +121,7 @@ impl Search {
         run(Step::Sweep, &told, last, &[], &self.steps);
         programs.run(context, Step::Choose, &told, &[Some(&self.steps)], &[&self.common]);
         let [a, b] = &self.grids[last];
-        run(Step::Search, &told, last, &[&self.common], a);
+        run(Step::Search, &Told { below: self.rows, ..told }, last, &[&self.common], a);
         run(Step::Agree, &told, last, &[a], b);
         // The first time it is looked for in the whole, then only made exact.
         let turn = |level: usize, from: &Sheet| {
@@ -160,6 +166,9 @@ mod tests {
         assert_eq!(sizes((3840, 2160))[0], (960, 540));
         assert_eq!(sizes((984, 553))[0], (984, 553));
         assert_eq!(sizes((40, 30)), [(40, 30)]);
+        let largest = |size, care| level_sizes(size, scale_for(size, care))[0];
         assert_eq!(level_sizes((1920, 1080), scale_for((1920, 1080), Care::Quick)), [(480, 270), (240, 135), (120, 68), (60, 34)]);
+        assert_eq!((largest((1280, 720), Care::Quick), largest((1280, 720), Care::Light)), ((640, 360), (320, 180)));
+        assert_eq!(largest((960, 540), Care::Light), (240, 135));
     }
 }

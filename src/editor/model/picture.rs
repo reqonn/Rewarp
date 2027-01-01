@@ -1,6 +1,7 @@
 //! Where the pictures sit in the frame.
 
 use super::*;
+use crate::motion_blur::Exposure;
 
 impl Project {
     /// Width of the finished picture by its height.
@@ -119,6 +120,10 @@ impl Project {
         self.all_parts().map(|p| self.media[p.media].fps).max().unwrap_or(60).clamp(10, 240)
     }
 
+    pub fn has_blur(&self) -> bool {
+        self.all_parts().any(|p| !self.shutter(p, self.top_fps()).is_none())
+    }
+
     /// Whether the videos do not all have the same motion blur.
     pub fn blurs_differ(&self) -> bool {
         let mut all = self.all_parts().filter(|p| !self.media[p.media].still).map(|p| p.blur);
@@ -126,17 +131,35 @@ impl Project {
         all.any(|blur| Some(blur) != first)
     }
 
-    /// How long the shutter is open for each picture of a part, in seconds of
-    /// its file. `fps`: of the video that is made of it.
-    pub fn shutter(&self, part: &Part, fps: u32) -> f64 {
+    /// What the shutter lets in for each picture of a part, in seconds of its
+    /// file. `fps`: of the video that is made of it.
+    pub fn shutter(&self, part: &Part, fps: u32) -> Exposure {
         let m = &self.media[part.media];
         if m.still || part.blur.is_nan() || part.blur <= 0.0 {
-            return 0.0;
+            return Exposure::NONE;
         }
         // Slowed down, each picture of the file is shown several times. The
         // blur still reaches to the next one.
         let own = 1.0 / f64::from(if m.fps == 0 { 60 } else { m.fps });
         let shown = f64::from(part.speed) / f64::from(fps.max(1));
-        f64::from(part.blur.min(1.0)) * own.max(shown)
+        let open = f64::from(part.blur.min(1.0)) * own.max(shown);
+        // Only where several pictures fall into it some can be from beyond a cut.
+        let (from, to) = if open > own * 1.001 { self.uncut_around(part) } else { (f64::MIN, f64::MAX) };
+        Exposure { open, from, to }
+    }
+
+    /// Part `i` goes on where the one before it ends, in the same way: it was
+    /// split off and not changed.
+    pub(crate) fn reads_on(&self, i: usize) -> bool {
+        let like = |a: &Part, b: &Part| (a.speed, a.blur) == (b.speed, b.blur);
+        self.joined(i) && like(&self.parts[i - 1], &self.parts[i])
+    }
+
+    /// From where to where the file of a part plays without a cut.
+    fn uncut_around(&self, part: &Part) -> (f64, f64) {
+        let Some(i) = self.parts.iter().position(|p| p.id == part.id) else { return (part.start, part.end) };
+        let first = (1..=i).rev().take_while(|n| self.reads_on(*n)).last().map_or(i, |n| n - 1);
+        let last = (i + 1..self.parts.len()).take_while(|n| self.reads_on(*n)).last().unwrap_or(i);
+        (self.parts[first].start, self.parts[last].end)
     }
 }

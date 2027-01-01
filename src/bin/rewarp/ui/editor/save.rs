@@ -7,7 +7,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 
 use egui::Id;
-use rewarp::editor::render::{render as render_video, Options, CANCELLED};
+use rewarp::editor::render::{render as render_video, Options, Rendered, CANCELLED};
 use rewarp::editor::Project;
 use rewarp::ipc::Request;
 use rewarp::config::{LibrarySettings, VideoCodec};
@@ -25,7 +25,7 @@ const QUALITY: u8 = 22;
 pub(crate) struct SaveJob {
     pub(crate) progress: Arc<AtomicU32>,
     cancel: Arc<AtomicBool>,
-    rx: Receiver<Result<u64, String>>,
+    rx: Receiver<Result<Rendered, String>>,
     out: PathBuf,
 }
 
@@ -62,6 +62,7 @@ pub(super) fn poll(state: &mut RewarpUiState, now: f64) {
     };
     let Some(job) = state.editor_save.take() else { return };
     match done {
+        Ok(made) if made.blur_is_missing => state.banner = Some((NO_BLUR.to_owned(), now + 4.0)),
         Ok(_) => state.banner = Some(("Your edit is in the library".to_owned(), now)),
         Err(e) if e == NOT_ADDED => {
             let name = job.out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -72,6 +73,8 @@ pub(super) fn poll(state: &mut RewarpUiState, now: f64) {
         Err(e) => state.banner = Some((format!("Could not save the edit: {e}"), now)),
     }
 }
+
+const NO_BLUR: &str = "Saved without motion blur. Your graphics card can't make it.";
 
 /// Closing the window would end a running save. Keeps it open and asks.
 pub(in crate::ui) fn hold_close(ctx: &egui::Context, state: &RewarpUiState) -> bool {
