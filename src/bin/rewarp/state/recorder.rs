@@ -1,6 +1,6 @@
-//! Talking to the recorder: one background thread sends the requests in order,
-//! the window shows a change at once and takes over the recorder's state when
-//! it comes in.
+//! Talking to the recorder: a background thread sends the requests in order, and
+//! a second one what cannot wait behind something long. The window shows a change
+//! at once and takes over the recorder's state when it comes in.
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -28,6 +28,8 @@ pub(super) struct Outgoing {
     pub(super) request: Request,
     question: bool,
     changes_before: u64,
+    /// Something long was asked for before, and is not answered yet.
+    pub(super) overtakes: bool,
 }
 
 impl Outgoing {
@@ -38,6 +40,8 @@ impl Outgoing {
             restores: matches!(self.request, Request::Restore { .. }),
             edit: if let Request::SaveEdit(edit) = &self.request { Some(edit.clone()) } else { None },
             changes_before: self.changes_before,
+            overtook: self.overtakes,
+            long: self.request.takes_long(),
         }
     }
 }
@@ -50,8 +54,11 @@ pub(super) struct Answer {
     /// The edit that was to be saved.
     edit: Option<TrimEdit>,
     /// How many changes were sent up to and including this request. Requests
-    /// are handled in order, so a snapshot knows exactly those changes.
+    /// are handled in order, so a snapshot knows exactly those changes, unless
+    /// it `overtook` some of them.
     changes_before: u64,
+    overtook: bool,
+    long: bool,
 }
 
 impl Answer {
@@ -60,6 +67,26 @@ impl Answer {
     fn is_routine(&self) -> bool {
         let snapshot = self.result.as_ref().ok().and_then(|r| r.state.as_ref());
         self.question && snapshot.is_some_and(|s| s.library.omitted)
+    }
+}
+
+/// Gives the recorder one request after the other until the window ends. At the
+/// start it may not run yet, and is `silent`.
+fn talk(next: impl Fn() -> Option<Outgoing>, answers: &Sender<Answer>, waker: &Waker, mut silent: bool) {
+    while let Some(outgoing) = next() {
+        let result = rewarp::ipc::send_request(&outgoing.request);
+        let was_silent = std::mem::replace(&mut silent, result.is_err());
+        if let (Err(e), false) = (&result, was_silent) {
+            rewarp::log::warn("ipc", &format!("no answer from the recorder: {e}"));
+        }
+        let answer = outgoing.answered(result);
+        let routine = answer.is_routine();
+        if answers.send(answer).is_err() {
+            return;
+        }
+        if !routine {
+            waker.wake();
+        }
     }
 }
 
@@ -84,15 +111,17 @@ impl Queue {
 
 pub(super) struct RecorderLink {
     requests: Sender<Outgoing>,
-    /// `None` in tests, which play the recorder.
+    /// For those that overtake. `None` in tests, which play the recorder.
+    fast: Option<Sender<Outgoing>>,
     queue: Option<Arc<Queue>>,
     answers: Receiver<Answer>,
     /// Changes sent so far. Compared with `Answer::changes_before` it tells
     /// whether a snapshot is older than something already shown.
     changes_sent: Cell<u64>,
     questions_open: Cell<u32>,
-    /// Changes that were not answered yet.
+    /// Changes that were not answered yet, and how many of them take long.
     changes_open: Cell<u32>,
+    long_open: Cell<u32>,
     /// Backups that are being restored, oldest first: the clips folder at the
     /// time each was asked for. Settings wait until they are done.
     restoring: Vec<String>,
@@ -118,11 +147,13 @@ impl RecorderLink {
     ) -> Self {
         Self {
             requests,
+            fast: None,
             queue: None,
             answers,
             changes_sent: Cell::new(0),
             questions_open: Cell::new(0),
             changes_open: Cell::new(0),
+            long_open: Cell::new(0),
             restoring: Vec::new(),
             not_saved: None,
             last_question_at: f64::NEG_INFINITY,
@@ -134,47 +165,39 @@ impl RecorderLink {
         }
     }
 
-    /// Starts the thread that does the talking. It ends when the link is dropped.
+    /// Starts the threads that do the talking. They end when the link is dropped.
     fn connect(first_answer: Option<&RecorderState>, waker: Waker, start_recorder: fn()) -> Self {
         let (request_tx, request_rx) = channel::<Outgoing>();
+        let (fast_tx, fast_rx) = channel::<Outgoing>();
         let (answer_tx, answer_rx) = channel();
         let queue = Arc::new(Queue(Mutex::new(request_rx)));
         let waiting = queue.clone();
-        // At the start it may not run yet.
-        let mut silent = first_answer.is_none();
-        thread::spawn(move || {
-            while let Some(outgoing) = waiting.next() {
-                let result = rewarp::ipc::send_request(&outgoing.request);
-                let was_silent = std::mem::replace(&mut silent, result.is_err());
-                if let (Err(e), false) = (&result, was_silent) {
-                    rewarp::log::warn("ipc", &format!("no answer from the recorder: {e}"));
-                }
-                let answer = outgoing.answered(result);
-                let routine = answer.is_routine();
-                if answer_tx.send(answer).is_err() {
-                    return;
-                }
-                if !routine {
-                    waker.wake();
-                }
-            }
-        });
-        Self { queue: Some(queue), ..Self::new(request_tx, answer_rx, first_answer, start_recorder) }
+        let silent = first_answer.is_none();
+        let (answers, woken) = (answer_tx.clone(), waker.clone());
+        thread::spawn(move || talk(|| waiting.next(), &answer_tx, &waker, silent));
+        thread::spawn(move || talk(|| fast_rx.recv().ok(), &answers, &woken, false));
+        let link = Self::new(request_tx, answer_rx, first_answer, start_recorder);
+        Self { queue: Some(queue), fast: Some(fast_tx), ..link }
     }
 
     fn send(&self, request: Request) {
         let question = request.is_question();
         let changes_before = self.changes_sent.get() + u64::from(!question);
+        let long = request.takes_long();
+        // A clip saved after an import would not have the right moment any more.
+        let overtakes = self.long_open.get() > 0 && request.is_for_now();
+        let lane = self.fast.as_ref().filter(|_| overtakes).unwrap_or(&self.requests);
         // Only count what really left; the thread may be gone.
-        if self
-            .requests
+        if lane
             .send(Outgoing {
                 request,
                 question,
                 changes_before,
+                overtakes,
             })
             .is_ok()
         {
+            self.long_open.set(self.long_open.get() + u32::from(long));
             self.changes_sent.set(changes_before);
             self.questions_open
                 .set(self.questions_open.get() + u32::from(question));
@@ -195,6 +218,7 @@ impl RecorderLink {
     fn counted(&self, answer: Answer) -> Answer {
         let open = if answer.question { &self.questions_open } else { &self.changes_open };
         open.set(open.get().saturating_sub(1));
+        self.long_open.set(self.long_open.get().saturating_sub(u32::from(answer.long)));
         answer
     }
 
@@ -616,7 +640,11 @@ impl RewarpUiState {
         }
         if let Some(snapshot) = response.state {
             // An older snapshot would undo what is already shown.
-            if answer.changes_before == self.recorder.changes_sent.get() {
+            let knows_all = answer.changes_before == self.recorder.changes_sent.get();
+            if knows_all && answer.overtook {
+                // Except what is still being done.
+                self.snapshot.recording = snapshot.recording;
+            } else if knows_all {
                 self.take_over_snapshot(snapshot);
             }
         }
@@ -732,7 +760,7 @@ mod tests {
     use super::*;
 
     fn outgoing(request: Request) -> Outgoing {
-        Outgoing { question: request.is_question(), request, changes_before: 0 }
+        Outgoing { question: request.is_question(), request, changes_before: 0, overtakes: false }
     }
 
     #[test]

@@ -20,9 +20,9 @@ use windows::Win32::Storage::FileSystem::{
     SECURITY_SQOS_PRESENT,
 };
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, WaitNamedPipeW,
-    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
-    PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeServerProcessId,
+    WaitNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+    PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
@@ -75,6 +75,13 @@ pub(super) fn ask(
         .next(&pipe, at_most, None)
         .ok_or("read ipc response timed out")?;
     serde_json::from_slice(&answer).map_err(|e| format!("parse ipc response: {e}"))
+}
+
+/// Whether the recorder at the other end belongs to another copy of Rewarp. It
+/// does not answer this one.
+pub(super) fn is_of_another_copy(pipe_name: &str) -> bool {
+    let recorder = Pipe::open(pipe_name).and_then(|pipe| pipe.server_program());
+    recorder.is_some_and(|program| !is_trusted_program(&program, own_folder().as_deref()))
 }
 
 // ---- Server ----
@@ -330,11 +337,19 @@ impl Pipe {
         Ok(Self { handle, ended })
     }
 
-    /// The program at the other end.
+    /// The program at the other end, asked by the server.
     fn client_program(&self) -> Option<PathBuf> {
         let mut pid = 0u32;
         // SAFETY: valid handle and out-pointer.
         unsafe { GetNamedPipeClientProcessId(self.handle.0, &mut pid) }.ok()?;
+        crate::game_detector::program_path(pid)
+    }
+
+    /// The program at the other end, asked by the client.
+    fn server_program(&self) -> Option<PathBuf> {
+        let mut pid = 0u32;
+        // SAFETY: as above.
+        unsafe { GetNamedPipeServerProcessId(self.handle.0, &mut pid) }.ok()?;
         crate::game_detector::program_path(pid)
     }
 
@@ -507,6 +522,14 @@ mod tests {
     }
 
     const SOON: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn both_ends_know_the_other_program() {
+        let (server, client) = pair("programs");
+        let me = std::env::current_exe().unwrap();
+        assert_eq!([server.client_program(), client.server_program()], [Some(me.clone()), Some(me)]);
+        assert!(!is_of_another_copy(&test_name("nobody")), "no recorder at all");
+    }
 
     #[test]
     fn long_lines_arrive_whole() {

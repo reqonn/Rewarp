@@ -56,7 +56,7 @@ fn paint_column(painter: &Painter, column: Rect, logo: Option<&TextureHandle>, w
     y = drawn.bottom() + space::XS;
 
     let mut job = LayoutJob::simple(
-        status_line(waited).to_owned(),
+        status_line(waited, rewarp::ipc::is_of_another_copy()).to_owned(),
         text::caption(),
         color::TEXT_MUTED,
         COLUMN.x,
@@ -71,8 +71,10 @@ fn paint_column(painter: &Painter, column: Rect, logo: Option<&TextureHandle>, w
     painter.with_clip_rect(track).rect_filled(band(track, waited), 2.0, color::TEXT_MUTED);
 }
 
-fn status_line(waited: f64) -> &'static str {
-    if waited <= SLOW_AFTER {
+fn status_line(waited: f64, another_copy: bool) -> &'static str {
+    if another_copy {
+        tr_ui("Another Rewarp is already running. Quit it from its tray icon.")
+    } else if waited <= SLOW_AFTER {
         tr_ui("Getting the recorder ready…")
     } else if waited <= GIVE_UP_AFTER {
         tr_ui("This takes longer than usual…")
@@ -98,10 +100,12 @@ mod tests {
 
     #[test]
     fn line_by_waiting_time() {
-        assert!(status_line(0.0).starts_with("Getting"));
-        assert!(status_line(15.0).starts_with("Getting"));
-        assert!(status_line(15.1).starts_with("This takes"));
-        assert!(status_line(30.1).starts_with("The recorder"));
+        assert!(status_line(0.0, false).starts_with("Getting"));
+        assert!(status_line(15.0, false).starts_with("Getting"));
+        assert!(status_line(15.1, false).starts_with("This takes"));
+        assert!(status_line(30.1, false).starts_with("The recorder"));
+        // Restarting the PC would not help then.
+        assert!([1.0, 40.0].iter().all(|waited| status_line(*waited, true).starts_with("Another")));
     }
 
     #[test]
