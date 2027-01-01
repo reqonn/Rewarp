@@ -13,17 +13,20 @@ Texture2D<float4> AroundLater : register(t6);
 Texture2D<float4> AroundEarlier : register(t7);
 // What the pixels next to each other have in common, from `alike.hlsl`.
 Texture2D<float4> Kind : register(t8);
+// The fastest thing around, from `around.hlsl`.
+Texture2D<float4> Fastest : register(t9);
 // The place, how sure it is that something else is here after and before, and
-// how much speaks for standing still instead. 8 more than the place: what is
-// next to it goes a very different way.
+// whether it stands still instead (1) or needs a closer look (0.25). 8 more than
+// the place: what is next to it goes a very different way.
 RWTexture2D<unorm float4> Places : register(u0);
 
 // How different a pixel is from the same one in another picture: in itself, or
 // in how it stands out from what is around it. What shines through a letter
-// changes only the first, what goes by behind it only the second.
-float changes(float3 here, float now, float3 there, Texture2D<float4> around, float2 where) {
+// changes only the first, what goes by behind it only the second. And how much it
+// stands out there, as a share of how much it does here.
+float2 changes(float3 here, float now, float3 there, Texture2D<float4> around, float2 where) {
     float then = dot(there, LIGHT) - around.SampleLevel(Between, where, 0).x;
-    return min(abs(then - now), dot(abs(there - here), 0.333));
+    return float2(min(abs(then - now), dot(abs(there - here), 0.333)), then / now);
 }
 
 // Whether there is a line or a letter here, and in the other pictures as well.
@@ -32,10 +35,12 @@ float drawn(int2 p, int2 size, float3 here) {
     float now = dot(here, LIGHT) - Around.SampleLevel(Between, where, 0).x;
     float there = smoothstep(0.02, 0.06, abs(now));
     [branch] if (there > 0.0) {
-        float other = 0.0;
+        float2 other = 0.0;
         if (After) other = max(other, changes(here, now, Later.Load(int3(p, 0)).rgb, AroundLater, where));
         if (Before) other = max(other, changes(here, now, Earlier.Load(int3(p, 0)).rgb, AroundEarlier, where));
-        there *= 1.0 - smoothstep(0.2, 0.45, other / (abs(now) + 0.01));
+        // Next to something that goes by a plain wall stands out as well, but only
+        // in this picture.
+        there *= (1.0 - smoothstep(0.2, 0.45, other.x / (abs(now) + 0.01))) * smoothstep(0.2, 0.4, other.y);
     }
     return there;
 }
@@ -68,6 +73,34 @@ float2 cost(Patch patch, float2 where, float4 way) {
         sum += patch[i].w * min(float2(dot(a, 0.333), dot(b, 0.333)), 0.15);
     }
     return sum * float2(After, Before);
+}
+
+// How sure it is that something else is here after and before: the colour of this
+// pixel is not there at all, and what is there instead came along with the fastest
+// thing around. Thin lines never fit exactly and are a little lighter or darker
+// every time, but something like them is there.
+float2 covered(float3 here, float2 where, float4 way, float4 fastest, float2 costs) {
+    float2 off = 0.0;
+    [branch] if (any(costs > 0.02)) {
+        float2 after = where + way.xy / Target, before = where + way.zw / Target;
+        float3 low[2] = { (float3)1.0, (float3)1.0 }, high[2] = { (float3)0.0, (float3)0.0 };
+        int i;
+        [unroll] for (i = 0; i < 5; i++) {
+            float3 a = Later.SampleLevel(Between, after, 0, NEAR[i]).rgb, b = Earlier.SampleLevel(Between, before, 0, NEAR[i]).rgb;
+            low[0] = min(low[0], a);
+            high[0] = max(high[0], a);
+            low[1] = min(low[1], b);
+            high[1] = max(high[1], b);
+        }
+        [unroll] for (i = 0; i < 2; i++) {
+            float3 more = (high[i] - low[i]) * 0.5;
+            off[i] = dot(abs(here - clamp(here, low[i] - more, high[i] + more)), 0.333);
+        }
+        float3 a = AroundLater.SampleLevel(Between, after, 0).xyz - Around.SampleLevel(Between, after - fastest.xy / Target, 0).xyz;
+        float3 b = AroundEarlier.SampleLevel(Between, before, 0).xyz - Around.SampleLevel(Between, before - fastest.zw / Target, 0).xyz;
+        off *= 1.0 - smoothstep(0.08, 0.2, float2(dot(abs(a), 1.0), dot(abs(b), 1.0)));
+    }
+    return smoothstep(0.02, 0.06, off) * float2(After, Before);
 }
 
 [numthreads(8, 8, 1)]
@@ -134,14 +167,17 @@ void main(uint3 id : SV_DispatchThreadID) {
             costs = own;
         }
     }
-    float still = 0.0;
-    [branch] if (rests || letter > 0.0) {
+    bool still = false;
+    [branch] if (rests || letter > 0.5) {
         float2 own = cost(patch, where, 0.0);
         float with = (own.x + own.y) / max(After + Before, 1);
-        still = rests ? smoothstep(0.004, 0.02, lowest - with) : 0.0;
-        if (lowest > with) still = max(still, letter);
+        still = rests && lowest - with > 0.012 || letter > 0.5 && lowest > with;
+        if (still) costs = own;
     }
-    hidden = at(Hidden, first + best, level).xy;
-    int edge = any(apart > 6.0 + 0.5 * length(a)) ? 8 : 0;
-    Places[id.xy] = float4((best.x + 2 * best.y + edge) / 255.0, hidden * smoothstep(0.01, 0.04, costs), still);
+    float4 way = still ? 0.0 : at(Ways, first + best, level);
+    hidden = still ? 0.0 : at(Hidden, first + best, level).xy * smoothstep(0.01, 0.04, costs);
+    hidden = max(hidden, covered(here, where, way, at(Fastest, p / (Scale * 16), size_of(Fastest)), costs));
+    bool edge = any(apart > 6.0 + 0.5 * length(a));
+    float says = still ? 1.0 : edge || any(hidden > 0.05) ? 0.25 : 0.0;
+    Places[id.xy] = float4((best.x + 2 * best.y + (edge ? 8 : 0)) / 255.0, hidden, says);
 }

@@ -129,6 +129,27 @@ fn black_is_not_taken_for_white() {
     assert!(wrong == 0 && traces > 500, "{wrong} wrong, {traces} in between");
 }
 
+/// A bright block that goes another way than the wall behind it has soft, even
+/// edges: no stray pixels of the one within the other.
+#[test]
+fn what_passes_has_clean_edges() {
+    let block = |x: i32, y: i32, t: f32| {
+        let (x, y) = (x - 150 + (t * 22.0).round() as i32, y - 60 - (t * 9.0).round() as i32);
+        ((0..90).contains(&x) && (0..80).contains(&y)).then(|| 0.88 + 0.12 * wall(x, y))
+    };
+    let scene = |x: i32, y: i32, t: f32| {
+        block(x, y, t).unwrap_or_else(|| 0.1 + 0.25 * wall(x + (t * STEP.0 as f32).round() as i32, y + (t * STEP.1 as f32).round() as i32))
+    };
+    let mut lab = Lab::new();
+    (0..3).for_each(|n| lab.take(f64::from(n), &all(|x, y| scene(x, y, n as f32))));
+    for (open, most) in [(0.5, 250), (1.0, 550)] {
+        let made = lab.picture(1.0, f64::from(open));
+        let right = all(|x, y| ((0..45).map(|i| scene(x, y, 1.0 + ((i as f32 + 0.5) / 45.0 - 0.5) * open).powi(2)).sum::<f32>() / 45.0).sqrt());
+        let wrong = made.iter().zip(&right).filter(|(a, b)| (*a - *b).abs() > 0.1).count();
+        assert!(wrong < most, "open {open}: {wrong} wrong");
+    }
+}
+
 #[test]
 fn several_pictures_make_one_when_it_goes_fast() {
     let mut lab = Lab::new();
