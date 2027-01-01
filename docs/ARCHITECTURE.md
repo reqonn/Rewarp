@@ -74,7 +74,7 @@ Shared by all three binaries.
 | `library` + `library/` | SQLite clip database: metadata, favourites, folders (`collection` column). `sync` finds new and missing files, `names` makes file names, `import` copies from other recorders, `trash` also finds what can go for the storage limit (whether it goes is decided in the recorder's `requests/limit`), `disk` counts sizes. |
 | `config` + `config/` | User settings, saved as TOML and JSON (`file`); the choices in them (`options`); bitrates and memory (`budget`). |
 | `game_detector`, `local_game_icons` | Detecting the running game (`names` decides what is a game, `apps` lists open programs, `processes` running ones, `known` holds names for programs); its icon comes from the exe, Steam's cache, Epic's list, the installed-programs list, or from the game's window when an anti-cheat program guards the exe (`window_icon`; no network). |
-| `ipc` + `ipc/` | UI ⇄ daemon message types, the pipe (`pipe`), and starting the recorder (`start`). |
+| `ipc` + `ipc/` | UI ⇄ daemon message types, the pipe (`pipe`), and starting the recorder (`start`). Both ends only talk to a program of their own folder; the window says so when the recorder belongs to another copy of Rewarp. |
 | `win_ffi` + `win_ffi/` | Win32 helpers, one file per topic: pickers, window state, monitors, keys, registry, timers. Look here before calling Windows directly. |
 | `mf` | Media Foundation helpers for everybody: keeping it running, opening and seeking clips, finding encoders. |
 | `turn` | Videos that are stored lying on their side, as phones do it: pictures and sizes as they are meant to be seen. |

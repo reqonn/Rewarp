@@ -9,7 +9,7 @@ mod state;
 mod live;
 
 pub use pipe::run_pipe_server;
-pub use start::{ensure_daemon_running, is_recorder_running, recorder_mutex};
+pub use start::{ensure_daemon_running, is_of_another_copy, is_recorder_running, recorder_mutex};
 pub use state::*;
 
 use std::sync::OnceLock;
