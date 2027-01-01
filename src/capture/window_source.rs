@@ -1,5 +1,7 @@
 //! Pictures of one window or one screen, from Windows Graphics Capture.
 
+use std::time::{Duration, Instant};
+
 use super::inside::{Cutter, Inside, Part};
 use super::turns::Turns;
 use super::*;
@@ -28,22 +30,32 @@ fn format(hdr: bool) -> DirectXPixelFormat {
     if hdr { DirectXPixelFormat::R16G16B16A16Float } else { DirectXPixelFormat::B8G8R8A8UIntNormalized }
 }
 
+/// After the pool changed, Windows gives the next picture that is drawn. None for
+/// so long: nothing moves there.
+const STANDS_STILL: Duration = Duration::from_millis(300);
+
 pub(super) struct WgcCapture {
-    session: GraphicsCaptureSession,
-    frames: Direct3D11CaptureFramePool,
+    session: Session,
+    item: GraphicsCaptureItem,
     device: IDirect3DDevice,
-    /// Size of the pool's pictures, and how many it has.
-    size: SizeInt32,
-    places: i32,
-    hdr: bool,
+    cursor: bool,
+    of: Pool,
+    /// Since when the pool is another one, until a picture comes.
+    changed: Option<Instant>,
     turns: Turns<Frame>,
     /// `None` for a whole screen.
     cutter: Option<Cutter>,
     /// A picture nobody could cut yet. It is tried again until a newer one
     /// comes: a window that stands still draws no other.
     unclear: Option<Frame>,
-    /// Whether Windows still draws its yellow border.
-    bordered: bool,
+}
+
+/// Size of the pictures, how many there is room for, and whether they are light.
+#[derive(Clone, Copy, PartialEq)]
+struct Pool {
+    size: SizeInt32,
+    places: i32,
+    hdr: bool,
 }
 
 /// The capture, if there is one. A failure is in the log, once for each kind.
@@ -85,40 +97,14 @@ impl WgcCapture {
         // SAFETY: `dxgi` is live; the result is owned.
         let device: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi)? }.cast()?;
         let turns = Turns::new(rate);
-        let places = turns.places();
-        let frames = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, format(hdr), places, size)?;
-        let session = match frames.CreateCaptureSession(item) {
-            Ok(session) => session,
-            Err(e) => {
-                let _ = frames.Close();
-                return Err(e);
-            }
-        };
-        // From here on dropping `capture` closes both.
-        let mut capture = Self { session, frames, device, size, places, hdr, turns, cutter: None, unclear: None, bordered: true };
-        // Older Windows builds lack some of these; recording works anyway.
-        capture.hide_border();
-        let _ = capture.session.SetIsCursorCaptureEnabled(cursor);
-        // A picture whenever something changes. Some versions of Windows 11 only heed a 0
-        // that comes after another number, and else give no more than 60 a second.
-        for shortest in [10_000, 0] {
-            let _ = capture.session.SetMinUpdateInterval(TimeSpan { Duration: shortest });
-        }
-        capture.session.StartCapture()?;
-        Ok(Some(capture))
-    }
-
-    /// The user of the Store version may allow it only while this runs.
-    fn hide_border(&mut self) {
-        if self.bordered && crate::store::may_hide_border() {
-            self.bordered = false;
-            let _ = self.session.SetIsBorderRequired(false);
-        }
+        let of = Pool { size, places: turns.places(), hdr };
+        let session = Session::start(&device, item, cursor, of)?;
+        Ok(Some(Self { session, item: item.clone(), device, cursor, of, changed: None, turns, cutter: None, unclear: None }))
     }
 
     /// The size of what is recorded of it.
     pub(super) fn size(&self) -> (u32, u32) {
-        let whole = in_pixels(self.size);
+        let whole = in_pixels(self.of.size);
         self.cutter.as_ref().map_or(whole, |cutter| cutter.size_in(whole))
     }
 
@@ -128,19 +114,27 @@ impl WgcCapture {
     /// `use_it`. `hdr`: whether the screen shows it now, for the pictures after
     /// this one.
     pub(super) fn next<T>(&mut self, hdr: bool, use_it: impl FnOnce(&ID3D11Texture2D, Option<Part>) -> T) -> Option<T> {
-        self.hide_border();
+        self.session.hide_border();
         let new = self.new_frames();
+        if !new.is_empty() {
+            self.changed = None;
+        } else if self.changed.is_some_and(|since| since.elapsed() >= STANDS_STILL) {
+            self.start_over();
+        }
         let frame = self.turns.next(new).or_else(|| self.unclear.take())?;
-        let size = frame.0.ContentSize().unwrap_or(self.size);
+        let size = frame.0.ContentSize().unwrap_or(self.of.size);
         let inside = self.cutter.as_mut().map_or(Inside::All, |cutter| cutter.cut(in_pixels(size)));
         let result = match inside {
             Inside::All => frame.texture().ok().map(|tex| use_it(&tex, None)),
             Inside::Part(part) => frame.texture().ok().map(|tex| use_it(&tex, Some(part))),
             Inside::NotNow => None,
         };
-        // All others go back to Windows before the pool changes.
+        // All others go back to Windows before the pool changes, and that waits for
+        // one that is kept: there may be no other.
         self.unclear = (inside == Inside::NotNow).then_some(frame);
-        self.fit_pool(size, hdr);
+        if self.unclear.is_none() {
+            self.fit_pool(size, hdr);
+        }
         result
     }
 
@@ -158,25 +152,88 @@ impl WgcCapture {
 
     /// The oldest first.
     fn new_frames(&self) -> Vec<Frame> {
-        (0..self.places).map_while(|_| self.frames.TryGetNextFrame().ok()).map(Frame).collect()
+        (0..self.of.places).map_while(|_| self.session.frames.TryGetNextFrame().ok()).map(Frame).collect()
     }
 
     /// Makes the next pictures as large as the window is now and as its screen
     /// shows them, with room for as many as are needed.
     fn fit_pool(&mut self, size: SizeInt32, hdr: bool) {
-        let usable = size.Width >= MIN_SOURCE.0 as i32 && size.Height >= MIN_SOURCE.1 as i32;
-        let size = if usable { size } else { self.size };
-        let places = self.turns.places();
-        if (size, places, hdr) == (self.size, self.places, self.hdr) {
+        let of = Pool { size: if is_usable(size) { size } else { self.of.size }, places: self.turns.places(), hdr };
+        if of == self.of {
             return;
         }
         // What was kept belongs to the old pool.
         self.give_back();
         // On failure the old one stays, and the next picture tries again.
-        if self.frames.Recreate(&self.device, format(hdr), places, size).is_ok() {
-            (self.size, self.places, self.hdr) = (size, places, hdr);
+        if self.session.frames.Recreate(&self.device, format(hdr), of.places, of.size).is_ok() {
+            (self.of, self.changed) = (of, Some(Instant::now()));
         }
     }
+
+    /// A new session begins with a picture, also of a window that stands still.
+    /// The last one there is still has the size from before, and lacks what the
+    /// window has become larger by.
+    fn start_over(&mut self) {
+        self.changed = None;
+        let size = self.item.Size().ok().filter(|size| is_usable(*size)).unwrap_or(self.of.size);
+        let of = Pool { size, ..self.of };
+        if let Ok(session) = Session::start(&self.device, &self.item, self.cursor, of) {
+            self.give_back();
+            (self.session, self.of) = (session, of);
+        }
+    }
+}
+
+/// Windows Graphics Capture at work, until it is dropped.
+struct Session {
+    session: GraphicsCaptureSession,
+    frames: Direct3D11CaptureFramePool,
+    /// Whether Windows still draws its yellow border.
+    bordered: bool,
+}
+
+impl Session {
+    fn start(device: &IDirect3DDevice, item: &GraphicsCaptureItem, cursor: bool, of: Pool) -> Result<Self> {
+        let frames = Direct3D11CaptureFramePool::CreateFreeThreaded(device, format(of.hdr), of.places, of.size)?;
+        let session = match frames.CreateCaptureSession(item) {
+            Ok(session) => session,
+            Err(e) => {
+                let _ = frames.Close();
+                return Err(e);
+            }
+        };
+        // From here on dropping it closes both.
+        let mut made = Self { session, frames, bordered: true };
+        // Older Windows builds lack some of these; recording works anyway.
+        made.hide_border();
+        let _ = made.session.SetIsCursorCaptureEnabled(cursor);
+        // A picture whenever something changes. Some versions of Windows 11 only heed a 0
+        // that comes after another number, and else give no more than 60 a second.
+        for shortest in [10_000, 0] {
+            let _ = made.session.SetMinUpdateInterval(TimeSpan { Duration: shortest });
+        }
+        made.session.StartCapture()?;
+        Ok(made)
+    }
+
+    /// The user of the Store version may allow it only while this runs.
+    fn hide_border(&mut self) {
+        if self.bordered && crate::store::may_hide_border() {
+            self.bordered = false;
+            let _ = self.session.SetIsBorderRequired(false);
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.session.Close();
+        let _ = self.frames.Close();
+    }
+}
+
+fn is_usable(size: SizeInt32) -> bool {
+    size.Width >= MIN_SOURCE.0 as i32 && size.Height >= MIN_SOURCE.1 as i32
 }
 
 fn in_pixels(size: SizeInt32) -> (u32, u32) {
@@ -185,9 +242,8 @@ fn in_pixels(size: SizeInt32) -> (u32, u32) {
 
 impl Drop for WgcCapture {
     fn drop(&mut self) {
+        // Before the session ends, which is dropped after this.
         self.give_back();
-        let _ = self.session.Close();
-        let _ = self.frames.Close();
     }
 }
 
@@ -231,19 +287,20 @@ fn monitor_exists(monitor: HMONITOR) -> bool {
 mod tests {
     use super::*;
     use crate::pace::Pacer;
-    use std::time::{Duration, Instant};
     use windows::core::w;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, WINDOW_STYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+        CreateWindowExW, DestroyWindow, SetWindowPos, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, WINDOW_STYLE, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
     };
 
-    /// Such a window draws one picture and no other. Nobody can say what its
-    /// inside is here, and it is recorded all the same.
-    #[test]
-    #[ignore = "opens a small window for a moment"]
-    fn a_window_that_stands_still_is_recorded() {
+    /// Records a small white window for `secs` that draws nothing by itself, and
+    /// makes it larger at `larger_at`. Nobody can say what its inside is. Tells
+    /// when each picture came and how large it was.
+    fn record_a_still_window(secs: f32, larger_at: Option<f32>) -> Vec<(f32, (u32, u32))> {
         // SAFETY: no pointers; fails harmlessly if the thread is set up already.
         let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+        // As the recorder does, for the tests after this one.
+        crate::mf::keep_running();
         let (device, _) = gpu::create_device(None).unwrap();
         // White; Windows paints it.
         let style = WS_POPUP | WS_VISIBLE | WINDOW_STYLE(6);
@@ -255,16 +312,47 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         let mut capture = WgcCapture::of_window(&device, window.0 as isize, false, 60, false).expect("a capture");
         capture.cutter = Some(Cutter::new(0));
-        let (begun, mut first) = (Instant::now(), None);
-        while first.is_none() && begun.elapsed() < Duration::from_secs(1) {
-            first = capture.next(false, |_, part| (begun.elapsed(), part));
+        let (begun, mut larger_at, mut seen) = (Instant::now(), larger_at, Vec::new());
+        while begun.elapsed().as_secs_f32() < secs {
+            if larger_at.take_if(|at| *at <= begun.elapsed().as_secs_f32()).is_some() {
+                // SAFETY: made above.
+                unsafe { SetWindowPos(window, None, 0, 0, 480, 360, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) }.unwrap();
+            }
+            let size = capture.next(false, |tex, part| {
+                assert!(part.is_none());
+                let mut desc = D3D11_TEXTURE2D_DESC::default();
+                // SAFETY: only fills in `desc`.
+                unsafe { tex.GetDesc(&mut desc) };
+                (desc.Width, desc.Height)
+            });
+            seen.extend(size.map(|size| (begun.elapsed().as_secs_f32(), size)));
             std::thread::sleep(Duration::from_millis(16));
         }
-        println!("first picture: {first:?}");
+        println!("pictures: {seen:?}");
         drop(capture);
         // SAFETY: made above.
         let _ = unsafe { DestroyWindow(window) };
-        assert!(first.is_some_and(|(at, part)| at < Duration::from_millis(600) && part.is_none()));
+        seen
+    }
+
+    /// Such a window draws one picture and no other.
+    #[test]
+    #[ignore = "opens a small window for a moment"]
+    fn a_window_that_stands_still_is_recorded() {
+        let seen = record_a_still_window(1.0, None);
+        assert!(seen.first().is_some_and(|(at, size)| *at < 0.6 && *size == (320, 240)));
+    }
+
+    /// The same with another size before the first picture could be cut, and after it.
+    #[test]
+    #[ignore = "opens a small window for a moment"]
+    fn a_window_that_stands_still_is_recorded_in_its_new_size() {
+        for larger_at in [0.1, 0.6] {
+            let seen = record_a_still_window(larger_at + 1.2, Some(larger_at));
+            assert!(seen.first().is_some_and(|(at, _)| *at < 0.6), "larger at {larger_at} s");
+            assert!(seen.last().is_some_and(|(at, size)| *at < larger_at + 0.9 && *size == (480, 360)), "larger at {larger_at} s");
+            assert!(seen.len() < 6, "it starts over once");
+        }
     }
 
     /// Counts what Windows gives of the screen, without looking at it. Shows no
@@ -278,16 +366,16 @@ mod tests {
         let (device, _) = gpu::create_device(None).unwrap();
         for rate in [60, 120] {
             let mut capture = WgcCapture::of_monitor(&device, None, true, rate, false).expect("a capture");
-            assert_eq!(capture.session.MinUpdateInterval().map(|shortest| shortest.Duration), Ok(0));
+            assert_eq!(capture.session.session.MinUpdateInterval().map(|shortest| shortest.Duration), Ok(0));
             let (mut pace, mut by_places) = (Pacer::new(rate), [(0, 0); 2]);
             for second in 0..8 {
-                let (mut got, before) = (0, capture.places);
+                let (mut got, before) = (0, capture.of.places);
                 for _ in 0..rate {
                     got += u32::from(capture.next(false, |_, _| ()).is_some());
                     pace.wait();
                 }
-                println!("{rate} a second, second {second}: {got} pictures, room for {before}, then {}", capture.places);
-                if before == capture.places {
+                println!("{rate} a second, second {second}: {got} pictures, room for {before}, then {}", capture.of.places);
+                if before == capture.of.places {
                     let sum = &mut by_places[(before - 2) as usize];
                     *sum = (sum.0 + got, sum.1 + 1);
                 }
