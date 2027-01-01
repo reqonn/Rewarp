@@ -146,12 +146,14 @@ pub(super) unsafe fn follow_game(hwnd: HWND) {
     }
 }
 
-/// Keys that nobody types with.
+/// Keys that nobody types with while Shift or Ctrl is down.
 fn works_with_others(vk: u32) -> bool {
     const PAUSE: u32 = 0x13;
     const SCROLL_LOCK: u32 = 0x91;
-    // F1 to F24, and the media keys.
-    matches!(vk, 0x70..=0x87 | 0xA6..=0xB7 | PAUSE | SCROLL_LOCK)
+    const INSERT: u32 = 0x2D;
+    const DELETE: u32 = 0x2E;
+    // Page up and down, End and Home; the number pad; F1 to F24; the media keys.
+    matches!(vk, 0x21..=0x24 | 0x60..=0x6F | 0x70..=0x87 | 0xA6..=0xB7 | INSERT | DELETE | PAUSE | SCROLL_LOCK)
 }
 
 /// A hotkey like F8 once more for each of the keys held in games, unless that
@@ -250,6 +252,18 @@ mod tests {
         // Not while typing, and Alt+F8 can be another program's.
         assert_eq!(does(None, SHIFT, u32::from(b'M')), None);
         assert_eq!(does(None, ALONE | MOD_ALT.0, F8), None);
+    }
+
+    #[test]
+    fn keys_beside_the_letters_work_while_running_too() {
+        for key in ["Insert", "Delete", "Home", "End", "PageUp", "PageDown", "Numpad0", "F8", "Pause"] {
+            let (mods, vk) = parse_hotkey_combo(key).unwrap_or_else(|| panic!("{key}"));
+            assert_eq!(with_held_keys(&[(1, mods, vk)], None).len(), HELD_IN_GAMES.len(), "{key}");
+        }
+        for key in ["M", "1", "Space", "Tab", "Ctrl+Insert"] {
+            let (mods, vk) = parse_hotkey_combo(key).unwrap_or_else(|| panic!("{key}"));
+            assert!(with_held_keys(&[(1, mods, vk)], None).is_empty(), "{key}");
+        }
     }
 
     #[test]
