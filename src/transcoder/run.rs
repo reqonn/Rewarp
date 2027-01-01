@@ -17,6 +17,7 @@ use crate::remuxer::{edit_mp4_lossless, ClipEditSpec};
 use crate::video_out::{attempts, Backend, Gpu, MediaFoundation, Rate, Settings, Tune, VideoOut};
 
 const CANCELLED: &str = "Cancelled";
+const NO_SOUND: &str = "The clip's audio could not be read";
 /// Shortest stretch in seconds, as when trimming a clip.
 const SHORTEST: f32 = 0.2;
 /// Encodes at most this often: the first try and corrections.
@@ -194,6 +195,7 @@ impl Job<'_> {
                         break;
                     }
                     Err(_) if self.cancelled() => return Err(CANCELLED.to_owned()),
+                    Err(e) if e == NO_SOUND => return Err(e),
                     Err(e) => {
                         let from = if gpu_frames { "GPU" } else { "memory" };
                         crate::log::warn("transcode", &format!("{backend:?} {codec:?} from {from} frames failed: {e}"));
@@ -322,10 +324,7 @@ impl Job<'_> {
             if picker.keep(at as f64 / 1e7) {
                 // Keep the sound half a second ahead of the picture.
                 while sound_secs < at as f64 / 1e7 + 0.5 {
-                    let Some(pcm) = sound.as_mut().and_then(|s| s.read(24_000)) else {
-                        sound = None;
-                        break;
-                    };
+                    let Some(pcm) = next_sound(&mut sound)? else { break };
                     sound_secs += 0.5;
                     out.push_audio(&pcm)?;
                 }
@@ -338,12 +337,25 @@ impl Job<'_> {
             }
             next = src.next()?;
         }
-        while let Some(pcm) = sound.as_mut().and_then(|s| s.read(24_000)) {
+        while let Some(pcm) = next_sound(&mut sound)? {
             out.push_audio(&pcm)?;
         }
         out.finish()?;
         Ok(())
     }
+}
+
+/// The next half second. A copy must not simply lack what cannot be read.
+fn next_sound(sound: &mut Option<Sound>) -> Result<Option<Vec<u8>>, String> {
+    let Some(from) = sound else { return Ok(None) };
+    let pcm = from.read(24_000);
+    if from.failed() {
+        return Err(NO_SOUND.to_owned());
+    }
+    if pcm.is_none() {
+        *sound = None;
+    }
+    Ok(pcm)
 }
 
 /// The format to encode in first.
@@ -451,6 +463,31 @@ mod tests {
         };
         assert_eq!(why(20), "The clip is too long for 20 MB");
         assert!(!why(500).contains("too long"));
+    }
+
+    /// It used to become a copy without any sound.
+    #[test]
+    fn a_copy_never_lacks_sound_that_cannot_be_read() {
+        let dir = crate::test_dir::TestDir::new("compress-unread");
+        let (src, out) = (dir.join("a.mp4"), dir.join("small.mp4"));
+        if crate::test_card::film_with_tone(&src, 30).is_none() {
+            return;
+        }
+        crate::test_card::spoil_sound(&src);
+        let (progress, cancel) = (Arc::default(), AtomicBool::new(false));
+        let job = Job {
+            src: &src,
+            out: &out,
+            options: CompressOptions { max_mb: 10, height: 96, fps: 0, codec: CompressCodec::Auto },
+            trim: None,
+            secs_hint: 1.0,
+            progress: &progress,
+            cancel: &cancel,
+            stem_gains: None,
+            force: Force::default(),
+        };
+        assert_eq!(job.run().unwrap_err(), NO_SOUND);
+        assert!(!out.exists());
     }
 
     #[test]

@@ -102,15 +102,16 @@ pub fn render(project: &Project, out: &Path, o: Options, progress: &AtomicU32, c
                     if full {
                         return Err("the disk is full".to_owned());
                     }
-                    let (e, clip) = match fail {
-                        Fail::Clip(e) => (e, true),
-                        Fail::Encoder(e) => (e, false),
+                    let (e, go_on) = match fail {
+                        // Another encoder does not help with a clip that cannot
+                        // be read; reading it without the GPU might.
+                        Fail::Clip(e) => (e, device.is_some()),
+                        Fail::Sound(e) => (e, false),
+                        Fail::Encoder(e) => (e, true),
                     };
                     crate::log::warn("editor", &format!("{backend:?} {codec:?} failed: {e}"));
                     last = e;
-                    // Another encoder does not help with a clip that cannot
-                    // be read; reading it without the GPU might.
-                    if clip && device.is_none() {
+                    if !go_on {
                         break 'all;
                     }
                 }
@@ -123,9 +124,10 @@ pub fn render(project: &Project, out: &Path, o: Options, progress: &AtomicU32, c
     Err(last)
 }
 
-/// Why a try failed: reading a clip, or making the new file.
+/// Why a try failed: reading a clip or its sound, or making the new file.
 enum Fail {
     Clip(String),
+    Sound(String),
     Encoder(String),
 }
 
@@ -148,6 +150,16 @@ struct Job<'a> {
 
 /// Sound is kept this far ahead of the picture.
 const SOUND_AHEAD: f64 = 0.5;
+
+/// Writes the sound up to a time in the edit.
+fn push_sound(out: &mut VideoOut, mixer: &mut Mixer, until: f64) -> Result<(), Fail> {
+    while mixer.pos() < until {
+        let Some(pcm) = mixer.read(4800) else { break };
+        out.push_audio(&pcm)?;
+    }
+    let lost = |name: &str| Err(Fail::Sound(format!("the sound of \"{name}\" cannot be read")));
+    mixer.unread().map_or(Ok(()), lost)
+}
 
 impl Job<'_> {
     fn run(&self, to: &Path) -> Result<u64, Fail> {
@@ -214,10 +226,7 @@ impl Job<'_> {
                 }
                 any = true;
                 let t = at + local;
-                while mixer.pos() < t + SOUND_AHEAD {
-                    let Some(pcm) = mixer.read(4800) else { break };
-                    out.push_audio(&pcm)?;
-                }
+                push_sound(&mut out, &mut mixer, t + SOUND_AHEAD)?;
                 let pts = (t * 1e7) as i64;
                 let level = part.level(local);
                 let pixels = src.pixels(&f).map_err(Fail::Clip)?;
@@ -241,9 +250,7 @@ impl Job<'_> {
                 return Err(Fail::Clip(format!("No pictures in {}", p.media[part.media].name)));
             }
         }
-        while let Some(pcm) = mixer.read(24_000) {
-            out.push_audio(&pcm)?;
-        }
+        push_sound(&mut out, &mut mixer, f64::INFINITY)?;
         Ok(out.finish()?.bytes)
     }
 
@@ -258,10 +265,7 @@ impl Job<'_> {
                 return Err(Fail::Encoder(CANCELLED.to_owned()));
             }
             let t = n as f64 / f64::from(fps);
-            while mixer.pos() < t + SOUND_AHEAD {
-                let Some(pcm) = mixer.read(4800) else { break };
-                out.push_audio(&pcm)?;
-            }
+            push_sound(out, mixer, t + SOUND_AHEAD)?;
             let main = p.part_at(t).map(|(i, at)| (&p.parts[i], at));
             let above = p.layers_at(t);
             let wanted: Vec<(&Part, f64)> = main.into_iter().chain(above.iter().map(|l| (&l.part, l.at))).collect();
@@ -291,10 +295,7 @@ impl Job<'_> {
             out.push_nv12(&canvas.nv12, size.0 as usize, size.0, size.1, (t * 1e7) as i64)?;
             self.progress.fetch_max(((t / total.max(0.01)) * 98.0) as u32, Ordering::AcqRel);
         }
-        while let Some(pcm) = mixer.read(24_000) {
-            out.push_audio(&pcm)?;
-        }
-        Ok(())
+        push_sound(out, mixer, f64::INFINITY)
     }
 }
 

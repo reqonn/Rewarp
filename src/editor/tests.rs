@@ -599,6 +599,27 @@ fn editor_renders() {
     }
 }
 
+/// It used to be saved without any sound.
+#[test]
+fn a_video_never_lacks_sound_that_cannot_be_read() {
+    use std::sync::atomic::{AtomicBool, AtomicU32};
+    let dir = crate::test_dir::TestDir::new("edit-unread");
+    let (path, out) = (dir.join("a.mp4"), dir.join("out.mp4"));
+    if crate::test_card::film_with_tone(&path, 20).is_none() {
+        return;
+    }
+    let save = |p: &Project| super::render::render(p, &out, Default::default(), &AtomicU32::new(0), &AtomicBool::new(false));
+    let mut p = Project::new(super::media::video(&path, "Ace").unwrap());
+    save(&p).unwrap();
+    std::fs::remove_file(&out).unwrap();
+    crate::test_card::spoil_sound(&path);
+    assert_eq!(save(&p).unwrap_err(), "the sound of \"Ace\" cannot be read");
+    assert!(!out.exists());
+    // With its sound off there is nothing to miss.
+    p.parts[0].mute(true);
+    save(&p).unwrap();
+}
+
 /// A fade only went on with each new picture of the clip.
 #[test]
 fn fades_and_titles_are_smooth_over_slow_motion() {
