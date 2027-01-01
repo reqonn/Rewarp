@@ -31,6 +31,7 @@ pub(super) fn meta() -> SpoolMeta {
         started_unix: 1_700_000_000,
         parts_saved: 0,
         ready: None,
+        marks: Vec::new(),
     }
 }
 
@@ -416,6 +417,45 @@ fn a_running_recording_is_on_the_disk_after_two_seconds() {
 }
 
 #[test]
+fn nobody_takes_away_a_recording_in_use() {
+    for ending in ["spool", LIVE] {
+        let dir = TestDir::new(&format!("in-use-{ending}"));
+        let spool = new_spool(&dir).with_extension(ending);
+        let spooler = RecordingSpooler::start(spool.clone(), &meta()).unwrap();
+        let is_kept = || is_in_use(&spool) && fs::remove_file(&spool).is_err() && fs::rename(&spool, dir.join("x")).is_err();
+        assert!(is_kept() && File::open(&spool).is_ok(), "{ending}");
+        spooler.finish();
+        assert!(!is_in_use(&spool));
+        // While clips are made of it.
+        let kept = keep_spool(&spool).unwrap();
+        assert!(is_kept() && read(&spool).is_empty());
+        drop(kept);
+        remove_spool(&spool);
+        assert_eq!(fs::read_dir(spool_dir(&dir)).unwrap().count(), 0);
+        assert!(!is_in_use(&spool), "it is gone");
+    }
+}
+
+#[test]
+fn bookmarks_are_beside_the_recording_at_once() {
+    let dir = TestDir::new("marks");
+    let spooler = RecordingSpooler::start(new_spool(&dir), &meta()).unwrap();
+    let mark = |clock_100ns, what: Option<&str>| SpoolMark { clock_100ns, lead_100ns: 5, what: what.map(str::to_owned) };
+    spooler.mark(mark(1, None));
+    spooler.mark(mark(2, Some("kill")));
+    spooler.mark(mark(2, Some("multi2")));
+    let expected = [mark(1, None), mark(2, Some("multi2"))];
+    let noted = || read_spool_meta(&new_spool(&dir)).unwrap().marks;
+    let start = Instant::now();
+    while noted() != expected && start.elapsed() < Duration::from_secs(8) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(noted(), expected);
+    drop(spooler);
+    assert_eq!(noted(), expected);
+}
+
+#[test]
 fn a_format_change_makes_two_parts() {
     let dir = TestDir::new("format-change");
     let spooler = RecordingSpooler::start(new_spool(&dir), &meta()).unwrap();
@@ -464,7 +504,7 @@ fn after_a_lost_picture_video_waits_for_a_key_frame() {
         .try_iter()
         .map(|item| match item {
             Item::Packet(packet) => (packet.track, packet.pts_100ns / FRAME),
-            Item::Format(_) => panic!("no format was sent"),
+            Item::Format(_) | Item::Mark(_) => panic!("only packets were sent"),
         })
         .collect();
     let video = PacketTrack::Video;

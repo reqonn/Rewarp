@@ -2,13 +2,16 @@
 
 use super::{LIVE, LOG};
 use crate::config::{AppNames, ContainerFormat, VideoCodec};
+use crate::library::rights;
 use crate::ring_buffer::StreamFormat;
 use crate::{log, win_ffi};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
 /// What has to be known to finish a recording after a crash. The key names are
 /// a file format: older and newer versions read each other's files.
@@ -32,6 +35,21 @@ pub struct SpoolMeta {
     /// Set once the recording is a whole MP4 as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ready: Option<ReadyClip>,
+    /// The bookmarks so far.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<SpoolMark>,
+}
+
+/// A bookmark in a recording, on the clock of its packets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpoolMark {
+    pub clock_100ns: i64,
+    /// How far before that the mark goes.
+    pub lead_100ns: i64,
+    /// What the game reported, as `Highlight::id` writes it. A newer version may
+    /// know more of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub what: Option<String>,
 }
 
 /// What the finished file holds.
@@ -95,6 +113,23 @@ impl SpoolMeta {
             codec: self.codec,
         }
     }
+}
+
+/// A new file of a recording. Others may read it, but not move or remove it
+/// while it is written.
+pub(super) fn create(path: &Path) -> io::Result<File> {
+    File::options().write(true).create(true).truncate(true).share_mode(FILE_SHARE_READ.0).open(path)
+}
+
+/// Keeps a finished recording where it is, for as long as clips are made of it.
+pub fn keep_spool(spool: &Path) -> io::Result<File> {
+    File::options().read(true).share_mode(FILE_SHARE_READ.0).open(spool)
+}
+
+/// Whether this recording still runs or is being saved: by this Rewarp, or by
+/// that of another user or PC with the same clips folder.
+pub fn is_in_use(spool: &Path) -> bool {
+    File::options().write(true).open(spool).is_err_and(|e| rights::is_in_use(&e))
 }
 
 fn meta_path(spool: &Path) -> PathBuf {

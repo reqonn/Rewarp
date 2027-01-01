@@ -18,14 +18,14 @@ use rewarp::config::{AppConfig, ClipLength, VideoCodec};
 use rewarp::game_detector::DetectedGame;
 use rewarp::ipc::Event;
 use rewarp::library::{ClipLibrary, ClipRecord};
-use rewarp::recorder::RecordingSpooler;
+use rewarp::recorder::{RecordingSpooler, SpoolMark};
 use rewarp::ring_buffer::{CompressedRingBuffer, StreamFormat};
 use rewarp::win_ffi::{qpc_now_100ns, unix_now_secs};
 use rewarp::{audio::gate, log};
 
 use super::hardware::{effective_config, replay_budget};
 use super::lifecycle::Background;
-use super::recording::{left_folder, unfinished};
+use super::recording::left_folder;
 use super::requests::Room;
 use super::saving::KEEP_FOOTAGE_SECS;
 use settings_file::SettingsFile;
@@ -104,6 +104,19 @@ pub(super) struct Bookmark {
     pub(super) lead_100ns: i64,
     /// `None`: the user pressed the key.
     pub(super) what: Option<Highlight>,
+}
+
+impl From<Bookmark> for SpoolMark {
+    fn from(Bookmark { clock_100ns, lead_100ns, what }: Bookmark) -> Self {
+        Self { clock_100ns, lead_100ns, what: what.map(|what| what.id().to_owned()) }
+    }
+}
+
+impl From<&SpoolMark> for Bookmark {
+    fn from(mark: &SpoolMark) -> Self {
+        let what = mark.what.as_deref().and_then(Highlight::from_id);
+        Self { clock_100ns: mark.clock_100ns, lead_100ns: mark.lead_100ns, what }
+    }
 }
 
 pub(super) struct DaemonCore {
@@ -306,10 +319,6 @@ impl DaemonCore {
             let _work = work;
             left_folder(&data_dir, &old);
         });
-    }
-
-    pub(super) fn unfinished_recordings(&self) -> Vec<PathBuf> {
-        unfinished(&self.data_dir, Path::new(&self.config.library.folder))
     }
 
     // What is recorded
@@ -551,6 +560,8 @@ impl DaemonCore {
         };
         if let Some(last) = self.bookmarks.back_mut().filter(is_same) {
             last.what = last.what.max(Some(what));
+            let better = *last;
+            self.note_in_recording(better);
             return;
         }
         self.keep_mark(Bookmark { clock_100ns, lead_100ns: 0, what: Some(what) });
@@ -561,6 +572,13 @@ impl DaemonCore {
             self.bookmarks.pop_front();
         }
         self.bookmarks.push_back(mark);
+        self.note_in_recording(mark);
+    }
+
+    fn note_in_recording(&self, mark: Bookmark) {
+        if let Some(recording) = &hold(&self.packet_sink).recording_spooler {
+            recording.mark(mark.into());
+        }
     }
 
     pub(super) fn set_sounds(

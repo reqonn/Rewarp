@@ -21,10 +21,12 @@ pub fn free_disk_space_bytes(path: &Path) -> Option<u64> {
     drive_space(path).map(|(free, _)| free)
 }
 
-/// Every file in `dir` and below, except in hidden folders (".thumbnails")
-/// and behind links, which may lead anywhere or in circles.
+/// Every file in `dir` and below, except in hidden folders (".thumbnails"),
+/// those of Windows (the Recycle Bin of a drive) and behind links, which may
+/// lead anywhere or in circles.
 pub(super) fn each_file(dir: &Path, visit: &mut dyn FnMut(PathBuf, &Metadata)) {
     const IS_LINK: u32 = 0x400;
+    const HIDDEN_AND_SYSTEM: u32 = 0x2 | 0x4;
     let Ok(entries) = fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         // Comes with the listing: no extra look at the disk.
@@ -34,10 +36,38 @@ pub(super) fn each_file(dir: &Path, visit: &mut dyn FnMut(PathBuf, &Metadata)) {
         }
         if !meta.is_dir() {
             visit(entry.path(), &meta);
-        } else if !entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let of_windows = meta.file_attributes() & HIDDEN_AND_SYSTEM == HIDDEN_AND_SYSTEM;
+        if !of_windows && !entry.file_name().to_string_lossy().starts_with('.') {
             each_file(&entry.path(), visit);
         }
     }
+}
+
+/// The folder for clips when the user chose `folder`. A whole drive is none:
+/// every video on it would count as a clip, those of games too. So the clips get
+/// a folder there, unless a drive has clips of Rewarp already.
+pub fn clips_folder_in(folder: &Path) -> PathBuf {
+    let text = plain_text(folder);
+    if !text.ends_with(':') || has_own_clips(folder) {
+        return folder.to_path_buf();
+    }
+    PathBuf::from(format!(r"{text}\Rewarp"))
+}
+
+/// Whether clips of Rewarp lie in a folder or one below. Only the first files
+/// are looked at, as there may be very many.
+fn has_own_clips(dir: &Path) -> bool {
+    const MOST: usize = 300;
+    if dir.join(PICTURES).is_dir() {
+        return true;
+    }
+    let list = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+    let (below, files): (Vec<_>, Vec<_>) = list(dir).into_iter().partition(|path| path.is_dir());
+    let all = files.into_iter().chain(below.iter().flat_map(|dir| list(dir)));
+    let clips = all.filter(|file| file.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mp4")));
+    clips.take(MOST).any(|file| crate::clip_tag::read(&file).is_some())
 }
 
 /// Removes files that were being written when Rewarp or the PC crashed. Only
@@ -58,4 +88,54 @@ pub fn remove_unfinished_files(dir: &Path) {
 /// every clip.
 pub fn counted_bytes<'a>(root: &Path, clips: impl Iterator<Item = &'a ClipRecord>) -> u64 {
     clips.filter(|clip| is_inside(root, Path::new(&clip.file))).map(|clip| clip.bytes).sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_dir::TestDir;
+
+    fn hide(dir: &Path, like_windows: bool) {
+        use windows::core::HSTRING;
+        use windows::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM};
+        let system = if like_windows { FILE_ATTRIBUTE_SYSTEM } else { Default::default() };
+        // SAFETY: only changes the attributes of a folder made by this test.
+        unsafe { SetFileAttributesW(&HSTRING::from(dir), FILE_ATTRIBUTE_HIDDEN | system) }.unwrap();
+    }
+
+    #[test]
+    fn what_windows_keeps_for_itself_is_not_looked_through() {
+        let dir = TestDir::new("disk-system");
+        for folder in ["Hades", "$RECYCLE.BIN", "Put away", ".thumbnails"] {
+            fs::create_dir_all(dir.join(folder)).unwrap();
+            fs::write(dir.join(folder).join("a.mp4"), "clip").unwrap();
+        }
+        hide(&dir.join("$RECYCLE.BIN"), true);
+        // Only hidden: by the user.
+        hide(&dir.join("Put away"), false);
+        let mut found = Vec::new();
+        each_file(&dir, &mut |file, _| found.push(file));
+        found.sort();
+        assert_eq!(found, [dir.join("Hades").join("a.mp4"), dir.join("Put away").join("a.mp4")]);
+    }
+
+    #[test]
+    fn a_whole_drive_is_no_clips_folder() {
+        let free = ('D'..='Z').map(|d| PathBuf::from(format!("{d}:\\"))).find(|d| !d.exists()).unwrap();
+        assert_eq!(clips_folder_in(&free), free.join("Rewarp"));
+        for folder in [r"D:\Clips", r"D:\Clips\", r"\\nas\clips", r"\\nas\share\Clips"] {
+            assert_eq!(clips_folder_in(Path::new(folder)), Path::new(folder));
+        }
+    }
+
+    #[test]
+    fn clips_of_rewarp_are_known_by_what_is_in_them() {
+        let dir = TestDir::new("disk-own");
+        fs::create_dir_all(dir.join("Hades")).unwrap();
+        let file = dir.join("Hades").join("a.mp4");
+        fs::write(&file, [&12_u32.to_be_bytes()[..], b"ftypisom"].concat()).unwrap();
+        assert!(!has_own_clips(&dir));
+        crate::clip_tag::write(&file, &crate::clip_tag::ClipTag::default()).unwrap();
+        assert!(has_own_clips(&dir));
+    }
 }

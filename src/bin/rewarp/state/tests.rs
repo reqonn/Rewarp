@@ -394,6 +394,15 @@ fn clips_are_never_put_where_rewarp_removes_old_files() {
 }
 
 #[test]
+fn clips_get_a_folder_of_their_own_on_a_whole_drive() {
+    let (mut state, recorder) = test_state();
+    let free = (b'D'..=b'Z').rev().map(|letter| format!(r"{}:\", char::from(letter)));
+    let drive = free.into_iter().find(|drive| !Path::new(drive).exists()).expect("a free letter");
+    state.use_clips_folder(drive.clone(), 0.0);
+    assert!(matches!(recorder.next().request, Request::MoveLibrary { to } if to == format!("{drive}Rewarp")));
+}
+
+#[test]
 fn settings_wait_for_a_backup_and_keep_what_it_brings() {
     let (mut state, recorder) = test_state();
     let ctx = egui::Context::default();

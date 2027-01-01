@@ -4,16 +4,16 @@
 
 use rewarp::backup::{self, Kind, LibraryBackup};
 use rewarp::clip_tag::{self, ClipTag};
-use rewarp::library::StorageWarning;
-use windows::Win32::Foundation::ERROR_SHARING_VIOLATION;
+use rewarp::library::{is_told_by_file, rights, Layout, StorageWarning};
 
 use super::*;
 
 const TICK: Duration = Duration::from_secs(5);
 const LOOK_FOR_MISSING: Duration = Duration::from_secs(60);
 const LOOK_FOR_ROOM: Duration = Duration::from_secs(30);
-/// Between two checks of every clip's file.
-const CHECK_TAGS: Duration = Duration::from_secs(3600);
+/// Between two checks of every clip's file. What changes is written at once, so
+/// they only find what went wrong, and a disk may sleep.
+const CHECK_TAGS: Duration = Duration::from_secs(24 * 3600);
 /// Clips checked per tick: a few small reads each.
 const TAGS_PER_TICK: usize = 4;
 /// "Undo" is offered for this long after deleting a clip.
@@ -48,25 +48,27 @@ pub(super) fn run_upkeep(core: &Arc<Mutex<DaemonCore>>, stop: &AtomicBool) {
     let mut look_for_changes = Every::new(Duration::from_secs(15));
     let mut seen_missing = std::collections::HashSet::new();
     let (mut missing, mut tags) = (Every::new(LOOK_FOR_MISSING), Every::new(CHECK_TAGS));
-    let (mut to_check, mut mended) = (Vec::<i64>::new(), 0);
+    let (mut to_check, mut mended, mut checked) = (Vec::<i64>::new(), 0, PathBuf::new());
     let (mut room, mut warned) = (Every::new(LOOK_FOR_ROOM), std::collections::HashSet::new());
     let mut health = rewarp::health::Health::default();
     let mut tell_taken = TellTaken::default();
     while !stop.load(Ordering::Acquire) {
         if let (Ok(lib), Ok(cfg)) = (ClipLibrary::open_own(), core.lock().map(|g| g.config.clone())) {
             let root = PathBuf::from(&cfg.library.folder);
+            let layout = cfg.library.layout();
             if missing.is_due() {
-                remove_missing(core, &lib, &root, &mut seen_missing);
+                remove_missing(core, &lib, (&root, layout), &mut seen_missing);
             }
             if room.is_due() {
                 warn_of_no_room(core, &lib, &cfg, &mut warned);
             }
-            if to_check.is_empty() && tags.is_due() {
+            if to_check.is_empty() && (tags.is_due() || checked != root) {
+                checked.clone_from(&root);
                 // The newest is taken first, from the end.
                 to_check = lib.list_active_clips().unwrap_or_default().iter().rev().map(|c| c.id).collect();
             }
             let now = to_check.len().saturating_sub(TAGS_PER_TICK);
-            mended += update_files(core, &lib, to_check.split_off(now));
+            mended += update_files(core, &lib, (&root, layout), &to_check.split_off(now));
             if to_check.is_empty() && mended > 0 {
                 rewarp::log::info("library", &format!("{mended} older clips no longer play their sound twice on phones"));
                 mended = 0;
@@ -110,10 +112,10 @@ fn warn_of_no_room(
 fn remove_missing(
     core: &Arc<Mutex<DaemonCore>>,
     lib: &ClipLibrary,
-    root: &Path,
+    (root, layout): (&Path, Layout),
     seen_missing: &mut std::collections::HashSet<i64>,
 ) {
-    if let Ok((n @ 1.., _)) = lib.prune_missing(root, Some(seen_missing)) {
+    if let Ok((n @ 1.., _)) = lib.prune_missing(root, layout, Some(seen_missing)) {
         if let Ok(mut g) = core.lock() {
             g.clips_dirty = true;
             g.push_event(format!("Library updated: {n} missing clip(s) removed"));
@@ -121,28 +123,38 @@ fn remove_missing(
     }
 }
 
-/// Writes the details of these clips into their files where they are not up
-/// to date, and of those whose file was busy the last time. Returns how many of
-/// them were from a version whose clips play their sound twice on phones.
-fn update_files(core: &Arc<Mutex<DaemonCore>>, lib: &ClipLibrary, mut ids: Vec<i64>) -> usize {
-    if let Ok(mut g) = core.lock() {
-        ids.append(&mut g.pending_tags);
-    }
+/// Writes the details of clips into their files where they are not up to date:
+/// of those that were changed, or whose file was busy the last time, and of those
+/// to `check`. Returns how many of them were from a version whose clips play
+/// their sound twice on phones.
+fn update_files(
+    core: &Arc<Mutex<DaemonCore>>,
+    lib: &ClipLibrary,
+    (root, layout): (&Path, Layout),
+    check: &[i64],
+) -> usize {
+    let changed = core.lock().map(|mut g| std::mem::take(&mut g.pending_tags)).unwrap_or_default();
+    let mut ids = [changed.as_slice(), check].concat();
     ids.sort_unstable();
     ids.dedup();
     let (mut busy, mut mended) = (Vec::new(), 0);
     for clip in ids.into_iter().filter_map(|id| lib.get_by_id(id).ok().flatten()) {
         let file = Path::new(&clip.file);
-        if !file.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4")) {
+        if !file.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4")) || !file.exists() {
             continue;
         }
         let grouped = rewarp::remuxer::group_sounds(file);
         mended += usize::from(grouped.as_ref().is_ok_and(|done| *done));
+        let (written, now) = (clip_tag::read(file), ClipTag::from(&clip));
+        // A video from elsewhere is left alone while there is nothing to remember.
+        let is_plain = written.is_none() && !changed.contains(&clip.id) && is_told_by_file(&clip, root, layout);
+        let tagged = if is_plain || written.as_ref() == Some(&now) { Ok(()) } else { clip_tag::write(file, &now) };
         // Mostly by the window, which starts together with this and shows the newest ones.
-        let in_use = grouped.is_err_and(|e| e.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32));
-        let tagged = clip_tag::read(file) == Some(ClipTag::from(&clip)) || lib.write_tag(clip.id).is_ok();
-        if in_use || !tagged {
+        if [grouped.as_ref().err(), tagged.as_ref().err()].into_iter().flatten().any(rights::is_in_use) {
             busy.push(clip.id);
+        } else if let Err(e) = tagged {
+            // Asked for again with the next check: trying all the time does not help.
+            rewarp::log::warn_once("library", &format!("the details of a clip cannot be written into its file: {e}"));
         }
     }
     if !busy.is_empty() {
@@ -283,12 +295,48 @@ mod tests {
 
         const OTHERS_MAY_READ: u32 = 1;
         let shown = std::fs::File::options().read(true).share_mode(OTHERS_MAY_READ).open(&file).unwrap();
-        assert_eq!(update_files(&core.arc(), &lib, vec![id, id]), 0);
+        let update = |check: &[i64]| update_files(&core.arc(), &lib, (&root, Layout::Together), check);
+        assert_eq!(update(&[id, id]), 0);
         assert_eq!(core.hold().pending_tags, [id]);
         drop(shown);
-        assert_eq!(update_files(&core.arc(), &lib, Vec::new()), 1);
+        assert_eq!(update(&[]), 1);
         assert!(core.hold().pending_tags.is_empty());
-        assert_eq!(update_files(&core.arc(), &lib, vec![id]), 0, "once is enough");
+        assert_eq!(update(&[id]), 0, "once is enough");
+    }
+
+    #[test]
+    fn a_video_from_elsewhere_stays_as_it_is() {
+        let core = TestCore::new();
+        let root = core.clips_folder();
+        let file = root.join("Hades").join("holiday.mp4");
+        std::fs::create_dir_all(root.join("Hades")).unwrap();
+        let video = [&12_u32.to_be_bytes()[..], b"ftypisom"].concat();
+        std::fs::write(&file, &video).unwrap();
+        let lib = ClipLibrary::open(&root.join("clips.db")).unwrap();
+        let about = Mp4Metadata { duration_secs: 1.0, width: 1920, height: 1080, fps: 60, codec: "HEVC".into(), track_count: 1 };
+        let id = lib.register_clip(&file, &root, "holiday", "Hades", &about, 1).unwrap().id;
+        let update = |check: &[i64]| update_files(&core.arc(), &lib, (&root, Layout::ByGame), check);
+        update(&[id]);
+        assert_eq!(std::fs::read(&file).unwrap(), video);
+
+        // From now on there is something to remember.
+        lib.toggle_favorite(id).unwrap();
+        update(&[id]);
+        assert!(clip_tag::read(&file).is_some_and(|tag| tag.favorite));
+
+        // Nobody may write into it: that is no reason to try all the time.
+        lib.toggle_favorite(id).unwrap();
+        let locked = |on: bool| {
+            let mut rights = std::fs::metadata(&file).unwrap().permissions();
+            rights.set_readonly(on);
+            std::fs::set_permissions(&file, rights).unwrap();
+        };
+        locked(true);
+        update(&[id]);
+        assert!(core.hold().pending_tags.is_empty());
+        locked(false);
+        update(&[id]);
+        assert!(clip_tag::read(&file).is_some_and(|tag| !tag.favorite));
     }
 
     #[test]

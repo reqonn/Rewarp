@@ -178,9 +178,9 @@ fn collect_footage(sink: &Arc<Mutex<PacketSink>>, window_secs: u32, wait: Durati
     }
 }
 
-/// Says that a clip or screenshot could not be written, also while the window is
+/// Says that something could not be recorded or saved, also while the window is
 /// closed, and what helps.
-pub(super) fn tell_not_saved(core: &Core, what: &str) {
+pub(super) fn tell_trouble(core: &Core, what: &str) {
     let folder = PathBuf::from(&hold(core).config.library.folder);
     let advice = StorageWarning::look(&folder, 0, false, 0).map_or("Check your clips folder in Storage settings.", StorageWarning::advice);
     super::tray::notify(what, advice);
@@ -204,7 +204,7 @@ fn write_clip(core: &Core, job: &ClipJob, parts: &[FootagePart], now: i64) {
             Err(e) => {
                 play(Chime::Failed);
                 hold(core).push_event(format!("Clip save failed: {e}"));
-                tell_not_saved(core, "Clip not saved");
+                tell_trouble(core, "Clip not saved");
             }
         }
     }

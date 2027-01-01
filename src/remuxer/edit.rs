@@ -159,16 +159,32 @@ fn not_in_place(e: &std::io::Error) -> String {
     if is_refusal(e) { REFUSED.to_owned() } else { format!("replace clip: {e}") }
 }
 
+/// The names a clip can step aside to, one after the other.
+fn names_aside(clip: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    (1_u32..).map(move |n| {
+        let mut name = OsString::from(clip);
+        name.push(if n == 1 { ".bak".to_owned() } else { format!(".bak{n}") });
+        PathBuf::from(name)
+    })
+}
+
 /// A name beside the clip that nothing has. One that was left there may be all that is left of
 /// a clip.
 fn name_aside(clip: &Path) -> PathBuf {
-    let named = |ending: String| {
-        let mut name = OsString::from(clip);
-        name.push(ending);
-        PathBuf::from(name)
-    };
-    let mut names = (1..).map(|n| named(if n == 1 { ".bak".to_owned() } else { format!(".bak{n}") }));
-    names.find(|name| !name.exists()).expect("a free number")
+    names_aside(clip).find(|name| !name.exists()).expect("a free number")
+}
+
+/// Brings back a clip that had stepped aside for its new version when Rewarp or the PC stopped.
+/// False if there is none.
+pub(crate) fn put_back(clip: &Path) -> bool {
+    // Being replaced right now it is only away for a moment.
+    let Ok(_only) = OnlyEdit::of(clip) else { return false };
+    let left = names_aside(clip).take_while(|name| name.exists()).last();
+    let is_back = left.is_some_and(|left| rename_new(&left, clip).is_ok());
+    if is_back {
+        crate::log::info("remuxer", "a clip is back whose new version was never finished");
+    }
+    is_back
 }
 
 /// Puts the finished file in the place of the clip it was made of. That one steps aside first

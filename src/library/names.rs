@@ -23,7 +23,7 @@ const MAX_NUMBERED: u32 = 9999;
 
 /// A path with one kind of slash, no long-path prefix and no slash at the end,
 /// so that two spellings of one place look the same (except for case).
-fn plain_text(path: &Path) -> String {
+pub(super) fn plain_text(path: &Path) -> String {
     let text = path.to_string_lossy().replace('/', "\\");
     let text = match text.strip_prefix(r"\\?\") {
         None => text,
@@ -63,6 +63,39 @@ pub(super) fn infer_game_from_path(file: &Path, root: &Path) -> String {
         [folder, _, ..] => folder.clone(),
         _ => NO_GAME.to_string(),
     }
+}
+
+/// The folder of the app that belongs to where a file lies, as `A/B`. None for
+/// one that lies loose in the clips folder or outside of it.
+pub(super) fn folder_of(file: &Path, root: &Path) -> Option<String> {
+    let dir = file.parent().filter(|dir| is_inside(root, dir))?;
+    let (dir, root) = (plain_text(dir), plain_text(root));
+    let below = dir.get(root.len()..)?.trim_matches('\\');
+    (!below.is_empty()).then(|| below.replace('\\', "/"))
+}
+
+/// The game of a file that Rewarp knows nothing about, by where it lies and by
+/// its name.
+pub(super) fn infer_game(file: &Path, root: &Path, layout: Layout) -> String {
+    let by_folder = infer_game_from_path(file, root);
+    // There the folders are those of the user.
+    if layout != Layout::AsInApp && by_folder != NO_GAME {
+        return by_folder;
+    }
+    let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+    crate::game_detector::known::by_file_name(&stem).unwrap_or(NO_GAME).to_owned()
+}
+
+/// Whether the name and the place of a clip's file say all that is known about
+/// it. Such a file needs no info of ours, and may be none of ours.
+pub fn is_told_by_file(clip: &ClipRecord, root: &Path, layout: Layout) -> bool {
+    let file = Path::new(&clip.file);
+    let folder = folder_of(file, root).filter(|_| layout == Layout::AsInApp);
+    file.file_stem().is_some_and(|stem| stem.to_string_lossy() == clip.title)
+        && !clip.favorite
+        && clip.marks.is_empty()
+        && clip.collection == folder
+        && clip.game == infer_game(file, root, layout)
 }
 
 /// How the clips are sorted into folders on the disk. Only one at a time, or
@@ -340,6 +373,23 @@ mod tests {
                 "{file}"
             );
         }
+    }
+
+    #[test]
+    fn a_folder_of_the_user_is_no_game() {
+        let root = p(r"C:\Clips");
+        for (file, folder, by_game, as_in_app) in [
+            (r"C:\Clips\Best\My\a.mp4", Some("Best/My"), "Best", "Desktop"),
+            (r"c:/clips/Best/valorant ace.mp4", Some("Best"), "Best", "Valorant"),
+            (r"C:\Clips\Fortnite 2026-12-20 14-32-05.mkv", None, "Fortnite", "Fortnite"),
+            (r"C:\Clips\a.mp4", None, "Desktop", "Desktop"),
+            (r"C:\Other\Best\a.mp4", None, "Desktop", "Desktop"),
+        ] {
+            assert_eq!(folder_of(p(file), root).as_deref(), folder, "{file}");
+            assert_eq!(infer_game(p(file), root, Layout::ByGame), by_game, "{file}");
+            assert_eq!(infer_game(p(file), root, Layout::AsInApp), as_in_app, "{file}");
+        }
+        assert_eq!(folder_of(p(r"D:\Best\a.mp4"), p(r"D:\")).as_deref(), Some("Best"));
     }
 
     #[test]

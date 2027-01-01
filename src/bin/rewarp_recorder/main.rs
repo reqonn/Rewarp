@@ -198,10 +198,6 @@ struct Threads {
 
 impl Threads {
     fn start(core: &Core, stop: &Arc<AtomicBool>) -> Self {
-        // Listed before anything can record, or a new recording would be
-        // taken for an interrupted one.
-        let interrupted = hold(core).unfinished_recordings();
-
         let always = |name: &'static str, work: fn(&Core, &Arc<AtomicBool>)| {
             let (core, stop) = (core.clone(), stop.clone());
             spawn(name, move || {
@@ -234,7 +230,7 @@ impl Threads {
         others.push(spawn("recovery", move || {
             // A game may run already.
             rewarp::win_ffi::lower_thread_priority();
-            recover_recordings(&shared, interrupted, &stopping);
+            recover_recordings(&shared, &stopping);
         }));
         Self {
             recording: recording.into_iter().flatten().collect(),

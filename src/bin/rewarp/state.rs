@@ -347,9 +347,14 @@ impl RewarpUiState {
     fn use_clips_folder(&mut self, path: String, now_secs: f64) {
         if rewarp::library::is_inside(&AppConfig::app_data_dir(), Path::new(&path)) {
             self.banner = Some(("Can't use this folder. Choose another one.".to_owned(), now_secs));
-        } else {
-            self.dispatch_ipc(Request::MoveLibrary { to: path }, now_secs);
+            return;
         }
+        let folder = rewarp::library::clips_folder_in(Path::new(&path));
+        if folder != Path::new(&path) {
+            // Without it the recorder says that the folder is not there.
+            let _ = std::fs::create_dir_all(&folder);
+        }
+        self.dispatch_ipc(Request::MoveLibrary { to: folder.to_string_lossy().into_owned() }, now_secs);
     }
 
     pub fn format_relative_unix(unix_secs: i64) -> String {

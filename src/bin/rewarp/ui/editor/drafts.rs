@@ -85,11 +85,22 @@ struct Draft {
     clip: Option<ClipRecord>,
 }
 
-/// Size and time of the file; changes when the clip is trimmed in place.
+/// The length of the video. It is another when the clip is trimmed in place, but
+/// not when it gets a star or a name, which Rewarp notes in the file too.
 fn stamp(path: &str) -> (u64, u64) {
+    (rewarp::clip_tag::content_len(std::path::Path::new(path)), 0)
+}
+
+/// What former versions wrote there: the size and the time of the file.
+fn former_stamp(path: &str) -> (u64, u64) {
     let Ok(m) = std::fs::metadata(path) else { return (0, 0) };
     let at = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
     (m.len(), at.map_or(0, |d| d.as_secs()))
+}
+
+/// Whether the clip is another than the one the edit was made for.
+fn has_changed(path: &str, stamped: (u64, u64)) -> bool {
+    stamped != if stamped.1 == 0 { stamp(path) } else { former_stamp(path) }
 }
 
 /// A project as the Projects page shows it.
@@ -194,7 +205,7 @@ pub(super) fn load(id: &str, path_of: impl Fn(i64) -> Option<String>) -> Option<
     // Older files know the clip of the first video only.
     let first = d.clip.as_ref().map(|c| c.id);
     d.edit.find_moved(|i, m| path_of(m.clip.or(first.filter(|_| i == 0))?));
-    let changed = d.edit.media.first().is_some_and(|m| d.stamp != stamp(&m.path));
+    let changed = d.edit.media.first().is_some_and(|m| has_changed(&m.path, d.stamp));
     d.edit.free_stills();
     let (edit, lost) = d.edit.repair()?;
     let note = match (lost, changed) {
@@ -264,6 +275,21 @@ mod tests {
         assert!(!is_newest(&mut written, &a, 1));
         assert!(is_newest(&mut written, &b, 1));
         assert!(is_newest(&mut written, &a, 3));
+    }
+
+    #[test]
+    fn a_star_is_no_change_of_the_clip() {
+        let file = std::env::temp_dir().join(format!("rewarp-stamp-{}.mp4", std::process::id()));
+        let path = file.to_string_lossy().into_owned();
+        std::fs::write(&file, [&12_u32.to_be_bytes()[..], b"ftypisom"].concat()).unwrap();
+        let (before, former) = (stamp(&path), former_stamp(&path));
+        assert!(!has_changed(&path, before) && !has_changed(&path, former));
+        rewarp::clip_tag::write(&file, &rewarp::clip_tag::ClipTag { favorite: true, ..Default::default() }).unwrap();
+        assert!(!has_changed(&path, before));
+        std::fs::write(&file, "trimmed").unwrap();
+        assert!(has_changed(&path, before) && has_changed(&path, former));
+        std::fs::remove_file(&file).unwrap();
+        assert!(has_changed(&path, before));
     }
 
     #[test]
