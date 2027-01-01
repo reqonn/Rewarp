@@ -175,6 +175,13 @@ impl Part {
         Some(self.sounds.iter().find(|t| t.0 == i).map_or(1.0, |t| t.1)).filter(|v| *v >= 0.0)
     }
 
+    /// How loud one of its sound tracks would be if nothing was muted.
+    pub(super) fn sound_unmuted(&self, i: usize) -> f32 {
+        let before = |track| self.unmuted.iter().find(|b| b.0 == track).map_or(1.0, |b| b.1);
+        let or_before = |volume: f32, track| if volume > 0.0 { volume } else { before(track) };
+        or_before(self.volume, None) * or_before(self.sound(i).unwrap_or(0.0), Some(i))
+    }
+
     /// Whether one of its `tracks` sound tracks is still attached to it.
     pub fn has_sound(&self, tracks: usize) -> bool {
         (0..tracks.max(1)).any(|i| self.sound(i).is_some())

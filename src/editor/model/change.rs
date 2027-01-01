@@ -190,7 +190,7 @@ impl Project {
             let Some(own) = p.sound(i) else { continue };
             let id = self.id();
             first.get_or_insert(id);
-            self.music.push(Music {
+            let mut piece = Music {
                 id,
                 path: m.path.clone(),
                 name: names.get(i).cloned().unwrap_or_else(|| m.name.clone()),
@@ -198,14 +198,17 @@ impl Project {
                 at,
                 start: p.start,
                 secs: p.len(),
-                volume: p.volume * own,
+                volume: p.sound_unmuted(i),
                 fade_in: p.fade_in,
                 fade_out: p.fade_out,
                 speed: p.speed,
                 of_clip: true,
                 sounds: (0..names.len()).filter(|n| *n != i).map(|n| (n, -1.0)).collect(),
                 unmuted: Vec::new(),
-            });
+            };
+            // Muted it stays muted, and gets its volume back later.
+            piece.mute(p.volume * own <= 0.0);
+            self.music.push(piece);
             if let Some(p) = self.any_mut(part) {
                 p.set_sound(i, None);
             }
