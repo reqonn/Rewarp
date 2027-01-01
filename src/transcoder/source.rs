@@ -131,7 +131,7 @@ pub struct Colours {
 }
 
 impl Colours {
-    fn of(t: &IMFMediaType) -> Self {
+    pub(crate) fn of(t: &IMFMediaType) -> Self {
         // SAFETY: only reads numbers.
         let read = |key| unsafe { t.GetUINT32(key) }.ok().filter(|value| *value != 0);
         Self {

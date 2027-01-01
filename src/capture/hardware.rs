@@ -106,6 +106,11 @@ impl HardwareInfo {
     pub fn needs_extension(&self, codec: VideoCodec) -> bool {
         self.need_extension.contains(&codec)
     }
+
+    /// Whether only `detect_hardware` can tell if AV1 is of any use on this card.
+    pub fn needs_a_closer_look(&self) -> bool {
+        self.gpu.vendor == gpu::INTEL && self.codecs.av1
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,18 +144,28 @@ pub(super) fn classify_vendor(vendor_id: u32) -> GpuVendor {
 /// Looks at the card that will record when the one named `wanted` is chosen.
 /// Safe to call again later. Takes a moment, so never call it under a lock.
 pub fn detect_hardware(wanted: &str) -> HardwareInfo {
+    look_at_cards(wanted, true)
+}
+
+/// The same without trying any encoder, which can take a second. AV1 may turn out to be of
+/// no use then (`needs_a_closer_look`).
+pub fn detect_hardware_quickly(wanted: &str) -> HardwareInfo {
+    look_at_cards(wanted, false)
+}
+
+fn look_at_cards(wanted: &str, closely: bool) -> HardwareInfo {
     let _com = mf::Com::start();
     mf::keep_running();
 
     let cards = real_cards();
     let recording = recording_index(&cards, wanted);
     let card = recording.and_then(|i| cards.get(i));
-    // Intel's driver also lists AV1 for chips that do not have it.
-    let only_listed = |format| {
+    // Intel's driver also lists AV1 for chips without an encoder for it.
+    let is_too_slow = |format| {
         let on_intel = card.filter(|card| card.vendor == gpu::INTEL && format == MFVideoFormat_AV1);
-        on_intel.is_some_and(|card| silent_encoders::refuses_av1(card.luid))
+        on_intel.is_some_and(|card| closely && silent_encoders::av1_is_too_slow(card.luid))
     };
-    let can_encode = |format| !encoders_for(format, &cards, recording).is_empty() && !only_listed(format);
+    let can_encode = |format| !encoders_for(format, &cards, recording).is_empty() && !is_too_slow(format);
     // Clips must also play on this PC, and Windows may lack the decoder.
     let mut need_extension = Vec::new();
     let mut can_use = |codec, format| {

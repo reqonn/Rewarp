@@ -51,6 +51,22 @@ impl Wanted<'_> {
         classify_vendor(self.vendor_id)
     }
 
+    /// Whether the encoder may hear about the range of the colours. Intel's for AV1 opens
+    /// with it, whichever range it is, and then refuses every picture. A video that says
+    /// nothing about it has the limited range.
+    fn tells_range(&self, codec: VideoCodec) -> bool {
+        #[cfg(test)]
+        if TELL_ALL.get() {
+            return true;
+        }
+        codec != VideoCodec::Av1 || self.vendor() != GpuVendor::Intel
+    }
+
+    /// Whether the video can say what the colours of the clip mean.
+    fn keeps_colours(&self, codec: VideoCodec) -> bool {
+        self.tells_range(codec) || !self.colours.is_some_and(|clip| clip.full_range())
+    }
+
     /// Whether there is so little time for a picture that only speed counts.
     fn hurries(&self, codec: VideoCodec) -> bool {
         const FULL_HD_60: f64 = 1920.0 * 1080.0 * 60.0;
@@ -204,6 +220,8 @@ unsafe fn find_encoders(codec: VideoCodec, format: GUID, wanted: &Wanted) -> Vec
 thread_local! {
     /// Acts as if the card had no encoder, to test the software one.
     pub(super) static FORCE_SOFTWARE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Tells Intel's AV1 encoder the range too, so that it gives nothing like a broken one.
+    pub(super) static TELL_ALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Windows' H.264 encoder on the processor, for when the card has none that works.
@@ -222,6 +240,9 @@ pub(super) unsafe fn open_encoder(
         VideoCodec::Av1 => MFVideoFormat_AV1,
         VideoCodec::H264 => MFVideoFormat_H264,
     };
+    if !wanted.keeps_colours(codec) {
+        return Err(MF_E_INVALIDMEDIATYPE.into());
+    }
     #[cfg(test)]
     let hardware = if FORCE_SOFTWARE.with(std::cell::Cell::get) { Vec::new() } else { find_encoders(codec, format, wanted) };
     #[cfg(not(test))]
@@ -258,9 +279,9 @@ unsafe fn set_up(
     let _ = mft.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, gpu.as_raw() as usize);
 
     // Some look at the settings before the formats, some after.
-    set_quality(&mft, codec, wanted, wants_full_range(&mft, wanted));
+    set_quality(&mft, codec, wanted, wants_full_range(&mft, codec, wanted));
     let formats = set_output(&mft, codec, format, wanted)
-        .and_then(|full_range| Ok((full_range, set_input(&mft, wanted, full_range)?)));
+        .and_then(|full_range| Ok((full_range, set_input(&mft, codec, wanted, full_range)?)));
     let (full_range, nv12) = formats.inspect_err(|_| shut_down(&mft))?;
     set_quality(&mft, codec, wanted, full_range);
     if id.is_none() {
@@ -299,10 +320,10 @@ pub(super) unsafe fn encoder_reports_full_range(mft: &IMFTransform) -> bool {
 }
 
 /// Whether the video is to have full range colours.
-unsafe fn wants_full_range(mft: &IMFTransform, wanted: &Wanted) -> bool {
+unsafe fn wants_full_range(mft: &IMFTransform, codec: VideoCodec, wanted: &Wanted) -> bool {
     match &wanted.colours {
         Some(clip) => clip.full_range(),
-        None => encoder_reports_full_range(mft),
+        None => wanted.tells_range(codec) && encoder_reports_full_range(mft),
     }
 }
 
@@ -320,15 +341,19 @@ unsafe fn video_type(format: GUID, wanted: &Wanted) -> windows::core::Result<IMF
 }
 
 /// Says what the colours mean. Not every encoder wants to know.
-unsafe fn set_colours(t: &IMFMediaType, full_range: bool, wanted: &Wanted) {
+unsafe fn set_colours(t: &IMFMediaType, codec: VideoCodec, full_range: bool, wanted: &Wanted) {
     if let Some(clip) = &wanted.colours {
-        return clip.tell(t);
+        clip.tell(t);
+    } else {
+        let range = if full_range { MFNominalRange_0_255 } else { MFNominalRange_16_235 };
+        let _ = t.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32);
+        let _ = t.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32);
+        let _ = t.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32);
+        let _ = t.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, range.0 as u32);
     }
-    let range = if full_range { MFNominalRange_0_255 } else { MFNominalRange_16_235 };
-    let _ = t.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32);
-    let _ = t.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32);
-    let _ = t.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32);
-    let _ = t.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, range.0 as u32);
+    if !wanted.tells_range(codec) {
+        let _ = t.DeleteItem(&MF_MT_VIDEO_NOMINAL_RANGE);
+    }
 }
 
 /// Sets the format of the video. Returns whether it has full range colours.
@@ -338,13 +363,13 @@ unsafe fn set_output(mft: &IMFTransform, codec: VideoCodec, format: GUID, wanted
         VideoCodec::Hevc => eAVEncH265VProfile_Main_420_8.0,
         VideoCodec::Av1 => 0,
     };
-    let full_range = wants_full_range(mft, wanted);
+    let full_range = wants_full_range(mft, codec, wanted);
     let attempt = |colours: Option<bool>| {
         let t = video_type(format, wanted)?;
         t.SetUINT32(&MF_MT_AVG_BITRATE, wanted.usual_bits_per_sec())?;
         let _ = t.SetUINT32(&MF_MT_MPEG2_PROFILE, profile as u32);
         if let Some(full_range) = colours {
-            set_colours(&t, full_range, wanted);
+            set_colours(&t, codec, full_range, wanted);
         }
         mft.SetOutputType(0, &t, 0)
     };
@@ -355,13 +380,18 @@ unsafe fn set_output(mft: &IMFTransform, codec: VideoCodec, format: GUID, wanted
 }
 
 /// Sets the format of the pictures going in. Returns whether it is NV12.
-unsafe fn set_input(mft: &IMFTransform, wanted: &Wanted, full_range: bool) -> windows::core::Result<bool> {
+unsafe fn set_input(
+    mft: &IMFTransform,
+    codec: VideoCodec,
+    wanted: &Wanted,
+    full_range: bool,
+) -> windows::core::Result<bool> {
     let mut last = Ok(());
     for format in [MFVideoFormat_NV12, MFVideoFormat_ARGB32] {
         for colours in [true, false] {
             let t = video_type(format, wanted)?;
             if colours {
-                set_colours(&t, full_range, wanted);
+                set_colours(&t, codec, full_range, wanted);
             }
             last = mft.SetInputType(0, &t, 0);
             if last.is_ok() {
@@ -551,6 +581,50 @@ mod tests {
         assert_eq!([1_000_000_000, 250_000_000].map(|budget| on_card(budget, (1920, 1080, 60))), [enough, little]);
         assert_eq!([250_000_000, 4_000_000_000].map(|budget| on_card(budget, (1280, 720, 60))), [enough; 2]);
         assert_eq!(on_card(4_000_000_000, (3840, 2160, 60)), little);
+    }
+
+    /// Told either range, it opens and then refuses every picture.
+    #[test]
+    fn intels_av1_encoder_is_not_told_the_range() {
+        use VideoCodec::{Av1, Hevc, H264};
+        let cfg = AppConfig::default();
+        let wanted = |vendor_id, colours| Wanted { width: 1920, height: 1080, cfg: &cfg, vendor_id, card: None, budget: 0, eco: false, colours };
+        // SAFETY: only makes formats and looks at them.
+        let format = || unsafe { MFCreateMediaType() }.unwrap();
+        let clip = |range: MFNominalRange| {
+            let t = format();
+            // SAFETY: as above.
+            unsafe { t.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, range.0 as u32) }.unwrap();
+            Some(Colours::of(&t))
+        };
+        let (limited, full) = (clip(MFNominalRange_16_235), clip(MFNominalRange_0_255));
+        for (vendor, codec, tells) in [
+            (gpu::INTEL, Av1, false),
+            (gpu::INTEL, Hevc, true),
+            (gpu::INTEL, H264, true),
+            (gpu::NVIDIA, Av1, true),
+            (gpu::AMD, Av1, true),
+        ] {
+            for colours in [None, limited, full] {
+                let t = format();
+                // SAFETY: as above.
+                let range = unsafe {
+                    set_colours(&t, codec, false, &wanted(vendor, colours));
+                    t.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE)
+                };
+                assert_eq!(range.is_ok(), tells, "{vendor:x} {codec:?} {colours:?}");
+            }
+            // A clip with the other range would get wrong colours.
+            let keeps = [None, limited, full].map(|colours| wanted(vendor, colours).keeps_colours(codec));
+            assert_eq!(keeps, [true, true, tells]);
+        }
+        let t = format();
+        // SAFETY: as above.
+        let matrix = unsafe {
+            set_colours(&t, Av1, false, &wanted(gpu::INTEL, None));
+            t.GetUINT32(&MF_MT_YUV_MATRIX)
+        };
+        assert_eq!(matrix.ok(), Some(MFVideoTransferMatrix_BT709.0 as u32), "the rest is told");
     }
 
     #[test]

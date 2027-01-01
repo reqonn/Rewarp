@@ -230,16 +230,19 @@ pub(super) fn watch_hardware(core: &Core, stop: &Arc<AtomicBool>) {
     }
     wait_for_the_driver(core, stop);
     let looks = || LOOKS_AFTER_SECS.map(|secs| Instant::now() + Duration::from_secs(secs)).to_vec();
-    // At sign-in the chosen or the main card may still be starting.
-    let as_chosen = {
+    let mut to_come = {
         let c = hold(core);
         let wanted = match c.config.video.gpu.as_str() {
             "" => c.hardware.cards.first().map_or("", |main| main.name.as_str()),
             chosen => chosen,
         };
-        c.hardware.is_the_chosen(wanted)
+        match () {
+            // At sign-in the chosen or the main card may still be starting.
+            () if !c.hardware.is_the_chosen(wanted) => looks(),
+            () if c.hardware.needs_a_closer_look() => vec![Instant::now()],
+            () => Vec::new(),
+        }
     };
-    let mut to_come = if as_chosen { Vec::new() } else { looks() };
     let (mut not_measurable, mut stand_in) = (None, StandIn::default());
     while !stopped(stop) {
         let news = match &watch {
