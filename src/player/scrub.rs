@@ -509,7 +509,8 @@ mod tests {
         }
     }
 
-    /// Where pictures are missing, or nothing moved for a while.
+    /// Where pictures are missing, or nothing moved for a while. Also with motion
+    /// blur, for which it reads ahead.
     #[test]
     fn a_picture_stays_until_the_next_one_begins() {
         let dir = TestDir::new("scrub-gaps");
@@ -521,8 +522,10 @@ mod tests {
             return;
         }
         // On the way from the beginning, and by a jump over more than it reads.
-        for (wanted, right) in [(0.45, 9), (0.8, 9), (2.45, 69), (3.2, 69)] {
+        let moments = [(0.45, 9), (0.8, 9), (2.45, 69), (3.2, 69)];
+        for (light, (wanted, right)) in [Exposure::NONE, Exposure::of(0.5 / 30.0)].into_iter().flat_map(|light| moments.map(|m| (light, m))) {
             let s = Scrubber::open(&clip, 30, (64, 64), egui::Context::default());
+            s.set_shutter(light);
             let (asked, mut shown) = (Instant::now(), None);
             s.want(wanted);
             let is_right = |shown: Option<f32>| shown.is_some_and(|shown| (f64::from(shown) - at(right)).abs() < 0.003);
@@ -530,7 +533,7 @@ mod tests {
                 thread::sleep(Duration::from_millis(2));
                 shown = s.take().map(|f| f.0).or(shown);
             }
-            assert!(is_right(shown), "{shown:?} s at {wanted} s instead of picture {right}");
+            assert!(is_right(shown), "{shown:?} s at {wanted} s instead of picture {right}, {light:?}");
         }
     }
 

@@ -10,7 +10,7 @@ use egui::ColorImage;
 
 use super::super::blitter::{Begun, Blitter};
 use super::super::frame_pool::FrameBufferPool;
-use super::{Read, VideoReader, MOST_EMPTY};
+use super::{Next, Read, VideoReader, MOST_EMPTY};
 use crate::motion_blur::{reach, Exposure};
 
 /// Times are rounded: a picture this much earlier, in seconds, is meant too.
@@ -30,13 +30,19 @@ pub(super) struct Shutter {
     /// They have to be made in the quickest way.
     quick: bool,
     /// Pictures that were read ahead and not handed out yet.
-    ahead: VecDeque<f32>,
+    ahead: VecDeque<Ahead>,
     /// The one after them that the card works on already.
     begun: Option<(f32, Begun)>,
     /// One was handed out since the last jump.
     runs: bool,
     /// The graphics card cannot do it.
     broken: bool,
+}
+
+struct Ahead {
+    pts: f32,
+    /// See `VideoReader::end_of`.
+    until: f64,
 }
 
 impl Default for Shutter {
@@ -57,7 +63,7 @@ impl Shutter {
     /// A picture at or after `min_pts` was read already. It has to come first,
     /// also when the shutter was closed in between.
     pub(super) fn holds(&self, min_pts: f32) -> bool {
-        let last = self.ahead.back().copied().or(self.begun.as_ref().map(|b| b.0));
+        let last = self.ahead.back().map(|a| a.pts).or(self.begun.as_ref().map(|b| b.0));
         last.is_some_and(|pts| pts + CLOSE >= min_pts)
     }
 
@@ -116,35 +122,42 @@ impl VideoReader {
         Some(self.upright(stored, pool))
     }
 
-    /// Like `next_frame_at`.
-    pub(super) fn next_blurred_at(&mut self, min_pts: f32, pool: &FrameBufferPool, stop: &AtomicBool) -> Option<(f32, ColorImage)> {
-        let begun = self.shutter.begun.take().filter(|b| b.0 + 2.0 * CLOSE >= min_pts);
-        if let Some((pts, begun)) = begun.or_else(|| self.begin(min_pts, stop, false)) {
+    /// Like `next_frame_for`.
+    pub(super) fn next_blurred_for(&mut self, min_pts: f32, wanted: f32, pool: &FrameBufferPool, stop: &AtomicBool) -> Option<Next> {
+        let mut passed = false;
+        let before = self.shutter.begun.take();
+        let begun = before.filter(|b| {
+            passed = b.0 + 2.0 * CLOSE < min_pts;
+            !passed
+        });
+        if let Some((pts, begun)) = begun.or_else(|| self.begin(min_pts, wanted, stop, false, &mut passed)) {
             // After a jump the first picture is wanted as soon as possible.
             if let Some(step) = self.shutter.step.filter(|_| std::mem::replace(&mut self.shutter.runs, true)) {
-                self.shutter.begun = self.begin(pts + step, stop, true);
+                self.shutter.begun = self.begin(pts + step, f32::INFINITY, stop, true, &mut false);
             }
             if let Some(stored) = self.blitter.as_mut()?.finish(begun, pool) {
-                return Some((pts, self.upright(stored, pool)));
+                return Some(Next { pts, picture: self.upright(stored, pool), passed });
             }
             self.no_blur("the card does not hand the pictures out");
         }
         // They go on sharp.
-        if self.shutter.broken { self.next_frame_at(min_pts, pool, stop) } else { None }
+        if self.shutter.broken { self.next_frame_for(min_pts, wanted, pool, stop) } else { None }
     }
 
     /// Reads on until the card can begin with the first picture at or after
-    /// `min_pts`. `None`: there is none, or the card cannot do it. `busy`: one
-    /// that was begun is still to be fetched.
-    fn begin(&mut self, min_pts: f32, stop: &AtomicBool, busy: bool) -> Option<(f32, Begun)> {
+    /// `min_pts`, or with the one that is on the screen at `wanted`. `None`:
+    /// there is none, or the card cannot do it. `busy`: one that was begun is
+    /// still to be fetched. `passed`: others came before it.
+    fn begin(&mut self, min_pts: f32, wanted: f32, stop: &AtomicBool, busy: bool, passed: &mut bool) -> Option<(f32, Begun)> {
         let light = self.shutter.light;
         let reach = reach(light.open, 1.0 / f64::from(self.format.fps)) as f32;
+        let too_early = |pts: f32, until: f64| pts < min_pts && until <= f64::from(wanted);
         let (mut empty, mut over) = (0, false);
         while empty < MOST_EMPTY && !stop.load(Ordering::Acquire) {
-            while self.shutter.ahead.front().is_some_and(|pts| pts + CLOSE < min_pts) {
-                self.shutter.ahead.pop_front();
+            while self.shutter.ahead.pop_front_if(|a| too_early(a.pts + CLOSE, a.until)).is_some() {
+                *passed = true;
             }
-            if let Some(pts) = self.shutter.ahead.front().copied() {
+            if let Some(pts) = self.shutter.ahead.front().map(|a| a.pts) {
                 let blitter = self.blitter.as_mut()?;
                 if over || light.is_none() || !blitter.needs_more(f64::from(pts), light.open) {
                     self.shutter.ahead.pop_front();
@@ -158,8 +171,9 @@ impl VideoReader {
                 return None;
             }
             match self.read() {
-                Read::Frame(pts, _) if pts + reach < min_pts => {}
+                Read::Frame(pts, frame) if too_early(pts + reach, self.end_of(&frame)) => *passed = true,
                 Read::Frame(pts, frame) => {
+                    let until = self.end_of(&frame);
                     let (blit, waits) = (self.blit(), busy || !self.shutter.ahead.is_empty());
                     let blitter = self.blitter.as_mut()?;
                     if waits && !blitter.goes_on_with(&frame, &blit) {
@@ -174,7 +188,7 @@ impl VideoReader {
                         self.back = Some((pts, frame));
                         return None;
                     }
-                    self.shutter.ahead.push_back(pts);
+                    self.shutter.ahead.push_back(Ahead { pts, until });
                 }
                 Read::Nothing => empty += 1,
                 Read::End | Read::Failed => over = true,
