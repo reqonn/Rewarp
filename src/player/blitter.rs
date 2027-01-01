@@ -17,6 +17,7 @@ use super::frame_pool::FrameBufferPool;
 use super::pixels::from_bgra;
 use super::processor::{fits, make_target, processor_kinds, set_up, size_before_shrinking, Blit};
 use crate::enhance::{GpuEffect, Input};
+use crate::gpu::has_own_memory;
 use crate::motion_blur::{Care, MotionBlur};
 
 /// Decoders cycle through a few textures. Views of this many are kept.
@@ -54,6 +55,9 @@ struct Source {
     texture: ID3D11Texture2D,
     views: Vec<Option<ID3D11VideoProcessorInputView>>,
 }
+
+/// A blurred picture the card is working on, by its slot.
+pub(super) struct Begun(usize);
 
 /// A read-back texture. The event tells when its copy is complete, so waiting
 /// for it does not block the device for other clips as `Map` would.
@@ -269,12 +273,13 @@ impl Chain {
         Some(())
     }
 
-    /// Takes a picture in for `blurred`.
-    fn take_in(&mut self, card: &Card, from: &Decoded, secs: f64, open: f64) -> Result<(), String> {
+    /// Takes a picture in for `begin`. `playing`: they have to be there in time.
+    fn take_in(&mut self, card: &Card, from: &Decoded, secs: f64, open: f64, playing: bool) -> Result<(), String> {
         if self.blur.is_none() {
             // Takes a moment the first time, so not while the card is held.
             let format = if self.swap { DXGI_FORMAT_B8G8R8A8_UNORM } else { DXGI_FORMAT_R8G8B8A8_UNORM };
-            self.blur = Some(MotionBlur::new(&card.device, (self.blit.out_w, self.blit.out_h), format, Care::Quick)?);
+            let care = if playing && !has_own_memory(&card.device) { Care::Light } else { Care::Quick };
+            self.blur = Some(MotionBlur::new(&card.device, (self.blit.out_w, self.blit.out_h), format, care)?);
         }
         if self.blur.as_ref().is_some_and(|blur| !blur.wants(secs, open)) {
             return Ok(());
@@ -284,15 +289,13 @@ impl Chain {
         self.blur.as_mut().map_or(Ok(()), |blur| blur.take(&card.context, &picture, secs))
     }
 
-    fn blurred(&mut self, card: &Card, secs: f64, open: f64, pool: &FrameBufferPool) -> Option<ColorImage> {
+    fn begin(&mut self, card: &Card, secs: f64, open: f64) -> Option<Begun> {
         let now = self.next;
-        {
-            let _hold = card.hold();
-            let picture = self.blur.as_mut()?.picture(&card.context, secs, open).ok()?;
-            self.slots.get_mut(now)?.copy_from(card, picture);
-        }
+        let _hold = card.hold();
+        let picture = self.blur.as_mut()?.picture(&card.context, secs, open).ok()?;
+        self.slots.get_mut(now)?.copy_from(card, picture);
         (self.next, self.waiting) = (1 - now, None);
-        self.slots.get_mut(now)?.read(card, (self.blit.out_w, self.blit.out_h), self.swap, pool)
+        Some(Begun(now))
     }
 
     fn picture(
@@ -359,10 +362,22 @@ impl Blitter {
         image
     }
 
-    /// Takes the next `frame` of the clip in, so that `blurred` can hand it out.
-    pub(super) fn take_in(&mut self, frame: &IMFSample, blit: &Blit, secs: f64, open: f64) -> Result<(), String> {
+    /// Takes the next `frame` of the clip in, so that `begin` can blur it.
+    /// `playing`: many follow each other and have to be there in time.
+    pub(super) fn take_in(&mut self, frame: &IMFSample, blit: &Blit, secs: f64, open: f64, playing: bool) -> Result<(), String> {
         let (from, card) = (Decoded::from_sample(frame).ok_or("the picture is not on the card")?, self.card.clone());
-        self.chain_for(blit, &from).ok_or("the card does not convert the pictures")?.take_in(&card, &from, secs, open)
+        self.chain_for(blit, &from).ok_or("the card does not convert the pictures")?.take_in(&card, &from, secs, open, playing)
+    }
+
+    /// Whether `frame` is of the same kind as those before it. Another one makes
+    /// everything anew, and what was begun or taken in is gone.
+    pub(super) fn goes_on_with(&self, frame: &IMFSample, blit: &Blit) -> bool {
+        self.chain.as_ref().is_some_and(|c| Decoded::from_sample(frame).is_some_and(|from| c.suits(blit, &from.desc)))
+    }
+
+    /// The card has no memory of its own, which makes it many times slower.
+    pub(super) fn is_weak(&self) -> bool {
+        !has_own_memory(&self.card.device)
     }
 
     /// Whether the picture of `secs` has to wait until more were taken in.
@@ -370,10 +385,17 @@ impl Blitter {
         self.chain.as_ref().and_then(|c| c.blur.as_ref()).is_some_and(|blur| blur.needs_more(secs, open))
     }
 
-    /// The picture of `secs` as a camera sees it whose shutter is open for
-    /// `open` seconds.
-    pub(super) fn blurred(&mut self, secs: f64, open: f64, pool: &FrameBufferPool) -> Option<ColorImage> {
-        self.chain.as_mut()?.blurred(&self.card, secs, open, pool)
+    /// The card begins with the picture of `secs` as a camera sees it whose
+    /// shutter is open for `open` seconds. Two of them can be on their way.
+    pub(super) fn begin(&mut self, secs: f64, open: f64) -> Option<Begun> {
+        self.chain.as_mut()?.begin(&self.card, secs, open)
+    }
+
+    /// Waits for a picture that was begun.
+    pub(super) fn finish(&mut self, begun: Begun, pool: &FrameBufferPool) -> Option<ColorImage> {
+        let chain = self.chain.as_mut()?;
+        let size = (chain.blit.out_w, chain.blit.out_h);
+        chain.slots.get_mut(begun.0)?.read(&self.card, size, chain.swap, pool)
     }
 
     /// Direct3D frees released textures only once unbound and at the next flush.

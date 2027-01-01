@@ -190,13 +190,13 @@ fn work(s: &Shared) {
                 }
                 continue;
             };
+            (step, speed, pace) = (j.step.max(0.0005), f64::from(j.speed), Pace::default());
             r.set_target_dims(j.size.0, j.size.1);
             blurred = j.open > 0.0 && !s.slow.load(Ordering::Acquire);
-            r.set_shutter(if blurred { j.open } else { 0.0 });
+            r.play_with_shutter(if blurred { j.open } else { 0.0 }, step);
             r.seek(j.from as f32);
             // The frame on screen at `from` may have begun just before it.
             at = j.from - 0.004;
-            (step, speed, pace) = (j.step, f64::from(j.speed), Pace::default());
         }
         let Some((_, r)) = &mut open else { continue };
         let (began, before) = (Instant::now(), at);
@@ -211,7 +211,7 @@ fn work(s: &Shared) {
             continue;
         };
         let pts = f64::from(pts);
-        at = pts + step.max(0.0005);
+        at = pts + step;
         pace.add(made, (at - before) / speed);
         if let Some(asked) = g.asked.filter(|asked| asked - pts > LATE * speed) {
             // What is over by now is not worth making any more.

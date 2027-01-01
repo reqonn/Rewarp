@@ -54,7 +54,7 @@ Shared by all three binaries.
 | `audio::routing`, `mixed` | Which programs belong on which track; a track that records the game, a device, all but one program, or several programs. Nothing but the game may be on the game's track while there are separate ones. |
 | `remuxer`, `transcoder` | Writing clips to disk, lossless trims, compressing to a size limit. |
 | `enhance` | Programs for the graphics card: sharpening and HDR to ordinary colours. |
-| `motion_blur` + `motion_blur/` | Motion blur as a camera makes it, for clips that have none. `ways` finds out where everything goes from one picture to the next, also where too little can be seen to tell: there it goes the way of the camera (`Step::Camera`). `shaders/expose.hlsl` collects the light along the way. A picture depends on nothing but those right before and after it, so the preview, a paused picture and the finished file look the same. Nothing is mixed across a cut, and what stands still stays sharp. The editor says how long the shutter is open (`Project::shutter`). |
+| `motion_blur` + `motion_blur/` | Motion blur as a camera makes it, for clips that have none. `ways` finds out where everything goes from one picture to the next, also where too little can be seen to tell: there it goes the way of the camera (`Step::Camera`). `shaders/expose.hlsl` collects the light along the way; `shaders/even.hlsl` finds the places where nothing else has to be looked at, which is what makes it fast. A picture depends on nothing but those right before and after it, so the preview, a paused picture and the finished file look the same. Nothing is mixed across a cut, and what stands still stays sharp. The editor says how long the shutter is open (`Project::shutter`). |
 | `gpu` | Makes graphics devices; capture, playback and encoding have one each. |
 | `video_out` | Encodes D3D11 textures or BGRA pictures plus sound into an MP4: NVENC, then Media Foundation, then the CPU. Used by `transcoder`. |
 | `remuxer::mp4_mux`, `mkv` | Writing captured packets to a new MP4 or MKV; `remuxer/mod.rs` picks between them. |
@@ -65,7 +65,7 @@ Shared by all three binaries.
 | `remuxer::sound_group` | The mix and the separate tracks are one group of alternatives in the file, with only the mix switched on; without it iPhones play two of them at once. Mends clips from before 2.6, called by `upkeep`. |
 | `player` | Video playback for the clip viewer, editor and previews. Public API re-exported from `player/mod.rs`. |
 | `player::decoder`, `worker` | `VideoDecoder`, the UI's handle, and the playback thread behind it (clock, A/V sync, seeking; its sound in `worker/sound`). |
-| `player::video_reader`, `blitter` | Reads a clip's pictures, on the GPU or (`open_cpu`, for thumbnails) on the CPU; scaling on the GPU and zero-copy frames. `video_reader/blurred` reads a little ahead for motion blur. |
+| `player::video_reader`, `blitter` | Reads a clip's pictures, on the GPU or (`open_cpu`, for thumbnails) on the CPU; scaling on the GPU and zero-copy frames. `video_reader/blurred` reads a little ahead for motion blur; while it plays, the card begins with the next picture before the last one is fetched, and a card without memory of its own gets at most 1280x720. |
 | `player::card`, `processor` | The graphics device that all open clips share, and the part of it that scales pictures and converts colours. |
 | `player::audio_decode`, `audio_mix` | Decoding audio tracks to PCM; mixing them with ramped gains. |
 | `player::stills`, `filmstrip` | Thumbnails, posters and warm-up; the pictures of the trim strip. |
