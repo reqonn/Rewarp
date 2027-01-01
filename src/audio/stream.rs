@@ -105,6 +105,11 @@ impl SoundStream {
         })
     }
 
+    /// Everything on a device, and not a program.
+    pub(super) fn is_device(&self) -> bool {
+        self.program == 0
+    }
+
     /// What has come since the last call: 48 kHz, stereo, 16 bit. Also when it
     /// ended, in 100 ns. If nothing came that is now.
     pub fn read(&mut self, gain: f32) -> (&[u8], i64) {

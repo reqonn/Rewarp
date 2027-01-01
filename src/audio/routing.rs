@@ -185,9 +185,109 @@ impl Plan {
     }
 }
 
+/// The game and the apps on the list that play on another device than `device`,
+/// where everything is recorded: a headset can have one output for the game and
+/// one for the chat. They are recorded beside it. `so_far`: those that are.
+pub(super) fn elsewhere(
+    playing: &[SessionScan],
+    sound: &SoundSettings,
+    the_game: Option<u32>,
+    device: &str,
+    so_far: &[u32],
+    is_virtual: impl Fn(&str) -> bool,
+) -> Vec<u32> {
+    let company = Company { playing, the_game };
+    let apart = sound.recorded_apart();
+    let is_listed = |exe: &str| {
+        let mut with_the_rest = sound.apps().into_iter().zip(&apart).filter(|(app, apart)| app.is_used() && apart.is_none());
+        with_the_rest.any(|(app, _)| is_app(exe, &app.app))
+    };
+    let is_meant = |s: &&SessionScan| {
+        let is_game = the_game == Some(s.root_pid);
+        let is_on = if is_game { sound.records_game() } else { is_listed(&s.exe_name) && !company.is_part_of_the_game(s.root_pid) };
+        is_on && !sound.left_out.iter().any(|out| is_app(&s.exe_name, out))
+    };
+    let mut programs: Vec<u32> = playing.iter().filter(is_meant).map(|s| s.root_pid).collect();
+    programs.sort_unstable();
+    programs.dedup();
+    // A mixer plays what it gets on its own devices on a real one. It would be
+    // heard twice.
+    let comes_back = |other: &str| is_virtual(other) && !is_virtual(device);
+    programs.retain(|pid| {
+        let sounds = |here: bool| playing.iter().filter(move |s| s.root_pid == *pid && !s.device.is_empty() && (s.device == device) == here);
+        let is_heard = sounds(true).any(|s| s.active);
+        let plays_there = || sounds(false).any(|s| s.active && !comes_back(&s.device));
+        if !so_far.contains(pid) {
+            return !is_heard && plays_there();
+        }
+        // While it is quiet it stays, so that its next sound is not missed. A
+        // chat also stays when it makes a sound here; of a game all would be
+        // heard twice.
+        if is_heard { the_game != Some(*pid) && plays_there() } else { sounds(false).any(|s| !comes_back(&s.device)) }
+    });
+    company.each(programs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With a headset that has two outputs, the chat was missing.
+    #[test]
+    fn what_plays_on_another_device_is_recorded_beside_it() {
+        let at = |pid, exe: &str, device: &str, active| SessionScan { device: device.into(), active, ..SessionScan::of(pid, exe) };
+        let is_virtual = |device: &str| device.starts_with("mixer");
+        let mut sound = SoundSettings::default();
+        assert!(sound.has_app("Discord.exe") && sound.recorded_apart() == [None; APP_TRACKS]);
+        let found = |playing: &[SessionScan], sound: &SoundSettings, device: &str, so_far: &[u32]| {
+            elsewhere(playing, sound, Some(1), device, so_far, is_virtual)
+        };
+        let all = [at(1, "game.exe", "game", true), at(2, "Discord.exe", "chat", true), at(3, "brave.exe", "chat", true)];
+        assert_eq!(found(&all, &sound, "game", &[]), [2], "the browser is not on the list");
+        assert_eq!(found(&all, &sound, "chat", &[]), [1]);
+        assert_eq!(found(&all, &sound, "monitor", &[]), [1, 2]);
+        // Turned off, or on a track of its own already.
+        sound.left_out = vec!["discord".into()];
+        assert_eq!(found(&all, &sound, "monitor", &[]), [1]);
+        (sound.left_out, sound.game) = (Vec::new(), false);
+        assert_eq!(found(&all, &sound, "monitor", &[]), [2]);
+        (sound.game, sound.separate_tracks) = (true, true);
+        assert_eq!(found(&all, &sound, "monitor", &[]), [1]);
+        sound.separate_tracks = false;
+
+        // What a mixer takes comes back on a real device, but not on its own.
+        let mixed = [at(1, "game.exe", "mixer game", true), at(2, "Discord.exe", "mixer chat", true)];
+        assert!(found(&mixed, &sound, "headset", &[]).is_empty());
+        assert!(found(&mixed, &sound, "headset", &[1, 2]).is_empty());
+        assert_eq!(found(&mixed, &sound, "mixer game", &[]), [2]);
+        let real = [at(2, "Discord.exe", "headset", true)];
+        assert_eq!(found(&real, &sound, "mixer game", &[]), [2]);
+    }
+
+    #[test]
+    fn nothing_beside_the_device_is_heard_twice_or_lost_in_a_pause() {
+        let found = |sounds: [(&str, bool); 2], the_game, so_far: &[u32]| {
+            let at = |(device, active): (&str, bool)| SessionScan { device: device.into(), active, ..SessionScan::of(2, "Discord.exe") };
+            !elsewhere(&sounds.map(at), &SoundSettings::default(), the_game, "here", so_far, |_| false).is_empty()
+        };
+        // Here, there, whether it is the game, and whether it was recorded so far.
+        for (here, there, game, before, now) in [
+            (false, true, false, false, true),
+            (false, false, false, false, false),
+            (false, false, false, true, true),
+            (false, false, true, true, true),
+            (true, false, false, true, false),
+            (true, true, false, false, false),
+            (true, true, false, true, true),
+            (true, true, true, true, false),
+        ] {
+            let so_far = if before { &[2][..] } else { &[] };
+            let is = found([("here", here), ("there", there)], game.then_some(2), so_far);
+            assert_eq!(is, now, "here {here}, there {there}, game {game}, before {before}");
+        }
+        // It changed to this device while it was quiet.
+        assert!(!found([("here", false), ("here", false)], None, &[2]));
+    }
 
     #[test]
     fn apps_are_left_out_or_on_a_track_of_their_own() {

@@ -15,6 +15,7 @@ use super::pcm::{frames_in, place_in, FRAME_BYTES, JITTER};
 use super::sound::{can_be_heard, name_of};
 use super::video_nals::ParamSets;
 use super::{MuxedSample, MIX_TRACK_NAME};
+use crate::audio::limiter::Fitted;
 use crate::config::{AppNames, VideoCodec};
 use crate::mf::MediaFoundation;
 use crate::ring_buffer::{is_pause, same_setup, EncodedPacket, PacketData, PacketTrack, StreamFormat};
@@ -25,8 +26,6 @@ const PACKET: usize = 1024;
 const BLOCK: usize = 8 * PACKET;
 /// Sound is encoded this long after its picture, so that it has surely arrived.
 const DELAY: i64 = 2 * SOUND_RATE as i64;
-/// How much louder the mix may get again per block after a loud moment.
-const RECOVERY: f32 = 0.05;
 
 /// A silent packet of AAC in stereo. That of the encoder is 512 bytes long,
 /// which makes 86 MB in an hour.
@@ -120,40 +119,6 @@ struct Source {
     own: Option<Encoded>,
 }
 
-/// Turns the mix down before it would clip and slowly up again. One block
-/// behind, to see what comes.
-struct Limiter {
-    gain: f32,
-    waiting: Option<Vec<i32>>,
-}
-
-fn fitting(sum: &[i32]) -> f32 {
-    let peak = sum.iter().fold(0, |peak, v| v.abs().max(peak));
-    if peak > i32::from(i16::MAX) { f32::from(i16::MAX) / peak as f32 } else { 1.0 }
-}
-
-impl Limiter {
-    /// Gives back the block before this one.
-    fn next(&mut self, sum: Option<Vec<i32>>) -> Option<Vec<u8>> {
-        let coming = sum.as_deref().map_or(1.0, fitting);
-        let ready = std::mem::replace(&mut self.waiting, sum);
-        let Some(ready) = ready else {
-            self.gain = coming;
-            return None;
-        };
-        let to = (self.gain + RECOVERY).min(fitting(&ready)).min(coming);
-        let (from, count) = (self.gain, ready.len());
-        self.gain = to;
-        let plain = from >= 1.0 && to >= 1.0;
-        let samples = ready.into_iter().enumerate().flat_map(|(i, v)| {
-            let gain = from + (to - from) * (i as f32 / count as f32);
-            let v = if plain { v } else { (v as f32 * gain).round() as i32 };
-            (v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16).to_le_bytes()
-        });
-        Some(samples.collect())
-    }
-}
-
 pub(crate) struct LiveClip {
     format: StreamFormat,
     /// The names of the programs, when every sound gets a track of its own.
@@ -168,7 +133,7 @@ pub(crate) struct LiveClip {
     began_anew: bool,
     sources: Vec<Source>,
     mix: Option<Encoded>,
-    limiter: Limiter,
+    fitted: Fitted,
     /// Samples that are encoded.
     done: usize,
     /// Goes last: the encoders need it.
@@ -197,7 +162,7 @@ impl LiveClip {
             began_anew: true,
             sources: Vec::new(),
             mix: None,
-            limiter: Limiter { gain: 1.0, waiting: None },
+            fitted: Fitted::default(),
             done: 0,
             _session: MediaFoundation::start().ok()?,
         })
@@ -334,11 +299,9 @@ impl LiveClip {
             }
         }
         if let Some(mix) = &mut self.mix {
-            let ready = self.limiter.next(Some(sum));
-            mix.push(Owner::Mix, &ready.unwrap_or_default(), false, out)?;
+            mix.push(Owner::Mix, self.fitted.add(sum.into_iter().map(|v| v as f32)), false, out)?;
             if last {
-                let rest = self.limiter.next(None);
-                mix.push(Owner::Mix, &rest.unwrap_or_default(), true, out)?;
+                mix.push(Owner::Mix, self.fitted.finish(), true, out)?;
             }
         }
         self.done += count;
@@ -441,28 +404,4 @@ impl Finished {
 /// encoder puts start codes.
 pub(crate) fn has_lengths(codec: VideoCodec) -> bool {
     codec != VideoCodec::Av1
-}
-
-#[cfg(test)]
-mod unit {
-    use super::*;
-
-    #[test]
-    fn the_mix_never_clips_and_quiet_sound_stays_the_same() {
-        let mut limiter = Limiter { gain: 1.0, waiting: None };
-        let quiet = vec![12_345_i32, -9_876].repeat(BLOCK);
-        let loud = vec![60_000_i32, -60_000].repeat(BLOCK);
-        let mut out = Vec::new();
-        let blocks = [&quiet, &quiet, &loud, &quiet];
-        for block in blocks.into_iter().chain(std::iter::repeat_n(&quiet, 20)) {
-            out.extend(limiter.next(Some(block.clone())));
-        }
-        out.extend(limiter.next(None));
-        assert_eq!(out.len(), 24);
-        let peak = |pcm: &[u8]| pcm.as_chunks::<2>().0.iter().map(|b| i32::from(i16::from_le_bytes(*b)).abs()).max().unwrap();
-        assert_eq!(peak(&out[0]), 12_345);
-        assert!((30_000..=32_767).contains(&peak(&out[2])), "{}", peak(&out[2]));
-        assert!(peak(&out[4]) < 9_000, "still quieter right after it");
-        assert_eq!(out[23], out[0], "back to normal");
-    }
 }

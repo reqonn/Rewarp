@@ -5,6 +5,7 @@
 use super::edit_sound::NO_SOUND;
 use super::mp4_boxes::SOUND_RATE;
 use super::pcm::FRAME_BYTES;
+use crate::audio::limiter::Fitted;
 use crate::player::TrackSound;
 
 /// Samples handled at a time: five seconds.
@@ -74,26 +75,12 @@ impl<S: Source> RemadeSound<S> {
         self.pieces.iter().map(|(_, len)| len).sum()
     }
 
-    /// Calls `each` with 16-bit stereo sound, stretch by stretch. If it would clip
-    /// somewhere, all of it is quieter.
+    /// Calls `each` with 16-bit stereo sound, stretch by stretch. As loud as the
+    /// preview was: what would clip is turned down for that moment.
     pub fn stretches(&mut self, mut each: impl FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
-        let limit = f64::from(i16::MAX);
-        // One layer that is not made louder cannot clip.
-        let can_clip = self.layers.len() > 1 || self.layers.iter().any(|layer| layer.volume > 1.0);
-        let mut loudest = 0.0_f64;
-        if can_clip {
-            self.sums(|sums| {
-                loudest = sums.iter().fold(loudest, |most, sum| most.max(sum.abs()));
-                Ok(())
-            })?;
-        }
-        let scale = if loudest > limit { limit / loudest } else { 1.0 };
-        let mut sound = Vec::new();
-        self.sums(|sums| {
-            sound.clear();
-            sound.extend(sums.iter().flat_map(|sum| ((sum * scale).round() as i16).to_le_bytes()));
-            each(&sound)
-        })
+        let mut fitted = Fitted::default();
+        self.sums(|sums| each(fitted.add(sums.iter().map(|sum| *sum as f32))))?;
+        each(fitted.finish())
     }
 
     fn sums(&mut self, mut each: impl FnMut(&[f64]) -> Result<(), String>) -> Result<(), String> {
@@ -163,9 +150,12 @@ mod tests {
         let layers = |a, b| vec![Layer::new(Steady(a, LONG), 1.0, &[]), Layer::new(Steady(b, 48_000), 2.0, &[])];
         let quiet = made(layers(100, 50), &[(0.0, 12.0)]);
         assert_eq!((quiet[0], quiet[2 * 48_000], quiet.len()), (200, 100, 12 * 96_000));
-        // Too loud in the first second only, but the volume does not jump.
+        // Too loud in the first second: only that is turned down, and the volume
+        // does not jump.
         let loud = made(layers(20_000, 20_000), &[(0.0, 2.0)]);
-        assert_eq!((loud[0], loud[2 * 48_000]), (32_767, 10_922));
+        assert_eq!((loud[0], loud[48_000], loud[3 * 48_000]), (32_767, 32_767, 20_000));
+        assert!((10_900..11_000).contains(&loud[2 * 48_000]), "{}", loud[2 * 48_000]);
+        assert!(loud[2 * 48_000..].windows(3).all(|w| (w[2] - w[0]).abs() < 3));
         assert_eq!(made(vec![Layer::new(Steady(101, LONG), 0.5, &[])], &[(0.0, 0.1)])[0], 51);
     }
 

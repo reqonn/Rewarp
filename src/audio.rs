@@ -2,6 +2,7 @@
 //! on its own track, and copes with programs and devices that come and go.
 
 mod denoise;
+mod device_watch;
 mod devices;
 pub mod gate;
 pub(crate) mod limiter;
@@ -22,7 +23,7 @@ mod sounds;
 mod stream;
 mod track;
 
-pub use devices::{enumerate_input_devices, enumerate_output_devices, full_name, DEFAULT_INPUT, DEFAULT_OUTPUT};
+pub use devices::{enumerate_input_devices, enumerate_output_devices, full_name, is_default_output, DEFAULT_INPUT, DEFAULT_OUTPUT};
 pub use sounds::{play, preview_sound, set_sounds, Chime};
 pub(crate) use stream::f32_48k;
 pub use stream::SoundStream;
@@ -32,16 +33,19 @@ use std::time::{Duration, Instant};
 use crate::config::{AppConfig, APP_TRACKS};
 use crate::audio::mic_fx::MicFx;
 use crate::ring_buffer::{EncodedPacket, PacketTrack};
+use device_watch::DeviceWatch;
 use devices::Way;
 use gate::{Gate, Talks};
 use mixed::Mixed;
-use routing::{volume_of, Plan, Route};
+use routing::{elsewhere, volume_of, Plan, Route};
 use sessions::{Fix, SessionScan, SilenceWatch};
 use track::{Clock, Track};
 
 const SCAN_EVERY: Duration = Duration::from_millis(2500);
 const SCAN_PROGRAMS_EVERY: Duration = Duration::from_millis(1500);
 const DEVICE_AGAIN: Duration = Duration::from_secs(2);
+/// Windows tells about the same device several times in a row.
+const DEVICES_SETTLE: Duration = Duration::from_millis(100);
 /// A failed try can take seconds, so programs wait longer.
 const PROGRAM_AGAIN: Duration = Duration::from_secs(30);
 /// A shorter time without sound says nothing.
@@ -61,6 +65,7 @@ pub struct AudioCaptureManager {
 
     settings: Option<Settings>,
     playing: Option<Game>,
+    devices: Option<DeviceWatch>,
     last_scan: Option<Instant>,
     scan_now: bool,
     one_by_one: bool,
@@ -79,7 +84,7 @@ pub struct AudioCaptureManager {
 struct Game {
     /// The process with its window.
     pid: u32,
-    /// The one to record.
+    /// The one to record. It can end while the game goes on.
     program: u32,
 }
 
@@ -91,6 +96,7 @@ impl AudioCaptureManager {
             apps: Vec::new(),
             settings: None,
             playing: None,
+            devices: None,
             last_scan: None,
             scan_now: false,
             one_by_one: false,
@@ -113,6 +119,7 @@ impl AudioCaptureManager {
             return;
         }
         self.last_scan = None;
+        self.devices = None;
         self.one_by_one = false;
         self.game.clear();
         self.other.clear();
@@ -125,10 +132,7 @@ impl AudioCaptureManager {
         if self.playing.as_ref().map(|game| game.pid) == pid {
             return;
         }
-        self.playing = pid.map(|pid| Game {
-            pid,
-            program: sessions::program_of_game(pid),
-        });
+        self.playing = pid.map(Game::of);
         self.silence.start_over();
         self.scan_now = true;
     }
@@ -143,13 +147,18 @@ impl AudioCaptureManager {
         } else {
             SCAN_EVERY
         };
-        if !(lost || changed || self.scan_now || is_over(self.last_scan, every)) {
+        // Another headset is recorded from its first moment on.
+        let moved = is_over(self.last_scan, DEVICES_SETTLE) && self.devices.as_ref().is_some_and(DeviceWatch::has_news);
+        if !(lost || changed || moved || self.scan_now || is_over(self.last_scan, every)) {
             return false;
         }
         self.scan_now = false;
+        if self.devices.is_none() {
+            self.devices = DeviceWatch::start();
+        }
 
         // What is turned off must not be heard before it was found.
-        let scans = sessions::scan_sessions(&cfg.sound.left_out, self.playing.as_ref());
+        let scans = sessions::scan_sessions(&cfg.sound.left_out, self.playing.as_mut());
         self.apps = sessions::app_names(&scans);
         let plan = Plan::new(&scans, cfg, self.the_game());
         self.one_by_one = plan.is_one_by_one();
@@ -218,6 +227,7 @@ impl AudioCaptureManager {
     /// does not work, all of it is recorded on one track.
     fn update_mixed(&mut self, cfg: &AppConfig, scans: &[SessionScan], game: Route, other: Option<Route>) {
         let fix = self.check_silence(cfg, scans);
+        let the_game = self.the_game();
         self.fell_back |= fix == Fix::WholeSystem;
         let reopen = fix != Fix::None;
         let without_game = game.is_nothing() && other.is_some();
@@ -242,6 +252,15 @@ impl AudioCaptureManager {
             self.fell_back = true;
         }
         beside.record(&rest, cfg, scans, false, false);
+        if let Some(device) = track.whole_device() {
+            // A device that was chosen is all there is to record. And a game
+            // that can't be recorded by itself can't be on another one either.
+            let chosen = !is_default_output(&cfg.sound.output);
+            let game = the_game.filter(|_| !self.silence.whole_system());
+            let programs = || elsewhere(scans, &cfg.sound, game, device, &track.programs(), devices::is_virtual);
+            let programs = if chosen { Vec::new() } else { programs() };
+            track.record_beside(&programs);
+        }
     }
 
     /// Compares what was heard since the last scan with what should be there.
@@ -263,15 +282,20 @@ impl AudioCaptureManager {
         if now.duration_since(since) < LISTEN_AT_LEAST {
             return Fix::None;
         }
-        // On a track with others the game is looked at alone: they would cover for it.
+        // On a track with others the game is looked at alone: they would cover
+        // for it. So would those beside a device for that.
+        let per_program = *route != Route::Everything;
         let is_game = |stream: &SoundStream| stream.only && game == Some(stream.program);
-        let by_itself = game.filter(|_| mixed.track.streams.iter().any(is_game));
-        let heard = mixed.track.streams.iter().any(|stream| stream.heard && (by_itself.is_none() || is_game(stream)));
+        let by_itself = game.filter(|_| per_program && mixed.track.streams.iter().any(is_game));
+        let counts = |stream: &SoundStream| match by_itself {
+            Some(_) => is_game(stream),
+            None => per_program || stream.is_device(),
+        };
+        let heard = mixed.track.streams.iter().any(|stream| stream.heard && counts(stream));
         let expected = match by_itself {
             Some(game) => sessions::peak_of(scans, game),
             None => sessions::expected_peak(scans, route, mixed.device()),
         };
-        let per_program = *route != Route::Everything;
         let fix = self.silence.check(expected, heard, per_program, self.playing.is_some());
         mixed.track.forget_heard();
         mixed.listening_since = Some(now);
@@ -330,8 +354,8 @@ fn not_twice(everything_on: Option<&str>, scans: &[SessionScan], programs: &[u32
 }
 
 /// Makes the track record exactly these programs, without touching streams that
-/// still fit. `urgent` programs are tried again even if they failed just now.
-/// Returns those that failed in this call.
+/// still fit, nor that of a device. `urgent` programs are tried again even if
+/// they failed just now. Returns those that failed in this call.
 fn record_programs(
     track: &mut Track,
     programs: &[u32],
@@ -341,7 +365,7 @@ fn record_programs(
     let before = track.streams.len();
     track
         .streams
-        .retain(|stream| !stream.lost && programs.contains(&stream.program));
+        .retain(|stream| !stream.lost && (stream.is_device() || programs.contains(&stream.program)));
     if track.streams.is_empty() && before > 0 {
         track.clear();
     }

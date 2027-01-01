@@ -64,6 +64,14 @@ impl SoundSettings {
         self.apps().map(|app| (app.is_used() && (all_apart || app.volume != self.rest_volume)).then_some(app.app.as_str()))
     }
 
+    /// How many sounds are recorded at the same time, each by itself. The
+    /// microphone always counts, as a key switches it on.
+    pub fn recorded_at_once(&self) -> usize {
+        let apps = self.recorded_apart().iter().flatten().count();
+        let rest = self.separate_tracks && self.records_rest();
+        2 + apps + usize::from(rest)
+    }
+
     pub fn has_app(&self, exe: &str) -> bool {
         self.apps().iter().any(|app| app.is_used() && same_app(&app.app, exe))
     }

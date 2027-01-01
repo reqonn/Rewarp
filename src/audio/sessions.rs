@@ -63,10 +63,19 @@ fn whole(pid: u32, root: u32, parent_of: impl Fn(u32) -> Option<u32>) -> u32 {
     if parent_of(pid) == Some(root) { root } else { pid }
 }
 
-/// The program to record for the game with this process.
-pub(super) fn program_of_game(pid: u32) -> u32 {
-    let running = Running::now();
-    running.root_of(pid).map_or(pid, |(_, root)| whole(pid, root, |pid| running.parent_of(pid)))
+impl Game {
+    /// The one with this process.
+    pub(super) fn of(pid: u32) -> Self {
+        let mut game = Self { pid, program: pid };
+        game.find_program(&Running::now());
+        game
+    }
+
+    fn find_program(&mut self, running: &Running) {
+        if let Some((_, root)) = running.root_of(self.pid) {
+            self.program = whole(self.pid, root, |pid| running.parent_of(pid));
+        }
+    }
 }
 
 /// The program to record for each, and which others are on that recording.
@@ -93,8 +102,8 @@ fn what_to_record(voices: &[Voice], the_game: Option<u32>, parent_of: impl Fn(u3
 
 /// Every program with sound, on every output device: a game may play on
 /// another one than the default. The game and those in `also` are in it as soon
-/// as they run.
-pub(super) fn scan_sessions(also: &[String], the_game: Option<&Game>) -> Vec<SessionScan> {
+/// as they run. Also finds out again which program is the one of the game.
+pub(super) fn scan_sessions(also: &[String], the_game: Option<&mut Game>) -> Vec<SessionScan> {
     let raw = with_enumerator(|e| unsafe {
         let devices = e.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE).ok()?;
         let mut raw: Vec<(u32, bool, f32, String)> = Vec::new();
@@ -110,6 +119,10 @@ pub(super) fn scan_sessions(also: &[String], the_game: Option<&Game>) -> Vec<Ses
         return Vec::new();
     }
     let running = Running::now();
+    let the_game = the_game.map(|game| {
+        game.find_program(&running);
+        &*game
+    });
     let mut pids: Vec<u32> = raw.iter().map(|r| r.0).chain(the_game.map(|game| game.pid)).collect();
     pids.sort_unstable();
     pids.dedup();
@@ -207,6 +220,8 @@ pub(super) enum Fix {
 pub(super) struct SilenceWatch {
     silent_checks: u32,
     reopened: u32,
+    /// How often single programs were given up, and until when.
+    gave_up: u32,
     whole_system_until: Option<Instant>,
 }
 
@@ -216,7 +231,9 @@ impl SilenceWatch {
     /// Checks in a row, 1.5 to 2.5 s apart.
     const PATIENCE: u32 = 3;
     const MAX_REOPENS: u32 = 3;
-    const WHOLE_SYSTEM_FOR: Duration = Duration::from_secs(15 * 60);
+    /// Then single programs are tried again. Of a game that can't be recorded
+    /// by itself some seconds are missing each time, so the next try is late.
+    const WHOLE_SYSTEM_FOR: [Duration; 2] = [Duration::from_secs(15 * 60), Duration::from_secs(3 * 3_600)];
 
     /// Another game: what did not work so far says nothing about it.
     pub(super) fn start_over(&mut self) {
@@ -224,12 +241,18 @@ impl SilenceWatch {
     }
 
     pub(super) fn whole_system(&self) -> bool {
-        self.whole_system_until.is_some_and(|t| Instant::now() < t)
+        self.is_whole_system_at(Instant::now())
+    }
+
+    fn is_whole_system_at(&self, time: Instant) -> bool {
+        self.whole_system_until.is_some_and(|t| time < t)
     }
 
     pub(super) fn use_whole_system(&mut self) {
         self.silent_checks = 0;
-        self.whole_system_until = Some(Instant::now() + Self::WHOLE_SYSTEM_FOR);
+        let time = Self::WHOLE_SYSTEM_FOR[usize::from(self.gave_up > 0)];
+        self.gave_up += 1;
+        self.whole_system_until = Some(Instant::now() + time);
     }
 
     /// `heard`: the track had sound since the last check.
@@ -276,6 +299,21 @@ mod tests {
         // The browser was on the track of the next game as well.
         w.start_over();
         assert!(!w.whole_system());
+    }
+
+    /// Every 15 minutes some seconds of the game were missing.
+    #[test]
+    fn a_game_that_stays_silent_is_not_tried_over_and_over() {
+        let mut w = SilenceWatch::default();
+        let mut until = |minutes: u64| {
+            w.use_whole_system();
+            let time = |minutes| Instant::now() + Duration::from_secs(minutes * 60);
+            w.is_whole_system_at(time(minutes - 1)) && !w.is_whole_system_at(time(minutes + 1))
+        };
+        assert!(until(15) && until(180) && until(180));
+        w.start_over();
+        w.use_whole_system();
+        assert!(!w.is_whole_system_at(Instant::now() + Duration::from_secs(16 * 60)), "another game");
     }
 
     #[test]
@@ -397,9 +435,13 @@ mod tests {
         };
         assert!(!is_there(&[]));
         assert!(is_there(&[me.clone()]));
-        let pid = std::process::id();
-        let game = Game { pid, program: program_of_game(pid) };
-        assert!(scan_sessions(&[me], Some(&game)).iter().any(|scan| scan.root_pid == game.program));
+        let mut game = Game::of(std::process::id());
+        let program = game.program;
+        // The one of the same name that had started it is gone.
+        game.program = 0;
+        let scans = scan_sessions(&[me], Some(&mut game));
+        assert_eq!(game.program, program);
+        assert!(scans.iter().any(|scan| scan.root_pid == program));
     }
 
     #[test]

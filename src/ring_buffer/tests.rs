@@ -672,8 +672,11 @@ fn silence_is_in_memory_once() {
         (PacketData::Memory(a), PacketData::Memory(b)) => Arc::ptr_eq(a, b),
         _ => false,
     };
-    let quiet = PacketData::sound(vec![0; 1920]);
-    assert!(same(&quiet, &PacketData::sound(vec![0; 1920])));
+    // It is fetched every 20 ms, so that is how long most packets are.
+    for bytes in [1920, 3840, 7680] {
+        assert!(same(&PacketData::sound(vec![0; bytes]), &PacketData::sound(vec![0; bytes])), "{bytes}");
+        assert_eq!(PacketData::sound(vec![0; bytes]).len(), bytes);
+    }
     let mut loud = vec![0; 1920];
     loud[1919] = 1;
     assert_eq!(*PacketData::sound(loud.clone()).read().unwrap(), loud);

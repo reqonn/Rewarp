@@ -53,6 +53,36 @@ pub(crate) fn to_i16(v: f32) -> i16 {
     (v + 0.5_f32.copysign(v)) as i16
 }
 
+/// Makes sound of 16 bits from sums that come piece by piece. What is not too
+/// loud stays as it is.
+#[derive(Default)]
+pub(crate) struct Fitted {
+    limiter: Limiter,
+    /// The last 10 ms, until it is known what follows them.
+    waiting: Vec<f32>,
+    pcm: Vec<u8>,
+}
+
+impl Fitted {
+    /// All that is ready once these are there as well. Stereo.
+    pub(crate) fn add(&mut self, sums: impl IntoIterator<Item = f32>) -> &[u8] {
+        self.waiting.extend(sums);
+        self.take((self.waiting.len() / 2).saturating_sub(AHEAD))
+    }
+
+    /// The rest.
+    pub(crate) fn finish(&mut self) -> &[u8] {
+        self.take(self.waiting.len() / 2)
+    }
+
+    fn take(&mut self, frames: usize) -> &[u8] {
+        self.limiter.run(&mut self.waiting, frames);
+        self.pcm.clear();
+        self.pcm.extend(self.waiting.drain(..frames * 2).flat_map(|v| to_i16(v).to_le_bytes()));
+        &self.pcm
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,6 +164,27 @@ mod tests {
         limiter.run(&mut sound, 100);
         let gains: Vec<f32> = sound.iter().step_by(2).map(|v| v / 65_536.0).collect();
         assert!(gains[0] > 0.97 && gains[30..].iter().all(|g| (g - 0.5).abs() < 0.001), "{gains:?}");
+    }
+
+    /// The whole clip was quieter because of one loud moment.
+    #[test]
+    fn only_what_is_too_loud_is_turned_down() {
+        let quiet = [12_345.0, -9_876.0].repeat(24_000);
+        let loud = [60_000.0, -60_000.0].repeat(4_800);
+        let sums = [&quiet[..], &loud, &quiet].concat();
+        let as_it_is: Vec<u8> = quiet.iter().flat_map(|v| to_i16(*v).to_le_bytes()).collect();
+        for piece in [500, 16_384, 96_000, sums.len()] {
+            let (mut fitted, mut pcm) = (Fitted::default(), Vec::new());
+            for part in sums.chunks(piece) {
+                pcm.extend_from_slice(fitted.add(part.iter().copied()));
+            }
+            pcm.extend_from_slice(fitted.finish());
+            assert_eq!(pcm.len(), sums.len() * 2, "in pieces of {piece}");
+            assert!(pcm.starts_with(&as_it_is[..23_500 * 4]) && pcm.ends_with(&as_it_is[12_000 * 4..]));
+            let burst = pcm[24_000 * 4..28_800 * 4].as_chunks::<2>().0.iter().map(|v| i16::from_le_bytes(*v).unsigned_abs());
+            assert!(burst.clone().min() >= Some(32_700) && burst.max() <= Some(32_768));
+            assert!(fitted.finish().is_empty());
+        }
     }
 
     #[test]
