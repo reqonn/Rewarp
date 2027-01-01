@@ -3,7 +3,7 @@
 use super::*;
 
 fn media(path: &str, secs: f64) -> Media {
-    Media { path: path.to_owned(), name: path.to_owned(), secs, width: 1920, height: 1080, fps: 60, still: false, clip: None }
+    Media { secs, fps: 60, still: false, ..Media::picture(path.to_owned(), path.to_owned(), 1920, 1080) }
 }
 
 /// Two videos, 10 and 6 seconds long.
@@ -54,6 +54,30 @@ fn several_get_their_own_volumes_back() {
     assert_eq!(volumes(&p), (0.0, 0.0, 0.0), "one of them could be heard");
     p.mute_all(&ids);
     assert_eq!(volumes(&p), (0.4, 1.0, 0.5));
+}
+
+#[test]
+fn muted_sound_that_comes_off_remembers_its_volume() {
+    let names = ["Game", "Voice", "Mic"].map(str::to_owned);
+    let mut p = project();
+    let id = p.parts[0].id;
+    let part = p.any_mut(id).unwrap();
+    part.volume = 0.5;
+    part.set_sound(1, Some(0.4));
+    part.mute_sound(1, true);
+    part.mute_sound(2, true);
+    let volumes = |p: &Project| p.music.iter().map(|m| (m.volume * 100.0).round() as u32).collect::<Vec<_>>();
+    let all_on = |p: &mut Project| {
+        p.music.iter_mut().for_each(|m| m.mute(false));
+        volumes(p)
+    };
+    let mut off = p.clone();
+    off.detach_sound(id, &names, None).unwrap();
+    assert_eq!((volumes(&off), all_on(&mut off)), (vec![50, 0, 0], vec![50, 20, 50]));
+    // The whole clip was silent as well.
+    p.any_mut(id).unwrap().mute(true);
+    p.detach_sound(id, &names, None).unwrap();
+    assert_eq!((volumes(&p), all_on(&mut p)), (vec![0, 0, 0], vec![50, 20, 50]));
 }
 
 #[test]
