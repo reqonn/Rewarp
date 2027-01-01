@@ -11,16 +11,20 @@ float lowest(float left, float middle, float right) {
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
-    if (any(int2(id.xy) >= size_of(Exact))) return;
-    int2 size = size_of(Now), corner = int2(id.xy) * BLOCK - 2;
+    if (any(int2(id.xy) >= Target)) return;
+    int2 size = Source, corner = int2(id.xy) * BLOCK - 2;
     float4 found = Found.Load(int3(id.xy, 0));
-    Patch patch;
-    take(corner, size, patch);
-    int2 by = corner + int2(found.xy);
-    float middle = differs(patch, by, size);
-    float2 part;
-    part.x = lowest(differs(patch, by - int2(1, 0), size), middle, differs(patch, by + int2(1, 0), size));
-    part.y = lowest(differs(patch, by - int2(0, 1), size), middle, differs(patch, by + int2(0, 1), size));
+    Patch patch = patch_at(corner, size);
+    // Here, then left, right, above and below.
+    float middle = 0.0;
+    float4 next = 0.0;
+    [loop] for (int i = 0; i < 5; i++) {
+        float4 is = float4(i == 1, i == 2, i == 3, i == 4);
+        float cost = differs(patch, corner + int2(found.xy) + int2(is.y - is.x, is.w - is.z), size);
+        if (i == 0) middle = cost;
+        next += cost * is;
+    }
+    float2 part = float2(lowest(next.x, middle, next.y), lowest(next.z, middle, next.w));
     // What stands still stays exactly where it is.
     bool still = all(found.xy == 0.0) && middle < 0.006;
     Exact[id.xy] = float4(found.xy + (still ? 0.0 : part), middle, 0.0);

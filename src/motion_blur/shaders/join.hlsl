@@ -27,7 +27,7 @@ float settle(inout float4 way, inout float sure, float4 other, float other_sure,
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
-    int2 size = size_of(Ways), p = int2(id.xy);
+    int2 size = Target, p = int2(id.xy);
     if (any(p >= size)) return;
     float4 after = 0.0, before = 0.0;
     // How sure the ways are, and whether the pictures belong together at all.

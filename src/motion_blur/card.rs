@@ -12,7 +12,7 @@ use crate::enhance::program;
 use crate::gpu::texture_desc;
 
 /// Edge length of a thread group in the programs.
-const GROUP: u32 = 8;
+pub(super) const GROUP: u32 = 8;
 /// As many programs are made at the same time.
 const HANDS: usize = 4;
 
@@ -32,6 +32,14 @@ pub(super) struct Told {
     pub after: i32,
     pub pace: f32,
     pub wide: f32,
+}
+
+/// The same with the sizes, as the programs see it.
+#[repr(C)]
+struct Everything {
+    told: Told,
+    source: [i32; 2],
+    target: [i32; 2],
 }
 
 /// A picture, or any other table of values, on the card.
@@ -89,12 +97,16 @@ pub(super) enum Step {
     Judge,
     Join,
     Calm,
+    Alike,
     Fastest,
     Around,
     Place,
     Settle,
+    Even,
     ExposeFirst,
     Expose,
+    /// Makes the picture right away, where there is only one exposure.
+    ExposeAlone,
     Add,
     Develop,
 }
@@ -106,7 +118,7 @@ const BEND: &str = include_str!("shaders/bend.hlsl");
 const EXPOSE: &str = include_str!("shaders/expose.hlsl");
 
 /// What comes in front of each, and the program itself.
-const CODE: [(&[&str], &str); 21] = [
+const CODE: [(&[&str], &str); 24] = [
     (&[], include_str!("shaders/prepare.hlsl")),
     (&[], include_str!("shaders/halve.hlsl")),
     (&[], include_str!("shaders/sweep.hlsl")),
@@ -120,12 +132,15 @@ const CODE: [(&[&str], &str); 21] = [
     (&[TRUST], include_str!("shaders/judge.hlsl")),
     (&[TRUST], include_str!("shaders/join.hlsl")),
     (&[], include_str!("shaders/calm.hlsl")),
+    (&[], include_str!("shaders/alike.hlsl")),
     (&[], include_str!("shaders/fastest.hlsl")),
     (&[], include_str!("shaders/around.hlsl")),
     (&[], include_str!("shaders/place.hlsl")),
     (&[], include_str!("shaders/settle.hlsl")),
+    (&[], include_str!("shaders/even.hlsl")),
     (&["#define FIRST\n"], EXPOSE),
     (&[], EXPOSE),
+    (&["#define ALONE\n"], EXPOSE),
     (&[], include_str!("shaders/add.hlsl")),
     (&[], include_str!("shaders/develop.hlsl")),
 ];
@@ -168,7 +183,7 @@ pub(super) struct Programs {
 
 impl Programs {
     pub fn new(device: &ID3D11Device) -> Result<Self, String> {
-        let size = std::mem::size_of::<Told>() as u32;
+        let size = std::mem::size_of::<Everything>() as u32;
         let buffer = D3D11_BUFFER_DESC { ByteWidth: size, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
         let sampler = D3D11_SAMPLER_DESC {
             Filter: D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT,
@@ -194,10 +209,19 @@ impl Programs {
         Ok(Self { all, told: told_buffer.ok_or("no buffer")?, between: between.ok_or("no sampler")? })
     }
 
+    /// Sets all values of a sheet to 0.
+    pub fn clear(&self, context: &ID3D11DeviceContext, sheet: &Sheet) {
+        // SAFETY: the view is valid, and so are four numbers.
+        unsafe { context.ClearUnorderedAccessViewFloat(&sheet.write, &[0.0; 4]) };
+    }
+
     /// Runs one of them for every value of the first sheet it writes.
     pub fn run(&self, context: &ID3D11DeviceContext, step: Step, told: &Told, read: &[Option<&Sheet>], write: &[&Sheet]) {
-        const MOST_READ: usize = 8;
+        const MOST_READ: usize = 9;
         let Some(size) = write.first().map(|w| w.size) else { return };
+        let source = read.first().copied().flatten().map_or((0, 0), |r| r.size);
+        let sides = |s: (u32, u32)| [s.0 as i32, s.1 as i32];
+        let told = Everything { told: *told, source: sides(source), target: sides(size) };
         let views: Vec<Option<ID3D11ShaderResourceView>> = read.iter().map(|s| s.map(|s| s.read.clone())).collect();
         let outputs: Vec<Option<ID3D11UnorderedAccessView>> = write.iter().map(|s| Some(s.write.clone())).collect();
         let groups = match step {
@@ -209,7 +233,7 @@ impl Programs {
         // SAFETY: everything belongs to one card and outlives the calls. What
         // was bound is let go of again, so nothing is read while it is written.
         unsafe {
-            context.UpdateSubresource(&self.told, 0, None, std::ptr::from_ref(told).cast(), 0, 0);
+            context.UpdateSubresource(&self.told, 0, None, std::ptr::from_ref(&told).cast(), 0, 0);
             context.CSSetShader(&self.all[step as usize], None);
             context.CSSetConstantBuffers(0, Some(&[Some(self.told.clone())]));
             context.CSSetSamplers(0, Some(&[Some(self.between.clone())]));

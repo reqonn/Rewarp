@@ -7,10 +7,9 @@ RWTexture2D<float4> Found : register(u0);
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
-    if (any(int2(id.xy) >= size_of(Found))) return;
-    int2 size = size_of(Now), rough = size_of(Rough), corner = int2(id.xy) * BLOCK - 2;
-    Patch patch;
-    take(corner, size, patch);
+    if (any(int2(id.xy) >= Target)) return;
+    int2 size = Source, rough = size_of(Rough), corner = int2(id.xy) * BLOCK - 2;
+    Patch patch = patch_at(corner, size);
     int2 own = int2(id.xy) / 2;
     float2 expected = at(Rough, own, rough).xy * 2.0;
 
@@ -19,7 +18,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     [loop] for (int i = 0; i < 9; i++)
         tried[count++] = int2(round(at(Rough, own + int2(i % 3, i / 3) - 1, rough).xy * 2.0));
     tried[count++] = int2(0, 0);
-    tried[count++] = int2(round(bent(Bend, (float2(id.xy) + 0.5) / size_of(Found)) * 2.0));
+    tried[count++] = int2(round(bent(Bend, (float2(id.xy) + 0.5) / Target) * 2.0));
 
     float3 best = float3(0.0, 0.0, 1e9);
     [loop] for (int k = 0; k < count; k++) {

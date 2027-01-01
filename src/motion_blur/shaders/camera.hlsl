@@ -50,7 +50,7 @@ void solve() {
 
 [numthreads(PLACES.y, 1, 1)]
 void main(uint row : SV_GroupIndex) {
-    int2 grid = size_of(Found), places = min(grid, PLACES);
+    int2 grid = Source, places = min(grid, PLACES);
     int i;
     if (row == 0) [loop] for (i = 0; i < 6; i++) bend[i] = Rough.Load(int3(i, 0, 0)).xy * float(Below);
     GroupMemoryBarrierWithGroupSync();
