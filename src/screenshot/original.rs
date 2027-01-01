@@ -38,7 +38,7 @@ pub fn follow(from: &Path, to: &Path) {
         return;
     }
     // One that is there already was of a picture that is gone.
-    let _ = fs::remove_file(&new);
+    let _ = move_to_recycle_bin(&new);
     if let Err(e) = make_folder(to).and_then(|()| move_new(&old, &new)) {
         crate::log::warn("screenshot", &format!("an original stayed behind: {e}"));
     }
