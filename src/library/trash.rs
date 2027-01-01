@@ -1,5 +1,6 @@
 //! The Trash, and making room when the clips get too large.
 
+use super::sync::is_another;
 use super::*;
 
 /// A clip that may be deleted to make room.
@@ -42,6 +43,9 @@ impl ClipLibrary {
         if is_away(root, Path::new(&clip.file)) {
             return Err(AWAY.to_owned());
         }
+        if self.was_replaced(&clip) {
+            return Ok(());
+        }
         if !remove_files(&clip) {
             return Err("Couldn't delete the file. Is it open in another app?".to_owned());
         }
@@ -63,7 +67,7 @@ impl ClipLibrary {
     pub fn purge_expired_deletes(&self, root: &Path, now_unix: i64, grace_secs: i64) -> Result<usize, String> {
         let mut purged = 0;
         for clip in self.clips("WHERE deleted_at_unix <= ?1", [now_unix - grace_secs])? {
-            if is_away(root, Path::new(&clip.file)) {
+            if is_away(root, Path::new(&clip.file)) || self.was_replaced(&clip) {
                 continue;
             }
             if remove_files(&clip) {
@@ -106,11 +110,18 @@ impl ClipLibrary {
             return Ok(!found.file.exists());
         };
         let file = Path::new(&clip.file);
-        if file != found.file || is_away(root, file) || !remove_files(&clip) {
+        let is_other = || file != found.file || is_away(root, file) || found.in_trash && self.was_replaced(&clip);
+        if is_other() || !remove_files(&clip) {
             return Ok(false);
         }
         let _ = self.forget(clip.id);
         Ok(true)
+    }
+
+    /// Another video lies where this deleted clip was. It is not deleted: the clip
+    /// is taken off the list, and the next look at the folder finds the video.
+    fn was_replaced(&self, clip: &ClipRecord) -> bool {
+        is_another(clip) && self.forget_lost(clip)
     }
 }
 
@@ -227,6 +238,31 @@ mod tests {
         assert_eq!(delete(ids[4]), Ok(false));
         assert!(library.get_by_id(ids[4]).unwrap().is_some());
         assert_eq!(library.look_for_room(&root, &[]).map(|(used, found)| (used, found.len())), Ok((0, 0)));
+    }
+
+    #[test]
+    fn another_video_at_the_place_of_a_deleted_clip_stays() {
+        let dir = TestDir::new("trash_replaced");
+        let root = dir.join("clips");
+        let names = ["forever.mp4", "expired.mp4", "room.mp4", "deleted.mp4", "kept.mp4"];
+        let (library, ids) = library_with(&root, &dir.join("clips.db"), &names);
+        for id in &ids[..4] {
+            library.soft_delete_clip(*id, 1).unwrap();
+        }
+        for name in &names[..3] {
+            fs::write(root.join(name), "another video").unwrap();
+        }
+        // What is not deleted is what the user sees there, whoever changed it.
+        fs::write(root.join("kept.mp4"), "edited by another app").unwrap();
+        let (_, found) = library.look_for_room(&root, &[]).unwrap();
+        let for_room = |id: i64| library.delete_for_room(&root, found.iter().find(|clip| clip.id == id).unwrap());
+        assert_eq!(for_room(ids[2]), Ok(false));
+        assert_eq!(for_room(ids[4]), Ok(true));
+        assert_eq!(library.delete_forever(ids[0], &root), Ok(()));
+        assert_eq!(library.purge_expired_deletes(&root, 1000, 10), Ok(1));
+        assert!(library.clips("", []).unwrap().is_empty());
+        let left = names.map(|name| root.join(name).exists());
+        assert_eq!(left, [true, true, true, false, false]);
     }
 
     #[test]

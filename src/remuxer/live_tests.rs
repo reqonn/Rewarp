@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use super::tests::{decoded_mix, frame_data, loudness, movie, packet, sample_data, save, tone, video, CODECS, SEC};
 use super::*;
 use crate::config::VideoCodec;
-use crate::recorder::{leftover_spools, put_aside_spools_without_details, read_spool_meta, read_spool_parts, spool_dir, RecordingSpooler, SpoolMark, SpoolMeta};
+use crate::recorder::{leftover_spools, put_aside_spools_without_details, read_spool_meta, read_spool_parts, remove_spool, spool_dir, RecordingSpooler, SpoolMark, SpoolMeta};
 use crate::ring_buffer::PacketTrack;
 use crate::test_dir::TestDir;
 
@@ -231,7 +231,9 @@ fn a_very_short_one_is_not_ready() {
     let details = details(VideoCodec::H264, true);
     let spooler = start(&dir, &details);
     push(&spooler, video(details.codec, 15, 30, 15));
-    assert_eq!(read_spool_meta(&spooler.finish()).unwrap().ready, None);
+    let spool = spooler.finish();
+    assert_eq!(read_spool_meta(&spool).unwrap().ready, None);
+    remove_spool(&spool);
     drop(start(&dir, &details));
 }
 

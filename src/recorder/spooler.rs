@@ -1,7 +1,7 @@
 //! The recorder's end of a spool: hands packets to the writer thread.
 
 use super::writer::{Item, SpoolWriter};
-use super::files::{create, is_live, write_spool_meta};
+use super::files::{create_new, is_live, remove_spool, write_spool_meta};
 use super::live_file::{LiveFile, NewLive};
 use super::{SpoolMark, SpoolMeta, LOG};
 use crate::log;
@@ -40,10 +40,13 @@ impl RecordingSpooler {
         if let Some(folder) = spool_path.parent() {
             fs::create_dir_all(folder).map_err(|e| format!("create_dir_all failed: {e}"))?;
         }
+        // First of all: whoever makes this one owns everything of that name. Another
+        // PC with the same clips folder may have had the same idea.
+        let file = create_new(&spool_path).map_err(|e| format!("create spool file failed: {e}"))?;
         // Without them the recording could not be saved after a crash.
-        write_spool_meta(&spool_path, meta).map_err(|e| format!("write details failed: {e}"))?;
-        let file = create(&spool_path).map_err(|e| format!("create spool file failed: {e}"))?;
-        Self::with_writer(spool_path, file, Some(meta.clone()))
+        let noted = write_spool_meta(&spool_path, meta).map_err(|e| format!("write details failed: {e}"));
+        let started = noted.and_then(|()| Self::with_writer(spool_path.clone(), file, Some(meta.clone())));
+        started.inspect_err(|_| remove_spool(&spool_path))
     }
 
     #[cfg(test)]

@@ -4,7 +4,7 @@
 //! MP4 cannot be finished, or after a crash, nothing is missing to save the
 //! recording from its packets.
 
-use super::files::{create, sound_path, sum_of};
+use super::files::{create_new, sound_path, sum_of};
 use super::writer::put_record;
 use super::{ReadyClip, SpoolMeta, HEADER_LEN, KIND_ENCODED, KIND_END, KIND_PICTURE, LOG, SECOND, SHORTEST};
 use crate::config::AppNames;
@@ -30,7 +30,7 @@ pub(super) struct NewLive {
 impl NewLive {
     pub fn new(path: &Path, meta: &SpoolMeta) -> io::Result<Self> {
         let separate = meta.separate_audio.then(|| meta.app_names.clone());
-        Ok(Self { format: meta.format(), separate, sound: create(&sound_path(path))? })
+        Ok(Self { format: meta.format(), separate, sound: create_new(&sound_path(path))? })
     }
 }
 

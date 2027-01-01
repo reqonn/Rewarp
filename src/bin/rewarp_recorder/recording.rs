@@ -302,10 +302,7 @@ fn make_spool(plan: &Plan) -> Result<RecordingSpooler, String> {
         ready: None,
         marks: Vec::new(),
     };
-    RecordingSpooler::start(path.clone(), &details).map_err(|e| {
-        remove_spool(&path);
-        failed_to_start(&e)
-    })
+    RecordingSpooler::start(path, &details).map_err(|e| failed_to_start(&e))
 }
 
 fn check_free_space(free: Option<u64>) -> Result<(), String> {

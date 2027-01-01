@@ -398,6 +398,28 @@ fn a_recording_without_details_is_kept_aside() {
     // a crash would lose.
     fs::create_dir(dir.join(".recording_3_1.json")).unwrap();
     assert!(RecordingSpooler::start(dir.join(".recording_3_1.spool"), &meta()).is_err());
+    assert!(!dir.join(".recording_3_1.spool").exists());
+}
+
+/// Two PCs with the same clips folder can have the same idea for a name.
+#[test]
+fn a_recording_does_not_touch_another_of_its_name() {
+    for ending in ["spool", LIVE] {
+        let dir = TestDir::new(&format!("same-name-{ending}"));
+        let spool = new_spool(&dir).with_extension(ending);
+        let first = RecordingSpooler::start(spool.clone(), &meta()).unwrap();
+        let files = || {
+            let list = fs::read_dir(spool_dir(&dir)).unwrap().map(|entry| entry.unwrap().path());
+            let mut all: Vec<_> = list.map(|file| (file.clone(), fs::read(file).unwrap())).collect();
+            all.sort();
+            all
+        };
+        first.finish();
+        let before = files();
+        let other = SpoolMeta { target: "Another game".into(), ..meta() };
+        assert!(RecordingSpooler::start(spool, &other).is_err(), "{ending}");
+        assert!(!before.is_empty() && files() == before, "{ending}");
+    }
 }
 
 #[test]
