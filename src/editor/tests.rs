@@ -543,7 +543,7 @@ fn editor_sizes() {
     for codec in [VideoCodec::H264, VideoCodec::Hevc] {
         for quality in [18, 20, 22, 24] {
             let o = super::render::Options { codec, quality, ..Default::default() };
-            let bytes = super::render::render(&p, &out, o, &AtomicU32::new(0), &AtomicBool::new(false)).unwrap();
+            let bytes = super::render::render(&p, &out, o, &AtomicU32::new(0), &AtomicBool::new(false)).unwrap().bytes;
             println!("{codec:?} {quality}: {:.1} MB", bytes as f64 / 1e6);
         }
     }
@@ -587,7 +587,7 @@ fn editor_renders() {
         }
         let out = std::env::temp_dir().join(format!("rewarp-edit-{name}.mp4"));
         let began = std::time::Instant::now();
-        let bytes = super::render::render(&p, &out, Default::default(), &AtomicU32::new(0), &AtomicBool::new(false)).unwrap();
+        let bytes = super::render::render(&p, &out, Default::default(), &AtomicU32::new(0), &AtomicBool::new(false)).unwrap().bytes;
         let took = began.elapsed().as_secs_f32();
         let made = super::media::video(&out, "out").unwrap();
         println!("{name}: {:.1} MB in {took:.1} s, {}x{} {:.2} s (planned {:.2})", bytes as f64 / 1e6, made.width, made.height, made.secs, p.total());
@@ -802,19 +802,43 @@ fn frames_of_a_clip() {
 }
 
 #[test]
+fn no_light_comes_from_what_was_cut_away() {
+    let mut p = project();
+    p.parts[0].blur = 1.0;
+    let within = |p: &Project, i: usize| {
+        let light = p.shutter(&p.parts[i], 60);
+        (light.from, light.to)
+    };
+    assert_eq!(within(&p, 0), (f64::MIN, f64::MAX), "each picture is exposed by itself");
+    p.parts[0].speed = 4.0;
+    let (start, end) = (p.parts[0].start, p.parts[0].end);
+    assert_eq!(within(&p, 0), (start, end));
+    // Split and not changed, it goes on as if it was one.
+    let (second, third) = (p.split(0.8).unwrap(), p.split(1.6).unwrap());
+    assert_eq!([0, 1, 2].map(|i| within(&p, i)), [(start, end); 3]);
+    // Where it goes on in another way it does not go on for the blur.
+    let middle = (p.any(second).unwrap().start, p.any(second).unwrap().end);
+    p.any_mut(third).unwrap().speed = 2.0;
+    assert_eq!([0, 1, 2].map(|i| within(&p, i)), [(start, middle.1), (start, middle.1), (middle.1, end)]);
+    p.any_mut(third).unwrap().speed = 4.0;
+    p.parts.remove(1);
+    assert_eq!([0, 1].map(|i| within(&p, i)), [(start, middle.0), (middle.1, end)]);
+}
+
+#[test]
 fn the_shutter_is_open_for_a_share_of_every_picture() {
     let mut p = project();
     let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
-    assert_eq!(p.shutter(&p.parts[0], 60), 0.0, "off at first");
+    assert!(p.shutter(&p.parts[0], 60).is_none(), "off at first");
     p.parts[0].blur = 0.5;
-    assert!(near(p.shutter(&p.parts[0], 60), 0.5 / 60.0));
+    assert!(near(p.shutter(&p.parts[0], 60).open, 0.5 / 60.0));
     // Sped up, more of the file goes by from one picture to the next.
     p.parts[0].speed = 4.0;
-    assert!(near(p.shutter(&p.parts[0], 60), 2.0 / 60.0));
+    assert!(near(p.shutter(&p.parts[0], 60).open, 2.0 / 60.0));
     // Slowed down it still reaches to the next picture there is.
     p.parts[0].speed = 0.25;
-    assert!(near(p.shutter(&p.parts[0], 60), 0.5 / 60.0));
-    assert!(near(p.shutter(&p.parts[0], 30), 0.5 / 60.0), "a fourth of two pictures is less than one");
+    assert!(near(p.shutter(&p.parts[0], 60).open, 0.5 / 60.0));
+    assert!(near(p.shutter(&p.parts[0], 30).open, 0.5 / 60.0), "a fourth of two pictures is less than one");
     // A change of it is heard of by the preview.
     let mut other = p.clone();
     other.parts[0].blur = 0.25;

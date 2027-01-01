@@ -11,7 +11,7 @@ use egui::ColorImage;
 use super::super::blitter::{Begun, Blitter};
 use super::super::frame_pool::FrameBufferPool;
 use super::{Read, VideoReader, MOST_EMPTY};
-use crate::motion_blur::reach;
+use crate::motion_blur::{reach, Exposure};
 
 /// Times are rounded: a picture this much earlier, in seconds, is meant too.
 const CLOSE: f32 = 0.0005;
@@ -22,10 +22,9 @@ const MOST: [f64; 3] = [f64::MAX, 1280.0 * 720.0, 960.0 * 540.0];
 /// One step further than the last of them: no motion blur.
 pub(in crate::player) const NO_BLUR: u8 = MOST.len() as u8;
 
-#[derive(Default)]
 pub(super) struct Shutter {
-    /// How long it is open for every picture, in seconds of the clip. 0 is off.
-    open: f64,
+    /// What it lets in for every picture.
+    light: Exposure,
     /// Seconds of the clip from one picture to the next while they are played.
     step: Option<f32>,
     /// They have to be made in the quickest way.
@@ -40,9 +39,15 @@ pub(super) struct Shutter {
     broken: bool,
 }
 
+impl Default for Shutter {
+    fn default() -> Self {
+        Self { light: Exposure::NONE, step: None, quick: false, ahead: VecDeque::new(), begun: None, runs: false, broken: false }
+    }
+}
+
 impl Shutter {
     pub(super) fn opens(&self) -> bool {
-        self.open > 0.0 && !self.broken
+        !self.light.is_none() && !self.broken
     }
 
     pub(super) fn is_quick(&self) -> bool {
@@ -69,24 +74,23 @@ fn at_most(pixels: f64, (w, h): (u32, u32)) -> (u32, u32) {
 }
 
 impl VideoReader {
-    /// Pictures from `next_frame_at` get as blurred as if a camera had its
-    /// shutter open for `open` seconds of the clip. 0: not at all. Needs the
-    /// graphics card; without it they stay sharp.
-    pub(in crate::player) fn set_shutter(&mut self, open: f64) {
-        if open > 0.0 && self.blitter.is_none() {
+    /// Pictures from `next_frame_at` get as blurred as if a camera had made
+    /// them. Needs the graphics card; without it they stay sharp.
+    pub(in crate::player) fn set_shutter(&mut self, light: Exposure) {
+        if !light.is_none() && self.blitter.is_none() {
             self.no_blur("clips are played without the graphics card");
         }
-        (self.shutter.open, self.shutter.step, self.shutter.quick) = (open, None, false);
+        (self.shutter.light, self.shutter.step, self.shutter.quick) = (light, None, false);
     }
 
     /// The same for pictures that are played, each about `step` seconds of the
     /// clip after the one before. Comes after `set_target_dims`. `down`: so many
     /// steps the card was too slow for, see [`MOST`]. Returns the one it is on now:
     /// a card without memory of its own begins further down.
-    pub(in crate::player) fn play_with_shutter(&mut self, open: f64, step: f64, down: u8) -> u8 {
+    pub(in crate::player) fn play_with_shutter(&mut self, light: Exposure, step: f64, down: u8) -> u8 {
         let down = down.max(u8::from(self.blitter.as_ref().is_some_and(Blitter::is_weak)));
         let most = MOST.get(usize::from(down));
-        self.set_shutter(if most.is_some() { open } else { 0.0 });
+        self.set_shutter(if most.is_some() { light } else { Exposure::NONE });
         self.shutter.step = Some(step as f32);
         if let Some(most) = most.filter(|_| down > 0 && self.shutter.opens()) {
             self.shutter.quick = true;
@@ -105,9 +109,9 @@ impl VideoReader {
     /// The picture of `pts` once more, with the shutter as it is now. `None`
     /// when it has to be read again for that.
     pub(in crate::player) fn again(&mut self, pts: f32, pool: &FrameBufferPool) -> Option<ColorImage> {
-        let (pts, open) = (f64::from(pts), self.shutter.open);
-        let blitter = self.blitter.as_mut().filter(|b| !b.needs_more(pts, open))?;
-        let begun = blitter.begin(pts, open)?;
+        let (pts, light) = (f64::from(pts), self.shutter.light);
+        let blitter = self.blitter.as_mut().filter(|b| !b.needs_more(pts, light.open))?;
+        let begun = blitter.begin(pts, light)?;
         let stored = blitter.finish(begun, pool)?;
         Some(self.upright(stored, pool))
     }
@@ -133,8 +137,8 @@ impl VideoReader {
     /// `min_pts`. `None`: there is none, or the card cannot do it. `busy`: one
     /// that was begun is still to be fetched.
     fn begin(&mut self, min_pts: f32, stop: &AtomicBool, busy: bool) -> Option<(f32, Begun)> {
-        let open = self.shutter.open;
-        let reach = reach(open, 1.0 / f64::from(self.format.fps)) as f32;
+        let light = self.shutter.light;
+        let reach = reach(light.open, 1.0 / f64::from(self.format.fps)) as f32;
         let (mut empty, mut over) = (0, false);
         while empty < MOST_EMPTY && !stop.load(Ordering::Acquire) {
             while self.shutter.ahead.front().is_some_and(|pts| pts + CLOSE < min_pts) {
@@ -142,9 +146,9 @@ impl VideoReader {
             }
             if let Some(pts) = self.shutter.ahead.front().copied() {
                 let blitter = self.blitter.as_mut()?;
-                if over || open <= 0.0 || !blitter.needs_more(f64::from(pts), open) {
+                if over || light.is_none() || !blitter.needs_more(f64::from(pts), light.open) {
                     self.shutter.ahead.pop_front();
-                    let Some(begun) = blitter.begin(f64::from(pts), open) else {
+                    let Some(begun) = blitter.begin(f64::from(pts), light) else {
                         self.no_blur("the card does not make the pictures");
                         return None;
                     };
@@ -165,7 +169,7 @@ impl VideoReader {
                         over = true;
                         continue;
                     }
-                    if let Err(why) = blitter.take_in(&frame, &blit, f64::from(pts), open) {
+                    if let Err(why) = blitter.take_in(&frame, &blit, f64::from(pts), light.open) {
                         self.no_blur(&why);
                         self.back = Some((pts, frame));
                         return None;
@@ -188,6 +192,7 @@ mod tests {
 
     const SIZE: (u32, u32) = (320, 192);
     const FRAME: f32 = 1.0 / 30.0;
+    const ONE_FRAME: Exposure = Exposure::of(1.0 / 30.0);
 
     /// A wall that goes by, `frames` pictures long. `None` without a card.
     fn reader(dir: &TestDir, size: (u32, u32), frames: u32) -> Option<VideoReader> {
@@ -232,8 +237,8 @@ mod tests {
         // All of them, from the middle on, and sped up, where several pictures
         // fall into each exposure.
         for (from, step, open) in [(0.0, 0.001, 0.5), (0.5, 0.001, 1.0), (0.0, 3.5 * FRAME, 2.0), (0.2, 5.5 * FRAME, 6.0)] {
-            let open = open * f64::from(FRAME);
-            reader.set_shutter(0.0);
+            let open = Exposure::of(open * f64::from(FRAME));
+            reader.set_shutter(Exposure::NONE);
             let sharp = read(&mut reader, from, step);
             reader.set_shutter(open);
             let single = read(&mut reader, from, step);
@@ -243,7 +248,7 @@ mod tests {
             for pictures in [&single, &played] {
                 assert_eq!(times(&sharp), times(pictures), "from {from}, {step} apart");
                 for ((pts, a), (_, b)) in sharp.iter().zip(pictures) {
-                    assert!(blurred(b, a), "{pts} s, open {open}: {} {}", contrast(a), contrast(b));
+                    assert!(blurred(b, a), "{pts} s, {open:?}: {} {}", contrast(a), contrast(b));
                 }
             }
             if !reader.blitter.as_ref().unwrap().is_weak() {
@@ -256,8 +261,7 @@ mod tests {
     fn a_jump_leaves_nothing_of_what_was_begun() {
         let dir = TestDir::new("jump-blur");
         let Some(mut reader) = reader(&dir, SIZE, 30) else { return };
-        let open = f64::from(FRAME);
-        reader.play_with_shutter(open, 0.001, 0);
+        reader.play_with_shutter(ONE_FRAME, 0.001, 0);
         let all = read(&mut reader, 0.0, 0.001);
         // What was begun is later than what is asked for, and then earlier.
         for (from, to) in [(15, 2), (2, 15)] {
@@ -275,10 +279,10 @@ mod tests {
         let dir = TestDir::new("close-blur");
         let Some(mut reader) = reader(&dir, SIZE, 30) else { return };
         let sharp = read(&mut reader, 0.0, 0.001);
-        reader.play_with_shutter(f64::from(FRAME), 0.001, 0);
+        reader.play_with_shutter(ONE_FRAME, 0.001, 0);
         reader.seek(0.0);
         let mut got: Vec<_> = (0..5).map(|n| next(&mut reader, n as f32 * FRAME).unwrap()).collect();
-        reader.set_shutter(0.0);
+        reader.set_shutter(Exposure::NONE);
         while let Some(picture) = next(&mut reader, got[got.len() - 1].0 + 0.001) {
             got.push(picture);
         }
@@ -294,9 +298,9 @@ mod tests {
         let all = read(&mut reader, 0.0, 0.001);
         for playing in [false, true] {
             reader.set_target_dims(SIZE.0, SIZE.1);
-            reader.set_shutter(f64::from(FRAME));
+            reader.set_shutter(ONE_FRAME);
             if playing {
-                reader.play_with_shutter(f64::from(FRAME), 0.001, 0);
+                reader.play_with_shutter(ONE_FRAME, 0.001, 0);
             }
             reader.seek(0.0);
             let mut got = Vec::new();
@@ -320,7 +324,7 @@ mod tests {
         // The first time Windows leaves out some pictures of so small a clip.
         read(&mut reader, 0.0, 0.001);
         let sharp = read(&mut reader, 0.0, 0.001);
-        reader.play_with_shutter(f64::from(FRAME), 0.001, 0);
+        reader.play_with_shutter(ONE_FRAME, 0.001, 0);
         assert!(sharp.len() == 12 && reader.shutter.opens());
         assert!(read(&mut reader, 0.0, 0.001) == sharp && !reader.shutter.opens());
     }
@@ -349,7 +353,7 @@ mod tests {
         let mut seen = Vec::new();
         for down in 0..=NO_BLUR {
             reader.set_target_dims(size.0, size.1);
-            assert_eq!(reader.play_with_shutter(f64::from(FRAME), 0.001, down), down.max(weak));
+            assert_eq!(reader.play_with_shutter(ONE_FRAME, 0.001, down), down.max(weak));
             for _ in 0..7 {
                 got.push(next(&mut reader, got.last().map_or(0.0, |p| p.0 + 0.001)).unwrap());
             }
@@ -367,17 +371,17 @@ mod tests {
     fn another_shutter_changes_the_picture_that_is_shown() {
         let dir = TestDir::new("again-blur");
         let Some(mut reader) = reader(&dir, SIZE, 12) else { return };
-        let (pool, frame) = (FrameBufferPool::new(), f64::from(FRAME));
+        let pool = FrameBufferPool::new();
         let sharp = next(&mut reader, 0.2).unwrap();
         assert!(reader.again(sharp.0, &pool).is_none(), "it was not read for that");
-        reader.set_shutter(0.3 * frame);
+        reader.set_shutter(Exposure::of(0.3 * f64::from(FRAME)));
         let least = read(&mut reader, 0.2, 9.0).remove(0);
         reader.seek(0.0);
         let (pts, some) = next(&mut reader, 0.2).unwrap();
         assert!(pts == sharp.0 && some == least.1);
-        reader.set_shutter(frame);
+        reader.set_shutter(ONE_FRAME);
         let more = reader.again(pts, &pool).unwrap();
-        reader.set_shutter(0.0);
+        reader.set_shutter(Exposure::NONE);
         let none = reader.again(pts, &pool).unwrap();
         assert!(contrast(&more) < contrast(&some) && contrast(&some) < contrast(&none));
         assert!(none.pixels.iter().zip(&sharp.1.pixels).all(|(a, b)| a == b), "off is off");

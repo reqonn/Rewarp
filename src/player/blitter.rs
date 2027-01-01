@@ -18,7 +18,7 @@ use super::pixels::from_bgra;
 use super::processor::{fits, make_target, processor_kinds, set_up, size_before_shrinking, Blit};
 use crate::enhance::{GpuEffect, Input};
 use crate::gpu::has_own_memory;
-use crate::motion_blur::{Care, MotionBlur};
+use crate::motion_blur::{Care, Exposure, MotionBlur};
 
 /// Decoders cycle through a few textures. Views of this many are kept.
 const SOURCES_KEPT: usize = 8;
@@ -289,10 +289,10 @@ impl Chain {
         self.blur.as_mut().map_or(Ok(()), |blur| blur.take(&card.context, &picture, secs))
     }
 
-    fn begin(&mut self, card: &Card, secs: f64, open: f64) -> Option<Begun> {
+    fn begin(&mut self, card: &Card, secs: f64, light: Exposure) -> Option<Begun> {
         let now = self.next;
         let _hold = card.hold();
-        let picture = self.blur.as_mut()?.picture(&card.context, secs, open).ok()?;
+        let picture = self.blur.as_mut()?.picture(&card.context, secs, light).ok()?;
         self.slots.get_mut(now)?.copy_from(card, picture);
         (self.next, self.waiting) = (1 - now, None);
         Some(Begun(now))
@@ -384,10 +384,10 @@ impl Blitter {
         self.chain.as_ref().and_then(|c| c.blur.as_ref()).is_some_and(|blur| blur.needs_more(secs, open))
     }
 
-    /// The card begins with the picture of `secs` as a camera sees it whose
-    /// shutter is open for `open` seconds. Two of them can be on their way.
-    pub(super) fn begin(&mut self, secs: f64, open: f64) -> Option<Begun> {
-        self.chain.as_mut()?.begin(&self.card, secs, open)
+    /// The card begins with the picture of `secs` as a camera sees it. Two of
+    /// them can be on their way.
+    pub(super) fn begin(&mut self, secs: f64, light: Exposure) -> Option<Begun> {
+        self.chain.as_mut()?.begin(&self.card, secs, light)
     }
 
     /// Waits for a picture that was begun.

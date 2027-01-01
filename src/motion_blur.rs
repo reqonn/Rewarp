@@ -32,6 +32,33 @@ const CLOSE: f64 = 0.0004;
 const KEPT: usize = 2;
 /// An exposure is made of about this many pictures, even where more fall into it.
 const MOST: f64 = 4.0;
+/// As many pairs of pictures are looked at to see whether one that is further off
+/// still shows the same place. Enough for both halves of an exposure.
+const PAIRS: usize = 6;
+
+/// What the shutter lets in for each picture of a video.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Exposure {
+    /// How long it is open, in seconds of the video. 0: no motion blur.
+    pub open: f64,
+    /// Pictures that begin before this one, or at the end or later, give no light:
+    /// they were cut away. In seconds of the video.
+    pub from: f64,
+    pub to: f64,
+}
+
+impl Exposure {
+    pub const NONE: Self = Self::of(0.0);
+
+    /// Open for so long, over the whole video.
+    pub const fn of(open: f64) -> Self {
+        Self { open, from: f64::MIN, to: f64::MAX }
+    }
+
+    pub fn is_none(&self) -> bool {
+        self.open <= 0.0
+    }
+}
 
 /// A picture that was taken in.
 struct Shot {
@@ -91,13 +118,16 @@ pub fn reach(open: f64, frame: f64) -> f64 {
     open / 2.0 + open / MOST + frame * 1.6
 }
 
-/// Which pictures an exposure of `open` seconds around `middle` is made of.
-/// Each stands for the time that is closer to it than to any other.
-fn pieces(times: &[f64], middle: f64, open: f64) -> Vec<Piece> {
+/// Which pictures an exposure around `middle` is made of. Each stands for the
+/// time that is closer to it than to any other.
+fn pieces(times: &[f64], middle: f64, Exposure { open, from, to }: Exposure) -> Vec<Piece> {
     let (begin, end) = (middle - open / 2.0, middle + open / 2.0);
     let step = |i: usize| times.get(i + 1).map(|t| t - times[i]).filter(|s| *s > 0.0);
+    // The one that is there when the part begins started a little earlier.
+    let first = times.iter().rposition(|t| *t <= from + CLOSE).unwrap_or(0);
+    let counts = |i: usize, secs: f64| i >= first && secs < to - CLOSE || (secs - middle).abs() < CLOSE;
     let mut out = Vec::new();
-    for (i, &secs) in times.iter().enumerate() {
+    for (i, &secs) in times.iter().enumerate().filter(|(i, secs)| counts(*i, **secs)) {
         let (before, after) = (i.checked_sub(1).and_then(step), step(i));
         let Some(usual) = before.or(after) else { continue };
         let (before, after) = (before.unwrap_or(usual), after.unwrap_or(usual));
@@ -212,11 +242,11 @@ impl MotionBlur {
     }
 
     /// The picture of `secs`, blurred by what moves while the shutter is open
-    /// for `open` seconds around it. It is good until the next call.
-    pub fn picture(&mut self, context: &ID3D11DeviceContext, secs: f64, open: f64) -> Result<&ID3D11Texture2D, String> {
-        let at = self.place(secs, open).ok_or("that picture is gone")?;
+    /// around it. It is good until the next call.
+    pub fn picture(&mut self, context: &ID3D11DeviceContext, secs: f64, light: Exposure) -> Result<&ID3D11Texture2D, String> {
+        let at = self.place(secs, light.open).ok_or("that picture is gone")?;
         let times: Vec<f64> = self.shots.iter().map(|s| s.secs).collect();
-        let pieces = pieces(&times, secs, open);
+        let pieces = pieces(&times, secs, light);
         if pieces.is_empty() {
             return Ok(&self.shots[at].picture.texture);
         }
@@ -235,9 +265,12 @@ impl MotionBlur {
             let [light, sums @ ..] = self.sums.as_ref().ok_or("no sums")?;
             for (n, p) in pieces.iter().enumerate() {
                 self.expose(context, p, Step::Expose, light);
-                let told = Told { share: p.share, ..Told::default() };
+                // Nothing comes in from beyond a cut.
+                let pairs = at.min(p.shot)..at.max(p.shot);
+                let judged: Vec<_> = pairs.take(PAIRS).map(|i| self.shots[i].next.as_ref().map(|ways| &ways[0].judged)).collect();
+                let told = Told { share: p.share, below: judged.len() as i32, ..Told::default() };
                 let so_far = (n > 0).then_some(&sums[1 - n % 2]);
-                self.programs.run(context, Step::Add, &told, &[Some(light), so_far], &[&sums[n % 2]]);
+                self.programs.run(context, Step::Add, &told, &[&[Some(light), so_far][..], &judged].concat(), &[&sums[n % 2]]);
             }
             self.programs.run(context, Step::Develop, &Told::default(), &[Some(&sums[(pieces.len() - 1) % 2])], &[&self.done]);
         }

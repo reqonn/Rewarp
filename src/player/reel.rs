@@ -14,6 +14,7 @@ use egui::ColorImage;
 use super::frame_pool::FrameBufferPool;
 use super::room::{call_off, wait_for_room, Guest};
 use super::video_reader::{VideoReader, NO_BLUR};
+use crate::motion_blur::Exposure;
 
 /// Frames read ahead.
 const AHEAD: usize = 6;
@@ -34,9 +35,8 @@ pub(crate) struct Job {
     pub step: f64,
     /// The box the picture is shown in.
     pub size: (u32, u32),
-    /// How long a camera's shutter would be open for each of them, in seconds
-    /// of the file. 0: no motion blur.
-    pub open: f64,
+    /// What a camera's shutter would let in for each of them.
+    pub light: Exposure,
 }
 
 /// How many steps down the work for motion blur is, while it plays. It goes
@@ -183,8 +183,8 @@ impl Pace {
 /// blur is on, or `None` when the pictures are sharp.
 fn adjust(r: &mut VideoReader, job: &Job, effort: &Effort) -> Option<u8> {
     r.set_target_dims(job.size.0, job.size.1);
-    let down = r.play_with_shutter(job.open, job.step.max(SHORTEST), effort.now());
-    (job.open > 0.0 && down < NO_BLUR).then_some(down)
+    let down = r.play_with_shutter(job.light, job.step.max(SHORTEST), effort.now());
+    (!job.light.is_none() && down < NO_BLUR).then_some(down)
 }
 
 fn work(s: &Shared) {

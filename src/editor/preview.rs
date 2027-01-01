@@ -17,6 +17,7 @@ use super::look;
 use super::mix::Mixer;
 use super::model::{Layer, Look, Part, Project};
 use crate::audio::out::PcmOut;
+use crate::motion_blur::Exposure;
 use crate::player::{Effort, Job, Reel, Scrubber};
 use crate::video_out::MediaFoundation;
 
@@ -203,7 +204,7 @@ pub struct Preview {
     /// change with undo and when one is removed.
     stills: Vec<(String, Scrubber)>,
     /// The media, time and shutter last asked of the stills.
-    still: Option<(usize, f64, f64)>,
+    still: Option<(usize, f64, Exposure)>,
     /// The same for the parts above, by their ids.
     above: HashMap<u64, (Scrubber, f64)>,
 }
@@ -334,18 +335,18 @@ impl Preview {
     fn show_still(&mut self) {
         self.stills_above();
         let Some((media, t)) = self.project.source_at(self.pos).filter(|s| !self.project.media[s.0].still) else { return };
-        let open = self.project.part_at(self.pos).map_or(0.0, |(i, _)| self.project.shutter(&self.project.parts[i], self.project.top_fps()));
-        if self.still == Some((media, t, open)) {
+        let light = self.project.part_at(self.pos).map_or(Exposure::NONE, |(i, _)| self.project.shutter(&self.project.parts[i], self.project.top_fps()));
+        if self.still == Some((media, t, light)) {
             return;
         }
-        self.still = Some((media, t, open));
+        self.still = Some((media, t, light));
         let m = &self.project.media[media];
         let another = self.stills.last().is_some_and(|s| s.0 != m.path);
         let scrubber = match self.stills.iter().position(|s| s.0 == m.path) {
             Some(n) => self.stills.remove(n).1,
             None => Scrubber::open(Path::new(&m.path), m.fps, self.size, self.s.ctx.clone()),
         };
-        scrubber.set_shutter(open);
+        scrubber.set_shutter(light);
         scrubber.want(t as f32);
         // The others only keep their decoders, and only a few of them.
         if another {
@@ -522,14 +523,8 @@ fn job(p: &Project, part: &Part, from: f64, size: (u32, u32)) -> Job {
         speed: part.speed,
         step: step(part.speed),
         size,
-        open: p.shutter(part, p.top_fps()),
+        light: p.shutter(part, p.top_fps()),
     }
-}
-
-/// Part `i` needs nothing but reading on: it was split off and not changed.
-fn reads_on(p: &Project, i: usize) -> bool {
-    let like = |a: &Part, b: &Part| (a.speed, a.blur) == (b.speed, b.blur);
-    p.joined(i) && like(&p.parts[i - 1], &p.parts[i])
 }
 
 /// Reels for the tracks above at `t`: set up a little early and let go when
@@ -610,7 +605,7 @@ fn picture_loop(s: &Shared) {
                 let other = 1 - on;
                 if slots[other].part == Some(part.id) {
                     on = other;
-                } else if shown && reads_on(p, i) && slots[on].part == Some(p.parts[i - 1].id) {
+                } else if shown && p.reads_on(i) && slots[on].part == Some(p.parts[i - 1].id) {
                     slots[on].part = Some(part.id);
                 } else {
                     slots[on].reel.start(job(p, part, part.source_at(t - at), now.size));
@@ -629,7 +624,7 @@ fn picture_loop(s: &Shared) {
             }
             // Set up the next cut on the idle reel.
             let left = at + part.len() - t;
-            if let Some(next) = p.parts.get(i + 1).filter(|n| left < PREPARE && !p.media[n.media].still && !reads_on(p, i + 1)) {
+            if let Some(next) = p.parts.get(i + 1).filter(|n| left < PREPARE && !p.media[n.media].still && !p.reads_on(i + 1)) {
                 let idle = &mut slots[1 - on];
                 if idle.part != Some(next.id) {
                     idle.reel.start(job(p, next, next.start, now.size));

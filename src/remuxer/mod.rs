@@ -32,6 +32,8 @@ mod remade_sound;
 mod sound;
 mod sound_group;
 #[cfg(test)]
+pub(crate) mod test_files;
+#[cfg(test)]
 mod tests;
 mod video_nals;
 

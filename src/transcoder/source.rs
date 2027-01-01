@@ -84,15 +84,22 @@ pub fn probe(path: &Path, secs_hint: f32) -> Result<Info, String> {
 
 pub struct Source {
     reader: IMFSourceReader,
-    subtype: GUID,
-    pic: PictureIn,
-    coded: (u32, u32),
-    stride: u32,
+    /// Of the frame read last.
+    layout: Layout,
     /// Size from the file, for decoders that only report the stored size.
     size: (u32, u32),
     turn: Turn,
     /// Turns textures.
     turner: Option<Turner>,
+}
+
+/// How a picture lies in memory. A clip can change it on the way.
+#[derive(Clone, Copy)]
+struct Layout {
+    subtype: GUID,
+    pic: PictureIn,
+    coded: (u32, u32),
+    stride: u32,
 }
 
 struct Turner {
@@ -155,6 +162,7 @@ impl Colours {
 pub struct Frame {
     pub pts_100ns: i64,
     sample: IMFSample,
+    layout: Layout,
 }
 
 #[derive(Clone)]
@@ -209,10 +217,7 @@ impl Source {
             });
             let mut me = Self {
                 reader,
-                subtype: MFVideoFormat_NV12,
-                pic: PictureIn::whole(size.0, size.1),
-                coded: size,
-                stride: size.0,
+                layout: Layout { subtype: MFVideoFormat_NV12, pic: PictureIn::whole(size.0, size.1), coded: size, stride: size.0 },
                 size,
                 turn: info.turn,
                 turner,
@@ -224,18 +229,19 @@ impl Source {
 
     unsafe fn read_type(&mut self) -> Result<(), String> {
         let t = self.reader.GetCurrentMediaType(VIDEO).map_err(|e| format!("video type: {e}"))?;
-        self.subtype = t.GetGUID(&MF_MT_SUBTYPE).unwrap_or(MFVideoFormat_NV12);
-        self.coded = t.GetUINT64(&MF_MT_FRAME_SIZE).map(unpack).unwrap_or(self.coded);
+        let subtype = t.GetGUID(&MF_MT_SUBTYPE).unwrap_or(MFVideoFormat_NV12);
+        let coded = t.GetUINT64(&MF_MT_FRAME_SIZE).map(unpack).unwrap_or(self.layout.coded);
         let (x, y, w, h) = visible(&t).unwrap_or((0, 0, self.size.0, self.size.1));
-        self.pic = PictureIn {
+        let pic = PictureIn {
             x: x & !1,
             y: y & !1,
-            width: w.min(self.coded.0) & !1,
-            height: h.min(self.coded.1) & !1,
+            width: w.min(coded.0) & !1,
+            height: h.min(coded.1) & !1,
             bt709: t.GetUINT32(&MF_MT_YUV_MATRIX).map_or(true, |m| m != MFVideoTransferMatrix_BT601.0 as u32),
             full_range: t.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE).is_ok_and(|r| r == MFNominalRange_0_255.0 as u32),
         };
-        self.stride = t.GetUINT32(&MF_MT_DEFAULT_STRIDE).map_or(0, |s| (s as i32).unsigned_abs());
+        let stride = t.GetUINT32(&MF_MT_DEFAULT_STRIDE).map_or(0, |s| (s as i32).unsigned_abs());
+        self.layout = Layout { subtype, pic, coded, stride };
         Ok(())
     }
 
@@ -259,7 +265,7 @@ impl Source {
                 }
             }
             if let Some(sample) = sample {
-                return Ok(Some(Frame { pts_100ns: pts, sample }));
+                return Ok(Some(Frame { pts_100ns: pts, sample, layout: self.layout }));
             }
             if flags & END_OF_STREAM != 0 {
                 return Ok(None);
@@ -270,7 +276,8 @@ impl Source {
     /// The picture of a frame, the right way up. A texture is good until the
     /// next call, and no longer than the frame.
     pub fn pixels(&mut self, f: &Frame) -> Result<Pixels, String> {
-        let upright = self.turn.size((self.pic.width, self.pic.height));
+        let pic = f.layout.pic;
+        let upright = self.turn.size((pic.width, pic.height));
         // SAFETY: COM calls with checked results; the buffer is unlocked again.
         unsafe {
             let first = f.sample.GetBufferByIndex(0).map_err(|e| format!("frame: {e}"))?;
@@ -280,22 +287,24 @@ impl Source {
                 let tex = ID3D11Texture2D::from_raw(raw);
                 let slice = d.GetSubresourceIndex().unwrap_or(0);
                 return match &mut self.turner {
-                    Some(turner) => turner.picture(&tex, slice, self.pic, upright),
-                    None => Ok(Pixels::Texture(tex, slice, self.pic)),
+                    Some(turner) => turner.picture(&tex, slice, pic, upright),
+                    None => Ok(Pixels::Texture(tex, slice, pic)),
                 };
             }
             let buf = f.sample.ConvertToContiguousBuffer().map_err(|e| format!("frame: {e}"))?;
             let (mut p, mut len) = (std::ptr::null_mut(), 0_u32);
             buf.Lock(&mut p, None, Some(&mut len)).map_err(|e| format!("frame: {e}"))?;
-            let mut out = self.to_nv12(std::slice::from_raw_parts(p, len as usize));
+            let mut out = f.layout.to_nv12(std::slice::from_raw_parts(p, len as usize));
             let _ = buf.Unlock();
             if !self.turn.is_none() {
-                out = self.turn.nv12(&out, (self.pic.width as usize, self.pic.height as usize));
+                out = self.turn.nv12(&out, (pic.width as usize, pic.height as usize));
             }
             Ok(Pixels::Memory(Arc::new(out), upright.0, upright.1))
         }
     }
+}
 
+impl Layout {
     fn to_nv12(&self, raw: &[u8]) -> Vec<u8> {
         let (w, h) = (self.pic.width as usize, self.pic.height as usize);
         // Without a stride, rows are as wide as the decoder made them.
