@@ -72,6 +72,8 @@ pub(super) struct Link {
     pub(super) rate_bits: Arc<AtomicU32>,
     /// Volume as `f32` bits.
     pub(super) gain_bits: Arc<AtomicU32>,
+    /// From and to of the stretch that plays, as `f32` bits.
+    pub(super) range_bits: Arc<[AtomicU32; 2]>,
     pub(super) pool: FrameBufferPool,
 }
 
@@ -85,6 +87,7 @@ impl Link {
             seek_seq: Arc::default(),
             rate_bits: Arc::new(AtomicU32::new(START_RATE.to_bits())),
             gain_bits: Arc::new(AtomicU32::new(START_GAIN.to_bits())),
+            range_bits: Arc::new([0.0, f32::MAX].map(|secs: f32| AtomicU32::new(secs.to_bits()))),
             pool: FrameBufferPool::shared(),
         }
     }
@@ -207,6 +210,13 @@ impl VideoDecoder {
 
     pub fn set_rate(&self, rate: f32) {
         store_f32(&self.link.rate_bits, rate, 0.25, 2.0);
+    }
+
+    /// Plays only this stretch, over and over. Without it, the whole clip.
+    pub fn set_range(&self, from: f32, to: f32) {
+        for (bits, secs) in self.link.range_bits.iter().zip([from, to]) {
+            store_f32(bits, secs, 0.0, f32::MAX);
+        }
     }
 
     pub fn set_audio_gain(&self, gain: f32) {

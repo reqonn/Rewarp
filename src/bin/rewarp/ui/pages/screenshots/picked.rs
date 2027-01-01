@@ -131,6 +131,10 @@ impl Screenshots {
 
 /// Esc, Ctrl+A, Ctrl+C, Delete and F, as in the library.
 pub(super) fn keys(ui: &Ui, page: &mut Screenshots) {
+    // Behind a question or a dialog they belong to that.
+    if !ui.is_enabled() {
+        return;
+    }
     let hit = |key| ui.input(|i| i.key_pressed(key) && !i.modifiers.any());
     if ui.input(|i| i.modifiers.command && i.key_pressed(Key::A)) {
         page.pick_all();
@@ -232,6 +236,10 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+        state.frame.close_notice = true;
+        frame(&ctx, &mut state, with_ctrl(Key::A));
+        assert!(state.pages.screenshots.picked.is_empty(), "behind a question");
+        state.frame.close_notice = false;
         frame(&ctx, &mut state, with_ctrl(Key::A));
         assert_eq!(state.pages.screenshots.picked.len(), 3);
         frame(&ctx, &mut state, key(Key::Escape));

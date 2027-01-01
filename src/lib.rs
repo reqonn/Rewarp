@@ -73,6 +73,8 @@ pub mod scripted {
     }
 }
 #[cfg(test)]
+mod test_card;
+#[cfg(test)]
 mod test_dir;
 #[cfg(test)]
 mod test_server;

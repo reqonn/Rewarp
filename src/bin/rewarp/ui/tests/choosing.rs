@@ -81,6 +81,25 @@ fn what_leaves_the_page_is_not_chosen_any_more() {
     assert!(!sent.iter().any(|r| matches!(r, Request::Clips { change: ClipChange::ToTrash, .. })), "{sent:?}");
 }
 
+/// The question is about the chosen clips, so they have to stay the same.
+#[test]
+fn keys_do_nothing_behind_a_question() {
+    let (ctx, mut state) = library();
+    state.snapshot.library.clips.iter_mut().for_each(|c| c.favorite = c.id == 3);
+    state.clips_rev += 1;
+    (state.marked.ids, state.marked.anchor) = (vec![3, 4], Some(3));
+    frame(&ctx, &mut state, key(Key::Delete));
+    assert!(state.pages.deleting.is_some());
+    for events in [with_ctrl(Key::A), key(Key::F), key(Key::Delete)] {
+        frame(&ctx, &mut state, events);
+    }
+    assert!(state.pages.deleting.is_some() && state.marked.ids == [3, 4]);
+    frame(&ctx, &mut state, key(Key::Escape));
+    assert!(state.pages.deleting.is_none() && state.marked.ids == [3, 4], "Esc is for the question alone");
+    let sent = state.sent();
+    assert!(!sent.iter().any(|r| matches!(r, Request::Clips { .. })), "{sent:?}");
+}
+
 #[test]
 fn a_message_makes_way_for_the_bar() {
     let (ctx, mut state) = library();
