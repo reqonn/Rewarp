@@ -87,7 +87,7 @@ impl Film {
                 gpu: gpu.clone(),
                 in_memory: wanted.gpu.is_none(),
                 light: wanted.light,
-                from: start - reach(wanted.light.open, 1.0 / f64::from(info.fps.max(1))),
+                from: start - reach(wanted.light, 1.0 / f64::from(info.fps.max(1))),
                 blur: None,
                 before: None,
                 to_rgb: Converter::to_rgb(),
@@ -188,7 +188,7 @@ impl Shutter {
     }
 
     fn needs_more(&self, secs: f64) -> bool {
-        !self.over && !self.is_before(secs) && self.blur.as_ref().is_none_or(|b| b.needs_more(secs, self.light.open))
+        !self.over && !self.is_before(secs) && self.blur.as_ref().is_none_or(|b| b.needs_more(secs, self.light))
     }
 
     fn fits(&self, pixels: &Pixels) -> bool {

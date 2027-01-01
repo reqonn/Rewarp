@@ -834,9 +834,9 @@ fn no_light_comes_from_what_was_cut_away() {
         let light = p.shutter(&p.parts[i], 60);
         (light.from, light.to)
     };
-    assert_eq!(within(&p, 0), (f64::MIN, f64::MAX), "each picture is exposed by itself");
-    p.parts[0].speed = 4.0;
     let (start, end) = (p.parts[0].start, p.parts[0].end);
+    assert_eq!(within(&p, 0), (start, end));
+    p.parts[0].speed = 4.0;
     assert_eq!(within(&p, 0), (start, end));
     // Split and not changed, it goes on as if it was one.
     let (second, third) = (p.split(0.8).unwrap(), p.split(1.6).unwrap());
@@ -851,19 +851,25 @@ fn no_light_comes_from_what_was_cut_away() {
 }
 
 #[test]
-fn the_shutter_is_open_for_a_share_of_every_picture() {
+fn the_shutter_is_open_for_up_to_four_pictures() {
     let mut p = project();
     let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
     assert!(p.shutter(&p.parts[0], 60).is_none(), "off at first");
     p.parts[0].blur = 0.5;
-    assert!(near(p.shutter(&p.parts[0], 60).open, 0.5 / 60.0));
+    assert!(near(p.shutter(&p.parts[0], 60).open, 2.0 / 60.0));
     // Sped up, more of the file goes by from one picture to the next.
     p.parts[0].speed = 4.0;
-    assert!(near(p.shutter(&p.parts[0], 60).open, 2.0 / 60.0));
+    assert!(near(p.shutter(&p.parts[0], 60).open, 8.0 / 60.0));
     // Slowed down it still reaches to the next picture there is.
     p.parts[0].speed = 0.25;
-    assert!(near(p.shutter(&p.parts[0], 60).open, 0.5 / 60.0));
-    assert!(near(p.shutter(&p.parts[0], 30).open, 0.5 / 60.0), "a fourth of two pictures is less than one");
+    assert!(near(p.shutter(&p.parts[0], 60).open, 2.0 / 60.0));
+    assert!(near(p.shutter(&p.parts[0], 30).open, 2.0 / 60.0), "a fourth of two pictures is less than one");
+    // With twice as many pictures it is as long, over twice as many of them.
+    p.media[0].fps = 120;
+    assert!(near(p.shutter(&p.parts[0], 120).open, 2.0 / 120.0));
+    p.parts[0].speed = 1.0;
+    assert!(near(p.shutter(&p.parts[0], 120).open, 2.0 / 60.0));
+    p.media[0].fps = 60;
     // A change of it is heard of by the preview.
     let mut other = p.clone();
     other.parts[0].blur = 0.25;

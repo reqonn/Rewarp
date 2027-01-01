@@ -25,7 +25,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         next += cost * is;
     }
     float2 part = float2(lowest(next.x, middle, next.y), lowest(next.z, middle, next.w));
-    // What stands still stays exactly where it is.
-    bool still = all(found.xy == 0.0) && middle < 0.006;
-    Exact[id.xy] = float4(found.xy + (still ? 0.0 : part), middle, 0.0);
+    // What stands still stays exactly where it is, and a page scrolls by whole pixels.
+    bool exact = middle < (all(found.xy == 0.0) ? 0.006 : 0.002);
+    Exact[id.xy] = float4(found.xy + (exact ? 0.0 : part), middle, 0.0);
 }

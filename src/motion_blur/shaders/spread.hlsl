@@ -7,11 +7,12 @@ Texture2D<float4> Then : register(t1);
 Texture2D<float4> Found : register(t2);
 // How the camera turned.
 Texture2D<float4> Bend : register(t3);
-// The way, how well it fits, and whether standing still fits just as well.
+// The way, how well it fits, and whether standing still fits just as well (1).
+// Otherwise up to 0.4 where other ways fit as well, as in the middle of a wall.
 RWTexture2D<float4> Moves : register(u0);
 
 // Blocks next to an edge often follow what is on the other side of it, so some
-// further away are tried as well, and then the way of the camera.
+// further away are tried as well.
 static const int2 FAR[8] = { int2(-3, 0), int2(3, 0), int2(0, -3), int2(0, 3), int2(-2, -2), int2(2, -2), int2(-2, 2), int2(2, 2) };
 
 // How much a pixel near `here` says about it.
@@ -58,6 +59,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     float2 costs = cost(p, size, here, 0.0, a);
     float still = costs.x, fits = still, lowest = still + 0.008;
     float2 best = 0.0;
+    // All that were tried, and what they cost.
+    float3 tried[6];
+    int count = 0;
+    tried[count++] = float3(0.0, 0.0, still);
+    tried[count++] = float3(a, costs.y);
     // In an even area everything fits: then the nearest block counts.
     if (costs.y + 0.004 * (1.0 - near.x) < lowest) {
         lowest = costs.y + 0.004 * (1.0 - near.x);
@@ -68,13 +74,27 @@ void main(uint3 id : SV_DispatchThreadID) {
         costs = cost(p, size, here, b, c);
         float last = cost(p, size, here, d, 0.0).x;
         float3 with = float3(costs, last) + 0.004 * (1.0 - near.yzw);
+        tried[count++] = float3(b, costs.x);
+        tried[count++] = float3(c, costs.y);
+        tried[count++] = float3(d, last);
         if (with.x < lowest) { lowest = with.x; fits = costs.x; best = b; }
         if (with.y < lowest) { lowest = with.y; fits = costs.y; best = c; }
         if (with.z < lowest) { lowest = with.z; fits = last; best = d; }
     }
+    // An even wall goes along with anything, so it goes along with the camera.
+    float2 camera = bent(Bend, (float2(p) + 0.5) / size);
+    [branch] if (length(camera - best) > 1.0) {
+        float one = cost(p, size, here, camera, camera).x;
+        tried[count++] = float3(camera, one);
+        if (one - 0.003 < lowest) {
+            lowest = one;
+            fits = one;
+            best = camera;
+        }
+    }
     [branch] if (fits > 0.01) {
-        [loop] for (int f = 0; f < 9; f++) {
-            float2 by = f < 8 ? at(Found, int2(g + 0.5) + FAR[f % 8], grid).xy : bent(Bend, (float2(p) + 0.5) / size);
+        [loop] for (int f = 0; f < 8; f++) {
+            float2 by = at(Found, int2(g + 0.5) + FAR[f], grid).xy;
             if (length(by - best) < 0.3) continue;
             float one = cost(p, size, here, by, by).x;
             if (one + 0.006 < lowest) {
@@ -90,6 +110,13 @@ void main(uint3 id : SV_DispatchThreadID) {
     [branch] if (any(best != 0.0) && still < fits + 0.004) {
         float2 by = normalize(best) * 1.5;
         either = cost(p, size, here, by, by).x > 3.0 * (still + 0.006) ? 1.0 : 0.0;
+    }
+    if (either == 0.0 && any(best != 0.0)) {
+        float second = 1.0;
+        [loop] for (int t = 0; t < count; t++) {
+            if (length(tried[t].xy - best) > 1.5 + 0.1 * length(best)) second = min(second, tried[t].z);
+        }
+        either = 0.4 * (1.0 - smoothstep(0.003, 0.012, second - fits));
     }
     // Between blocks that move alike it changes smoothly.
     float4 alike = near * (1.0 - smoothstep(0.5, 2.0, float4(length(a - best), length(b - best), length(c - best), length(d - best))));

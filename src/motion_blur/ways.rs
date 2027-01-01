@@ -65,28 +65,56 @@ impl Levels {
     }
 }
 
-/// The vectors of every pixel of the largest level to another picture, and how
-/// well the two fit on the whole.
+/// The vectors of every pixel of the largest level to another picture, how the
+/// camera turned in the meantime, and how well the two fit on the whole.
 pub(super) struct Way {
     pub moves: Sheet,
+    pub bend: Sheet,
     pub judged: Sheet,
 }
 
 impl Way {
     /// `size`: of the largest level.
     pub fn new(device: &ID3D11Device, size: (u32, u32)) -> Result<Self, String> {
-        Ok(Self { moves: Sheet::exact(device, size)?, judged: Sheet::exact(device, (1, 1))? })
+        Ok(Self { moves: Sheet::exact(device, size)?, bend: Sheet::exact(device, (TERMS, 1))?, judged: Sheet::exact(device, (1, 1))? })
     }
+}
+
+/// What is known of one direction while it is searched.
+struct Side {
+    /// How most of the picture goes; also as in `bend.hlsl`.
+    common: Sheet,
+    /// How the camera turned, of a level and of the one before.
+    bends: [Sheet; 2],
+    /// Two for every level, from the largest. The newest vectors are always in the
+    /// second one.
+    grids: Vec<[Sheet; 2]>,
+}
+
+impl Side {
+    fn new(device: &ID3D11Device, sizes: &[(u32, u32)]) -> Result<Self, String> {
+        let bend = || Sheet::exact(device, (TERMS, 1));
+        let grid = |s: &(u32, u32)| {
+            let size = (s.0.div_ceil(BLOCK), s.1.div_ceil(BLOCK));
+            Ok([Sheet::exact(device, size)?, Sheet::exact(device, size)?])
+        };
+        Ok(Self { common: bend()?, bends: [bend()?, bend()?], grids: sizes.iter().map(grid).collect::<Result<_, String>>()? })
+    }
+}
+
+/// From one picture to another.
+#[derive(Clone, Copy)]
+struct Pair<'a> {
+    now: &'a Levels,
+    then: &'a Levels,
+    side: &'a Side,
+    to: &'a Way,
 }
 
 /// Searches. Keeps what it needs on the way.
 pub(super) struct Search {
     steps: Sheet,
-    common: Sheet,
-    /// How the camera turned, of a level and of the one before.
-    bends: [Sheet; 2],
-    /// Two for every level, from the largest.
-    grids: Vec<[Sheet; 2]>,
+    sides: [Side; 2],
     reach: [i32; 2],
     /// Only every so many rows are compared in the first search.
     rows: i32,
@@ -97,61 +125,72 @@ impl Search {
         let last = sizes[sizes.len() - 1];
         // Nearly a third of the picture from one to the next.
         let reach = [(last.0 as f32 * 0.3).ceil() as i32, (last.1 as f32 * 0.25).ceil() as i32];
-        let grid = |s: &(u32, u32)| {
-            let size = (s.0.div_ceil(BLOCK), s.1.div_ceil(BLOCK));
-            Ok([Sheet::exact(device, size)?, Sheet::exact(device, size)?])
-        };
         Ok(Self {
             steps: Sheet::exact(device, (reach[0] as u32 * 2 + 1, reach[1] as u32 * 2 + 1))?,
-            common: Sheet::exact(device, (1, 1))?,
-            bends: [Sheet::exact(device, (TERMS, 1))?, Sheet::exact(device, (TERMS, 1))?],
-            grids: sizes.iter().map(grid).collect::<Result<_, String>>()?,
+            sides: [Side::new(device, sizes)?, Side::new(device, sizes)?],
             reach,
             rows: if care == Care::Full { 1 } else { 2 },
         })
     }
 
-    fn find(&mut self, programs: &Programs, context: &ID3D11DeviceContext, now: &Levels, then: &Levels, to: &Way) {
-        let last = now.0.len() - 1;
+    /// Finds the ways from one picture to another and back.
+    pub fn both(&self, programs: &Programs, context: &ID3D11DeviceContext, a: &Levels, b: &Levels, to: &[Way; 2]) {
+        let [there, back] = &self.sides;
+        let pairs = [Pair { now: a, then: b, side: there, to: &to[0] }, Pair { now: b, then: a, side: back, to: &to[1] }];
+        let last = a.0.len() - 1;
         let told = Told { reach: self.reach, ..Told::default() };
-        let run = |step, told: &Told, level: usize, more: &[&Sheet], write: &Sheet| {
+        for p in pairs {
+            programs.run(context, Step::Sweep, &told, &[&p.now.0[last], &p.then.0[last]].map(Some), &[&self.steps]);
+            programs.run(context, Step::Choose, &told, &[Some(&self.steps)], &[&p.side.common]);
+        }
+        for _ in 0..2 {
+            for p in pairs {
+                let [a, b] = &p.side.grids[last];
+                let (now, then) = (&p.now.0[last], &p.then.0[last]);
+                programs.run(context, Step::Search, &Told { below: self.rows, ..told }, &[now, then, &p.side.common].map(Some), &[a]);
+                programs.run(context, Step::Agree, &told, &[now, then, a].map(Some), &[b]);
+            }
+            // The second time an even wall knows where it goes.
+            programs.run(context, Step::Vote, &told, &[&there.grids[last][1], &back.grids[last][1]].map(Some), &[&there.common, &back.common]);
+        }
+        for p in pairs {
+            p.refine(programs, context);
+        }
+        for (way, back) in [(&to[0], &to[1]), (&to[1], &to[0])] {
+            programs.run(context, Step::Judge, &Told::default(), &[&way.moves, &back.moves, &way.bend].map(Some), &[&way.judged]);
+        }
+    }
+}
+
+impl Pair<'_> {
+    /// From the vectors of the smallest level to those of every pixel.
+    fn refine(&self, programs: &Programs, context: &ID3D11DeviceContext) {
+        let Self { now, then, side, to } = *self;
+        let last = now.0.len() - 1;
+        let bend_of = |level: usize| if level == 0 { &to.bend } else { &side.bends[level % 2] };
+        let run = |step, level: usize, more: &[&Sheet], write: &Sheet| {
             let read: Vec<Option<&Sheet>> = [&now.0[level], &then.0[level]].into_iter().chain(more.iter().copied()).map(Some).collect();
-            programs.run(context, step, told, &read, &[write]);
+            programs.run(context, step, &Told::default(), &read, &[write]);
         };
-        run(Step::Sweep, &told, last, &[], &self.steps);
-        programs.run(context, Step::Choose, &told, &[Some(&self.steps)], &[&self.common]);
-        let [a, b] = &self.grids[last];
-        run(Step::Search, &Told { below: self.rows, ..told }, last, &[&self.common], a);
-        run(Step::Agree, &told, last, &[a], b);
         // The first time it is looked for in the whole, then only made exact.
         let turn = |level: usize, from: &Sheet| {
             let told = match level {
                 l if l == last => Told { below: 1, most: 5, share: 0.6, ..Told::default() },
                 _ => Told { below: 2, most: 2, share: 0.1, ..Told::default() },
             };
-            programs.run(context, Step::Camera, &told, &[Some(&self.grids[level][1]), Some(from)], &[&self.bends[level % 2]]);
+            programs.run(context, Step::Camera, &told, &[Some(&side.grids[level][1]), Some(from)], &[bend_of(level)]);
         };
-        turn(last, &self.common);
-        // The newest vectors are always in the second of the two.
+        turn(last, &side.common);
         for level in (0..last).rev() {
-            let (rough, [a, b], bend) = (&self.grids[level + 1][1], &self.grids[level], &self.bends[(level + 1) % 2]);
-            run(Step::Refine, &told, level, &[rough, bend], a);
-            run(Step::Agree, &told, level, &[a], b);
+            let (rough, [a, b], bend) = (&side.grids[level + 1][1], &side.grids[level], bend_of(level + 1));
+            run(Step::Refine, level, &[rough, bend], a);
+            run(Step::Agree, level, &[a], b);
             turn(level, bend);
         }
-        let [a, b] = &self.grids[0];
-        run(Step::Agree, &told, 0, &[b], a);
-        run(Step::Polish, &told, 0, &[a], b);
-        run(Step::Spread, &told, 0, &[b, &self.bends[0]], &to.moves);
-    }
-
-    /// Finds the ways from one picture to another and back.
-    pub fn both(&mut self, programs: &Programs, context: &ID3D11DeviceContext, now: &Levels, then: &Levels, to: &[Way; 2]) {
-        self.find(programs, context, now, then, &to[0]);
-        self.find(programs, context, then, now, &to[1]);
-        for (way, back) in [(&to[0], &to[1]), (&to[1], &to[0])] {
-            programs.run(context, Step::Judge, &Told::default(), &[Some(&way.moves), Some(&back.moves)], &[&way.judged]);
-        }
+        let [a, b] = &side.grids[0];
+        run(Step::Agree, 0, &[b], a);
+        run(Step::Polish, 0, &[a], b);
+        run(Step::Spread, 0, &[b, &to.bend], &to.moves);
     }
 }
 

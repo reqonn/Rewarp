@@ -7,8 +7,10 @@ Texture2D<float4> Picture : register(t1);
 Texture2D<float4> Ways : register(t2);
 // What the pixels next to each other have in common, from `alike.hlsl`.
 Texture2D<float4> Kind : register(t3);
-// The fastest thing around, from `around.hlsl`.
-Texture2D<float4> Around : register(t4);
+// What may pass by, from `around.hlsl`.
+Texture2D<float4> AroundFirst : register(t4);
+Texture2D<float4> AroundSecond : register(t5);
+Texture2D<float4> Camera : register(t6);
 RWTexture2D<unorm float4> Settled : register(u0);
 // Marks the groups where a pixel stands still or something else passes it.
 RWTexture2D<unorm float4> Special : register(u1);
@@ -87,12 +89,16 @@ void main(uint3 id : SV_DispatchThreadID) {
         if (edge && settled.x < 7.5 / 255.0) settled.x += 8.0 / 255.0;
         if (still.z > 0.7 * all_weight) settled = float4(4.0 / 255.0, still.xy / still.z, 1.0);
     }
-    // Only what goes another way can pass it.
+    // Only what goes another way can pass it, and nothing passes in front of what
+    // is in front of the scenery.
     [branch] if (max(settled.y, settled.z) > 0.05) {
         int place = int(settled.x * 255.0 + 0.5);
         float4 way = (place & 4) ? 0.0 : at(Ways, first + int2(place & 1, (place >> 1) & 1), level);
-        float4 other = at(Around, p / (Scale * 16), size_of(Around));
-        settled.yz *= 1.0 - float2(together(way, other, 1.0, 0.15), together(way, other, -1.0, 0.15));
+        Others others = passes_by(AroundFirst, AroundSecond, Camera, p, way, 0.0);
+        float4 one = others.all[0].way, two = others.all[1].way;
+        float after = min(together(way, one, 1.0, 0.15), together(way, two, 1.0, 0.15));
+        float before = min(together(way, one, -1.0, 0.15), together(way, two, -1.0, 0.15));
+        settled.yz *= (1.0 - float2(after, before)) * (1.0 - others.own_front);
     }
     if (max(settled.y, settled.z) <= 0.05) settled.yz = 0.0;
     Settled[id.xy] = settled;

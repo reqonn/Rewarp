@@ -3,6 +3,11 @@
 use super::*;
 use crate::motion_blur::Exposure;
 
+/// So many pictures the shutter is open for at most.
+const LONGEST: f64 = 4.0;
+/// Over so many pictures to each side uneven movement is made even.
+const EVEN: f64 = 3.0;
+
 impl Project {
     /// Width of the finished picture by its height.
     pub fn aspect(&self) -> f32 {
@@ -138,14 +143,14 @@ impl Project {
         if m.still || part.blur.is_nan() || part.blur <= 0.0 {
             return Exposure::NONE;
         }
-        // Slowed down, each picture of the file is shown several times. The
-        // blur still reaches to the next one.
+        // Slowed down, each picture of the file is shown several times, and the
+        // blur still reaches to the next one. With more than 60 pictures a second
+        // it is as long as with 60, so it looks even smoother and not sharper.
         let own = 1.0 / f64::from(if m.fps == 0 { 60 } else { m.fps });
-        let shown = f64::from(part.speed) / f64::from(fps.max(1));
-        let open = f64::from(part.blur.min(1.0)) * own.max(shown);
-        // Only where several pictures fall into it some can be from beyond a cut.
-        let (from, to) = if open > own * 1.001 { self.uncut_around(part) } else { (f64::MIN, f64::MAX) };
-        Exposure { open, from, to }
+        let shown = f64::from(part.speed) / f64::from(fps.clamp(1, 60));
+        let usual = own.max(shown);
+        let (from, to) = self.uncut_around(part);
+        Exposure { open: f64::from(part.blur.min(1.0)) * LONGEST * usual, even: EVEN * usual, usual, from, to }
     }
 
     /// Part `i` goes on where the one before it ends, in the same way: it was

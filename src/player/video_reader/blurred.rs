@@ -129,7 +129,7 @@ impl VideoReader {
     /// when it has to be read again for that.
     pub(in crate::player) fn again(&mut self, pts: f32, pool: &FrameBufferPool) -> Option<ColorImage> {
         let (pts, light) = (f64::from(pts), self.shutter.light);
-        let blitter = self.blitter.as_mut().filter(|b| !b.needs_more(pts, light.open))?;
+        let blitter = self.blitter.as_mut().filter(|b| !b.needs_more(pts, light))?;
         let begun = blitter.begin(pts, light)?;
         let stored = blitter.finish(begun, pool)?;
         Some(self.upright(stored, pool))
@@ -163,7 +163,7 @@ impl VideoReader {
     /// still to be fetched. `passed`: others came before it.
     fn begin(&mut self, min_pts: f32, wanted: f32, stop: &AtomicBool, busy: bool, passed: &mut bool) -> Option<(Ahead, Begun)> {
         let light = self.shutter.light;
-        let reach = reach(light.open, 1.0 / f64::from(self.format.fps)) as f32;
+        let reach = reach(light, 1.0 / f64::from(self.format.fps)) as f32;
         let (mut empty, mut over) = (0, false);
         while empty < MOST_EMPTY && !stop.load(Ordering::Acquire) {
             while self.shutter.ahead.pop_front_if(|a| a.pts + CLOSE < min_pts && !a.is_there(min_pts, wanted)).is_some() {
@@ -171,7 +171,7 @@ impl VideoReader {
             }
             if let Some(pts) = self.shutter.ahead.front().map(|a| a.pts) {
                 let blitter = self.blitter.as_mut()?;
-                if over || light.is_none() || !blitter.needs_more(f64::from(pts), light.open) {
+                if over || light.is_none() || !blitter.needs_more(f64::from(pts), light) {
                     let Some(begun) = blitter.begin(f64::from(pts), light) else {
                         self.no_blur("the card does not make the pictures", Some(pts));
                         return None;

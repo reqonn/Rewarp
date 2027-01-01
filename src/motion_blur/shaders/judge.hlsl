@@ -5,6 +5,10 @@
 
 Texture2D<float4> Moves : register(t0);
 Texture2D<float4> Back : register(t1);
+// How the camera turned.
+Texture2D<float4> Bend : register(t2);
+// Whether they belong together, how far the whole picture went, in pixels of the
+// largest level, and the share of places that say so.
 RWTexture2D<float4> Verdict : register(u0);
 
 static const int2 PLACES = int2(32, 18);
@@ -15,7 +19,7 @@ static const float WHOLE = 1000.0;
 
 // The way of each place, and how sure it is.
 groupshared float3 seen[32 * 18];
-groupshared uint rests, goes;
+groupshared uint rests, goes, far, agree;
 
 // How much another place speaks for the way of this one.
 float speaks(int2 p, float2 way) {
@@ -35,6 +39,8 @@ void main(uint3 id : SV_GroupThreadID, uint index : SV_GroupIndex) {
     if (index == 0) {
         rests = 0;
         goes = 0;
+        far = 0;
+        agree = 0;
     }
     GroupMemoryBarrierWithGroupSync();
     if (all(own.xy == 0.0)) {
@@ -44,11 +50,16 @@ void main(uint3 id : SV_GroupThreadID, uint index : SV_GroupIndex) {
         [unroll] for (int i = 0; i < 4; i++) most = max(most, speaks(int2(id.xy) + FURTHER[i], own.xy));
         InterlockedAdd(goes, uint(own.z * most * WHOLE));
     }
+    float2 camera = bent(Bend, (float2(p) + 0.5) / size);
+    InterlockedAdd(far, uint(min(length(camera), 2000.0) * 100.0));
+    float off = 1.5 + 0.15 * length(camera);
+    InterlockedAdd(agree, uint(own.z * (1.0 - smoothstep(off, 2.0 * off, length(own.xy - camera))) * WHOLE));
     GroupMemoryBarrierWithGroupSync();
     if (index == 0) {
         float all_places = PLACES.x * PLACES.y * WHOLE, still = rests / all_places;
         float found = goes / max(all_places - rests, all_places * 0.02);
         // A map and a score stay after a cut as well, but not half of it.
-        Verdict[uint2(0, 0)] = float4(max(smoothstep(0.06, 0.11, found), smoothstep(0.25, 0.4, still)), found, still, 0.0);
+        float together = max(smoothstep(0.06, 0.11, found), smoothstep(0.25, 0.4, still));
+        Verdict[uint2(0, 0)] = float4(together, far / (PLACES.x * PLACES.y * 100.0), agree / all_places, still);
     }
 }

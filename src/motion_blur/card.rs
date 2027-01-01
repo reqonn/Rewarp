@@ -32,6 +32,9 @@ pub(super) struct Told {
     pub after: i32,
     pub pace: f32,
     pub wide: f32,
+    pub at: f32,
+    pub rates: [f32; 2],
+    pub sure: f32,
 }
 
 /// The same with the sizes, as the programs see it.
@@ -81,6 +84,13 @@ impl Sheet {
     }
 }
 
+/// A number in 16 bits, as the card has them.
+fn number(half: u16) -> f32 {
+    let (sign, most, rest) = (u32::from(half >> 15), u32::from(half >> 10 & 31), u32::from(half & 1023));
+    let size = if most == 0 { rest as f32 / 16_777_216.0 } else { f32::from_bits((most + 112) << 23 | rest << 13) };
+    if sign == 1 { -size } else { size }
+}
+
 /// The programs, in the order of [`CODE`].
 #[derive(Clone, Copy)]
 pub(super) enum Step {
@@ -88,6 +98,7 @@ pub(super) enum Step {
     Halve,
     Sweep,
     Choose,
+    Vote,
     Camera,
     Search,
     Refine,
@@ -115,32 +126,34 @@ const COMMON: &str = include_str!("shaders/common.hlsl");
 const COMPARE: &str = include_str!("shaders/compare.hlsl");
 const TRUST: &str = include_str!("shaders/trust.hlsl");
 const BEND: &str = include_str!("shaders/bend.hlsl");
+const PASSES: &str = include_str!("shaders/passes.hlsl");
 const EXPOSE: &str = include_str!("shaders/expose.hlsl");
 
 /// What comes in front of each, and the program itself.
-const CODE: [(&[&str], &str); 24] = [
+const CODE: [(&[&str], &str); 25] = [
     (&[], include_str!("shaders/prepare.hlsl")),
     (&[], include_str!("shaders/halve.hlsl")),
     (&[], include_str!("shaders/sweep.hlsl")),
     (&[], include_str!("shaders/choose.hlsl")),
+    (&[], include_str!("shaders/vote.hlsl")),
     (&[BEND], include_str!("shaders/camera.hlsl")),
-    (&[], include_str!("shaders/search.hlsl")),
+    (&[BEND], include_str!("shaders/search.hlsl")),
     (&[COMPARE, BEND], include_str!("shaders/refine.hlsl")),
     (&[COMPARE], include_str!("shaders/agree.hlsl")),
     (&[COMPARE], include_str!("shaders/polish.hlsl")),
     (&[BEND], include_str!("shaders/spread.hlsl")),
-    (&[TRUST], include_str!("shaders/judge.hlsl")),
-    (&[TRUST], include_str!("shaders/join.hlsl")),
+    (&[TRUST, BEND], include_str!("shaders/judge.hlsl")),
+    (&[TRUST, BEND], include_str!("shaders/join.hlsl")),
     (&[], include_str!("shaders/calm.hlsl")),
     (&[], include_str!("shaders/alike.hlsl")),
-    (&[], include_str!("shaders/fastest.hlsl")),
+    (&[BEND], include_str!("shaders/fastest.hlsl")),
     (&[], include_str!("shaders/around.hlsl")),
-    (&[], include_str!("shaders/place.hlsl")),
-    (&[], include_str!("shaders/settle.hlsl")),
-    (&[], include_str!("shaders/even.hlsl")),
-    (&["#define FIRST\n"], EXPOSE),
-    (&[], EXPOSE),
-    (&["#define ALONE\n"], EXPOSE),
+    (&[PASSES], include_str!("shaders/place.hlsl")),
+    (&[PASSES], include_str!("shaders/settle.hlsl")),
+    (&[PASSES], include_str!("shaders/even.hlsl")),
+    (&["#define FIRST\n", PASSES], EXPOSE),
+    (&[PASSES], EXPOSE),
+    (&["#define ALONE\n", PASSES], EXPOSE),
     (&[], include_str!("shaders/add.hlsl")),
     (&[], include_str!("shaders/develop.hlsl")),
 ];
@@ -179,6 +192,8 @@ pub(super) struct Programs {
     all: Vec<ID3D11ComputeShader>,
     told: ID3D11Buffer,
     between: ID3D11SamplerState,
+    /// Where the processor can read a single value.
+    answer: ID3D11Texture2D,
 }
 
 impl Programs {
@@ -200,13 +215,40 @@ impl Programs {
             made.ok_or_else(|| "no program".to_owned())
         });
         let all = all.collect::<Result<_, String>>()?;
-        let (mut told_buffer, mut between) = (None, None);
+        let (mut told_buffer, mut between, mut answer) = (None, None, None);
+        let desc = D3D11_TEXTURE2D_DESC {
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            ..texture_desc((1, 1), DXGI_FORMAT_R16G16B16A16_FLOAT)
+        };
         // SAFETY: as above.
         unsafe {
             device.CreateBuffer(&buffer, None, Some(&mut told_buffer)).map_err(told)?;
             device.CreateSamplerState(&sampler, Some(&mut between)).map_err(told)?;
+            device.CreateTexture2D(&desc, None, Some(&mut answer)).map_err(told)?;
         }
-        Ok(Self { all, told: told_buffer.ok_or("no buffer")?, between: between.ok_or("no sampler")? })
+        Ok(Self {
+            all,
+            told: told_buffer.ok_or("no buffer")?,
+            between: between.ok_or("no sampler")?,
+            answer: answer.ok_or("no texture")?,
+        })
+    }
+
+    /// Waits for the only value of a sheet of exact numbers.
+    pub fn read(&self, context: &ID3D11DeviceContext, sheet: &Sheet) -> Result<[f32; 4], String> {
+        let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+        // SAFETY: both have one value of 8 bytes, which is read before the memory
+        // is let go of again.
+        let halves = unsafe {
+            context.CopyResource(&self.answer, &sheet.texture);
+            context.Map(&self.answer, 0, D3D11_MAP_READ, 0, Some(&mut map)).map_err(told)?;
+            let halves = map.pData.cast::<[u16; 4]>().read();
+            context.Unmap(&self.answer, 0);
+            halves
+        };
+        Ok(halves.map(number))
     }
 
     /// Sets all values of a sheet to 0.
@@ -224,7 +266,7 @@ impl Programs {
         let views: Vec<Option<ID3D11ShaderResourceView>> = read.iter().map(|s| s.map(|s| s.read.clone())).collect();
         let outputs: Vec<Option<ID3D11UnorderedAccessView>> = write.iter().map(|s| Some(s.write.clone())).collect();
         let groups = match step {
-            Step::Choose | Step::Camera | Step::Judge => (1, 1),
+            Step::Choose | Step::Vote | Step::Camera | Step::Judge => (1, 1),
             // One group for each.
             Step::Search => size,
             _ => (size.0.div_ceil(GROUP), size.1.div_ceil(GROUP)),
@@ -239,8 +281,8 @@ impl Programs {
             context.CSSetShaderResources(0, Some(&views));
             context.CSSetUnorderedAccessViews(0, outputs.len() as u32, Some(outputs.as_ptr()), None);
             context.Dispatch(groups.0, groups.1, 1);
-            let none: [Option<ID3D11UnorderedAccessView>; 2] = [None, None];
-            context.CSSetUnorderedAccessViews(0, 2, Some(none.as_ptr()), None);
+            let none: Vec<Option<ID3D11UnorderedAccessView>> = vec![None; outputs.len()];
+            context.CSSetUnorderedAccessViews(0, none.len() as u32, Some(none.as_ptr()), None);
             context.CSSetShaderResources(0, Some(&vec![None; views.len()]));
             context.CSSetConstantBuffers(0, Some(&[None]));
             context.CSSetSamplers(0, Some(&[None]));

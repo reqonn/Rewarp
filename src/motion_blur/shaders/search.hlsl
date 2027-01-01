@@ -3,11 +3,14 @@
 
 Texture2D<float4> Now : register(t0);
 Texture2D<float4> Then : register(t1);
+// How most of the picture goes.
 Texture2D<float4> Common : register(t2);
 RWTexture2D<float4> Found : register(u0);
 
 groupshared float3 patch[64];
 groupshared float3 best[64];
+// The costs of all steps.
+groupshared float all_costs[64];
 
 // As in `compare.hlsl`, but with every pixel, or those of every second row:
 // there are few blocks, and everything else starts from them.
@@ -35,18 +38,25 @@ void main(uint3 block : SV_GroupID, uint thread : SV_GroupIndex) {
     patch[thread] = at(Now, corner + int2(thread & 7, thread >> 3), size).xyz;
     GroupMemoryBarrierWithGroupSync();
 
-    float2 common = Common.Load(int3(0, 0, 0)).xy;
+    float2 common = bent(Common, (float2(block.xy) + 0.5) / Target);
     uint across = uint(Reach.x * 2 + 1), steps = across * uint(Reach.y * 2 + 1);
     float3 own = float3(0.0, 0.0, 1e9);
+    float costs = 0.0;
     [loop] for (uint i = thread; i < steps; i += 64) {
         int2 by = int2(i % across, i / across) - Reach;
         float cost = differs(corner + by, size) + 0.0015 * min(length(by - common), 12.0);
+        costs += cost;
         if (cost < own.z) own = float3(by, cost);
     }
     best[thread] = own;
+    all_costs[thread] = costs;
     GroupMemoryBarrierWithGroupSync();
 
     if (thread != 0) return;
-    [loop] for (int k = 1; k < 64; k++) if (best[k].z < own.z) own = best[k];
-    Found[block.xy] = float4(own, 0.0);
+    [loop] for (int k = 1; k < 64; k++) {
+        if (best[k].z < own.z) own = best[k];
+        costs += all_costs[k];
+    }
+    // How clear it is: nothing else fits nearly as well.
+    Found[block.xy] = float4(own, smoothstep(0.03, 0.09, costs / steps - own.z * 1.5));
 }

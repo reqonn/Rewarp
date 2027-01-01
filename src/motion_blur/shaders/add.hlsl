@@ -16,5 +16,6 @@ void main(uint3 id : SV_DispatchThreadID) {
     [unroll] for (int i = 0; i < 6; i++) {
         if (i < Below) share *= Judged[i].Load(int3(0, 0, 0)).x;
     }
-    Next[id.xy] = float4(Exposed.Load(int3(id.xy, 0)).rgb, 1.0) * share + Sum.Load(int3(id.xy, 0));
+    float4 light = Exposed.Load(int3(id.xy, 0));
+    Next[id.xy] = float4(light.rgb * light.a, light.a) * share + Sum.Load(int3(id.xy, 0));
 }

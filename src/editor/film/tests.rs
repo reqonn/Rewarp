@@ -180,8 +180,9 @@ fn it_says_so_when_the_blur_is_missing() {
     }
 }
 
-/// Saves some seconds of a clip of your own and tells how long that takes:
-/// `REWARP_TEST_CLIP=<mp4> REWARP_TEST_BLUR=0.5 REWARP_DUMP_DIR=<dir>
+/// Saves some seconds of a clip of your own, with each of these amounts of motion
+/// blur, and tells how long that takes:
+/// `REWARP_TEST_CLIP=<mp4> REWARP_TEST_BLUR=0,0.5,1 REWARP_DUMP_DIR=<dir>
 /// cargo test --release --lib save_bench -- --ignored --nocapture`, from the
 /// second `REWARP_DUMP_FROM` on
 #[test]
@@ -194,8 +195,10 @@ fn save_bench() {
     let (from, secs) = (number("REWARP_DUMP_FROM", 0.0), number("REWARP_TEST_SECS", 4.0));
     let media = Media { secs: f64::from(of.duration_secs), still: false, fps: of.fps, ..Media::picture(path, "clip".into(), of.width, of.height) };
     let mut project = Project::of_stretches(vec![(media, vec![(from, from + secs)])]).unwrap();
-    for (name, blur) in [("sharp", 0.0), ("blurred", number("REWARP_TEST_BLUR", 0.5))] {
-        project.parts[0].blur = blur as f32;
+    let amounts = set("REWARP_TEST_BLUR").unwrap_or("0,0.5".to_owned());
+    for blur in amounts.split(',').filter_map(|v| v.parse::<f32>().ok()) {
+        project.parts[0].blur = blur;
+        let name = format!("blur-{:.0}", blur * 100.0);
         let out = Path::new(&dir).join(format!("{name}.mp4"));
         let began = std::time::Instant::now();
         let bytes = render::render(&project, &out, render::Options::default(), &AtomicU32::new(0), &AtomicBool::new(false)).unwrap().bytes;
