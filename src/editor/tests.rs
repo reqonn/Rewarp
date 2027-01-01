@@ -599,6 +599,58 @@ fn editor_renders() {
     }
 }
 
+/// It used to be saved without any sound.
+#[test]
+fn a_video_never_lacks_sound_that_cannot_be_read() {
+    use std::sync::atomic::{AtomicBool, AtomicU32};
+    let dir = crate::test_dir::TestDir::new("edit-unread");
+    let (path, out) = (dir.join("a.mp4"), dir.join("out.mp4"));
+    if crate::test_card::film_with_tone(&path, 20).is_none() {
+        return;
+    }
+    let save = |p: &Project| super::render::render(p, &out, Default::default(), &AtomicU32::new(0), &AtomicBool::new(false));
+    let mut p = Project::new(super::media::video(&path, "Ace").unwrap());
+    save(&p).unwrap();
+    std::fs::remove_file(&out).unwrap();
+    crate::test_card::spoil_sound(&path);
+    assert_eq!(save(&p).unwrap_err(), "the sound of \"Ace\" cannot be read");
+    assert!(!out.exists());
+    // With its sound off there is nothing to miss.
+    p.parts[0].mute(true);
+    save(&p).unwrap();
+}
+
+/// A fade only went on with each new picture of the clip.
+#[test]
+fn fades_and_titles_are_smooth_over_slow_motion() {
+    use std::sync::atomic::{AtomicBool, AtomicU32};
+    let dir = crate::test_dir::TestDir::new("edit-slow");
+    let (path, out) = (dir.join("a.mp4"), dir.join("out.mp4"));
+    if crate::test_card::film(&path, (320, 192), 15, |_, _, _| 200).is_none() {
+        return;
+    }
+    let mut p = Project::new(super::media::video(&path, "clip").unwrap());
+    p.parts[0].speed = 0.25;
+    let pictures = |p: &Project| {
+        super::render::render(p, &out, Default::default(), &AtomicU32::new(0), &AtomicBool::new(false)).unwrap();
+        crate::remuxer::probe_mp4_frame_times(&out).len()
+    };
+    assert_eq!(pictures(&p), 15, "nothing moves but the clip");
+    p.parts[0].fade_in = 1.0;
+    assert_eq!(pictures(&p), 60, "two seconds, 30 a second");
+    p.parts[0].fade_in = 0.0;
+    p.add_title("Slow", 0.5);
+    assert_eq!(pictures(&p), 60);
+}
+
+/// Encoders take less for H.264 than for HEVC, and any card may lack HEVC.
+#[test]
+fn a_wide_video_gets_smaller_for_h264() {
+    let wide = Project::new(Media { width: 5120, height: 1440, ..media("a", 1.0) });
+    let size = |codec| super::render::out_size(&wide, &super::render::Options { codec, ..Default::default() });
+    assert_eq!((size(VideoCodec::Hevc), size(VideoCodec::H264)), ((5120, 1440), (4096, 1152)));
+}
+
 #[test]
 fn a_montage_holds_only_its_stretches() {
     let videos = vec![
@@ -747,4 +799,29 @@ fn frames_of_a_clip() {
         let picture = super::render::frame(&project, at.parse().unwrap()).unwrap();
         picture.save(std::path::Path::new(&folder).join(format!("frame_{at}.png"))).unwrap();
     }
+}
+
+#[test]
+fn the_shutter_is_open_for_a_share_of_every_picture() {
+    let mut p = project();
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    assert_eq!(p.shutter(&p.parts[0], 60), 0.0, "off at first");
+    p.parts[0].blur = 0.5;
+    assert!(near(p.shutter(&p.parts[0], 60), 0.5 / 60.0));
+    // Sped up, more of the file goes by from one picture to the next.
+    p.parts[0].speed = 4.0;
+    assert!(near(p.shutter(&p.parts[0], 60), 2.0 / 60.0));
+    // Slowed down it still reaches to the next picture there is.
+    p.parts[0].speed = 0.25;
+    assert!(near(p.shutter(&p.parts[0], 60), 0.5 / 60.0));
+    assert!(near(p.shutter(&p.parts[0], 30), 0.5 / 60.0), "a fourth of two pictures is less than one");
+    // A change of it is heard of by the preview.
+    let mut other = p.clone();
+    other.parts[0].blur = 0.25;
+    assert!(p.same_playback(&p.clone()) && !p.same_playback(&other));
+    // Drafts of older versions have none.
+    let mut old = serde_json::to_value(&p).unwrap();
+    old["parts"][0].as_object_mut().unwrap().remove("blur").unwrap();
+    let old: Project = serde_json::from_value(old).unwrap();
+    assert_eq!(old.parts[0].blur, 0.0);
 }

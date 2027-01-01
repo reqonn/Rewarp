@@ -17,6 +17,7 @@ use crate::remuxer::{edit_mp4_lossless, ClipEditSpec};
 use crate::video_out::{attempts, Backend, Gpu, MediaFoundation, Rate, Settings, Tune, VideoOut};
 
 const CANCELLED: &str = "Cancelled";
+const NO_SOUND: &str = "The clip's audio could not be read";
 /// Shortest stretch in seconds, as when trimming a clip.
 const SHORTEST: f32 = 0.2;
 /// Encodes at most this often: the first try and corrections.
@@ -164,6 +165,9 @@ impl Job<'_> {
 
     /// Goes down the list of encoders until one delivers.
     fn encode_any(&self, info: &Info, clip: CompressSource, start: f64, end: f64) -> Result<Temp, String> {
+        if !plan::make(clip, self.options, !info.sound.is_empty(), 1.0).fits {
+            return Err(format!("The clip is too long for {} MB", self.options.max_mb));
+        }
         let wanted = wanted(self.options.codec);
         let gpu = match Gpu::new() {
             Ok(g) => Some(g),
@@ -184,8 +188,14 @@ impl Job<'_> {
                 }
                 let device = if gpu_frames { gpu.as_ref() } else { None };
                 match self.encode_to_size(info, clip, start, end, backend, codec, device) {
-                    Ok(t) => return Ok(t),
+                    Ok(Some(t)) => return Ok(t),
+                    // It would get no smaller with pictures from elsewhere.
+                    Ok(None) => {
+                        last = format!("The clip does not fit into {} MB", self.options.max_mb);
+                        break;
+                    }
                     Err(_) if self.cancelled() => return Err(CANCELLED.to_owned()),
+                    Err(e) if e == NO_SOUND => return Err(e),
                     Err(e) => {
                         let from = if gpu_frames { "GPU" } else { "memory" };
                         crate::log::warn("transcode", &format!("{backend:?} {codec:?} from {from} frames failed: {e}"));
@@ -197,8 +207,9 @@ impl Job<'_> {
         Err(last)
     }
 
+    /// `None` if this encoder cannot make it small enough.
     #[allow(clippy::too_many_arguments)]
-    fn encode_to_size(&self, info: &Info, clip: CompressSource, start: f64, end: f64, backend: Backend, codec: VideoCodec, gpu: Option<&Gpu>) -> Result<Temp, String> {
+    fn encode_to_size(&self, info: &Info, clip: CompressSource, start: f64, end: f64, backend: Backend, codec: VideoCodec, gpu: Option<&Gpu>) -> Result<Option<Temp>, String> {
         let options = CompressOptions {
             codec: match codec {
                 VideoCodec::H264 => CompressCodec::H264,
@@ -244,7 +255,7 @@ impl Job<'_> {
             }
             plan.video_bps = bps;
         }
-        best.map(|b| b.0).ok_or_else(|| format!("The clip does not fit into {} MB", options.max_mb))
+        Ok(best.map(|b| b.0))
     }
 
     /// How hard the clip is to compress. Not needed when its picture size and
@@ -313,10 +324,7 @@ impl Job<'_> {
             if picker.keep(at as f64 / 1e7) {
                 // Keep the sound half a second ahead of the picture.
                 while sound_secs < at as f64 / 1e7 + 0.5 {
-                    let Some(pcm) = sound.as_mut().and_then(|s| s.read(24_000)) else {
-                        sound = None;
-                        break;
-                    };
+                    let Some(pcm) = next_sound(&mut sound)? else { break };
                     sound_secs += 0.5;
                     out.push_audio(&pcm)?;
                 }
@@ -329,12 +337,25 @@ impl Job<'_> {
             }
             next = src.next()?;
         }
-        while let Some(pcm) = sound.as_mut().and_then(|s| s.read(24_000)) {
+        while let Some(pcm) = next_sound(&mut sound)? {
             out.push_audio(&pcm)?;
         }
         out.finish()?;
         Ok(())
     }
+}
+
+/// The next half second. A copy must not simply lack what cannot be read.
+fn next_sound(sound: &mut Option<Sound>) -> Result<Option<Vec<u8>>, String> {
+    let Some(from) = sound else { return Ok(None) };
+    let pcm = from.read(24_000);
+    if from.failed() {
+        return Err(NO_SOUND.to_owned());
+    }
+    if pcm.is_none() {
+        *sound = None;
+    }
+    Ok(pcm)
 }
 
 /// The format to encode in first.
@@ -416,6 +437,57 @@ mod tests {
             assert_eq!(job.fits_already(&info, 1_000), stays, "{codec:?}");
         }
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// It used to try every encoder, each of them four times.
+    #[test]
+    fn a_clip_that_is_too_long_for_the_size_ends_at_once() {
+        // No such file: an encoder that is tried fails with another message.
+        let gone = std::env::temp_dir().join("rewarp-no-such-clip.mp4");
+        let (progress, cancel, secs) = (Arc::default(), AtomicBool::new(false), 1800.0_f32);
+        let why = |max_mb| {
+            let job = Job {
+                src: &gone,
+                out: &gone,
+                options: CompressOptions { max_mb, height: 0, fps: 0, codec: CompressCodec::Auto },
+                trim: None,
+                secs_hint: secs,
+                progress: &progress,
+                cancel: &cancel,
+                stem_gains: None,
+                force: Force::default(),
+            };
+            let info = Info { width: 1920, height: 1080, turn: Default::default(), fps: 60, secs, sound: vec![1], times: Vec::new() };
+            let clip = CompressSource { width: 1920, height: 1080, fps: 60, secs, bytes: 4 << 30, full_secs: secs };
+            job.encode_any(&info, clip, 0.0, f64::from(secs)).err().unwrap()
+        };
+        assert_eq!(why(20), "The clip is too long for 20 MB");
+        assert!(!why(500).contains("too long"));
+    }
+
+    /// It used to become a copy without any sound.
+    #[test]
+    fn a_copy_never_lacks_sound_that_cannot_be_read() {
+        let dir = crate::test_dir::TestDir::new("compress-unread");
+        let (src, out) = (dir.join("a.mp4"), dir.join("small.mp4"));
+        if crate::test_card::film_with_tone(&src, 30).is_none() {
+            return;
+        }
+        crate::test_card::spoil_sound(&src);
+        let (progress, cancel) = (Arc::default(), AtomicBool::new(false));
+        let job = Job {
+            src: &src,
+            out: &out,
+            options: CompressOptions { max_mb: 10, height: 96, fps: 0, codec: CompressCodec::Auto },
+            trim: None,
+            secs_hint: 1.0,
+            progress: &progress,
+            cancel: &cancel,
+            stem_gains: None,
+            force: Force::default(),
+        };
+        assert_eq!(job.run().unwrap_err(), NO_SOUND);
+        assert!(!out.exists());
     }
 
     #[test]

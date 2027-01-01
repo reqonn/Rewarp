@@ -38,6 +38,8 @@ struct Wish {
     last: Option<(f32, Instant)>,
     /// New picture size in pixels.
     size: Option<(u32, u32)>,
+    /// How long the shutter is open from now on.
+    open: Option<f64>,
     /// Free the kept frames.
     forget: bool,
 }
@@ -99,6 +101,12 @@ impl Scrubber {
         self.tell(|w| w.size = Some(size));
     }
 
+    /// Motion blur as if a camera had its shutter open for `secs` seconds of
+    /// the clip; 0 is none.
+    pub(crate) fn set_shutter(&self, secs: f64) {
+        self.tell(|w| w.open = Some(secs));
+    }
+
     /// Frees the kept frames; the next wish starts afresh.
     pub fn forget(&self) {
         self.tell(|w| (w.forget, w.at) = (true, None));
@@ -127,10 +135,16 @@ impl Drop for Scrubber {
     }
 }
 
+struct Kept {
+    img: Arc<ColorImage>,
+    /// When the next one begins, as far as that is known.
+    until: f32,
+}
+
 /// Kept frames, by time in 0.1 ms.
 #[derive(Default)]
 struct Cache {
-    frames: BTreeMap<u32, Arc<ColorImage>>,
+    frames: BTreeMap<u32, Kept>,
     max: usize,
     /// Bytes of one frame, and of all that are kept.
     each: usize,
@@ -146,24 +160,31 @@ fn secs(key: u32) -> f32 {
 }
 
 impl Cache {
-    /// The frame on screen at `t`: the last one starting at or before it, at
-    /// most `reach` earlier.
+    /// The frame on screen at `t`: the last one starting at or before it. Where
+    /// nobody knows when the next one begins, at most `reach` earlier.
     fn at(&self, t: f32, reach: f32) -> Option<ScrubFrame> {
-        let (k, img) = self.frames.range(..=key(t + 0.002)).next_back()?;
-        (t - secs(*k) < reach).then(|| (secs(*k), img.clone()))
+        let (k, kept) = self.frames.range(..=key(t + 0.002)).next_back()?;
+        (t + 0.002 < kept.until || t - secs(*k) < reach).then(|| (secs(*k), kept.img.clone()))
+    }
+
+    /// The frame that begins at `t` stays until the one at `until`.
+    fn lasts(&mut self, t: f32, until: f32) {
+        if let Some(kept) = self.frames.get_mut(&key(t)) {
+            kept.until = until;
+        }
     }
 
     /// Adds a frame; the ones furthest from `around` make room. Returns a
     /// buffer to reuse.
     fn put(&mut self, t: f32, img: ColorImage, around: f32) -> Option<ColorImage> {
-        self.frames.insert(key(t), Arc::new(img));
+        self.frames.insert(key(t), Kept { img: Arc::new(img), until: 0.0 });
         let (mid, most, mut out) = (key(around), self.most(), None);
         while self.frames.len() > most {
             let (Some(&a), Some(&b)) = (self.frames.keys().next(), self.frames.keys().next_back()) else { break };
             out = self.frames.remove(if a.abs_diff(mid) > b.abs_diff(mid) { &a } else { &b });
         }
         self.held.set(self.frames.len() * self.each);
-        Arc::try_unwrap(out?).ok()
+        Arc::try_unwrap(out?.img).ok()
     }
 
     /// How many frames may be kept right now.
@@ -213,6 +234,8 @@ struct Worker<'a> {
     /// Last frame read, while reading on from it makes sense.
     pos: Option<f32>,
     goal: Option<Goal>,
+    /// As in [`Scrubber::set_shutter`].
+    open: f64,
     /// Newest wish, and the time of the last picture handed out.
     at: f32,
     shown: f32,
@@ -233,6 +256,7 @@ impl<'a> Worker<'a> {
             cache: Cache::default(),
             pos: None,
             goal: None,
+            open: 0.0,
             at: 0.0,
             shown: f32::INFINITY,
             stride: 1.0,
@@ -252,9 +276,26 @@ impl<'a> Worker<'a> {
         self.goal = None;
     }
 
+    fn set_shutter(&mut self, open: f64) {
+        self.open = open;
+        self.r.set_shutter(open);
+        self.cache.clear();
+        self.goal = None;
+        // While the amount is being chosen the picture is the same one.
+        match self.r.again(self.shown, &self.pool) {
+            Some(img) => drop(self.cache.put(self.shown, img, self.at)),
+            None => self.pos = None,
+        }
+    }
+
     /// How far before the wanted time a kept frame may start.
     fn reach(&self) -> f32 {
         self.frame * (self.stride + 0.4)
+    }
+
+    /// The same before the clip was asked. One frame on there may be another.
+    fn reach_unread(&self) -> f32 {
+        if self.stride > 1.0 { self.reach() } else { self.frame * 0.95 }
     }
 
     fn emit(&mut self, f: ScrubFrame) {
@@ -284,7 +325,7 @@ impl<'a> Worker<'a> {
     fn take_wish(&mut self) -> bool {
         let s = self.s;
         let Ok(mut w) = s.wish.lock() else { return false };
-        while self.goal.is_none() && w.at.is_none() && w.size.is_none() && !w.forget && !s.stop.load(Ordering::Acquire) {
+        while self.goal.is_none() && w.at.is_none() && w.size.is_none() && w.open.is_none() && !w.forget && !s.stop.load(Ordering::Acquire) {
             let Ok(g) = s.wake.wait(w) else { return false };
             w = g;
         }
@@ -293,7 +334,8 @@ impl<'a> Worker<'a> {
             self.cache.clear();
             self.goal = None;
         }
-        if size.is_some() && w.at.is_none() {
+        let open = w.open.take().filter(|open| *open != self.open);
+        if (size.is_some() || open.is_some()) && w.at.is_none() {
             w.at = Some((self.at, 0.0));
         }
         let Some((t, speed)) = w.at else {
@@ -302,9 +344,12 @@ impl<'a> Worker<'a> {
         if let Some(size) = size {
             self.set_size(size);
         }
+        if let Some(open) = open {
+            self.set_shutter(open);
+        }
         // Up to 90 pictures a second: skip frames nobody could see.
         self.stride = (speed.abs() * 0.011 / self.frame).round().clamp(1.0, 6.0);
-        let hit = self.cache.at(t, self.reach());
+        let hit = self.cache.at(t, self.reach_unread());
         let on_the_way = self.pos.is_some_and(|p| t > p && t - p <= READ_ON);
         if hit.is_none() && !on_the_way && self.goal.is_some_and(|g| g.show) {
             // Somewhere else: first finish the picture being made, so a fast
@@ -360,9 +405,14 @@ impl<'a> Worker<'a> {
         }
         // Never read past the very frame that is wanted.
         let from = from.min((goal.to - self.frame * 0.95).max(0.0));
+        // The very next frame is read, so the one before is there until then.
+        let before = self.pos.filter(|p| from <= p + self.frame * 0.51);
         let Some((pts, img)) = self.r.next_frame_at(from, &self.pool, &self.s.stop) else {
             // End of the clip: its last frame is the answer.
-            let last = self.cache.frames.iter().next_back().map(|(k, i)| (secs(*k), i.clone()));
+            if let Some(before) = before.filter(|_| !self.s.stop.load(Ordering::Acquire)) {
+                self.cache.lasts(before, f32::INFINITY);
+            }
+            let last = self.cache.frames.iter().next_back().map(|(k, f)| (secs(*k), f.img.clone()));
             if let Some(f) = last.filter(|_| goal.show) {
                 self.emit(f);
             }
@@ -373,6 +423,9 @@ impl<'a> Worker<'a> {
         self.pos = Some(pts);
         if let Some(old) = self.cache.put(pts, img, self.at) {
             self.pool.recycle_image(old);
+        }
+        if let Some(before) = before {
+            self.cache.lasts(before, pts);
         }
         if pts + self.frame * 0.9 >= goal.to {
             self.goal = None;
@@ -395,6 +448,8 @@ impl<'a> Worker<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_card::film;
+    use crate::test_dir::TestDir;
     use std::time::Duration;
 
     #[test]
@@ -410,6 +465,43 @@ mod tests {
         assert!(c.at(4.0, f).is_none());
         let (a, b) = c.run(3.0, f);
         assert!(a < 1.0 && b > 3.3, "{a} {b}");
+    }
+
+    #[test]
+    fn a_frame_stays_until_the_next_one() {
+        let mut c = Cache { max: 9, ..Default::default() };
+        c.put(1.0, ColorImage::new([1, 1], egui::Color32::BLACK), 1.0);
+        let shown = |c: &Cache, t: f32| c.at(t, 0.016).map(|f| f.0);
+        assert_eq!((shown(&c, 1.01), shown(&c, 1.02)), (Some(1.0), None));
+        // Pictures are missing after it.
+        c.lasts(1.0, 1.5);
+        assert_eq!((shown(&c, 1.49), shown(&c, 1.5)), (Some(1.0), None));
+        // The last one of the clip.
+        c.lasts(1.0, f32::INFINITY);
+        assert_eq!(shown(&c, 9.0), Some(1.0));
+    }
+
+    #[test]
+    fn every_step_shows_the_next_frame() {
+        let dir = TestDir::new("scrub-steps");
+        let clip = dir.join("a.mp4");
+        if film(&clip, (64, 64), 20, |n, _, _| (20 + n * 10) as u8).is_none() {
+            return;
+        }
+        let s = Scrubber::open(&clip, 30, (64, 64), egui::Context::default());
+        let mut shown = None;
+        for n in 8..14 {
+            let (begins, asked) = (n as f32 / 30.0, Instant::now());
+            let right = |shown: Option<f32>| shown.is_some_and(|at| (at - begins).abs() < 0.003);
+            s.want(begins + 0.01);
+            while !right(shown) && asked.elapsed() < Duration::from_secs(5) {
+                thread::sleep(Duration::from_millis(2));
+                shown = s.take().map(|f| f.0).or(shown);
+            }
+            assert!(right(shown), "{shown:?} s instead of {begins} s");
+            // So slowly that it does not read ahead.
+            thread::sleep(Duration::from_millis(220).saturating_sub(asked.elapsed()));
+        }
     }
 
     /// Drags forwards and backwards over a real clip and reports how exact and

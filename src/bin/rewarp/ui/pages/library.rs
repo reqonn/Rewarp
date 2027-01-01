@@ -170,7 +170,8 @@ pub(super) fn clip_grid(
     let selecting = !state.marked.ids.is_empty();
     let mut any_card_clicked = false;
 
-    if src == Source::Library && state.viewer.clip.is_none() && !typing && one_row.is_none() {
+    // Behind a question or a dialog the keys belong to that.
+    if ui.is_enabled() && src == Source::Library && state.viewer.clip.is_none() && !typing && one_row.is_none() {
         if ui.input(|i| i.key_pressed(Key::Escape)) && selecting {
             state.marked.clear();
         } else if ui.input(|i| i.modifiers.command && i.key_pressed(Key::A)) && !state.pages.screenshots.some_picked() {

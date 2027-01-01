@@ -5,7 +5,7 @@
 //! shows. While paused, exact stills come from `Scrubber`s.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -15,9 +15,9 @@ use egui::ColorImage;
 
 use super::look;
 use super::mix::Mixer;
-use super::model::{Layer, Look, Project};
+use super::model::{Layer, Look, Part, Project};
 use crate::audio::out::PcmOut;
-use crate::player::{Reel, Scrubber};
+use crate::player::{Job, Reel, Scrubber};
 use crate::video_out::MediaFoundation;
 
 /// Sound mixed ahead of what is heard.
@@ -108,6 +108,8 @@ struct Shared {
     st: Mutex<State>,
     wake: Condvar,
     quit: AtomicBool,
+    /// Motion blur takes this PC too long while it plays.
+    slow: Arc<AtomicBool>,
     sound: PcmOut,
     ctx: egui::Context,
 }
@@ -200,8 +202,8 @@ pub struct Preview {
     /// By file, the last used at the end. The places in the list of files
     /// change with undo and when one is removed.
     stills: Vec<(String, Scrubber)>,
-    /// The media and time last asked of the stills.
-    still: Option<(usize, f64)>,
+    /// The media, time and shutter last asked of the stills.
+    still: Option<(usize, f64, f64)>,
     /// The same for the parts above, by their ids.
     above: HashMap<u64, (Scrubber, f64)>,
 }
@@ -214,6 +216,7 @@ impl Preview {
             st: Mutex::default(),
             wake: Condvar::new(),
             quit: AtomicBool::new(false),
+            slow: Arc::default(),
             sound: PcmOut::open(gain.clone()),
             ctx,
         });
@@ -243,6 +246,11 @@ impl Preview {
         self.pos
     }
 
+    /// Motion blur shows while paused only, as this PC is too slow to play it.
+    pub fn blur_rests(&self) -> bool {
+        self.s.slow.load(Ordering::Acquire)
+    }
+
     /// Volume of the preview only, 0 to 1.
     pub fn set_gain(&self, gain: f32) {
         self.gain.store(gain.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
@@ -265,6 +273,7 @@ impl Preview {
             return;
         }
         self.size = size;
+        self.s.slow.store(false, Ordering::Release);
         self.stills.iter().for_each(|s| s.1.resize(size));
         self.above.values_mut().for_each(|s| {
             s.0.resize(size);
@@ -325,16 +334,18 @@ impl Preview {
     fn show_still(&mut self) {
         self.stills_above();
         let Some((media, t)) = self.project.source_at(self.pos).filter(|s| !self.project.media[s.0].still) else { return };
-        if self.still == Some((media, t)) {
+        let open = self.project.part_at(self.pos).map_or(0.0, |(i, _)| self.project.shutter(&self.project.parts[i], self.project.top_fps()));
+        if self.still == Some((media, t, open)) {
             return;
         }
-        self.still = Some((media, t));
+        self.still = Some((media, t, open));
         let m = &self.project.media[media];
         let another = self.stills.last().is_some_and(|s| s.0 != m.path);
         let scrubber = match self.stills.iter().position(|s| s.0 == m.path) {
             Some(n) => self.stills.remove(n).1,
             None => Scrubber::open(Path::new(&m.path), m.fps, self.size, self.s.ctx.clone()),
         };
+        scrubber.set_shutter(open);
         scrubber.want(t as f32);
         // The others only keep their decoders, and only a few of them.
         if another {
@@ -365,6 +376,7 @@ impl Preview {
             let s = self.above.entry(l.part.id).or_insert_with(|| (Scrubber::open(Path::new(&m.path), m.fps, size, ctx), -1.0));
             if s.1 != t {
                 s.1 = t;
+                s.0.set_shutter(p.shutter(&l.part, p.top_fps()));
                 s.0.want(t as f32);
             }
         }
@@ -376,7 +388,7 @@ impl Preview {
         if !self.playing {
             let mut out = Vec::new();
             let own = |img: Arc<ColorImage>, l: Look| if l.is_plain() { img } else { finished((*img).clone(), &l) };
-            if let Some((media, _)) = self.still {
+            if let Some((media, ..)) = self.still {
                 // The one asked last is at the end.
                 if let Some(f) = self.stills.last().and_then(|s| s.1.take()) {
                     let l = self.project.part_at(self.pos).map_or_else(Look::default, |(i, _)| self.project.parts[i].look);
@@ -502,17 +514,34 @@ fn step_on(speed: f32, hz: u32) -> f64 {
     f64::from(speed) / (f64::from(hz.max(30)) * 1.15)
 }
 
+/// What a reel reads to show a part from a time in its file on.
+fn job(p: &Project, part: &Part, from: f64, size: (u32, u32)) -> Job {
+    Job {
+        path: PathBuf::from(&p.media[part.media].path),
+        from,
+        speed: part.speed,
+        step: step(part.speed),
+        size,
+        open: p.shutter(part, p.top_fps()),
+    }
+}
+
+/// Part `i` needs nothing but reading on: it was split off and not changed.
+fn reads_on(p: &Project, i: usize) -> bool {
+    let like = |a: &Part, b: &Part| (a.speed, a.blur) == (b.speed, b.blur);
+    p.joined(i) && like(&p.parts[i - 1], &p.parts[i])
+}
+
 /// Reels for the tracks above at `t`: set up a little early and let go when
 /// their part is over.
 /// `kept`: those of the run before, whose files are still open.
-fn set_up_above(run: &Run, t: f64, reels: &mut Vec<(u64, Reel)>, kept: &mut Vec<(u64, Reel)>) {
+fn set_up_above(s: &Shared, run: &Run, t: f64, reels: &mut Vec<(u64, Reel)>, kept: &mut Vec<(u64, Reel)>) {
     let p = &run.project;
     reels.retain(|(id, _)| p.layer(*id).is_some_and(|l| t < l.end()));
     for l in p.layers.iter().filter(|l| !p.media[l.part.media].still && t > l.at - PREPARE && t < l.end()) {
         if reels.iter().all(|r| r.0 != l.part.id) {
-            let reel = kept.iter().position(|r| r.0 == l.part.id).map_or_else(Reel::new, |i| kept.swap_remove(i).1);
-            let from = l.part.source_at((t - l.at).max(0.0));
-            reel.start(Path::new(&p.media[l.part.media].path), from, step(l.part.speed), run.size);
+            let reel = kept.iter().position(|r| r.0 == l.part.id).map_or_else(|| Reel::new(s.slow.clone()), |i| kept.swap_remove(i).1);
+            reel.start(job(p, &l.part, l.part.source_at((t - l.at).max(0.0)), run.size));
             reels.push((l.part.id, reel));
         }
     }
@@ -521,7 +550,7 @@ fn set_up_above(run: &Run, t: f64, reels: &mut Vec<(u64, Reel)>, kept: &mut Vec<
 /// Hands out the pictures of the tracks above that are due at `t`.
 fn play_above(s: &Shared, run: &Run, t: f64, reels: &mut Vec<(u64, Reel)>, kept: &mut Vec<(u64, Reel)>) {
     let p = &run.project;
-    set_up_above(run, t, reels, kept);
+    set_up_above(s, run, t, reels, kept);
     for (id, reel) in reels.iter() {
         let Some(l) = p.layer(*id) else { continue };
         if t >= l.at {
@@ -533,7 +562,7 @@ fn play_above(s: &Shared, run: &Run, t: f64, reels: &mut Vec<(u64, Reel)>, kept:
 }
 
 fn picture_loop(s: &Shared) {
-    let mut slots = [Slot { reel: Reel::new(), part: None }, Slot { reel: Reel::new(), part: None }];
+    let mut slots = [(); 2].map(|()| Slot { reel: Reel::new(s.slow.clone()), part: None });
     let mut seen = 0;
     let mut above: Vec<(u64, Reel)> = Vec::new();
     while let Some(run) = s.next_run(seen) {
@@ -547,10 +576,10 @@ fn picture_loop(s: &Shared) {
         if !run.go {
             if let Some((i, at)) = p.part_at(run.from).filter(|(i, _)| !p.media[p.parts[*i].media].still) {
                 let part = &p.parts[i];
-                slots[on].reel.start(Path::new(&p.media[part.media].path), part.source_at(run.from - at), step(part.speed), run.size);
+                slots[on].reel.start(job(p, part, part.source_at(run.from - at), run.size));
                 slots[on].part = Some(part.id);
             }
-            set_up_above(&run, run.from, &mut above, &mut kept);
+            set_up_above(s, &run, run.from, &mut above, &mut kept);
             if !s.goes(seen) {
                 continue;
             }
@@ -566,7 +595,7 @@ fn picture_loop(s: &Shared) {
                 let next = p.part_at(t).map(|(i, at)| (i + 1, at + p.parts[i].len() - t));
                 if let Some(n) = next.filter(|n| n.1 < PREPARE).and_then(|n| p.parts.get(n.0)).filter(|n| !p.media[n.media].still) {
                     if slots[on].part != Some(n.id) {
-                        slots[on].reel.start(Path::new(&p.media[n.media].path), n.start, step(n.speed), now.size);
+                        slots[on].reel.start(job(p, n, n.start, now.size));
                         slots[on].part = Some(n.id);
                     }
                 }
@@ -577,16 +606,14 @@ fn picture_loop(s: &Shared) {
                 continue;
             };
             let part = &p.parts[i];
-            let path = Path::new(&p.media[part.media].path);
             if slots[on].part != Some(part.id) {
                 let other = 1 - on;
                 if slots[other].part == Some(part.id) {
                     on = other;
-                } else if shown && slots[on].part.is_some() && i > 0 && p.joined(i) && slots[on].part == Some(p.parts[i - 1].id) && p.parts[i - 1].speed == part.speed {
-                    // Split but not moved: just read on.
+                } else if shown && reads_on(p, i) && slots[on].part == Some(p.parts[i - 1].id) {
                     slots[on].part = Some(part.id);
                 } else {
-                    slots[on].reel.start(path, part.source_at(t - at), step(part.speed), now.size);
+                    slots[on].reel.start(job(p, part, part.source_at(t - at), now.size));
                     slots[on].part = Some(part.id);
                 }
             }
@@ -594,7 +621,7 @@ fn picture_loop(s: &Shared) {
             let due = slots[on].reel.due(src + 0.002);
             if due.is_some() || (!shown && slots[on].reel.ready()) {
                 // The first picture may lie a little ahead of the start.
-                let img = due.or_else(|| slots[on].reel.due(f64::MAX));
+                let img = due.or_else(|| slots[on].reel.first());
                 if let Some(img) = img {
                     s.show(seen, Shot { slot: MAIN, media: part.media, img: finished(img, &part.look) });
                 }
@@ -602,10 +629,10 @@ fn picture_loop(s: &Shared) {
             }
             // Set up the next cut on the idle reel.
             let left = at + part.len() - t;
-            if let Some(next) = p.parts.get(i + 1).filter(|n| left < PREPARE && !p.media[n.media].still && (!p.joined(i + 1) || n.speed != part.speed)) {
+            if let Some(next) = p.parts.get(i + 1).filter(|n| left < PREPARE && !p.media[n.media].still && !reads_on(p, i + 1)) {
                 let idle = &mut slots[1 - on];
                 if idle.part != Some(next.id) {
-                    idle.reel.start(Path::new(&p.media[next.media].path), next.start, step(next.speed), now.size);
+                    idle.reel.start(job(p, next, next.start, now.size));
                     idle.part = Some(next.id);
                 }
             }
@@ -691,7 +718,8 @@ mod bench {
     use crate::editor::Media;
 
     /// How evenly the preview plays a real clip:
-    /// `REWARP_TEST_CLIP=<mp4> cargo test --release --lib preview_bench -- --ignored --nocapture`
+    /// `REWARP_TEST_CLIP=<mp4> cargo test --release --lib preview_bench -- --ignored --nocapture`,
+    /// with motion blur: `REWARP_TEST_BLUR=0.5`
     #[test]
     #[ignore]
     fn preview_bench() {
@@ -708,7 +736,9 @@ mod bench {
             still: false,
             clip: None,
         };
-        let mut p = Preview::open(Arc::new(Project::new(media)), (1440, 810), egui::Context::default());
+        let mut project = Project::new(media);
+        project.parts[0].blur = std::env::var("REWARP_TEST_BLUR").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+        let mut p = Preview::open(Arc::new(project), (1440, 810), egui::Context::default());
         p.set_gain(0.0);
         thread::sleep(Duration::from_millis(700));
         let asked = Instant::now();
@@ -744,7 +774,7 @@ mod bench {
         };
         show("between pictures", &mut frames);
         show("playhead off by", &mut moves);
-        println!("moving after {started:?}");
+        println!("moving after {started:?}, motion blur too slow: {}", p.blur_rests());
         for at in [3.3, 7.7] {
             p.pause();
             p.seek(at);

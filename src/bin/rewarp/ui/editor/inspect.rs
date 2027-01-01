@@ -159,6 +159,34 @@ fn put(e: &mut Editor, p: &Part) {
     });
 }
 
+/// Amounts of motion blur with a button of their own.
+const BLURS: [(f32, &str); 4] = [(0.0, "Off"), (0.25, "Low"), (0.5, "Medium"), (1.0, "High")];
+
+/// Blurs what moves as a camera does, so that it looks smooth.
+fn motion_blur(ui: &mut Ui, e: &mut Editor, p: &mut Part) {
+    if let Some(much) = parts::pills(ui, "motion_blur", &BLURS, Some(p.blur), 4) {
+        p.blur = much;
+        put(e, p);
+        e.h.settle();
+    }
+    let mut much = p.blur;
+    if parts::slider(ui, "Amount", &percent(p.blur), &mut much, 0.0..=1.0) {
+        much = (much * 20.0).round() / 20.0;
+        if much != p.blur {
+            p.blur = much;
+            put(e, p);
+        }
+    }
+    if e.h.now().blurs_differ() && ui.add(Button::secondary(tr_ui("Use for all clips")).full_width()).clicked() {
+        e.h.edit("motion blur", |x| x.blur_all(p.blur));
+        e.h.settle();
+    }
+    if p.blur > 0.0 && e.preview.blur_rests() {
+        ui.add_space(space::SM);
+        ui.label(egui::RichText::new(tr_ui("Only shown when paused. This PC is too slow to play it.")).font(text::caption()).color(color::TEXT_DIM));
+    }
+}
+
 fn video_tab(ui: &mut Ui, e: &mut Editor, mut p: Part, still: bool) {
     let id = p.id;
     if e.cropped() == Some(id) {
@@ -180,6 +208,7 @@ fn video_tab(ui: &mut Ui, e: &mut Editor, mut p: Part, still: bool) {
     };
     if !still {
         parts::group(ui, "Speed", |ui| speed(ui, e));
+        parts::group(ui, "Motion blur", |ui| motion_blur(ui, e, &mut p));
     }
     if let Some(how) = p.hides {
         super::hidden::settings(ui, e, &p, how);
@@ -213,12 +242,13 @@ fn video_tab(ui: &mut Ui, e: &mut Editor, mut p: Part, still: bool) {
         }
     });
     let drawn = e.is_drawn(&p);
-    let fresh = p.speed == 1.0 && !e.picture_moved(&p) && (drawn || p.crop.is_none());
+    let fresh = p.speed == 1.0 && p.blur == 0.0 && !e.picture_moved(&p) && (drawn || p.crop.is_none());
     if reset(ui, fresh) {
         e.h.edit("reset", |x| {
             x.set_speed(id, 1.0);
-            if let Some(x) = x.any_mut(id).filter(|_| !drawn) {
-                x.crop = None;
+            if let Some(x) = x.any_mut(id) {
+                x.blur = 0.0;
+                x.crop = x.crop.filter(|_| drawn);
             }
         });
         e.reset_picture(id);

@@ -523,7 +523,7 @@ fn track_part(ui: &mut Ui, e: &mut Editor, a: &Axis, p: &Project, part: &Part, a
                     p.set_track(index, 1.0);
                 }
                 if let Some(p) = p.any_mut(part.id) {
-                    p.set_sound(index, Some(if on { 0.0 } else { 1.0 }));
+                    p.mute_sound(index, on);
                 }
             });
             e.h.settle();

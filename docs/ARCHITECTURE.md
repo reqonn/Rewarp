@@ -56,6 +56,7 @@ Shared by all three binaries.
 | `audio::devices`, `device_watch` | The sound devices; Windows tells `device_watch` at once when one comes, goes or becomes the default one. |
 | `remuxer`, `transcoder` | Writing clips to disk, lossless trims, compressing to a size limit. |
 | `enhance` | Programs for the graphics card: sharpening and HDR to ordinary colours. |
+| `motion_blur` + `motion_blur/` | Motion blur as a camera makes it, for clips that have none. `ways` finds out where everything goes from one picture to the next, also where too little can be seen to tell: there it goes the way of the camera (`Step::Camera`). `shaders/expose.hlsl` collects the light along the way. A picture depends on nothing but those right before and after it, so the preview, a paused picture and the finished file look the same. Nothing is mixed across a cut, and what stands still stays sharp. The editor says how long the shutter is open (`Project::shutter`). |
 | `gpu` | Makes graphics devices; capture, playback and encoding have one each. |
 | `video_out` | Encodes D3D11 textures or BGRA pictures plus sound into an MP4: NVENC, then Media Foundation, then the CPU. Used by `transcoder`. |
 | `remuxer::mp4_mux`, `mkv` | Writing captured packets to a new MP4 or MKV; `remuxer/mod.rs` picks between them. |
@@ -66,12 +67,13 @@ Shared by all three binaries.
 | `remuxer::sound_group` | The mix and the separate tracks are one group of alternatives in the file, with only the mix switched on; without it iPhones play two of them at once. Mends clips from before 2.6, called by `upkeep`. |
 | `player` | Video playback for the clip viewer, editor and previews. Public API re-exported from `player/mod.rs`. |
 | `player::decoder`, `worker` | `VideoDecoder`, the UI's handle, and the playback thread behind it (clock, A/V sync, seeking; its sound in `worker/sound`). |
-| `player::video_reader`, `blitter` | Reads a clip's pictures, on the GPU or (`open_cpu`, for thumbnails) on the CPU; scaling on the GPU and zero-copy frames. |
+| `player::video_reader`, `blitter` | Reads a clip's pictures, on the GPU or (`open_cpu`, for thumbnails) on the CPU; scaling on the GPU and zero-copy frames. `video_reader/blurred` reads a little ahead for motion blur. |
+| `player::card`, `processor` | The graphics device that all open clips share, and the part of it that scales pictures and converts colours. |
 | `player::audio_decode`, `audio_mix` | Decoding audio tracks to PCM; mixing them with ramped gains. |
 | `player::stills`, `filmstrip` | Thumbnails, posters and warm-up; the pictures of the trim strip. |
 | `player::pixels`, `frame_pool` | Pixel format conversion on the CPU; picture memory that goes round (`recycle` gives it back). |
 | `player::room` | How many videos are open at once: new ones wait while earlier ones are still closing, but never for ever. Whatever opens videos waits there and ends them with `call_off`. |
-| `editor` | The video editor's engine, without any UI: the edit as plain data with undo (`model`, its operations in `model/change`: a main track whose `parts` follow each other, `layers` anywhere on tracks above it), its sound (`mix`), titles (`titles`), colours (`look`), live preview (`preview`, pictures from `player::Reel`) and the finished file (`render`, frames put together in `canvas`). Preview and file share layout, sound and titles; keep it that way. |
+| `editor` | The video editor's engine, without any UI: the edit as plain data with undo (`model`, its operations in `model/change`: a main track whose `parts` follow each other, `layers` anywhere on tracks above it), its sound (`mix`), titles (`titles`), colours (`look`), live preview (`preview`, pictures from `player::Reel`) and the finished file (`render`, pictures from `film`, frames put together in `canvas`). Preview and file share layout, sound, titles and motion blur; keep it that way. Motion blur must never slow down playing: where the PC can't keep up, the preview leaves it out until it is paused. |
 | `editor::memory` | Counts the pictures the editor keeps in memory (stage and scrubbing) against `limits::editing_bytes`. The timeline has small pictures of its own, loaded by a few threads (`ui/editor/strips/queue`). |
 | `library` + `library/` | SQLite clip database: metadata, favourites, folders (`collection` column). `sync` finds new and missing files, `names` makes file names, `rights` says what to do when Windows does not let a clip be changed, `import` copies from other recorders, `trash` also finds what can go for the storage limit (whether it goes is decided in the recorder's `requests/limit`), `disk` counts sizes. |
 | `config` + `config/` | User settings, saved as TOML and JSON (`file`); the choices in them (`options`); bitrates and memory (`budget`). |
@@ -94,7 +96,7 @@ Shared by all three binaries.
 | `audio::gate` | The microphone's switch and push to talk. Applied where its sound comes in, so nothing said before counts. |
 | `audio::mic_fx`, `denoise`, `sides` | The microphone: noise reduction (RNNoise), and those that use only one side. |
 | `audio::limiter` | Turns sounds that are too loud together down for a moment. Used wherever sounds are added up while recording, saving, playing or exporting. |
-| `test_dir`, `test_server` | Tests only: a folder that removes itself; a web server on this PC that answers what it is told. |
+| `test_dir`, `test_server`, `test_card` | Tests only: a folder that removes itself; a web server on this PC that answers what it is told; a graphics device made by software, with pictures and videos to try things on. |
 | `cloud` + `cloud/` | The user's own S3 storage. `address` finds bucket and host in what was typed, `sign` signs requests and links (AWS Signature V4), `storage` checks a storage and puts its answers into plain words (`Problem`), `upload` sends a clip, a big one in parts, so that a bad line only costs one of them, `secret` keeps the secret key in Windows' Credential Manager. The key and signed links never go into the settings, the log or a report. |
 | `auto_clip` | All builds understand existing marks and montages. With `auto-clips`, highlights (kill, multikill, ace, round won) from League's Live Client Data (`league`, read with WinHTTP in `live_client`) and Valve's Game State Integration (`gsi`; its cfg file in the game, `gsi_files`); `Combiner` makes one clip of a multikill. |
 | `store` | What is different in the version from the Microsoft Store. Packed by `tools/store.ps1`. |

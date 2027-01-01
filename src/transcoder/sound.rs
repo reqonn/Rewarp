@@ -21,18 +21,23 @@ struct Track {
     end: i64,
     start: i64,
     done: bool,
+    /// It ended because it could not be read.
+    failed: bool,
 }
 
 pub struct Sound {
     tracks: Vec<Track>,
     left: i64,
     limiter: Limiter,
+    /// A track that should be heard could not be opened.
+    missing: bool,
 }
 
 impl Sound {
     /// Sound of `path` for `secs` seconds from `start_100ns`. `streams` as
     /// listed by Media Foundation. With `stem_gains` (track number without the
     /// mix, volume) the separate tracks are mixed. `None` = nothing to hear.
+    /// Tracks that cannot be read are left out, see [`Self::failed`].
     pub fn open(path: &Path, streams: &[u32], start_100ns: i64, secs: f64, stem_gains: Option<&[(usize, f32)]>) -> Option<Self> {
         let names = crate::remuxer::probe_mp4_audio_track_names(path);
         let has_mix = names.len() >= 2 && crate::remuxer::is_mix_track_name(&names[0]);
@@ -47,7 +52,7 @@ impl Sound {
             (true, Some(_)) => order.into_iter().skip(1).enumerate().collect(),
             (false, _) => order.into_iter().enumerate().collect(),
         };
-        let mut tracks = Vec::new();
+        let (mut tracks, mut missing) = (Vec::new(), false);
         for (i, stream) in picked {
             let gain = stem_gains.and_then(|g| g.iter().find(|x| x.0 == i)).map_or(1.0, |x| x.1).clamp(0.0, 2.0);
             if gain <= 0.001 {
@@ -55,10 +60,20 @@ impl Sound {
             }
             match Track::open(path, stream, start_100ns, gain) {
                 Ok(t) => tracks.push(t),
-                Err(e) => crate::log::warn("transcode", &format!("sound track {i}: {e}")),
+                Err(e) => {
+                    crate::log::warn("transcode", &format!("sound track {i}: {e}"));
+                    missing = true;
+                }
             }
         }
-        (!tracks.is_empty()).then(|| Self { tracks, left: (secs * RATE as f64) as i64, limiter: Limiter::default() })
+        let left = (secs * RATE as f64) as i64;
+        (missing || !tracks.is_empty()).then(|| Self { tracks, left, limiter: Limiter::default(), missing })
+    }
+
+    /// Whether some of the sound could not be read so far. A file that is
+    /// saved must not simply lack it.
+    pub fn failed(&self) -> bool {
+        self.missing || self.tracks.iter().any(|t| t.failed)
     }
 
     /// The next `samples` stereo samples as s16 bytes; `None` at the end.
@@ -119,6 +134,7 @@ impl Track {
                 end: 0,
                 start: start_100ns * RATE / 10_000_000,
                 done: false,
+                failed: false,
             })
         }
     }
@@ -130,8 +146,8 @@ impl Track {
             // SAFETY: COM calls; the buffer is unlocked after copying.
             unsafe {
                 let r = self.reader.ReadSample(self.stream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample));
-                if r.is_err() {
-                    self.done = true;
+                if r.is_err() || flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 {
+                    (self.done, self.failed) = (true, true);
                     return;
                 }
                 if let Some(buf) = sample.and_then(|s: IMFSample| s.ConvertToContiguousBuffer().ok()) {
@@ -161,5 +177,41 @@ impl Track {
         }
         self.ready.extend(pcm[skip as usize * 4..count as usize * 4].as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)));
         self.end = self.end.max(at + count);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_card::{film_with_tone, spoil_sound};
+    use crate::test_dir::TestDir;
+    use crate::transcoder::source::probe;
+    use crate::video_out::MediaFoundation;
+
+    /// How many samples there are, and whether any is missing.
+    fn all(path: &Path, from_secs: f64) -> (usize, bool) {
+        let info = probe(path, 1.0).unwrap();
+        let mut sound = Sound::open(path, &info.sound, (from_secs * 1e7) as i64, f64::from(info.secs) - from_secs, None).unwrap();
+        let mut samples = 0;
+        while let Some(pcm) = sound.read(4_800) {
+            samples += pcm.len() / 4;
+        }
+        (samples, sound.failed())
+    }
+
+    #[test]
+    fn it_tells_when_sound_cannot_be_read() {
+        let _mf = MediaFoundation::start().unwrap();
+        let dir = TestDir::new("unread-sound");
+        let path = dir.join("a.mp4");
+        if film_with_tone(&path, 30).is_none() {
+            return;
+        }
+        let (samples, failed) = all(&path, 0.0);
+        assert!((46_000..50_000).contains(&samples) && !failed, "{samples} {failed}");
+        let (samples, failed) = all(&path, 0.98);
+        assert!(samples < 3_000 && !failed, "the end is no failure: {samples} {failed}");
+        spoil_sound(&path);
+        assert_eq!(all(&path, 0.0), (0, true));
     }
 }

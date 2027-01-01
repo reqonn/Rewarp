@@ -118,4 +118,25 @@ impl Project {
     pub fn top_fps(&self) -> u32 {
         self.all_parts().map(|p| self.media[p.media].fps).max().unwrap_or(60).clamp(10, 240)
     }
+
+    /// Whether the videos do not all have the same motion blur.
+    pub fn blurs_differ(&self) -> bool {
+        let mut all = self.all_parts().filter(|p| !self.media[p.media].still).map(|p| p.blur);
+        let first = all.next();
+        all.any(|blur| Some(blur) != first)
+    }
+
+    /// How long the shutter is open for each picture of a part, in seconds of
+    /// its file. `fps`: of the video that is made of it.
+    pub fn shutter(&self, part: &Part, fps: u32) -> f64 {
+        let m = &self.media[part.media];
+        if m.still || part.blur.is_nan() || part.blur <= 0.0 {
+            return 0.0;
+        }
+        // Slowed down, each picture of the file is shown several times. The
+        // blur still reaches to the next one.
+        let own = 1.0 / f64::from(if m.fps == 0 { 60 } else { m.fps });
+        let shown = f64::from(part.speed) / f64::from(fps.max(1));
+        f64::from(part.blur.min(1.0)) * own.max(shown)
+    }
 }

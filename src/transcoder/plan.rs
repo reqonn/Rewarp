@@ -29,6 +29,8 @@ pub(super) struct Plan {
     /// Size the whole file should get.
     pub aim: f64,
     pub quality: f32,
+    /// Whether an encoder can make it that small at all.
+    pub fits: bool,
 }
 
 pub(super) fn limit_bytes(max_mb: u32) -> u64 {
@@ -136,9 +138,10 @@ pub(super) fn make(s: CompressSource, o: CompressOptions, has_audio: bool, deman
             let most = ((aim - other) * 8.0 / secs).max(MIN_VIDEO_BPS);
             let video = lighter(codec, &s, &o, (width, height), fps, most, demand);
             let aim = if video < most { video * secs / 8.0 + other } else { aim };
-            let q = quality(need(codec, width, height, fps) * demand, &s, width, height, fps, video) as f32;
-            if best.is_none_or(|b| q > b.quality) {
-                best = Some(Plan { width, height, fps, video_bps: video as u32, audio_bps: audio, aim, quality: q });
+            let quality = quality(need(codec, width, height, fps) * demand, &s, width, height, fps, video) as f32;
+            let fits = video * secs / 8.0 + other <= limit_bytes(o.max_mb) as f64 * CEILING;
+            if best.is_none_or(|b| (fits, quality) > (b.fits, b.quality)) {
+                best = Some(Plan { width, height, fps, video_bps: video as u32, audio_bps: audio, aim, quality, fits });
             }
         }
     }
@@ -173,6 +176,7 @@ pub fn preview_compress(clip: CompressSource, o: CompressOptions) -> CompressPre
         fps: p.fps,
         mb: bytes / 1_048_576.0,
         quality: p.quality,
+        fits: p.fits,
     }
 }
 
@@ -245,6 +249,21 @@ mod tests {
                 assert!(v.mb <= f64::from(mb) * CEILING, "{mb} MB {secs} s: {}", v.mb);
             }
         }
+    }
+
+    #[test]
+    fn a_clip_that_is_too_long_is_known_before() {
+        let fits = |mins: f32, max_mb, height, fps| {
+            let o = CompressOptions { height, fps, ..auto(max_mb) };
+            preview_compress(clip(1920, 1080, 60, mins * 60.0, 20.0), o).fits
+        };
+        assert!(fits(0.5, 5, 0, 0) && fits(10.0, 20, 0, 0) && fits(10.0, 20, 1080, 60) && fits(60.0, 100, 0, 0));
+        assert!(!fits(30.0, 20, 0, 0) && !fits(30.0, 20, 480, 30) && !fits(10.0, 5, 0, 0));
+        // Left to itself it picks a size and rate that fits if there is one.
+        let needs_care = |mins: f32| !fits(mins, 20, 1080, 60) && fits(mins, 20, 360, 15);
+        let lengths: Vec<f32> = (100..250).map(|n| n as f32 / 10.0).filter(|mins| needs_care(*mins)).collect();
+        assert!(!lengths.is_empty());
+        assert!(lengths.iter().all(|mins| fits(*mins, 20, 0, 0)), "{lengths:?}");
     }
 
     #[test]

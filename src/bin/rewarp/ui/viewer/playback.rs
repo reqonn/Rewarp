@@ -25,7 +25,9 @@ pub(super) fn update_player(state: &mut RewarpUiState, f: &ViewerFrame) -> bool 
     let (front, minimized) = f.ctx.input(|i| (i.focused, i.viewport().minimized == Some(true)));
     // Neither seen nor heard, it rests, and goes on from there.
     let rests = minimized && state.player.gain() <= 0.0;
+    let (start, end) = trim_range(state, f);
     if let Some(decoder) = &state.player.decoder {
+        decoder.set_range(start, end);
         decoder.set_audio_gain(state.player.gain());
         decoder.set_unfocused(!front);
         decoder.set_unseen(minimized);
@@ -80,12 +82,17 @@ fn take_image(state: &mut RewarpUiState, f: &ViewerFrame) {
     show_picture(f.ctx, &mut player.texture, "player", image, TextureOptions::LINEAR);
 }
 
-/// Moves the playhead along with the decoder, and starts over at the end of
-/// the trim range.
+/// What is left of the clip after trimming: from and to, in seconds.
+fn trim_range(state: &RewarpUiState, f: &ViewerFrame) -> (f32, f32) {
+    let start = state.viewer.trim.from.clamp(0.0, f.dur);
+    (start, state.viewer.trim.to.clamp((start + 0.1).min(f.dur), f.dur))
+}
+
+/// Moves the playhead along with the decoder, which starts over by itself at
+/// the end of the trim range. Brings it back when it is outside of that.
 fn follow(state: &mut RewarpUiState, f: &ViewerFrame, scrubbing: bool) {
     let ViewerFrame { ctx, dur, now_secs, .. } = *f;
-    let start = state.viewer.trim.from.clamp(0.0, dur);
-    let end = state.viewer.trim.to.clamp((start + 0.1).min(dur), dur);
+    let (start, end) = trim_range(state, f);
     let Some(decoder) = &state.player.decoder else { return };
     let at = decoder.current_pos_secs().clamp(0.0, dur);
 

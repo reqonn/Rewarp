@@ -12,6 +12,7 @@ pub mod ring_buffer;
 // Clip files: writing, playing, changing.
 pub mod clip_tag;
 pub mod editor;
+pub mod motion_blur;
 pub mod player;
 pub mod remuxer;
 pub mod transcoder;
@@ -72,6 +73,8 @@ pub mod scripted {
         pub fn feed(&mut self, _: &egui::Context, _: &mut egui::RawInput) {}
     }
 }
+#[cfg(test)]
+mod test_card;
 #[cfg(test)]
 mod test_dir;
 #[cfg(test)]

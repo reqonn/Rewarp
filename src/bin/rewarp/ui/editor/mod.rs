@@ -297,16 +297,15 @@ impl Editor {
             return;
         }
         let Some(id) = self.target() else { return };
-        let flip = |v: &mut f32| *v = if *v > 0.0 { 0.0 } else { 1.0 };
         let sound = self.sound();
         self.h.edit("mute", |p| {
             if let Some(p) = p.any_mut(id) {
                 match sound {
-                    Some(i) => p.set_sound(i, Some(if p.sound(i).unwrap_or(0.0) > 0.0 { 0.0 } else { 1.0 })),
-                    None => flip(&mut p.volume),
+                    Some(i) => p.mute_sound(i, p.sound(i).unwrap_or(0.0) > 0.0),
+                    None => p.mute(p.volume > 0.0),
                 }
             }
-            p.music.iter_mut().filter(|m| m.id == id).for_each(|m| flip(&mut m.volume));
+            p.music.iter_mut().filter(|m| m.id == id).for_each(|m| m.mute(m.volume > 0.0));
         });
         self.h.settle();
     }
@@ -381,9 +380,7 @@ impl Editor {
     }
 
     fn add_video(&mut self, m: Media) {
-        let pos = self.preview.pos();
-        // After the part being looked at; in front of it at its very start.
-        let index = self.h.now().part_at(pos).map_or(0, |(i, at)| if pos - at < 0.05 && i > 0 { i } else { i + 1 });
+        let index = self.h.now().place_for_new(self.preview.pos());
         self.put_video(m, index);
     }
 

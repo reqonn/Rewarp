@@ -20,6 +20,8 @@ mod sound;
 
 use sound::Sound;
 
+/// A shorter stretch does not play by itself.
+const SHORTEST: f32 = 0.05;
 /// After this many broken frames in a row, the clip counts as over.
 const MAX_DECODE_ERRORS: u32 = 8;
 /// A jump that takes longer shows the picture it got to. While paused it then
@@ -355,12 +357,13 @@ impl Worker {
         }
         self.follow_sound();
         let now = self.now();
-        if now >= self.total || (self.eof && self.queue.is_empty()) {
+        let (from, to) = self.range();
+        if now >= to || (self.eof && self.queue.is_empty()) {
             // Not one picture all the way: it would go round for nothing.
             if !std::mem::take(&mut self.gave_picture) {
                 return self.give_up();
             }
-            return self.go_to(0.0, false);
+            return self.go_to(from, false);
         }
 
         if !self.show_due(now) {
@@ -383,6 +386,13 @@ impl Worker {
         if !self.show_due(now) && (self.eof || self.queue.len() >= self.queue_max) {
             self.wait_for_next(now);
         }
+    }
+
+    /// The stretch that plays over and over.
+    fn range(&self) -> (f32, f32) {
+        let [from, to] = [0, 1].map(|i| f32::from_bits(self.link.range_bits[i].load(Ordering::Relaxed)));
+        let to = to.min(self.total);
+        if to - from > SHORTEST { (from, to) } else { (0.0, self.total) }
     }
 
     /// After a while with the sound only, which goes on undisturbed.
@@ -596,5 +606,36 @@ impl Worker {
         if let Some(c) = &self.ctx {
             crate::redraw::once(c);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::player::VideoDecoder;
+    use crate::test_card::film;
+    use crate::test_dir::TestDir;
+
+    /// What was cut off before the beginning does not flash up in between.
+    #[test]
+    fn a_stretch_starts_over_at_its_own_beginning() {
+        let dir = TestDir::new("player-range");
+        let clip = dir.join("a.mp4");
+        if film(&clip, (64, 64), 45, |n, _, _| (16 + n * 5) as u8).is_none() {
+            return;
+        }
+        let player = VideoDecoder::open_preview(&clip, 1.5, egui::Context::default()).unwrap();
+        player.set_range(0.81, 1.19);
+        let (mut seen, mut numbers, began) = (0, Vec::new(), Instant::now());
+        let rounds = |numbers: &[u32]| numbers.windows(2).filter(|w| w[1] < w[0]).count();
+        while rounds(&numbers) < 3 && began.elapsed() < Duration::from_secs(20) {
+            if let Some(picture) = player.take_latest_frame(&mut seen) {
+                numbers.push((u32::from(picture[(32, 32)].g()) - 14) / 5);
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(rounds(&numbers), 3, "{numbers:?}");
+        let inside = numbers.iter().skip_while(|n| **n < 24);
+        assert!(inside.clone().count() > 6 && inside.clone().all(|n| (24..36).contains(n)), "{numbers:?}");
     }
 }

@@ -9,10 +9,11 @@ use std::sync::Arc;
 use image::RgbaImage;
 
 use super::canvas::{cut, cut_memory, Canvas, Drawn};
+use super::film::{Film, Moment, Wanted};
 use super::mix::Mixer;
 use super::model::{Look, Media, Part, Placed, Project};
 use crate::config::VideoCodec;
-use crate::transcoder::source::{self, Frame, Info, Picker, Pixels, Source};
+use crate::transcoder::source::{self, Info, Picker, Pixels};
 use crate::video_out::{attempts, cpu, Backend, Gpu, MediaFoundation, Rate, Settings, VideoOut};
 
 pub const CANCELLED: &str = "Cancelled";
@@ -84,6 +85,7 @@ pub fn render(project: &Project, out: &Path, o: Options, progress: &AtomicU32, c
                 codec,
                 backend,
                 gpu: device,
+                card: gpu.as_ref(),
                 progress,
                 cancel,
             };
@@ -102,15 +104,16 @@ pub fn render(project: &Project, out: &Path, o: Options, progress: &AtomicU32, c
                     if full {
                         return Err("the disk is full".to_owned());
                     }
-                    let (e, clip) = match fail {
-                        Fail::Clip(e) => (e, true),
-                        Fail::Encoder(e) => (e, false),
+                    let (e, go_on) = match fail {
+                        // Another encoder does not help with a clip that cannot
+                        // be read; reading it without the GPU might.
+                        Fail::Clip(e) => (e, device.is_some()),
+                        Fail::Sound(e) => (e, false),
+                        Fail::Encoder(e) => (e, true),
                     };
                     crate::log::warn("editor", &format!("{backend:?} {codec:?} failed: {e}"));
                     last = e;
-                    // Another encoder does not help with a clip that cannot
-                    // be read; reading it without the GPU might.
-                    if clip && device.is_none() {
+                    if !go_on {
                         break 'all;
                     }
                 }
@@ -123,9 +126,10 @@ pub fn render(project: &Project, out: &Path, o: Options, progress: &AtomicU32, c
     Err(last)
 }
 
-/// Why a try failed: reading a clip, or making the new file.
+/// Why a try failed: reading a clip or its sound, or making the new file.
 enum Fail {
     Clip(String),
+    Sound(String),
     Encoder(String),
 }
 
@@ -142,6 +146,8 @@ struct Job<'a> {
     codec: VideoCodec,
     backend: Backend,
     gpu: Option<&'a Gpu>,
+    /// Makes the motion blur also where the rest goes without the card.
+    card: Option<&'a Gpu>,
     progress: &'a AtomicU32,
     cancel: &'a AtomicBool,
 }
@@ -149,11 +155,22 @@ struct Job<'a> {
 /// Sound is kept this far ahead of the picture.
 const SOUND_AHEAD: f64 = 0.5;
 
+/// Writes the sound up to a time in the edit.
+fn push_sound(out: &mut VideoOut, mixer: &mut Mixer, until: f64) -> Result<(), Fail> {
+    while mixer.pos() < until {
+        let Some(pcm) = mixer.read(4800) else { break };
+        out.push_audio(&pcm)?;
+    }
+    let lost = |name: &str| Err(Fail::Sound(format!("the sound of \"{name}\" cannot be read")));
+    mixer.unread().map_or(Ok(()), lost)
+}
+
 impl Job<'_> {
     fn run(&self, to: &Path) -> Result<u64, Fail> {
         let p = &self.project;
         let total = p.total();
-        let size = out_size(p, &self.o);
+        // Not always the format that was wished for.
+        let size = out_size(p, &Options { codec: self.codec, ..self.o });
         let top = p.top_fps();
         let fps = if self.o.fps == 0 { top } else { self.o.fps.min(top) };
         let settings = Settings {
@@ -169,9 +186,7 @@ impl Job<'_> {
         let mut out = VideoOut::open(to, settings, self.backend, self.gpu)?;
         let mut mixer = Mixer::new(p.clone(), 0.0);
         let mut canvas = Canvas::new(p.clone(), size);
-        // Other tracks and pictures: every frame is put together at an even
-        // pace. Else the frames of the clips go through at their own times.
-        if !p.layers.is_empty() || p.parts.is_empty() || p.parts.iter().any(|x| p.media[x.media].still) {
+        if needs_every_frame(p, fps) {
             self.every_frame(&mut out, &mut mixer, &mut canvas, fps)?;
             return Ok(out.finish()?.bytes);
         }
@@ -179,7 +194,8 @@ impl Job<'_> {
             let part = &p.parts[i];
             let info = self.infos[part.media].as_ref().ok_or_else(|| Fail::Clip("a clip is missing".to_owned()))?;
             let speed = f64::from(part.speed);
-            let mut src = Source::open(Path::new(&p.media[part.media].path), info, self.gpu, part.start).map_err(Fail::Clip)?;
+            let wanted = Wanted { gpu: self.gpu, blurs: self.card, open: p.shutter(part, fps) };
+            let mut src = Film::open(Path::new(&p.media[part.media].path), info, wanted, part.start).map_err(Fail::Clip)?;
             let placed = p.place(part, size.0 as f32 / size.1 as f32);
             // How often this part really changes picture on the timeline.
             let seen = (f64::from(info.fps) * speed).round().clamp(1.0, 2000.0) as u32;
@@ -190,7 +206,7 @@ impl Job<'_> {
             // none of its own: one very short, or after the picture ended.
             let mut before = None;
             loop {
-                let next = src.next().map_err(Fail::Clip)?.filter(|f| f.pts_100ns as f64 / 1e7 < part.end - 0.0005);
+                let next = src.next().map_err(Fail::Clip)?.filter(|f| f.secs < part.end - 0.0005);
                 let (f, stays) = match next {
                     Some(f) => (f, false),
                     None if any => break,
@@ -202,23 +218,19 @@ impl Job<'_> {
                 if self.cancel.load(Ordering::Acquire) {
                     return Err(Fail::Encoder(CANCELLED.to_owned()));
                 }
-                let secs = f.pts_100ns as f64 / 1e7;
-                if secs < from && !stays {
+                if f.secs < from && !stays {
                     before = Some(f);
                     continue;
                 }
                 before = None;
                 // The first picture of a part starts it, so no gap shows.
-                let local = if any { ((secs - part.start) / speed).max(0.0) } else { 0.0 };
+                let local = if any { ((f.secs - part.start) / speed).max(0.0) } else { 0.0 };
                 if !picker.keep(local) {
                     continue;
                 }
                 any = true;
                 let t = at + local;
-                while mixer.pos() < t + SOUND_AHEAD {
-                    let Some(pcm) = mixer.read(4800) else { break };
-                    out.push_audio(&pcm)?;
-                }
+                push_sound(&mut out, &mut mixer, t + SOUND_AHEAD)?;
                 let pts = (t * 1e7) as i64;
                 let level = part.level(local);
                 let pixels = src.pixels(&f).map_err(Fail::Clip)?;
@@ -242,9 +254,7 @@ impl Job<'_> {
                 return Err(Fail::Clip(format!("No pictures in {}", p.media[part.media].name)));
             }
         }
-        while let Some(pcm) = mixer.read(24_000) {
-            out.push_audio(&pcm)?;
-        }
+        push_sound(&mut out, &mut mixer, f64::INFINITY)?;
         Ok(out.finish()?.bytes)
     }
 
@@ -259,10 +269,7 @@ impl Job<'_> {
                 return Err(Fail::Encoder(CANCELLED.to_owned()));
             }
             let t = n as f64 / f64::from(fps);
-            while mixer.pos() < t + SOUND_AHEAD {
-                let Some(pcm) = mixer.read(4800) else { break };
-                out.push_audio(&pcm)?;
-            }
+            push_sound(out, mixer, t + SOUND_AHEAD)?;
             let main = p.part_at(t).map(|(i, at)| (&p.parts[i], at));
             let above = p.layers_at(t);
             let wanted: Vec<(&Part, f64)> = main.into_iter().chain(above.iter().map(|l| (&l.part, l.at))).collect();
@@ -273,7 +280,8 @@ impl Job<'_> {
                 let k = match open.iter().position(|f| f.part == q.id) {
                     Some(k) => k,
                     None => {
-                        open.push(Feed::open(q, &p.media[q.media], self.infos[q.media].as_ref(), self.gpu, q.source_at(local)).map_err(Fail::Clip)?);
+                        let wanted = Wanted { gpu: self.gpu, blurs: self.card, open: p.shutter(q, fps) };
+                        open.push(Feed::open(q, &p.media[q.media], self.infos[q.media].as_ref(), wanted, q.source_at(local)).map_err(Fail::Clip)?);
                         open.len() - 1
                     }
                 };
@@ -292,11 +300,23 @@ impl Job<'_> {
             out.push_nv12(&canvas.nv12, size.0 as usize, size.0, size.1, (t * 1e7) as i64)?;
             self.progress.fetch_max(((t / total.max(0.01)) * 98.0) as u32, Ordering::AcqRel);
         }
-        while let Some(pcm) = mixer.read(24_000) {
-            out.push_audio(&pcm)?;
-        }
-        Ok(())
+        push_sound(out, mixer, f64::INFINITY)
     }
+}
+
+/// Whether every frame has to be put together at an even pace: with other
+/// tracks and pictures, or when something fades over a part in slow motion.
+/// Else the frames of the clips go through at their own times.
+fn needs_every_frame(p: &Project, fps: u32) -> bool {
+    /// Enough for a fade to look smooth.
+    const SMOOTH: u32 = 30;
+    let fades_over_few = |(at, part): (f64, &Part)| {
+        let pictures = f64::from(p.media[part.media].fps) * f64::from(part.speed);
+        let has_title = p.titles.iter().any(|t| t.at < at + part.len() && t.at + t.secs > at);
+        pictures < f64::from(fps.min(SMOOTH)) * 0.95 && (has_title || part.fade_in > 0.0 || part.fade_out > 0.0)
+    };
+    let stands = |part: &Part| p.media[part.media].still;
+    !p.layers.is_empty() || p.parts.is_empty() || p.parts.iter().any(stands) || p.starts().zip(&p.parts).any(fades_over_few)
 }
 
 /// One picture of the finished video.
@@ -311,7 +331,8 @@ pub fn frame(project: &Project, t: f64) -> Result<RgbaImage, String> {
         let m = &p.media[q.media];
         let info = if m.still { None } else { Some(source::probe(Path::new(&m.path), m.secs as f32)?) };
         let local = (t - at).max(0.0);
-        let mut feed = Feed::open(q, m, info.as_ref(), gpu.as_ref(), q.source_at(local))?;
+        let wanted = Wanted { gpu: gpu.as_ref(), blurs: gpu.as_ref(), open: p.shutter(q, p.top_fps()) };
+        let mut feed = Feed::open(q, m, info.as_ref(), wanted, q.source_at(local))?;
         let pixels = feed.at(q.source_at(local))?;
         let clear = feed.clear();
         shown.push((feed, pixels, q, clear, q.level(local)));
@@ -347,17 +368,17 @@ struct Feed {
 enum Kind {
     /// Also as it is, when one can see through it.
     Still(Arc<Vec<u8>>, u32, u32, Option<Arc<RgbaImage>>),
-    Film { src: Box<Source>, now: Option<Frame>, next: Option<Frame> },
+    Film { src: Box<Film>, now: Option<Moment>, next: Option<Moment> },
 }
 
 impl Feed {
-    fn open(p: &Part, m: &Media, info: Option<&Info>, gpu: Option<&Gpu>, from: f64) -> Result<Self, String> {
+    fn open(p: &Part, m: &Media, info: Option<&Info>, wanted: Wanted, from: f64) -> Result<Self, String> {
         let path = Path::new(&m.path);
         let kind = if m.still {
             let (d, w, h, clear) = still(path, &p.look)?;
             Kind::Still(Arc::new(d), w, h, clear)
         } else {
-            let mut src = Source::open(path, info.ok_or("a clip is missing")?, gpu, from)?;
+            let mut src = Film::open(path, info.ok_or("a clip is missing")?, wanted, from)?;
             let next = src.next()?;
             Kind::Film { src: Box::new(src), now: None, next }
         };
@@ -373,7 +394,7 @@ impl Feed {
         match &mut self.kind {
             Kind::Still(d, w, h, _) => Ok(Some(Pixels::Memory(d.clone(), *w, *h))),
             Kind::Film { src, now, next } => {
-                while next.as_ref().is_some_and(|f| now.is_none() || f.pts_100ns as f64 / 1e7 <= secs + 0.002) {
+                while next.as_ref().is_some_and(|f| now.is_none() || f.secs <= secs + 0.002) {
                     // The one before goes back to the decoder first.
                     *now = None;
                     *now = next.take();
