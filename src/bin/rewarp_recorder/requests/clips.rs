@@ -6,16 +6,16 @@ use super::*;
 /// Looks for files that came or went, at most every 10 s. Call it on a thread
 /// that has time.
 pub(in super::super) fn sync_library(core: &Core) {
-    let folder = {
+    let (folder, layout) = {
         let Ok(mut g) = core.lock() else { return };
         if g.library_synced_at.is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
             return;
         }
         g.library_synced_at = Some(Instant::now());
-        PathBuf::from(&g.config.library.folder)
+        (PathBuf::from(&g.config.library.folder), g.config.library.layout())
     };
     let _coming = limit::ComingIn::begin(core);
-    match sync(&folder) {
+    match sync(&folder, layout) {
         Ok(()) => {
             let _ = core.lock().map(|mut g| g.clips_dirty = true);
         }
@@ -29,9 +29,10 @@ fn log_failed(synced: Result<(), String>) {
     }
 }
 
-/// Takes a while with many new clips, so never under the core lock.
-pub(super) fn sync(folder: &Path) -> Result<(), String> {
-    ClipLibrary::open_own()?.sync_folder(folder)
+/// Takes a while with many new clips, so never under the core lock. `layout` is
+/// how the files in there are sorted.
+pub(super) fn sync(folder: &Path, layout: Layout) -> Result<(), String> {
+    ClipLibrary::open_own()?.sync_folder(folder, layout)
 }
 
 /// The same change to many clips. Those that work are changed, also when
@@ -95,13 +96,14 @@ pub(super) fn set_folder(core: &Core, path: String) -> Answer {
         return Err("Clips folder does not exist".to_owned());
     }
     limit::bring_in(core, || {
-        {
+        let layout = {
             let mut g = lock(core)?;
             g.use_clips_folder(path.clone());
             g.save_settings();
-        }
+            g.config.library.layout()
+        };
         rewarp::log::info("request", "another clips folder was chosen");
-        log_failed(sync(Path::new(&path)));
+        log_failed(sync(Path::new(&path), layout));
         Ok("Clips folder updated".to_owned())
     })
 }
@@ -113,9 +115,13 @@ pub(super) fn import(core: &Core, folders: Vec<String>, move_files: bool) -> Ans
     let root = PathBuf::from(&lock(core)?.config.library.folder);
     let folders: Vec<PathBuf> = folders.into_iter().map(PathBuf::from).collect();
     limit::bring_in(core, || {
+        // What the user put into folders of their own is no game.
+        if lock(core)?.config.library.layout() == Layout::AsInApp {
+            log_failed(sync(&root, Layout::AsInApp));
+        }
         let brought = import_external_clips(&folders, &root, move_files)?;
-        let synced = sync(&root);
         // They came into folders of their games, which tell the game.
+        let synced = sync(&root, Layout::ByGame);
         let layout = lock(core)?.config.library.layout();
         if layout != Layout::ByGame {
             file_all_away(core, &root, layout);
@@ -139,8 +145,9 @@ pub(super) fn restore(core: &Core, file: &Path, real_folders: bool) -> Answer {
         Some(root) => root,
         None => PathBuf::from(&lock(core)?.config.library.folder),
     };
+    let layout = if backup.real_files { Layout::AsInApp } else { Layout::ByGame };
     limit::bring_in(core, || {
-        log_failed(sync(&root));
+        log_failed(sync(&root, layout));
         // With many clips this takes a while, so the recorder's state is free.
         let (restored, missing) = with_library(core, |library| {
             rewarp::backup::apply_backup(library, &backup, &root)

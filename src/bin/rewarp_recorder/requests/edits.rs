@@ -63,6 +63,8 @@ pub(super) fn trim(core: &Core, edit: &TrimEdit) -> Answer {
             .update_clip_after_edit(edit.id, &meta, size)
             .map_err(|e| format!("Update clip metadata: {e}"))?;
         let _ = g.library.set_bookmarks(edit.id, &marks);
+        // The new file has none of its details yet.
+        g.tag_later(edit.id);
         g.room.keep(edit.id);
         g.clips_dirty = true;
         let message = format!("Saved edits to {}", source.title);
@@ -78,6 +80,7 @@ pub(super) fn trim(core: &Core, edit: &TrimEdit) -> Answer {
         .enter_own_clip(&to, &root, &title, &source.game, &meta, now)
         .map_err(|e| format!("The clip was saved as {} but could not be added to the library: {e}", to.display()))?;
     let _ = g.library.set_bookmarks(clip.id, &marks);
+    g.tag_later(clip.id);
     g.clips_dirty = true;
     g.push_event(format!("Exported edited clip: {}", clip.title));
     // Without its name, which can sound like an error.
@@ -120,6 +123,7 @@ pub(super) fn add_edited(core: &Core, path: &Path, source_id: i64, title: &str, 
     if let Some(folder) = source.as_ref().and_then(|s| s.collection.as_deref()) {
         let _ = g.library.set_collection(clip.id, Some(folder));
     }
+    g.tag_later(clip.id);
     g.clips_dirty = true;
     g.push_event(format!("Edited clip saved: {}", clip.title));
     let answer = done(&mut g, "Your edit is in the library".to_owned());

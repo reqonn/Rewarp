@@ -1,6 +1,8 @@
 //! Keeps the list of clips in step with the files on disk.
 
 use super::*;
+use crate::clip_tag::{self, ClipTag};
+use std::collections::HashMap;
 
 impl ClipLibrary {
     /// Removes clips whose file is gone. With `seen_missing`, only those that
@@ -12,6 +14,7 @@ impl ClipLibrary {
     pub fn prune_missing(
         &self,
         root: &Path,
+        layout: Layout,
         seen_missing: Option<&mut HashSet<i64>>,
     ) -> Result<(usize, Vec<ClipRecord>), String> {
         if !root.is_dir() {
@@ -39,6 +42,9 @@ impl ClipLibrary {
         if !root.is_dir() {
             return Ok((0, Vec::new()));
         }
+        if !missing.is_empty() {
+            self.follow_moved(&scan_media_files(root), root, layout)?;
+        }
         let gone = missing.iter().filter(|clip| self.forget_lost(clip)).count();
         Ok((gone, present))
     }
@@ -54,13 +60,101 @@ impl ClipLibrary {
         gone
     }
 
+    /// Clips that were moved or renamed outside Rewarp, alone or with the whole
+    /// clips folder. They stay the clips they were, with all the user added and
+    /// in every project. `files` is what there is in the clips folder now.
+    fn follow_moved(&self, files: &[PathBuf], root: &Path, layout: Layout) -> Result<(), String> {
+        let clips = self.clips("", [])?;
+        let listed: HashSet<String> = clips.iter().map(|c| c.file.to_lowercase()).collect();
+        let name_of = |file: &Path| file.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+        type ByName<'a> = HashMap<String, Vec<&'a Path>>;
+        let (mut new, mut known) = (ByName::new(), ByName::new());
+        for file in files {
+            let is_known = listed.contains(&file.to_string_lossy().to_lowercase());
+            let names = if is_known { &mut known } else { &mut new };
+            names.entry(name_of(file)).or_default().push(file);
+        }
+        // Not allowed to look is not gone. Asked last: it can take long where the
+        // drive is gone.
+        let is_gone = |clip: &ClipRecord| !Path::new(&clip.file).try_exists().unwrap_or(true);
+        let (mut left, mut moved, mut twice) = (Vec::new(), 0, 0);
+        for clip in &clips {
+            let old = Path::new(&clip.file);
+            let name = name_of(old);
+            let is_it = |file: &&Path| !file.as_os_str().eq_ignore_ascii_case(old) && is_same_clip(clip, file);
+            let among = |files: &ByName| files.get(&name).and_then(|files| files.iter().position(is_it));
+            if let Some(at) = among(&new) {
+                if is_gone(clip) {
+                    let file = new.get_mut(&name).map(|files| files.swap_remove(at));
+                    file.map_or(Ok(()), |file| self.moved_to(clip, file, root, layout))?;
+                    moved += 1;
+                }
+            } else if among(&known).is_some() {
+                // Copied first, and the old folder was deleted later.
+                twice += usize::from(is_gone(clip) && self.forget_lost(clip));
+            } else if is_inside(root, old) {
+                left.push(clip);
+            }
+        }
+        // With another name only its info tells which one it is.
+        let new: Vec<&Path> = new.into_values().flatten().collect();
+        left.retain(|clip| !new.is_empty() && is_gone(clip));
+        if !left.is_empty() {
+            let mut tagged: Vec<_> = new.iter().filter_map(|file| Some((*file, clip_tag::read(file)?))).collect();
+            for clip in left {
+                let tag = ClipTag::from(clip);
+                if let Some(at) = tagged.iter().position(|(_, other)| *other == tag) {
+                    self.moved_to(clip, tagged.swap_remove(at).0, root, layout)?;
+                    moved += 1;
+                }
+            }
+        }
+        if moved + twice > 0 {
+            let line = format!("{moved} clips are in another place now, {twice} were on the list twice");
+            crate::log::info("library", &line);
+        }
+        Ok(())
+    }
+
+    /// The file of a clip is here now. Its picture may have come along with the
+    /// folder.
+    fn moved_to(&self, clip: &ClipRecord, file: &Path, root: &Path, layout: Layout) -> Result<(), String> {
+        let (old, new) = (Path::new(&clip.picture), thumb_path_for(root, file));
+        let along = root.join(PICTURES).join(old.file_name().unwrap_or_default());
+        for from in [old, &along] {
+            if !new.exists() && from.is_file() {
+                let _ = fs::rename(from, &new);
+            }
+        }
+        self.replace_file(clip.id, file, &new)?;
+        self.take_folder(clip.id, root, layout)
+    }
+
+    /// Where the disk is sorted as the app is, a clip is in the folder its file
+    /// lies in, also when it was put there outside Rewarp.
+    fn take_folder(&self, id: i64, root: &Path, layout: Layout) -> Result<(), String> {
+        let clip = self.clip(id)?;
+        let file = Path::new(&clip.file);
+        let lies_in = |dir: PathBuf| file.parent().is_some_and(|parent| is_inside(&dir, parent) && is_inside(parent, &dir));
+        // A name in the app can have characters that no folder may have. And from
+        // a library sorted by game comes a folder that says nothing.
+        let fits = lies_in(layout.dir(root, clip.collection.as_deref(), &clip.game))
+            || clip.collection.is_some() && lies_in(Layout::ByGame.dir(root, None, &clip.game));
+        if layout != Layout::AsInApp || fits {
+            return Ok(());
+        }
+        self.set_collection(id, folder_of(file, root).as_deref())
+    }
+
     /// Finds new and missing files, and completes what is not known yet.
-    pub fn sync_folder(&self, root: &Path) -> Result<(), String> {
+    /// `layout` is how the files are sorted.
+    pub fn sync_folder(&self, root: &Path, layout: Layout) -> Result<(), String> {
         if !root.is_dir() {
             return Err(format!("Clips folder unavailable: {}", root.display()));
         }
         self.bring_out_recordings(root);
-        let (present, pruned) = match self.prune_missing(root, None) {
+        self.follow_moved(&scan_media_files(root), root, layout)?;
+        let (present, pruned) = match self.prune_missing(root, layout, None) {
             Ok((gone, present)) => {
                 if gone > 0 {
                     crate::log::info("library", &format!("{gone} clips taken off the list: their files are gone"));
@@ -85,7 +179,7 @@ impl ClipLibrary {
             if known.contains(&path.to_lowercase()) || self.get_by_path(&path)?.is_some() {
                 continue;
             }
-            added += usize::from(self.add_found(&file, root).is_ok());
+            added += usize::from(self.add_found(&file, root, layout).is_ok());
         }
         self.remove_unused_pictures(root)?;
         if added > 0 { Ok(()) } else { pruned }
@@ -118,7 +212,7 @@ impl ClipLibrary {
     }
 
     /// Enters a file that was not made by this Rewarp.
-    fn add_found(&self, file: &Path, root: &Path) -> Result<(), String> {
+    fn add_found(&self, file: &Path, root: &Path, layout: Layout) -> Result<(), String> {
         let on_disk = fs::metadata(file).ok();
         let meta = probe_mp4_metadata(file).unwrap_or_else(|e| {
             warn_unreadable(file, on_disk.as_ref().map_or(0, |m| m.len()), &e);
@@ -130,13 +224,13 @@ impl ClipLibrary {
             .and_then(|m| m.modified().ok())
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map_or_else(unix_now_secs, |d| d.as_secs() as i64);
-        let clip = self.register_clip(file, root, title, &infer_game_from_path(file, root), &meta, made)?;
+        let clip = self.register_clip(file, root, title, &infer_game(file, root, layout), &meta, made)?;
         // One Rewarp knew before (reinstall, or moved outside Rewarp) brings
         // its game, name, folder and star along.
-        if let Some(tag) = crate::clip_tag::read(file) {
+        if let Some(tag) = clip_tag::read(file) {
             let _ = self.apply_tag(clip.id, &tag);
         }
-        Ok(())
+        self.take_folder(clip.id, root, layout)
     }
 
     fn remove_unused_pictures(&self, root: &Path) -> Result<(), String> {
@@ -155,6 +249,13 @@ impl ClipLibrary {
         }
         Ok(())
     }
+}
+
+/// Whether a file with the name of this clip is that clip.
+fn is_same_clip(clip: &ClipRecord, file: &Path) -> bool {
+    let by_tag = clip_tag::read(file).is_some_and(|tag| tag.created_unix == clip.made_at);
+    let sizes = || [clip_tag::content_len(file), fs::metadata(file).map_or(0, |m| m.len())];
+    by_tag || clip.bytes > 0 && sizes().contains(&clip.bytes)
 }
 
 fn warn_unreadable(file: &Path, bytes: u64, why: &str) {

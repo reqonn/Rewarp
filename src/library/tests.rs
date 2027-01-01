@@ -327,6 +327,113 @@ fn reads_a_copy_of_a_real_library() {
     println!("{} clips, {} in the trash", active.len(), deleted.len());
 }
 
+/// A file that is as long as an MP4 needs to be for the info of a clip.
+fn put(file: &Path, inside: &[u8]) {
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let boxed = |tag: &[u8; 4], inside: &[u8]| [&(inside.len() as u32 + 8).to_be_bytes()[..], tag, inside].concat();
+    fs::write(file, [boxed(b"ftyp", b"isom"), boxed(b"mdat", inside)].concat()).unwrap();
+}
+
+/// The name of the file, the title and the folder of every clip.
+fn listed(library: &ClipLibrary) -> Vec<(String, String, Option<String>)> {
+    let mut all: Vec<_> = library.clips("", []).unwrap().into_iter().map(|c| (c.file, c.title, c.collection)).collect();
+    all.sort();
+    all
+}
+
+#[test]
+fn a_clips_folder_that_was_moved_keeps_every_clip() {
+    let dir = TestDir::new("moved_folder");
+    let (old, new) = (dir.join("old"), dir.join("new"));
+    let library = memory();
+    let mut ids = Vec::new();
+    for (name, at) in [("Hades/a.mp4", 5), ("Hades/b.mkv", 6), ("c.mp4", 7)] {
+        put(&old.join(name), name.as_bytes());
+        let clip = library.register_clip(&old.join(name), &old, name, "Hades", &meta(1920, 1080), at).unwrap();
+        library.set_collection(clip.id, Some("Best")).unwrap();
+        ids.push(clip.id);
+    }
+    library.write_tag(ids[0]).unwrap();
+    library.soft_delete_clip(ids[2], 50).unwrap();
+    fs::create_dir_all(old.join(PICTURES)).unwrap();
+    fs::write(thumb_path_for(&old, &old.join("c.mp4")), "picture").unwrap();
+    library.replace_file(ids[2], &old.join("c.mp4"), &thumb_path_for(&old, &old.join("c.mp4"))).unwrap();
+
+    fs::rename(&old, &new).unwrap();
+    library.sync_folder(&new, Layout::ByGame).unwrap();
+    let file = |id: i64| library.get_by_id(id).unwrap().unwrap().file;
+    for (id, name) in ids.iter().zip(["Hades/a.mp4", "Hades/b.mkv", "c.mp4"]) {
+        assert_eq!(Path::new(&file(*id)), new.join(name));
+    }
+    assert_eq!(listed(&library).len(), 3, "none is there twice");
+    assert_eq!(library.list_deleted_clips().unwrap()[0].id, ids[2], "what was deleted stays deleted");
+    assert!(thumb_path_for(&new, &new.join("c.mp4")).exists(), "its picture came along");
+}
+
+#[test]
+fn a_clip_that_was_copied_first_is_there_once_when_the_old_one_is_gone() {
+    let dir = TestDir::new("copied_folder");
+    let (old, new) = (dir.join("old"), dir.join("new"));
+    let library = memory();
+    put(&old.join("a.mp4"), b"clip");
+    library.sync_folder(&old, Layout::Together).unwrap();
+    put(&new.join("a.mp4"), b"clip");
+    // Of the same name, but another clip.
+    put(&old.join("b.mp4"), b"one");
+    library.sync_folder(&old, Layout::Together).unwrap();
+    put(&new.join("b.mp4"), b"another");
+    library.sync_folder(&new, Layout::Together).unwrap();
+    assert_eq!(listed(&library).len(), 4, "both are there");
+
+    fs::remove_dir_all(&old).unwrap();
+    library.sync_folder(&new, Layout::Together).unwrap();
+    let left = listed(&library).into_iter().map(|(file, ..)| file);
+    let wanted = [old.join("b.mp4"), new.join("a.mp4"), new.join("b.mp4")];
+    let mut wanted = wanted.map(|file| file.to_string_lossy().into_owned()).to_vec();
+    wanted.sort();
+    assert_eq!(left.collect::<Vec<_>>(), wanted);
+}
+
+#[test]
+fn a_clip_sorted_in_the_explorer_is_sorted_in_the_app() {
+    let dir = TestDir::new("sorted_outside");
+    let root: &Path = &dir;
+    let library = memory();
+    for name in ["Best/valorant ace.mp4", "loose.mp4", "Hades/c.mp4"] {
+        put(&root.join(name), name.as_bytes());
+    }
+    library.sync_folder(root, Layout::AsInApp).unwrap();
+    let find = |title: &str| library.clips("WHERE title = ?1", [title]).unwrap().pop().unwrap();
+    let place = |title: &str| (find(title).game, find(title).collection);
+    assert_eq!(place("valorant ace"), ("Valorant".into(), Some("Best".into())));
+    assert_eq!(place("loose"), ("Desktop".into(), None));
+
+    // Put into another folder and given another name: still the same clips.
+    let (ace, loose) = (find("valorant ace").id, find("loose").id);
+    library.write_tag(loose).unwrap();
+    fs::create_dir_all(root.join("Aces").join("Old")).unwrap();
+    fs::rename(root.join("Best/valorant ace.mp4"), root.join("Aces/Old/valorant ace.mp4")).unwrap();
+    fs::rename(root.join("loose.mp4"), root.join("renamed.mp4")).unwrap();
+    library.sync_folder(root, Layout::AsInApp).unwrap();
+    assert_eq!((find("valorant ace").id, find("loose").id), (ace, loose));
+    assert_eq!(place("valorant ace").1.as_deref(), Some("Aces/Old"));
+    assert!(find("loose").file.ends_with("renamed.mp4"));
+    assert_eq!(listed(&library).len(), 3);
+}
+
+#[test]
+fn from_a_library_sorted_by_game_the_folders_of_the_app_are_kept() {
+    let dir = TestDir::new("sorted_by_game");
+    let root: &Path = &dir;
+    let file = root.join("Hades").join("a.mp4");
+    put(&file, b"clip");
+    let tag = crate::clip_tag::ClipTag { game: "Hades".into(), title: "Ace".into(), collection: Some("Aces".into()), ..Default::default() };
+    crate::clip_tag::write(&file, &tag).unwrap();
+    let library = memory();
+    library.sync_folder(root, Layout::AsInApp).unwrap();
+    assert_eq!(library.list_active_clips().unwrap()[0].collection.as_deref(), Some("Aces"));
+}
+
 #[test]
 fn hidden_recordings_move_beside_the_clips() {
     let dir = TestDir::new("hidden_recordings");

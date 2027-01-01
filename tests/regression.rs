@@ -13,7 +13,7 @@ use rewarp::clip_tag::{self, ClipTag};
 use rewarp::config::{
     normalize_loaded_config, AppConfig, ContainerFormat, VideoCodec,
 };
-use rewarp::library::{import_external_clips, ClipLibrary, Import};
+use rewarp::library::{import_external_clips, ClipLibrary, Import, Layout};
 use rewarp::remuxer::{
     edit_mp4_lossless, is_mix_track_name, save_packets,
     probe_mp4_audio_track_names, probe_mp4_metadata, ClipEditSpec, Mp4Metadata, MIX_TRACK_NAME,
@@ -434,11 +434,11 @@ fn an_unplugged_drive_loses_no_clips() {
             .unwrap();
         std::fs::remove_file(&file).unwrap();
     }
-    assert!(library.sync_folder(&root).is_err());
+    assert!(library.sync_folder(&root, Layout::Together).is_err());
     assert_eq!(titles(&library).len(), 6);
 
     std::fs::remove_dir_all(&root).unwrap();
-    assert!(library.sync_folder(&root).is_err());
+    assert!(library.sync_folder(&root, Layout::Together).is_err());
     assert!(!root.exists());
     assert_eq!(titles(&library).len(), 6);
 }
@@ -513,7 +513,7 @@ fn a_file_missing_once_is_not_forgotten() {
     }
     std::fs::remove_file(root.join("gone.mp4")).unwrap();
     let mut missing = HashSet::new();
-    library.prune_missing(&root, Some(&mut missing)).unwrap();
+    library.prune_missing(&root, Layout::Together, Some(&mut missing)).unwrap();
     assert_eq!(titles(&library).len(), 2);
 }
 

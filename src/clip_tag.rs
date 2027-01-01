@@ -129,9 +129,11 @@ pub fn content_len(path: &Path) -> u64 {
 }
 
 /// Writes (or replaces) the tag. Fails if the file is open elsewhere
-/// without write sharing (e.g. playing); the caller can retry later.
+/// without write sharing (e.g. playing); the caller can retry later. The date
+/// of the file stays that of the video.
 pub fn write(path: &Path, tag: &ClipTag) -> std::io::Result<()> {
     let mut f = OpenOptions::new().read(true).write(true).open(path)?;
+    let made = f.metadata()?.modified()?;
     let list = boxes(&mut f)?;
     // Only touch files that look like MP4 (a valid box chain to the end).
     let len = f.metadata()?.len();
@@ -162,7 +164,9 @@ pub fn write(path: &Path, tag: &ClipTag) -> std::io::Result<()> {
     f.set_len(end)?;
     f.seek(SeekFrom::Start(end))?;
     f.write_all(&bytes)?;
-    f.flush()
+    f.flush()?;
+    let _ = f.set_modified(made);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -212,8 +216,11 @@ mod tests {
             bookmarks_ms: vec![1200, 3000],
             moments: vec![(3000, "ace".into())],
         };
+        let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        File::options().write(true).open(&p).unwrap().set_modified(long_ago).unwrap();
         write(&p, &t).unwrap();
         assert_eq!(read(&p), Some(t.clone()));
+        assert_eq!(std::fs::metadata(&p).unwrap().modified().unwrap(), long_ago);
         t.title = "Best ace".into();
         write(&p, &t).unwrap();
         assert_eq!(read(&p), Some(t.clone()));
