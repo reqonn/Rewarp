@@ -322,7 +322,8 @@ fn a_codec_that_gives_nothing_does_not_end_the_recording() {
         c.hardware = hardware;
     }
     stand.begin();
-    stand.run(Duration::from_secs(12));
+    // Two tries with AV1 take about eight of them.
+    stand.run(Duration::from_secs(14));
     let codec = stand.core.hold().capture_codec;
     let made: Vec<_> = stand.end().iter().map(|part| (part.size, part.secs)).collect();
     println!("{codec:?}: {made:?}");
