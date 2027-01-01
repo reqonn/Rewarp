@@ -217,7 +217,6 @@ impl Programs {
 
     /// Runs one of them for every value of the first sheet it writes.
     pub fn run(&self, context: &ID3D11DeviceContext, step: Step, told: &Told, read: &[Option<&Sheet>], write: &[&Sheet]) {
-        const MOST_READ: usize = 9;
         let Some(size) = write.first().map(|w| w.size) else { return };
         let source = read.first().copied().flatten().map_or((0, 0), |r| r.size);
         let sides = |s: (u32, u32)| [s.0 as i32, s.1 as i32];
@@ -242,7 +241,7 @@ impl Programs {
             context.Dispatch(groups.0, groups.1, 1);
             let none: [Option<ID3D11UnorderedAccessView>; 2] = [None, None];
             context.CSSetUnorderedAccessViews(0, 2, Some(none.as_ptr()), None);
-            context.CSSetShaderResources(0, Some(&[const { None }; MOST_READ]));
+            context.CSSetShaderResources(0, Some(&vec![None; views.len()]));
             context.CSSetConstantBuffers(0, Some(&[None]));
             context.CSSetSamplers(0, Some(&[None]));
             context.CSSetShader(None, None);

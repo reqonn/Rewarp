@@ -17,6 +17,10 @@ RWTexture2D<float4> Exposed : register(u0);
 // Pixels from one step to the next, as long as there are not too many, and from
 // one sample to the next within a step.
 static const float STEP = 5.0, SAMPLE = 1.0;
+// The same where not everything goes the same way: the edges of things would show
+// every single step.
+static const float CLOSER = 2.5;
+static const int MORE = 16;
 
 struct Spot {
     float4 way;
@@ -50,13 +54,6 @@ float3 light_at(float2 p, float2 size, bool exact) {
     return c * c;
 }
 
-// 1 as long as two things move about the same on the side of `t`.
-float alike(float4 a, float4 b, float t) {
-    float2 x = (t >= 0.0 ? a.xy : a.zw) * Wide, y = (t >= 0.0 ? b.xy : b.zw) * Wide;
-    float slack = 0.75 + 0.15 * length(y);
-    return 1.0 - smoothstep(slack, 2.5 * slack, length(x - y));
-}
-
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     int2 size = Target, p = int2(id.xy);
@@ -68,7 +65,8 @@ void main(uint3 id : SV_DispatchThreadID) {
 
     float far = length(gone(own.way, From)) + length(gone(own.way, To));
     if (passed) far = max(far, length(gone(other, From)) + length(gone(other, To)));
-    int count = clamp(int(ceil(far / STEP)), 1, Most);
+    bool even = Even.Load(int3(p / GROUP, 0)).x > 0.5;
+    int count = clamp(int(ceil(far / (even ? STEP : CLOSER))), 1, even ? Most : MORE);
     float from = From, to = To;
 #ifdef FIRST
     to = (To - From) * 0.5 / count;
@@ -81,7 +79,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     float total = 0.0;
     int i;
     // Everything that passes goes the same way: only the light is needed.
-    [branch] if (Even.Load(int3(p / GROUP, 0)).x > 0.5) {
+    [branch] if (even) {
         [loop] for (i = 0; i < count; i++) {
             float2 q = float2(p) - gone(own.way, lerp(from, to, (i + 0.5) / count));
             float weight = all(q >= 0.0) && all(q <= float2(size - 1)) ? 1.0 : 0.0;
@@ -97,7 +95,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         Spot there = spot(clamp(int2(q + 0.5), int2(0, 0), size - 1), level);
         // Not the same thing: what comes out from behind it is fine, what is in
         // front of it is not.
-        weight *= max(alike(there.way, own.way, t), max(there.hidden.x, there.hidden.y));
+        weight *= max(together(there.way, own.way, t, 0.35), max(there.hidden.x, there.hidden.y));
         float3 light = light_at(q, size, longer && there.edge);
 
         // Something else may be over it at that time.
@@ -105,9 +103,8 @@ void main(uint3 id : SV_DispatchThreadID) {
         if (cover > 0.05) {
             float2 q2 = float2(p) - gone(other, t);
             cover *= all(q2 >= 0.0) && all(q2 <= float2(size - 1)) ? 1.0 : 0.0;
-            cover *= 1.0 - alike(own.way, other, t);
             Spot over = spot(clamp(int2(q2 + 0.5), int2(0, 0), size - 1), level);
-            cover *= alike(over.way, other, t);
+            cover *= together(over.way, other, t, 0.35);
             light = lerp(light, light_at(q2, size, longer && over.edge), cover);
             weight = lerp(weight, 1.0, cover);
         }

@@ -328,9 +328,9 @@ impl MotionBlur {
         let (earlier, later) = (p.shot.checked_sub(1).map(|i| &self.shots[i]), self.shots.get(p.shot + 1));
         let pictures = [Some(&shot.picture), later.map(|s| &s.picture), earlier.map(|s| &s.picture)];
         let levels = [Some(shot), later, earlier].map(|s| s.and_then(|s| s.levels.0.get(1)));
-        run(Step::Place, &told, &[&[Some(ways), Some(hidden)][..], &pictures, &levels, &[Some(kind)]].concat(), &[&self.places[0]]);
+        run(Step::Place, &told, &[&[Some(ways), Some(hidden)][..], &pictures, &levels, &[Some(kind), Some(&self.tiles[1])]].concat(), &[&self.places[0]]);
         self.programs.clear(context, &self.special);
-        run(Step::Settle, &told, &[Some(&self.places[0]), Some(&shot.picture)], &[&self.places[1], &self.special]);
+        run(Step::Settle, &told, &[&self.places[0], &shot.picture, ways, kind, &self.tiles[1]].map(Some), &[&self.places[1], &self.special]);
         let told = Told { from: p.from, to: p.to, most: STEPS, ..told };
         run(Step::Even, &told, &[middle, kind, &self.special].map(Some), &[&self.even]);
         let around = [ways, &self.places[1], &self.tiles[1], &self.even].map(Some);

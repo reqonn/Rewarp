@@ -46,3 +46,13 @@ int2 size_of(Texture2D<float4> t) {
 float4 at(Texture2D<float4> t, int2 p, int2 size) {
     return t.Load(int3(clamp(p, int2(0, 0), size - 1), 0));
 }
+
+// 1 as long as two things move about the same after this picture (`t` above 0)
+// or before it. `share`: how far apart they may be, as a part of the way.
+float together(float4 a, float4 b, float t, float share) {
+    float2 x = (t >= 0.0 ? a.xy : a.zw) * Wide, y = (t >= 0.0 ? b.xy : b.zw) * Wide;
+    float slack = 0.75 + share * length(y);
+    // What stands still never leaves a trace in what moves.
+    float rests = smoothstep(0.5, 1.0, length(y)) * (1.0 - smoothstep(0.0, 0.5, length(x)));
+    return (1.0 - smoothstep(slack, 2.5 * slack, length(x - y))) * (1.0 - rests);
+}
