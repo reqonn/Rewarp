@@ -37,6 +37,7 @@ pub(super) fn run_audio_capture_loop(core: &Arc<Mutex<DaemonCore>>, stop: &impl 
     let mut sounds = AudioCaptureManager::new(Arc::new(move || asked.is_open()));
     let mut live: Option<Live> = None;
     let mut listed: Option<Instant> = None;
+    let mut news: Vec<&str> = Vec::new();
     while !stop() {
         let began = qpc_now_100ns();
         if Live::refresh(&mut live, core) {
@@ -61,11 +62,12 @@ pub(super) fn run_audio_capture_loop(core: &Arc<Mutex<DaemonCore>>, stop: &impl 
             continue;
         };
         if lost {
-            tell(core, "Audio device disconnected — switched to default");
+            news.push("Audio device disconnected — switched to default");
         }
         if std::mem::take(&mut sounds.fell_back) {
-            tell(core, "All PC sound is recorded on one track for now");
+            news.push("All PC sound is recorded on one track for now");
         }
+        tell(core, &mut news);
         let read = sounds.read(&live.cfg);
         if !read.is_empty() {
             let _ = packets.send(SinkMsg::Packets(read));
@@ -78,10 +80,14 @@ pub(super) fn run_audio_capture_loop(core: &Arc<Mutex<DaemonCore>>, stop: &impl 
     HANDED_ON.store(i64::MAX, Ordering::Release);
 }
 
-/// Never waits for the core: the sound would be late.
-fn tell(core: &Mutex<DaemonCore>, what: &str) {
+/// Never waits for the core: the sound would be late. What it can't say now
+/// stays for the next time.
+fn tell(core: &Mutex<DaemonCore>, news: &mut Vec<&str>) {
+    if news.is_empty() {
+        return;
+    }
     if let Ok(mut g) = core.try_lock() {
-        g.push_event(what);
+        news.drain(..).for_each(|what| g.push_event(what));
     }
 }
 

@@ -15,8 +15,10 @@ use crate::win_ffi::to_wide_null;
 pub const DEFAULT_OUTPUT: &str = "Default System Output";
 pub const DEFAULT_INPUT: &str = "Default Input Device";
 
-const FRIENDLY_NAME: PROPERTYKEY =
-    PROPERTYKEY { fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), pid: 14 };
+/// What Windows knows about a device: its name, and what it is connected to.
+const ABOUT: GUID = GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0);
+const FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY { fmtid: ABOUT, pid: 14 };
+const CONNECTED_TO: PROPERTYKEY = PROPERTYKEY { fmtid: ABOUT, pid: 24 };
 
 /// Which way the sound goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,12 +88,24 @@ fn list(e: &IMMDeviceEnumerator, way: Way) -> Vec<(IMMDevice, String)> {
 }
 
 unsafe fn name_of(device: &IMMDevice) -> String {
+    told_about(device, &FRIENDLY_NAME)
+}
+
+unsafe fn told_about(device: &IMMDevice, what: &PROPERTYKEY) -> String {
     device
         .OpenPropertyStore(STGM_READ)
-        .and_then(|store| store.GetValue(&FRIENDLY_NAME))
+        .and_then(|store| store.GetValue(what))
         .and_then(|v| BSTR::try_from(&v))
         .map(|s| s.to_string())
         .unwrap_or_default()
+}
+
+/// Made by software, and not something one can plug in. Mixers like
+/// Voicemeeter and Sonar have such devices: what plays there is taken by them
+/// and played on a real one.
+pub(super) fn is_virtual(id: &str) -> bool {
+    let connected_to = with_enumerator(|e| Some(unsafe { told_about(&by_id(e, id)?, &CONNECTED_TO) }));
+    connected_to.is_some_and(|to| ["ROOT", "SWD"].iter().any(|nothing| to.eq_ignore_ascii_case(nothing)))
 }
 
 pub(super) fn id_of(device: &IMMDevice) -> Option<String> {
@@ -103,11 +117,21 @@ pub(super) fn id_of(device: &IMMDevice) -> Option<String> {
     }
 }
 
+/// Whether the speakers are those of Windows, and not chosen in the settings.
+pub fn is_default_output(chosen: &str) -> bool {
+    is_default(Way::Out, chosen)
+}
+
+/// Whether it is left to Windows which device that is.
+fn is_default(way: Way, chosen: &str) -> bool {
+    let chosen = chosen.trim();
+    chosen.is_empty() || chosen.eq_ignore_ascii_case(way.default_name())
+}
+
 /// The device to use now: the chosen one, or Windows' default when that is
 /// unplugged or none was chosen.
 fn find(e: &IMMDeviceEnumerator, way: Way, chosen: &str) -> Option<IMMDevice> {
-    let chosen = chosen.trim();
-    if !chosen.is_empty() && !chosen.eq_ignore_ascii_case(way.default_name()) {
+    if !is_default(way, chosen) {
         let devices = list(e, way);
         let names: Vec<&str> = devices.iter().map(|(_, n)| n.as_str()).collect();
         if let Some(i) = best_match(&names, chosen) {
@@ -135,12 +159,23 @@ pub(super) fn by_id(e: &IMMDeviceEnumerator, id: &str) -> Option<IMMDevice> {
 }
 
 fn best_match(names: &[&str], chosen: &str) -> Option<usize> {
-    let chosen = chosen.to_lowercase();
+    let chosen = chosen.trim().to_lowercase();
     let names: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
     let find = |fits: &dyn Fn(&String) -> bool| names.iter().position(|n| !n.is_empty() && fits(n));
+    let plain = without_number(&chosen);
     find(&|n| *n == chosen)
         .or_else(|| find(&|n| n.starts_with(&chosen)))
+        .or_else(|| find(&|n| without_number(n) == plain))
         .or_else(|| find(&|n| n.contains(&chosen) || chosen.contains(n.as_str())))
+}
+
+/// "Microphone (2- Yeti)" as "Microphone (Yeti)": Windows counts a device that
+/// is plugged into another port as one more of them.
+fn without_number(name: &str) -> String {
+    let Some((before, inside)) = name.split_once('(') else { return name.to_owned() };
+    let digits = inside.bytes().take_while(u8::is_ascii_digit).count();
+    let rest = inside[digits..].strip_prefix("- ").filter(|_| digits > 0);
+    format!("{before}({}", rest.unwrap_or(inside))
 }
 
 #[cfg(test)]
@@ -164,10 +199,33 @@ mod tests {
         assert_eq!(best_match(&names, "headset"), Some(1));
         assert_eq!(best_match(&names, "Speakers (Realtek High Definiti"), Some(2));
         assert_eq!(best_match(&names, "Monitor"), None);
+        assert_eq!(best_match(&names, "  headset "), Some(1));
 
         let names = names.map(str::to_owned);
         assert_eq!(full_name(&names, "Speakers (Realtek High Definiti").as_ref(), Some(&names[2]));
         assert_eq!(full_name(&names, "Headset"), None);
         assert_eq!(full_name(&names, DEFAULT_OUTPUT), None);
+    }
+
+    /// The microphone of the laptop was recorded instead.
+    #[test]
+    fn a_device_is_found_at_another_port() {
+        let names = ["Microphone (Realtek)", "Microphone (2- Yeti)", "Microphone (Yeti X)"];
+        assert_eq!(best_match(&names, "Microphone (Yeti)"), Some(1));
+        assert_eq!(best_match(&names, "Microphone (3- Yeti)"), Some(1));
+        assert_eq!(best_match(&names, "Microphone (4- Yeti X)"), Some(2));
+        // The very one goes first.
+        let both = ["Microphone (2- Yeti)", "Microphone (Yeti)"];
+        assert_eq!((best_match(&both, both[0]), best_match(&both, both[1])), (Some(0), Some(1)));
+        for (name, plain) in [("a (12- b)", "a (b)"), ("a (2-b)", "a (2-b)"), ("a (2nd)", "a (2nd)"), ("2- a", "2- a"), ("a (", "a (")] {
+            assert_eq!(without_number(name), plain);
+        }
+    }
+
+    #[test]
+    fn the_default_goes_by_several_names() {
+        for (chosen, is) in [("", true), (" ", true), (DEFAULT_OUTPUT, true), ("default system output", true), ("Speakers", false)] {
+            assert_eq!(is_default_output(chosen), is, "{chosen}");
+        }
     }
 }

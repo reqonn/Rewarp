@@ -1,8 +1,7 @@
 //! Writes a clip's sound tracks: the mix, and with it the separate tracks.
 //! Works through the sound in pieces. Must not know about MP4 or MKV.
 
-use std::cell::Cell;
-
+use crate::audio::limiter::Fitted;
 use crate::mf::MediaFoundation;
 
 use super::aac::{AacEncoder, BEST_BYTES_PER_SEC};
@@ -100,7 +99,6 @@ pub fn can_be_heard(packet: &EncodedPacket) -> bool {
 pub(super) struct Sound<'a> {
     layers: Vec<(PacketTrack, TimelineTrack<'a>)>,
     total_frames: usize,
-    mix_gain: Cell<Option<f32>>,
 }
 
 impl<'a> Sound<'a> {
@@ -117,7 +115,7 @@ impl<'a> Sound<'a> {
             kinds.retain(|(kind, packets)| *kind != PacketTrack::OtherAudio || packets.iter().any(|p| can_be_heard(p)));
         }
         let layers = kinds.iter().map(|(kind, packets)| (*kind, TimelineTrack::new(packets, v_start, total_frames))).collect();
-        Self { layers, total_frames, mix_gain: Cell::new(None) }
+        Self { layers, total_frames }
     }
 
     /// The tracks a clip gets: the mix first, then the separate ones.
@@ -161,38 +159,11 @@ impl<'a> Sound<'a> {
         Ok(())
     }
 
-    /// Turns the mix down just enough that its loudest moment does not clip.
-    fn gain(&mut self, track: &SoundTrack) -> Result<f32, String> {
-        if track.layers.len() < 2 {
-            return Ok(1.0);
-        }
-        if let Some(g) = self.mix_gain.get() {
-            return Ok(g);
-        }
-        let mut peak = 0_i32;
-        self.pieces(&track.layers, |s| {
-            peak = s.iter().fold(peak, |p, v| p.max(v.abs()));
-            Ok(())
-        })?;
-        let max = f32::from(i16::MAX);
-        let gain = if peak as f32 > max { max / peak as f32 } else { 1.0 };
-        self.mix_gain.set(Some(gain));
-        Ok(gain)
-    }
-
     pub(super) fn write(&mut self, track: &SoundTrack, sink: &mut impl SoundSink) -> Result<SoundFormat, String> {
-        let gain = self.gain(track)?;
-        let mut pcm = Vec::new();
         write_sound(sink, self.total_frames, |each| {
-            self.pieces(&track.layers, |sum| {
-                pcm.clear();
-                for &s in sum {
-                    let v = if gain < 1.0 { (s as f32 * gain).round() as i32 } else { s };
-                    let v = v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
-                    pcm.extend_from_slice(&v.to_le_bytes());
-                }
-                each(&pcm)
-            })
+            let mut fitted = Fitted::default();
+            self.pieces(&track.layers, |sum| each(fitted.add(sum.iter().map(|v| *v as f32))))?;
+            each(fitted.finish())
         })
     }
 }
@@ -200,11 +171,37 @@ impl<'a> Sound<'a> {
 #[cfg(test)]
 mod tests {
     use super::super::aac::BREAKS_AFTER;
-    use super::super::tests::{loudness, recording, save, trim};
+    use super::super::tests::{decoded_mix, loudness, recording, save, tone, trim, video, SEC};
     use super::super::{edit_mp4_lossless, probe_mp4_audio_track_names};
     use crate::config::VideoCodec;
     use crate::player::decode_audio_tracks_for_export;
+    use crate::ring_buffer::PacketTrack;
     use crate::test_dir::TestDir;
+
+    /// An explosion while somebody talked made the whole clip quieter.
+    #[test]
+    fn one_loud_moment_does_not_make_the_clip_quieter() {
+        let dir = TestDir::new("loud-moment");
+        let mut packets = video(VideoCodec::H264, 180, 30, 15);
+        // The game and the chat are four times as loud during the third second.
+        for (track, hertz) in [(PacketTrack::GameAudio, 440.0), (PacketTrack::MicAudio, 1000.0)] {
+            packets.extend(tone(track, hertz, 6).into_iter().map(|mut packet| {
+                if (9 * SEC..10 * SEC).contains(&packet.pts_100ns) {
+                    let four_times = |v: &[u8; 2]| (i16::from_le_bytes(*v) * 4).to_le_bytes();
+                    let louder: Vec<u8> = packet.data.read().unwrap().as_chunks::<2>().0.iter().flat_map(four_times).collect();
+                    packet.data = louder.into();
+                }
+                packet
+            }));
+        }
+        let path = dir.join("a.mp4");
+        save(&path, &packets, VideoCodec::H264, true);
+        let mix = decoded_mix(&path);
+        for (from, to, expected) in [(0.1, 1.9, 1.0), (2.1, 2.9, 2.05), (3.5, 5.9, 1.0)] {
+            let loud = loudness(&mix, 440.0, from, to);
+            assert!((loud - expected).abs() < 0.1 * expected, "{loud} from {from} to {to} s");
+        }
+    }
 
     /// Also in the middle of a track, when much of it is written already.
     #[test]

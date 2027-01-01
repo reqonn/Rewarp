@@ -52,6 +52,7 @@ Shared by all three binaries.
 | `audio::sessions` | Which programs play on which device, which process to record for each, and the check that the game track really hears them (reopens, or falls back to the whole system). Windows records a program together with those it has started itself, one level down: a game started from a web page would be on the browser's recording too. It lists programs that record, such as OBS, as if they played all they hear. |
 | `audio` | Audio capture: the game, chosen programs, everything else and the microphone. With "Separate tracks" each has its own, otherwise the game and everything else share one. |
 | `audio::routing`, `mixed` | Which programs belong on which track; a track that records the game, a device, all but one program, or several programs. Nothing but the game may be on the game's track while there are separate ones. |
+| `audio::devices`, `device_watch` | The sound devices; Windows tells `device_watch` at once when one comes, goes or becomes the default one. |
 | `remuxer`, `transcoder` | Writing clips to disk, lossless trims, compressing to a size limit. |
 | `enhance` | Programs for the graphics card: sharpening and HDR to ordinary colours. |
 | `gpu` | Makes graphics devices; capture, playback and encoding have one each. |
@@ -91,7 +92,7 @@ Shared by all three binaries.
 | `audio::pending`, `track` | Several sounds, lined up by when they were heard and added up to one track; its place in time. |
 | `audio::gate` | The microphone's switch and push to talk. Applied where its sound comes in, so nothing said before counts. |
 | `audio::mic_fx`, `denoise`, `sides` | The microphone: noise reduction (RNNoise), and those that use only one side. |
-| `audio::limiter` | Turns sounds that are too loud together down for a moment. Used wherever sounds are added up while recording, playing or exporting. |
+| `audio::limiter` | Turns sounds that are too loud together down for a moment. Used wherever sounds are added up while recording, saving, playing or exporting. |
 | `test_dir`, `test_server` | Tests only: a folder that removes itself; a web server on this PC that answers what it is told. |
 | `cloud` + `cloud/` | The user's own S3 storage. `address` finds bucket and host in what was typed, `sign` signs requests and links (AWS Signature V4), `storage` checks a storage and puts its answers into plain words (`Problem`), `upload` sends a clip, a big one in parts, so that a bad line only costs one of them, `secret` keeps the secret key in Windows' Credential Manager. The key and signed links never go into the settings, the log or a report. |
 | `auto_clip` | All builds understand existing marks and montages. With `auto-clips`, highlights (kill, multikill, ace, round won) from League's Live Client Data (`league`, read with WinHTTP in `live_client`) and Valve's Game State Integration (`gsi`; its cfg file in the game, `gsi_files`); `Combiner` makes one clip of a multikill. |

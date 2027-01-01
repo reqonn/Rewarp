@@ -75,7 +75,9 @@ impl AppConfig {
     }
 
     fn sound_mb(&self) -> u64 {
-        u64::from(self.total_replay_window_secs()) * 384 / 1024
+        /// KB in a second of 48 kHz stereo with 16 bits.
+        const EACH: u64 = 192;
+        u64::from(self.total_replay_window_secs()) * EACH * self.sound.recorded_at_once() as u64 / 1024
     }
 }
 
@@ -172,6 +174,7 @@ mod tests {
         check(|c| c.video.codec = VideoCodec::H264, 136, 163, 435);
         check(|c| c.replay.length = ClipLength::Min2, 404, 465, 1273);
         check(|c| c.replay.after_secs = 10, 135, 166, 436);
+        check(|c| c.sound.separate_tracks = true, 101, 139, 341);
         check(|c| c.video.rate_control = RateControl::Cbr, 113, 140, 168);
         // Twice the bitrate at most, and the replay has room for that.
         check(|c| c.video.rate_control = RateControl::Vbr, 113, 140, 309);

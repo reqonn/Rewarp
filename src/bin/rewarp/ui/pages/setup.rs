@@ -35,7 +35,7 @@ const STEPS: [Step; 6] = [
     Step {
         name: "Audio",
         title: "Choose your audio sources",
-        hint: "Your microphone gets its own track, so you can mute it later.",
+        hint: "Turn on the microphone if you want your voice in your clips.",
         body: pages::audio,
     },
     Step {

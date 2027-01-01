@@ -61,8 +61,18 @@ impl Mixed {
 
     /// The device it records everything on. Without a stream it hears nothing.
     pub(super) fn whole_device(&self) -> Option<&str> {
-        let everything = self.route == Some(Route::Everything) && !self.track.streams.is_empty();
+        let everything = self.route == Some(Route::Everything) && self.track.streams.iter().any(SoundStream::is_device);
         self.output.id.as_deref().filter(|_| everything)
+    }
+
+    /// The programs it records by themselves.
+    pub(super) fn programs(&self) -> Vec<u32> {
+        self.track.streams.iter().filter(|stream| stream.only).map(|stream| stream.program).collect()
+    }
+
+    /// Records exactly these programs beside everything on the device.
+    pub(super) fn record_beside(&mut self, programs: &[u32]) {
+        record_programs(&mut self.track, programs, &mut self.tries, |_| false);
     }
 
     /// The device that is behind it, if there is one.
@@ -102,13 +112,17 @@ impl Mixed {
             Route::Everything => devices::wanted(Way::Out, &cfg.sound.output),
             _ => None,
         };
-        if self.track.lost() {
+        // What is recorded beside a device comes and goes by itself.
+        let everything = *route == Route::Everything;
+        let of_the_route = |stream: &&SoundStream| !everything || stream.is_device();
+        if self.track.streams.iter().filter(of_the_route).any(|stream| stream.lost) {
             self.track.clear();
         }
         let same = self.route.as_ref() == Some(route) && self.output.id == device;
         // A program that cannot be left out can take seconds to say so.
-        let pause = if self.output.opened || *route == Route::Everything { DEVICE_AGAIN } else { PROGRAM_AGAIN };
-        let settled = !self.track.streams.is_empty() || !is_over(self.output.tried, pause);
+        let pause = if self.output.opened || everything { DEVICE_AGAIN } else { PROGRAM_AGAIN };
+        let is_open = self.track.streams.iter().any(|stream| of_the_route(&stream));
+        let settled = is_open || !is_over(self.output.tried, pause);
         if same && settled && !reopen {
             return true;
         }
@@ -121,6 +135,6 @@ impl Mixed {
         let opened = streams.iter().all(Option::is_some);
         self.output = Output { id: device, tried: Some(Instant::now()), opened };
         self.track.streams.extend(streams.into_iter().flatten());
-        opened || *route == Route::Everything
+        opened || everything
     }
 }

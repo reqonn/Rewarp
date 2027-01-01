@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::fs::File;
 use std::io::ErrorKind;
 use std::os::windows::fs::FileExt;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// One second on the capture clock, which counts in 100 ns steps.
 pub(crate) const SECOND: i64 = 10_000_000;
@@ -85,13 +85,19 @@ impl PacketData {
 
     /// `None` when something is in it.
     pub(crate) fn silence(pcm: &[u8]) -> Option<Self> {
-        /// 10 ms of 48 kHz stereo with 16 bits, which nearly every packet is.
-        const USUAL: usize = 1920;
-        static SILENCE: OnceLock<Arc<[u8]>> = OnceLock::new();
-        if pcm.len() != USUAL || pcm.iter().any(|b| *b != 0) {
+        /// 100 ms of 48 kHz stereo with 16 bits. Nearly every packet has 10 to
+        /// 40, and a length that came before.
+        const LONGEST: usize = 19_200;
+        const LENGTHS: usize = 16;
+        static SILENCE: Mutex<Vec<Arc<[u8]>>> = Mutex::new(Vec::new());
+        if pcm.is_empty() || pcm.len() > LONGEST || pcm.iter().any(|b| *b != 0) {
             return None;
         }
-        Some(Self::Memory(SILENCE.get_or_init(|| pcm.into()).clone()))
+        let mut known = SILENCE.lock().unwrap_or_else(|e| e.into_inner());
+        if !known.iter().any(|silence| silence.len() == pcm.len()) && known.len() < LENGTHS {
+            known.push(pcm.into());
+        }
+        known.iter().find(|silence| silence.len() == pcm.len()).cloned().map(Self::Memory)
     }
 
     /// Fills `bytes` from where this packet begins in its file, across the

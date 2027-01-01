@@ -267,7 +267,7 @@ fn is_silent(part: &FootagePart, track: &str, count: usize) -> bool {
 /// "My clip has no sound" is the most common report, so note what was there.
 /// Not the name of the speakers, which can have that of their owner in it.
 fn log_sound(core: &Core, job: &ClipJob, part: &FootagePart) {
-    let is_default = hold(core).config.sound.output.is_empty();
+    let is_default = rewarp::audio::is_default_output(&hold(core).config.sound.output);
     let track = |(track, n): (&'static str, usize)| format!("{track} {n}{}", if is_silent(part, track, n) { " (silent)" } else { "" });
     let packets: Vec<String> = packets_by_track(part).into_iter().map(track).collect();
     log::info(
