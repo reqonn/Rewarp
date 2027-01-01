@@ -39,6 +39,9 @@ pub(super) struct WgcCapture {
     turns: Turns<Frame>,
     /// `None` for a whole screen.
     cutter: Option<Cutter>,
+    /// A picture nobody could cut yet. It is tried again until a newer one
+    /// comes: a window that stands still draws no other.
+    unclear: Option<Frame>,
     /// Whether Windows still draws its yellow border.
     bordered: bool,
 }
@@ -92,7 +95,7 @@ impl WgcCapture {
             }
         };
         // From here on dropping `capture` closes both.
-        let mut capture = Self { session, frames, device, size, places, hdr, turns, cutter: None, bordered: true };
+        let mut capture = Self { session, frames, device, size, places, hdr, turns, cutter: None, unclear: None, bordered: true };
         // Older Windows builds lack some of these; recording works anyway.
         capture.hide_border();
         let _ = capture.session.SetIsCursorCaptureEnabled(cursor);
@@ -127,7 +130,7 @@ impl WgcCapture {
     pub(super) fn next<T>(&mut self, hdr: bool, use_it: impl FnOnce(&ID3D11Texture2D, Option<Part>) -> T) -> Option<T> {
         self.hide_border();
         let new = self.new_frames();
-        let frame = self.turns.next(new)?;
+        let frame = self.turns.next(new).or_else(|| self.unclear.take())?;
         let size = frame.0.ContentSize().unwrap_or(self.size);
         let inside = self.cutter.as_mut().map_or(Inside::All, |cutter| cutter.cut(in_pixels(size)));
         let result = match inside {
@@ -135,16 +138,22 @@ impl WgcCapture {
             Inside::Part(part) => frame.texture().ok().map(|tex| use_it(&tex, Some(part))),
             Inside::NotNow => None,
         };
-        // Back to Windows before the pool changes.
-        drop(frame);
+        // All others go back to Windows before the pool changes.
+        self.unclear = (inside == Inside::NotNow).then_some(frame);
         self.fit_pool(size, hdr);
         result
     }
 
     /// Takes all there is and uses none of it.
     pub(super) fn skip(&mut self) {
-        self.turns.forget();
+        self.give_back();
         drop(self.new_frames());
+    }
+
+    /// The pictures that were kept for later.
+    fn give_back(&mut self) {
+        self.turns.forget();
+        self.unclear = None;
     }
 
     /// The oldest first.
@@ -161,8 +170,8 @@ impl WgcCapture {
         if (size, places, hdr) == (self.size, self.places, self.hdr) {
             return;
         }
-        // The one that waits belongs to the old pool.
-        self.turns.forget();
+        // What was kept belongs to the old pool.
+        self.give_back();
         // On failure the old one stays, and the next picture tries again.
         if self.frames.Recreate(&self.device, format(hdr), places, size).is_ok() {
             (self.size, self.places, self.hdr) = (size, places, hdr);
@@ -176,7 +185,7 @@ fn in_pixels(size: SizeInt32) -> (u32, u32) {
 
 impl Drop for WgcCapture {
     fn drop(&mut self) {
-        self.turns.forget();
+        self.give_back();
         let _ = self.session.Close();
         let _ = self.frames.Close();
     }
@@ -222,6 +231,41 @@ fn monitor_exists(monitor: HMONITOR) -> bool {
 mod tests {
     use super::*;
     use crate::pace::Pacer;
+    use std::time::{Duration, Instant};
+    use windows::core::w;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WINDOW_STYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+    };
+
+    /// Such a window draws one picture and no other. Nobody can say what its
+    /// inside is here, and it is recorded all the same.
+    #[test]
+    #[ignore = "opens a small window for a moment"]
+    fn a_window_that_stands_still_is_recorded() {
+        // SAFETY: no pointers; fails harmlessly if the thread is set up already.
+        let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+        let (device, _) = gpu::create_device(None).unwrap();
+        // White; Windows paints it.
+        let style = WS_POPUP | WS_VISIBLE | WINDOW_STYLE(6);
+        // SAFETY: a plain window of a class Windows has, used on this thread only.
+        let window = unsafe {
+            CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("Static"), None, style, 0, 0, 320, 240, None, None, None, None)
+        }
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let mut capture = WgcCapture::of_window(&device, window.0 as isize, false, 60, false).expect("a capture");
+        capture.cutter = Some(Cutter::new(0));
+        let (begun, mut first) = (Instant::now(), None);
+        while first.is_none() && begun.elapsed() < Duration::from_secs(1) {
+            first = capture.next(false, |_, part| (begun.elapsed(), part));
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        println!("first picture: {first:?}");
+        drop(capture);
+        // SAFETY: made above.
+        let _ = unsafe { DestroyWindow(window) };
+        assert!(first.is_some_and(|(at, part)| at < Duration::from_millis(600) && part.is_none()));
+    }
 
     /// Counts what Windows gives of the screen, without looking at it. Shows no
     /// window; something should move on the screen meanwhile.
