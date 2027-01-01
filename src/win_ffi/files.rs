@@ -11,7 +11,7 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
 use windows::Win32::Storage::FileSystem::{
     GetFileAttributesW, MoveFileExW, SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN, FILE_FLAGS_AND_ATTRIBUTES,
-    INVALID_FILE_ATTRIBUTES, MOVE_FILE_FLAGS,
+    INVALID_FILE_ATTRIBUTES, MOVEFILE_COPY_ALLOWED, MOVE_FILE_FLAGS,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::DataExchange::{
@@ -388,9 +388,18 @@ fn is_missing(path: &Path) -> bool {
 /// Renames a file. Other than `std::fs::rename` this never replaces one that has
 /// the name already, however late that came.
 pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    move_with(from, to, MOVE_FILE_FLAGS(0))
+}
+
+/// The same, but the new place may be on another drive. Then it is copied.
+pub fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    move_with(from, to, MOVEFILE_COPY_ALLOWED)
+}
+
+fn move_with(from: &Path, to: &Path, how: MOVE_FILE_FLAGS) -> std::io::Result<()> {
     let [from, to] = [from, to].map(|path| os_to_wide_null(verbatim_path(path).as_os_str()));
     // SAFETY: both texts end with a zero and live until the call returns.
-    let renamed = unsafe { MoveFileExW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr()), MOVE_FILE_FLAGS(0)) };
+    let renamed = unsafe { MoveFileExW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr()), how) };
     // The lower half is the number that Windows itself gives, as in all errors of files.
     renamed.map_err(|e| std::io::Error::from_raw_os_error(e.code().0 & 0xFFFF))
 }
@@ -531,6 +540,7 @@ mod tests {
         assert_eq!(rename_new(&file("a"), &file("b")).unwrap_err().kind(), ErrorKind::AlreadyExists);
         assert_eq!((fs::read(file("a")).unwrap(), fs::read(file("b")).unwrap()), (b"a".to_vec(), b"b".to_vec()));
         assert_eq!(rename_new(&file("none"), &file("c")).unwrap_err().kind(), ErrorKind::NotFound);
+        assert_eq!(move_new(&file("a"), &file("b")).unwrap_err().kind(), ErrorKind::AlreadyExists);
         // The same words as from the standard library, which others wait for.
         let held = fs::OpenOptions::new().read(true).share_mode(1).open(file("a")).expect("open");
         assert_eq!(rename_new(&file("a"), &file("c")).unwrap_err().raw_os_error(), Some(32));
