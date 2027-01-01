@@ -99,8 +99,8 @@ fn capture_shows_all(core: &DaemonCore) -> bool {
     core.capture_active && core.area.is_none()
 }
 
-/// The next captured picture. `None` when the capture cannot give one, as
-/// with HDR, or stands still.
+/// The next captured picture. `None` when the capture cannot give one or
+/// stands still.
 fn ask_capture() -> Option<RawFrame> {
     let (tx, rx) = channel();
     *hold(&SCREENSHOT_PENDING) = Some(tx);

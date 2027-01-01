@@ -1,6 +1,6 @@
 //! Copies the screen: for HDR, and for when a window gives no pictures.
 
-use super::surface::{is_hdr_by, TURNED};
+use super::surface::{hdr_on, TURNED};
 use super::*;
 use std::time::Duration;
 use windows::core::{Error, Result};
@@ -72,12 +72,12 @@ enum Look<T> {
 }
 
 impl ScreenCopy {
-    pub(super) fn closed(device: &ID3D11Device, monitor: Option<HMONITOR>, hdr: bool) -> Self {
+    pub(super) fn closed(device: &ID3D11Device, monitor: Option<HMONITOR>) -> Self {
         let device = device.clone();
         Self {
             device,
             monitor,
-            hdr,
+            hdr: false,
             factory: None,
             turned: false,
             copy: None,
@@ -95,13 +95,13 @@ impl ScreenCopy {
             return;
         }
         self.factory = unsafe { CreateDXGIFactory1() }.ok();
-        let hdr = self.factory.as_ref().and_then(|factory| is_hdr_by(factory, &self.device, self.monitor));
+        let hdr = self.factory.as_ref().zip(self.monitor).and_then(|(factory, screen)| hdr_on(factory, screen));
         self.hdr = hdr.unwrap_or(self.hdr);
     }
 
     /// Safety: `device` must be a live device.
-    pub(super) unsafe fn open(device: &ID3D11Device, monitor: Option<HMONITOR>, hdr: bool) -> Result<Self> {
-        let mut new = Self::closed(device, monitor, hdr);
+    pub(super) unsafe fn open(device: &ID3D11Device, monitor: Option<HMONITOR>) -> Result<Self> {
+        let mut new = Self::closed(device, monitor);
         new.reopen()?;
         Ok(new)
     }

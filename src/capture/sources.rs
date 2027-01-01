@@ -5,10 +5,12 @@
 //! are black or stop, and the screen is copied until the game leaves that mode.
 
 use super::asked::Asked;
+use super::glance::Glance;
 use super::hardware::other_card_showing;
 use super::inside::Part;
+use super::light::Light;
 use super::screen_copy::ScreenCopy;
-use super::surface::{BlackCheck, TURNED};
+use super::surface::TURNED;
 use super::*;
 use crate::game_detector::monitor_for_hwnd;
 use windows::core::HRESULT;
@@ -20,6 +22,10 @@ const MS: i64 = 10_000;
 const FULL_SCREEN_CHECK_EVERY: i64 = 100 * MS;
 /// Each look costs the graphics card a little, while a game needs all of it.
 const BLACK_CHECK_EVERY: i64 = 100 * MS;
+/// The same for what is brighter than white, on an HDR screen.
+const HIGHLIGHT_CHECK_EVERY: i64 = 500 * MS;
+/// So long after the last highlight the next one still finds its room.
+const HIGHLIGHTS_STAY: i64 = 300 * SECOND;
 /// Windows' answer flickers; this many "no" in a row are not believed yet.
 const IGNORED_NOS: u32 = 3;
 /// In full screen, this long without a good picture means the window has none.
@@ -44,17 +50,19 @@ pub(super) struct Sources {
     window: Option<isize>,
     monitor: Option<HMONITOR>,
     cursor: bool,
-    hdr: bool,
+    light: Light,
+    /// Until then something brighter than white can be expected.
+    highlights_until: i64,
     /// Pictures a second that are wanted.
     fps: u32,
     full_screen: FullScreen,
-    asked: Asked,
+    asked: Asked<(), bool>,
     health: Health,
     /// The window, or the screen if none is recorded, gave a picture before: if
     /// none comes now, nothing moves in it.
     window_works: bool,
-    black: BlackCheck,
-    next_black_check: i64,
+    glance: Glance,
+    last_glance: i64,
     no_copy_before: i64,
     /// How often in a row the screen could not be copied.
     refused: u32,
@@ -92,14 +100,13 @@ enum Way {
 }
 
 /// What to try, in order.
-fn opening_order(has_window: bool, cursor: bool, hdr: bool) -> &'static [Way] {
+fn opening_order(has_window: bool, cursor: bool) -> &'static [Way] {
     if has_window {
         &[Way::Window, Way::Copy, Way::Screen]
-    } else if cursor && !hdr {
+    } else if cursor {
         // Only window capture shows the pointer.
         &[Way::Screen, Way::Copy, Way::Screen]
     } else {
-        // Only the copy gives HDR pictures.
         &[Way::Copy, Way::Screen]
     }
 }
@@ -113,39 +120,38 @@ impl Sources {
         window: Option<isize>,
         monitor: Option<HMONITOR>,
         cursor: bool,
-        hdr: bool,
         fps: u32,
     ) -> Self {
         let now = qpc_now_100ns();
-        let active = opening_order(window.is_some(), cursor, hdr)
+        let light = Light::of(monitor);
+        let hdr = light.white.is_some();
+        let active = opening_order(window.is_some(), cursor)
             .iter()
             .find_map(|way| match way {
-                Way::Window => WgcCapture::of_window(device, window?, cursor, fps)
+                Way::Window => WgcCapture::of_window(device, window?, cursor, fps, hdr)
                     .map(|capture| Active::Window { capture, whole_screen: false }),
-                Way::Screen => WgcCapture::of_monitor(device, monitor, cursor, fps)
+                Way::Screen => WgcCapture::of_monitor(device, monitor, cursor, fps, hdr)
                     .map(|capture| Active::Window { capture, whole_screen: true }),
-                Way::Copy => ScreenCopy::open(device, monitor, hdr)
+                Way::Copy => ScreenCopy::open(device, monitor)
                     .ok()
                     .map(|copy| Active::Copy { copy, why: Why::OnlyWay }),
             })
-            .unwrap_or_else(|| Active::Copy {
-                copy: ScreenCopy::closed(device, monitor, hdr),
-                why: Why::OnlyWay,
-            });
+            .unwrap_or_else(|| Active::Copy { copy: ScreenCopy::closed(device, monitor), why: Why::OnlyWay });
         Self {
             active,
             device: device.clone(),
             window,
             monitor,
             cursor,
-            hdr,
+            light,
+            highlights_until: now,
             fps,
             full_screen: FullScreen::default(),
-            asked: Asked::new(d3d_full_screen),
+            asked: Asked::new(|()| d3d_full_screen()),
             health: Health::new(now),
             window_works: false,
-            black: BlackCheck::default(),
-            next_black_check: now,
+            glance: Glance::default(),
+            last_glance: 0,
             no_copy_before: now,
             refused: 0,
             no_return_before: now,
@@ -173,9 +179,14 @@ impl Sources {
         }
     }
 
-    /// Only a copy can give HDR pictures.
-    pub(super) fn copies_screen(&self) -> bool {
-        matches!(self.active, Active::Copy { .. })
+    /// How bright ordinary white is on the screen, if that shows HDR.
+    pub(super) fn white(&self) -> Option<f32> {
+        self.light.white
+    }
+
+    /// Whether there is anything brighter than white in what is recorded.
+    pub(super) fn has_highlights(&self) -> bool {
+        qpc_now_100ns() < self.highlights_until
     }
 
     /// Hands the next picture to `use_it`; `None` if there is nothing new. To be
@@ -194,15 +205,30 @@ impl Sources {
         let in_front = is_in_front(self.window, GetForegroundWindow().0 as isize);
         let full = self.full_screen.check(in_front, self.asked.answer());
         if in_front && self.full_screen.ask_now(now) {
-            self.asked.ask();
+            self.asked.ask(());
         }
         lap("the window in front");
+        self.light.look(self.screen(), now);
+        let hdr = self.light.white.is_some();
+        if let Some(seen) = self.glance.result() {
+            self.health.black = full && seen.black;
+            if self.light.white.is_some_and(|white| is_highlight(seen.brightest, white)) {
+                self.highlights_until = now + HIGHLIGHTS_STAY;
+            }
+        }
         self.switch_if_needed(now, in_front, full);
         lap("changing the source");
 
         // Another program in front must never end up in a game's clip, not even
         // as the first picture: a game that closes leaves the desktop.
         let hidden = !in_front;
+        let every = if full { BLACK_CHECK_EVERY } else { HIGHLIGHT_CHECK_EVERY };
+        let mut glance_at = |tex: &ID3D11Texture2D| {
+            if (full || hdr) && now - self.last_glance >= every {
+                self.last_glance = now;
+                self.glance.start(&self.device, tex);
+            }
+        };
         match &mut self.active {
             Active::Window { capture, whole_screen } => {
                 if hidden && *whole_screen {
@@ -210,14 +236,8 @@ impl Sources {
                     capture.skip();
                     return None;
                 }
-                let look = full && now >= self.next_black_check;
-                let (black, device) = (&mut self.black, &self.device);
-                let next_look = &mut self.next_black_check;
-                let frame = capture.next(|tex, part| {
-                    if look {
-                        *next_look = now + BLACK_CHECK_EVERY;
-                        black.start(device, tex);
-                    }
+                let frame = capture.next(hdr, |tex, part| {
+                    glance_at(tex);
                     use_it(tex, part)
                 });
                 if frame.is_some() {
@@ -230,18 +250,23 @@ impl Sources {
             Active::Copy { .. } if hidden => None,
             Active::Copy { copy, .. } => {
                 let wait = if seen_any { 0 } else { FIRST_PICTURE_WAIT_MS };
-                copy.latest(wait, |tex| use_it(tex, None))
+                copy.latest(wait, |tex| {
+                    glance_at(tex);
+                    use_it(tex, None)
+                })
             }
         }
+    }
+
+    /// Where the recorded window is now. A game can move to another screen.
+    fn screen(&self) -> Option<HMONITOR> {
+        self.window.and_then(monitor_for_hwnd).or(self.monitor)
     }
 
     /// Safety: as for `next`.
     unsafe fn switch_if_needed(&mut self, now: i64, in_front: bool, full: bool) {
         match &self.active {
             Active::Window { .. } => {
-                if let Some(black) = self.black.result() {
-                    self.health.black = black;
-                }
                 self.health.tick(now, full);
                 self.health.wait_for_window(now, in_front);
                 if now >= self.no_copy_before {
@@ -274,9 +299,8 @@ impl Sources {
 
     /// Safety: as for `next`.
     unsafe fn go_to_copy(&mut self, now: i64, why: Why) {
-        // The game may have moved to another screen since the start.
-        let monitor = self.window.and_then(monitor_for_hwnd).or(self.monitor);
-        let copy = match ScreenCopy::open(&self.device, monitor, self.hdr) {
+        let monitor = self.screen();
+        let copy = match ScreenCopy::open(&self.device, monitor) {
             Ok(copy) => copy,
             Err(e) => {
                 // For example a laptop whose screen is on the other card.
@@ -299,16 +323,17 @@ impl Sources {
         }
         self.active = Active::Copy { copy, why };
         self.refused = 0;
-        self.black = BlackCheck::default();
+        self.glance = Glance::default();
     }
 
     fn go_back(&mut self, now: i64, end: CopyEnd) {
         if now < self.no_return_before {
             return;
         }
+        let (device, hdr) = (&self.device, self.light.white.is_some());
         let capture = match self.window {
-            Some(hwnd) => WgcCapture::of_window(&self.device, hwnd, self.cursor, self.fps),
-            None => WgcCapture::of_monitor(&self.device, self.monitor, self.cursor, self.fps),
+            Some(hwnd) => WgcCapture::of_window(device, hwnd, self.cursor, self.fps, hdr),
+            None => WgcCapture::of_monitor(device, self.monitor, self.cursor, self.fps, hdr),
         };
         let Some(capture) = capture else {
             // Most likely the game is closing.
@@ -325,6 +350,7 @@ impl Sources {
         crate::log::info("capture", reason);
         self.active = Active::Window { capture, whole_screen: self.window.is_none() };
         self.health = Health::new(now);
+        self.glance = Glance::default();
     }
 }
 
@@ -334,6 +360,12 @@ fn d3d_full_screen() -> bool {
 }
 
 // ---- Decisions, without Windows ----
+
+/// Whether light is more than the white of ordinary windows. That itself can be
+/// a little off.
+fn is_highlight(light: f32, white: f32) -> bool {
+    light > 1.05 * white
+}
 
 /// Whether `front` is the recorded window. A screen always counts as in front.
 fn is_in_front(window: Option<isize>, front: isize) -> bool {
@@ -470,10 +502,17 @@ mod tests {
     #[test]
     fn opening_orders() {
         use Way::*;
-        assert_eq!(opening_order(true, true, true), [Window, Copy, Screen]);
-        assert_eq!(opening_order(false, true, false), [Screen, Copy, Screen]);
-        assert_eq!(opening_order(false, false, false), [Copy, Screen]);
-        assert_eq!(opening_order(false, true, true), [Copy, Screen]);
+        assert_eq!(opening_order(true, true), [Window, Copy, Screen]);
+        assert_eq!(opening_order(false, true), [Screen, Copy, Screen]);
+        assert_eq!(opening_order(false, false), [Copy, Screen]);
+    }
+
+    #[test]
+    fn the_white_of_ordinary_windows_is_no_highlight() {
+        for white in [1.0, 2.7, 6.0] {
+            assert!(!is_highlight(white, white) && !is_highlight(1.01 * white, white));
+            assert!(is_highlight(1.1 * white, white));
+        }
     }
 
     #[test]

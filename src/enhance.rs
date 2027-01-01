@@ -7,9 +7,10 @@ use windows::core::{s, Interface, PCSTR};
 use windows::Win32::Graphics::Direct3D::Fxc::{D3DCompile, D3DCOMPILE_OPTIMIZATION_LEVEL3};
 use windows::Win32::Graphics::Direct3D::ID3DBlob;
 use windows::Win32::Graphics::Direct3D11::{
-    ID3D11ComputeShader, ID3D11Device, ID3D11DeviceContext, ID3D11ShaderResourceView,
-    ID3D11Texture2D, ID3D11UnorderedAccessView, D3D11_BIND_RENDER_TARGET,
-    D3D11_BIND_SHADER_RESOURCE, D3D11_BIND_UNORDERED_ACCESS, D3D11_TEXTURE2D_DESC,
+    ID3D11Buffer, ID3D11ComputeShader, ID3D11Device, ID3D11DeviceContext, ID3D11ShaderResourceView,
+    ID3D11Texture2D, ID3D11UnorderedAccessView, D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET,
+    D3D11_BIND_SHADER_RESOURCE, D3D11_BIND_UNORDERED_ACCESS, D3D11_BUFFER_DESC, D3D11_SUBRESOURCE_DATA,
+    D3D11_TEXTURE2D_DESC,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
@@ -59,13 +60,21 @@ void main(uint3 id : SV_DispatchThreadID) {
 }
 ";
 
+/// Up to `Knee` everything keeps its exact colour. What is brighter gets what is
+/// left up to 1, the less the brighter it is; with a knee of 1 it is cut off.
 const TONE_MAP: &str = r"
+cbuffer Light : register(b0) {
+    float White;
+    float Knee;
+};
+
 [numthreads(GROUP, GROUP, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= OUTPUT)) return;
-    // 1.0 is 80 nits; 0.4 brings ordinary white (200 nits) to 1.
-    float3 x = max(pixel(int2(id.xy), source_size()).rgb, 0.0) * 0.4 * 0.92;
-    float3 mapped = saturate(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14));
+    // No screen can show more than 125 times 80 nits.
+    float3 x = clamp(pixel(int2(id.xy), source_size()).rgb, 0.0, 125.0) / White;
+    float3 over = max(x - Knee, 0.0);
+    float3 mapped = min(x, Knee) + (1.0 - Knee) * over / max(1.0 - Knee + over, 0.0001);
     float3 low = 12.92 * mapped;
     float3 high = 1.055 * pow(max(mapped, 0.0031308), 1.0 / 2.4) - 0.055;
     Target[id.xy] = float4(mapped <= 0.0031308 ? low : high, 1.0);
@@ -119,6 +128,8 @@ pub struct GpuEffect {
     output: ID3D11Texture2D,
     output_view: ID3D11UnorderedAccessView,
     size: (u32, u32),
+    /// What may be another number for each picture.
+    numbers: Option<ID3D11Buffer>,
 }
 
 impl GpuEffect {
@@ -131,10 +142,30 @@ impl GpuEffect {
         Self::new(device, size, DXGI_FORMAT_B8G8R8A8_UNORM, &code)
     }
 
-    /// Turns an HDR picture (linear light) into an ordinary one.
+    /// Turns an HDR picture (linear light) into an ordinary one, as
+    /// [`Self::set_light`] says.
     pub fn tone_map(device: &ID3D11Device, size: (u32, u32)) -> Option<Self> {
         let code = shader_code(size, TONE_MAP);
-        Self::new(device, size, DXGI_FORMAT_B8G8R8A8_UNORM, &code)
+        let mut effect = Self::new(device, size, DXGI_FORMAT_B8G8R8A8_UNORM, &code)?;
+        let first = light_numbers(1.0, 1.0);
+        let desc = D3D11_BUFFER_DESC {
+            ByteWidth: size_of_val(&first) as u32,
+            BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+            ..Default::default()
+        };
+        let data = D3D11_SUBRESOURCE_DATA { pSysMem: first.as_ptr().cast(), ..Default::default() };
+        // SAFETY: the buffer is as large as the numbers it begins with.
+        unsafe { device.CreateBuffer(&desc, Some(&data), Some(&mut effect.numbers)) }.ok()?;
+        Some(effect)
+    }
+
+    /// `white`: how bright ordinary white is in the picture. Brighter light gets
+    /// the colours above `knee`, or none of its own with a knee of 1.
+    pub fn set_light(&self, context: &ID3D11DeviceContext, white: f32, knee: f32) {
+        let Some(numbers) = &self.numbers else { return };
+        let light = light_numbers(white, knee);
+        // SAFETY: the buffer was made with as many numbers.
+        unsafe { context.UpdateSubresource(numbers, 0, None, light.as_ptr().cast(), 0, 0) };
     }
 
     /// Scales a picture of any size to `to`.
@@ -169,7 +200,9 @@ impl GpuEffect {
             context.CSSetShaderResources(0, Some(&[Some(input.0.clone())]));
             let output = Some(self.output_view.clone());
             context.CSSetUnorderedAccessViews(0, 1, Some(&output), None);
+            context.CSSetConstantBuffers(0, Some(&[self.numbers.clone()]));
             context.Dispatch(self.size.0.div_ceil(GROUP), self.size.1.div_ceil(GROUP), 1);
+            context.CSSetConstantBuffers(0, Some(&[None]));
             context.CSSetUnorderedAccessViews(0, 1, Some(&None), None);
             context.CSSetShaderResources(0, Some(&[None]));
             context.CSSetShader(None, None);
@@ -228,6 +261,7 @@ impl GpuEffect {
             output: output.ok_or("no texture")?,
             output_view: output_view.ok_or("no texture view")?,
             size,
+            numbers: None,
         })
     }
 
@@ -253,6 +287,11 @@ impl GpuEffect {
         .ok()?;
         view.map(Input)
     }
+}
+
+/// Windows wants them in fours.
+fn light_numbers(white: f32, knee: f32) -> [f32; 4] {
+    [white.max(0.1), knee.clamp(0.0, 1.0), 0.0, 0.0]
 }
 
 fn shader_code(output: (u32, u32), body: &str) -> String {
@@ -420,22 +459,61 @@ mod tests {
         }
     }
 
+    /// The light of an ordinary colour.
+    fn light_of(level: u8) -> f32 {
+        let c = f32::from(level) / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    }
+
     #[test]
     fn tone_map_keeps_channel_order_and_cuts_negative_light() {
         let (device, context) = software_device();
         let size = (3, 3);
-        let src = picture(&device, size, D3D11_BIND_SHADER_RESOURCE, |_, _| {
-            [100.0, 2.5, -1.0, 0.0]
-        });
+        let src = picture(&device, size, D3D11_BIND_SHADER_RESOURCE, |_, _| [f32::INFINITY, 2.5 * light_of(77), -1.0, 0.0]);
         let effect = GpuEffect::tone_map(&device, size).unwrap();
-        let out = read_back(&device, &context, effect.apply(&context, &src));
-        let x = 0.92f32;
-        let mapped = x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14);
-        let white = 1.055 * mapped.powf(1.0 / 2.4) - 0.055;
-        for [b, g, r, a] in out {
-            assert_eq!((b, r, a), (0, 255, 255));
-            assert!(near(g, white), "{g}, want {white}");
+        effect.set_light(&context, 2.5, 1.0);
+        for [b, g, r, a] in read_back(&device, &context, effect.apply(&context, &src)) {
+            assert_eq!((b, g, r, a), (0, 77, 255, 255));
         }
+    }
+
+    /// On an HDR screen an ordinary window is as it always was.
+    #[test]
+    fn ordinary_colours_come_through_exactly() {
+        let (device, context) = software_device();
+        let size = (256, 2);
+        let effect = GpuEffect::tone_map(&device, size).unwrap();
+        for white in [1.0, 2.0, 2.7, 6.0] {
+            // Pictures of a screen have 11 bits of precision.
+            let src = picture(&device, size, D3D11_BIND_SHADER_RESOURCE, |x, _| {
+                let light = white * light_of(x as u8);
+                let light = f32::from_bits(light.to_bits() & !0x1fff);
+                [light, light, light, 1.0]
+            });
+            effect.set_light(&context, white, 1.0);
+            let out = read_back(&device, &context, effect.apply(&context, &src));
+            for (x, [b, g, r, _]) in out[..256].iter().enumerate() {
+                assert_eq!([*b, *g, *r], [x as u8; 3], "white at {white}");
+            }
+        }
+    }
+
+    #[test]
+    fn highlights_stay_apart_and_darker_colours_stay_the_same() {
+        let (device, context) = software_device();
+        let lights = [0.1, 0.3, 0.55, 0.7, 1.0, 1.5, 3.0, 8.0, 20.0];
+        let size = (lights.len() as u32, 2);
+        let src = picture(&device, size, D3D11_BIND_SHADER_RESOURCE, |x, _| [2.7 * lights[x as usize]; 4]);
+        let effect = GpuEffect::tone_map(&device, size).unwrap();
+        let levels = |knee: f32| -> Vec<u8> {
+            effect.set_light(&context, 2.7, knee);
+            read_back(&device, &context, effect.apply(&context, &src))[..lights.len()].iter().map(|p| p[1]).collect()
+        };
+        let (cut, pressed) = (levels(1.0), levels(0.6));
+        assert_eq!(cut[4..], [255; 5]);
+        assert_eq!(pressed[..3], cut[..3], "below the knee");
+        assert!(pressed.windows(2).all(|two| two[0] < two[1]), "{pressed:?}");
+        assert!((228..=234).contains(&pressed[4]), "ordinary white: {pressed:?}");
     }
 
     #[test]
@@ -478,6 +556,9 @@ mod tests {
             let mut outputs = [None];
             context.CSGetUnorderedAccessViews(0, Some(&mut outputs));
             assert!(outputs[0].is_none());
+            let mut numbers = [None];
+            context.CSGetConstantBuffers(0, Some(&mut numbers));
+            assert!(numbers[0].is_none());
         }
     }
 
