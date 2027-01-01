@@ -36,6 +36,8 @@ pub(super) struct Film {
     shutter: Option<Shutter>,
     /// Read already, but of another size than those that still wait.
     next: Option<Frame>,
+    /// It should be blurred, but the card cannot do that with this clip.
+    pub blur_is_missing: bool,
 }
 
 /// What makes the motion blur of a video that is saved.
@@ -98,7 +100,7 @@ impl Film {
             }),
             None => None,
         };
-        Ok(Self { src, shutter, next: None })
+        Ok(Self { src, shutter, next: None, blur_is_missing: false })
     }
 
     /// The next moment that has a picture; `None` at the end.
@@ -149,7 +151,7 @@ impl Film {
                 }
                 // It never worked on this card: better a sharp video than none.
                 crate::log::warn_once("editor", &format!("no motion blur: {e}"));
-                self.shutter = None;
+                (self.shutter, self.blur_is_missing) = (None, true);
                 return Ok(Some(Moment { secs, frame: Some(frame) }));
             }
         }

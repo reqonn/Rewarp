@@ -132,6 +132,29 @@ fn a_saved_edit_is_blurred_where_it_should_be() {
     assert!(blurred.iter().all(|v| *v < least * 0.7), "{along:?}");
 }
 
+/// The card can blur, but not pictures as small as these.
+#[test]
+fn it_says_so_when_the_blur_is_missing() {
+    let _mf = MediaFoundation::start().unwrap();
+    if Gpu::new().is_err() {
+        return;
+    }
+    let dir = TestDir::new("missing-blur");
+    let (path, out) = (dir.join("a.mp4"), dir.join("out.mp4"));
+    if film(&path, (160, 48), 12, |n, x, y| (wall((x + n * 12) as i32, y as i32) * 255.0) as u8).is_none() {
+        return;
+    }
+    let of = Media { secs: 0.4, still: false, fps: 30, ..Media::picture(path.to_string_lossy().into_owned(), "a".into(), 160, 48) };
+    for (blur, speed, fade_in) in [(0.0, 1.0, 0.0), (1.0, 1.0, 0.0), (1.0, 0.5, 0.2)] {
+        let mut project = Project::new(of.clone());
+        let part = &mut project.parts[0];
+        (part.blur, part.speed, part.fade_in) = (blur, speed, fade_in);
+        let options = render::Options { quality: 12, ..Default::default() };
+        let made = render::render(&project, &out, options, &AtomicU32::new(0), &AtomicBool::new(false)).unwrap();
+        assert_eq!(made.blur_is_missing, blur > 0.0, "blur {blur}, speed {speed}");
+    }
+}
+
 /// Saves some seconds of a clip of your own and tells how long that takes:
 /// `REWARP_TEST_CLIP=<mp4> REWARP_TEST_BLUR=0.5 REWARP_DUMP_DIR=<dir>
 /// cargo test --release --lib save_bench -- --ignored --nocapture`, from the
