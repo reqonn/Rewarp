@@ -706,6 +706,7 @@ mod bench {
             height: of.height,
             fps: of.fps,
             still: false,
+            upright: false,
             clip: None,
         };
         let mut p = Preview::open(Arc::new(Project::new(media)), (1440, 810), egui::Context::default());

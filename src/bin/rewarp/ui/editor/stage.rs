@@ -369,7 +369,7 @@ fn paint(ui: &mut Ui, e: &mut Editor, canvas: Rect, room: Vec2, shape: f32) {
 /// The dots of a part as it is now, for what hides it.
 fn lies_below(ctx: &egui::Context, e: &mut Editor, p: &Project, part: &Part, level: f32, canvas: Rect, shape: f32) -> Option<Below> {
     let m = &p.media[part.media];
-    let img = if m.still { e.strips.still_in(ctx, &m.path, &part.look)?.1 } else { e.pictures.get(&slot_of(p, part))?.clone() };
+    let img = if m.still { e.strips.still_in(ctx, m, &part.look)?.1 } else { e.pictures.get(&slot_of(p, part))?.clone() };
     Some(Below { img, frame: picture_frame(p, part, canvas, shape), piece: piece(part), level })
 }
 
@@ -377,9 +377,9 @@ fn lies_below(ctx: &egui::Context, e: &mut Editor, p: &Project, part: &Part, lev
 pub(super) fn texture(ctx: &egui::Context, e: &mut Editor, p: &Project, part: &Part, slot: u64) -> Option<TextureHandle> {
     let m = &p.media[part.media];
     if m.still {
-        let full = e.strips.still_in(ctx, &m.path, &part.look).map(|s| s.0);
+        let full = e.strips.still_in(ctx, m, &part.look).map(|s| s.0);
         // Until it was read, the small one is better than nothing.
-        return full.or_else(|| e.strips.small(ctx, &m.path).cloned());
+        return full.or_else(|| e.strips.small(ctx, m).cloned());
     }
     // The picture of another clip may still be on for a moment.
     e.shown.get(&slot).filter(|s| s.media == part.media || e.preview.playing()).map(|s| s.tex.clone())
@@ -390,7 +390,7 @@ fn main_picture(ui: &Ui, e: &mut Editor, painter: &egui::Painter, p: &Project, p
     let slot = slot_of(p, part);
     // Another shape or part: its background is there in the same frame.
     if p.edges == Edges::Blur && e.soft.as_ref().is_none_or(|s| s.of != (part.id, shape, part.look)) {
-        let img = if m.still { e.strips.still_in(ui.ctx(), &m.path, &part.look).map(|s| s.1) } else { e.pictures.get(&slot).cloned() };
+        let img = if m.still { e.strips.still_in(ui.ctx(), m, &part.look).map(|s| s.1) } else { e.pictures.get(&slot).cloned() };
         if let Some(img) = img {
             follow(ui.ctx(), e, &img, shape);
         }

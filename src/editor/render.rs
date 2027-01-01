@@ -354,7 +354,7 @@ impl Feed {
     fn open(p: &Part, m: &Media, info: Option<&Info>, gpu: Option<&Gpu>, from: f64) -> Result<Self, String> {
         let path = Path::new(&m.path);
         let kind = if m.still {
-            let (d, w, h, clear) = still(path, &p.look)?;
+            let (d, w, h, clear) = still(path, m.upright, &p.look)?;
             Kind::Still(Arc::new(d), w, h, clear)
         } else {
             let mut src = Source::open(path, info.ok_or("a clip is missing")?, gpu, from)?;
@@ -388,8 +388,8 @@ impl Feed {
 /// A picture file as NV12 on black, at most 4096 wide or high. One that can be
 /// seen through is in its colours already: the black behind it has none.
 #[allow(clippy::type_complexity)]
-fn still(path: &Path, look: &Look) -> Result<(Vec<u8>, u32, u32, Option<Arc<RgbaImage>>), String> {
-    let img = crate::picture_file::open(path).map_err(|e| format!("picture: {e}"))?;
+fn still(path: &Path, upright: bool, look: &Look) -> Result<(Vec<u8>, u32, u32, Option<Arc<RgbaImage>>), String> {
+    let img = crate::picture_file::open_turned(path, upright).map_err(|e| format!("picture: {e}"))?;
     let img = if img.width().max(img.height()) > 4096 { img.thumbnail(4096, 4096) } else { img };
     let (w, h) = ((img.width() & !1).max(2), (img.height() & !1).max(2));
     let mut img = img.into_rgba8();

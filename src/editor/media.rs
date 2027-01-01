@@ -34,6 +34,7 @@ pub fn video(path: &Path, name: &str) -> Result<Media, String> {
         height: i.height,
         fps: i.fps,
         still: false,
+        upright: false,
         clip: None,
     })
 }

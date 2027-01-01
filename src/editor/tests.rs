@@ -10,6 +10,7 @@ fn media(path: &str, secs: f64) -> Media {
         height: 1080,
         fps: 60,
         still: false,
+        upright: false,
         clip: None,
     }
 }
@@ -252,6 +253,26 @@ fn old_drafts_keep_their_view() {
     assert!((a.from[0] - 0.5).abs() < 0.001 && (a.from[1] - 0.25).abs() < 0.001, "{a:?}");
 }
 
+/// Somebody may have turned it by hand.
+#[test]
+fn photos_in_old_drafts_lie_as_they_did() {
+    let dir = crate::test_dir::TestDir::new("old-photo");
+    let file = dir.join("photo.jpg");
+    std::fs::write(&file, crate::picture_file::photo(6)).unwrap();
+    let now = super::media::picture(&file, "photo").unwrap();
+    assert_eq!((now.width, now.height), (32, 64));
+    let mut old = serde_json::to_value(Project::new(Media { width: 64, height: 32, ..now.clone() })).unwrap();
+    old["media"][0].as_object_mut().unwrap().remove("upright").unwrap();
+    let old: Project = serde_json::from_value(old).unwrap();
+    let red = |p: &Project, x: f32, y: f32| {
+        let shown = super::render::frame(p, 1.0).unwrap();
+        shown.get_pixel((shown.width() as f32 * x) as u32, (shown.height() as f32 * y) as u32).0[0] > 125
+    };
+    assert!(red(&old, 0.1, 0.5) && !red(&old, 0.9, 0.5));
+    let new = Project::new(now);
+    assert!(red(&new, 0.5, 0.1) && !red(&new, 0.5, 0.9));
+}
+
 #[test]
 fn imported_videos_wait_until_used() {
     let mut p = Project::new(media("a", 10.0));
@@ -409,6 +430,7 @@ fn titles_stay_with_their_moment() {
         height: 1080,
         fps: 60,
         still: false,
+        upright: false,
         clip: None,
     };
     let mut p = Project::new(m("a"));
