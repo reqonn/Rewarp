@@ -476,6 +476,37 @@ fn a_snapshot_older_than_a_change_is_ignored() {
 }
 
 #[test]
+fn a_clip_is_saved_while_others_are_imported() {
+    let (mut state, recorder) = test_state();
+    let ctx = egui::Context::default();
+    state.dispatch_ipc(Request::SaveClip, 0.0);
+    assert!(!recorder.next().overtakes);
+    state.dispatch_ipc(Request::MoveLibrary { to: "D:/clips".into() }, 0.0);
+    let long = recorder.next();
+    // Settings have to come in the order they were made.
+    state.dispatch_ipc(Request::Microphone(true), 0.0);
+    assert!(!long.overtakes && !recorder.next().overtakes);
+    state.dispatch_ipc(Request::Record, 0.0);
+    let fast = recorder.next();
+    assert!(fast.overtakes);
+
+    // It is recording, but of the new folder this answer knows nothing yet.
+    let mut now = empty_snapshot(AppConfig::default());
+    (now.recording.on, now.recording.secs) = (true, 3);
+    recorder.answer(&fast, response(Some(now)));
+    state.poll_background_ipc(&ctx, 0.1);
+    assert_eq!((state.snapshot.recording.on, state.snapshot.recording.secs), (true, 3));
+    assert_eq!(state.snapshot.config.library.folder, "D:/clips");
+    assert!(state.snapshot.config.sound.mic.on);
+
+    recorder.answer(&long, response(None));
+    state.poll_background_ipc(&ctx, 0.2);
+    state.dispatch_ipc(Request::SaveClip, 0.2);
+    let all: Vec<Outgoing> = recorder.requests.try_iter().collect();
+    assert!(!all.last().unwrap().overtakes, "nothing long is left");
+}
+
+#[test]
 fn asks_one_question_at_a_time_by_the_recorders_revision() {
     let (mut state, recorder) = test_state();
     let ctx = egui::Context::default();

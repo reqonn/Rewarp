@@ -127,11 +127,24 @@ impl Request {
         matches!(self, Self::State | Self::StateSince(_))
     }
 
+    /// Files have to be read or written for it, maybe a lot of them.
+    pub fn takes_long(&self) -> bool {
+        self.patience() > Duration::from_secs(Self::SOME_WORK)
+    }
+
+    /// What counts is the moment the user asked for it, and it has nothing to do
+    /// with what was asked before.
+    pub fn is_for_now(&self) -> bool {
+        self.is_question() || matches!(self, Self::SaveClip | Self::Record | Self::Screenshot | Self::SnippingTool)
+    }
+
+    const SOME_WORK: u64 = 15;
+
     /// How long the asker waits before giving up.
     fn patience(&self) -> Duration {
         const EDIT: u64 = 180;
         const MANY_FILES: u64 = 60;
-        const SOME_WORK: u64 = 15;
+        const SOME_WORK: u64 = Request::SOME_WORK;
         const AT_ONCE: u64 = 3;
         Duration::from_secs(match self {
             Self::SaveEdit(_) => EDIT,
@@ -231,5 +244,7 @@ mod tests {
         assert_eq!(Request::EmptyTrash.patience().as_secs(), 60);
         assert_eq!(Request::BackUp.patience().as_secs(), 15);
         assert_eq!(Request::State.patience().as_secs(), 3);
+        assert!(Request::EmptyTrash.takes_long() && !Request::BackUp.takes_long());
+        assert!(Request::SaveClip.is_for_now() && !Request::Replay(true).is_for_now());
     }
 }
