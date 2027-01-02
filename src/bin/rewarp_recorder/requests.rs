@@ -179,8 +179,8 @@ fn answer(request: Request, core: &Core) -> Answer {
             say(&mut c, "Trash emptied")
         }
         Request::SaveEdit(edit) => edits::trim(core, &edit),
-        Request::AddEdited { path, source_id, title, used } => {
-            edits::add_edited(core, Path::new(&path), source_id, title.trim(), used)
+        Request::AddEdited { path, source_id, title, used, smooth } => {
+            edits::add_edited(core, Path::new(&path), source_id, title.trim(), used, smooth)
         }
 
         Request::Limit { gb, delete_oldest, agreed } => limit::set(core, gb, delete_oldest, agreed.into_iter().collect()),
@@ -279,7 +279,7 @@ pub(super) fn post_to_tray(message: u32) {
 mod tests {
     use super::super::testing::{one_at_a_time, record_secs, TestCore};
     use super::*;
-    use rewarp::ipc::TrimEdit;
+    use rewarp::ipc::{MadePictures, TrimEdit};
 
     fn ask(core: &TestCore, request: Request) -> Reply {
         handle_ipc_request(request, &core.arc())
@@ -331,26 +331,73 @@ mod tests {
         assert!(core.hold().pending_tags.iter().eq(&[id]));
     }
 
+    /// Records four seconds and gives the clip.
+    fn recorded(core: &TestCore) -> ClipRecord {
+        toggle_recording(&core.arc()).unwrap();
+        record_secs(core, 1080, 0, 4);
+        toggle_recording(&core.arc()).unwrap();
+        core.wait_for_saves();
+        core.hold().snapshot().library.clips[0].clone()
+    }
+
+    fn first_two_secs(id: i64) -> TrimEdit {
+        TrimEdit { id, end_secs: 2.0, ..Default::default() }
+    }
+
+    /// The player would make it smooth a second time.
+    #[test]
+    fn a_smooth_edit_and_what_is_cut_from_it_are_known_as_that() {
+        let _turn = one_at_a_time();
+        let core = TestCore::new();
+        let source = recorded(&core);
+        let mut source_id = source.id;
+        for (i, smooth) in [false, true].into_iter().enumerate() {
+            let path = Path::new(&source.file).with_file_name(format!("edit_{i}.mp4"));
+            std::fs::copy(&source.file, &path).unwrap();
+            let path = path.to_string_lossy().into_owned();
+            let added = ask(&core, Request::AddEdited { path: path.clone(), source_id, title: "Edit".into(), used: vec![source.id], smooth });
+            let edited = added.state.unwrap().library.clips.into_iter().find(|clip| clip.file == path).expect("in the library");
+            assert_eq!(edited.smooth, smooth);
+            ask(&core, Request::SaveEdit(first_two_secs(edited.id)));
+            let cut = core.hold().snapshot().library.clips.iter().filter(|clip| clip.secs == 2.0).map(|clip| clip.smooth).collect::<Vec<_>>();
+            assert_eq!(cut.iter().filter(|known| **known).count(), usize::from(smooth));
+            source_id = edited.id;
+        }
+        core.wait_for_saves();
+    }
+
+    /// The window has made the pictures. All else is as with any edit.
+    #[test]
+    fn a_clip_can_be_replaced_by_a_smoother_one() {
+        let _turn = one_at_a_time();
+        let core = TestCore::new();
+        let source = recorded(&core);
+        let made = core.clips_folder().with_file_name("made.mp4");
+        std::fs::copy(&source.file, &made).unwrap();
+        let pictures = MadePictures {
+            path: made.to_string_lossy().into_owned(),
+            made_from: rewarp::clip_tag::content_len(Path::new(&source.file)),
+        };
+        let edit = TrimEdit { id: source.id, end_secs: source.secs, pictures: Some(pictures), ..Default::default() };
+        let saved = ask(&core, Request::SaveEdit(edit.clone()));
+        assert_eq!(message(&saved), "Saved as a new clip");
+        let clips = saved.state.unwrap().library.clips;
+        let (old, new): (Vec<_>, Vec<_>) = clips.iter().partition(|clip| clip.id == source.id);
+        assert!(!old[0].smooth && new[0].smooth && new[0].title.ends_with("(Edited)"));
+        assert!(ask(&core, Request::SaveEdit(TrimEdit { overwrite: true, ..edit })).ok);
+        let clips = core.hold().snapshot().library.clips.clone();
+        let replaced = clips.iter().find(|clip| clip.id == source.id).unwrap();
+        assert_eq!((clips.len(), replaced.smooth, &replaced.file), (2, true, &source.file));
+        core.wait_for_saves();
+    }
+
     #[test]
     fn an_edited_copy_gets_a_name_nothing_has() {
         let _turn = one_at_a_time();
         let core = TestCore::new();
-        toggle_recording(&core.arc()).unwrap();
-        record_secs(&core, 1080, 0, 4);
-        toggle_recording(&core.arc()).unwrap();
-        core.wait_for_saves();
-        let id = core.hold().snapshot().library.clips[0].id;
+        let id = recorded(&core).id;
         ask(&core, Request::Clip { id, change: ClipChange::Title("It failed again".into()) });
-        let edit = TrimEdit {
-            id,
-            start_secs: 0.0,
-            end_secs: 2.0,
-            overwrite: false,
-            muted_audio_tracks: vec![],
-            cut_ranges: vec![],
-            audio_mute_ranges: vec![],
-            track_volumes: vec![],
-        };
+        let edit = first_two_secs(id);
         // Within a second.
         for copies in 1..=3 {
             let saved = ask(&core, Request::SaveEdit(edit.clone()));

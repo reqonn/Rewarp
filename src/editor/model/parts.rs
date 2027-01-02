@@ -22,6 +22,13 @@ pub struct Media {
     /// another name or folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clip: Option<i64>,
+    /// How smooth its parts are when they are added, like [`Part::blur`].
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub blur: f32,
+}
+
+fn is_zero(much: &f32) -> bool {
+    *much == 0.0
 }
 
 /// A picture can be shown this long.
@@ -33,7 +40,7 @@ pub const STILL_SECS: f64 = 5.0;
 
 impl Media {
     pub fn picture(path: String, name: String, width: u32, height: u32) -> Self {
-        Self { path, name, secs: STILL_MOST, width, height, fps: 30, still: true, upright: true, clip: None }
+        Self { path, name, secs: STILL_MOST, width, height, fps: 30, still: true, upright: true, clip: None, blur: 0.0 }
     }
 
     /// How much of it is used when it is added.
@@ -91,8 +98,8 @@ pub struct Part {
     pub turn: f32,
     #[serde(default)]
     pub look: Look,
-    /// Motion blur, from 0 to 1: the share of the time from one picture to the
-    /// next that a camera's shutter would be open.
+    /// Smoothness, from 0 to 1: how long the shutter of a camera would be open, and
+    /// uneven movement is made even. See `Project::shutter`.
     #[serde(default)]
     pub blur: f32,
     /// What of its picture shows: left, top, width and height as shares of it.

@@ -44,13 +44,15 @@ pub(super) fn group(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
 }
 
 /// A few values as buttons of their own; the one in use is white. `cols` next
-/// to each other.
+/// to each other. The last two of them share a whole row, which leaves room for
+/// longer words.
 pub(super) fn pills<T: Copy + PartialEq>(ui: &mut Ui, salt: &str, options: &[(T, &str)], now: Option<T>, cols: usize) -> Option<T> {
     const H: f32 = 34.0;
-    let w = (ui.available_width() - space::SM * (cols as f32 - 1.0)) / cols as f32;
     let mut out = None;
     for (n, row) in options.chunks(cols).enumerate() {
         let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), H), Sense::hover());
+        let next = if row.len() == 2 { 2.0 } else { cols as f32 };
+        let w = (line.width() - space::SM * (next - 1.0)) / next;
         for (i, (v, label)) in row.iter().enumerate() {
             let r = Rect::from_min_size(line.min + Vec2::new(i as f32 * (w + space::SM), 0.0), Vec2::new(w, H));
             let resp = ui.interact(r, Id::new(("editor_pill", salt, n * cols + i)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);

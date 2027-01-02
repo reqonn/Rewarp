@@ -10,14 +10,17 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::decoder::{How, Link, PlayerCmd};
 use egui::ColorImage;
-use super::frame_pool::buffer_capacity_for_dims;
+
+use super::decoder::{How, Link, PlayerCmd};
 use super::video_reader::{missing_decoder, Landed, VideoReader};
 use crate::win_ffi::{display_refresh_hz, HighResTimer, TimerPeriodGuard};
 
+mod smooth;
 mod sound;
 
+use smooth::Smooth;
+pub use smooth::Smoothing;
 use sound::Sound;
 
 /// A shorter stretch does not play by itself.
@@ -60,6 +63,7 @@ struct Worker {
     ctx: Option<egui::Context>,
     cmds: Receiver<PlayerCmd>,
     video: VideoReader,
+    smooth: Smooth,
     sound: Sound,
     clock: Clock,
     playing: bool,
@@ -141,6 +145,7 @@ pub(super) fn run(
     let mut w = Worker {
         ctx,
         cmds,
+        smooth: Smooth::default(),
         sound,
         clock: Clock { began: None, rate: 1.0 },
         playing: true,
@@ -181,11 +186,11 @@ impl Worker {
     /// Decodes the first frames, so playing starts without a hitch.
     fn preload(&mut self) -> ControlFlow<()> {
         self.take_commands()?;
-        let (w, h) = self.video.effective_out_dims();
-        self.queue_max = buffer_capacity_for_dims(w, h);
+        self.order_pictures();
         let frames = self.queue_max.min(4);
         for i in 1..=frames {
             self.take_commands()?;
+            self.order_pictures();
             // Opened at a place in the middle: one frame is enough to warm up.
             if self.seek.is_some() && i > 1 {
                 break;
@@ -220,6 +225,7 @@ impl Worker {
         self.take_rate();
         self.take_sound();
         self.take_commands()?;
+        self.order_pictures();
         if let Some(t) = self.seek.take() {
             self.go_to(t, true);
         } else if self.playing {
@@ -258,16 +264,8 @@ impl Worker {
             }
             PlayerCmd::SetPlaying(_) => {}
             PlayerCmd::Seek(t) => self.seek = Some(t),
-            PlayerCmd::SetTargetDims(w, h) => {
-                let before = self.video.effective_out_dims();
-                self.video.set_target_dims(w, h);
-                // The picture that stands still is made again in the new size.
-                if !self.playing && self.seek.is_none() && self.video.effective_out_dims() != before {
-                    self.seek = Some(self.position());
-                }
-                let (w, h) = self.video.effective_out_dims();
-                self.queue_max = buffer_capacity_for_dims(w, h);
-            }
+            PlayerCmd::SetTargetDims(w, h) => self.set_size((w, h)),
+            PlayerCmd::SetSmoothness(amount) => self.set_smoothness(amount),
             PlayerCmd::SetTrackVolumes(v) => self.sound.wishes.volumes = v,
             PlayerCmd::SetMuted(tracks) => {
                 self.sound.wishes.muted = tracks;
@@ -329,7 +327,7 @@ impl Worker {
         }
         let wait = if filling {
             80
-        } else if self.sound.loading() {
+        } else if self.sound.loading() || self.smooth.waits() {
             50
         } else {
             return self.cmds.recv().map_or(Break(()), |cmd| self.handle(cmd));
@@ -463,18 +461,18 @@ impl Worker {
         self.not_before = if asked { 0.0 } else { t };
         self.landing = None;
         let landed = self.video.seek_and_land(t, self.how.longest_jump, &link.pool, &link.cancel, newest);
-        if landed.is_none() {
+        if landed.as_ref().is_none_or(|landed| landed.picture.is_none()) {
             link.with(|g| g.pos_secs = t);
         }
         if asked {
             self.land(landed, t, seq);
         } else if let Some(landed) = landed {
             self.decoded = landed.pts.clamp(0.0, self.total);
-            if landed.there {
-                self.show(landed.picture, t);
-            } else {
+            match landed.picture {
+                Some(picture) if landed.there => self.show(picture, t),
                 // The old picture stays until the first right one is there.
-                link.pool.recycle_image(landed.picture);
+                Some(picture) => link.pool.recycle_image(picture),
+                None => {}
             }
         }
         self.shown = t;
@@ -490,7 +488,9 @@ impl Worker {
         let there = landed.as_ref().is_none_or(|landed| landed.there);
         if let Some(landed) = landed {
             self.decoded = landed.pts.clamp(0.0, self.total);
-            self.show(landed.picture, t);
+            if let Some(picture) = landed.picture {
+                self.show(picture, t);
+            }
         }
         if there {
             self.link.with(|g| g.landed_seq = seq);
@@ -501,15 +501,19 @@ impl Worker {
 
     // -- Frames -----------------------------------------------------------
 
-    /// The shortest time between two frames worth decoding for this screen.
+    /// The shortest time of the clip between two frames worth decoding for this
+    /// screen. Slowed down, more of them are seen.
     fn frame_gap(&self) -> f32 {
         let most = if self.link.unfocused.load(Ordering::Acquire) { 60 } else { self.how.most_fps };
-        1.0 / (self.display_hz.min(most).max(30) as f32 * 1.15)
+        let (most, rate) = if self.smooth.is_on() { (most.min(smooth::MOST_FPS), self.clock.rate) } else { (most, self.clock.rate.min(1.0)) };
+        rate / (self.display_hz.min(most).max(30) as f32 * 1.15)
     }
 
     fn decode(&mut self, after: f32, at_most: Duration) -> bool {
+        let began = Instant::now();
         match self.video.read_next_frame_paced(&self.link.pool, after, at_most, &self.link.cancel) {
             Ok(Some((pts, picture))) => {
+                self.note_work(began.elapsed(), pts);
                 self.decode_errors = 0;
                 // It may come too late to be shown, but the clip gives some.
                 self.gave_picture = true;

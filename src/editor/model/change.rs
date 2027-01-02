@@ -27,6 +27,7 @@ impl Project {
     pub(super) fn new_part(&mut self, media: Media) -> Part {
         let start = if media.still { STILL_START } else { 0.0 };
         let end = start + media.whole();
+        let blur = media.blur;
         let media = self.import(media);
         Part {
             id: self.id(),
@@ -41,7 +42,7 @@ impl Project {
             pos: middle(),
             turn: 0.0,
             look: Look::default(),
-            blur: 0.0,
+            blur,
             crop: None,
             hides: None,
             sounds: Vec::new(),
@@ -134,7 +135,7 @@ impl Project {
         }
     }
 
-    /// The same motion blur for every video.
+    /// The same smoothness for every video.
     pub fn blur_all(&mut self, much: f32) {
         let still: Vec<bool> = self.media.iter().map(|m| m.still).collect();
         self.all_parts_mut().filter(|p| !still[p.media]).for_each(|p| p.blur = much);

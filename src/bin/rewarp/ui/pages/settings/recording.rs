@@ -5,7 +5,7 @@ use rewarp::config::Hotkey;
 use egui::{Ui, Vec2};
 use rewarp::config::{
     fits_encode_budget, ClipLength, ContainerFormat,
-    FrameRate, RateControl, ReplaySettings, Resolution, SharpenLevel, VideoCodec, VideoQuality, VideoSettings, recommended_mbps, MBPS_RANGE, QP_RANGE,
+    FrameRate, RateControl, ReplaySettings, Resolution, SharpenLevel, Smoothness, VideoCodec, VideoQuality, VideoSettings, recommended_mbps, MBPS_RANGE, QP_RANGE,
 };
 use rewarp::ui_kit::theme::{color, space};
 use rewarp::ui_kit::Toggle;
@@ -480,6 +480,14 @@ pub(super) fn player(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "Playback", |ui| {
         row(ui, "Play clips when opened", tr_ui("When off, clips open paused."), |ui| {
             if ui.add(Toggle::new(&mut state.snapshot.config.app.autoplay, color::ACCENT_DEFAULT)).changed() {
+                commit(state, now);
+            }
+        });
+        divider(ui);
+        row(ui, "Smoothness", tr_ui("Makes movement in your clips look smoother."), |ui| {
+            let looks = Smoothness::ALL.map(|look| (look, look.label()));
+            if let Some(look) = kit::choice(ui, "smoothness", state.snapshot.config.app.smoothness, &looks, DD_W) {
+                state.snapshot.config.app.smoothness = look;
                 commit(state, now);
             }
         });

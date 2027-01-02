@@ -44,10 +44,9 @@ pub(super) fn alpha(state: &RewarpUiState, f: &ViewerFrame, screen: Rect, video:
             let side = (p.x - screen.left()).min(screen.right() - p.x);
             side <= 150.0 && (p.y - screen.center().y).abs() <= 170.0
         });
-    let speed_open = menus::is_open(ctx, state, menus::ViewerMenu::Speed);
     let show = !state.player.playing
         || (line_flag && down)
-        || speed_open
+        || menus::holds_the_bar(ctx, state)
         || lingering
         || near_arrows
         || crate::dev::hud_pinned(ctx);

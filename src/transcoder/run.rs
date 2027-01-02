@@ -2,17 +2,20 @@
 //! it once from what was measured. Decoding, sound, planning and encoding live
 //! in their own modules.
 
+use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use super::demand;
+use super::film::{can_blur, Film, Wanted};
 use super::plan::{self, Plan};
 use super::sound::Sound;
-use super::source::{self, Info, Picker, Pixels, Source};
-use super::{CompressCodec, CompressOptions, CompressSource};
-use crate::config::VideoCodec;
+use super::source::{self, Info, Picker, Pixels};
+use super::{CompressCodec, CompressOptions, CompressSource, Compressed};
+use crate::config::{Smoothness, VideoCodec};
+use crate::motion_blur::Exposure;
 use crate::remuxer::{edit_mp4_lossless, ClipEditSpec};
 use crate::video_out::{attempts, Backend, Gpu, MediaFoundation, Rate, Settings, Tune, VideoOut};
 
@@ -69,12 +72,30 @@ struct Part {
     fps: f64,
 }
 
+/// How it is tried: with this encoder, and with pictures from here.
+#[derive(Clone, Copy)]
+struct Way<'a> {
+    backend: Backend,
+    codec: VideoCodec,
+    /// Where they are decoded. `None`: in memory.
+    gpu: Option<&'a Gpu>,
+    smoother: &'a Smoother,
+}
+
+/// What makes the pictures smoother, also where the rest goes without the card.
+#[derive(Default)]
+struct Smoother {
+    gpu: Option<Gpu>,
+    /// It turned out not to work with this clip.
+    failed: Cell<bool>,
+}
+
 impl Job<'_> {
     fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Acquire)
     }
 
-    pub fn run(&self) -> Result<(PathBuf, u64), String> {
+    pub fn run(&self) -> Result<Compressed, String> {
         if !self.src.is_file() {
             return Err("The clip file does not exist".to_owned());
         }
@@ -105,11 +126,15 @@ impl Job<'_> {
             full_secs: full,
         };
 
+        let smooth = self.options.smooth != Smoothness::Off;
+        let gpu = if smooth { graphics_card() } else { None };
+        let smoother = Smoother { gpu: gpu.clone().filter(can_blur), ..Smoother::default() };
         let whole = start < 0.02 && end > full - 0.02;
-        let copy = if whole && self.fits_already(&info, bytes) { self.copy_as_mp4(full)? } else { None };
+        let as_it_is = whole && smoother.gpu.is_none() && self.fits_already(&info, bytes);
+        let copy = if as_it_is { self.copy_as_mp4(full)? } else { None };
         let temp = match copy {
             Some(copy) => copy,
-            None => self.encode_any(&info, clip, f64::from(start), f64::from(end))?,
+            None => self.encode_any(&info, clip, (f64::from(start), f64::from(end)), gpu.or_else(graphics_card).as_ref(), &smoother)?,
         };
         if self.cancelled() {
             return Err(CANCELLED.to_owned());
@@ -118,7 +143,8 @@ impl Job<'_> {
         let _ = fs::remove_file(self.out);
         fs::rename(&temp.0, self.out).map_err(|e| format!("save result: {e}"))?;
         self.progress.store(100, Ordering::Release);
-        Ok((self.out.to_path_buf(), size))
+        let not_smooth = smooth && (smoother.gpu.is_none() || smoother.failed.get());
+        Ok(Compressed { path: self.out.to_path_buf(), bytes: size, not_smooth })
     }
 
     /// A clip below the limit that needs no change is only copied: encoding
@@ -164,18 +190,11 @@ impl Job<'_> {
     }
 
     /// Goes down the list of encoders until one delivers.
-    fn encode_any(&self, info: &Info, clip: CompressSource, start: f64, end: f64) -> Result<Temp, String> {
+    fn encode_any(&self, info: &Info, clip: CompressSource, part: (f64, f64), gpu: Option<&Gpu>, smoother: &Smoother) -> Result<Temp, String> {
         if !plan::make(clip, self.options, !info.sound.is_empty(), 1.0).fits {
             return Err(format!("The clip is too long for {} MB", self.options.max_mb));
         }
         let wanted = wanted(self.options.codec);
-        let gpu = match Gpu::new() {
-            Ok(g) => Some(g),
-            Err(e) => {
-                crate::log::warn("transcode", &format!("no GPU: {e}"));
-                None
-            }
-        };
         let mut last = "No video encoder available".to_owned();
         for (backend, codec) in attempts(wanted) {
             if self.force.backend.is_some_and(|b| backend < b) {
@@ -186,8 +205,8 @@ impl Job<'_> {
                 if gpu_frames && (gpu.is_none() || self.force.cpu_frames) {
                     continue;
                 }
-                let device = if gpu_frames { gpu.as_ref() } else { None };
-                match self.encode_to_size(info, clip, start, end, backend, codec, device) {
+                let way = Way { backend, codec, gpu: gpu.filter(|_| gpu_frames), smoother };
+                match self.encode_to_size(info, clip, part, way) {
                     Ok(Some(t)) => return Ok(t),
                     // It would get no smaller with pictures from elsewhere.
                     Ok(None) => {
@@ -208,10 +227,9 @@ impl Job<'_> {
     }
 
     /// `None` if this encoder cannot make it small enough.
-    #[allow(clippy::too_many_arguments)]
-    fn encode_to_size(&self, info: &Info, clip: CompressSource, start: f64, end: f64, backend: Backend, codec: VideoCodec, gpu: Option<&Gpu>) -> Result<Option<Temp>, String> {
+    fn encode_to_size(&self, info: &Info, clip: CompressSource, (start, end): (f64, f64), way: Way) -> Result<Option<Temp>, String> {
         let options = CompressOptions {
-            codec: match codec {
+            codec: match way.codec {
                 VideoCodec::H264 => CompressCodec::H264,
                 VideoCodec::Hevc => CompressCodec::Hevc,
                 VideoCodec::Av1 => CompressCodec::Av1,
@@ -219,8 +237,8 @@ impl Job<'_> {
             ..self.options
         };
         let limit = plan::limit_bytes(options.max_mb) as f64;
-        let demand = match gpu {
-            Some(gpu) if backend == Backend::Nvenc && gpu.is_nvidia() => self.demand(info, gpu, (start, end))?,
+        let demand = match way.gpu {
+            Some(gpu) if way.backend == Backend::Nvenc && gpu.is_nvidia() => self.demand(info, gpu, (start, end), way.smoother)?,
             _ => 1.0,
         };
         let mut plan = plan::make(clip, options, !info.sound.is_empty(), demand);
@@ -230,7 +248,7 @@ impl Job<'_> {
         for pass in 0..PASSES {
             let temp = Temp::new(self.out);
             let span = if pass == 0 { (1, 94) } else { (94 + pass, 95 + pass) };
-            self.encode_once(info, &part, plan, backend, codec, gpu, &temp.0, span)?;
+            self.encode_once(info, &part, plan, way, &temp.0, span)?;
             let size = fs::metadata(&temp.0).map_err(|e| format!("read result: {e}"))?.len() as f64;
             crate::log::info(
                 "transcode",
@@ -244,7 +262,7 @@ impl Job<'_> {
             // twice when far off (short clips of still pictures).
             let Some(bps) = plan::corrected(&plan, size, limit) else { break };
             // The software encoder is slow: good enough will do.
-            if fits && backend == Backend::Software && size > plan.aim * 0.85 {
+            if fits && way.backend == Backend::Software && size > plan.aim * 0.85 {
                 break;
             }
             if fits {
@@ -260,12 +278,14 @@ impl Job<'_> {
 
     /// How hard the clip is to compress. Not needed when its picture size and
     /// frame rate are chosen already.
-    fn demand(&self, info: &Info, gpu: &Gpu, part: (f64, f64)) -> Result<f64, String> {
+    fn demand(&self, info: &Info, gpu: &Gpu, part: (f64, f64), smoother: &Smoother) -> Result<f64, String> {
         if self.options.height > 0 && self.options.fps > 0 {
             return Ok(1.0);
         }
         let temp = Temp::new(self.out);
-        match demand::measure(self.src, info, gpu, part, &temp.0, &|| self.cancelled()) {
+        // As it will be: smoother pictures need less.
+        let wanted = Wanted { gpu: Some(gpu), blurs: smoother.gpu.as_ref(), light: self.light(info, info.fps, part) };
+        match demand::measure(self.src, info, wanted, part, &temp.0, &|| self.cancelled()) {
             Ok(demand) => {
                 crate::log::info("transcode", &format!("needs {demand:.2} times the usual bits"));
                 Ok(demand)
@@ -278,9 +298,14 @@ impl Job<'_> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn encode_once(&self, info: &Info, part: &Part, p: Plan, backend: Backend, codec: VideoCodec, gpu: Option<&Gpu>, to: &Path, span: (u32, u32)) -> Result<(), String> {
-        let mut src = Source::open(self.src, info, gpu, part.start)?;
+    /// What the shutter lets in for each picture.
+    fn light(&self, info: &Info, fps: u32, part: (f64, f64)) -> Exposure {
+        Exposure::smooth(self.options.smooth.amount(), info.fps, 1.0, fps, part)
+    }
+
+    fn encode_once(&self, info: &Info, part: &Part, p: Plan, way: Way, to: &Path, span: (u32, u32)) -> Result<(), String> {
+        let wanted = Wanted { gpu: way.gpu, blurs: way.smoother.gpu.as_ref(), light: self.light(info, p.fps, (part.start, part.end)) };
+        let mut src = Film::open(self.src, info, wanted, part.start)?;
         // Frames and sound both count from the first frame that is kept.
         let from = ((part.start - 0.4 / f64::from(info.fps)) * 1e7) as i64;
         let until = (part.end * 1e7) as i64;
@@ -289,27 +314,27 @@ impl Job<'_> {
                 return Err(CANCELLED.to_owned());
             }
             match src.next()? {
-                Some(f) if f.pts_100ns >= from => break f,
+                Some(f) if f.pts_100ns() >= from => break f,
                 Some(_) => {}
                 None => return Err("No video frames in this part of the clip".to_owned()),
             }
         };
-        let base = first.pts_100ns;
+        let base = first.pts_100ns();
         let secs = (until - base).max(1) as f64 / 1e7;
         let mut sound = if p.audio_bps > 0 { Sound::open(self.src, &info.sound, base, secs, self.stem_gains) } else { None };
         let settings = Settings {
             width: p.width,
             height: p.height,
             fps: part.fps,
-            codec,
+            codec: way.codec,
             rate: Rate::Bitrate(p.video_bps),
             audio_bps: if sound.is_some() { p.audio_bps } else { 0 },
             secs,
-            tune: self.force.tune.or(Some(Tune::small_file(codec))),
+            tune: self.force.tune.or(Some(Tune::small_file(way.codec))),
         };
         // Without a GPU device the software encoder takes frames from memory;
         // the others make their own device.
-        let mut out = VideoOut::open(to, settings, backend, gpu)?;
+        let mut out = VideoOut::open(to, settings, way.backend, way.gpu)?;
         let mut picker = Picker::new(info.fps, p.fps);
         let mut sound_secs = 0.0;
         let mut next = Some(first);
@@ -317,10 +342,10 @@ impl Job<'_> {
             if self.cancelled() {
                 return Err(CANCELLED.to_owned());
             }
-            if f.pts_100ns >= until {
+            if f.pts_100ns() >= until {
                 break;
             }
-            let at = f.pts_100ns - base;
+            let at = f.pts_100ns() - base;
             if picker.keep(at as f64 / 1e7) {
                 // Keep the sound half a second ahead of the picture.
                 while sound_secs < at as f64 / 1e7 + 0.5 {
@@ -341,8 +366,13 @@ impl Job<'_> {
             out.push_audio(&pcm)?;
         }
         out.finish()?;
+        way.smoother.failed.set(src.blur_is_missing);
         Ok(())
     }
+}
+
+fn graphics_card() -> Option<Gpu> {
+    Gpu::new().map_err(|e| crate::log::warn("transcode", &format!("no GPU: {e}"))).ok()
 }
 
 /// The next half second. A copy must not simply lack what cannot be read.
@@ -426,7 +456,7 @@ mod tests {
             let job = Job {
                 src: &src,
                 out: &src,
-                options: CompressOptions { max_mb: 10, height: 0, fps: 0, codec: CompressCodec::Auto },
+                options: CompressOptions { max_mb: 10, height: 0, fps: 0, codec: CompressCodec::Auto, smooth: Smoothness::Off },
                 trim: None,
                 secs_hint: 1.0,
                 progress: &progress,
@@ -449,7 +479,7 @@ mod tests {
             let job = Job {
                 src: &gone,
                 out: &gone,
-                options: CompressOptions { max_mb, height: 0, fps: 0, codec: CompressCodec::Auto },
+                options: CompressOptions { max_mb, height: 0, fps: 0, codec: CompressCodec::Auto, smooth: Smoothness::Off },
                 trim: None,
                 secs_hint: secs,
                 progress: &progress,
@@ -459,10 +489,36 @@ mod tests {
             };
             let info = Info { width: 1920, height: 1080, turn: Default::default(), fps: 60, secs, sound: vec![1], times: Vec::new() };
             let clip = CompressSource { width: 1920, height: 1080, fps: 60, secs, bytes: 4 << 30, full_secs: secs };
-            job.encode_any(&info, clip, 0.0, f64::from(secs)).err().unwrap()
+            job.encode_any(&info, clip, (0.0, f64::from(secs)), None, &Smoother::default()).err().unwrap()
         };
         assert_eq!(why(20), "The clip is too long for 20 MB");
         assert!(!why(500).contains("too long"));
+    }
+
+    /// Also one that would fit as it is.
+    #[test]
+    fn a_copy_is_as_smooth_as_it_was_asked_for() {
+        use super::super::film::tests::{all, clip as wall, contrast};
+        let _mf = MediaFoundation::start().unwrap();
+        if Gpu::new().is_err() {
+            return;
+        }
+        let dir = crate::test_dir::TestDir::new("compress-smooth");
+        let Some((src, info)) = wall(&dir) else { return };
+        let (progress, cancel) = (Arc::default(), AtomicBool::new(false));
+        let along = |smooth, max_mb| {
+            let out = dir.join("small.mp4");
+            let options = CompressOptions { max_mb, height: 0, fps: 0, codec: CompressCodec::Auto, smooth };
+            let job = Job { src: &src, out: &out, options, trim: None, secs_hint: 1.0, progress: &progress, cancel: &cancel, stem_gains: None, force: Force::default() };
+            let made = job.run().unwrap();
+            assert!(!made.not_smooth);
+            let wanted = Wanted { gpu: None, blurs: None, light: Exposure::NONE };
+            let pictures = all(&out, &source::probe(&out, 1.0).unwrap(), wanted, 0.0);
+            assert_eq!(pictures.len(), info.times.len());
+            pictures.iter().map(|(_, light)| contrast(light).0).sum::<f32>() / pictures.len() as f32
+        };
+        let (sharp, smooth) = (along(Smoothness::Off, 10), along(Smoothness::Smooth, 10));
+        assert!(smooth < sharp * 0.6, "{smooth} instead of {sharp}");
     }
 
     /// It used to become a copy without any sound.
@@ -478,7 +534,7 @@ mod tests {
         let job = Job {
             src: &src,
             out: &out,
-            options: CompressOptions { max_mb: 10, height: 96, fps: 0, codec: CompressCodec::Auto },
+            options: CompressOptions { max_mb: 10, height: 96, fps: 0, codec: CompressCodec::Auto, smooth: Smoothness::Off },
             trim: None,
             secs_hint: 1.0,
             progress: &progress,
@@ -503,7 +559,7 @@ mod tests {
             let job = Job {
                 src: &src,
                 out: &out,
-                options: CompressOptions { max_mb: 10, height: 0, fps: 0, codec: CompressCodec::Auto },
+                options: CompressOptions { max_mb: 10, height: 0, fps: 0, codec: CompressCodec::Auto, smooth: Smoothness::Off },
                 trim: None,
                 secs_hint: 1.0,
                 progress: &progress,

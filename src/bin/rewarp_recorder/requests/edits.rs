@@ -2,7 +2,7 @@
 //! The core is only locked to look things up and to enter the result.
 
 use rewarp::ipc::TrimEdit;
-use rewarp::remuxer::{edit_mp4_with_segments, kept_bookmarks, probe_mp4_metadata, ClipEditSpec};
+use rewarp::remuxer::{edit_mp4_with_segments, kept_bookmarks, probe_mp4_metadata, ClipEditSpec, NewPictures};
 
 use super::*;
 
@@ -17,7 +17,8 @@ pub(super) fn trim(core: &Core, edit: &TrimEdit) -> Answer {
     let source = source.ok_or("Source clip not found")?;
     let from = PathBuf::from(&source.file);
     let now = unix_now_secs();
-    let kind = if edit.muted_audio_tracks.is_empty() && edit.cut_ranges.is_empty() && edit.audio_mute_ranges.is_empty() {
+    let same_sound = edit.muted_audio_tracks.is_empty() && edit.audio_mute_ranges.is_empty();
+    let kind = if same_sound && edit.cut_ranges.is_empty() && edit.pictures.is_none() {
         ("trim", "Trim")
     } else {
         ("edited", "Edited")
@@ -35,12 +36,14 @@ pub(super) fn trim(core: &Core, edit: &TrimEdit) -> Answer {
         muted_audio_tracks: &edit.muted_audio_tracks,
         audio_mute_ranges: &edit.audio_mute_ranges,
         track_volumes: &edit.track_volumes,
+        pictures: edit.pictures.as_ref().map(|new| NewPictures { file: Path::new(&new.path), made_from: new.made_from }),
         cancel: None,
     };
     // After an error there is no new file: one of that name is somebody else's.
     let edited = edit_mp4_with_segments(&from, &to, &spec);
     let (meta, kept) = edited.inspect_err(|e| rewarp::log::warn("trim", &format!("failed: {e}")))?;
     let marks = kept_bookmarks(&kept, &source.marks);
+    let smooth = source.smooth || edit.pictures.is_some();
 
     if edit.overwrite {
         if to != from {
@@ -63,6 +66,9 @@ pub(super) fn trim(core: &Core, edit: &TrimEdit) -> Answer {
             .update_clip_after_edit(edit.id, &meta, size)
             .map_err(|e| format!("Update clip metadata: {e}"))?;
         let _ = g.library.set_bookmarks(edit.id, &marks);
+        if smooth {
+            let _ = g.library.set_smooth(edit.id);
+        }
         // The new file has none of its details yet.
         g.tag_later(edit.id);
         g.room.keep(edit.id);
@@ -80,6 +86,9 @@ pub(super) fn trim(core: &Core, edit: &TrimEdit) -> Answer {
         .enter_own_clip(&to, &root, &title, &source.game, &meta, now)
         .map_err(|e| format!("The clip was saved as {} but could not be added to the library: {e}", to.display()))?;
     let _ = g.library.set_bookmarks(clip.id, &marks);
+    if smooth {
+        let _ = g.library.set_smooth(clip.id);
+    }
     g.tag_later(clip.id);
     g.clips_dirty = true;
     g.push_event(format!("Exported edited clip: {}", clip.title));
@@ -110,7 +119,7 @@ fn target(from: &Path, overwrite: bool, suffix: &str, now: i64) -> PathBuf {
 
 /// Enters a file of the editor into the library, in the folder of its source.
 /// The clips in it are `used`.
-pub(super) fn add_edited(core: &Core, path: &Path, source_id: i64, title: &str, used: Vec<i64>) -> Answer {
+pub(super) fn add_edited(core: &Core, path: &Path, source_id: i64, title: &str, used: Vec<i64>, smooth: bool) -> Answer {
     let failed = |e| format!("Could not add the edited clip: {e}");
     let meta = probe_mp4_metadata(path).map_err(failed)?;
     let (source, root) = source_of(core, source_id)?;
@@ -122,6 +131,9 @@ pub(super) fn add_edited(core: &Core, path: &Path, source_id: i64, title: &str, 
     let clip = g.enter_own_clip(path, &root, &title, game, &meta, unix_now_secs()).map_err(failed)?;
     if let Some(folder) = source.as_ref().and_then(|s| s.collection.as_deref()) {
         let _ = g.library.set_collection(clip.id, Some(folder));
+    }
+    if smooth {
+        let _ = g.library.set_smooth(clip.id);
     }
     g.tag_later(clip.id);
     g.clips_dirty = true;

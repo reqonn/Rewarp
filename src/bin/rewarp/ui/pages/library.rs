@@ -8,6 +8,7 @@ use egui::{
     Align, Align2, Color32, CursorIcon, Id, Key, Layout, Pos2, Rect, RichText, Rounding, Sense,
     Stroke, Ui, Vec2,
 };
+use rewarp::config::Smoothness;
 use rewarp::ipc::Request;
 use rewarp::library::ClipRecord;
 use rewarp::ui_kit::theme::{color, radius, space, text};

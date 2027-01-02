@@ -1,6 +1,7 @@
 //! Pointer, menus, saving, drawing.
 
 use super::*;
+use rewarp::config::Smoothness;
 use rewarp::ui_kit::icons;
 
 #[test]
@@ -88,6 +89,91 @@ fn the_speed_menu_sets_the_speed() {
     v.frame(vec![]);
     v.click(v.find("0.5x").expect("entry"));
     assert_eq!(v.state.player.speed, 0.5);
+}
+
+/// Opens the menu, chooses this and waits until the buttons are there or gone.
+fn choose_look(v: &mut Viewer, entry: &str) {
+    v.click(v.find(icons::SMOOTH).expect("button"));
+    v.frame(vec![]);
+    v.click(v.find(entry).expect(entry));
+    for _ in 0..4 {
+        v.frame(vec![]);
+    }
+}
+
+/// Clip 2, 3 and the settings.
+fn looks(v: &Viewer) -> [Smoothness; 3] {
+    [v.state.smoothness_of(&clip(2)), v.state.smoothness_of(&clip(3)), v.state.snapshot.config.app.smoothness]
+}
+
+#[test]
+fn a_look_is_an_edit_of_the_open_clip() {
+    use Smoothness::*;
+    const BUTTONS: [&str; 3] = ["Save as new clip", "Replace original", "Reset"];
+    let mut v = Viewer::new();
+    v.key(Key::Space);
+    v.frame(vec![]);
+    v.click(v.find(icons::SMOOTH).expect("button"));
+    v.frame(vec![]);
+    for missing in ["Copy and Compress include it.", "Use for all clips"] {
+        assert!(v.find(missing).is_none(), "it is off for all");
+    }
+    v.click(v.find(icons::SMOOTH).expect("button"));
+
+    choose_look(&mut v, "Cinematic");
+    assert_eq!(looks(&v), [Cinematic, Off, Off]);
+    assert!(BUTTONS.iter().all(|button| v.find(button).is_some()));
+    assert!(!crate::ui::has_unsaved_trim(&v.state), "nobody is asked about it");
+    v.click(v.find(icons::SMOOTH).expect("button"));
+    v.frame(vec![]);
+    assert!(v.find("Copy and Compress include it.").is_some());
+    v.click(v.find(icons::SMOOTH).expect("button"));
+    v.click(v.find("Reset").expect("reset button"));
+    for _ in 0..4 {
+        v.frame(vec![]);
+    }
+    assert_eq!(looks(&v), [Off; 3]);
+    assert!(BUTTONS.iter().all(|button| v.find(button).is_none()));
+
+    choose_look(&mut v, "Subtle");
+    choose_look(&mut v, "Use for all clips");
+    assert_eq!(looks(&v), [Subtle; 3]);
+    assert!(v.find("Save as new clip").is_none(), "all are shown like that");
+    choose_look(&mut v, "Off");
+    assert_eq!(looks(&v), [Off, Subtle, Subtle]);
+    assert!(v.find("Save as new clip").is_none(), "that is the clip as it is");
+}
+
+/// The recorder cannot do it, so the window makes the pictures first.
+#[test]
+fn saving_a_look_closes_and_makes_it() {
+    for replace in [false, true] {
+        let mut v = Viewer::new();
+        v.key(Key::Space);
+        v.frame(vec![]);
+        choose_look(&mut v, "Smooth");
+        v.click(v.find(if replace { "Replace original" } else { "Save as new clip" }).expect("button"));
+        if replace {
+            v.frame(vec![]);
+            v.click(v.find("Replace").expect("the question"));
+        }
+        assert_eq!(v.open_id(), None);
+        assert!(v.state.unfinished().save);
+        assert!(v.state.sent().is_empty());
+    }
+}
+
+#[test]
+fn what_is_smooth_already_stays_as_it_is() {
+    let mut v = Viewer::new();
+    v.state.snapshot.config.app.smoothness = Smoothness::Extra;
+    v.state.snapshot.library.clips[1].smooth = true;
+    v.key(Key::Space);
+    v.frame(vec![]);
+    v.click(v.find(icons::SMOOTH).expect("button"));
+    v.frame(vec![]);
+    assert!(v.find("This clip already has it.").is_some());
+    assert!(v.find("Extra").is_none(), "there is nothing to choose");
 }
 
 #[test]

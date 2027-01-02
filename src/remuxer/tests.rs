@@ -607,6 +607,44 @@ fn a_muted_track_is_gone_from_the_mix_too() {
     assert_eq!(movie(&target).tracks.len(), 1);
 }
 
+/// As when the window has made them smoother. The sounds are those of the clip.
+#[test]
+fn an_edit_can_have_the_pictures_of_another_video() {
+    let dir = TestDir::new("pictures");
+    let (source, made) = (saved_clip(&dir, "clip.mp4"), dir.join("made.mp4"));
+    let mut packets = video(VideoCodec::Hevc, 180, 60, 30);
+    packets.extend(tone(PacketTrack::GameAudio, 3000.0, 3));
+    save(&made, &packets, VideoCodec::Hevc, false);
+    let made_from = crate::clip_tag::content_len(&source);
+    let spec = ClipEditSpec { pictures: Some(NewPictures { file: &made, made_from }), ..trim(2.0, 5.0) };
+    let check = |edited: &Path| {
+        let (movies, files) = ([&made, edited].map(movie), [&made, edited].map(|path| fs::read(path).unwrap()));
+        let [new, now] = movies.each_ref().map(|movie| movie.video().unwrap());
+        assert_eq!((now.samples.len(), now.timescale), (180, new.timescale));
+        for (new, now) in new.samples.iter().zip(&now.samples) {
+            assert_eq!(sample_data(&files[0], new), sample_data(&files[1], now));
+            assert_eq!((new.is_sync, new.duration_ticks), (now.is_sync, now.duration_ticks));
+        }
+        assert_eq!(probe_mp4_audio_track_names(edited), ["Rewarp Mix", "Game Audio", "Microphone"]);
+        let sounds = decode_audio_tracks_for_export(edited, 10.0);
+        for (i, hertz) in [(0, 440.0), (1, 1000.0)] {
+            assert!(loudness(&sounds[i].1, hertz, 0.2, 2.8) > 0.8);
+            assert!(loudness(&sounds[i].1, 3000.0, 0.2, 2.8) < 0.01);
+        }
+    };
+    let edited = dir.join("edit.mp4");
+    let (meta, kept) = edit_mp4_with_segments(&source, &edited, &spec).unwrap();
+    assert_eq!((kept, meta.fps), (vec![(2.0, 5.0)], 60));
+    assert!((meta.duration_secs - 3.0).abs() < 0.1, "{}", meta.duration_secs);
+    check(&edited);
+
+    let other = ClipEditSpec { pictures: Some(NewPictures { file: &made, made_from: made_from + 1 }), ..spec.clone() };
+    assert_eq!(edit_mp4_lossless(&source, &source, &other).unwrap_err(), super::edit::CHANGED);
+    edit_mp4_lossless(&source, &source, &spec).unwrap();
+    check(&source);
+    assert_eq!(files_in(&dir), ["clip.mp4", "edit.mp4", "made.mp4"]);
+}
+
 #[test]
 fn a_muted_part_is_silent_everywhere() {
     let dir = TestDir::new("part");

@@ -1,11 +1,15 @@
 //! Makes small copies of clips that fit under an upload limit.
 
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use crate::config::Smoothness;
+
 mod demand;
+pub(crate) mod film;
 mod plan;
 mod run;
 pub(crate) mod sound;
@@ -35,6 +39,17 @@ pub struct CompressOptions {
     /// 0 is automatic. Never above the clip's.
     pub fps: u32,
     pub codec: CompressCodec,
+    /// How much smoother than the clip; see `motion_blur`.
+    pub smooth: Smoothness,
+}
+
+/// What came out.
+#[derive(Debug, Clone)]
+pub struct Compressed {
+    pub path: PathBuf,
+    pub bytes: u64,
+    /// It should be smoother than the clip, but nothing in this PC can do that.
+    pub not_smooth: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -62,13 +77,45 @@ pub struct CompressPreview {
     pub fits: bool,
 }
 
-/// Where the small copy goes. Also makes the folder and clears old copies.
-/// The folder is outside the clips folder, so the storage limit does not count it.
-pub fn compress_path(title: &str, clip_id: i64, o: CompressOptions) -> PathBuf {
+/// The folder for files that are only made for the clipboard, without the oldest
+/// ones. It is outside the clips folder, so the storage limit does not count it.
+fn exports() -> PathBuf {
     let folder = crate::config::AppConfig::app_data_dir().join("exports");
     let _ = std::fs::create_dir_all(&folder);
     keep_newest(&folder, EXPORTS_KEPT);
-    folder.join(file_name(&crate::library::sanitize_filename(title), clip_id, o))
+    folder
+}
+
+/// Where the small copy goes.
+pub fn compress_path(title: &str, clip_id: i64, o: CompressOptions) -> PathBuf {
+    exports().join(file_name(&crate::library::sanitize_filename(title), clip_id, o))
+}
+
+/// Where a smoother copy of a clip goes, beside the small ones. It is called like
+/// the clip. One of that name that is in use, as it may be while it is sent
+/// somewhere, is not replaced.
+pub fn copy_path(clip: &Path, smooth: Smoothness) -> PathBuf {
+    path_in(&exports(), clip, smooth)
+}
+
+/// Where the smoother pictures of a clip wait until they are in it. Never a file
+/// that is there: the recorder may still be reading it.
+pub fn pictures_path(clip: &Path) -> PathBuf {
+    let (folder, stem) = (exports(), stem_of(clip));
+    let mut names = (1_u32..).map(|n| folder.join(format!("{stem}_pictures_{n}.mp4")));
+    names.find(|path| !path.exists()).expect("a free number")
+}
+
+fn stem_of(clip: &Path) -> std::borrow::Cow<'_, str> {
+    clip.file_stem().map_or_else(|| "clip".into(), |stem| stem.to_string_lossy())
+}
+
+fn path_in(folder: &Path, clip: &Path, smooth: Smoothness) -> PathBuf {
+    let stem = stem_of(clip);
+    let look = smooth.label().to_lowercase();
+    let names = (1_u32..).map(|n| if n == 1 { format!("{stem}_{look}.mp4") } else { format!("{stem}_{look}_{n}.mp4") });
+    let alone = |path: &PathBuf| std::fs::File::options().write(true).share_mode(0).open(path).is_ok();
+    names.map(|name| folder.join(name)).find(|path| !path.exists() || alone(path)).expect("a free number")
 }
 
 /// The clip's number keeps clips with the same title apart.
@@ -87,6 +134,10 @@ fn file_name(title: &str, clip_id: i64, o: CompressOptions) -> String {
         CompressCodec::Hevc => "_hevc",
         CompressCodec::Av1 => "_av1",
     });
+    if o.smooth != Smoothness::Off {
+        name.push('_');
+        name.push_str(&o.smooth.label().to_lowercase());
+    }
     name.push_str(".mp4");
     name
 }
@@ -109,8 +160,7 @@ fn keep_newest(folder: &Path, keep: usize) {
     }
 }
 
-/// Writes a copy of `src` below the size limit and returns its path and size.
-/// Blocks until done. `progress` goes from 0 to 100, `trim` is in seconds of the
+/// Writes a copy of `src` below the size limit. Blocks until done. `progress` goes from 0 to 100, `trim` is in seconds of the
 /// source, `stem_gains` are track numbers with their volumes.
 #[allow(clippy::too_many_arguments)]
 pub fn compress(
@@ -122,7 +172,7 @@ pub fn compress(
     progress: &Arc<AtomicU32>,
     cancel: &AtomicBool,
     stem_gains: Option<&[(usize, f32)]>,
-) -> Result<(PathBuf, u64), String> {
+) -> Result<Compressed, String> {
     compress_with(src, out, o, trim, dur_hint, progress, cancel, stem_gains, Force::default())
 }
 
@@ -138,7 +188,7 @@ pub(crate) fn compress_with(
     cancel: &AtomicBool,
     stem_gains: Option<&[(usize, f32)]>,
     force: Force,
-) -> Result<(PathBuf, u64), String> {
+) -> Result<Compressed, String> {
     run::Job { src, out, options: o, trim, secs_hint: dur_hint, progress, cancel, stem_gains, force }
         .run()
 }
@@ -150,11 +200,25 @@ mod tests {
 
     #[test]
     fn names_leave_out_automatic_parts() {
-        let auto = CompressOptions { max_mb: 10, height: 0, fps: 0, codec: CompressCodec::Auto };
+        let auto = CompressOptions { max_mb: 10, height: 0, fps: 0, codec: CompressCodec::Auto, smooth: Smoothness::Off };
         assert_eq!(file_name("Ace", 1, auto), "Ace_1_10mb.mp4");
         assert_eq!(file_name("", 42, auto), "clip_42_10mb.mp4");
         let full = CompressOptions { height: 720, fps: 60, codec: CompressCodec::H264, ..auto };
         assert_eq!(file_name("Ace", 1, full), "Ace_1_10mb_720p_60fps_h264.mp4");
+        let smooth = CompressOptions { smooth: Smoothness::Cinematic, ..auto };
+        assert_eq!(file_name("Ace", 1, smooth), "Ace_1_10mb_cinematic.mp4");
+    }
+
+    #[test]
+    fn a_copy_in_use_is_not_replaced() {
+        let dir = crate::test_dir::TestDir::new("smooth-copies");
+        let next = || path_in(&dir, Path::new(r"D:\Clips\Ace.mp4"), Smoothness::Extra);
+        let (first, second) = (dir.join("Ace_extra.mp4"), dir.join("Ace_extra_2.mp4"));
+        assert_eq!(next(), first);
+        std::fs::write(&first, "x").unwrap();
+        assert_eq!(next(), first, "nobody reads it");
+        let _sending = std::fs::File::open(&first).unwrap();
+        assert_eq!(next(), second);
     }
 
     #[test]

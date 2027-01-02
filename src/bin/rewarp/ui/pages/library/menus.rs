@@ -58,8 +58,12 @@ pub(in crate::ui) fn open_clip_menu(ctx: &egui::Context, state: &mut RewarpUiSta
     state.pages.clip_menu = Some((clip, at));
 }
 
-/// Puts the clip's file on the clipboard and says so.
+/// Puts the clip's file on the clipboard and says so. Where clips look smoother
+/// than they are, a file that is so has to be made first.
 pub(in crate::ui) fn copy_clip(state: &mut RewarpUiState, clip: &ClipRecord, now_secs: f64) {
+    if state.smoothness_of(clip) != Smoothness::Off {
+        return state.start_smooth_copy(clip, false, now_secs);
+    }
     let ok = rewarp::win_ffi::copy_file_to_clipboard(&clip.file);
     let msg = if ok { "Clip copied. Paste it anywhere with Ctrl+V" } else { "Couldn't copy the clip" };
     state.banner = Some((tr_ui(msg).to_owned(), now_secs));
@@ -145,7 +149,7 @@ pub(in crate::ui) fn render_clip_menu(ctx: &egui::Context, state: &mut RewarpUiS
                 act = Some(Act::Reveal);
             }
             menu_divider(ui);
-            let copying = viewing && state.waiting.copy.is_some();
+            let copying = viewing && state.is_copying();
             if menu_item(ui, "Copy to clipboard", if copying { ItemKind::Disabled } else { ItemKind::Normal }, None) {
                 act = Some(Act::Copy);
             }
@@ -194,7 +198,7 @@ pub(in crate::ui) fn render_clip_menu(ctx: &egui::Context, state: &mut RewarpUiS
         let silent = viewing && state.open_clip_is_silent();
         widgets::submenu(ctx, id.with("export"), at, at.x - MENU_W - 6.0, 220.0, |ui| {
             for (mb, use_for) in crate::ui::COMPRESS_SIZES {
-                let possible = crate::ui::compress_is_possible(&clip, secs, silent, &crate::ui::compress_options(state, mb));
+                let possible = crate::ui::compress_is_possible(&clip, secs, silent, &crate::ui::compress_options(state, &clip, mb));
                 let kind = if possible { ItemKind::Normal } else { ItemKind::Disabled };
                 if menu_item(ui, &format!("{mb} MB"), kind, Some(tr_ui(use_for))) {
                     act = Some(Act::Compress(mb));
@@ -245,7 +249,7 @@ pub(in crate::ui) fn render_clip_menu(ctx: &egui::Context, state: &mut RewarpUiS
             }
             Act::Reveal => crate::ui::reveal_clip_with_toast(state, &clip.file, now_secs),
             Act::Compress(mb) => {
-                let o = crate::ui::compress_options(state, mb);
+                let o = crate::ui::compress_options(state, &clip, mb);
                 state.start_compress(&clip, o, None, now_secs)
             },
             Act::Details => state.pages.details = Some(clip.id),

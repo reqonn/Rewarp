@@ -47,7 +47,17 @@ pub struct ClipEditSpec<'a> {
     pub muted_audio_tracks: &'a [usize],
     pub audio_mute_ranges: &'a [(usize, f32, f32)],
     pub track_volumes: &'a [(usize, f32)],
+    /// Instead of the clip's own.
+    pub pictures: Option<NewPictures<'a>>,
     pub cancel: Option<&'a AtomicBool>,
+}
+
+/// A video with other pictures of what is kept of a clip.
+#[derive(Debug, Clone, Copy)]
+pub struct NewPictures<'a> {
+    pub file: &'a Path,
+    /// How long the clip was when they were made of it, without what Rewarp writes behind it.
+    pub made_from: u64,
 }
 
 /// Makes pictures of a clip again. The tests have one of their own, as theirs show nothing.
@@ -90,13 +100,17 @@ pub(super) fn edit_with(
     }
     let _only = OnlyEdit::of(dst)?;
     let content = content_len(src);
+    if spec.pictures.is_some_and(|new| new.made_from != content) {
+        return Err(CHANGED.into());
+    }
     let source = File::open(src).map_err(|e| format!("open source clip: {e}"))?;
     let source_len = source.metadata().map_err(|e| format!("open source clip: {e}"))?.len();
     let folder = dst.parent().unwrap_or(Path::new(""));
     if !folder.as_os_str().is_empty() {
         fs::create_dir_all(folder).map_err(|e| format!("create folder: {e}"))?;
     }
-    check_free_space(folder, source_len)?;
+    let new_len = spec.pictures.and_then(|new| fs::metadata(new.file).ok()).map_or(0, |file| file.len());
+    check_free_space(folder, source_len.max(new_len))?;
 
     let temp = TempFile::beside(dst, "mp4.trimtmp");
     // The source is closed when this returns, so it can be replaced.
@@ -288,35 +302,37 @@ fn write_edit(
     };
     let setup = Setup::read(&video.stsd_box);
     let clip = Clip { path: src, video, frames: &frames, setup: setup.as_ref() };
-    let chosen = writer.choose_pieces(&clip, wanted, maker)?;
-    if chosen.is_empty() {
+    let chosen = if spec.pictures.is_none() { writer.choose_pieces(&clip, wanted, maker)? } else { Vec::new() };
+    let pieces: Vec<_> = match spec.pictures {
+        Some(_) => wanted.to_vec(),
+        None => chosen.iter().map(|(piece, _)| (frames.secs(piece.from), frames.secs(piece.to))).collect(),
+    };
+    if pieces.is_empty() {
         return Err("No video frames in selected range".into());
     }
-    let pieces: Vec<_> = chosen.iter().map(|(piece, _)| (frames.secs(piece.from), frames.secs(piece.to))).collect();
 
     // Everything that can fail about the sound comes first, before gigabytes are copied.
     let plan = SoundPlan::new(movie.tracks.iter().filter(|t| !t.is_video).collect(), spec);
     let copies = plan.copies(&pieces, source_len)?;
     let remade = plan.remake(src, &pieces)?;
 
-    let mut samples = Vec::new();
-    for (piece, new) in chosen {
-        samples.extend(new);
-        for (i, frame) in frames.copied(&piece).enumerate() {
-            let after_others = i == 0 && !samples.is_empty();
-            let written = if after_others { writer.copy_key(&frame, &clip)? } else { writer.copy(&frame)? };
-            let (cts_offset, is_sync) = (frame.cts_offset, frame.is_sync);
-            samples.push(MuxedSample { cts_offset, is_sync, ..written });
+    let pictures = match spec.pictures {
+        Some(new) => writer.copy_pictures(new.file)?,
+        None => {
+            let mut samples = Vec::new();
+            for (piece, new) in chosen {
+                samples.extend(new);
+                for (i, frame) in frames.copied(&piece).enumerate() {
+                    let after_others = i == 0 && !samples.is_empty();
+                    let written = if after_others { writer.copy_key(&frame, &clip)? } else { writer.copy(&frame)? };
+                    let (cts_offset, is_sync) = (frame.cts_offset, frame.is_sync);
+                    samples.push(MuxedSample { cts_offset, is_sync, ..written });
+                }
+            }
+            picture_track(video, samples)
         }
-    }
-    let mut tracks = vec![ClipTrack {
-        sound: None,
-        size: (video.width, video.height),
-        turned: video.turned,
-        timescale: video.timescale,
-        stsd: with_pasp(&video.stsd_box),
-        samples,
-    }];
+    };
+    let mut tracks = vec![pictures];
     if let Some(sound) = remade {
         tracks.push(writer.encode(sound)?);
     }
@@ -332,6 +348,17 @@ fn write_edit(
     }
     writer.out.finish(&tracks)?;
     Ok(pieces)
+}
+
+fn picture_track(like: &ParsedTrack, samples: Vec<MuxedSample>) -> ClipTrack {
+    ClipTrack {
+        sound: None,
+        size: (like.width, like.height),
+        turned: like.turned,
+        timescale: like.timescale,
+        stsd: with_pasp(&like.stsd_box),
+        samples,
+    }
 }
 
 /// The pictures of the source.
@@ -442,6 +469,29 @@ impl EditWriter<'_> {
         let written = self.out.copy(&mut self.source, sample.size, sample.duration_ticks)?;
         self.source_pos = Some(sample.offset + u64::from(sample.size));
         Ok(written)
+    }
+
+    /// Copies all pictures of another video.
+    fn copy_pictures(&mut self, of: &Path) -> Result<ClipTrack, String> {
+        let failed = |e: std::io::Error| format!("read new pictures: {e}");
+        let mut file = File::open(of).map_err(failed)?;
+        let len = file.metadata().map_err(failed)?.len();
+        let movie = read_movie(&mut file)?;
+        let video = movie.video().ok_or("read new pictures: there are none")?;
+        let mut from = BufReader::with_capacity(WRITE_BUFFER, file);
+        let mut at = from.seek(SeekFrom::Start(0)).map_err(failed)?;
+        let mut samples = Vec::with_capacity(video.samples.len());
+        for frame in present_samples(&video.samples, len) {
+            check_cancelled(self.spec)?;
+            from.seek_relative(frame.offset as i64 - at as i64).map_err(failed)?;
+            let written = self.out.copy(&mut from, frame.size, frame.duration_ticks)?;
+            at = frame.offset + u64::from(frame.size);
+            samples.push(MuxedSample { cts_offset: frame.cts_offset, is_sync: frame.is_sync, ..written });
+        }
+        if samples.is_empty() {
+            return Err("read new pictures: there are none".into());
+        }
+        Ok(picture_track(video, samples))
     }
 
     /// Comes before each copied sample.

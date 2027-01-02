@@ -312,7 +312,7 @@ impl RewarpUiState {
         changed |= self.take_bulk_export(now_secs);
         changed |= self.take_answers(now_secs);
         self.take_edited_copy(now_secs);
-        self.take_compressed(now_secs);
+        self.take_made_file(now_secs);
         self.open_unsaved_edit(ctx, now_secs);
         if changed {
             ctx.request_repaint();
@@ -649,8 +649,12 @@ impl RewarpUiState {
         self.show_edit(edit);
     }
 
-    fn take_answer(&mut self, answer: Answer, now_secs: f64) {
+    fn take_answer(&mut self, mut answer: Answer, now_secs: f64) {
         self.link.up = answer.result.is_ok();
+        // They are in the clip now, or of no use any more.
+        if let Some(pictures) = answer.edit.as_mut().and_then(|edit| edit.pictures.take()) {
+            thread::spawn(move || std::fs::remove_file(pictures.path));
+        }
         if answer.restores && !self.recorder.restoring.is_empty() {
             let folder_before = self.recorder.restoring.remove(0);
             let now = answer.result.as_ref().ok().and_then(|reply| reply.state.as_ref());
@@ -768,7 +772,7 @@ impl RewarpUiState {
             if snapshot.recording.on { (0.9, 1000) } else { (1.5, 1500) }
         } else if snapshot.recording.on {
             (0.25, 150)
-        } else if self.waiting.compress.is_some() {
+        } else if self.waiting.making.is_some() {
             (0.25, 1000)
         } else {
             (1.0, 1000)

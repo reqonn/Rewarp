@@ -7,7 +7,7 @@
 use super::paths::default_clips_folder;
 use super::{
     ScreenshotCard, SnipBar, AutoKeep, ClipLength, ContainerFormat, EcoMode,
-    FrameRate, Hotkey, RateControl, Resolution, SharpenLevel, UiSound, VideoCodec,
+    FrameRate, Hotkey, RateControl, Resolution, SharpenLevel, Smoothness, UiSound, VideoCodec,
 };
 use serde::{Deserialize, Serialize};
 
@@ -300,6 +300,9 @@ group! {
         /// Closing the window during a recording needs no explanation any more.
         close_without_notice: bool = false,
         autoplay: bool = true,
+        /// How clips look in the player, and what is made of them there. The
+        /// clips themselves stay as they were recorded.
+        smoothness: Smoothness = Smoothness::Off,
         sounds: bool = true,
         sound_volume: u32 = 100,
         /// Sounds the user has turned off one by one.

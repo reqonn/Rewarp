@@ -398,16 +398,7 @@ mod tests {
 
     /// The first two seconds of a clip.
     fn trim(id: i64, overwrite: bool) -> Request {
-        Request::SaveEdit(rewarp::ipc::TrimEdit {
-            id,
-            start_secs: 0.0,
-            end_secs: 2.0,
-            overwrite,
-            muted_audio_tracks: Vec::new(),
-            cut_ranges: Vec::new(),
-            audio_mute_ranges: Vec::new(),
-            track_volumes: Vec::new(),
-        })
+        Request::SaveEdit(rewarp::ipc::TrimEdit { id, end_secs: 2.0, overwrite, ..Default::default() })
     }
 
     /// Opens a file so that others may do this with it. A virus scanner may still
@@ -515,7 +506,7 @@ mod tests {
         let made = root.join("edit.mp4");
         std::fs::copy(&clip.file, &made).unwrap();
         let path = made.to_string_lossy().into_owned();
-        let edit = Request::AddEdited { path, source_id: clip.id, title: String::new(), used: vec![others[1]] };
+        let edit = Request::AddEdited { path, source_id: clip.id, title: String::new(), used: vec![others[1]], smooth: false };
         assert_eq!(done(edit), [11, 10]);
 
         // One that is trimmed itself does not have to go any more.

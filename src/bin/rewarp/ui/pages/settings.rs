@@ -88,7 +88,7 @@ fn meta(cat: SettingsCategory) -> PageMeta {
             "Clips",
             "Clip length, recording and playback.",
             if cfg!(feature = "auto-clips") { &["Saving", "Automatic clipping"] } else { &[] },
-            "clipping what to record desktop screen monitor display length post tail replay buffer duration aspect stretch countdown bookmark player autoplay",
+            "clipping what to record desktop screen monitor display length post tail replay buffer duration aspect stretch countdown bookmark player autoplay smoothness smooth motion blur cinematic",
         ),
         C::Audio => (
             icons::AUDIO,

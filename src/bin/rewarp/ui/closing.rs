@@ -140,7 +140,7 @@ pub fn close_window(ctx: &egui::Context, state: &mut RewarpUiState) {
 mod tests {
     use super::*;
 
-    const NOTHING: Unfinished = Unfinished { export: false, compress: false, copy: false, upload: false };
+    const NOTHING: Unfinished = Unfinished { export: false, compress: false, copy: false, save: false, upload: false };
     const QUIET: Facts = Facts {
         told_to_close: false,
         close_clicked: false,
@@ -191,6 +191,7 @@ mod tests {
             Unfinished { export: true, ..NOTHING },
             Unfinished { compress: true, upload: true, ..NOTHING },
             Unfinished { copy: true, ..NOTHING },
+            Unfinished { save: true, ..NOTHING },
         ];
         for unfinished in written {
             let writing = Facts { unfinished, ..clicked };

@@ -13,8 +13,10 @@ Texture2D<float4> AroundLater : register(t6);
 Texture2D<float4> AroundEarlier : register(t7);
 // What the pixels next to each other have in common, from `alike.hlsl`.
 Texture2D<float4> Kind : register(t8);
-// The fastest thing around, from `around.hlsl`.
-Texture2D<float4> Fastest : register(t9);
+// What may pass by, from `around.hlsl`.
+Texture2D<float4> AroundFirst : register(t9);
+Texture2D<float4> AroundSecond : register(t10);
+Texture2D<float4> Camera : register(t11);
 // The place, how sure it is that something else is here after and before, and
 // whether it stands still instead (1) or needs a closer look (0.25). 8 more than
 // the place: what is next to it goes a very different way.
@@ -76,10 +78,10 @@ float2 cost(Patch patch, float2 where, float4 way) {
 }
 
 // How sure it is that something else is here after and before: the colour of this
-// pixel is not there at all, and what is there instead came along with the fastest
-// thing around. Thin lines never fit exactly and are a little lighter or darker
+// pixel is not there at all, and what is there instead came along with what passes
+// by. Thin lines never fit exactly and are a little lighter or darker
 // every time, but something like them is there.
-float2 covered(float3 here, float2 where, float4 way, float4 fastest, float2 costs) {
+float2 covered(float3 here, float2 where, float4 way, Others others, float2 costs) {
     float2 off = 0.0;
     [branch] if (any(costs > 0.02)) {
         float2 after = where + way.xy / Target, before = where + way.zw / Target;
@@ -96,9 +98,15 @@ float2 covered(float3 here, float2 where, float4 way, float4 fastest, float2 cos
             float3 more = (high[i] - low[i]) * 0.5;
             off[i] = dot(abs(here - clamp(here, low[i] - more, high[i] + more)), 0.333);
         }
-        float3 a = AroundLater.SampleLevel(Between, after, 0).xyz - Around.SampleLevel(Between, after - fastest.xy / Target, 0).xyz;
-        float3 b = AroundEarlier.SampleLevel(Between, before, 0).xyz - Around.SampleLevel(Between, before - fastest.zw / Target, 0).xyz;
-        off *= 1.0 - smoothstep(0.08, 0.2, float2(dot(abs(a), 1.0), dot(abs(b), 1.0)));
+        float3 a = AroundLater.SampleLevel(Between, after, 0).xyz, b = AroundEarlier.SampleLevel(Between, before, 0).xyz;
+        float2 least = 1.0;
+        [unroll] for (i = 0; i < 2; i++) {
+            float4 other = others.all[i].way;
+            float3 c = a - Around.SampleLevel(Between, after - other.xy / Target, 0).xyz;
+            float3 d = b - Around.SampleLevel(Between, before - other.zw / Target, 0).xyz;
+            if (others.all[i].there) least = min(least, float2(dot(abs(c), 1.0), dot(abs(d), 1.0)));
+        }
+        off *= 1.0 - smoothstep(0.08, 0.2, least);
     }
     return smoothstep(0.02, 0.06, off) * float2(After, Before);
 }
@@ -171,12 +179,12 @@ void main(uint3 id : SV_DispatchThreadID) {
     [branch] if (rests || letter > 0.5) {
         float2 own = cost(patch, where, 0.0);
         float with = (own.x + own.y) / max(After + Before, 1);
-        still = rests && lowest - with > 0.012 || letter > 0.5 && lowest > with;
+        still = lowest - with > (letter > 0.5 ? 0.004 : 0.012);
         if (still) costs = own;
     }
     float4 way = still ? 0.0 : at(Ways, first + best, level);
     hidden = still ? 0.0 : at(Hidden, first + best, level).xy * smoothstep(0.01, 0.04, costs);
-    hidden = max(hidden, covered(here, where, way, at(Fastest, p / (Scale * 16), size_of(Fastest)), costs));
+    hidden = max(hidden, covered(here, where, way, passes_by(AroundFirst, AroundSecond, Camera, p, way, 0.0), costs));
     bool edge = any(apart > 6.0 + 0.5 * length(a));
     float says = still ? 1.0 : edge || any(hidden > 0.05) ? 0.25 : 0.0;
     Places[id.xy] = float4((best.x + 2 * best.y + (edge ? 8 : 0)) / 255.0, hidden, says);

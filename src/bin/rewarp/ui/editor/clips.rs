@@ -8,7 +8,7 @@ use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{icons, Button};
 
 use super::library::{picture, Chosen, Picked};
-use super::{clip_name, media_of, parts, Editor};
+use super::{media_of, parts, Editor};
 use crate::state::RewarpUiState;
 use crate::ui::pages::widgets;
 use crate::ui::tr_ui;
@@ -115,7 +115,7 @@ pub(super) fn picker(ctx: &egui::Context, e: &mut Editor, state: &mut RewarpUiSt
         Picked::Open => e.picker = Some(pick),
         Picked::Closed => {}
         Picked::Take(chosen) => {
-            if !e.bring_in(ctx, chosen) {
+            if !e.bring_in(ctx, state, chosen) {
                 state.banner = Some(("Could not find this clip's file".to_owned(), now));
             }
         }
@@ -125,13 +125,13 @@ pub(super) fn picker(ctx: &egui::Context, e: &mut Editor, state: &mut RewarpUiSt
 impl Editor {
     /// Makes clips and screenshots ready to be used. False when a file is
     /// gone.
-    pub(super) fn bring_in(&mut self, ctx: &egui::Context, chosen: Vec<Chosen>) -> bool {
+    pub(super) fn bring_in(&mut self, ctx: &egui::Context, state: &RewarpUiState, chosen: Vec<Chosen>) -> bool {
         let mut all = true;
         let mut pictures = Vec::new();
         for c in chosen {
             match c {
                 Chosen::Clip(c) if std::path::Path::new(&c.file).exists() => {
-                    self.h.edit("import", |p| p.import(media_of(&c, &clip_name(&c))));
+                    self.h.edit("import", |p| p.import(media_of(state, &c)));
                 }
                 Chosen::Clip(_) => all = false,
                 Chosen::Screenshot(path) => pictures.push(path.to_string_lossy().into_owned()),

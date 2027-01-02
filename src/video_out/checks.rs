@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::Arc;
 
 use super::*;
+use crate::config::Smoothness;
 use crate::transcoder::sound::Sound;
 use crate::transcoder::source::{probe, Pixels, Source};
 use crate::transcoder::{compress_with, CompressCodec, CompressOptions, Force};
@@ -129,12 +130,12 @@ fn every_encoder_keeps_time() {
             check(&name, &path, &MARKS);
             // A part of it, smaller and at half the frame rate.
             let small = dir.join(format!("{backend:?}_{codec:?}_part.mp4"));
-            let o = CompressOptions { max_mb: 1, height: 480, fps: 30, codec: CompressCodec::Hevc };
-            let (_, bytes) = compress_with(&path, &small, o, Some((2.0, 5.0)), 6.0, &Arc::new(AtomicU32::new(0)), &AtomicBool::new(false), None, Force::default()).expect("compress");
-            assert!(bytes < 1_048_576);
+            let o = CompressOptions { max_mb: 1, height: 480, fps: 30, codec: CompressCodec::Hevc, smooth: Smoothness::Off };
+            let made = compress_with(&path, &small, o, Some((2.0, 5.0)), 6.0, &Arc::new(AtomicU32::new(0)), &AtomicBool::new(false), None, Force::default()).expect("compress");
+            assert!(made.bytes < 1_048_576);
             // 30 fps and a start between frames may shift the flash by one frame.
             let (seen, heard) = marks(&small);
-            println!("   part: {bytes} bytes, picture {seen:.3?}, sound {heard:.3?}");
+            println!("   part: {} bytes, picture {seen:.3?}, sound {heard:.3?}", made.bytes);
             assert!(seen.iter().zip([0.5, 2.5]).all(|(a, b)| (a - b).abs() < 0.036) && seen.len() == 2);
             assert!(heard.iter().zip([0.5, 2.5]).all(|(a, b)| (a - b).abs() < 0.012) && heard.len() == 2);
         });
@@ -144,7 +145,7 @@ fn every_encoder_keeps_time() {
     }
     // Stopping leaves nothing behind.
     let (src, gone) = (last, dir.join("gone.mp4"));
-    let o = CompressOptions { max_mb: 1, height: 360, fps: 0, codec: CompressCodec::Auto };
+    let o = CompressOptions { max_mb: 1, height: 360, fps: 0, codec: CompressCodec::Auto, smooth: Smoothness::Off };
     let r = compress_with(&src, &gone, o, None, 6.0, &Arc::new(AtomicU32::new(0)), &AtomicBool::new(true), None, Force::default());
     assert!(r.is_err() && !gone.exists());
     if std::env::var("REWARP_TEST_KEEP").is_err() {

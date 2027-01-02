@@ -380,8 +380,8 @@ impl Blitter {
     }
 
     /// Whether the picture of `secs` has to wait until more were taken in.
-    pub(super) fn needs_more(&self, secs: f64, open: f64) -> bool {
-        self.chain.as_ref().and_then(|c| c.blur.as_ref()).is_some_and(|blur| blur.needs_more(secs, open))
+    pub(super) fn needs_more(&self, secs: f64, light: Exposure) -> bool {
+        self.chain.as_ref().and_then(|c| c.blur.as_ref()).is_some_and(|blur| blur.needs_more(secs, light, 0))
     }
 
     /// The card begins with the picture of `secs` as a camera sees it. Two of

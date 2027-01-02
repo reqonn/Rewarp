@@ -14,6 +14,7 @@ use egui::ColorImage;
 use super::audio_decode::AudioTrackInfo;
 use super::frame_pool::FrameBufferPool;
 use super::room::{call_off, Guest};
+use super::worker::Smoothing;
 
 const FALLBACK_SECS: f32 = 30.0;
 const START_RATE: f32 = 1.0;
@@ -37,6 +38,8 @@ pub(super) enum PlayerCmd {
     SetPlaying(bool),
     Seek(f32),
     SetTargetDims(u32, u32),
+    /// From 0 to 1.
+    SetSmoothness(f32),
     /// Track number and volume.
     SetTrackVolumes(Vec<(usize, f32)>),
     /// Numbers of the tracks to leave out.
@@ -59,6 +62,7 @@ pub(super) struct PlayerShared {
     pub(super) open_failed: bool,
     /// The format Windows has no decoder for.
     pub(super) no_decoder: Option<&'static str>,
+    pub(super) smoothing: Smoothing,
     pub(super) preload_progress: f32,
     pub(super) audio_tracks: Vec<AudioTrackInfo>,
     pub(super) audio_tracks_gen: u64,
@@ -122,6 +126,8 @@ pub struct VideoDecoder {
     link: Link,
     cmds: Sender<PlayerCmd>,
     playing: AtomicBool,
+    /// How smooth it was told to look, as `f32` bits.
+    smoothness: AtomicU32,
     /// Its sound is there, or on its way.
     has_sound: AtomicBool,
     thread: Option<JoinHandle<()>>,
@@ -165,7 +171,7 @@ impl VideoDecoder {
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(Self { link, cmds, playing: AtomicBool::new(true), has_sound: AtomicBool::new(sound), thread: Some(thread) })
+        Ok(Self { link, cmds, playing: AtomicBool::new(true), smoothness: AtomicU32::new(0), has_sound: AtomicBool::new(sound), thread: Some(thread) })
     }
 
     /// Ends it without waiting. What is queued of its sound falls silent.
@@ -240,6 +246,19 @@ impl VideoDecoder {
 
     pub fn set_target_dims(&self, w: u32, h: u32) {
         self.send(PlayerCmd::SetTargetDims(w, h));
+    }
+
+    /// How much smoother than it was recorded the clip looks, from 0 to 1; see
+    /// `motion_blur`. Only its pictures here: the file stays as it is.
+    pub fn set_smoothness(&self, amount: f32) {
+        let amount = if amount.is_nan() { 0.0 } else { amount.clamp(0.0, 1.0) };
+        if self.smoothness.swap(amount.to_bits(), Ordering::Relaxed) != amount.to_bits() {
+            self.send(PlayerCmd::SetSmoothness(amount));
+        }
+    }
+
+    pub fn smoothing(&self) -> Smoothing {
+        self.link.with(|s| s.smoothing).unwrap_or_default()
     }
 
     /// Changes whenever `audio_tracks` does.

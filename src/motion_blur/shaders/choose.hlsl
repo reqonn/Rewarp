@@ -1,4 +1,4 @@
-// The step that fits the whole picture best.
+// The step that fits the whole picture best, as a bend that is the same everywhere.
 
 Texture2D<float4> Steps : register(t0);
 RWTexture2D<float4> Best : register(u0);
@@ -19,5 +19,5 @@ void main(uint thread : SV_GroupIndex) {
     GroupMemoryBarrierWithGroupSync();
     if (thread != 0) return;
     [loop] for (int k = 1; k < 64; k++) if (best[k].z < own.z) own = best[k];
-    Best[uint2(0, 0)] = float4(own, 0.0);
+    [unroll] for (int i = 0; i < 6; i++) Best[uint2(i, 0)] = i == 0 ? float4(own, 0.0) : 0.0;
 }

@@ -35,23 +35,28 @@ fn sharp(n: i32, begin: i32) -> Vec<f32> {
     all(|x, y| scene(x, y, (begin + n * STEP.0, n * STEP.1)))
 }
 
+/// Moments of an exposure, from -0.5 to 0.5, and how much light comes in then. All
+/// of it together is 1.
+fn moments(parts: i32) -> impl Iterator<Item = (f32, f32)> {
+    (0..parts).map(move |i| (i as f32 + 0.5) / parts as f32 - 0.5).map(move |t| (t, (1.0 + (t * std::f32::consts::TAU).cos()) / parts as f32))
+}
+
 /// The same as a camera sees it whose shutter is open for `open` pictures.
 fn truth(n: i32, begin: i32, open: f32) -> Vec<f32> {
-    const PARTS: i32 = 56;
     let light = |v: f32| v * v;
     all(|x, y| {
-        let sum: f32 = (0..PARTS)
-            .map(|i| {
-                let t = ((i as f32 + 0.5) / PARTS as f32 - 0.5) * open + n as f32;
+        let sum: f32 = moments(56)
+            .map(|(t, much)| {
+                let t = t * open + n as f32;
                 let (dx, dy) = (t * STEP.0 as f32, t * STEP.1 as f32);
                 // Between four places of the wall.
                 let (fx, fy) = (dx - dx.floor(), dy - dy.floor());
                 let at = |ox: i32, oy: i32| scene(x, y, (begin + dx.floor() as i32 + ox, dy.floor() as i32 + oy));
                 let row = |oy: i32| at(0, oy) * (1.0 - fx) + at(1, oy) * fx;
-                light(row(0) * (1.0 - fy) + row(1) * fy)
+                light(row(0) * (1.0 - fy) + row(1) * fy) * much
             })
             .sum();
-        (sum / PARTS as f32).sqrt()
+        sum.sqrt()
     })
 }
 
@@ -100,7 +105,7 @@ fn off(a: &[f32], b: &[f32]) -> f32 {
 fn what_moves_leaves_a_trace_and_the_rest_stays() {
     let mut lab = Lab::new();
     (0..3).for_each(|n| lab.take(f64::from(n), &sharp(n, 0)));
-    for open in [0.5, 1.0] {
+    for open in [1.0, 2.0] {
         let (made, before, right) = (lab.picture(1.0, open), sharp(1, 0), truth(1, 0, open as f32));
         let (now, then) = (off(&made, &right), off(&before, &right));
         assert!(now < then * 0.25, "open {open}: {now} off, {then} without");
@@ -144,7 +149,7 @@ fn what_passes_has_clean_edges() {
     (0..3).for_each(|n| lab.take(f64::from(n), &all(|x, y| scene(x, y, n as f32))));
     for (open, most) in [(0.5, 250), (1.0, 550)] {
         let made = lab.picture(1.0, f64::from(open));
-        let right = all(|x, y| ((0..45).map(|i| scene(x, y, 1.0 + ((i as f32 + 0.5) / 45.0 - 0.5) * open).powi(2)).sum::<f32>() / 45.0).sqrt());
+        let right = all(|x, y| moments(45).map(|(t, much)| scene(x, y, 1.0 + t * open).powi(2) * much).sum::<f32>().sqrt());
         let wrong = made.iter().zip(&right).filter(|(a, b)| (*a - *b).abs() > 0.1).count();
         assert!(wrong < most, "open {open}: {wrong} wrong");
     }
@@ -154,7 +159,8 @@ fn what_passes_has_clean_edges() {
 fn several_pictures_make_one_when_it_goes_fast() {
     let mut lab = Lab::new();
     for n in 0..7 {
-        assert_eq!(lab.blur.needs_more(3.0, 3.0), n < 6, "{n}");
+        let needs = |spare| lab.blur.needs_more(3.0, Exposure::of(3.0), spare);
+        assert_eq!((needs(0), needs(1)), (n < 6, true), "{n}");
         lab.take(f64::from(n), &sharp(n, 0));
     }
     let (made, right) = (lab.picture(3.0, 3.0), truth(3, 0, 3.0));
@@ -169,7 +175,7 @@ fn nothing_is_mixed_across_a_cut() {
     let pictures = [sharp(0, 0), sharp(1, 0), sharp(2, 5_000), sharp(3, 5_000), sharp(4, 9_000), sharp(5, 20_000)];
     pictures.iter().zip(0..).for_each(|(p, n)| lab.take(f64::from(n), p));
     for (n, begin) in [(1, 0), (2, 5_000), (3, 5_000)] {
-        let (made, right) = (lab.picture(f64::from(n), 0.5), truth(n, begin, 0.5));
+        let (made, right) = (lab.picture(f64::from(n), 1.0), truth(n, begin, 1.0));
         let (now, then) = (off(&made, &right), off(&pictures[n as usize], &right));
         assert!(now < then * 0.5, "picture {n}: {now} off, {then} without");
     }
@@ -224,55 +230,4 @@ fn a_picture_looks_the_same_wherever_it_was_come_from() {
     assert!(lab.blur.newest().is_none() && lab.blur.picture(&lab.context, 5.0, Exposure::of(0.5)).is_err());
     (4..7).for_each(|n| lab.take(f64::from(n), &sharp(n, 0)));
     assert!(lab.picture(5.0, 0.5) == played[5]);
-}
-
-#[test]
-fn a_short_exposure_takes_one_picture() {
-    let times = [0.0, 1.0, 2.0, 3.0];
-    let pieces = |times: &[f64], middle, open| super::pieces(times, middle, Exposure::of(open));
-    let one = pieces(&times, 1.0, 0.5);
-    assert_eq!(one, [Piece { shot: 1, from: -0.25, to: 0.25, share: 1.0, pace: 1.0 }]);
-    // At the ends there is only one side to go by.
-    assert_eq!(pieces(&times, 0.0, 0.5), [Piece { shot: 0, from: -0.25, to: 0.25, share: 1.0, pace: 1.0 }]);
-    assert_eq!(pieces(&times, 3.0, 1.0), [Piece { shot: 3, from: -0.5, to: 0.5, share: 1.0, pace: 1.0 }]);
-    assert!(pieces(&[1.0], 1.0, 0.5).is_empty());
-}
-
-#[test]
-fn a_long_exposure_takes_all_that_fall_into_it() {
-    let times: Vec<f64> = (0..9).map(f64::from).collect();
-    let pieces = |times: &[f64], middle, open| super::pieces(times, middle, Exposure::of(open));
-    let many = pieces(&times, 4.0, 3.0);
-    assert_eq!(many.iter().map(|p| p.shot).collect::<Vec<_>>(), [3, 4, 5]);
-    assert!(many.iter().all(|p| (p.from, p.to) == (-0.5, 0.5) && (p.share - 1.0 / 3.0).abs() < 1e-6));
-    let some = pieces(&times, 4.0, 2.0);
-    assert_eq!(some.len(), 3);
-    assert_eq!((some[0].from, some[0].to, some[0].share), (0.0, 0.5, 0.25));
-    assert_eq!((some[2].from, some[2].to, some[2].share), (-0.5, 0.0, 0.25));
-}
-
-#[test]
-fn what_was_cut_away_gives_no_light() {
-    let times: Vec<f64> = (0..9).map(f64::from).collect();
-    let shots = |middle: f64, from: f64, to: f64| {
-        let all = pieces(&times, middle, Exposure { open: 3.0, from, to });
-        assert!((all.iter().map(|p| p.share).sum::<f32>() - 1.0).abs() < 1e-5);
-        all.iter().map(|p| p.shot).collect::<Vec<_>>()
-    };
-    assert_eq!(shots(4.0, 0.0, 9.0), [3, 4, 5]);
-    // The part begins a little after a picture did, and then right with it.
-    assert_eq!((shots(4.0, 4.3, 9.0), shots(4.0, 4.0, 9.0), shots(4.0, 3.9, 9.0)), (vec![4, 5], vec![4, 5], vec![3, 4, 5]));
-    assert_eq!((shots(4.0, 0.0, 5.0), shots(4.0, 0.0, 5.1)), (vec![3, 4], vec![3, 4, 5]));
-    // It is asked for itself: then it has to be there.
-    assert_eq!(shots(4.0, 5.0, 9.0), [4, 5]);
-    assert_eq!(shots(4.0, 0.0, 4.0), [3, 4]);
-}
-
-#[test]
-fn a_gap_does_not_stretch_the_blur() {
-    // Half a second is missing after the second picture.
-    let uneven = pieces(&[0.0, 0.1, 0.6], 0.1, Exposure::of(0.05));
-    assert_eq!(uneven.len(), 1);
-    assert!((uneven[0].from + 0.25).abs() < 1e-6 && (uneven[0].to - 0.05).abs() < 1e-6);
-    assert!((uneven[0].pace - 5.0).abs() < 1e-6);
 }

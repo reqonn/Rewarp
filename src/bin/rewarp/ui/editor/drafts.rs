@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-use rewarp::editor::{Media, Project};
+use rewarp::editor::Project;
 use rewarp::library::ClipRecord;
 
 fn dir() -> PathBuf {
@@ -228,12 +228,12 @@ fn is_newest(written: &mut Option<HashMap<PathBuf, u64>>, to: &PathBuf, no: u64)
     newer
 }
 
-/// Writes the edit, or removes it when nothing was changed.
-pub(super) fn save(id: &str, clip: &ClipRecord, name: &str, p: &Project, media: &Media) -> Option<std::thread::JoinHandle<()>> {
+/// Writes the edit, or removes it when it still is as it was `begun`.
+pub(super) fn save(id: &str, clip: &ClipRecord, name: &str, p: &Project, begun: Option<Project>) -> Option<std::thread::JoinHandle<()>> {
     if scripted() {
         return None;
     }
-    let (to, p, fresh) = (file(id), p.clone(), Project::new(media.clone()));
+    let (to, p) = (file(id), p.clone());
     let (clip, name) = (clip.clone(), name.to_owned());
     static NO: AtomicU64 = AtomicU64::new(1);
     let no = NO.fetch_add(1, Ordering::Relaxed);
@@ -242,7 +242,7 @@ pub(super) fn save(id: &str, clip: &ClipRecord, name: &str, p: &Project, media: 
         if !is_newest(&mut written, &to, no) {
             return;
         }
-        if p.same_edit(&fresh) {
+        if begun.is_some_and(|begun| p.same_edit(&begun)) {
             let _ = std::fs::remove_file(&to);
             return;
         }
@@ -298,7 +298,7 @@ mod tests {
         let (here, gone) = (all.join("edits"), all.join("edits").join("deleted"));
         std::fs::create_dir_all(&gone).unwrap();
         let shot = here.join("17").join("drawing-1.png").to_string_lossy().into_owned();
-        let draft = Draft { stamp: (0, 0), edit: Project::new(Media::picture(shot, "Drawing".into(), 320, 180)), name: String::new(), clip: None };
+        let draft = Draft { stamp: (0, 0), edit: Project::new(rewarp::editor::Media::picture(shot, "Drawing".into(), 320, 180)), name: String::new(), clip: None };
         std::fs::write(gone.join("18.json"), serde_json::to_vec(&draft).unwrap()).unwrap();
         // The settings lie there as well.
         std::fs::write(here.join("editor.json"), "{}").unwrap();

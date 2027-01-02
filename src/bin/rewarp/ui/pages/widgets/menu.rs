@@ -279,6 +279,26 @@ pub(crate) fn menu_divider(ui: &mut Ui) {
     );
 }
 
+/// Room beside the words of [`menu_note`], and above and below them.
+const NOTE: Vec2 = Vec2::new(space::MD - 2.0, space::SM);
+
+fn note_words(ui: &Ui, words: &str, width: f32) -> std::sync::Arc<egui::Galley> {
+    ui.painter().layout(tr_ui(words).to_owned(), text::caption(), color::TEXT_DIM, width - NOTE.x * 2.0)
+}
+
+/// How high [`menu_note`] is in a menu that is `width` wide.
+pub(crate) fn menu_note_height(ui: &Ui, words: &str, width: f32) -> f32 {
+    note_words(ui, words, width - (space::XS + 1.0) * 2.0).size().y + NOTE.y * 2.0
+}
+
+/// Something to know about what can be picked above it.
+pub(crate) fn menu_note(ui: &mut Ui, words: &str) {
+    let width = ui.available_width();
+    let words = note_words(ui, words, width);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, words.size().y + NOTE.y * 2.0), Sense::hover());
+    ui.painter().galley(rect.min + NOTE, words, color::TEXT_DIM);
+}
+
 /// Small caption heading inside a menu ("3 clips selected").
 pub(crate) fn menu_heading(ui: &mut Ui, label: &str) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::hover());

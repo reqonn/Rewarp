@@ -51,13 +51,27 @@ mod viewer_bench {
     use super::*;
     /// Measures the clip viewer's decoder on a real clip:
     /// `REWARP_TEST_CLIP=<mp4> cargo test --release --lib viewer_playback_bench -- --ignored --nocapture`
+    /// With `REWARP_TEST_BLUR=0.5` half as smooth as can be, and in the size
+    /// `REWARP_TEST_SIZE=1920x1080`.
     #[test]
     #[ignore]
     fn viewer_playback_bench() {
-        let Ok(path) = std::env::var("REWARP_TEST_CLIP") else { return };
+        let set = |name: &str| std::env::var(name).ok();
+        let Some(path) = set("REWARP_TEST_CLIP") else { return };
+        let smooth = set("REWARP_TEST_BLUR").and_then(|v| v.parse().ok()).unwrap_or(0.0_f32);
+        let size = set("REWARP_TEST_SIZE").and_then(|v| v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))));
+        let (w, h) = size.unwrap_or((1190, 670));
+        if smooth > 0.0 {
+            let t = Instant::now();
+            while !crate::motion_blur::ready() {
+                thread::sleep(Duration::from_millis(1));
+            }
+            println!("ready for it after {:?}", t.elapsed());
+        }
         let t0 = Instant::now();
         let d = VideoDecoder::open_with_ctx(Path::new(&path), 30.0, None).expect("open");
-        d.set_target_dims(1190, 670);
+        d.set_smoothness(smooth);
+        d.set_target_dims(w, h);
         d.set_audio_gain(0.0);
         let mut seq = 0;
         // Wait for the first frame.
@@ -110,6 +124,7 @@ mod viewer_bench {
             }
             println!("click seek to {target}: {landed:?} (pos {:.2})", d.current_pos_secs());
         }
+        println!("{w}x{h}, smooth {smooth}: {:?}", d.smoothing());
     }
 }
 
@@ -164,13 +179,11 @@ mod export_checks {
                 end_secs: full,
                 cut_ranges: &cuts,
                 muted_audio_tracks: muted,
-                audio_mute_ranges: &[],
-                track_volumes: &[],
-                cancel: None,
+                ..Default::default()
             };
             let _ = std::fs::remove_file(&tmp);
             let meta = crate::remuxer::edit_mp4_lossless(src, &tmp, &spec).expect("cut");
-            let (made, _) = crate::transcoder::compress(
+            let made = crate::transcoder::compress(
                 &tmp,
                 &out,
                 crate::transcoder::CompressOptions {
@@ -178,6 +191,7 @@ mod export_checks {
                     height: 0,
                     fps: 0,
                     codec: crate::transcoder::CompressCodec::Auto,
+                    smooth: crate::config::Smoothness::Off,
                 },
                 None,
                 meta.duration_secs,
@@ -185,7 +199,8 @@ mod export_checks {
                 &AtomicBool::new(false),
                 None,
             )
-            .expect("encode");
+            .expect("encode")
+            .path;
             let got = crate::remuxer::probe_mp4_metadata(&made).expect("probe out").duration_secs;
             let want = crate::remuxer::kept_secs(0.0, full, &cuts);
             println!("full {full:.2} wanted {want:.2} cut file {:.2} export {got:.2}", meta.duration_secs);
@@ -225,7 +240,7 @@ mod sound_checks {
 
 #[cfg(test)]
 mod quality_checks {
-    use crate::config::VideoCodec;
+    use crate::config::{Smoothness, VideoCodec};
     use std::sync::atomic::AtomicU32;
     use std::sync::Arc;
 
@@ -304,7 +319,7 @@ mod quality_checks {
         (sum / f64::from(n), err as f64 / (f64::from(n) * 64.0))
     }
 
-    /// `20`, `20:720`, `20:1080:30`, `20:0:0:hevc`.
+    /// `20`, `20:720`, `20:1080:30`, `20:0:0:hevc`, `20:0:0:auto:cinematic`.
     fn options(s: &str) -> CompressOptions {
         let mut p = s.split(':');
         let mut num = || p.next().and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -315,7 +330,9 @@ mod quality_checks {
             Some("av1") => CompressCodec::Av1,
             _ => CompressCodec::Auto,
         };
-        CompressOptions { max_mb, height, fps, codec }
+        let named = |v: &str| Smoothness::ALL.into_iter().find(|s| s.label().eq_ignore_ascii_case(v));
+        let smooth = p.next().and_then(named).unwrap_or(Smoothness::Off);
+        CompressOptions { max_mb, height, fps, codec, smooth }
     }
 
     /// `preset=7 ultra=1 pass=2 la=32 b=4 aq=8 taq=1 vbv=4 peak=3 hardware software cpu`
@@ -397,7 +414,7 @@ mod quality_checks {
         let made = crate::transcoder::compress_with(src, &out, o, None, secs, &progress, &AtomicBool::new(false), None, force(enc, codec));
         let took = t.elapsed().as_secs_f32();
         let (made, bytes) = match made {
-            Ok(v) => v,
+            Ok(v) => (v.path, v.bytes),
             Err(e) => return println!("| {what} | {enc} | failed: {e} |"),
         };
         let got = crate::remuxer::probe_mp4_metadata(&made).expect("probe out");
@@ -566,7 +583,7 @@ mod paused_jumps {
         let mut took = Vec::new();
         for i in 1..16 {
             let at = times[(i * 7919 + 13) % times.len()] as f32 + 0.003;
-            let right = reader.seek_and_land(at, Duration::from_secs(9), &pool, &go_on, None).unwrap().picture;
+            let right = reader.seek_and_land(at, Duration::from_secs(9), &pool, &go_on, None).unwrap().picture.unwrap();
             let began = Instant::now();
             d.seek(at);
             while !d.seek_landed() {

@@ -3,7 +3,9 @@
 //! for those who want it the picture size and frame rate.
 
 use super::*;
+use crate::state::{Made, Making};
 use crate::ui::pages::widgets::{segmented_in, typed_stepper, Typed};
+use rewarp::config::Smoothness;
 use rewarp::transcoder::{preview_compress, CompressCodec, CompressOptions, CompressPreview, CompressSource};
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{icons, Button};
@@ -27,10 +29,11 @@ fn size_now_mb(clip: &ClipRecord, secs: f32) -> f64 {
     clip.bytes as f64 * f64::from(part) / MB
 }
 
-/// The choices saved from last time, for a limit of `mb`.
-pub(crate) fn saved_options(state: &RewarpUiState, mb: u32) -> CompressOptions {
+/// The choices saved from last time, for a limit of `mb`. The copy is as smooth
+/// as the clip is shown.
+pub(crate) fn saved_options(state: &RewarpUiState, clip: &ClipRecord, mb: u32) -> CompressOptions {
     let c = &state.snapshot.config;
-    CompressOptions { max_mb: mb, height: c.sharing.height, fps: c.sharing.fps, codec: CompressCodec::Auto }
+    CompressOptions { max_mb: mb, height: c.sharing.height, fps: c.sharing.fps, codec: CompressCodec::Auto, smooth: state.smoothness_of(clip) }
 }
 
 /// How the result will look. `silent`: the clip has no sound that needs room too.
@@ -47,10 +50,11 @@ fn plan(clip: &ClipRecord, secs: f32, silent: bool, o: CompressOptions) -> Compr
 }
 
 /// The clip fits as it is. Then only a smaller picture or frame rate that was
-/// chosen is worth doing, or a clip Discord may not play (HEVC and AV1).
+/// chosen is worth doing, a smoother one, or a clip Discord may not play (HEVC
+/// and AV1).
 fn is_pointless(clip: &ClipRecord, now_mb: f64, o: &CompressOptions) -> bool {
     let smaller = (1..clip.width.min(clip.height)).contains(&o.height) || (1..clip.fps).contains(&o.fps);
-    f64::from(o.max_mb) >= now_mb && !smaller && clip.codec == "H.264"
+    f64::from(o.max_mb) >= now_mb && !smaller && o.smooth == Smoothness::Off && clip.codec == "H.264"
 }
 
 /// Whether compressing the clip to this size does something and can work.
@@ -58,20 +62,28 @@ pub(crate) fn is_possible(clip: &ClipRecord, secs: f32, silent: bool, o: &Compre
     !is_pointless(clip, size_now_mb(clip, secs), o) && plan(clip, secs, silent, *o).fits
 }
 
+fn under_way(state: &RewarpUiState) -> Option<&Making> {
+    state.waiting.making.as_ref().filter(|making| making.what == Made::Smaller)
+}
+
 /// Label of the button: "Compress", or how far it is.
 pub(super) fn label(state: &RewarpUiState) -> String {
-    match &state.waiting.compress {
-        Some(p) => format!("{} {}%", tr_ui("Compressing"), p.load(std::sync::atomic::Ordering::Acquire).min(100)),
+    match under_way(state) {
+        Some(making) => format!("{} {}%", tr_ui(making.word()), making.percent()),
         None => tr_ui("Compress").to_owned(),
     }
 }
 
 /// The button. While it works a click stops it.
 pub(super) fn button(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, short: bool) {
-    let busy = state.waiting.compress.is_some();
+    let busy = under_way(state).is_some();
     let name = label(state);
     let b = Button::secondary(if short && !busy { "" } else { &name }).icon(if busy { icons::CLOSE } else { icons::COMPRESS });
-    let tip = tr_ui(if busy { "Click to stop" } else { "Make a smaller copy to share" });
+    let tip = tr_ui(match busy {
+        true => "Click to stop",
+        false if f.has_edits => "Make a smaller copy with your changes",
+        false => "Make a smaller copy to share",
+    });
     let resp = ui.add(b);
     let at = resp.rect;
     if resp.on_hover_text(tip).clicked() {
@@ -103,7 +115,7 @@ fn card(ctx: &egui::Context, state: &mut RewarpUiState, f: &ViewerFrame, anchor:
     let useful = SIZES.iter().rev().map(|s| s.0).find(|s| f64::from(*s) < now_mb);
     let picked = Id::new(("compress_picked", clip.id));
     let start = if f64::from(saved) < now_mb { saved } else { useful.unwrap_or(saved) };
-    let before = saved_options(state, ctx.data(|d| d.get_temp::<u32>(picked)).unwrap_or(start));
+    let before = saved_options(state, clip, ctx.data(|d| d.get_temp::<u32>(picked)).unwrap_or(start));
     let mut o = before;
     let mut go = false;
     let area = egui::Area::new(Id::new("compress_card"))
@@ -301,7 +313,7 @@ mod tests {
     #[test]
     fn small_clips_can_be_made_playable() {
         let clip = ClipRecord { codec: "HEVC".into(), ..crate::ui::viewer::tests::clip(1) };
-        let to = |max_mb, height, fps| CompressOptions { max_mb, height, fps, codec: CompressCodec::Auto };
+        let to = |max_mb, height, fps| CompressOptions { max_mb, height, fps, codec: CompressCodec::Auto, smooth: Smoothness::Off };
         assert!(!is_pointless(&clip, 8.0, &to(20, 0, 0)));
         let clip = ClipRecord { codec: "H.264".into(), ..clip };
         let (height, fps) = (clip.width.min(clip.height), clip.fps);
@@ -310,12 +322,13 @@ mod tests {
         assert!(!is_pointless(&clip, 30.0, &to(20, 0, 0)));
         assert!(!is_pointless(&clip, 8.0, &to(20, height / 2, 0)));
         assert!(!is_pointless(&clip, 8.0, &to(20, 0, fps / 2)));
+        assert!(!is_pointless(&clip, 8.0, &CompressOptions { smooth: Smoothness::Subtle, ..to(20, 0, 0) }));
     }
 
     #[test]
     fn only_sizes_that_can_work_are_offered() {
         let clip = ClipRecord { codec: "H.264".into(), secs: 1800.0, bytes: 4_000 << 20, ..crate::ui::viewer::tests::clip(1) };
-        let to = |max_mb| CompressOptions { max_mb, height: 0, fps: 0, codec: CompressCodec::Auto };
+        let to = |max_mb| CompressOptions { max_mb, height: 0, fps: 0, codec: CompressCodec::Auto, smooth: Smoothness::Off };
         assert!(!is_possible(&clip, 1800.0, false, &to(20)), "half an hour in 20 MB");
         assert!(is_possible(&clip, 1800.0, true, &to(20)), "its sound alone would have filled them");
         assert!(is_possible(&clip, 1800.0, false, &to(100)));

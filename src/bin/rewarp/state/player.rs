@@ -1,6 +1,9 @@
 //! The player of the open clip, as far as the window is concerned: the decoder
 //! and the picture it gave last.
 
+use rewarp::config::Smoothness;
+use rewarp::player::Smoothing;
+
 use super::*;
 
 pub struct Player {
@@ -52,6 +55,11 @@ impl Player {
         self.texture.as_ref().map(|t| t.size())
     }
 
+    /// What became of the smoothness, for the clip that is open.
+    pub fn smoothing(&self) -> Smoothing {
+        self.decoder.as_ref().map_or(Smoothing::Works, |decoder| decoder.smoothing())
+    }
+
     /// The picture is as large as it was asked for.
     pub fn is_sharp(&self) -> bool {
         let asked = [self.target.0 as usize, self.target.1 as usize];
@@ -71,12 +79,13 @@ impl Player {
     }
 
     /// Opens a clip in place of the one before.
-    pub fn open(&mut self, clip: &ClipRecord, play: bool, ctx: &egui::Context) {
+    pub fn open(&mut self, clip: &ClipRecord, play: bool, smoothness: Smoothness, ctx: &egui::Context) {
         self.close();
         let file = Path::new(&clip.file);
         self.playing = play;
         self.decoder = VideoDecoder::open_with_ctx(file, clip.secs, Some(ctx.clone())).ok();
         if let Some(decoder) = &self.decoder {
+            decoder.set_smoothness(smoothness.amount());
             decoder.set_audio_gain(self.gain());
             decoder.set_playing(play);
         }

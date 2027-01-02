@@ -6,21 +6,26 @@
 Texture2D<float4> Picture : register(t0);
 Texture2D<float4> Ways : register(t1);
 Texture2D<float4> Places : register(t2);
-Texture2D<float4> Around : register(t3);
-Texture2D<float4> Even : register(t4);
-#if defined(FIRST) || defined(ALONE)
+Texture2D<float4> AroundFirst : register(t3);
+Texture2D<float4> AroundSecond : register(t4);
+Texture2D<float4> Camera : register(t5);
+// From `even.hlsl`.
+Texture2D<float4> Even : register(t6);
+#ifdef FIRST
 RWTexture2D<unorm float4> Exposed : register(u0);
 #else
+// This picture as it is, and the ones after and before it.
+Texture2D<float4> Now : register(t7);
+Texture2D<float4> Later : register(t8);
+Texture2D<float4> Earlier : register(t9);
 RWTexture2D<float4> Exposed : register(u0);
+// For `soften.hlsl`.
+RWTexture2D<snorm float4> Trace : register(u1);
 #endif
 
-// Pixels from one step to the next, as long as there are not too many, and from
-// one sample to the next within a step.
+// Pixels from one step to the next where everything goes the same way, as long as
+// there are not too many, and from one sample to the next within any step.
 static const float STEP = 5.0, SAMPLE = 1.0;
-// The same where not everything goes the same way: the edges of things would show
-// every single step.
-static const float CLOSER = 2.5;
-static const int MORE = 16;
 
 struct Spot {
     float4 way;
@@ -41,9 +46,19 @@ Spot spot(int2 p, int2 level) {
     return s;
 }
 
-// Where something is at a time.
-float2 gone(float4 way, float t) {
-    return t >= 0.0 ? way.xy * t : way.zw * -t;
+// How far the shutter is open at a time. It opens and closes slowly, so traces
+// have soft ends. The first run is only a moment of it.
+float opened(float t) {
+#ifdef FIRST
+    return 1.0;
+#else
+    float at = At + t * (t < 0.0 ? RateBefore : RateAfter);
+    return 0.5 + 0.5 * cos(3.14159265 * clamp(at, -1.0, 1.0));
+#endif
+}
+
+float inside(float2 q, float2 size) {
+    return all(q >= 0.0) && all(q <= size - 1.0) ? 1.0 : 0.0;
 }
 
 // Between the pixels, but not next to something else on a longer way: there its
@@ -54,68 +69,128 @@ float3 light_at(float2 p, float2 size, bool exact) {
     return c * c;
 }
 
+// The light of a pixel at a time and how much of it is known, with what passes it
+// then. `here`: how much what is here now is there at that time as well.
+float4 passed(float4 light, Other other, int2 p, float t, float here, int2 size, int2 level, bool longer) {
+    float2 q = float2(p) - gone(other.way, t);
+    Spot over = spot(clamp(int2(q + 0.5), int2(0, 0), size - 1), level);
+    float passes = together(over.way, other.way, t, 0.5);
+    // What turns goes a little differently in every place: what is it that gets
+    // here from there?
+    [branch] if (passes > 0.0) {
+        float4 way = over.way;
+        q = float2(p) - gone(way, t);
+        over = spot(clamp(int2(q + 0.5), int2(0, 0), size - 1), level);
+        passes *= together(over.way, way, t, 0.15) * inside(q, size);
+    }
+    light.rgb = lerp(light.rgb, light_at(q, size, longer && over.edge), passes * lerp(1.0 - here, 1.0, other.front));
+    light.a = max(light.a, passes);
+    return light;
+}
+
+float2 trace_of(float4 way) {
+    return gone(way, To) - gone(way, From);
+}
+
+#ifndef FIRST
+// Whether a pixel looks the same in the other pictures.
+bool stays(int2 p) {
+    float3 here = Now.Load(int3(p, 0)).rgb;
+    float after = dot(abs(Later.Load(int3(p, 0)).rgb - here), 0.333) * After;
+    float before = dot(abs(Earlier.Load(int3(p, 0)).rgb - here), 0.333) * Before;
+    return max(after, before) < 0.04;
+}
+#endif
+
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     int2 size = Target, p = int2(id.xy);
     if (any(p >= size)) return;
     int2 level = size_of(Ways);
     Spot own = spot(p, level);
-    bool passed = max(own.hidden.x, own.hidden.y) > 0.05;
-    float4 other = passed ? at(Around, p / (Scale * 16), size_of(Around)) : 0.0;
+    float far = length_of(own.way);
+    int count = clamp(int(ceil(far / STEP)), 1, Most);
 
-    float far = length(gone(own.way, From)) + length(gone(own.way, To));
-    if (passed) far = max(far, length(gone(other, From)) + length(gone(other, To)));
-    bool even = Even.Load(int3(p / GROUP, 0)).x > 0.5;
-    int count = clamp(int(ceil(far / (even ? STEP : CLOSER))), 1, even ? Most : MORE);
+    float4 about = Even.Load(int3(p / GROUP, 0));
+    bool even = about.x > 0.5;
+    int2 get_here = int2(about.zw * 255.0 + 0.5);
+    Others others = (Others)0;
+    Other one = (Other)0, two = (Other)0;
+    [branch] if (!even) {
+        others = passes_by(AroundFirst, AroundSecond, Camera, p, own.way, max(own.hidden.x, own.hidden.y));
+        one = others.all[0];
+        two = others.all[1];
+        one.there = one.there && (get_here.x & one.from);
+        two.there = two.there && (get_here.x & two.from);
+        if (one.there) far = max(far, length_of(one.way));
+        if (two.there) far = max(far, length_of(two.way));
+        // In front of everything and standing still: nothing else gets there.
+        if (all(own.way == 0.0) && (!one.there || one.front == 0.0) && (!two.there || two.front == 0.0)) far = 0.0;
+        count = close_steps(far);
+    }
     float from = From, to = To;
 #ifdef FIRST
     to = (To - From) * 0.5 / count;
     from = -to;
     count = clamp(int(ceil(far / (count * SAMPLE))), 1, Most);
+    even = about.y > 0.5;
+    one.there = one.there && (get_here.y & one.from);
+    two.there = two.there && (get_here.y & two.from);
 #endif
     bool longer = far / (To - From) * Wide * 2.0 > 6.0;
 
     float3 sum = 0.0;
-    float total = 0.0;
+    // How much light there is, and how much there would be if all was known.
+    float total = 0.0, whole = 0.0;
     int i;
     // Everything that passes goes the same way: only the light is needed.
     [branch] if (even) {
         [loop] for (i = 0; i < count; i++) {
-            float2 q = float2(p) - gone(own.way, lerp(from, to, (i + 0.5) / count));
-            float weight = all(q >= 0.0) && all(q <= float2(size - 1)) ? 1.0 : 0.0;
-            sum += light_at(q, size, false) * weight;
-            total += weight;
+            float t = lerp(from, to, (i + 0.5) / count), open = opened(t);
+            float2 q = float2(p) - gone(own.way, t);
+            float there = inside(q, size) * open;
+            sum += light_at(q, size, false) * there;
+            total += there;
+            whole += open;
         }
         count = 0;
     }
     [loop] for (i = 0; i < count; i++) {
-        float t = lerp(from, to, (i + 0.5) / count);
+        float t = lerp(from, to, (i + 0.5) / count), open = opened(t);
         float2 q = float2(p) - gone(own.way, t);
-        float weight = all(q >= 0.0) && all(q <= float2(size - 1)) ? 1.0 : 0.0;
         Spot there = spot(clamp(int2(q + 0.5), int2(0, 0), size - 1), level);
-        // Not the same thing: what comes out from behind it is fine, what is in
-        // front of it is not.
-        weight *= max(together(there.way, own.way, t, 0.35), max(there.hidden.x, there.hidden.y));
-        float3 light = light_at(q, size, longer && there.edge);
-
-        // Something else may be over it at that time.
-        float cover = passed ? (t > 0.0 ? own.hidden.x : own.hidden.y) : 0.0;
-        if (cover > 0.05) {
-            float2 q2 = float2(p) - gone(other, t);
-            cover *= all(q2 >= 0.0) && all(q2 <= float2(size - 1)) ? 1.0 : 0.0;
-            Spot over = spot(clamp(int2(q2 + 0.5), int2(0, 0), size - 1), level);
-            cover *= together(over.way, other, t, 0.35);
-            light = lerp(light, light_at(q2, size, longer && over.edge), cover);
-            weight = lerp(weight, 1.0, cover);
-        }
-        sum += light * weight;
-        total += weight;
+        // What is here now is here at that time as well. Where it is not and it was
+        // in front, the scenery next to it shows.
+        float here = together(there.way, own.way, t, SAME);
+        float4 light;
+        float beside = others.own_front * with_camera(there.way, others.camera), known = inside(q, size);
+        light.a = max(here, max(beside, max(there.hidden.x, there.hidden.y))) * known;
+        light.rgb = light_at(q, size, longer && there.edge);
+        // Behind what is here nobody sees what passes.
+        bool shows = here * known < 1.0;
+        [branch] if (one.there && (shows || one.front > 0.0)) light = passed(light, one, p, t, here, size, level, longer);
+        [branch] if (two.there && (shows || two.front > 0.0)) light = passed(light, two, p, t, here, size, level, longer);
+        sum += light.rgb * light.a * open;
+        total += light.a * open;
+        whole += open;
     }
     // Nothing found: as it was.
     float3 before = light_at(float2(p), size, true);
     float3 light = (sum + before * 0.01) / (total + 0.01);
-#if defined(FIRST) || defined(ALONE)
-    light = sqrt(light);
+#ifdef FIRST
+    Exposed[id.xy] = float4(sqrt(light), 1.0);
+#else
+    // What nobody knows here, such as what comes from beyond the edge, the other
+    // pictures tell, if they know it.
+    Exposed[id.xy] = float4(light, max(total / max(whole, 0.001), 0.01));
+    // What passes in front of it counts as well. But what stands still and is seen
+    // in the other pictures too has no trace.
+    float2 trace = trace_of(own.way);
+    [branch] if (one.there && one.front > 0.0 || two.there && two.front > 0.0) {
+        float2 a = one.there && one.front > 0.0 ? trace_of(one.way) : 0.0, b = two.there && two.front > 0.0 ? trace_of(two.way) : 0.0;
+        float2 most = dot(a, a) > dot(b, b) ? a : b;
+        if (dot(most, most) > dot(trace, trace) && !(length(trace) < 1.0 && stays(p))) trace = most;
+    }
+    Trace[id.xy] = float4(clamp(trace / FURTHEST, -1.0, 1.0), 0.0, 0.0);
 #endif
-    Exposed[id.xy] = float4(light, 1.0);
 }

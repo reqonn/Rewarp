@@ -26,5 +26,5 @@ void main(uint3 id : SV_DispatchThreadID) {
         float cost = differs(patch, corner + int2(one), size) + 0.0012 * alone;
         if (cost < best.z) best = float3(one, cost);
     }
-    Agreed[id.xy] = float4(best, 0.0);
+    Agreed[id.xy] = float4(best, Found.Load(int3(id.xy, 0)).w);
 }

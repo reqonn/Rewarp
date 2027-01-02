@@ -2,9 +2,10 @@
 
 use std::sync::Arc;
 
+use rewarp::config::Smoothness;
 use rewarp::ipc::TrimEdit;
 use rewarp::library::{ClipRecord, Mark};
-use rewarp::player::AudioTrackInfo;
+use rewarp::player::{AudioTrackInfo, Smoothing};
 
 use super::{RewarpUiState, Trim};
 
@@ -25,8 +26,22 @@ impl RewarpUiState {
         now_secs: f64,
     ) {
         self.reset_viewer_for(clip, now_secs);
-        self.player
-            .open(clip, self.snapshot.config.app.autoplay, ctx);
+        let smoothness = self.smoothness_of(clip);
+        self.player.open(clip, self.snapshot.config.app.autoplay, smoothness, ctx);
+    }
+
+    /// How much smoother a clip is shown and copied: as in the settings, unless
+    /// another look was chosen for it in the viewer. One that was made smooth already
+    /// stays as it is.
+    pub fn smoothness_of(&self, clip: &ClipRecord) -> Smoothness {
+        let chosen = self.viewer.smoothness.filter(|_| self.viewer.clip == Some(clip.id));
+        if clip.smooth { Smoothness::Off } else { chosen.unwrap_or(self.snapshot.config.app.smoothness) }
+    }
+
+    /// Whether the open clip was made smoother by hand, which can be saved.
+    pub fn was_made_smoother(&self, clip: &ClipRecord) -> bool {
+        let chosen = self.viewer.smoothness.is_some() && self.smoothness_of(clip) != Smoothness::Off;
+        chosen && self.player.smoothing() != Smoothing::Missing
     }
 
     pub(super) fn reset_viewer_for(&mut self, clip: &ClipRecord, now_secs: f64) {
@@ -43,6 +58,7 @@ impl RewarpUiState {
 
         self.viewer.trim = Trim { to: clip.secs.max(0.5), ..Default::default() };
         self.viewer.muted_tracks.clear();
+        self.viewer.smoothness = None;
         self.audio_tracks = None;
         self.viewer.scrub.clear();
 
@@ -72,10 +88,11 @@ impl RewarpUiState {
         self.viewer.backdrop_asked_at = None;
     }
 
-    /// Goes back to a trim, and to the sounds that were switched off with it.
+    /// Goes back to a trim, and to the sounds and the look that were chosen with it.
     pub(super) fn show_edit(&mut self, edit: TrimEdit) {
         (self.viewer.trim.from, self.viewer.trim.to) = (edit.start_secs, edit.end_secs);
         self.viewer.muted_tracks = edit.muted_audio_tracks;
+        self.viewer.smoothness = edit.smoothness;
         if let Some(decoder) = &self.player.decoder {
             decoder.set_muted_tracks(self.viewer.muted_tracks.clone());
             decoder.set_track_volumes(self.active_stem_gains_vec(usize::MAX));

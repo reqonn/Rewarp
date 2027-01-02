@@ -10,10 +10,10 @@ use std::sync::Arc;
 use image::RgbaImage;
 
 use super::canvas::{cut, cut_memory, Canvas, Drawn};
-use super::film::{can_blur, Film, Moment, Wanted};
 use super::mix::Mixer;
 use super::model::{Look, Media, Part, Placed, Project};
 use crate::config::VideoCodec;
+use crate::transcoder::film::{can_blur, Film, Moment, Wanted};
 use crate::transcoder::source::{self, Info, Picker, Pixels};
 use crate::video_out::{attempts, cpu, Backend, Gpu, MediaFoundation, Rate, Settings, VideoOut};
 

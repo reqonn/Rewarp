@@ -66,7 +66,7 @@ pub fn decode_poster(path: &Path, max_w: u32, at_secs: f32) -> Option<ColorImage
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let mut r = VideoReader::open(path).ok()?;
     r.set_target_dims(max_w, max_w);
-    r.seek_and_land(at_secs, Duration::from_millis(450), &FrameBufferPool::new(), &AtomicBool::new(false), None).map(|landed| landed.picture)
+    r.seek_and_land(at_secs, Duration::from_millis(450), &FrameBufferPool::new(), &AtomicBool::new(false), None).and_then(|landed| landed.picture)
 }
 
 /// Makes the graphics device for video in the background: 0.3-0.4 s that

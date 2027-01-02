@@ -3,12 +3,12 @@
 use crate::ui::pages::settings::{OpenApps, TypedGame};
 use rewarp::config::Hotkey;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
 use egui::TextureHandle;
-use rewarp::config::AppConfig;
+use rewarp::config::{AppConfig, Smoothness};
 use rewarp::ipc::TrimEdit;
 use rewarp::library::ExternalClipSource;
 
@@ -102,6 +102,8 @@ pub struct Unfinished {
     pub compress: bool,
     /// An edited clip is made for the clipboard.
     pub copy: bool,
+    /// A clip is saved as smooth as it was shown.
+    pub save: bool,
     pub upload: bool,
 }
 
@@ -112,7 +114,7 @@ impl Unfinished {
 
     /// An upload goes on the next time, the others would be lost.
     pub fn would_be_lost(self) -> bool {
-        self.export || self.compress || self.copy
+        self.export || self.compress || self.copy || self.save
     }
 }
 
@@ -156,6 +158,8 @@ pub struct Viewer {
     pub trim: Trim,
     pub title: TitleField,
     pub muted_tracks: Vec<usize>,
+    /// The look chosen for the open clip. `None`: as in the settings.
+    pub smoothness: Option<Smoothness>,
     pub film: crate::ui::FilmCache,
     pub scrub: crate::ui::ScrubView,
     pub swap: Option<crate::ui::ClipSwap>,
@@ -216,8 +220,40 @@ pub struct Waiting {
     pub export: Option<Receiver<(usize, usize)>>,
     /// An edited copy, and the trim that is in it.
     pub copy: Option<(Receiver<Result<(), String>>, Option<TrimEdit>)>,
-    /// Percent of a running compress job.
-    pub compress: Option<Arc<AtomicU32>>,
+    pub making: Option<Making>,
+}
+
+/// A file that is being made of a clip.
+pub struct Making {
+    pub what: Made,
+    /// In percent.
+    pub done: Arc<AtomicU32>,
+}
+
+impl Making {
+    pub fn percent(&self) -> u32 {
+        self.done.load(Ordering::Acquire).min(100)
+    }
+
+    /// What is going on, in English.
+    pub fn word(&self) -> &'static str {
+        match self.what {
+            Made::Smaller => "Compressing",
+            Made::Smoother => "Copying",
+            Made::Clip => "Saving your clip",
+        }
+    }
+}
+
+/// What a clip is made into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Made {
+    /// A smaller copy for the clipboard.
+    Smaller,
+    /// One as smooth as the clip looks in the player.
+    Smoother,
+    /// That as a clip, in place of the old one or beside it.
+    Clip,
 }
 
 /// Pictures that stay on the graphics card.

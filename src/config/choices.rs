@@ -96,6 +96,30 @@ choices! {
 }
 
 choices! {
+    /// How smooth clips look: for how long what moves leaves a trace.
+    Smoothness {
+        Off = "Off",
+        Subtle = "Subtle",
+        Smooth = "Smooth",
+        Cinematic = "Cinematic",
+        Extra = "Extra",
+    }
+}
+
+impl Smoothness {
+    /// What making the pictures goes by: 0 is none, 1 the most there is.
+    pub const fn amount(self) -> f32 {
+        match self {
+            Self::Off => 0.0,
+            Self::Subtle => 0.25,
+            Self::Smooth => 0.5,
+            Self::Cinematic => 0.75,
+            Self::Extra => 1.0,
+        }
+    }
+}
+
+choices! {
     /// Everything a hotkey can be set for.
     Hotkey {
         SaveClip = "Save clip",
