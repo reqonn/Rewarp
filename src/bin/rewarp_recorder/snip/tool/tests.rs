@@ -64,6 +64,21 @@ fn only_new_begins() {
 }
 
 #[test]
+fn one_is_enough() {
+    let mut tool = tool(1.0, false);
+    // Nothing came of it, so it is there for another try.
+    tool.busy = true;
+    tool.finish(false);
+    assert_eq!((tool.busy, tool.asks), (false, None));
+    tool.finish(true);
+    assert_eq!(tool.asks, Some(Asks::Close));
+    // Unless the next one is wanted already.
+    tool.asks = Some(Asks::New);
+    tool.finish(true);
+    assert_eq!(tool.asks, Some(Asks::New));
+}
+
+#[test]
 fn it_can_be_moved() {
     let mut tool = tool(1.0, false);
     let before = tool.bar.place(ROOM);

@@ -203,6 +203,15 @@ impl Tool {
         false
     }
 
+    /// Most want only one, so it goes away after that. When nothing came of it, it stays for
+    /// another try.
+    fn finish(&mut self, made: bool) {
+        self.busy = false;
+        if made {
+            self.asks.get_or_insert(Asks::Close);
+        }
+    }
+
     fn pick(&mut self, button: Button) {
         if let Some(menu) = Menu::of(button) {
             self.open = (self.open != Some(menu)).then_some(menu);
@@ -332,8 +341,8 @@ pub(in super::super) fn open(core: &Core) {
 
 // ---- the window ----
 
-/// Shows the window until the user closes it. `alone`: there is no recorder, so a part of the
-/// screen that is to be recorded is given back.
+/// Shows the window until something was made with it or the user closes it. `alone`: there is no
+/// recorder, so a part of the screen that is to be recorded is given back.
 pub(super) fn run(core: &Core, key: String, alone: bool) -> Result<Option<Film>, String> {
     let mut at = POINT::default();
     // SAFETY: the out parameter outlives the call.
@@ -397,8 +406,8 @@ fn make(core: &Core, hwnd: HWND, alone: bool) -> Option<Film> {
         Ok(Some(Made::Film(part))) => part.run(core).map(|()| Some(Made::Done)),
         made => made,
     };
-    // The keyboard stays where the picture is wanted.
-    come_back(hwnd, matches!(made, Ok(None)));
+    with_tool(|tool| tool.finish(matches!(made, Ok(Some(_)))));
+    come_back(hwnd);
     match made {
         Ok(Some(Made::Shot(card, at))) => card::show(card, By::Point(at)),
         Ok(_) => {}
@@ -428,11 +437,9 @@ fn hide(hwnd: HWND) {
     thread::sleep(Duration::from_millis(40));
 }
 
-fn come_back(hwnd: HWND, with_keys: bool) {
-    let back = with_tool(|tool| {
-        tool.busy = false;
-        (tool.asks != Some(Asks::Close)).then_some(tool.in_front)
-    });
+/// Unless it is done.
+fn come_back(hwnd: HWND) {
+    let back = with_tool(|tool| (tool.asks != Some(Asks::Close)).then_some(tool.in_front));
     let Some(in_front) = back.flatten() else { return };
     // SAFETY: the window belongs to this thread.
     unsafe {
@@ -441,9 +448,7 @@ fn come_back(hwnd: HWND, with_keys: bool) {
             for place in [HWND_TOPMOST, HWND_NOTOPMOST] {
                 let _ = SetWindowPos(hwnd, place, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
             }
-            if with_keys {
-                let _ = SetForegroundWindow(hwnd);
-            }
+            let _ = SetForegroundWindow(hwnd);
         } else {
             show_in_its_place(hwnd);
         }
@@ -587,7 +592,7 @@ fn ask_for_new(hwnd: HWND) {
     card::close();
 }
 
-/// Somebody opened the tool again. While a screenshot is made it comes back by itself.
+/// Somebody opened the tool again, but not in the middle of a screenshot.
 fn come_to_front(hwnd: HWND) {
     let free = with_tool(|tool| {
         // It was only waiting for the card to go.
