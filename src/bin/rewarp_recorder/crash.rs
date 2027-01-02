@@ -87,7 +87,7 @@ unsafe extern "system" fn crashed(what: What) -> i32 {
             _ => "too often right after starting to try again",
         };
         // Last, because it can take a moment.
-        Crash::read(what).log("daemon", then, !ending);
+        Crash::read(what).log("recorder", then, !ending);
     }
     END
 }

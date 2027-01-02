@@ -18,7 +18,7 @@ use rewarp::replay_buffer::{useful_parts, Footage, FootagePart};
 use rewarp::win32::{now_100ns, unix_time};
 
 use super::audio_loop::wait_for_sound;
-use super::core::{hold, Core, RecorderCore, PacketIntake, TICKS_PER_SEC};
+use super::core::{hold, Core, PacketIntake, RecorderCore, TICKS_PER_SEC};
 use super::lifecycle::{go_on_in_background, in_background, wait_for_more};
 use super::notice::{self, Trouble};
 use super::requests::make_room;
@@ -30,7 +30,7 @@ pub(super) use write::{free_space_near, move_in, write_part, ClipJob, Kind, Writ
 pub(super) const KEEP_FOOTAGE_SECS: i64 = 120;
 
 const MAX_POST_CLIP_SECS: u32 = 15;
-const BUSY: &str = "Save already in progress";
+const BUSY: &str = "The last clip is still being saved";
 const TURNED_OFF: &str = "Capture is disabled. Turn on instant replay to save clips";
 const NO_SOURCE: &str = "No game detected. Start a game or choose Desktop";
 const NO_FOOTAGE_YET: &str = "Nothing recorded yet. Try again in a few seconds.";
@@ -75,10 +75,14 @@ impl Wanted {
     }
 }
 
+fn not_saved(why: &str) -> String {
+    format!("Clip not saved: {why}")
+}
+
 /// The save key and the menu of the tray, where nobody sees an answer.
 pub(super) fn save_clip_or_say_why(core: &Core) {
     let Err(why) = save_replay(core) else { return };
-    hold(core).note_event(format!("Clip not saved: {why}"));
+    hold(core).note_event(not_saved(&why));
     // One is on its way then.
     if why != BUSY {
         notice::trouble(core, Trouble::NoClip(why));
@@ -110,18 +114,18 @@ pub(super) fn save_replay(core: &Core) -> Result<String, String> {
     let ends = now_100ns() + i64::from(extra_secs) * TICKS_PER_SEC;
     wanted.so_far = Some((hold(&sink).replay_buffer.footage(), ends));
     play(Chime::Clip);
-    go_on_in_background(core, work, "collect clip", |e| format!("Save failed: {e}"), move |core| {
+    go_on_in_background(core, work, "collect clip", not_saved, move |core| {
         let _claim = claim;
         if extra_secs > 0 {
-            hold(core).note_event(format!("Capturing {extra_secs}s post-clip..."));
+            hold(core).note_event(format!("Recording {extra_secs} s more for this clip"));
             wait_for_more(core, Duration::from_secs(extra_secs.into()));
         }
         save_wanted(core, wanted, None).inspect_err(|why| notice::trouble(core, Trouble::NoClip(why.clone())))
     });
     Ok(if extra_secs > 0 {
-        format!("Saving clip in {extra_secs}s...")
+        format!("The clip is saved in {extra_secs} s")
     } else {
-        "Saving clip...".into()
+        "Saving the clip".into()
     })
 }
 
@@ -155,7 +159,7 @@ fn save_wanted(core: &Core, wanted: Wanted, title: Option<String>) -> Result<(),
         None => collect_footage(&sink, live.replay_secs(), FOOTAGE_WAIT)?,
     };
     let now = unix_time();
-    in_background(core, "save clip", |e| format!("Clip save failed: {e}"), move |core| {
+    in_background(core, "save clip", not_saved, move |core| {
         write_clip(core, &job, &parts, now);
         Ok(())
     });
@@ -221,7 +225,7 @@ fn write_clip(core: &Core, job: &ClipJob, parts: &[FootagePart], now: i64) {
             }
             Err(e) => {
                 play(Chime::Failed);
-                hold(core).note_event(format!("Clip save failed: {e}"));
+                hold(core).note_event(not_saved(&e));
                 tell_trouble(core, "Clip not saved");
             }
         }
@@ -245,7 +249,7 @@ mod tests {
     use super::super::core::DESKTOP;
     use super::super::testing::{format, game, one_at_a_time, TestCore};
     use super::*;
-    use rewarp::config::{ReplayLength, GameProfile};
+    use rewarp::config::{GameProfile, ReplayLength};
     use std::path::Path;
 
     #[test]
@@ -260,7 +264,7 @@ mod tests {
 
         core.hold().set_replay(true);
         SAVING.store(true, Ordering::Release);
-        assert_eq!(save_replay(&core.arc()).unwrap_err(), "Save already in progress");
+        assert_eq!(save_replay(&core.arc()).unwrap_err(), BUSY);
         SAVING.store(false, Ordering::Release);
         assert_eq!(core.hold().clip_flashes, 0);
     }
@@ -271,7 +275,7 @@ mod tests {
         let core = TestCore::new();
         core.hold().track_game(&game(1, "Quake"));
         core.fill_buffer(4);
-        assert_eq!(save_replay(&core.arc()).unwrap(), "Saving clip...");
+        assert_eq!(save_replay(&core.arc()).unwrap(), "Saving the clip");
         core.wait_for_saves();
 
         let snapshot = core.hold().snapshot();
@@ -423,7 +427,7 @@ mod tests {
         core.hold().config.replay.after_secs = 15;
         core.hold().track_game(&game(1, "Quake"));
         core.fill_buffer(4);
-        assert_eq!(save_replay(&core.arc()).unwrap(), "Saving clip...");
+        assert_eq!(save_replay(&core.arc()).unwrap(), "Saving the clip");
         core.wait_for_saves();
     }
 
@@ -525,7 +529,7 @@ mod tests {
         core.fill_buffer(2);
         save_clip_named(&core.arc(), None).unwrap();
         core.wait_for_saves();
-        assert!(core.events()[0].starts_with("Clip save failed: create folder: "));
+        assert!(core.events()[0].starts_with("Clip not saved: create folder: "));
     }
 
     #[test]

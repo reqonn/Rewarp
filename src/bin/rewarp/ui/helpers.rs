@@ -24,7 +24,7 @@ pub fn shown_title(raw: &str, game: &str) -> String {
 
 /// Opens the folder in Explorer, which can take a while. The state shows a
 /// message when it did not work.
-pub fn show_in_explorer(state: &mut RewarpUiState, file_path: &str, _now_secs: f64) {
+pub fn show_in_explorer(state: &mut RewarpUiState, file_path: &str) {
     let path = file_path.to_owned();
     let result = state.explorer_done.clone();
     std::thread::spawn(move || {

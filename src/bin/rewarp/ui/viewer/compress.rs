@@ -7,6 +7,7 @@ use crate::state::{Made, Making};
 use crate::ui::pages::widgets::{segmented_in, typed_stepper, Typed};
 use rewarp::config::Smoothness;
 use rewarp::recode::{preview_compress, CompressCodec, CompressOptions, CompressPreview, CompressSource};
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{icons, Button};
 
@@ -140,7 +141,7 @@ fn card(ctx: &egui::Context, state: &mut RewarpUiState, f: &ViewerFrame, anchor:
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(tr("Compress to")).font(text::title()).color(color::TEXT));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        place::at_right(ui, |ui| {
                             let size = format!("{} {}", tr("Now"), show_mb(now_mb));
                             ui.label(RichText::new(size).font(text::body()).color(color::TEXT_DIM));
                         });
@@ -167,18 +168,14 @@ fn card(ctx: &egui::Context, state: &mut RewarpUiState, f: &ViewerFrame, anchor:
         c.sharing.mb = o.max_mb;
         c.sharing.height = o.height;
         c.sharing.fps = o.fps;
-        state.send_settings(f.now_secs);
+        state.send_settings();
     }
     if go {
         state.viewer.compress_open = false;
         begin(state, f, o);
         return;
     }
-    let outside = ctx.input(|i| {
-        i.pointer.any_click()
-            && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p) && !anchor.contains(p))
-    });
-    if outside {
+    if place::clicked_beside(ctx, &[area.response.rect, anchor]) {
         state.viewer.compress_open = false;
     }
 }
@@ -214,7 +211,7 @@ fn tiles(ui: &mut Ui, now_mb: f64, mb: &mut u32) {
 
 /// A name on the left; returns the place for its control on the right.
 fn option_row(ui: &mut Ui, name: &str, width: f32) -> Rect {
-    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::hover());
+    let r = place::strip(ui, ROW_H);
     ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, tr(name), text::body(), color::TEXT_MUTED);
     Rect::from_min_max(Pos2::new(r.right() - width, r.top()), r.max)
 }
@@ -244,7 +241,7 @@ fn more_options(ui: &mut Ui, clip: &SavedClip, o: &mut CompressOptions) {
     let id = Id::new(MORE);
     let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(changed);
     ui.add_space(space::XS);
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::click());
+    let (r, resp) = place::strip_for(ui, ROW_H, Sense::click());
     let fg = if resp.hovered() { color::TEXT } else { color::TEXT_MUTED };
     ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, tr("More options"), text::body(), fg);
     icons::paint(ui.painter(), Pos2::new(r.right() - 8.0, r.center().y), if open { icons::CHEVRON_UP } else { icons::CHEVRON_DOWN }, 12.0, fg);
@@ -278,7 +275,7 @@ fn more_options(ui: &mut Ui, clip: &SavedClip, o: &mut CompressOptions) {
 /// What you get, as an estimate: "About 1080p 60fps · 19.6 MB" and how good
 /// that looks. Hectic clips may get a smaller picture.
 fn result_line(ui: &mut Ui, p: &CompressPreview, pointless: bool) {
-    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::hover());
+    let r = place::strip(ui, 40.0);
     ui.painter().rect_filled(r, Rounding::same(radius::MD), color::inset());
     let left = Pos2::new(r.left() + space::MD, r.center().y);
     if pointless || !p.fits {

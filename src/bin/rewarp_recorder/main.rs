@@ -27,6 +27,9 @@ mod sheet;
 mod snip;
 mod talk_key;
 #[cfg(test)]
+#[path = "../../test_dir.rs"]
+mod test_dir;
+#[cfg(test)]
 mod testing;
 mod tray;
 mod upkeep;
@@ -48,7 +51,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetMessagePos, WM_APP};
 
 use rewarp::audio::{
     apps_with_sound, list_microphones, list_speakers, play,
-    SoundCapture, Chime,
+    Chime, SoundCapture,
 };
 use rewarp::capture::{CardCapture, PcHardware, Source};
 use rewarp::config::{AppConfig, VideoCodec};
@@ -116,7 +119,7 @@ fn main() {
     }
     let restarted = crash::was_restarted();
     let Some(_only_one) = OnlyOne::claim(scripted, restarted) else {
-        rewarp::log::info("daemon", "another recorder runs already");
+        rewarp::log::info("recorder", "another recorder runs already");
         return;
     };
 
@@ -129,7 +132,7 @@ fn main() {
     // On this thread, because the hook needs a message loop.
     let hook = rewarp::game_finder::watch_front_window(|| GAME_CHANGE.wake());
     if hook.is_none() {
-        rewarp::log::warn("daemon", "no foreground hook; games are found a little later");
+        rewarp::log::warn("recorder", "no foreground hook; games are found a little later");
     }
 
     let threads = Threads::start(&core, &stop);
@@ -140,11 +143,11 @@ fn main() {
         snip::film_now(&core, film);
     }
     if let Err(e) = tray::run(&core) {
-        rewarp::log::error("daemon", &format!("exit: {e}"));
+        rewarp::log::error("recorder", &format!("exit: {e}"));
     }
     drop(hook);
     shut_down(&core, &stop, threads);
-    rewarp::log::info("daemon", "rewarp-recorder exited cleanly");
+    rewarp::log::info("recorder", "rewarp-recorder exited cleanly");
 }
 
 /// The named mutex that keeps a second recorder away. Setup and the window look
@@ -253,7 +256,7 @@ fn shut_down(core: &Core, stop: &AtomicBool, threads: Threads) {
     hold(core).shutting_down = true;
     stop_workers(stop);
     if !join_all(threads.recording, CAPTURE_ENDS_WITHIN) {
-        rewarp::log::warn("daemon", "the capture does not end; going on without it");
+        rewarp::log::warn("recorder", "the capture does not end; going on without it");
     }
     let recording = end_recording(&mut hold(core));
     if let Some(recording) = recording {
@@ -262,6 +265,6 @@ fn shut_down(core: &Core, stop: &AtomicBool, threads: Threads) {
     join_all(threads.others, THREADS_END_WITHIN);
     let background = hold(core).background.clone();
     if !background.wait_idle(SAVES_END_WITHIN) {
-        rewarp::log::warn("daemon", "Finalizer timed out during shutdown");
+        rewarp::log::warn("recorder", "closing before everything is saved");
     }
 }

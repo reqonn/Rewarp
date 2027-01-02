@@ -204,8 +204,12 @@ fn set_for(core: &Core, folder: &str, gb: u32, delete_oldest: bool, agreed: Hash
     plain(&mut hold(core))
 }
 
+fn not_deleted(why: &str) -> String {
+    format!("Old clips could not be deleted: {why}")
+}
+
 fn keep_limit_soon(core: &Core) {
-    in_background(core, "storage limit", |e| format!("Old clips could not be deleted: {e}"), |core| {
+    in_background(core, "storage limit", not_deleted, |core| {
         std::thread::sleep(PAUSE);
         keep_limit(core);
         Ok(())
@@ -232,12 +236,11 @@ fn keep_limit(core: &Core) {
     match delete_oldest(core) {
         Ok(0) => {}
         Ok(deleted) => {
-            let clips = if deleted == 1 { "clip" } else { "clips" };
             let mut c = hold(core);
-            c.note_event(format!("Storage limit reached: {deleted} old {clips} deleted"));
+            c.note_event(format!("{} deleted to stay within the storage limit", clips_in_words(deleted)));
             c.clips_changed = true;
         }
-        Err(e) => hold(core).note_event(format!("Storage quota cleanup failed: {e}")),
+        Err(e) => hold(core).note_event(not_deleted(&e)),
     }
 }
 
@@ -433,7 +436,7 @@ mod tests {
         let new = save(&core, 1);
         make_room(&core.arc(), &[new]);
         assert_eq!(left(&core), [5, 10, 5, 1]);
-        assert_eq!(core.events(), ["Storage limit reached: 1 old clip deleted"]);
+        assert_eq!(core.events(), ["1 clip deleted to stay within the storage limit"]);
         assert_eq!((limit(&core), core.hold().room.own), ((50, true), 0));
     }
 
@@ -564,9 +567,9 @@ mod tests {
             assert_eq!(reply.state.unwrap().config.library.delete_oldest, limit(&core).1);
             reply.message.unwrap()
         };
-        assert_eq!(choose(&small), "Clips folder updated");
+        assert_eq!(choose(&small), "Clips folder changed");
         assert_eq!(limit(&core), (50, true), "they fit");
-        assert_eq!(choose(&large), format!("Clips folder updated. {OVER_NOW}"));
+        assert_eq!(choose(&large), format!("Clips folder changed. {OVER_NOW}"));
         assert_eq!(limit(&core), (50, false));
         core.wait_for_saves();
         assert!(!core.saved_settings().library.delete_oldest);

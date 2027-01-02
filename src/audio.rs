@@ -23,7 +23,7 @@ mod sounds;
 mod stream;
 mod track;
 
-pub use devices::{list_microphones, list_speakers, full_name, is_default_output, DEFAULT_INPUT, DEFAULT_OUTPUT};
+pub use devices::{full_name, is_default_output, list_microphones, list_speakers, DEFAULT_INPUT, DEFAULT_OUTPUT};
 pub use sounds::{play, preview_sound, set_sounds, Chime};
 pub(crate) use stream::f32_48k;
 pub use stream::SoundStream;

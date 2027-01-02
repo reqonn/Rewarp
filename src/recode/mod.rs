@@ -196,6 +196,7 @@ pub(crate) fn compress_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
     use std::time::Duration;
 
     #[test]
@@ -211,7 +212,7 @@ mod tests {
 
     #[test]
     fn a_copy_in_use_is_not_replaced() {
-        let dir = crate::test_dir::TestDir::new("smooth-copies");
+        let dir = TestDir::new("smooth-copies");
         let next = || path_in(&dir, Path::new(r"D:\Clips\Ace.mp4"), Smoothness::Extra);
         let (first, second) = (dir.join("Ace_extra.mp4"), dir.join("Ace_extra_2.mp4"));
         assert_eq!(next(), first);
@@ -223,8 +224,7 @@ mod tests {
 
     #[test]
     fn only_the_newest_videos_stay() {
-        let folder = std::env::temp_dir().join(format!("rewarp-exports-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
+        let folder = TestDir::new("exports");
         let start = SystemTime::now() - Duration::from_secs(1_000);
         for i in 0..11u64 {
             let file = std::fs::File::create(folder.join(format!("{i}.mp4"))).unwrap();
@@ -235,7 +235,6 @@ mod tests {
         let left: Vec<bool> =
             (0..11).map(|i| folder.join(format!("{i}.mp4")).exists()).collect();
         let other_kept = folder.join("notes.txt").exists();
-        std::fs::remove_dir_all(&folder).unwrap();
         assert_eq!(left.iter().filter(|&&there| there).count(), 8);
         assert!(!left[0] && !left[2] && left[3] && left[10] && other_kept);
         keep_newest(&folder, EXPORTS_KEPT);

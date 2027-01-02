@@ -12,9 +12,9 @@ use super::*;
 use std::sync::MutexGuard;
 
 use rewarp::backup;
-use rewarp::ipc::{ClipChange, Request};
-use rewarp::library::{find_clips_of_others, SavedClip, Layout};
 use rewarp::clip_file::VideoFacts;
+use rewarp::ipc::{ClipChange, Request};
+use rewarp::library::{clips_in_words, find_clips_of_others, Layout, SavedClip};
 
 use super::core::{hold, with_library};
 use super::games::PREFERRED_GAME_CHANGED;
@@ -23,9 +23,6 @@ pub(super) use clips::sync_library;
 pub(super) use limit::{make_room, ComingIn, Room};
 
 pub(super) type Answer = Result<Reply, String>;
-
-const STOP_RECORDING_FIRST: &str =
-    "Cannot check the encoder while a recording is on. Stop the recording first.";
 
 /// The shared state. Also works after a thread crashed while holding it; the
 /// `Result` is what the callers expect.
@@ -111,12 +108,6 @@ fn answer(request: Request, core: &Core) -> Answer {
             // The window knows already, and all clips are a lot to say.
             Ok(Reply { ok: true, ..Reply::default() })
         }
-        Request::MeasureEncoder => {
-            if hold(core).recording_wanted() {
-                return Err(STOP_RECORDING_FIRST.into());
-            }
-            settings::measure_encoder(core)
-        }
 
         Request::Clip { id, change: ClipChange::Star } => {
             change_clip(core, id, |c| c.library.toggle_favorite(id).map(drop))?;
@@ -136,7 +127,7 @@ fn answer(request: Request, core: &Core) -> Answer {
             let real_files = hold(core).config.library.real_files;
             let renamed = with_library(core, |library| library.give_title(id, title.trim(), real_files));
             change_clip(core, id, |c| {
-                c.note_event(format!("Renamed clip to {}", renamed?.title));
+                c.note_event(format!("Clip renamed: {}", renamed?.title));
                 Ok(())
             })?;
             say(&mut hold(core), "Clip renamed")
@@ -540,7 +531,7 @@ mod tests {
         assert_eq!(message(&renamed), "Clip renamed");
         let snapshot = renamed.state.unwrap();
         assert_eq!(snapshot.library.clips[0].title, "b");
-        assert_eq!(snapshot.recorder.events[0].message, "Renamed clip to b");
+        assert_eq!(snapshot.recorder.events[0].message, "Clip renamed: b");
 
         let missing = ask(&core, Request::Clip { id: 99, change: ClipChange::Star });
         assert!(!missing.ok && missing.state.is_none());
@@ -609,7 +600,7 @@ mod tests {
         core.hold().config.replay.on = true;
         core.fill_buffer(20);
         core.hold().chosen_source = Some("Desktop".into());
-        assert_eq!(message(&ask(&core, Request::SaveClip)), "Saving clip...");
+        assert_eq!(message(&ask(&core, Request::SaveClip)), "Saving the clip");
         for _ in 0..100 {
             core.wait_for_saves();
             if core.hold().snapshot().library.clips.len() == 1 {
@@ -618,16 +609,6 @@ mod tests {
             thread::sleep(Duration::from_millis(50));
         }
         panic!("no clip");
-    }
-
-    #[test]
-    fn a_recording_is_not_interrupted() {
-        let _turn = one_at_a_time();
-        let core = TestCore::new();
-        assert!(ask(&core, Request::Record).ok);
-        assert_eq!(message(&ask(&core, Request::MeasureEncoder)), STOP_RECORDING_FIRST);
-        assert!(ask(&core, Request::Record).ok);
-        core.wait_for_saves();
     }
 
     #[test]

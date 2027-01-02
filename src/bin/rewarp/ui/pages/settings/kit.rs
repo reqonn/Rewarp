@@ -9,6 +9,7 @@ use egui::{
     RichText, Rounding, Sense, Stroke, TextEdit, Ui, UiBuilder, Vec2,
 };
 use rewarp::ui_kit::icons;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, semibold, space, text};
 
 use super::super::widgets::{self as cw, ItemKind};
@@ -39,7 +40,7 @@ pub(super) fn close_dropdowns(ctx: &egui::Context) {
 /// Page header: icon tile, title and one line about it.
 pub(super) fn page_header(ui: &mut Ui, icon: &str, title: &str, desc: &str) {
     const TILE: f32 = 48.0;
-    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), TILE), Sense::hover());
+    let r = place::strip(ui, TILE);
     let tile = Rect::from_min_size(r.min, Vec2::splat(TILE));
     let p = ui.painter();
     p.rect_filled(tile, Rounding::same(radius::LG), color::raised());
@@ -54,7 +55,7 @@ pub(super) fn page_header(ui: &mut Ui, icon: &str, title: &str, desc: &str) {
 /// Returns the tab that was clicked.
 pub(super) fn tabs(ui: &mut Ui, names: &[&str], current: usize) -> Option<usize> {
     const H: f32 = 38.0;
-    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), H), Sense::hover());
+    let r = place::strip(ui, H);
     ui.painter().hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0_f32, color::line_soft()));
     let mut picked = None;
     let mut x = r.left();
@@ -63,7 +64,7 @@ pub(super) fn tabs(ui: &mut Ui, names: &[&str], current: usize) -> Option<usize>
         let g = ui.painter().layout_no_wrap(tr(name).to_owned(), label_font(), egui::Color32::PLACEHOLDER);
         let word = Rect::from_min_size(Pos2::new(x, r.top()), Vec2::new(g.size().x, H));
         let hit = word.expand2(Vec2::new(space::MD, 0.0)).intersect(r);
-        let resp = ui.interact(hit, Id::new(("settings_tab", i)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let resp = place::clickable(ui, hit, ("settings_tab", i)).on_hover_cursor(CursorIcon::PointingHand);
         let fg = if on || resp.hovered() { color::TEXT } else { color::TEXT_MUTED };
         ui.painter().galley(Pos2::new(x, r.center().y - g.size().y / 2.0), g, fg);
         if on {
@@ -83,7 +84,7 @@ pub(super) fn tabs(ui: &mut Ui, names: &[&str], current: usize) -> Option<usize>
 pub(super) fn section_header(ui: &mut Ui, icon: &str, title: &str) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = space::SM;
-        let (r, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+        let r = place::square(ui, 20.0);
         icons::paint(ui.painter(), r.center(), icon, 16.0, color::TEXT_MUTED);
         ui.label(RichText::new(tr(title)).font(text::title()).color(color::TEXT));
     });
@@ -103,7 +104,7 @@ pub(super) fn card(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
             bottom: space::XS,
         })
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            place::fill_width(ui);
             ui.spacing_mut().item_spacing = Vec2::new(space::SM, 0.0);
             if !title.is_empty() {
                 ui.label(RichText::new(tr(title)).font(text::title()).color(color::TEXT));
@@ -121,7 +122,7 @@ pub(super) fn divider(ui: &mut Ui) {
 }
 
 fn hairline(ui: &mut Ui, bleed: f32) {
-    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+    let r = place::strip(ui, 1.0);
     ui.painter().hline(
         (r.left() - bleed)..=(r.right() + bleed),
         r.center().y,
@@ -150,7 +151,7 @@ pub(super) fn row(ui: &mut Ui, label: &str, desc: &str, control: impl FnOnce(&mu
         UiBuilder::new()
             .id_salt(("ctrl", label))
             .max_rect(ctrl_rect)
-            .layout(Layout::right_to_left(Align::Center)),
+            .layout(place::from_right()),
     );
     cu.spacing_mut().item_spacing = Vec2::new(space::SM, 0.0);
     control(&mut cu);
@@ -334,7 +335,7 @@ pub(super) fn option(ui: &mut Ui, label: &str, selected: bool) -> bool {
 /// An app or game in a menu: its picture, its name and quietly its file.
 /// `lit`: the arrow keys are on it.
 pub(super) fn app_option(ui: &mut Ui, icon: f32, name: &str, detail: &str, selected: bool, lit: bool, picture: impl FnOnce(&mut Ui, Rect)) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::click());
+    let (rect, resp) = place::strip_for(ui, 36.0, Sense::click());
     if lit || resp.hovered() {
         ui.painter().rect_filled(rect, Rounding::same(radius::SM), color::menu_hover());
     }

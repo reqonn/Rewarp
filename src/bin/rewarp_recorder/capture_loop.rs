@@ -136,7 +136,7 @@ impl Live {
         let Some(mut g) = guard else { return false };
         let desktop = g.records_desktop();
         let area = g.area.clone();
-        let recording = g.recording_active.load(Ordering::Relaxed);
+        let recording = g.gauges.is_recording();
         let wanted = g.config.replay.on || recording || area.is_some();
         let capturing = wanted && (g.game_now.is_some() || desktop);
         g.captures = capturing;
@@ -287,7 +287,7 @@ impl Drop for Over {
 
 pub(super) fn capture_pictures(core: &Arc<Mutex<RecorderCore>>, stop: &Arc<AtomicBool>) {
     rewarp::win32::hurry_this_thread();
-    rewarp::log::info("capture", "video capture thread priority=ABOVE_NORMAL");
+    rewarp::log::info("capture", "the capture begins");
     let begun = core.lock().map(|mut g| {
         // That of a capture that crashed.
         g.trouble = None;
@@ -436,7 +436,7 @@ impl Capture {
     /// One frame.
     fn tick(&mut self, live: &Live) {
         let mut wanted = OpenedFor::new(live, self.screen_of(live));
-        let works = self.pipeline.as_ref().is_some_and(CardCapture::encodes_on_card);
+        let works = self.pipeline.as_ref().is_some_and(CardCapture::has_encoder);
         let had = self.opened_for.as_ref().filter(|had| works && had.window == wanted.window);
         let was_there = had.is_some_and(|had| had.window_is_there);
         wanted.window_is_there |= self.gone.just_now(was_there, wanted.window_is_there, Instant::now());
@@ -470,7 +470,7 @@ impl Capture {
         if self.silence.is_video_coming(Instant::now()) {
             return if self.forbidden { Seen::Fails(CaptureTrouble::Forbidden) } else { Seen::Works };
         }
-        let without_picture = |p: &CardCapture| p.encodes_on_card() && !p.has_seen_picture();
+        let without_picture = |p: &CardCapture| p.has_encoder() && !p.has_seen_picture();
         if !self.pipeline.as_ref().is_some_and(without_picture) {
             Seen::Fails(CaptureTrouble::NoEncoder)
         } else if live.window.is_some_and(|hwnd| hwnd != window_in_front()) {
@@ -575,7 +575,7 @@ impl Capture {
     }
 
     fn restart_if_stalled(&mut self) {
-        let Some(pipeline) = self.pipeline.as_ref().filter(|p| p.encodes_on_card()) else { return };
+        let Some(pipeline) = self.pipeline.as_ref().filter(|p| p.has_encoder()) else { return };
         if self.last_video.elapsed() < self.stall_limit {
             return;
         }
@@ -608,7 +608,7 @@ impl Capture {
             *size = size_of(pipeline);
         }
         let cfg = cfg.clone();
-        let encodes = self.pipeline.as_ref().is_some_and(CardCapture::encodes_on_card);
+        let encodes = self.pipeline.as_ref().is_some_and(CardCapture::has_encoder);
         self.failed_at = (!encodes).then(Instant::now);
         let first_try = self.retry_after == RETRY;
         // Without a picture the window may just not be ready, so only a missing
@@ -631,14 +631,14 @@ impl Capture {
         let _ = self.packets.send(SinkMsg::Stream(format));
         let mut news: Vec<String> = Vec::new();
         if !encodes && first_try {
-            news.push("No hardware video encoder available for this codec".to_owned());
+            news.push(format!("{}. {}", CaptureTrouble::TITLE, CaptureTrouble::NoEncoder.why()));
         }
         if pipeline.in_hdr && first_try {
-            news.push("HDR display detected — GPU HDR-to-SDR tone mapping active.".to_owned());
+            news.push("HDR is on. Your clips get normal colors".to_owned());
         }
         if first_try && live.area.is_none() && !cfg.video.resolution.is_native() && cfg.video.resolution.dimensions().is_some_and(|(w, h)| width < w && height < h) {
             let chosen = cfg.video.resolution.label();
-            news.push(format!("Recording at {width}x{height} — the capture source is smaller than {chosen}"));
+            news.push(format!("Recording in {width}x{height}, as the game or screen is smaller than {chosen}"));
         }
         self.dims = (width, height);
         self.fit_buffer(cfg);

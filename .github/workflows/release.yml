@@ -1,8 +1,8 @@
-name: Build & Publish Release
+name: Make a release draft
 
-# Only by hand, and it makes a draft. That one comes out with the Microsoft
-# Store, see store.yml. Nothing is built again then: the files are the scanned
-# ones, and the tag is made for the source they were built from.
+# Only by hand. The draft comes out with the Microsoft Store, see store.yml.
+# Nothing is built again then: the files are the scanned ones, and the tag is made
+# for the source they were built from.
 on:
   workflow_dispatch:
     inputs:
@@ -19,8 +19,8 @@ permissions:
   actions: write
 
 jobs:
-  release-windows-x64:
-    name: Windows 11 x64 Release
+  draft:
+    name: Programs, Setup and draft
     runs-on: windows-latest
     env:
       TAG: ${{ github.event.inputs.tag }}

@@ -320,7 +320,7 @@ mod tests {
     #[test]
     fn both_kinds_of_crash_are_counted() {
         assert!(is_crash("2026-12-29 21:05:32 ERROR app      [ui] PANIC at src/a.rs:1:1: b"));
-        assert!(is_crash("2026-12-29 21:05:32 ERROR recorder [daemon] CRASH 0xc0000005 in nvwgf2umx.dll+0x1; starting again"));
+        assert!(is_crash("2026-12-29 21:05:32 ERROR recorder [recorder] CRASH 0xc0000005 in nvwgf2umx.dll+0x1; starting again"));
         assert!(!is_crash("2026-12-29 21:05:32 INFO  recorder [event] A crash of the game"));
     }
 

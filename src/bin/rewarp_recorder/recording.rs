@@ -17,13 +17,14 @@ use std::time::Duration;
 
 use rewarp::audio::{play, Chime};
 use rewarp::config::{AppNames, ContainerFormat};
+use rewarp::library::check_room;
 use rewarp::recorder::{remove_spool, spool_dir, RunningRecording, SpoolMeta, LIVE};
 use rewarp::replay_buffer::StreamFormat;
 use rewarp::win32::unix_time;
 
 use super::audio_loop::wait_for_sound;
 use super::capture_loop::FORCE_IDR_REQUEST;
-use super::core::{hold, Core, RecorderCore, Phase, DESKTOP};
+use super::core::{hold, Core, Phase, RecorderCore, DESKTOP};
 use super::lifecycle::{Claim, Work};
 use super::requests::finish_recording;
 use super::saving::{free_space_near, next_number, tell_trouble};
@@ -34,8 +35,8 @@ pub(super) use finish::{finish_in_background, recover_recordings};
 pub(super) use folders::left_folder;
 use folders::unfinished;
 
-const MIB: u64 = 1 << 20;
-const MIN_FREE_MIB: u64 = 2048;
+/// Nobody knows how long a recording gets, so it only begins with this much room.
+const ROOM_TO_RECORD: u64 = 2 << 30;
 const MAX_COUNTDOWN_SECS: u32 = 10;
 /// Shorter in tests, which would only wait.
 const COUNTDOWN_STEP: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 1000 });
@@ -54,7 +55,7 @@ fn is_of_this_run(spool: &Path) -> bool {
 /// The record key: stops a recording, cancels a countdown, or starts either.
 pub(super) fn toggle_recording(core: &Core) -> Result<String, String> {
     static TOGGLING: AtomicBool = AtomicBool::new(false);
-    let _toggling = Claim::take(&TOGGLING).ok_or("Recording toggle already in progress")?;
+    let _toggling = Claim::take(&TOGGLING).ok_or("The recording is starting or ending already")?;
 
     let mut c = hold(core);
     match c.phase {
@@ -72,7 +73,7 @@ pub(super) fn toggle_recording(core: &Core) -> Result<String, String> {
         wait_for_sound();
         let recording = end_recording(&mut hold(core));
         finish_recording(core, recording);
-        return Ok("Stopping recording...".into());
+        return Ok("Saving the recording".into());
     }
     if c.shutting_down {
         return Err(CLOSING.into());
@@ -186,7 +187,7 @@ fn start_claimed(core: &Core) -> Result<String, String> {
     match start(core) {
         Ok(target) => {
             play(Chime::RecordStart);
-            Ok(format!("Recording started ({target})"))
+            Ok(format!("Recording started: {target}"))
         }
         Err(e) => {
             hold(core).note_event(e.clone());
@@ -240,7 +241,7 @@ impl RecorderCore {
         }
         self.recording_target = Some(plan.target.clone());
         super::lifecycle::source_changed();
-        self.recording_started_at_secs.store(unix_time().max(0) as u64, Ordering::Relaxed);
+        self.gauges.set_began(unix_time());
         {
             let mut sink = hold(&self.intake);
             if let Some(format) = sink.format {
@@ -278,7 +279,7 @@ fn start(core: &Core) -> Result<String, String> {
 }
 
 fn make_spool(plan: &Plan) -> Result<RunningRecording, String> {
-    check_free_space(free_space_near(&plan.clips_folder))?;
+    check_room(free_space_near(&plan.clips_folder), ROOM_TO_RECORD)?;
     let dir = spool_dir(&plan.clips_folder);
     fs::create_dir_all(&dir).map_err(|e| failed_to_start(&e))?;
     let started_unix = unix_time();
@@ -305,15 +306,6 @@ fn make_spool(plan: &Plan) -> Result<RunningRecording, String> {
     RunningRecording::start(path, &details).map_err(|e| failed_to_start(&e))
 }
 
-fn check_free_space(free: Option<u64>) -> Result<(), String> {
-    match free.map(|bytes| bytes / MIB) {
-        Some(free) if free < MIN_FREE_MIB => Err(format!(
-            "Not enough free disk space to record ({free} MB free; need {MIN_FREE_MIB} MB)"
-        )),
-        _ => Ok(()),
-    }
-}
-
 /// A recording that was taken out. Signing out waits for it from then on.
 pub(super) struct Stopped {
     pub(super) spooler: RunningRecording,
@@ -329,7 +321,7 @@ pub(super) fn end_recording(core: &mut RecorderCore) -> Option<Stopped> {
         sink.show_numbers();
         spooler
     }?;
-    core.recording_started_at_secs.store(0, Ordering::Relaxed);
+    core.gauges.set_began(0);
     core.area_recorded = core.area.is_some();
     super::lifecycle::source_changed();
     let target = core.recording_target.take().unwrap_or_else(|| DESKTOP.to_owned());
@@ -339,7 +331,7 @@ pub(super) fn end_recording(core: &mut RecorderCore) -> Option<Stopped> {
     if std::mem::take(&mut core.desktop_after_recording) {
         core.return_to_desktop();
     }
-    core.note_event(format!("Stopping recording ({target})..."));
+    core.note_event(format!("Recording ended: {target}"));
     Some(Stopped { spooler, work: core.background.begin() })
 }
 
@@ -372,7 +364,7 @@ mod tests {
         let _turn = one_at_a_time();
         let core = TestCore::new();
         core.hold().track_game(&game(1, "Quake"));
-        assert_eq!(toggle_recording(&core.arc()).unwrap(), "Recording started (Quake)");
+        assert_eq!(toggle_recording(&core.arc()).unwrap(), "Recording started: Quake");
         assert!(FORCE_IDR_REQUEST.swap(false, Ordering::AcqRel));
         assert_eq!(core.hold().phase, Phase::Idle);
         let snapshot = core.hold().snapshot();
@@ -386,7 +378,7 @@ mod tests {
         core.hold().config.library.folder =
             folder.with_file_name("elsewhere").to_string_lossy().into_owned();
 
-        assert_eq!(toggle_recording(&core.arc()).unwrap(), "Stopping recording...");
+        assert_eq!(toggle_recording(&core.arc()).unwrap(), "Saving the recording");
         core.wait_for_saves();
         let snapshot = core.hold().snapshot();
         assert!(!snapshot.recording.on && snapshot.recording.target.is_none());
@@ -425,7 +417,7 @@ mod tests {
     fn without_a_source_the_desktop_is_recorded_for_once() {
         let _turn = one_at_a_time();
         let core = TestCore::new();
-        assert_eq!(toggle_recording(&core.arc()).unwrap(), "Recording started (Desktop)");
+        assert_eq!(toggle_recording(&core.arc()).unwrap(), "Recording started: Desktop");
         assert!(core.hold().records_desktop());
         toggle_recording(&core.arc()).unwrap();
         assert_eq!(core.hold().chosen_source, None);
@@ -446,7 +438,7 @@ mod tests {
         let core = TestCore::new();
         core.hold().game_now = Some("Quake".into());
         core.hold().config.replay.countdown_secs = 3;
-        assert_eq!(start_recording(&core.arc()).unwrap(), "Recording started (Quake)");
+        assert_eq!(start_recording(&core.arc()).unwrap(), "Recording started: Quake");
         assert!(core.hold().is_recording());
         assert!(start_recording(&core.arc()).is_err());
         stop_recording(&core.arc());
@@ -531,15 +523,5 @@ mod tests {
         assert!(error.starts_with("Recording failed to start: "));
         assert_eq!(core.events()[0], error);
         assert!(!core.hold().recording_wanted());
-    }
-
-    #[test]
-    fn recording_needs_space() {
-        assert!(check_free_space(None).is_ok());
-        assert!(check_free_space(Some(MIN_FREE_MIB * MIB)).is_ok());
-        assert_eq!(
-            check_free_space(Some(100 * MIB)).unwrap_err(),
-            "Not enough free disk space to record (100 MB free; need 2048 MB)"
-        );
     }
 }

@@ -1,6 +1,7 @@
 //! The arrows to the previous and next clip at the window's edges.
 
 use super::*;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::radius;
 
 const SIZE: Vec2 = Vec2::new(36.0, 52.0);
@@ -63,7 +64,7 @@ fn arrow(ui: &mut Ui, rect: Rect, there: bool, name: &'static str, forward: bool
 fn paint_name(ui: &Ui, name: &str, middle: Pos2, alpha: f32) {
     let ctx = ui.ctx();
     let screen = ctx.screen_rect();
-    let mut painter = ctx.layer_painter(egui::LayerId::new(Order::Tooltip, Id::new("viewer_arrow_name")));
+    let mut painter = place::over_all(ctx, "viewer_arrow_name");
     painter.multiply_opacity(alpha);
     let galley = painter.layout_no_wrap(name.to_owned(), FontId::proportional(12.5), Color32::WHITE);
     let size = galley.size() + Vec2::new(24.0, 12.0);

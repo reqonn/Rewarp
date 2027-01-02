@@ -14,9 +14,9 @@ use super::plan::{self, Plan};
 use super::sound::Sound;
 use super::source::{self, Info, Picker, Pixels};
 use super::{CompressCodec, CompressOptions, CompressSource, Compressed};
+use crate::clip_file::{edit_clip_file, ClipEdit, NO_PICTURE_HERE};
 use crate::config::{Smoothness, VideoCodec};
 use crate::motion_blur::Exposure;
-use crate::clip_file::{edit_clip_file, ClipEdit};
 use crate::video_out::{attempts, Backend, Gpu, MediaFoundation, Rate, Settings, Tune, VideoOut};
 
 const CANCELLED: &str = "Cancelled";
@@ -316,7 +316,7 @@ impl Job<'_> {
             match src.next()? {
                 Some(f) if f.at_100ns() >= from => break f,
                 Some(_) => {}
-                None => return Err("No video frames in this part of the clip".to_owned()),
+                None => return Err(NO_PICTURE_HERE.to_owned()),
             }
         };
         let base = first.at_100ns();
@@ -414,9 +414,10 @@ fn average_fps(info: &Info, start: f64, end: f64, fps: u32) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ContainerFormat;
     use crate::clip_file::{is_mkv, probe_mp4_frame_times, save_packets};
+    use crate::config::ContainerFormat;
     use crate::replay_buffer::{MediaPacket, MediaTrack, StreamFormat};
+    use crate::test_dir::TestDir;
 
     /// One second of H.264 that nobody could decode, which nothing here does.
     fn clip(path: &Path, container: ContainerFormat) {
@@ -445,9 +446,7 @@ mod tests {
         let first = wanted(CompressCodec::Auto);
         assert!(attempts(first).iter().all(|(_, codec)| *codec == VideoCodec::H264));
 
-        let dir = std::env::temp_dir().join(format!("rewarp-plays-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new("plays-everywhere");
         let (progress, cancel) = (Arc::default(), AtomicBool::new(false));
         let info = Info { width: 640, height: 360, turn: Default::default(), fps: 30, secs: 1.0, sound: Vec::new(), times: Vec::new() };
         for (codec, stays) in [(VideoCodec::H264, true), (VideoCodec::Hevc, false)] {
@@ -466,7 +465,6 @@ mod tests {
             };
             assert_eq!(job.fits_already(&info, 1_000), stays, "{codec:?}");
         }
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// It used to try every encoder, each of them four times.
@@ -503,7 +501,7 @@ mod tests {
         if Gpu::new().is_err() {
             return;
         }
-        let dir = crate::test_dir::TestDir::new("compress-smooth");
+        let dir = TestDir::new("compress-smooth");
         let Some((src, info)) = wall(&dir) else { return };
         let (progress, cancel) = (Arc::default(), AtomicBool::new(false));
         let along = |smooth, max_mb| {
@@ -524,7 +522,7 @@ mod tests {
     /// It used to become a copy without any sound.
     #[test]
     fn a_copy_never_lacks_sound_that_cannot_be_read() {
-        let dir = crate::test_dir::TestDir::new("compress-unread");
+        let dir = TestDir::new("compress-unread");
         let (src, out) = (dir.join("a.mp4"), dir.join("small.mp4"));
         if crate::test_card::film_with_tone(&src, 30).is_none() {
             return;
@@ -548,9 +546,7 @@ mod tests {
 
     #[test]
     fn an_mkv_that_fits_becomes_a_real_mp4() {
-        let dir = std::env::temp_dir().join(format!("rewarp-fits-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new("mkv-that-fits");
         let (progress, cancel, out) = (Arc::default(), AtomicBool::new(false), dir.join("small.mp4"));
         for container in [ContainerFormat::Mkv, ContainerFormat::Mp4] {
             let src = dir.join(if container == ContainerFormat::Mkv { "a.mkv" } else { "a.mp4" });
@@ -571,6 +567,5 @@ mod tests {
             assert!(!is_mkv(&copy.0));
             assert_eq!(probe_mp4_frame_times(&copy.0).len(), 30);
         }
-        fs::remove_dir_all(&dir).unwrap();
     }
 }

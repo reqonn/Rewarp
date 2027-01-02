@@ -3,6 +3,7 @@
 use super::*;
 use crate::ui::pages::page_bar;
 use egui::ColorImage;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::radius;
 use std::time::Duration;
 
@@ -109,9 +110,8 @@ pub(super) fn paint(ui: &Ui, picture: Option<&egui::TextureHandle>, screen: Rect
         painter.rect_filled(screen, 0.0, veil(218.0));
         return;
     };
-    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     painter.rect_filled(screen.with_max_y(screen.top() + top), 0.0, color::side().gamma_multiply(opened));
-    paint_rounded(painter, tex.id(), screen, round, uv, white_a((255.0 * opened) as u8));
+    paint_rounded(painter, tex.id(), screen, round, place::WHOLE, white_a((255.0 * opened) as u8));
     painter.rect_filled(screen, round, veil(150.0));
 }
 

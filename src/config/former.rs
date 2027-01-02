@@ -120,7 +120,7 @@ impl AppConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{ReplayLength, FrameRate, Resolution, UiSound};
+    use crate::config::{FrameRate, ReplayLength, Resolution, UiSound};
 
     #[track_caller]
     fn former(text: &str) -> AppConfig {

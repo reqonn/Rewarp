@@ -352,7 +352,7 @@ mod tests {
         use windows::Win32::System::Threading::GetCurrentProcess;
         fn now() -> u64 {
             let mut m = PROCESS_MEMORY_COUNTERS::default();
-            let size = std::mem::size_of_val(&m) as u32;
+            let size = size_of_val(&m) as u32;
             // SAFETY: fills the struct whose size it is given.
             let _ = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut m, size) };
             m.PagefileUsage as u64 >> 20

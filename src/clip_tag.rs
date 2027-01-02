@@ -176,6 +176,7 @@ pub fn write(path: &Path, tag: &ClipTag) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
 
     fn fake_mp4(path: &Path) {
         let mut b = Vec::new();
@@ -189,7 +190,8 @@ mod tests {
 
     #[test]
     fn a_box_of_any_size_ends_the_list() {
-        let path = std::env::temp_dir().join(format!("rewarp_tag_size_{}.mp4", std::process::id()));
+        let dir = TestDir::new("tag-size");
+        let path = dir.join("a.mp4");
         for size in [u64::MAX, u64::MAX - 15, 1 << 63, 17, 15] {
             let mut bytes = vec![0, 0, 0, 16];
             bytes.extend(b"ftypisom0000");
@@ -200,13 +202,11 @@ mod tests {
             std::fs::write(&path, bytes).unwrap();
             assert_eq!(boxes(&mut File::open(&path).unwrap()).unwrap().len(), 1, "{size}");
         }
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn write_read_replace() {
-        let dir = std::env::temp_dir().join(format!("rewarp_tag_test_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new("tag");
         let p = dir.join("a.mp4");
         fake_mp4(&p);
         let before = std::fs::metadata(&p).unwrap().len();
@@ -236,6 +236,5 @@ mod tests {
         let txt = dir.join("b.mp4");
         std::fs::write(&txt, b"hello").unwrap();
         assert!(write(&txt, &t).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

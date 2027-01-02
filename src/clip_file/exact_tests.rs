@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::edit::{CHANGED, STILL_SAVING, TOO_SHORT};
-use super::mp4_boxes::{box_bytes, build_moov, with_pasp, Kind, Track};
+use super::mp4_boxes::{boxed, build_moov, with_pasp, Kind, Track};
 use super::mp4_parse::FileTrack;
 use super::tests::{edit_with, files_in, frame_data, movie, recording, sample_data, save, tone, trim, video, CODECS, SEC};
 use super::video_nals::{push_nal, strip_av1_delimiters};
@@ -18,7 +18,7 @@ use crate::capture::Again;
 use crate::config::VideoCodec;
 use crate::library::Mark;
 use crate::player::whole_sound;
-use crate::replay_buffer::{PacketData, MediaTrack};
+use crate::replay_buffer::{MediaTrack, PacketData};
 use crate::test_dir::TestDir;
 
 type Fits<'a> = &'a dyn Fn(&[u8]) -> bool;
@@ -333,7 +333,7 @@ fn with_pause(clip: &Path, n: usize) -> PathBuf {
     // The old index counts as room that is not used, and the new one goes to the end.
     let old = file.windows(4).position(|w| w == b"moov").unwrap();
     file[old..old + 4].copy_from_slice(b"free");
-    file.extend(box_bytes(*b"moov", &index));
+    file.extend(boxed(b"moov", &index));
     let path = clip.with_file_name(format!("pause-{n}.mp4"));
     fs::write(&path, file).unwrap();
     path

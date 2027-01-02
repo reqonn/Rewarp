@@ -5,19 +5,17 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use windows::core::{Interface, GUID};
+use windows::core::GUID;
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Media::MediaFoundation::*;
 
 pub use crate::mf::{open_reader, seek};
-use crate::mf::{is_stored_as, unpack, visible};
+use crate::mf::{is_stored_as, read_on, texture_of, unpack, visible, with_bytes};
 use crate::turn::Turn;
 use crate::video_out::{cpu, gpu::Converter, Gpu, PictureIn};
 
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 const ALL: u32 = MF_SOURCE_READER_ALL_STREAMS.0 as u32;
-const END_OF_STREAM: u32 = MF_SOURCE_READERF_ENDOFSTREAM.0 as u32;
-const TYPE_CHANGED: u32 = MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32;
 
 /// What a clip file holds.
 #[derive(Debug, Clone)]
@@ -189,7 +187,7 @@ impl Source {
             }
             let reader = open_reader(path, Some(&a))?;
             let _ = reader.SetStreamSelection(ALL, false);
-            reader.SetStreamSelection(VIDEO, true).map_err(|e| format!("select video: {e}"))?;
+            reader.SetStreamSelection(VIDEO, true).map_err(|e| format!("choose the video: {e}"))?;
             let t = MFCreateMediaType().map_err(|e| e.to_string())?;
             t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(|e| e.to_string())?;
             let mut found = false;
@@ -256,20 +254,16 @@ impl Source {
     /// The next frame in display order; `None` at the end.
     pub fn next(&mut self) -> Result<Option<Frame>, String> {
         loop {
-            let (mut flags, mut pts, mut sample) = (0_u32, 0_i64, None);
-            // SAFETY: COM call with checked result.
-            unsafe {
-                self.reader
-                    .ReadSample(VIDEO, 0, None, Some(&mut flags), Some(&mut pts), Some(&mut sample))
-                    .map_err(|e| format!("decode: {e}"))?;
-                if flags & TYPE_CHANGED != 0 {
-                    self.read_type()?;
-                }
+            let given = read_on(&self.reader, VIDEO).map_err(|e| format!("decode: {e}"))?;
+            if given.has_new_format() {
+                // SAFETY: as in `open`.
+                unsafe { self.read_type() }?;
             }
-            if let Some(sample) = sample {
-                return Ok(Some(Frame { at_100ns: pts, sample, layout: self.layout }));
+            let ended = given.is_end();
+            if let Some(sample) = given.sample {
+                return Ok(Some(Frame { at_100ns: given.at, sample, layout: self.layout }));
             }
-            if flags & END_OF_STREAM != 0 {
+            if ended {
                 return Ok(None);
             }
         }
@@ -280,29 +274,17 @@ impl Source {
     pub fn pixels(&mut self, f: &Frame) -> Result<Pixels, String> {
         let pic = f.layout.pic;
         let upright = self.turn.size((pic.width, pic.height));
-        // SAFETY: COM calls with checked results; the buffer is unlocked again.
-        unsafe {
-            let first = f.sample.GetBufferByIndex(0).map_err(|e| format!("frame: {e}"))?;
-            if let Ok(d) = first.cast::<IMFDXGIBuffer>() {
-                let mut raw = std::ptr::null_mut();
-                d.GetResource(&ID3D11Texture2D::IID, &mut raw).map_err(|e| format!("frame: {e}"))?;
-                let tex = ID3D11Texture2D::from_raw(raw);
-                let slice = d.GetSubresourceIndex().unwrap_or(0);
-                return match &mut self.turner {
-                    Some(turner) => turner.picture(&tex, slice, pic, upright),
-                    None => Ok(Pixels::Texture(tex, slice, pic)),
-                };
-            }
-            let buf = f.sample.ConvertToContiguousBuffer().map_err(|e| format!("frame: {e}"))?;
-            let (mut p, mut len) = (std::ptr::null_mut(), 0_u32);
-            buf.Lock(&mut p, None, Some(&mut len)).map_err(|e| format!("frame: {e}"))?;
-            let mut out = f.layout.to_nv12(std::slice::from_raw_parts(p, len as usize));
-            let _ = buf.Unlock();
-            if !self.turn.is_none() {
-                out = self.turn.nv12(&out, (pic.width as usize, pic.height as usize));
-            }
-            Ok(Pixels::Memory(Arc::new(out), upright.0, upright.1))
+        if let Ok((texture, slice)) = texture_of(&f.sample) {
+            return match &mut self.turner {
+                Some(turner) => turner.picture(&texture, slice, pic, upright),
+                None => Ok(Pixels::Texture(texture, slice, pic)),
+            };
         }
+        let mut out = with_bytes(&f.sample, |raw| f.layout.to_nv12(raw)).map_err(|e| format!("frame: {e}"))?;
+        if !self.turn.is_none() {
+            out = self.turn.nv12(&out, (pic.width as usize, pic.height as usize));
+        }
+        Ok(Pixels::Memory(Arc::new(out), upright.0, upright.1))
     }
 }
 

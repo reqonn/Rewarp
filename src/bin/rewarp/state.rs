@@ -73,7 +73,8 @@ impl MainPage {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Which clip comes first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClipSort {
     Newest,
     Oldest,
@@ -81,7 +82,8 @@ pub enum ClipSort {
 }
 
 impl ClipSort {
-    pub const ALL: [ClipSort; 3] = [Self::Newest, Self::Oldest, Self::Longest];
+    /// As the menu lists them.
+    pub const ALL: [Self; 3] = [Self::Newest, Self::Oldest, Self::Longest];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -122,30 +124,27 @@ pub enum SettingsTab {
 }
 
 impl SettingsTab {
-    pub const ALL: [Self; 11] = [
-        Self::Capture,
-        Self::Clipping,
-        Self::Screenshots,
-        Self::Audio,
-        Self::Hotkeys,
-        Self::Games,
-        Self::Storage,
-        Self::Cloud,
-        Self::General,
-        Self::Appearance,
-        Self::About,
-    ];
+    /// From top to bottom.
+    pub const ALL: [Self; 11] = {
+        use SettingsTab::*;
+        [Capture, Clipping, Screenshots, Audio, Hotkeys, Games, Storage, Cloud, General, Appearance, About]
+    };
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What is known about a newer version, and how far getting it has come.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateStep {
-    Idle,
-    Checking,
-    UpToDate,
-    Available(ReleaseInfo),
-    Downloading(ReleaseInfo),
-    Error(ReleaseInfo, String),
-    CheckFailed(String),
+    NotAsked,
+    Asking,
+    /// Why nobody answered.
+    NoAnswer(String),
+    /// This is the newest version.
+    Newest,
+    /// There is one to install.
+    Ready(ReleaseInfo),
+    Loading(ReleaseInfo),
+    /// Why it was not installed.
+    Failed(ReleaseInfo, String),
 }
 
 /// Lets background threads wake the sleeping window. It knows the window only
@@ -285,17 +284,18 @@ impl RewarpUiState {
 
     /// Looks in the library first, then in the Trash.
     pub fn any_clip(&self, id: i64) -> Option<&SavedClip> {
-        let snapshot = &self.snapshot;
-        let mut all = snapshot.library.clips.iter().chain(&snapshot.library.trash);
-        all.find(|clip| clip.id == id)
+        let library = &self.snapshot.library;
+        library.clip(id).or_else(|| library.trashed(id))
     }
 
     pub fn used_gb(&self) -> f32 {
         (self.snapshot.library.used_bytes as f64 / (1u64 << 30) as f64) as f32
     }
 
+    /// On a weak computer there is less to look at.
     pub fn saves_power(&self) -> bool {
-        rewarp::capture::saves_power(&self.snapshot.config, &self.snapshot.hardware)
+        let now = &self.snapshot;
+        rewarp::capture::saves_power(&now.config, &now.hardware)
     }
 
     pub fn hotkey_taken(&self, combo: &str) -> bool {
@@ -325,7 +325,7 @@ impl RewarpUiState {
             return;
         }
         self.snapshot.config.keys.set(hotkey, combo);
-        self.send_settings(now_secs);
+        self.send_settings();
     }
 
     /// Esc while a hotkey is set: in the pop-outs of the top bar everything
@@ -357,7 +357,7 @@ impl RewarpUiState {
             // Without it the recorder says that the folder is not there.
             let _ = std::fs::create_dir_all(&folder);
         }
-        self.ask_recorder(Request::MoveLibrary { to: folder.to_string_lossy().into_owned() }, now_secs);
+        self.ask_recorder(Request::MoveLibrary { to: folder.to_string_lossy().into_owned() });
     }
 
     pub fn ago_text(unix_secs: i64) -> String {

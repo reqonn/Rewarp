@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use rewarp::game_finder::{
-    choose_capture_game, describe_window, front_game, enumerate_running_games, is_full_screen_program, window_exists,
-    program_of_process, shown_pid, window_in_front, RunningGame,
+    choose_capture_game, describe_window, enumerate_running_games, front_game, is_full_screen_program, program_of_process,
+    shown_pid, window_exists, window_in_front, RunningGame,
 };
 use rewarp::local_game_icons::queue_exe_icon;
 use rewarp::log;
@@ -15,7 +15,7 @@ use rewarp::win32::is_rewarp_ui_open;
 
 use super::core::{hold, Core, RecorderCore, DESKTOP};
 use super::lifecycle::{stopped, GAME_CHANGE, GAME_WATCH, UPKEEP};
-use super::recording::{end_recording_in_trouble, end_recording};
+use super::recording::{end_recording, end_recording_in_trouble};
 use super::requests::finish_recording;
 use super::{notice, tray, window};
 

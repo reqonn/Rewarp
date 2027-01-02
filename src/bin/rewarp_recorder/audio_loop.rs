@@ -62,7 +62,7 @@ pub(super) fn capture_sound(core: &Arc<Mutex<RecorderCore>>, stop: &impl Fn() ->
             continue;
         };
         if lost {
-            news.push("Audio device disconnected — switched to default");
+            news.push("A sound device is gone. The Windows default is used now");
         }
         if std::mem::take(&mut sounds.fell_back) {
             news.push("All PC sound is recorded on one track for now");

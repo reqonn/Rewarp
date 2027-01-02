@@ -63,7 +63,6 @@ impl ScrubPictures {
         }
     }
 
-
     pub(crate) fn asked(&self) -> f32 {
         self.asked
     }

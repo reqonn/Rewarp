@@ -1,5 +1,6 @@
 //! Pop-up menus: their frame, their rows and the menus inside them.
 
+use rewarp::ui_kit::place;
 use super::*;
 
 /// Where the right button was let go this frame. Unlike a click it also counts
@@ -40,14 +41,8 @@ pub(crate) fn popup_menu(
         // The press that opened it may have raised what lies below.
         ctx.move_to_top(area.response.layer_id);
     }
-    let close = ctx.input(|i| i.key_pressed(egui::Key::Escape))
-        || (!opened_now
-            && ctx.input(|i| {
-                (i.pointer.primary_clicked() || i.pointer.secondary_clicked())
-                    && i.pointer
-                        .interact_pos()
-                        .is_some_and(|p| !menu_rect.contains(p) && !sub_rect.is_some_and(|r| r.contains(p)))
-            }));
+    let inside = [menu_rect, sub_rect.unwrap_or(Rect::NOTHING)];
+    let close = ctx.input(|i| i.key_pressed(egui::Key::Escape)) || (!opened_now && place::clicked_beside(ctx, &inside));
     if close {
         forget_menu(ctx, id);
     }
@@ -121,6 +116,17 @@ pub(crate) fn name_field(ui: &mut Ui, id: Id, buf: &mut String, at: Rect, first:
     resp
 }
 
+/// Gives a field the focus with all of its words chosen, so that typing
+/// replaces them.
+pub(crate) fn mark_all_words(field: &Response, words: &str) {
+    use egui::text::{CCursor, CCursorRange};
+    field.request_focus();
+    let mut state = egui::TextEdit::load_state(&field.ctx, field.id).unwrap_or_default();
+    let all = CCursorRange::two(CCursor::new(0), CCursor::new(words.chars().count()));
+    state.cursor.set_char_range(Some(all));
+    state.store(&field.ctx, field.id);
+}
+
 /// Clears a menu's "already open" flag so the next open ignores its own click.
 pub(crate) fn forget_menu(ctx: &egui::Context, id: Id) {
     ctx.data_mut(|d| {
@@ -134,7 +140,7 @@ pub(crate) fn forget_menu(ctx: &egui::Context, id: Id) {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ItemKind {
     Normal,
-    /// The main action, in the accent colour (like Medal's first item).
+    /// The main action, in the accent color.
     Primary,
     Danger,
     Disabled,
@@ -236,7 +242,7 @@ fn is_glyph(t: &str) -> bool {
 
 fn menu_row(ui: &mut Ui, label: &str, kind: ItemKind, trailing: Option<&str>, chevron: bool, active: bool) -> egui::Response {
     let sense = if kind == ItemKind::Disabled { Sense::hover() } else { Sense::click() };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), MENU_ROW_H), sense);
+    let (rect, resp) = place::strip_for(ui, MENU_ROW_H, sense);
     if kind != ItemKind::Disabled && (resp.hovered() || active) {
         ui.painter().rect_filled(rect, Rounding::same(radius::SM), if kind == ItemKind::Danger { color::DANGER_BG } else { color::menu_hover() });
     }
@@ -269,7 +275,7 @@ fn menu_row(ui: &mut Ui, label: &str, kind: ItemKind, trailing: Option<&str>, ch
 
 /// Thin divider between menu groups.
 pub(crate) fn menu_divider(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 11.0), Sense::hover());
+    let rect = place::strip(ui, 11.0);
     ui.painter().line_segment(
         [
             Pos2::new(rect.left() + 6.0, rect.center().y),
@@ -301,7 +307,7 @@ pub(crate) fn menu_note(ui: &mut Ui, words: &str) {
 
 /// Small caption heading inside a menu ("3 clips selected").
 pub(crate) fn menu_heading(ui: &mut Ui, label: &str) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::hover());
+    let rect = place::strip(ui, 28.0);
     ui.painter().text(
         Pos2::new(rect.left() + space::MD - 2.0, rect.center().y + 1.0),
         Align2::LEFT_CENTER,

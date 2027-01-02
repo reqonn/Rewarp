@@ -8,7 +8,7 @@ use windows::Win32::Media::MediaFoundation::*;
 
 use super::source::{open_reader, seek};
 use crate::audio::limiter::{to_i16, Limiter, AHEAD};
-use crate::mf::sound_begins;
+use crate::mf::{read_on, sound_begins, with_bytes};
 
 const RATE: i64 = 48_000;
 
@@ -143,23 +143,14 @@ impl Track {
     /// Decodes until `samples` stereo samples are ready or the track ends.
     fn fill(&mut self, samples: usize) {
         while !self.done && self.ready.len() < samples * 2 {
-            let (mut flags, mut ts, mut sample) = (0_u32, 0_i64, None);
-            // SAFETY: COM calls; the buffer is unlocked after copying.
-            unsafe {
-                let r = self.reader.ReadSample(self.stream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample));
-                if r.is_err() || flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 {
-                    (self.done, self.failed) = (true, true);
-                    return;
-                }
-                if let Some(buf) = sample.and_then(|s: IMFSample| s.ConvertToContiguousBuffer().ok()) {
-                    let (mut p, mut len) = (std::ptr::null_mut(), 0_u32);
-                    if buf.Lock(&mut p, None, Some(&mut len)).is_ok() {
-                        self.place(std::slice::from_raw_parts(p, len as usize), ts);
-                        let _ = buf.Unlock();
-                    }
-                }
+            let Some(given) = read_on(&self.reader, self.stream).ok().filter(|given| !given.is_broken()) else {
+                (self.done, self.failed) = (true, true);
+                return;
+            };
+            self.done = given.is_end();
+            if let Some(sample) = given.sample {
+                let _ = with_bytes(&sample, |pcm| self.place(pcm, given.at));
             }
-            self.done |= flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0;
         }
     }
 
@@ -181,9 +172,9 @@ impl Track {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::recode::source::probe;
     use crate::test_card::{film_with_tone, spoil_sound};
     use crate::test_dir::TestDir;
-    use crate::recode::source::probe;
     use crate::video_out::MediaFoundation;
 
     /// How many samples there are, and whether any is missing.

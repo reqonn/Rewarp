@@ -28,8 +28,6 @@ pub(crate) mod send_logs;
 pub(crate) mod whats_new;
 pub(crate) mod widgets;
 
-
-
 pub(super) use settings::settings_slider;
 pub(super) use screens::recorded_size;
 pub(super) use shell::{render_shell, title_line};
@@ -67,6 +65,21 @@ impl Section {
     }
 }
 
+/// A name that is typed right where it stands.
+pub struct Naming<T> {
+    /// What gets it.
+    pub of: T,
+    pub text: String,
+    /// The field for it is not on the screen yet.
+    pub fresh: bool,
+}
+
+impl<T> Naming<T> {
+    pub fn new(of: T, text: impl Into<String>) -> Self {
+        Self { of, text: text.into(), fresh: true }
+    }
+}
+
 /// Everything the Clean interface remembers between frames.
 #[derive(Default)]
 pub struct PagesState {
@@ -94,9 +107,8 @@ pub struct PagesState {
     /// "Empty trash" waiting for confirmation.
     pub confirm_empty_trash: bool,
     pub confirm_restore_all: bool,
-    /// Inline "new folder" name being typed in the library panel.
-    /// Folder being renamed: (current name, edit buffer).
-    pub rename_folder: Option<(String, String)>,
+    /// The folder that is getting another name.
+    pub rename_folder: Option<Naming<String>>,
     /// Folder waiting for delete confirmation.
     pub delete_folder: Option<String>,
     /// Right-click menu on empty library space, at this position.
@@ -117,8 +129,8 @@ pub struct PagesState {
     pub hover_seen: bool,
     /// Clip whose Details window is open.
     pub details: Option<i64>,
-    /// Clip name being edited on its card: (clip id, text).
-    pub title_edit: Option<(i64, String)>,
+    /// The clip whose name is typed on its card.
+    pub title_edit: Option<Naming<i64>>,
     /// Running "Test microphone" meter, if any.
     pub mic_test: Option<rewarp::audio::mic_meter::MicMeter>,
     /// Free and total bytes of the drive with the clips, looked up in the

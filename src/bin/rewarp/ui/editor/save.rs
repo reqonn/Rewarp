@@ -11,7 +11,7 @@ use rewarp::editor::render::{render as render_video, Options, Rendered, CANCELLE
 use rewarp::editor::Project;
 use rewarp::ipc::Request;
 use rewarp::config::{LibrarySettings, VideoCodec};
-use rewarp::library::{is_inside, SavedClip, Layout};
+use rewarp::library::{is_inside, Layout, SavedClip};
 use rewarp::ui_kit::{ConfirmDialog, DialogOutcome};
 
 use super::Editor;
@@ -149,7 +149,7 @@ fn add_to_library(req: &Request) -> Result<(), String> {
 /// without a game.
 fn out_path(source: &Path, clips_folder: &Path, layout: Layout) -> PathBuf {
     let stem = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "clip".to_owned());
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let secs = rewarp::win32::unix_time();
     let name = format!("{stem}_edit_{secs}.mp4");
     if rewarp::editor::media::is_picture(source) {
         return layout.dir(clips_folder, None, "Desktop").join(name);

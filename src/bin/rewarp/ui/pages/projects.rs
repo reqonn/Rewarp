@@ -3,7 +3,8 @@
 
 use std::sync::{Arc, OnceLock};
 
-use egui::{Align, Align2, Id, Layout, Pos2, Rect, RichText, Sense, Ui, Vec2};
+use egui::{Align2, Id, Pos2, Rect, RichText, Ui, Vec2};
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, space, text};
 use rewarp::ui_kit::{icons, Button};
 
@@ -75,11 +76,11 @@ pub(super) fn render(ui: &mut Ui, state: &mut RewarpUiState) {
         state.pages.projects.shown = list;
     }
     widgets::above_scroll(ui, |ui| {
-        let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::hover());
+        let r = place::strip(ui, 44.0);
         ui.painter().text(Pos2::new(r.left(), r.top()), Align2::LEFT_TOP, tr("Projects"), text::heading(), color::TEXT);
         let line = tr("Your edits are saved here automatically.");
         ui.painter().text(Pos2::new(r.left(), r.bottom() + 1.5), Align2::LEFT_BOTTOM, line, text::body(), color::TEXT_MUTED);
-        let mut right = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(Layout::right_to_left(Align::Center)));
+        let mut right = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(place::from_right()));
         if right.add(Button::accent(tr("New project")).icon(icons::ADD)).clicked() {
             state.pages.projects.picker = Some(Picker::for_project());
         }
@@ -110,7 +111,7 @@ fn tiles(ui: &mut Ui, state: &mut RewarpUiState, list: &[Listed], mut draw: impl
     let (cols, w) = tile::columns(ui.available_width(), state.pages.compact);
     let pic_h = tile::picture_height(w);
     for row in list.chunks(cols) {
-        let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), pic_h + INFO_H + GAP), Sense::hover());
+        let line = place::strip(ui, pic_h + INFO_H + GAP);
         if !ui.is_rect_visible(line) {
             continue;
         }
@@ -137,7 +138,7 @@ pub(super) fn deleted_tiles(ui: &mut Ui, state: &mut RewarpUiState, list: &[List
 }
 
 fn card(ui: &mut Ui, state: &mut RewarpUiState, p: &Listed, r: Rect, pic_h: f32) {
-    let resp = ui.interact(r, Id::new(("project", &p.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let resp = place::clickable(ui, r, ("project", &p.id)).on_hover_cursor(egui::CursorIcon::PointingHand);
     face(ui, state, p, r, pic_h, false);
     tile::edge(ui, resp.id, r, resp.hovered());
     if state.pages.projects.menu.as_ref().is_some_and(|(id, _)| *id == p.id) {
@@ -157,7 +158,7 @@ fn card(ui: &mut Ui, state: &mut RewarpUiState, p: &Listed, r: Rect, pic_h: f32)
 fn face(ui: &mut Ui, state: &mut RewarpUiState, p: &Listed, r: Rect, pic_h: f32, deleted: bool) {
     tile::back(ui.painter(), r);
     let clip = state.snapshot.library.clips.iter().find(|c| c.file == p.path).map(|c| (c.picture.clone(), editor::clip_name(c)));
-    let tex = clip.as_ref().and_then(|c| state.thumbnail(ui.ctx(), &c.0));
+    let tex = clip.as_ref().and_then(|c| state.thumbnail(&c.0));
     let top = Rect::from_min_size(r.min, Vec2::new(r.width(), pic_h));
     tile::picture(ui.painter(), top, tex.as_ref(), icons::CLIPS, deleted);
     let secs = p.secs.round() as u64;

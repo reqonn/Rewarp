@@ -25,6 +25,7 @@ use egui::{ColorImage, Key, Modifiers, Pos2, Rect, TextureFilter, TextureHandle,
 use image::RgbaImage;
 use rewarp::photo::{self, Cover, History, Ink, Kind, Letters, Mark, Photo, Point};
 use rewarp::ui_kit::colors::Mixer;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::color;
 use rewarp::ui_kit::{ConfirmDialog, DialogOutcome};
 
@@ -690,7 +691,7 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
     }
 
     state.ensure_app_icon(ctx);
-    egui::CentralPanel::default().frame(egui::Frame::none().fill(color::side())).show(ctx, |ui| {
+    place::rest_of_window(ctx, |ui| {
         let all = ui.max_rect();
         let top = Rect::from_min_size(all.min, Vec2::new(all.width(), TOP_H));
         if bars::top(ui, &mut e, state, top) {

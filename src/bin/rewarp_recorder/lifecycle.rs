@@ -76,7 +76,7 @@ impl Pulse {
     /// In every round of its own.
     pub(super) fn beat(&self) {
         if self.missed.swap(0, Ordering::AcqRel) >= self.most {
-            log::info("daemon", &format!("{} goes on again", self.name));
+            log::info("recorder", &format!("{} goes on again", self.name));
         }
     }
 
@@ -84,7 +84,7 @@ impl Pulse {
     pub(super) fn look(&self) -> bool {
         let is_stuck = self.missed.fetch_add(1, Ordering::AcqRel) + 1 == self.most;
         if is_stuck {
-            log::warn("daemon", &format!("{} is busy for two minutes now or stuck", self.name));
+            log::warn("recorder", &format!("{} is busy for two minutes now or stuck", self.name));
         }
         is_stuck
     }
@@ -138,7 +138,7 @@ pub(super) fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> Option<
     thread::Builder::new()
         .name(name.to_owned())
         .spawn(work)
-        .inspect_err(|e| log::error("daemon", &format!("no thread for '{name}': {e}")))
+        .inspect_err(|e| log::error("recorder", &format!("no thread for '{name}': {e}")))
         .ok()
 }
 
@@ -309,7 +309,7 @@ pub(super) fn finish_saves(core: &Core, at_most: Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::super::core::TICKS_PER_SEC;
-    use super::super::recording::{save_interrupted, end_recording, toggle_recording};
+    use super::super::recording::{end_recording, save_interrupted, toggle_recording};
     use super::super::requests::finish_recording;
     use super::super::testing::{one_at_a_time, record_secs, TestCore};
     use super::*;
@@ -442,10 +442,10 @@ mod tests {
     #[test]
     fn a_crashed_save_becomes_an_event() {
         let core = TestCore::new();
-        in_background(&core.arc(), "test", |e| format!("Clip save failed: {e}"), |_| {
+        in_background(&core.arc(), "test", |e| format!("It did not work: {e}"), |_| {
             std::panic::resume_unwind(Box::new(()))
         });
         core.wait_for_saves();
-        assert_eq!(core.events()[0], "Clip save failed: The recorder had a problem");
+        assert_eq!(core.events()[0], "It did not work: The recorder had a problem");
     }
 }

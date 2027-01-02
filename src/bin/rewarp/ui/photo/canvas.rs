@@ -11,7 +11,6 @@ use crate::ui::tr;
 /// Around the picture.
 pub(super) const MARGIN: f32 = 24.0;
 
-
 /// How closely one looks, and where.
 #[derive(Clone, Copy)]
 pub(in crate::ui) struct View {

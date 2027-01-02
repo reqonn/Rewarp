@@ -28,7 +28,7 @@ pub(super) fn open() {
                 .and_then(|me| Command::new(me.with_file_name("rewarp.exe")).spawn());
             match started {
                 Ok(child) => rewarp::win32::allow_foreground(child.id()),
-                Err(e) => rewarp::log::error("daemon", &format!("the window could not be started: {e}")),
+                Err(e) => rewarp::log::error("recorder", &format!("the window could not be started: {e}")),
             }
         }
     });

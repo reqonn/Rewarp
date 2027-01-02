@@ -4,8 +4,8 @@ use egui::{RichText, Ui};
 use rewarp::ui_kit::theme::{color, space, text};
 
 use super::{finish, grid, picked, tend, Place, Screenshots};
-use crate::state::RewarpUiState;
 use crate::state::ClipSort;
+use crate::state::RewarpUiState;
 use crate::ui::tr;
 
 impl Screenshots {

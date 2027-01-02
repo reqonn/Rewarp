@@ -90,7 +90,7 @@ impl AppConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{ReplayLength, FrameRate, Resolution};
+    use crate::config::{FrameRate, ReplayLength, Resolution};
 
     #[test]
     fn a_replay_switched_off_stays_off() {

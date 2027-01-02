@@ -4,9 +4,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use egui::{Align, Id, Layout, RichText, ScrollArea, Ui};
+use egui::{Id, RichText, ScrollArea, Ui};
 use rewarp::backup::{self, BackupFile, Kind};
 use rewarp::ipc::Request;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, space, text};
 use rewarp::ui_kit::{icon_button, icons, modal, Button, ConfirmDialog, DialogOutcome, Toggle};
 use rewarp::win32::{format_local_datetime, local_datetime_parts, local_day, unix_time};
@@ -35,7 +36,7 @@ pub(crate) struct Backups {
     delete: Option<PathBuf>,
 }
 
-pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState) {
     card(ui, "Backup", |ui| {
         let last = state.snapshot.library.backed_up_at;
         let desc = if last > 0 {
@@ -45,13 +46,13 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         };
         row(ui, "Automatic backups", &desc, |ui| {
             if ui.add(Toggle::new(&mut state.snapshot.config.library.backups)).changed() {
-                commit(state, now);
+                commit(state);
             }
         });
         divider(ui);
         row(ui, "Manual backup", tr("Stays until you delete it."), |ui| {
             if ui.add(Button::secondary(tr("Back up now"))).clicked() {
-                state.ask_recorder(Request::BackUp, now);
+                state.ask_recorder(Request::BackUp);
             }
         });
     });
@@ -69,7 +70,7 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             }
         });
     });
-    dialogs(ui.ctx(), state, now);
+    dialogs(ui.ctx(), state);
 }
 
 /// The backups in the clips folder, looked up on a background thread.
@@ -154,7 +155,7 @@ fn pick(ctx: &egui::Context, state: &mut RewarpUiState) {
     });
 }
 
-fn dialogs(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
+fn dialogs(ctx: &egui::Context, state: &mut RewarpUiState) {
     let answer = state.pages.backups.picking.as_ref().and_then(|s| s.lock().ok()?.take());
     if let Some(choice) = answer {
         state.pages.backups.picking = None;
@@ -178,10 +179,10 @@ fn dialogs(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
             std::thread::spawn(move || std::fs::remove_file(path));
         }
     }
-    restore_dialog(ctx, state, now);
+    restore_dialog(ctx, state);
 }
 
-fn restore_dialog(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
+fn restore_dialog(ctx: &egui::Context, state: &mut RewarpUiState) {
     let Some((path, mut real)) = state.pages.backups.restore.take() else { return };
     let (mut go, mut close) = (false, false);
     let ((), dismissed) = modal(ctx, Id::new("page_restore_dialog"), 440.0 + space::XL * 2.0, |ui| {
@@ -194,14 +195,14 @@ fn restore_dialog(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
         });
         ui.add_space(space::MD);
         ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            place::at_right(ui, |ui| {
                 go = ui.add(Button::primary(tr("Restore"))).clicked();
                 close = ui.add(Button::secondary(tr("Cancel"))).clicked();
             });
         });
     });
     if go {
-        state.ask_recorder(Request::Restore { path, real_folders: real }, now);
+        state.ask_recorder(Request::Restore { path, real_folders: real });
     } else if !close && !dismissed {
         state.pages.backups.restore = Some((path, real));
     }

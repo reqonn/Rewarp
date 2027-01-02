@@ -1,14 +1,13 @@
 //! Work in their own temp folders, never in the real log.
 
 use super::*;
+use crate::test_dir::TestDir;
 
-struct TempFolder(PathBuf);
+struct TempFolder(TestDir);
 
 impl TempFolder {
     fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("rewarp-log-{}-{name}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        Self(dir)
+        Self(TestDir::new(&format!("log-{name}")))
     }
     fn put(&self, name: &str, text: &str) -> PathBuf {
         let path = self.0.join(name);
@@ -17,12 +16,6 @@ impl TempFolder {
     }
     fn has(&self, name: &str) -> bool {
         self.0.join(name).exists()
-    }
-}
-
-impl Drop for TempFolder {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -147,7 +140,7 @@ fn texts_are_put_together() {
     );
     assert_eq!(
         describe_panic(None, &7),
-        "PANIC at unknown: non-string panic payload"
+        "PANIC at unknown: no reason given"
     );
 }
 

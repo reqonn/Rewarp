@@ -225,7 +225,7 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now:
             .show(ctx);
         state.pages.cloud.disconnect = answer == DialogOutcome::Open;
         if answer == DialogOutcome::Confirmed {
-            disconnect(state, now);
+            disconnect(state);
         }
     }
     if let Some(clips) = state.pages.cloud.remove.take() {
@@ -335,7 +335,7 @@ fn take_answer(state: &mut RewarpUiState, now: f64) {
             "Your links never expire now"
         }
     };
-    state.send_settings(now);
+    state.send_settings();
     state.banner = Some((tr(words).to_owned(), now));
 }
 
@@ -354,10 +354,10 @@ fn use_place(cloud: &mut CloudSettings, place: &Place, key_id: String, now: i64)
     cloud.key_id = key_id;
 }
 
-fn disconnect(state: &mut RewarpUiState, now: f64) {
+fn disconnect(state: &mut RewarpUiState) {
     state.uploads.stop_everything();
     state.snapshot.config.cloud = CloudSettings::default();
-    state.send_settings(now);
+    state.send_settings();
     state.pages.cloud.form = Form::default();
     thread::spawn(cloud::forget_secret);
 }

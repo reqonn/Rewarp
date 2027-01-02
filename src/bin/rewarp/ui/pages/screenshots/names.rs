@@ -153,6 +153,7 @@ fn renamed(path: &Path, name: &str) -> std::io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
 
     #[test]
     fn the_file_name_tells_the_game_until_it_is_renamed() {
@@ -180,9 +181,7 @@ mod tests {
     #[test]
     fn notes_that_cannot_be_read_are_not_replaced() {
         use std::os::windows::fs::OpenOptionsExt;
-        let dir = std::env::temp_dir().join(format!("rewarp-notes-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new("screenshot-notes");
         let file = dir.join("screenshots.json");
         let star = |name: &str| {
             Notes::change(&file, |notes| {
@@ -205,13 +204,11 @@ mod tests {
         star("d.png").unwrap();
         assert!(Notes::load_from(&file).unwrap().is_favorite(Path::new("d.png")));
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn a_new_name_never_replaces_another_file() {
-        let dir = std::env::temp_dir().join(format!("rewarp-names-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new("screenshot-names");
         for file in ["a.png", "b.png"] {
             std::fs::write(dir.join(file), file).unwrap();
         }
@@ -223,6 +220,5 @@ mod tests {
         // To its own name: nothing happens.
         let name = second.file_stem().unwrap().to_string_lossy().into_owned();
         assert_eq!(renamed(&second, &name).unwrap(), second);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

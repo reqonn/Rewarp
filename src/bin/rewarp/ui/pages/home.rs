@@ -6,6 +6,7 @@
 use egui::{Align, Align2, Color32, CursorIcon, FontId, Id, Layout, Pos2, Rect, RichText, Rounding, Sense, Ui, Vec2};
 use rewarp::ipc::Request;
 use rewarp::library::SavedClip;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, semibold, space, text};
 use rewarp::ui_kit::{icons, Button, Toggle};
 
@@ -52,7 +53,7 @@ fn content(ui: &mut Ui, state: &mut RewarpUiState, page: Rect, (left, right): (f
     let gap = space::XXL;
     let cards_h = cards_height(right - left);
     let cards = row(page.bottom() - gap - cards_h, cards_h);
-    status_cards(ui, state, cards, now_secs);
+    status_cards(ui, state, cards);
 
     let recent = library::recent_clips(state);
     let clips: Vec<SavedClip> = recent.iter().take(1 + ROW).filter_map(|&i| state.snapshot.library.clips.get(i)).cloned().collect();
@@ -86,7 +87,7 @@ fn heading(ui: &Ui, r: Rect, title: &str) -> bool {
     ui.painter().text(r.left_center(), Align2::LEFT_CENTER, tr(title), text::title(), color::TEXT);
     let g = ui.painter().layout_no_wrap(tr("See all").to_owned(), text::body(), Color32::PLACEHOLDER);
     let at = Align2::RIGHT_CENTER.anchor_size(r.right_center(), g.size());
-    let resp = ui.interact(at.expand(space::SM), Id::new(("page_home_all", title)), Sense::click());
+    let resp = place::clickable(ui, at.expand(space::SM), ("page_home_all", title));
     ui.painter().galley(at.min, g, if resp.hovered() { color::TEXT } else { color::TEXT_MUTED });
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
@@ -112,14 +113,14 @@ fn cards_height(width: f32) -> f32 {
 
 /// Four separate cards in one row: instant replay, your most played game,
 /// your clips and storage.
-fn status_cards(ui: &mut Ui, state: &mut RewarpUiState, area: Rect, now_secs: f64) {
+fn status_cards(ui: &mut Ui, state: &mut RewarpUiState, area: Rect) {
     let cols = card_columns(area.width());
     let w = (area.width() - GAP * (cols - 1) as f32) / cols as f32;
     let cell = |i: usize| Rect::from_min_size(area.min + Vec2::new((w + GAP) * (i % cols) as f32, (CARD_H + GAP) * (i / cols) as f32), Vec2::new(w, CARD_H));
     for i in 0..4 {
         ui.painter().rect_filled(cell(i), Rounding::same(radius::MD), color::surface());
     }
-    replay_card(ui, state, cell(0), now_secs);
+    replay_card(ui, state, cell(0));
     most_played_card(ui, state, cell(1));
     clips_card(ui, state, cell(2));
     storage_card(ui, state, cell(3));
@@ -143,10 +144,10 @@ fn card_text(ui: &Ui, cell: Rect, icon: &str, on: bool, title: &str, line: &str,
 /// A child UI for a control at the right of a card, centred vertically.
 fn card_control(ui: &mut Ui, cell: Rect, width: f32) -> Ui {
     let r = Rect::from_min_max(Pos2::new(cell.right() - space::LG - width, cell.top()), Pos2::new(cell.right() - space::LG, cell.bottom()));
-    ui.new_child(egui::UiBuilder::new().max_rect(r).layout(Layout::right_to_left(Align::Center)))
+    ui.new_child(egui::UiBuilder::new().max_rect(r).layout(place::from_right()))
 }
 
-fn replay_card(ui: &mut Ui, state: &mut RewarpUiState, cell: Rect, now_secs: f64) {
+fn replay_card(ui: &mut Ui, state: &mut RewarpUiState, cell: Rect) {
     let on = state.snapshot.capture.wanted;
     let line = if on {
         format!("{} {}", tr("Keeping the last"), tr(state.snapshot.config.replay.length.settings_label()))
@@ -157,7 +158,7 @@ fn replay_card(ui: &mut Ui, state: &mut RewarpUiState, cell: Rect, now_secs: f64
     let mut c = card_control(ui, cell, 48.0);
     let mut v = on;
     if c.add(Toggle::new(&mut v)).changed() {
-        state.ask_recorder(Request::Replay(v), now_secs);
+        state.ask_recorder(Request::Replay(v));
     }
 }
 
@@ -172,12 +173,12 @@ fn most_played_card(ui: &mut Ui, state: &mut RewarpUiState, cell: Rect) {
         card_text(ui, cell, icons::GAMES, false, "Most played", tr("No games yet"), cell.width() - 90.0);
         return;
     };
-    let resp = ui.interact(cell, Id::new("page_home_most_played"), Sense::click());
+    let resp = place::clickable(ui, cell, "page_home_most_played");
     if resp.hovered() {
         ui.painter().rect_filled(cell, Rounding::same(radius::MD), color::raised());
     }
     let tile = Rect::from_center_size(Pos2::new(cell.left() + space::LG + 18.0, cell.center().y), Vec2::splat(36.0));
-    paint_game(ui, state, tile, &game, color::TEXT_DIM);
+    paint_game(ui, state, tile, &game);
     let x = tile.right() + space::MD;
     ui.painter().text(Pos2::new(x, cell.center().y - 9.0), Align2::LEFT_CENTER, tr("Most played"), text::caption(), color::TEXT_MUTED);
     let line = format!("{}  \u{b7}  {n} {}", library::game_label(&game), tr(if n == 1 { "clip" } else { "clips" }));
@@ -263,7 +264,7 @@ fn clip_picture(ui: &Ui, state: &mut RewarpUiState, rect: Rect, round: Rounding,
     let ctx = ui.ctx();
     let want_w = ((rect.height() * 16.0 / 9.0).max(rect.width()) * ctx.pixels_per_point()).ceil().clamp(320.0, 1920.0) as u32;
     let mut at = 0.0;
-    let mut tex = state.pages.poster.of_clip(ctx, clip, want_w).or_else(|| state.thumbnail(ctx, &clip.picture));
+    let mut tex = state.pages.poster.of_clip(ctx, clip, want_w).or_else(|| state.thumbnail(&clip.picture));
     if over {
         let (frame, pos) = super::hover_play::frame_for(ctx, state, clip, None, want_w);
         (tex, at) = (frame.or(tex), pos);
@@ -278,11 +279,11 @@ fn clip_picture(ui: &Ui, state: &mut RewarpUiState, rect: Rect, round: Rounding,
 /// The latest clip over the whole width. Its name and buttons end at `at`.
 fn latest(ui: &mut Ui, state: &mut RewarpUiState, rect: Rect, at: Pos2, clip: &SavedClip, now_secs: f64) {
     let shown = rect.with_max_y(at.y + space::SM);
-    let resp = ui.interact(shown, Id::new("page_home_latest"), Sense::click());
+    let resp = place::clickable(ui, shown, "page_home_latest");
     let over = ui.rect_contains_pointer(shown);
     let round = Rounding { nw: radius::LG, ne: radius::LG, sw: 0.0, se: 0.0 };
     let played = clip_picture(ui, state, rect, round, clip, over);
-    crate::drawing::paint_rounded(ui.painter(), shade(ui.ctx()).id(), rect, round, WHOLE, Color32::WHITE);
+    crate::drawing::paint_rounded(ui.painter(), shade(ui.ctx()).id(), rect, round, place::WHOLE, Color32::WHITE);
 
     let row = Rect::from_min_max(Pos2::new(at.x, at.y - 38.0), Pos2::new(rect.right() - space::XXL, at.y));
     let mut c = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)));
@@ -309,7 +310,7 @@ fn latest(ui: &mut Ui, state: &mut RewarpUiState, rect: Rect, at: Pos2, clip: &S
     let y = row.top() - space::LG - 9.0;
     let mut x = at.x;
     if !library::is_unknown_game(&clip.game) {
-        paint_game(ui, state, Rect::from_center_size(Pos2::new(x + 9.0, y), Vec2::splat(18.0)), &clip.game, color::TEXT_DIM);
+        paint_game(ui, state, Rect::from_center_size(Pos2::new(x + 9.0, y), Vec2::splat(18.0)), &clip.game);
         x += 18.0 + space::SM;
     }
     let p = ui.painter();
@@ -331,8 +332,6 @@ fn latest(ui: &mut Ui, state: &mut RewarpUiState, rect: Rect, at: Pos2, clip: &S
         clip_click(ui, state, resp, clip, now_secs);
     }
 }
-
-const WHOLE: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(1.0, 1.0) };
 
 /// Darkens the big picture at the left, for the text, and lets its lower end
 /// go over into the page. A picture, so that it can have round corners.

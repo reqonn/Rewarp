@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::ui::pages::widgets::{self, ItemKind};
-use rewarp::ui_kit::{icons, theme::radius, theme::text};
+use rewarp::ui_kit::{icons, place, theme::radius, theme::text};
 
 const SPEEDS: [f32; 7] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 const MENU_W: f32 = 180.0;
@@ -27,7 +27,7 @@ pub(super) fn button_width(ui: &Ui, speed: f32) -> f32 {
 }
 
 pub(super) fn button(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, rect: Rect) {
-    let resp = ui.interact(rect, Id::new(("viewer_speed", f.clip.id)), Sense::click());
+    let resp = place::clickable(ui, rect, ("viewer_speed", f.clip.id));
     if resp.hovered() {
         ui.painter().rect_filled(rect, radius::MD, color::HOVER_VEIL);
         f.ctx.set_cursor_icon(CursorIcon::PointingHand);

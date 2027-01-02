@@ -8,9 +8,9 @@ use std::io::{BufReader, Read, Seek, SeekFrom};
 
 use crate::config::VideoCodec;
 
-use super::mp4_boxes::{box_bytes, aac_description, pcm_description, video_stsd};
+use super::mp4_boxes::{aac_description, boxed, pcm_description, video_stsd};
 use super::mp4_parse::FileTrack;
-use super::FileSample;
+use super::{FileSample, NO_PICTURES};
 
 const VIDEO_TIMESCALE: u32 = 90_000;
 /// Nothing in a track header comes close to this.
@@ -283,7 +283,7 @@ impl MkvHead {
     /// The whole file as tracks with their packets, times starting at 0.
     pub(super) fn tracks(&self, file: &mut File) -> Result<Vec<FileTrack>, String> {
         let mut blocks = self.blocks(file)?;
-        let video = self.tracks.iter().find(|t| t.kind == 1).ok_or("No video track in MKV")?;
+        let video = self.tracks.iter().find(|t| t.kind == 1).ok_or(NO_PICTURES)?;
         let codec = video.video_codec().ok_or_else(|| format!("MKV with {} video cannot be edited", video.codec))?;
         if video.wrapped {
             return Err("This MKV is compressed in a way that cannot be edited".to_owned());
@@ -294,9 +294,9 @@ impl MkvHead {
         frames.drain(..first);
         let start = frames.iter().map(|b| b.time).min().unwrap_or(0);
         let tag = match codec {
-            VideoCodec::H264 => *b"avcC",
-            VideoCodec::Hevc => *b"hvcC",
-            VideoCodec::Av1 => *b"av1C",
+            VideoCodec::H264 => b"avcC",
+            VideoCodec::Hevc => b"hvcC",
+            VideoCodec::Av1 => b"av1C",
         };
         let mut out = vec![FileTrack {
             is_video: true,
@@ -305,7 +305,7 @@ impl MkvHead {
             turned: None,
             timescale: VIDEO_TIMESCALE,
             media_ticks: 0,
-            setup_box: video_stsd(codec, video.width, video.height, &box_bytes(tag, &video.private)),
+            setup_box: video_stsd(codec, video.width, video.height, &boxed(tag, &video.private)),
             codec_name: codec.short_name().to_owned(),
             track_title: String::new(),
             samples: self.video_samples(video, &frames, start),

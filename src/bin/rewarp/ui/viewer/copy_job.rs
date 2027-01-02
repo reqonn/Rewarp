@@ -102,16 +102,14 @@ impl CopyJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
     use std::fs;
     use std::time::{Duration, SystemTime};
 
-    fn job(name: &str) -> CopyJob {
-        let dir = std::env::temp_dir().join(format!("rewarp_viewer_test_{name}_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+    fn job(dir: &TestDir) -> CopyJob {
         let src = dir.join("clip.mp4");
         fs::write(&src, "original").unwrap();
-        CopyJob { clip_id: 7, src, dir, unix_secs: 100, range: (1.0, 2.0), muted: vec![1], volumes: vec![(1, 0.0)] }
+        CopyJob { clip_id: 7, src, dir: dir.to_path_buf(), unix_secs: 100, range: (1.0, 2.0), muted: vec![1], volumes: vec![(1, 0.0)] }
     }
 
     fn files(job: &CopyJob) -> Vec<String> {
@@ -121,14 +119,14 @@ mod tests {
         names
     }
 
-    fn finish(job: CopyJob) {
-        assert_eq!(fs::read_to_string(&job.src).unwrap(), "original");
-        fs::remove_dir_all(&job.dir).unwrap();
+    fn is_untouched(job: &CopyJob) -> bool {
+        fs::read_to_string(&job.src).unwrap() == "original"
     }
 
     #[test]
     fn the_edited_file_goes_on_the_clipboard() {
-        let job = job("ok");
+        let dir = TestDir::new("copy");
+        let job = job(&dir);
         let mut copied = String::new();
         let result = job.run(
             |src, dst, spec| {
@@ -144,12 +142,13 @@ mod tests {
         assert_eq!(result, Ok(()));
         assert!(copied.ends_with("rewarp_copy_7_100.mp4"), "{copied}");
         assert_eq!(fs::read_to_string(&copied).unwrap(), "edited");
-        finish(job);
+        assert!(is_untouched(&job));
     }
 
     #[test]
     fn failures_leave_nothing_behind_and_never_copy_the_original() {
-        let job = job("fail");
+        let dir = TestDir::new("copy-fails");
+        let job = job(&dir);
         let half = |dst: &Path| fs::write(dst, "half").unwrap();
         let result = job.run(
             |_, dst, _| {
@@ -177,18 +176,19 @@ mod tests {
         );
         assert_eq!(result, Err("the clipboard is in use".into()));
         assert_eq!(files(&job), ["clip.mp4"]);
-        finish(job);
+        assert!(is_untouched(&job));
     }
 
     #[test]
     fn old_copies_go_except_the_newest() {
-        let job = job("old");
+        let dir = TestDir::new("old-copies");
+        let job = job(&dir);
         for (name, age) in [("1_10.mp4", 30), ("2_20.mp4", 10), ("3_30.mp4", 20), ("4_40.part.mp4", 1)] {
             let file = fs::File::create(job.dir.join(format!("rewarp_copy_{name}"))).unwrap();
             file.set_modified(SystemTime::now() - Duration::from_secs(age)).unwrap();
         }
         job.remove_old();
         assert_eq!(files(&job), ["clip.mp4", "rewarp_copy_2_20.mp4"]);
-        finish(job);
+        assert!(is_untouched(&job));
     }
 }

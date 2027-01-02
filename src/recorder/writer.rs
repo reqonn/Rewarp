@@ -196,7 +196,7 @@ impl SpoolWriter {
             flushed
                 .and_then(|()| self.file.get_ref().sync_data())
                 .and_then(|()| self.live.as_mut().map_or(Ok(()), LiveFile::save))
-                .map_err(|e| format!("save spool failed: {e}"))?;
+                .map_err(|e| format!("save the recording: {e}"))?;
             self.unsaved = false;
         }
         self.last_save = Instant::now();
@@ -231,7 +231,7 @@ pub(super) fn put_record(
     header[26..].copy_from_slice(&(data.len() as u32).to_le_bytes());
 
     let result = file.write_all(&header);
-    result.and_then(|()| file.write_all(data)).map_err(|e| format!("write spool failed: {e}"))?;
+    result.and_then(|()| file.write_all(data)).map_err(|e| format!("write the recording: {e}"))?;
     Ok((HEADER_LEN + data.len()) as u64)
 }
 

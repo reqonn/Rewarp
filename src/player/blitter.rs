@@ -1,15 +1,12 @@
 //! Turns decoded pictures into screen-ready ones on the graphics card:
 //! crop, scale, convert to RGBA, then read back into memory.
 
-use std::ffi::c_void;
-use std::mem::ManuallyDrop;
-
 use egui::{Color32, ColorImage};
-use windows::core::{Interface, Owned};
+use windows::core::Owned;
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
-use windows::Win32::Media::MediaFoundation::{IMFDXGIBuffer, IMFDXGIDeviceManager, IMFSample};
+use windows::Win32::Media::MediaFoundation::{IMFDXGIDeviceManager, IMFSample};
 use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
 
 use super::card::Card;
@@ -17,7 +14,8 @@ use super::frame_pool::SpareFrames;
 use super::pixels::from_bgra;
 use super::processor::{fits, make_target, processor_kinds, set_up, size_before_shrinking, Blit};
 use crate::card_effects::{GpuEffect, Input};
-use crate::gpu::has_own_memory;
+use crate::gpu::{for_processor, has_own_memory, process};
+use crate::mf::texture_of;
 use crate::motion_blur::{Care, Exposure, MotionBlur};
 
 /// Decoders cycle through a few textures. Views of this many are kept.
@@ -33,20 +31,11 @@ struct Decoded {
 
 impl Decoded {
     fn from_sample(sample: &IMFSample) -> Option<Self> {
-        let mut raw: *mut c_void = std::ptr::null_mut();
+        let (texture, part) = texture_of(sample).ok()?;
         let mut desc = D3D11_TEXTURE2D_DESC::default();
-        // SAFETY: on success `GetResource` stores a texture reference that we own.
-        unsafe {
-            let buffer: IMFDXGIBuffer = sample.GetBufferByIndex(0).ok()?.cast().ok()?;
-            buffer.GetResource(&ID3D11Texture2D::IID, &mut raw).ok()?;
-            if raw.is_null() {
-                return None;
-            }
-            let texture = ID3D11Texture2D::from_raw(raw);
-            texture.GetDesc(&mut desc);
-            let slice = buffer.GetSubresourceIndex().ok()? / desc.MipLevels.max(1);
-            Some(Self { texture, slice, desc })
-        }
+        // SAFETY: only asks.
+        unsafe { texture.GetDesc(&mut desc) };
+        Some(Self { texture, slice: part / desc.MipLevels.max(1), desc })
     }
 }
 
@@ -229,18 +218,7 @@ impl Chain {
         };
         let place = self.sources.get_mut(index)?.views.get_mut(from.slice as usize)?;
         if place.is_none() {
-            let mut desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
-                FourCC: 0,
-                ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
-                ..Default::default()
-            };
-            desc.Anonymous.Texture2D = D3D11_TEX2D_VPIV { MipSlice: 0, ArraySlice: from.slice };
-            // SAFETY: all pointers are valid for the call.
-            unsafe {
-                card.video
-                    .CreateVideoProcessorInputView(&from.texture, &self.kinds, &desc, Some(place))
-                    .ok()?;
-            }
+            *place = Some(for_processor(&card.video, &self.kinds, &from.texture, from.slice).ok()?);
         }
         place.clone()
     }
@@ -248,18 +226,7 @@ impl Chain {
     /// Makes the finished picture, still on the card. Hold that meanwhile.
     fn convert(&mut self, card: &Card, from: &Decoded) -> Option<ID3D11Texture2D> {
         let view = self.view(card, from)?;
-        let mut streams = [D3D11_VIDEO_PROCESSOR_STREAM {
-            Enable: true.into(),
-            pInputSurface: ManuallyDrop::new(Some(view)),
-            ..Default::default()
-        }];
-        // SAFETY: the stream's view lives until after the call and is released once.
-        let done = unsafe {
-            let done = card.video_context.VideoProcessorBlt(&self.processor, &self.target_view, 0, &streams);
-            ManuallyDrop::drop(&mut streams[0].pInputSurface);
-            done
-        };
-        done.ok()?;
+        process(&card.video_context, &self.processor, view, &self.target_view).ok()?;
         Some(match &self.shrink {
             Some((effect, input)) => effect.run(&card.context, input).clone(),
             None => self.target.clone(),
@@ -426,6 +393,7 @@ impl Drop for Blitter {
 mod tests {
     use super::super::pixels::Crop;
     use super::*;
+    use windows::core::Interface;
     use windows::Win32::Media::MediaFoundation::{MFCreateDXGISurfaceBuffer, MFCreateSample};
 
     const RED_709: [u8; 3] = [63, 102, 240];

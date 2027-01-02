@@ -1,9 +1,10 @@
 //! The colour of a mark: one of the ready ones, any other, or one out of the
 //! picture.
 
-use egui::{CursorIcon, Id, Rect, Sense, Stroke, Ui, Vec2};
+use egui::{CursorIcon, Id, Rect, Stroke, Ui, Vec2};
 use rewarp::ui_kit::colors::{swatch, Mixed, Rgb};
 use rewarp::ui_kit::icons;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, space};
 
 use super::side::label;
@@ -35,7 +36,7 @@ pub(super) fn section(ui: &mut Ui, e: &mut PhotoEditor) {
     let cell = Vec2::new(ui.available_width() / COLUMNS as f32, 34.0);
     // Behind the ready ones: the dropper and any other.
     let rows = (READY.len() + 2).div_ceil(COLUMNS);
-    let (all, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), cell.y * rows as f32), Sense::hover());
+    let all = place::strip(ui, cell.y * rows as f32);
     let place = |n: usize| Rect::from_min_size(all.min + Vec2::new((n % COLUMNS) as f32 * cell.x, (n / COLUMNS) as f32 * cell.y), cell);
     let id = |n: usize| Id::new(("photo_color", n));
     for (n, c) in READY.into_iter().enumerate() {
@@ -64,7 +65,7 @@ pub(super) fn section(ui: &mut Ui, e: &mut PhotoEditor) {
 
 /// Takes a colour out of the picture.
 fn dropper(ui: &mut Ui, e: &mut PhotoEditor, r: Rect) {
-    let resp = ui.interact(r, Id::new("photo_dropper"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    let resp = place::clickable(ui, r, "photo_dropper").on_hover_cursor(CursorIcon::PointingHand);
     let fill = if e.picking || resp.hovered() { color::grey_button_hover() } else { color::grey_button() };
     ui.painter().circle_filled(r.center(), 11.0, fill);
     icons::paint(ui.painter(), r.center(), icons::PICK, 13.0, if e.picking { color::TEXT_BRIGHT } else { color::TEXT });

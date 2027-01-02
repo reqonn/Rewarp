@@ -1,11 +1,11 @@
 //! Audio-track ticks in the clip viewer. Unticking a track mutes it in
 //! playback and leaves it out of copies, exports and saved clips.
 
-use egui::{Align2, CursorIcon, Id, Pos2, Rounding, Sense, Ui, Vec2};
-use rewarp::player::TrackName;
+use egui::{Align2, CursorIcon, Pos2, Rounding, Sense, Ui, Vec2};
 use rewarp::clip_file::{is_mix_name, GAME_TRACK_NAME, OTHER_TRACK_NAME};
-use rewarp::ui_kit::paint_tick;
+use rewarp::player::TrackName;
 use rewarp::ui_kit::theme::{color, radius, space, text};
+use rewarp::ui_kit::{paint_tick, place};
 
 use crate::state::RewarpUiState;
 use crate::ui::tr;
@@ -43,7 +43,7 @@ pub(in crate::ui) fn track_ticks(ui: &mut Ui, state: &mut RewarpUiState, tracks:
         let on = !state.viewer.muted_tracks.contains(&track.track_no);
         let name = track_name(track, tracks, game);
         let (rect, _) = ui.allocate_exact_size(Vec2::new(tick_w(ui, name), ROW_H), Sense::hover());
-        let resp = ui.interact(rect, Id::new(("page_audio_tick", track.track_no)), Sense::click());
+        let resp = place::clickable(ui, rect, ("page_audio_tick", track.track_no));
         let p = ui.painter();
         if resp.hovered() {
             p.rect_filled(rect, Rounding::same(radius::SM), color::raised());

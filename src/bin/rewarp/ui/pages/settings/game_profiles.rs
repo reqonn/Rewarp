@@ -1,8 +1,9 @@
 //! Settings > Games > Per game: a game's own clip length, resolution, frame
 //! rate and so on, used instead of the normal ones while it runs.
 
-use egui::{Align, Align2, CursorIcon, Id, Layout, Pos2, Rect, RichText, Sense, Ui, Vec2};
-use rewarp::config::{ReplayLength, FrameRate, GameProfile, Resolution, VideoCodec};
+use egui::{Align, Align2, CursorIcon, Id, Layout, Pos2, Rect, RichText, Ui, Vec2};
+use rewarp::config::{FrameRate, GameProfile, ReplayLength, Resolution, VideoCodec};
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, space, text};
 use rewarp::ui_kit::{icons, Button};
 
@@ -17,7 +18,7 @@ pub(super) fn profiles(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     /// From this many on they can be searched.
     const MANY: usize = 8;
     card(ui, "", |ui| {
-        row(ui, "Per-game settings", tr("Other games use your default settings."), |ui| add_game(ui, state, now));
+        row(ui, "Per-game settings", tr("Other games use your default settings."), |ui| add_game(ui, state));
     });
     let all = &state.snapshot.config.games.profiles;
     if all.is_empty() {
@@ -45,12 +46,12 @@ pub(super) fn profiles(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     });
     if let Some(i) = gone {
         state.snapshot.config.games.profiles.remove(i);
-        commit(state, now);
+        commit(state);
     }
 }
 
 /// "Add a game": games with clips or running right now, without a profile.
-fn add_game(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+fn add_game(ui: &mut Ui, state: &mut RewarpUiState) {
     let mut picked = None;
     kit::dropdown(ui, "profile_add", tr("Add a game"), DD_W, 260.0, |ui| {
         let mut games = state.snapshot.capture.games.clone();
@@ -61,7 +62,7 @@ fn add_game(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             if known || !rewarp::local_game_icons::is_fetchable_game(&g) {
                 continue;
             }
-            if kit::app_option(ui, 18.0, &g, "", false, false, |ui, r| paint_game(ui, state, r, &g, color::TEXT_DIM)) {
+            if kit::app_option(ui, 18.0, &g, "", false, false, |ui, r| paint_game(ui, state, r, &g)) {
                 picked = Some(g.clone());
             }
             seen.push(g);
@@ -75,7 +76,7 @@ fn add_game(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         state.settings.open_profile = Some(game.clone());
         state.settings.find_profile.clear();
         state.snapshot.config.games.profiles.push(GameProfile { game, ..Default::default() });
-        commit(state, now);
+        commit(state);
     }
 }
 
@@ -97,11 +98,11 @@ fn summary(p: &GameProfile) -> String {
 fn game(ui: &mut Ui, state: &mut RewarpUiState, i: usize, now: f64) -> bool {
     let p = state.snapshot.config.games.profiles[i].clone();
     let open = state.settings.open_profile.as_deref() == Some(&p.game);
-    let (head, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 52.0), Sense::hover());
-    let resp = ui.interact(head, Id::new(("profile_head", &p.game)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    let head = place::strip(ui, 52.0);
+    let resp = place::clickable(ui, head, ("profile_head", &p.game)).on_hover_cursor(CursorIcon::PointingHand);
     let y = head.center().y;
     let icon = Rect::from_center_size(Pos2::new(head.left() + 12.0, y), Vec2::splat(22.0));
-    paint_game(ui, state, icon, &p.game, color::TEXT_DIM);
+    paint_game(ui, state, icon, &p.game);
     let quiet = if resp.hovered() { color::TEXT } else { color::TEXT_MUTED };
     icons::paint(ui.painter(), Pos2::new(head.right() - 6.0, y), if open { icons::CHEVRON_UP } else { icons::CHEVRON_DOWN }, 12.0, quiet);
     let (x, mut right) = (icon.right() + space::MD, head.right() - 12.0 - space::LG);
@@ -179,7 +180,7 @@ fn game(ui: &mut Ui, state: &mut RewarpUiState, i: usize, now: f64) -> bool {
         // Several presses of plus or minus are one change.
         let stepping = [next.fps, p.fps].iter().all(|f| f.is_some_and(FrameRate::is_custom));
         state.snapshot.config.games.profiles[i] = next;
-        if stepping { commit_soon(ui, state, now) } else { commit(state, now) }
+        if stepping { commit_soon(ui, state, now) } else { commit(state) }
     }
     remove
 }

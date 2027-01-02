@@ -40,7 +40,7 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now_
         Some(Pressed::Tool(0, button)) => ctx.data_mut(|d| d.insert_temp(Id::new(FOLDER_MENU_AT), button.left())),
         Some(Pressed::Tool(1, _)) => {
             let ids = state.marked.ids.clone();
-            library::star_clips(state, &ids, !all_starred, now_secs);
+            library::star_clips(state, &ids, !all_starred);
         }
         Some(Pressed::Tool(2, _)) => export_selected(state),
         Some(Pressed::Tool(..)) => super::deleting::clips(state, state.marked.ids.clone(), now_secs),
@@ -88,7 +88,7 @@ fn folder_menu(ctx: &egui::Context, state: &mut RewarpUiState, bar: Rect, now_se
     }
     if new_folder {
         state.pages.pending_move = ids;
-        folders::create_now(ctx, state, now_secs);
+        folders::create_now(state, now_secs);
         state.marked.clear();
     }
     if pick.is_some() || new_folder || close {
@@ -102,7 +102,7 @@ fn export_selected(state: &mut RewarpUiState) {
     let files: Vec<String> = state
         .marked.ids
         .iter()
-        .filter_map(|id| state.snapshot.library.clips.iter().find(|c| c.id == *id).map(|c| c.file.clone()))
+        .filter_map(|id| state.snapshot.library.clip(*id).map(|c| c.file.clone()))
         .collect();
     if files.is_empty() || state.waiting.export.is_some() {
         return;
@@ -140,11 +140,11 @@ fn copy_into(file: &Path, folder: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
 
     #[test]
     fn clips_with_the_same_name_are_all_exported() {
-        let dir = std::env::temp_dir().join(format!("rewarp_export_test_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::new("export");
         for folder in ["a", "b", "out"] {
             std::fs::create_dir_all(dir.join(folder)).unwrap();
             std::fs::write(dir.join(folder).join("Win.mp4"), folder).unwrap();
@@ -156,6 +156,5 @@ mod tests {
         assert_eq!([read("Win.mp4"), read("Win_2.mp4"), read("Win_3.mp4")], ["out", "a", "b"]);
         assert!(copy_into(&dir.join("gone.mp4"), &dir.join("out")).is_err());
         assert_eq!(std::fs::read_dir(dir.join("out")).unwrap().count(), 3, "nothing half done stays");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

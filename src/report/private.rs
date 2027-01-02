@@ -10,23 +10,30 @@ use crate::config::AppConfig;
 use crate::game_finder::is_our_name;
 
 /// What comes after these is the name of a clip, a screenshot or a folder.
-const NAMED: [&str; 9] = [
+const NAMED: [&str; 11] = [
     "Saved clip: ",
     "Recording saved: ",
-    "Renamed clip to ",
-    "Saved edits to ",
-    "Exported edited clip: ",
+    "Clip renamed: ",
+    "Edit saved: ",
     "Edited clip saved: ",
     "Screenshot saved: ",
     "Moved to ",
     "clips moved to ",
+    // Up to 2.6.
+    "Renamed clip to ",
+    "Saved edits to ",
+    "Exported edited clip: ",
 ];
 
 /// Where a line has the name of a game: what is before it, and what after it.
-const GAMES: [(&str, &str); 7] = [
+const GAMES: [(&str, &str); 10] = [
     ("[game] closed ", ""),
     ("[event] Recording started: ", ""),
+    ("[event] Recording ended: ", ""),
+    ("[request] Recording started: ", ""),
+    // Up to 2.6.
     ("[event] Stopping recording (", ")..."),
+    ("[request] Recording started (", ")"),
     ("[sound] ", ": default speakers, "),
     ("[sound] ", ": chosen speakers, "),
     // Before 2.6.
@@ -35,7 +42,12 @@ const GAMES: [(&str, &str); 7] = [
 ];
 const FOUND: &str = "[game] found ";
 /// Where a line has the clips folder, which can be another one by now.
-const FOLDERS: [(&str, &str); 2] = [("Clips folder unavailable: ", ""), (" clips are missing in ", " (drive not connected?)")];
+const FOLDERS: [(&str, &str); 3] = [
+    ("The clips folder cannot be reached: ", ""),
+    (" clips are missing in ", " (drive not connected?)"),
+    // Up to 2.6.
+    ("Clips folder unavailable: ", ""),
+];
 /// Where the settings stand, or what has changed in them.
 const SETTINGS: &str = "[settings] ";
 /// The lists of games in the settings.
@@ -88,8 +100,8 @@ impl Private {
 
     /// Takes it all out of a text, and with it the names of clips and files.
     pub(super) fn scrub(&self, log: &str) -> String {
-        // The user name goes last: "Edi" is also in "Saved edits to", and the rest
-        // is found by such words.
+        // The user name goes last: "Edi" is also in "Edit saved: ", and the rest is
+        // found by such words.
         let (folders, names): (Vec<_>, Vec<_>) = self.words.iter().partition(|(_, instead)| *instead != USER);
         let replaced = |line: String, words: &[&(String, &str)]| words.iter().fold(line, |line, (word, instead)| replace_ignoring_case(&line, word, instead));
         // A very short title would also hit ordinary words. It is only left out
@@ -368,6 +380,8 @@ mod tests {
         for (user, line, clean) in [
             ("Edi", "[event] Saved edits to Edi and Alice", "[event] Saved <user>ts to <name>"),
             ("Ren", "[event] Renamed clip to ace of Alice", "[event] <user>amed clip to <name>"),
+            ("Ren", "[event] Clip renamed: ace of Alice", "[event] Clip <user>amed: <name>"),
+            ("Alice", "[event] Edit saved: Alice's ace", "[event] Edit saved: <name>"),
             ("Dev", "[sound] Valorant: device 'Alice's AirPods', separate tracks true", "[sound] Valorant: <user>ice 'chosen', separate tracks true"),
             ("User", r"[x] C:\Users\User\Videos\ace.mp4 is gone", r"[x] %<user>PROFILE%\…\<name>.mp4 is gone"),
         ] {
@@ -419,7 +433,10 @@ mod tests {
             format!(
                 "a [event] Recording started: {ann}\n\
                  a [sound] {ann}: default speakers, separate tracks true\n\
+                 a [event] Recording ended: {ann}\n\
+                 a [request] Recording started: {ann}\n\
                  a [event] Stopping recording ({ann})...\n\
+                 a [request] Recording started ({ann})\n\
                  a [game] closed {ann}\n\
                  a [sound] {alice}: chosen speakers, separate tracks true\n\
                  a [capture] {alice} is another size now\n\
@@ -475,6 +492,7 @@ mod tests {
         let config_of_a_game = r"[auto_clip] wrote D:\Games\dota\gsi.cfg";
         for (line, clean) in [
             // Another one was chosen since.
+            (r"[x] The clips folder cannot be reached: E:\For Alice", "[x] The clips folder cannot be reached: <clips folder>"),
             (r"[x] Clips folder unavailable: E:\For Alice", "[x] Clips folder unavailable: <clips folder>"),
             (
                 r"[x] nothing pruned: all 7 clips are missing in E:\For Alice (drive not connected?)",

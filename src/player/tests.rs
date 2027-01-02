@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use super::ClipPlayer;
 use crate::capture::{look_at_hardware, CardCapture};
 use crate::config::{AppConfig, FrameRate, RateControl, Resolution, SharpenLevel, VideoCodec};
-use crate::win32::{hurry_this_thread, FineTimer, FineClock};
+use crate::win32::{run_on_time, FineTimer};
 
 const MIN_CLIP_BYTES: u64 = 10 * 1024 * 1024;
 const WARM_UP_FRAMES: u32 = 12;
@@ -76,8 +76,7 @@ fn sleep_until(due: Instant, timer: Option<&FineTimer>) {
 
 /// Records until `stop`, and measures while `measure` is set.
 fn record(ready: Sender<()>, measure: &AtomicBool, stop: &AtomicBool) -> Pace {
-    let _period = FineClock::one_ms();
-    hurry_this_thread();
+    let _on_time = run_on_time();
     let hw = look_at_hardware("");
     let cfg = AppConfig {
         video: crate::config::VideoSettings {

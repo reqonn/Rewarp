@@ -6,20 +6,18 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use rewarp::auto_clip::Highlight;
+use rewarp::clip_file::{can_be_heard, read_video_facts, save_packets, VideoFacts};
 use rewarp::config::{AppNames, ContainerFormat};
 use rewarp::library::rights::when_free;
-use rewarp::library::{ensure_thumbnail, room_on_drive, thumb_path_for, Layout, Mark};
+use rewarp::library::{check_room, ensure_thumbnail, picture_for, room_on_drive, Layout, Mark, ROOM_TO_SPARE};
 use rewarp::log;
 use rewarp::recorder::ReadyClip;
-use rewarp::clip_file::{can_be_heard, read_video_facts, save_packets, VideoFacts};
 use rewarp::replay_buffer::{FootagePart, MediaTrack, StreamFormat};
 use rewarp::win32::rename_new;
 
 use super::names::{claim_path, made_up_title};
 use crate::core::{hold, with_library, Bookmark, Core, TICKS_PER_SEC};
 
-const MIB: u64 = 1 << 20;
-const RESERVE_BYTES: u64 = 500 * MIB;
 const SHORTEST_CLIP_SECS: f32 = 0.5;
 /// A finished file may be this much longer or shorter than what was recorded.
 const MOST_OFF_SECS: f64 = 0.5;
@@ -68,7 +66,7 @@ pub(crate) fn write_part(
     let began = Instant::now();
     log_sound(core, job, part);
     let result = make_file(job, part, created_unix);
-    let megabytes = part.video_bytes() as f64 / MIB as f64;
+    let megabytes = part.video_bytes() as f64 / f64::from(1 << 20);
     log::info(
         "save",
         &format!(
@@ -118,7 +116,7 @@ pub(crate) fn move_in(
 
 fn enter(core: &Core, job: &ClipJob, part: &FootagePart, path: PathBuf, meta: &VideoFacts, created_unix: i64) -> Written {
     // Made here because reading a picture out of the video takes a while.
-    let picture = thumb_path_for(&job.root, &path);
+    let picture = picture_for(&job.root, &path);
     ensure_thumbnail(&path, &picture, meta.duration_secs);
     let title = job
         .title
@@ -135,7 +133,7 @@ fn enter(core: &Core, job: &ClipJob, part: &FootagePart, path: PathBuf, meta: &V
 }
 
 fn make_file(job: &ClipJob, part: &FootagePart, created_unix: i64) -> Result<(PathBuf, VideoFacts), String> {
-    check_space(free_space_near(&job.root), part.video_bytes())?;
+    check_room(free_space_near(&job.root), part.video_bytes().saturating_add(ROOM_TO_SPARE))?;
     let dir = job.layout.dir(&job.root, None, &job.game);
     fs::create_dir_all(&dir).map_err(|e| format!("create folder: {e}"))?;
     let format = part.format;
@@ -198,7 +196,7 @@ fn register(
             Some(clip.id)
         }
         Err(e) => {
-            c.note_event(format!("Saved to {} but library DB failed: {e}", path.display()));
+            c.note_event(format!("The clip was saved as {} but could not be added to the library: {e}", path.display()));
             None
         }
     }
@@ -227,19 +225,6 @@ fn bookmark_times(marks: impl Iterator<Item = (i64, i64, Option<Highlight>)>, se
 /// Free space on the drive of a folder that may not exist yet.
 pub(crate) fn free_space_near(folder: &Path) -> Option<u64> {
     folder.ancestors().find(|dir| dir.exists()).and_then(room_on_drive)
-}
-
-/// Unknown free space is no reason to lose a clip.
-fn check_space(free: Option<u64>, video_bytes: u64) -> Result<(), String> {
-    let need = video_bytes.saturating_add(RESERVE_BYTES);
-    match free {
-        Some(free) if free < need => Err(format!(
-            "Low disk space: {} MB free, need {} MB (incl. 500 MB reserve)",
-            free / MIB,
-            need.div_ceil(MIB)
-        )),
-        _ => Ok(()),
-    }
 }
 
 fn name_of(track: MediaTrack) -> &'static str {
@@ -332,16 +317,6 @@ mod tests {
     }
 
     #[test]
-    fn space_is_checked_with_a_reserve() {
-        assert!(check_space(None, u64::MAX).is_ok());
-        assert!(check_space(Some(600 * MIB), 100 * MIB).is_ok());
-        assert_eq!(
-            check_space(Some(599 * MIB), 100 * MIB).unwrap_err(),
-            "Low disk space: 599 MB free, need 600 MB (incl. 500 MB reserve)"
-        );
-    }
-
-    #[test]
     fn a_file_of_somebody_else_stays_and_the_clip_gets_another_name() {
         let core = TestCore::new();
         let folder = core.clips_folder();
@@ -353,7 +328,7 @@ mod tests {
             if tries.get() == 1 {
                 // It comes while the clip is written.
                 fs::write(path, "theirs").unwrap();
-                return Err("Output file already exists".into());
+                return Err("There is a file with this name already".into());
             }
             fs::write(path, "ours").map_err(|e| e.to_string())
         });

@@ -1,6 +1,6 @@
 //! Encodes sound to AAC with Windows' own encoder. Knows nothing of files.
 
-use crate::mf;
+use crate::mf::{self, transforms, MediaFoundation};
 use std::mem::ManuallyDrop;
 
 use windows::core::GUID;
@@ -8,14 +8,14 @@ use windows::core::GUID;
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Media::MediaFoundation::*;
 
-use crate::mf::{transforms, MediaFoundation};
-
 /// One AAC packet's worth of input: 1024 stereo s16 samples.
 const PACKET_BYTES: usize = 4096;
 /// 192 kbit/s, the best that Windows' encoder has.
 pub(super) const BEST_BYTES_PER_SEC: u32 = 24_000;
 /// Samples in a packet.
 const PACKET_SAMPLES: u64 = 1024;
+/// The decoder setup for 48 kHz stereo.
+const USUAL_SETUP: [u8; 2] = [0x11, 0x90];
 /// Microsoft's own AAC encoder. Other programs can add theirs.
 const MICROSOFTS: GUID = GUID::from_u128(0x93af0c51_2275_45d2_a35b_f2ba21caed00);
 
@@ -25,23 +25,19 @@ thread_local! {
     pub(super) static BREAKS_AFTER: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
 }
 
-/// A whole sound at once: its packets and the decoder setup. `None` when it is
-/// shorter than a packet or Windows has no encoder.
-pub(super) fn encode_aac(pcm: &[u8]) -> Option<(Vec<Vec<u8>>, Vec<u8>)> {
-    if pcm.len() < PACKET_BYTES {
-        return None;
-    }
+/// The packets of a whole sound. `None` when Windows has no encoder.
+pub(super) fn packets_of(pcm: &[u8]) -> Option<Vec<Vec<u8>>> {
     let _mf = MediaFoundation::start().ok()?;
     let mut encoder = AacEncoder::new(BEST_BYTES_PER_SEC)?;
     let mut packets = Vec::new();
     encoder.push(pcm, &mut packets);
     encoder.finish(&mut packets);
-    (!packets.is_empty()).then(|| (packets, encoder.config.clone()))
+    Some(packets)
 }
 
 /// A packet that is silent wherever it is put.
 pub(super) fn silent_aac_packet() -> Option<Vec<u8>> {
-    encode_aac(&[0; PACKET_BYTES * 4])?.0.pop()
+    packets_of(&[0; PACKET_BYTES * 4])?.pop()
 }
 
 /// Encodes 48 kHz stereo s16 sound to AAC packets of 1024 samples, as it comes
@@ -73,9 +69,8 @@ impl AacEncoder {
             let aac = mf::sound_type(&MFAudioFormat_AAC, bytes_per_sec).ok()?;
             aac.SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0).ok()?;
             mft.SetOutputType(0, &aac, 0).ok()?;
-            let config = decoder_setup(&mft).unwrap_or_else(|| vec![0x11, 0x90]);
-            let _ = mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
-            let _ = mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+            let config = decoder_setup(&mft).unwrap_or_else(|| USUAL_SETUP.to_vec());
+            mf::begin(&mft);
             Some(Self { mft, rest: Vec::new(), at_100ns: 0, given: 0, made: 0, config })
         }
     }
@@ -107,11 +102,16 @@ impl AacEncoder {
         self.take_packets(out);
     }
 
+    /// Takes every packet that is ready.
     fn take_packets(&mut self, out: &mut Vec<Vec<u8>>) {
-        let before = out.len();
         // SAFETY: plain calls on the encoder of this thread.
-        unsafe { take_ready_packets(&self.mft, out) };
-        self.made += (out.len() - before) as u64;
+        while let Some(sample) = unsafe { next_sample(&self.mft) } {
+            let packet = mf::with_bytes(&sample, <[u8]>::to_vec).unwrap_or_default();
+            if !packet.is_empty() {
+                self.made += 1;
+                out.push(packet);
+            }
+        }
     }
 
     fn give(&self, sample: &IMFSample) -> windows::core::Result<()> {
@@ -169,32 +169,18 @@ unsafe fn decoder_setup(mft: &IMFTransform) -> Option<Vec<u8>> {
     blob.get(12..len as usize).filter(|setup| !setup.is_empty()).map(<[u8]>::to_vec)
 }
 
-/// Takes every packet that is ready.
-unsafe fn take_ready_packets(mft: &IMFTransform, out: &mut Vec<Vec<u8>>) {
-    let Ok(info) = mft.GetOutputStreamInfo(0) else { return };
-    let brings_its_own = info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32 != 0;
-    let room = || -> windows::core::Result<IMFSample> {
-        let sample = MFCreateSample()?;
-        sample.AddBuffer(&MFCreateMemoryBuffer(info.cbSize.max(8192))?)?;
-        Ok(sample)
-    };
-    loop {
-        let sample = if brings_its_own { None } else { room().ok() };
-        let mut packet = MFT_OUTPUT_DATA_BUFFER { pSample: ManuallyDrop::new(sample), ..Default::default() };
-        // An error is the end here: usually "needs more sound".
-        let ready = mft.ProcessOutput(0, std::slice::from_mut(&mut packet), &mut 0).is_ok();
-        let _ = ManuallyDrop::into_inner(packet.pEvents);
-        let sample = ManuallyDrop::into_inner(packet.pSample);
-        if !ready {
-            return;
-        }
-        let Some(Ok(buffer)) = sample.map(|s| s.ConvertToContiguousBuffer()) else { continue };
-        let (mut data, mut len) = (std::ptr::null_mut(), 0);
-        if buffer.Lock(&mut data, None, Some(&mut len)).is_ok() {
-            if !data.is_null() && len > 0 {
-                out.push(std::slice::from_raw_parts(data, len as usize).to_vec());
-            }
-            let _ = buffer.Unlock();
-        }
+/// What the encoder has ready. `None` is the end for now: usually it "needs more
+/// sound".
+unsafe fn next_sample(encoder: &IMFTransform) -> Option<IMFSample> {
+    let wants = encoder.GetOutputStreamInfo(0).ok()?;
+    let mut place = [MFT_OUTPUT_DATA_BUFFER::default()];
+    if wants.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32 == 0 {
+        let sample = MFCreateSample().ok()?;
+        sample.AddBuffer(&MFCreateMemoryBuffer(wants.cbSize.max(8192)).ok()?).ok()?;
+        place[0].pSample = ManuallyDrop::new(Some(sample));
     }
+    let made = encoder.ProcessOutput(0, &mut place, &mut 0);
+    let [MFT_OUTPUT_DATA_BUFFER { pSample, pEvents, .. }] = place;
+    drop(ManuallyDrop::into_inner(pEvents));
+    ManuallyDrop::into_inner(pSample).filter(|_| made.is_ok())
 }

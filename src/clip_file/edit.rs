@@ -13,22 +13,20 @@ use super::decoder_setup::{KeyHead, Setup};
 use super::edit_sound::{shown_name, Silence, SoundCopy, SoundPlan, NO_SILENCE};
 use super::mp4_boxes::with_pasp;
 use super::mp4_mux::{ClipFile, ClipTrack, SoundInFile};
-use super::mp4_parse::{present_samples, read_video_facts, read_movie, VideoFacts, FileTrack};
+use super::mp4_parse::{present_samples, read_movie, read_video_facts, FileTrack, VideoFacts};
 use super::pieces::{Frames, Piece};
 use super::remade_sound::RemadeSound;
 use super::sound::write_sound;
 use crate::capture::{make_again, Again};
 use crate::clip_tag::content_len;
 use crate::library::rights::{is_refusal, when_free, REFUSED};
-use crate::library::Mark;
+use crate::library::{check_room, room_on_drive, Mark, ROOM_TO_SPARE};
 use crate::win32::rename_new;
-use super::{is_mix_name, FileSample, TempFile, WRITE_BUFFER};
+use super::{is_mix_name, FileSample, TempFile, NO_PICTURES, NO_PICTURE_HERE, WRITE_BUFFER};
 
 const SHORTEST_CLIP: f64 = 0.25;
 /// Cuts and remaining pieces up to this length are slips of the hand.
 pub(super) const SLIP: f64 = 0.05;
-const MB: u64 = 1024 * 1024;
-const DISK_RESERVE: u64 = 500 * MB;
 /// A clip with hardly any key frames would be made again to its end. More than this takes too
 /// long and gets too large.
 const MOST_AGAIN_SECS: f64 = 60.0;
@@ -96,26 +94,26 @@ pub(super) fn edit_with(
     }
     let wanted = kept_ranges(spec.starts_at, spec.ends_at, spec.cuts);
     if wanted.is_empty() {
-        return Err("Nothing left in clip after cuts".into());
+        return Err("Nothing would be left of this clip".into());
     }
     let _only = OnlyEdit::of(dst)?;
     let content = content_len(src);
     if spec.pictures.is_some_and(|new| new.made_from != content) {
         return Err(CHANGED.into());
     }
-    let source = File::open(src).map_err(|e| format!("open source clip: {e}"))?;
-    let source_len = source.metadata().map_err(|e| format!("open source clip: {e}"))?.len();
+    let source = File::open(src).map_err(|e| format!("open the clip: {e}"))?;
+    let source_len = source.metadata().map_err(|e| format!("open the clip: {e}"))?.len();
     let folder = dst.parent().unwrap_or(Path::new(""));
     if !folder.as_os_str().is_empty() {
         fs::create_dir_all(folder).map_err(|e| format!("create folder: {e}"))?;
     }
     let new_len = spec.pictures.and_then(|new| fs::metadata(new.file).ok()).map_or(0, |file| file.len());
-    check_free_space(folder, source_len.max(new_len))?;
+    check_room(room_on_drive(folder), source_len.max(new_len).saturating_add(ROOM_TO_SPARE))?;
 
     let temp = TempFile::beside(dst, "mp4.trimtmp");
     // The source is closed when this returns, so it can be replaced.
     let pieces = write_edit(src, source, source_len, &temp.path, spec, &wanted, maker)?;
-    let meta = read_video_facts(&temp.path).map_err(|e| format!("verify trimmed mp4: {e}"))?;
+    let meta = read_video_facts(&temp.path).map_err(|e| format!("check the new clip: {e}"))?;
     check_cancelled(spec)?;
     if src == dst {
         put_in_place(temp, dst, content)?;
@@ -149,18 +147,6 @@ impl Drop for OnlyEdit {
     }
 }
 
-fn check_free_space(folder: &Path, source_len: u64) -> Result<(), String> {
-    let need = source_len.saturating_add(DISK_RESERVE);
-    match crate::library::room_on_drive(folder) {
-        Some(free) if free < need => Err(format!(
-            "Low disk space: {} MB free, need {} MB (incl. 500 MB reserve)",
-            free / MB,
-            need / MB
-        )),
-        _ => Ok(()),
-    }
-}
-
 pub(super) fn check_cancelled(spec: &ClipEdit) -> Result<(), String> {
     match spec.cancel {
         Some(flag) if flag.load(Ordering::Relaxed) => Err("Cancelled".into()),
@@ -169,7 +155,7 @@ pub(super) fn check_cancelled(spec: &ClipEdit) -> Result<(), String> {
 }
 
 fn not_in_place(e: &std::io::Error) -> String {
-    crate::log::warn("remuxer", &format!("replace clip: {e}"));
+    crate::log::warn("clip file", &format!("replace clip: {e}"));
     if is_refusal(e) { REFUSED.to_owned() } else { format!("replace clip: {e}") }
 }
 
@@ -196,7 +182,7 @@ pub(crate) fn put_back(clip: &Path) -> bool {
     let left = names_aside(clip).take_while(|name| name.exists()).last();
     let is_back = left.is_some_and(|left| rename_new(&left, clip).is_ok());
     if is_back {
-        crate::log::info("remuxer", "a clip is back whose new version was never finished");
+        crate::log::info("clip file", "a clip is back whose new version was never finished");
     }
     is_back
 }
@@ -224,7 +210,7 @@ pub(super) fn put_in_place(temp: TempFile, dst: &Path, content: u64) -> Result<(
         return Err(back(failed(e)));
     }
     if let Err(e) = when_free(|| fs::remove_file(&backup)) {
-        crate::log::warn("remuxer", &format!("old clip left behind: {e}"));
+        crate::log::warn("clip file", &format!("old clip left behind: {e}"));
     }
     Ok(())
 }
@@ -287,11 +273,11 @@ fn write_edit(
     maker: Maker<'_>,
 ) -> Result<Vec<(f64, f64)>, String> {
     let movie = read_movie(&mut source)?;
-    let video = movie.video().ok_or("Source MP4 missing video track")?;
+    let video = movie.video().ok_or(NO_PICTURES)?;
     let frames = present_samples(&video.samples, source_len);
     let frames = Frames::new(&frames, video.timescale);
 
-    let file = File::create(temp).map_err(|e| format!("create trimmed mp4: {e}"))?;
+    let file = File::create(temp).map_err(|e| format!("create the new clip: {e}"))?;
     let mut writer = EditWriter {
         out: ClipFile::new(file)?,
         source: BufReader::with_capacity(WRITE_BUFFER, source),
@@ -308,7 +294,7 @@ fn write_edit(
         None => chosen.iter().map(|(piece, _)| (frames.secs(piece.from), frames.secs(piece.to))).collect(),
     };
     if pieces.is_empty() {
-        return Err("No video frames in selected range".into());
+        return Err(NO_PICTURE_HERE.into());
     }
 
     // Everything that can fail about the sound comes first, before gigabytes are copied.
@@ -401,7 +387,7 @@ impl EditWriter<'_> {
                     Ok(samples) => new = samples,
                     Err(e) => {
                         check_cancelled(self.spec)?;
-                        crate::log::warn("remuxer", &format!("a trim begins at the key frame before its start: {e}"));
+                        crate::log::warn("clip file", &format!("a trim begins at the key frame before its start: {e}"));
                         self.out.back_to(begin)?;
                         piece = clip.frames.from_key_frame(&piece, free).ok_or(TOO_SHORT)?;
                     }

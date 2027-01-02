@@ -8,7 +8,7 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 
-use crate::win32::{text_of_wide, monitors, Monitor};
+use crate::win32::{monitors, text_of_wide, Monitor};
 
 /// One line for each card, like `NVIDIA GeForce RTX 5060, driver 32.0.15.9186,
 /// 1920x1080 at 239 Hz (100%)`.

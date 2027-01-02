@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 /// How long to wait while another connection writes.
 const BUSY_WAIT: Duration = Duration::from_millis(5000);
 
-const NOT_FOUND: &str = "Clip not found";
+pub const NOT_FOUND: &str = "This clip is not in the library any more";
 
 /// Every column of the table with its type, in the order [`read_clip`] reads
 /// them. All statements that name them one by one are made from this.
@@ -86,11 +86,11 @@ fn enter_file() -> &'static str {
     &SQL
 }
 
-const CREATE_INDEXES: &str = "
-    CREATE INDEX IF NOT EXISTS idx_clips_active_created
-        ON clips (deleted_at_unix, created_at_unix DESC, id DESC);
-    CREATE INDEX IF NOT EXISTS idx_clips_prune
-        ON clips (deleted_at_unix, favorite, created_at_unix ASC, id ASC);";
+/// Read backwards it gives the newest clips first. Up to 2.6 there were two.
+const CREATE_INDEX: &str = "
+    CREATE INDEX IF NOT EXISTS clips_by_time ON clips (deleted_at_unix, created_at_unix, id);
+    DROP INDEX IF EXISTS idx_clips_active_created;
+    DROP INDEX IF EXISTS idx_clips_prune;";
 
 /// One clip of the list. Also sent between our programs and kept in the drafts
 /// of the editor as JSON, so the names used there are fixed.
@@ -176,10 +176,10 @@ impl ClipStore {
     /// error, so that the caller can set it aside and start afresh.
     pub fn open(db_path: &Path) -> Result<Self, String> {
         if let Some(dir) = db_path.parent() {
-            fs::create_dir_all(dir).map_err(|e| format!("create db dir: {e}"))?;
+            fs::create_dir_all(dir).map_err(|e| format!("create folder: {e}"))?;
         }
-        let mut conn = Connection::open(db_path).map_err(|e| format!("open sqlite: {e}"))?;
-        prepare_database(&mut conn).map_err(|e| format!("init schema: {e}"))?;
+        let mut conn = Connection::open(db_path).map_err(|e| format!("open the list of clips: {e}"))?;
+        prepare_database(&mut conn).map_err(|e| format!("bring the list of clips up to date: {e}"))?;
         Ok(Self { conn })
     }
 
@@ -259,7 +259,7 @@ impl ClipStore {
         meta: &VideoFacts,
         created_at_unix: i64,
     ) -> Result<SavedClip, String> {
-        ensure_thumbnail(file, &thumb_path_for(clips_root, file), meta.duration_secs);
+        ensure_thumbnail(file, &picture_for(clips_root, file), meta.duration_secs);
         self.enter_clip(file, clips_root, title, game, meta, created_at_unix)
     }
 
@@ -276,7 +276,7 @@ impl ClipStore {
     ) -> Result<SavedClip, String> {
         let path = file.to_string_lossy();
         let size_bytes = fs::metadata(file).map_or(0, |found| found.len());
-        let picture = thumb_path_for(clips_root, file);
+        let picture = picture_for(clips_root, file);
         let picture = if picture.exists() {
             picture.to_string_lossy()
         } else {
@@ -300,9 +300,9 @@ impl ClipStore {
                 created_at_unix,
             ],
         )
-        .map_err(|e| format!("insert clip: {e}"))?;
+        .map_err(|e| format!("add the clip: {e}"))?;
         let entered = self.clip_by_file(&path).ok().flatten();
-        entered.ok_or_else(|| "Failed to retrieve inserted clip".to_string())
+        entered.ok_or_else(|| "the new clip is not in the list".to_string())
     }
 
     /// Turns the star of a clip on or off and returns whether it is on now.
@@ -399,13 +399,8 @@ fn use_wal(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 fn is_current(conn: &Connection) -> rusqlite::Result<bool> {
-    let parts: i64 = conn.query_row(
-        "SELECT count(*) FROM sqlite_master
-         WHERE name IN ('clips', 'idx_clips_active_created', 'idx_clips_prune')",
-        [],
-        |row| row.get(0),
-    )?;
-    Ok(parts == 3 && missing_columns(conn)?.is_empty())
+    let has_index = "SELECT EXISTS (SELECT 1 FROM pragma_index_list('clips') WHERE name = 'clips_by_time')";
+    Ok(conn.query_row(has_index, [], |row| row.get(0))? && missing_columns(conn)?.is_empty())
 }
 
 /// What the versions that made the table had no column for yet.
@@ -423,7 +418,7 @@ fn set_up_tables(conn: &mut Connection) -> rusqlite::Result<()> {
     for (name, kind) in missing_columns(&change)? {
         change.execute_batch(&format!("ALTER TABLE clips ADD COLUMN {name} {kind}"))?;
     }
-    change.execute_batch(CREATE_INDEXES)?;
+    change.execute_batch(CREATE_INDEX)?;
     change.commit()
 }
 

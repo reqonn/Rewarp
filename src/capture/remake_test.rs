@@ -5,10 +5,10 @@ use std::path::Path;
 use std::time::Instant;
 
 use super::hardware::{open_recording_device, recording_cards};
-use crate::mf::MediaFoundation;
 use crate::clip_file::{edit_mp4_with_segments, probe_mp4_frame_times, ClipEdit};
-use crate::test_dir::TestDir;
+use crate::mf::MediaFoundation;
 use crate::recode::source::{probe, Info, Pixels, Source};
+use crate::test_dir::TestDir;
 use crate::video_out::Gpu;
 
 /// Only every so many rows are compared, which is enough and saves time.

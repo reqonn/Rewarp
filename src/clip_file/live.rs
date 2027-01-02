@@ -9,7 +9,7 @@ use std::fs::File;
 use std::io::{self, BufWriter, Write};
 
 use super::aac::{AacEncoder, BEST_BYTES_PER_SEC};
-use super::mp4_boxes::{begin_media, box_bytes, aac_description, build_moov, video_description, file_type, end_media, MDAT_START, SOUND_RATE};
+use super::mp4_boxes::{aac_description, begin_media, boxed, build_moov, end_media, file_type, video_description, MDAT_START, SOUND_RATE};
 use super::mp4_mux::{frame_durations, ClipTrack, SHORTEST_SOUND, SHORTEST_SPAN, VIDEO_TIMESCALE};
 use super::pcm::{frames_in, place_in, FRAME_BYTES, JITTER};
 use super::sound::{can_be_heard, name_of};
@@ -18,7 +18,7 @@ use super::{FileSample, MIX_NAME};
 use crate::audio::limiter::Fitted;
 use crate::config::{AppNames, VideoCodec};
 use crate::mf::MediaFoundation;
-use crate::replay_buffer::{is_pause, same_setup, MediaPacket, PacketData, MediaTrack, StreamFormat};
+use crate::replay_buffer::{is_pause, same_setup, MediaPacket, MediaTrack, PacketData, StreamFormat};
 
 /// Samples in an AAC packet.
 const PACKET: usize = 1024;
@@ -40,7 +40,7 @@ type Given<T> = Result<T, &'static str>;
 
 /// Writes the beginning of the file. Gives the place of `mdat`.
 pub(crate) fn begin_file(w: &mut BufWriter<File>) -> io::Result<u64> {
-    let kind = box_bytes(*b"ftyp", &file_type());
+    let kind = boxed(b"ftyp", &file_type());
     w.write_all(&kind)?;
     begin_media(w)?;
     Ok(kind.len() as u64)
@@ -48,7 +48,7 @@ pub(crate) fn begin_file(w: &mut BufWriter<File>) -> io::Result<u64> {
 
 /// How many bytes at the start of a file are not its packets.
 pub(crate) fn head_len() -> u64 {
-    box_bytes(*b"ftyp", &file_type()).len() as u64 + MDAT_START
+    boxed(b"ftyp", &file_type()).len() as u64 + MDAT_START
 }
 
 /// Encoded sound that has to be written in one piece.
@@ -387,7 +387,7 @@ impl LiveClip {
             }
         }
         let tracks: Vec<_> = tracks.iter().map(ClipTrack::described).collect();
-        let moov = box_bytes(*b"moov", &build_moov(&tracks, false));
+        let moov = boxed(b"moov", &build_moov(&tracks, false));
         Some(Finished { tracks: tracks.len(), format, start_100ns: start, end_100ns: self.video_end, moov })
     }
 }
@@ -396,7 +396,7 @@ impl Finished {
     /// Behind everything else in the file, which began with [`begin_file`].
     pub fn write_tables(&self, w: &mut BufWriter<File>, mdat: u64) -> Result<(), String> {
         end_media(w, mdat)?;
-        w.write_all(&self.moov).map_err(|e| format!("write moov: {e}"))
+        w.write_all(&self.moov).map_err(|e| format!("finish the clip: {e}"))
     }
 }
 

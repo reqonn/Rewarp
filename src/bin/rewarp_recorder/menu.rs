@@ -71,13 +71,12 @@ pub(super) struct Status {
 impl Status {
     pub(super) fn of(g: &RecorderCore) -> Self {
         let cfg = &g.config;
-        let recording = g.recording_active.load(Ordering::Relaxed);
+        let recording = g.gauges.is_recording();
         let desktop = g.records_desktop();
         let (text, light) = if g.trouble.is_some() {
             (CaptureTrouble::TITLE.to_owned(), color::WARNING)
         } else if recording {
-            let start = g.recording_started_at_secs.load(Ordering::Relaxed) as i64;
-            let secs = (unix_time() - start).max(0);
+            let secs = g.recording_secs();
             (format!("Recording {:02}:{:02}", secs / 60, secs % 60), color::RECORD)
         } else if !cfg.replay.on {
             ("Capture is disabled".to_owned(), color::TEXT_DIM)
@@ -146,7 +145,7 @@ unsafe fn pop_up(owner: HWND, rows: Vec<Row>, at: POINT) -> Option<Action> {
     let menu = CreatePopupMenu().ok()?;
     let back = CreateSolidBrush(gdi(color::menu()));
     let info = MENUINFO {
-        cbSize: std::mem::size_of::<MENUINFO>() as u32,
+        cbSize: size_of::<MENUINFO>() as u32,
         fMask: MIM_BACKGROUND,
         hbrBack: back,
         ..Default::default()
@@ -172,7 +171,7 @@ unsafe fn pop_up(owner: HWND, rows: Vec<Row>, at: POINT) -> Option<Action> {
 /// Where the tray icon is on the screen.
 unsafe fn icon_place(owner: HWND) -> Option<RECT> {
     let which = NOTIFYICONIDENTIFIER {
-        cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32,
+        cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
         hWnd: owner,
         uID: TRAY_ICON_ID,
         ..Default::default()

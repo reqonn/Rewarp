@@ -9,7 +9,7 @@ use super::surface::output_on;
 use super::*;
 use crate::config::EcoMode;
 use crate::mf;
-use crate::win32::{text_of_wide, is_on_battery_or_power_saver, logical_cpu_count};
+use crate::win32::{is_on_battery_or_power_saver, logical_cpu_count, text_of_wide};
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use windows::Win32::Foundation::LUID;
@@ -36,7 +36,7 @@ pub struct Gpu {
 
 impl Default for Gpu {
     fn default() -> Self {
-        Self { name: "Unknown GPU".to_owned(), vendor: 0, card_memory_mb: 0 }
+        Self { name: "Unknown graphics card".to_owned(), vendor: 0, card_memory_mb: 0 }
     }
 }
 

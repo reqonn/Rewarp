@@ -81,13 +81,13 @@ and a whole-file format buries the real change. Format only what you touch.
 - Look at "Shared helpers" in `docs/ARCHITECTURE.md` before writing a helper.
   The second place that needs the same code moves it there.
 - Every file starts with a `//!` line that says what it is for.
-- Shared logic goes in the lib crate (`src/lib.rs` modules) so the app and the
-  daemon can both use it.
+- Shared logic goes in the lib crate (`src/lib.rs` modules) so the window and the
+  recorder can both use it.
 - Whatever goes wrong is in the log with its reason (`log::warn`, or
   `warn_once` for what repeats): a problem report has nothing else. Never write
   clip names, device names, web addresses or keys there.
-- The UI process never blocks on disk, network or the daemon. Slow work runs
-  in the daemon or a background thread and reports back.
+- The window never blocks on disk, network or the recorder. Slow work runs
+  in the recorder or a background thread and reports back.
 
 ## Performance rules
 
@@ -99,13 +99,13 @@ Rewarp runs next to games, so the UI must be cheap.
 - Don't clone large data out of a mutex every frame.
 - Only request repaints while something is actually animating or playing.
 - Keep IPC messages small: send changes, not the whole state, when possible.
-  Snapshot polls use `GetSnapshotSince(clips_rev)`, which leaves the clip
+  Snapshot polls use `Request::StateSince`, which leaves the clip
   lists out when unchanged.
 - Audio: everything audible goes through `audio::out` (one steady stream).
   Volume and mute are a live gain there, skips use `flush`; never open a
   second output or reset the device. Sounds that are added up go through
   `audio::limiter`: never clamp or bend them, that crackles.
-- The daemon runs next to games: work under its core lock must be short
+- The recorder runs next to games: work under its core lock must be short
   (no long file I/O or loops there); background work goes on its own
   low-priority thread.
 - Video previews use the GPU reader (`player::video_reader`) at the size shown;
@@ -114,6 +114,6 @@ Rewarp runs next to games, so the UI must be cheap.
 ## Windows specifics
 
 - File and folder pickers must be owned by the visible window
-  (`win32::pick_*_dialog` handles this). Never open a picker from the daemon;
-  it has no window.
+  (`win32::ask_for_folder` and the like handle this). Never open a picker from the
+  recorder; it has no window.
 - Test fullscreen and maximised states when touching window code.

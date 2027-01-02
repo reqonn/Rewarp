@@ -10,6 +10,7 @@ use rewarp::editor::media::PEAKS_PER_SEC;
 use rewarp::editor::model::MIN_LEN;
 use rewarp::editor::{Part, Project};
 use rewarp::ui_kit::icons;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::track::{self, Tint};
 use rewarp::ui_kit::theme::{color, radius, text};
 
@@ -512,7 +513,7 @@ fn track_part(ui: &mut Ui, e: &mut Editor, a: &Axis, p: &Project, part: &Part, a
     if let Some(label) = label {
         let on = own > 0.0;
         let tip = crate::ui::tr(if on { "Mute" } else { "Unmute" });
-        let mute = ui.interact(label, Id::new(("editor_track_mute", part.id, row.index)), Sense::click());
+        let mute = place::clickable(ui, label, ("editor_track_mute", part.id, row.index));
         if mute.hovered() {
             painter.rect_stroke(label, Rounding::same(5.0), Stroke::new(1.0_f32, tint.ink.gamma_multiply(0.7)));
         }

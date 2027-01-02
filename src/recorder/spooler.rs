@@ -38,13 +38,13 @@ pub struct RunningRecording {
 impl RunningRecording {
     pub fn start(spool_path: PathBuf, meta: &SpoolMeta) -> Result<Self, String> {
         if let Some(folder) = spool_path.parent() {
-            fs::create_dir_all(folder).map_err(|e| format!("create_dir_all failed: {e}"))?;
+            fs::create_dir_all(folder).map_err(|e| format!("create folder: {e}"))?;
         }
         // First of all: whoever makes this one owns everything of that name. Another
         // PC with the same clips folder may have had the same idea.
-        let file = create_new(&spool_path).map_err(|e| format!("create spool file failed: {e}"))?;
+        let file = create_new(&spool_path).map_err(|e| format!("create the recording: {e}"))?;
         // Without them the recording could not be saved after a crash.
-        let noted = write_spool_meta(&spool_path, meta).map_err(|e| format!("write details failed: {e}"));
+        let noted = write_spool_meta(&spool_path, meta).map_err(|e| format!("write its details: {e}"));
         let started = noted.and_then(|()| Self::with_writer(spool_path.clone(), file, Some(meta.clone())));
         started.inspect_err(|_| remove_spool(&spool_path))
     }
@@ -57,13 +57,13 @@ impl RunningRecording {
     fn with_writer(path: PathBuf, file: File, details: Option<SpoolMeta>) -> Result<Self, String> {
         let almost_full = Arc::new(AtomicBool::new(false));
         let live = details.as_ref().filter(|_| is_live(&path)).map(|details| NewLive::new(&path, details));
-        let live = live.transpose().map_err(|e| format!("create sound file failed: {e}"))?;
+        let live = live.transpose().map_err(|e| format!("create the file for the sound: {e}"))?;
         let (sender, receiver) = sync_channel(QUEUE_LEN);
         let (spool, full) = (path.clone(), almost_full.clone());
         let writer = thread::Builder::new()
             .name("spool-writer".into())
             .spawn(move || SpoolWriter::new(file, spool, details, full, live.map(LiveFile::from)).run(&receiver))
-            .map_err(|e| format!("start spool writer failed: {e}"))?;
+            .map_err(|e| format!("start the thread that writes: {e}"))?;
         Ok(Self::with_queue(path, sender, Some(writer), almost_full))
     }
 
@@ -166,7 +166,7 @@ impl RunningRecording {
         if lost == 1 || lost.is_multiple_of(WARN_EVERY) {
             log::warn(
                 LOG,
-                &format!("recording spool full; dropped {lost} packet(s)"),
+                &format!("the drive is too slow: {lost} packets lost so far"),
             );
         }
     }
@@ -184,15 +184,15 @@ impl RunningRecording {
         }
         // Whatever went wrong, the part that was written can still be used.
         match self.writer.take().map(JoinHandle::join) {
-            Some(Ok(Err(e))) => log::warn(LOG, &format!("spool writer error (recovering): {e}")),
-            Some(Err(_)) => log::error(LOG, "spool writer thread panicked (recovering)"),
+            Some(Ok(Err(e))) => log::warn(LOG, &format!("writing ended early, what is there is kept: {e}")),
+            Some(Err(_)) => log::error(LOG, "the thread that writes crashed, what is there is kept"),
             _ => {}
         }
         let lost = self.lost.load(Ordering::Relaxed);
         if lost > 0 {
             log::warn(
                 LOG,
-                &format!("recording spool dropped {lost} packet(s) under disk backpressure"),
+                &format!("the drive was too slow: {lost} packets lost"),
             );
         }
     }

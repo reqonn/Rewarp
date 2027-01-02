@@ -1,9 +1,10 @@
 //! The Trash: its page with deleted folders and clips, restoring them and
 //! deleting them for good (from a card, a menu or the open viewer).
 
-use egui::{Align, Align2, Color32, CursorIcon, Id, Layout, Pos2, Rect, RichText, Rounding, Sense, Ui, Vec2};
+use egui::{Align2, Color32, CursorIcon, Id, Pos2, Rect, RichText, Rounding, Sense, Ui, Vec2};
 use rewarp::ipc::{ClipChange, Request};
 use rewarp::library::SavedClip;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{icons, Button, ConfirmDialog, DialogOutcome};
 
@@ -42,14 +43,14 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
         .cloned()
         .collect();
     widgets::above_scroll(ui, |ui| {
-        let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::hover());
-        let mut right = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(Layout::right_to_left(Align::Center)));
+        let r = place::strip(ui, 44.0);
+        let mut right = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(place::from_right()));
         right.spacing_mut().item_spacing.x = space::SM;
         if total + pictures + projects.len() > 0 || !trashed_folders.is_empty() {
             state.pages.confirm_empty_trash |= right.add(Button::danger(tr("Empty trash")).enabled(all_known)).clicked();
             state.pages.confirm_restore_all |= right.add(Button::secondary(tr("Restore all")).enabled(all_known)).clicked();
         }
-        trash_days_control(&mut right, state, now_secs);
+        trash_days_control(&mut right, state);
         if !state.snapshot.library.trash.is_empty() {
             library::game_filter_button(&mut right, state);
         }
@@ -157,12 +158,12 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
                 }
                 if !state.snapshot.config.library.trashed.is_empty() {
                     state.snapshot.config.library.trashed.clear();
-                    state.send_settings(now_secs);
+                    state.send_settings();
                 }
                 if total > 0 {
                     state.snapshot.library.trash.clear();
                     state.clips_rev = state.clips_rev.wrapping_add(1);
-                    state.ask_recorder(Request::EmptyTrash, now_secs);
+                    state.ask_recorder(Request::EmptyTrash);
                 }
             }
             DialogOutcome::Cancelled => state.pages.confirm_empty_trash = false,
@@ -175,7 +176,7 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
 /// forever, like the right-click menu.
 fn folder_tile(ui: &mut Ui, state: &mut RewarpUiState, t: &rewarp::config::TrashedFolder, now_secs: f64) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(TILE_W, TILE_H), Sense::hover());
-    let resp = ui.interact(rect, Id::new(("page_trash_folder", t.name.as_str())), Sense::click());
+    let resp = place::clickable(ui, rect, ("page_trash_folder", t.name.as_str()));
     let hover_t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.12);
     ui.painter().rect_filled(rect, Rounding::same(radius::MD), widgets::lerp(color::surface(), color::hover(), hover_t));
     icons::paint(ui.painter(), Pos2::new(rect.left() + 24.0, rect.center().y), icons::FOLDER, 20.0, color::TEXT_DIM);
@@ -300,7 +301,7 @@ pub(in crate::ui) fn restore(ctx: &egui::Context, state: &mut RewarpUiState, id:
     if let Some(clip) = take(state, id) {
         state.snapshot.library.clips.push(clip);
     }
-    state.ask_recorder(Request::Clip { id, change: ClipChange::OutOfTrash }, now_secs);
+    state.ask_recorder(Request::Clip { id, change: ClipChange::OutOfTrash });
     state.banner = Some((tr("Clip restored").to_owned(), now_secs));
     move_on(ctx, state, id, next, now_secs);
 }
@@ -330,11 +331,11 @@ pub(super) fn confirm(ctx: &egui::Context, state: &mut RewarpUiState, now_secs: 
     match what {
         Forever::Screenshot(path) => state.pages.screenshots.delete_forever(vec![path]),
         Forever::Project(id) => state.pages.projects.take_deleted(&id, false),
-        Forever::Folder(name) => folders::delete_forever(state, &name, now_secs),
+        Forever::Folder(name) => folders::delete_forever(state, &name),
         Forever::Clip(id) => {
             let next = neighbour(state, id);
             take(state, id);
-            state.ask_recorder(Request::Clip { id, change: ClipChange::DeleteForever }, now_secs);
+            state.ask_recorder(Request::Clip { id, change: ClipChange::DeleteForever });
             move_on(ctx, state, id, next, now_secs);
         }
     }
@@ -348,7 +349,7 @@ fn restore_all(state: &mut RewarpUiState, folders: &[rewarp::config::TrashedFold
         folders::restore(state, &folder.name, now_secs);
     }
     let clips = state.snapshot.library.trash.iter().map(|c| c.id).collect();
-    state.change_clips(clips, ClipChange::OutOfTrash, now_secs);
+    state.change_clips(clips, ClipChange::OutOfTrash);
     let pictures: Vec<_> = state.pages.screenshots.deleted().iter().map(screenshots::Shot::place).collect();
     if !pictures.is_empty() {
         state.pages.screenshots.restore(pictures, RESTORED);
@@ -357,9 +358,9 @@ fn restore_all(state: &mut RewarpUiState, folders: &[rewarp::config::TrashedFold
 }
 
 /// Puts the clips that were deleted along with a folder back in the library.
-pub(super) fn restore_clips(state: &mut RewarpUiState, ids: &[i64], now_secs: f64) {
+pub(super) fn restore_clips(state: &mut RewarpUiState, ids: &[i64]) {
     let there = state.snapshot.library.trash.iter().map(|c| c.id).filter(|id| ids.contains(id)).collect();
-    state.change_clips(there, ClipChange::OutOfTrash, now_secs);
+    state.change_clips(there, ClipChange::OutOfTrash);
 }
 
 fn take(state: &mut RewarpUiState, id: i64) -> Option<SavedClip> {
@@ -385,7 +386,7 @@ fn move_on(ctx: &egui::Context, state: &mut RewarpUiState, gone: i64, next: Opti
 }
 
 /// Compact "Auto-delete after  [ - 5 days + ]" pill in the Trash header.
-fn trash_days_control(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
+fn trash_days_control(ui: &mut Ui, state: &mut RewarpUiState) {
     const STEPS: [u32; 11] = [1, 2, 3, 4, 5, 6, 7, 10, 14, 21, 30];
     let days = state.snapshot.config.library.trash_days.clamp(1, 90);
     let lbl = ui.painter().layout_no_wrap(tr("Auto-delete after").to_owned(), text::body(), color::TEXT_MUTED);
@@ -405,7 +406,7 @@ fn trash_days_control(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
     };
     if let Some(d) = widgets::stepper(ui, Id::new("page_trash_days"), s, &label, next(false).is_some(), next(true).is_some()).and_then(next) {
         state.snapshot.config.library.trash_days = d;
-        state.send_settings(now_secs);
+        state.send_settings();
     }
 }
 

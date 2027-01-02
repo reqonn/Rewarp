@@ -3,6 +3,7 @@
 use super::*;
 
 pub(super) fn set_source(core: &Core, source: Option<String>) -> Answer {
+    let told = if source.is_some() { "Recording the desktop now" } else { "Recording your games now" };
     let recording = {
         let mut g = lock(core)?;
         if g.chosen_source == source {
@@ -19,7 +20,7 @@ pub(super) fn set_source(core: &Core, source: Option<String>) -> Answer {
         recording
     };
     finish_recording(core, recording);
-    done(&mut *lock(core)?, "Capture source updated".to_owned())
+    done(&mut *lock(core)?, told.to_owned())
 }
 
 /// Fits new settings to the card. What was not changed stays: the usual card may
@@ -59,15 +60,8 @@ pub(super) fn update(core: &Core, mut new: AppConfig) -> Answer {
     }
     let wanted = (new.video.resolution, new.video.fps);
     limit_what_changed(&g.config, &mut new, &g.hardware, same_card);
-    let budget = g.hardware.pixels_per_sec;
-    let lowered = (budget > 0 && wanted != (new.video.resolution, new.video.fps)).then(|| {
-        format!(
-            "Using {} {} — your GPU encoder tops out at ~{:.0} Mpix/s",
-            new.video.resolution.label(),
-            new.video.fps.tight_label(),
-            budget as f64 / 1_000_000.0
-        )
-    });
+    let lowered = g.hardware.pixels_per_sec > 0 && wanted != (new.video.resolution, new.video.fps);
+    let told = lowered.then(|| says_what_fits(&new));
 
     let records_desktop = g.chosen_source.as_deref() == Some("Desktop");
     let (was, is) = (&g.config.replay, &new.replay);
@@ -112,7 +106,7 @@ pub(super) fn update(core: &Core, mut new: AppConfig) -> Answer {
         // Once; new clips go to the right place by themselves.
         let failed = file_all_away(core, Path::new(&new.library.folder), layout);
         if failed > 0 {
-            rewarp::log::warn("library", &format!("{failed} clip(s) could not be moved to their new folders"));
+            rewarp::log::warn("library", &format!("not moved to their new folders: {}", clips_in_words(failed)));
         }
     }
 
@@ -122,7 +116,7 @@ pub(super) fn update(core: &Core, mut new: AppConfig) -> Answer {
     if old.screenshots.bar != new.screenshots.bar {
         snip::restyle(new.screenshots.bar);
     }
-    done(&mut *lock(core)?, lowered.unwrap_or_else(|| "Settings applied".to_owned()))
+    done(&mut *lock(core)?, told)
 }
 
 /// Everything the registered hotkeys depend on.
@@ -138,23 +132,6 @@ fn hotkeys(c: &AppConfig) -> (bool, [&str; 8]) {
         &c.keys.talk,
     ];
     (c.sound.mic.push_to_talk, keys.map(String::as_str))
-}
-
-pub(super) fn measure_encoder(core: &Core) -> Answer {
-    let (mut hardware, mut config) = {
-        let g = lock(core)?;
-        (g.hardware.clone(), g.config.clone())
-    };
-    let measured = measure_alone(&mut hardware, &mut config);
-    let mut g = lock(core)?;
-    let message = if measured {
-        respect_encoder_speed(&mut g, hardware);
-        let speed = g.hardware.pixels_per_sec as f64 / 1_000_000.0;
-        format!("Encoder check: ~{speed:.0} Mpix/s ({})", g.hardware.gpu.name)
-    } else {
-        "Encoder check could not capture the desktop — try again while it is visible".to_owned()
-    };
-    done(&mut g, message)
 }
 
 #[cfg(test)]

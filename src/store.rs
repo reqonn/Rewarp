@@ -19,16 +19,15 @@ use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::Storage::Packaging::Appx::{GetCurrentPackageFamilyName, PACKAGE_FAMILY_NAME_MAX_LENGTH};
 use windows::Win32::System::Recovery::{RegisterApplicationRestart, RESTART_NO_CRASH, RESTART_NO_HANG, RESTART_NO_REBOOT};
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
-use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    MessageBoxW, IDYES, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_SETFOREGROUND, MB_YESNO, MESSAGEBOX_STYLE, SW_SHOWNORMAL,
+    MessageBoxW, IDYES, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_SETFOREGROUND, MB_YESNO, MESSAGEBOX_STYLE,
 };
 
 use crate::config::AppConfig;
 use crate::{ipc, log, updater, win32};
 
-const STORE_PAGE: PCWSTR = w!("ms-windows-store://pdp/?productid=9PHSC4N4824L");
-const INSTALLED_APPS: PCWSTR = w!("ms-settings:appsfeatures");
+const STORE_PAGE: &str = "ms-windows-store://pdp/?productid=9PHSC4N4824L";
+const INSTALLED_APPS: &str = "ms-settings:appsfeatures";
 /// Where Setup from the website notes what it installed: under its `AppId`,
 /// and up to 2.5.5 under the plain name.
 const WEBSITE_KEYS: [&str; 2] = [
@@ -357,7 +356,7 @@ pub fn replace_the_website_version() -> bool {
             MB_OK | MB_ICONINFORMATION,
         );
         keep_the_website_version();
-        open(INSTALLED_APPS);
+        win32::open_windows_settings(INSTALLED_APPS);
     }
     false
 }
@@ -392,12 +391,7 @@ pub fn come_back_after_update(argument: &str) {
 
 /// Where the Store shows Rewarp and its updates.
 pub fn open_store_page() {
-    open(STORE_PAGE);
-}
-
-fn open(page: PCWSTR) {
-    // SAFETY: only called with the constants above.
-    unsafe { ShellExecuteW(None, w!("open"), page, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+    win32::shell(w!("open"), STORE_PAGE.as_ref());
 }
 
 /// The entry of the package in Windows' list, as named in its manifest.

@@ -10,7 +10,7 @@ use std::time::Duration;
 use windows::Win32::Media::MediaFoundation::*;
 
 use crate::config::SOUND_TRACKS;
-use crate::mf::{open_reader, seek, sound_begins, MediaFoundation};
+use crate::mf::{open_reader, read_on, seek, sound_begins, with_bytes, MediaFoundation};
 
 /// 48 kHz, stereo, 16 bit.
 const FRAMES_PER_SEC: f64 = 48_000.0;
@@ -57,26 +57,13 @@ fn decode_stream(path: &Path, stream: u32, span: Span, gently: bool, cancel: &At
         if gently && n.is_multiple_of(64) {
             thread::sleep(Duration::from_millis(1));
         }
-        let (mut flags, mut at, mut sample) = (0, 0, None);
-        // SAFETY: a plain call with room for its answers.
-        let read = unsafe { reader.ReadSample(stream, 0, None, Some(&mut flags), Some(&mut at), Some(&mut sample)) };
-        if read.is_err() || flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
-            break;
-        }
-        // SAFETY: read between locking and unlocking, up to the given length.
-        unsafe {
-            let Some(Ok(buffer)) = sample.map(|s| s.ConvertToContiguousBuffer()) else { continue };
-            let begins = sound_begins(at, end);
-            let (mut data, mut len) = (std::ptr::null_mut(), 0);
-            if buffer.Lock(&mut data, None, Some(&mut len)).is_ok() {
-                if !data.is_null() {
-                    let sound = std::slice::from_raw_parts(data, len as usize);
-                    end = Some(begins + (sound.len() / FRAME) as i64);
-                    add(&mut pcm, sound, begins - from as i64, most);
-                }
-                let _ = buffer.Unlock();
-            }
-        }
+        let Some(given) = read_on(&reader, stream).ok().filter(|given| !given.is_end()) else { break };
+        let Some(sample) = given.sample else { continue };
+        let begins = sound_begins(given.at, end);
+        let _ = with_bytes(&sample, |sound| {
+            end = Some(begins + (sound.len() / FRAME) as i64);
+            add(&mut pcm, sound, begins - from as i64, most);
+        });
     }
     pcm.truncate(most);
     Some(pcm)
@@ -232,26 +219,15 @@ impl TrackSound {
     /// Decodes a little more. False at the end.
     fn more(&mut self) -> bool {
         while !self.ended {
-            let (mut flags, mut at, mut sample) = (0, 0, None);
-            // SAFETY: a plain call with room for its answers.
-            let read = unsafe { self.reader.ReadSample(self.stream, 0, None, Some(&mut flags), Some(&mut at), Some(&mut sample)) };
-            if read.is_err() || flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 | MF_SOURCE_READERF_ERROR.0) as u32 != 0 {
-                self.failed |= read.is_err() || flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0;
-                self.ended = true;
+            let Some(given) = read_on(&self.reader, self.stream).ok().filter(|given| !given.is_broken()) else {
+                (self.ended, self.failed) = (true, true);
                 break;
+            };
+            self.ended = given.is_end();
+            let Some(sample) = given.sample.filter(|_| !self.ended) else { continue };
+            if with_bytes(&sample, |sound| self.take_in(sound, given.at)).is_ok() {
+                return true;
             }
-            // SAFETY: read between locking and unlocking, up to the given length.
-            unsafe {
-                let Some(Ok(buffer)) = sample.map(|s| s.ConvertToContiguousBuffer()) else { continue };
-                let (mut data, mut len) = (std::ptr::null_mut(), 0);
-                if buffer.Lock(&mut data, None, Some(&mut len)).is_ok() {
-                    if !data.is_null() {
-                        self.take_in(std::slice::from_raw_parts(data, len as usize), at);
-                    }
-                    let _ = buffer.Unlock();
-                }
-            }
-            return true;
         }
         false
     }

@@ -48,7 +48,7 @@ pub(super) fn button(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, re
             if widgets::menu_item(ui, "Use for all clips", ItemKind::Normal, None) {
                 state.viewer.smoothness = None;
                 state.snapshot.config.app.smoothness = look;
-                state.send_settings(f.now_secs);
+                state.send_settings();
                 picked = true;
             }
         }

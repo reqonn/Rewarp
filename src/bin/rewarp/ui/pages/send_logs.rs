@@ -3,7 +3,8 @@
 
 use std::sync::mpsc::{channel, Receiver};
 
-use egui::{Align, Align2, Id, Layout, Pos2, Rect, RichText, Rounding, Sense, Ui, Vec2};
+use egui::{Align2, Id, Pos2, Rect, RichText, Rounding, Sense, Ui, Vec2};
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{icons, Button};
 
@@ -93,7 +94,7 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now:
             icons::paint(ui.painter(), tick.center(), icons::CHECK, 14.0, color::TEXT_MUTED);
             let gone = "Your user name and clip names are left out.";
             ui.label(RichText::new(tr(gone)).font(text::caption()).color(color::TEXT_MUTED));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            place::at_right(ui, |ui| {
                 if ui.add(Button::secondary(tr("View log")).small()).clicked() {
                     show_what_is_sent();
                 }
@@ -134,7 +135,7 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now:
 
 /// An icon tile, the title and one line under it.
 pub(super) fn head(ui: &mut Ui, icon: &str, title: &str, under: &str) {
-    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 48.0), Sense::hover());
+    let r = place::strip(ui, 48.0);
     let tile = Rect::from_min_size(r.min, Vec2::splat(48.0));
     let p = ui.painter();
     p.rect_filled(tile, Rounding::same(radius::LG), color::hover());

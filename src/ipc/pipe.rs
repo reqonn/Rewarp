@@ -67,14 +67,13 @@ pub(super) fn ask(
     at_most: Duration,
 ) -> Result<Reply, String> {
     let pipe = Pipe::open(pipe_name).ok_or("The recorder is not running")?;
-    let mut line = serde_json::to_vec(request).map_err(|_| "write ipc request failed")?;
+    let mut line = serde_json::to_vec(request).map_err(|e| format!("This cannot be asked: {e}"))?;
     line.push(b'\n');
-    pipe.write_all(&line, WRITE_WITHIN)
-        .ok_or("write ipc request failed")?;
+    pipe.write_all(&line, WRITE_WITHIN).ok_or("The recorder does not take the request")?;
     let answer = LineReader::default()
         .next(&pipe, at_most, None)
-        .ok_or("read ipc response timed out")?;
-    serde_json::from_slice(&answer).map_err(|e| format!("parse ipc response: {e}"))
+        .ok_or("The recorder does not answer")?;
+    serde_json::from_slice(&answer).map_err(|e| format!("The recorder's answer cannot be read: {e}"))
 }
 
 /// Whether the recorder at the other end belongs to another copy of Rewarp. It
@@ -144,7 +143,7 @@ fn talk(pipe: &Pipe, stop: &AtomicBool, answer: &impl Fn(Request) -> Reply) {
     while let Some(line) = lines.next(pipe, REQUEST_WITHIN, Some(stop)) {
         let response = match serde_json::from_slice::<Request>(&line) {
             Ok(request) => answer(request),
-            Err(e) => Reply::err(format!("Invalid IPC JSON: {e}")),
+            Err(e) => Reply::err(format!("The request cannot be read: {e}")),
         };
         drop(line);
         let Ok(mut bytes) = serde_json::to_vec(&response) else {
@@ -643,7 +642,7 @@ mod tests {
             let mut lines = LineReader::default();
             pipe.write_all(b"{nonsense\n", SOON).unwrap();
             let first = lines.next(&pipe, SOON, None).unwrap();
-            assert!(String::from_utf8_lossy(&first).contains("Invalid IPC JSON: "));
+            assert!(String::from_utf8_lossy(&first).contains("The request cannot be read: "));
             let mut request = serde_json::to_vec(&Request::State).unwrap();
             request.push(b'\n');
             pipe.write_all(&request, SOON).unwrap();

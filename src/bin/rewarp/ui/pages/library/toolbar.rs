@@ -1,5 +1,6 @@
 //! The line above the clips: title, filters, order and view.
 
+use rewarp::ui_kit::place;
 use super::*;
 
 pub(in crate::ui) fn header(ui: &mut Ui, state: &mut RewarpUiState, view: &LibraryView, count: usize) {
@@ -24,7 +25,7 @@ pub(in crate::ui) fn header(ui: &mut Ui, state: &mut RewarpUiState, view: &Libra
             }
             ui.label(RichText::new(sub).font(text::body()).color(color::TEXT_MUTED));
         });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        place::at_right(ui, |ui| {
             ui.spacing_mut().item_spacing.x = space::SM;
             style_toggle(ui, state);
             sort_button(ui, state);
@@ -128,7 +129,7 @@ pub(in crate::ui) fn style_toggle(ui: &mut Ui, state: &mut RewarpUiState) {
         .enumerate()
     {
         let r = Rect::from_min_size(rect.min + Vec2::new(2.0 + i as f32 * 34.0, 2.0), Vec2::new(34.0, 28.0));
-        let resp = ui.interact(r, Id::new(("page_style", i)), Sense::click());
+        let resp = place::clickable(ui, r, ("page_style", i));
         let on = state.pages.compact == compact;
         if on {
             ui.painter().rect_filled(r, Rounding::same(radius::SM), color::hover());

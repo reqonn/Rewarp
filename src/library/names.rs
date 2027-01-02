@@ -5,6 +5,7 @@
 //! everything here only looks at text and never touches the disk.
 
 use super::*;
+use std::ffi::OsStr;
 
 /// Folder for the preview pictures. The leading dot keeps scans out of it.
 pub(super) const PICTURES: &str = ".thumbnails";
@@ -18,6 +19,11 @@ const MAX_TITLE_CHARS: usize = 80;
 
 /// How many numbered names are tried before giving up.
 const MAX_NUMBERED: u32 = 9999;
+
+/// "1 clip" or "3 clips".
+pub fn clips_in_words(number: usize) -> String {
+    format!("{number} {}", if number == 1 { "clip" } else { "clips" })
+}
 
 // ---- Paths as text -------------------------------------------------------
 
@@ -150,17 +156,13 @@ fn fnv1a(bytes: impl Iterator<Item = u8>) -> u32 {
 
 /// Where the preview picture of a clip is kept. The hash of the whole path
 /// tells apart clips of the same name in different folders.
-pub fn thumb_path_for(clips_root: &Path, video_path: &Path) -> PathBuf {
-    let stem = video_path.file_stem().and_then(|stem| stem.to_str());
-    let stem = stem.unwrap_or("clip");
-    let whole = video_path.to_string_lossy();
-    let hash = fnv1a(whole.bytes().map(|byte| byte.to_ascii_lowercase()));
-    clips_root
-        .join(PICTURES)
-        .join(format!("{stem}_{hash:08x}_v3.jpg"))
+pub fn picture_for(clips_root: &Path, clip: &Path) -> PathBuf {
+    let hash = fnv1a(clip.to_string_lossy().to_ascii_lowercase().bytes());
+    let name = clip.file_stem().and_then(OsStr::to_str).unwrap_or("clip");
+    clips_root.join(PICTURES).join(format!("{name}_{hash:08x}_v3.jpg"))
 }
 
-/// Whether a file is named as [`thumb_path_for`] does it, or did in an earlier
+/// Whether a file is named as [`picture_for`] does it, or did in an earlier
 /// version: without the number at the end, or with another one.
 pub(super) fn is_own_picture(file: &Path) -> bool {
     let name = file.file_name().unwrap_or_default().to_string_lossy();
@@ -407,10 +409,10 @@ mod tests {
     #[test]
     fn picture_names_stay_the_same() {
         assert_eq!(
-            thumb_path_for(p(r"C:\Clips"), p(r"C:\Clips\Valorant\Ace.mp4")),
+            picture_for(p(r"C:\Clips"), p(r"C:\Clips\Valorant\Ace.mp4")),
             p(r"C:\Clips\.thumbnails\Ace_036a66bc_v3.jpg")
         );
-        let other = thumb_path_for(p("C:/Clips"), p("C:/Clips/a.mkv"));
+        let other = picture_for(p("C:/Clips"), p("C:/Clips/a.mkv"));
         assert!(other.ends_with("a_cd0710e8_v3.jpg"));
     }
 

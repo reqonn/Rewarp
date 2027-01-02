@@ -9,10 +9,10 @@ use egui::Color32;
 
 use super::frame_pool::SpareFrames;
 use super::video_reader::VideoReader;
-use crate::config::VideoCodec;
 use crate::clip_file::read_video_facts;
-use crate::test_dir::TestDir;
+use crate::config::VideoCodec;
 use crate::recode::source::{probe, Pixels, Source};
+use crate::test_dir::TestDir;
 use crate::video_out::{Backend, Gpu, MediaFoundation, Rate, Settings, VideoOut};
 
 const SIZE: (u32, u32) = (320, 192);

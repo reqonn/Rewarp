@@ -13,12 +13,16 @@ pub struct Deletable {
 }
 
 impl ClipStore {
-    pub fn throw_away(&self, id: i64, now_unix: i64) -> Result<(), String> {
-        self.change("UPDATE clips SET deleted_at_unix = ?1 WHERE id = ?2", [now_unix, id])
+    pub fn throw_away(&self, id: i64, now: i64) -> Result<(), String> {
+        self.thrown_away_at(id, Some(now))
     }
 
     pub fn take_out_of_trash(&self, id: i64) -> Result<(), String> {
-        self.change("UPDATE clips SET deleted_at_unix = NULL WHERE id = ?1", [id])
+        self.thrown_away_at(id, None)
+    }
+
+    fn thrown_away_at(&self, id: i64, when: Option<i64>) -> Result<(), String> {
+        self.change("UPDATE clips SET deleted_at_unix = ?2 WHERE id = ?1", params![id, when])
     }
 
     /// Clips in the Trash, most recently deleted first. Of those deleted at once

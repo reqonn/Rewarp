@@ -33,15 +33,11 @@ pub fn settle(window: &egui::Response) {
 /// user dismissed it (Esc or a click on the backdrop) this frame.
 pub fn modal<R>(ctx: &Context, id: Id, width: f32, add: impl FnOnce(&mut Ui) -> R) -> (R, bool) {
     let screen = ctx.screen_rect();
-    let mut dismissed = false;
-    egui::Area::new(id.with("scrim"))
-        .order(Order::Foreground)
-        .fixed_pos(screen.left_top())
-        .show(ctx, |ui| {
-            let r = ui.allocate_rect(screen, Sense::click());
-            ui.painter().rect_filled(screen, Rounding::ZERO, color::SCRIM);
-            dismissed = r.clicked();
-        });
+    let scrim = egui::Area::new(id.with("scrim")).order(Order::Foreground).fixed_pos(screen.min);
+    let beside = scrim.show(ctx, |ui| {
+        ui.painter().rect_filled(screen, Rounding::ZERO, color::SCRIM);
+        ui.allocate_rect(screen, Sense::click()).clicked()
+    });
     let area = egui::Area::new(id)
         .order(Order::Tooltip)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -64,11 +60,8 @@ pub fn modal<R>(ctx: &Context, id: Id, width: f32, add: impl FnOnce(&mut Ui) -> 
                 .inner
         });
     settle(&area.response);
-    let inner = area.inner;
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
-        dismissed = true;
-    }
-    (inner, dismissed)
+    let esc = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+    (area.inner, esc || beside.inner)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

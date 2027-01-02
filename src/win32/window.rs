@@ -3,7 +3,7 @@
 //! The thread that made the window finds it first. From then on every thread
 //! knows it.
 
-use super::monitor_rect;
+use super::{monitor_rect, screen_info};
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT, TRUE};
@@ -12,8 +12,7 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWINDOWATTRIBUTE,
 };
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
+    ClientToScreen, MonitorFromPoint, MonitorFromWindow, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
 };
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -177,19 +176,11 @@ pub fn our_inner_size() -> Option<(i32, i32)> {
 pub fn own_restored_rect() -> Option<(i32, i32, i32, i32)> {
     let hwnd = find_shown_window()?;
     let r = maximized_placement(hwnd)?.rcNormalPosition;
-    let mut info =
-        MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-    // SAFETY: Windows checks both handles; the struct is writable and carries
-    // its own size.
-    let known = unsafe {
-        GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info).as_bool()
-    };
+    // SAFETY: Windows checks the handle.
+    let screen = screen_info(unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) });
     // Windows counts these from the corner of the free part of the screen,
     // which is another one with the taskbar at the top or on the left.
-    let (x, y) = match known {
-        true => (info.rcWork.left - info.rcMonitor.left, info.rcWork.top - info.rcMonitor.top),
-        false => (0, 0),
-    };
+    let (x, y) = screen.map_or((0, 0), |s| (s.rcWork.left - s.rcMonitor.left, s.rcWork.top - s.rcMonitor.top));
     Some((r.left + x, r.top + y, r.right - r.left, r.bottom - r.top))
 }
 
@@ -270,7 +261,7 @@ fn apply_frame(hwnd: HWND, frame: Frame) {
 }
 
 fn set_dwm_value(hwnd: HWND, attribute: DWMWINDOWATTRIBUTE, value: u32) {
-    let size = std::mem::size_of::<u32>() as u32;
+    let size = size_of::<u32>() as u32;
     // SAFETY: every attribute used here is a 4 byte number, and `value`
     // outlives the call.
     let _ = unsafe { DwmSetWindowAttribute(hwnd, attribute, (&value as *const u32).cast(), size) };
@@ -370,7 +361,7 @@ fn remember_window(hwnd: HWND) {
 
 fn maximized_placement(hwnd: HWND) -> Option<WINDOWPLACEMENT> {
     let mut placement = WINDOWPLACEMENT {
-        length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+        length: size_of::<WINDOWPLACEMENT>() as u32,
         ..Default::default()
     };
     // SAFETY: Windows checks the handle; the struct is writable and carries its

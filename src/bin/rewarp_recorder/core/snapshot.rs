@@ -1,13 +1,12 @@
 //! The recorder's state as the window sees it.
 
 use std::path::Path;
-use std::sync::atomic::Ordering;
 
 use rewarp::ipc::{AboutRecorder, CaptureState, LibraryState, News, RecorderState, RecordingState, ShowClip, SoundState};
 use rewarp::log;
 use rewarp::win32::{current_process_ram_mb, unix_time};
 
-use super::{RecorderCore, Phase};
+use super::{Phase, RecorderCore};
 use crate::hotkeys::taken_hotkeys;
 
 impl RecorderCore {
@@ -40,7 +39,7 @@ impl RecorderCore {
                 preferred: self.preferred_game.clone(),
                 games: self.running_games.clone(),
                 playing: self.game_now.is_some(),
-                held_bytes: self.ring_buffer_bytes.load(Ordering::Relaxed) as usize,
+                held_bytes: self.gauges.held_bytes(),
                 trouble: self.trouble,
             },
             recording: self.recording_state(),
@@ -75,7 +74,7 @@ impl RecorderCore {
         let on = self.is_recording();
         let countdown = if let Phase::Countdown { left, .. } = self.phase { left } else { 0 };
         let (secs, since) = if on {
-            (self.recording_secs(), self.recording_started_at_secs.load(Ordering::Relaxed) as i64)
+            (self.recording_secs(), self.gauges.began())
         } else {
             (0, 0)
         };
@@ -83,8 +82,7 @@ impl RecorderCore {
     }
 
     pub(in super::super) fn recording_secs(&self) -> u64 {
-        let started = self.recording_started_at_secs.load(Ordering::Relaxed);
-        (unix_time().max(0) as u64).saturating_sub(started)
+        (unix_time() - self.gauges.began()).max(0) as u64
     }
 
     /// Reads the clip lists again if something changed them.
@@ -180,9 +178,9 @@ mod tests {
     fn time_counts_only_while_recording() {
         let core = TestCore::new();
         let mut c = core.hold();
-        c.recording_started_at_secs.store(unix_time() as u64 - 5, Ordering::Relaxed);
+        c.gauges.set_began(unix_time() - 5);
         assert_eq!((c.snapshot().recording.secs, c.snapshot().recording.since), (0, 0));
-        c.recording_active.store(true, Ordering::Relaxed);
+        c.gauges.set_recording(true);
         let recording = c.snapshot().recording;
         assert!(recording.secs >= 5 && recording.secs_at(recording.since + 7) == 7);
         c.phase = Phase::Countdown { id: 1, left: 3 };

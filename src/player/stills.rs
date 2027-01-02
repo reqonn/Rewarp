@@ -21,7 +21,7 @@ pub fn save_clip_picture(clip: &Path, picture: &Path, seek_secs: f32) -> Result<
     // Half the size of a 1080p clip.
     reader.fit_into(960, 960);
     let frame = reader.key_frame(seek_secs, &SpareFrames::new());
-    let Some((_, frame)) = frame else { return Err("Failed to decode frame for thumbnail".to_owned()) };
+    let Some((_, frame)) = frame else { return Err("no picture could be read".to_owned()) };
     let (w, h) = (frame.size[0] as u32, frame.size[1] as u32);
     let frame: ImageBuffer<Rgba<u8>, _> = ImageBuffer::from_raw(w, h, frame.as_raw()).ok_or("not a whole picture")?;
 
@@ -36,9 +36,9 @@ pub fn save_clip_picture(clip: &Path, picture: &Path, seek_secs: f32) -> Result<
     if let Some(folder) = picture.parent() {
         std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
     }
-    let mut file = std::io::BufWriter::new(std::fs::File::create(picture).map_err(|e| format!("create jpg: {e}"))?);
+    let mut file = std::io::BufWriter::new(std::fs::File::create(picture).map_err(|e| format!("create picture: {e}"))?);
     let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut file, 92);
-    encoder.encode_image(&jpg).map_err(|e| format!("save jpg: {e}"))
+    encoder.encode_image(&jpg).map_err(|e| format!("write picture: {e}"))
 }
 
 const THUMB: (u32, u32) = (640, 360);

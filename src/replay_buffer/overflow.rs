@@ -1,7 +1,7 @@
 //! Footage that has no room in memory waits in files. They are Windows' own
 //! temporary kind: gone as soon as nobody needs them, also after a crash.
 
-use super::{ReplayBuffer, PacketData};
+use super::{PacketData, ReplayBuffer};
 use std::fs::{File, OpenOptions};
 use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};

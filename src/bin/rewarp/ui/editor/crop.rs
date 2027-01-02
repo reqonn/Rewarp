@@ -3,6 +3,7 @@
 
 use egui::{Id, Rect, Sense, Ui, Vec2};
 use rewarp::editor::Part;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::space;
 use rewarp::ui_kit::Button;
 
@@ -68,7 +69,7 @@ pub(super) fn show(ui: &mut Ui, e: &mut Editor, r: Rect) {
     let map = Map::new([0.0, 0.0, c.size[0], c.size[1]], Rect::from_center_size(room.center(), Vec2::from(c.size) * fits), Default::default(), fits.min(1.0).recip().min(1.0));
     let painter = ui.painter().with_clip_rect(r);
     if let Some(texture) = texture {
-        painter.image(texture.id(), map.rect, stage::WHOLE, egui::Color32::WHITE);
+        painter.image(texture.id(), map.rect, place::WHOLE, egui::Color32::WHITE);
     }
     let pointer = ui.input(|i| i.pointer.latest_pos());
     let over = resp.contains_pointer();

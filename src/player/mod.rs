@@ -37,5 +37,5 @@ pub(crate) use reel::{Job, Reel};
 pub use room::open_videos;
 pub use scrub::{Scrubber, frame_secs};
 pub(crate) use stretch::Stretch;
-pub use stills::{decode_poster, save_clip_picture, prewarm_device, prewarm_video};
+pub use stills::{decode_poster, prewarm_device, prewarm_video, save_clip_picture};
 pub use worker::Smoothing;

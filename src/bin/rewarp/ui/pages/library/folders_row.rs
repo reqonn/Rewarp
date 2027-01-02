@@ -1,6 +1,7 @@
 //! The row of folders, and dragging clips into them.
 
 use egui::TextEdit;
+use rewarp::ui_kit::place;
 
 use super::*;
 
@@ -22,7 +23,7 @@ pub(in crate::ui) fn folder_strip(ui: &mut Ui, state: &mut RewarpUiState, parent
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(space::MD, space::MD);
         for name in &names {
-            if state.pages.rename_folder.as_ref().is_some_and(|(old, _)| old == name) {
+            if state.pages.rename_folder.as_ref().is_some_and(|naming| naming.of == *name) {
                 name_tile(ui, state, now_secs);
             } else {
                 folder_tile(ui, state, name, now_secs);
@@ -53,7 +54,7 @@ pub(in crate::ui) fn folder_tile(ui: &mut Ui, state: &mut RewarpUiState, name: &
     let x = rect.left() + 46.0;
     let label = widgets::fit(ui, folders::leaf(name), text::label(), rect.right() - x - 10.0);
     if let Some(held) = held {
-        place_folder(ui, state, &held.0, name, rect, now_secs);
+        place_folder(ui, state, &held.0, name, rect);
     }
     if moving {
         carried_folder(ui, &label);
@@ -99,7 +100,7 @@ fn inside(ui: &Ui, state: &RewarpUiState, name: &str, at: Pos2) -> f32 {
 
 /// While folder `held` is over the tile of `name`: a line shows the side it
 /// goes to, and letting go puts it there.
-pub(in crate::ui) fn place_folder(ui: &Ui, state: &mut RewarpUiState, held: &str, name: &str, tile: Rect, now_secs: f64) {
+pub(in crate::ui) fn place_folder(ui: &Ui, state: &mut RewarpUiState, held: &str, name: &str, tile: Rect) {
     let around = tile.expand(space::MD / 2.0);
     let Some(p) = ui.ctx().pointer_interact_pos().filter(|p| held != name && around.contains(*p)) else { return };
     let after = p.x > tile.center().x;
@@ -107,7 +108,7 @@ pub(in crate::ui) fn place_folder(ui: &Ui, state: &mut RewarpUiState, held: &str
     ui.painter().rect_filled(Rect::from_x_y_ranges(x - 1.5..=x + 1.5, tile.y_range()), Rounding::same(1.5), color::accent());
     if ui.input(|i| i.pointer.any_released()) {
         egui::DragAndDrop::clear_payload(ui.ctx());
-        folders::reorder(state, held, name, after, now_secs);
+        folders::reorder(state, held, name, after);
     }
 }
 
@@ -115,7 +116,7 @@ pub(in crate::ui) fn place_folder(ui: &Ui, state: &mut RewarpUiState, held: &str
 pub(in crate::ui) fn carried_folder(ui: &Ui, label: &str) {
     let Some(p) = ui.ctx().pointer_interact_pos() else { return };
     ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-    let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::new("page_folder_ghost")));
+    let painter = place::over_all(ui.ctx(), "page_folder_ghost");
     let r = Rect::from_min_size(p - Vec2::new(24.0, TILE_H / 2.0), Vec2::new(TILE_W, TILE_H));
     painter.rect_filled(r, Rounding::same(radius::MD), color::hover());
     icons::paint(&painter, Pos2::new(r.left() + 24.0, r.center().y), icons::FOLDER, 20.0, color::TEXT_MUTED);
@@ -124,7 +125,7 @@ pub(in crate::ui) fn carried_folder(ui: &Ui, label: &str) {
 
 pub(in crate::ui) fn new_folder_tile(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(TILE_W, TILE_H), Sense::hover());
-    let resp = ui.interact(rect, Id::new("page_new_folder_tile"), Sense::click());
+    let resp = place::clickable(ui, rect, "page_new_folder_tile");
     let hover_t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.12);
     ui.painter().rect_filled(rect, Rounding::same(radius::MD), widgets::lerp(color::bg(), color::surface(), hover_t));
     ui.painter().rect_stroke(rect.shrink(0.5), Rounding::same(radius::MD), Stroke::new(1.0_f32, color::line_soft()));
@@ -137,57 +138,38 @@ pub(in crate::ui) fn new_folder_tile(ui: &mut Ui, state: &mut RewarpUiState, now
         .on_hover_cursor(CursorIcon::PointingHand)
         .clicked()
     {
-        folders::create_now(ui.ctx(), state, now_secs);
+        folders::create_now(state, now_secs);
     }
 }
 
 /// Tile with a text field, for naming a folder (new ones open here too).
 pub(in crate::ui) fn name_tile(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
-    let id = Id::new(folders::NAME_EDIT);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(TILE_W, TILE_H), Sense::hover());
     ui.painter().rect_filled(rect, Rounding::same(radius::MD), color::raised());
     icons::paint(ui.painter(), Pos2::new(rect.left() + 24.0, rect.center().y), icons::FOLDER, 20.0, color::TEXT_MUTED);
-    let Some((old, _)) = &state.pages.rename_folder else { return };
+    let Some(naming) = &state.pages.rename_folder else { return };
     // Right where the name was.
     let x = rect.left() + 46.0;
-    let y = inside(ui, state, old, Pos2::new(x, rect.center().y));
+    let y = inside(ui, state, &naming.of, Pos2::new(x, rect.center().y));
     let row_h = ui.fonts(|f| f.row_height(&text::label()));
     let edit_rect = Rect::from_min_size(Pos2::new(x, y - row_h / 2.0), Vec2::new(rect.right() - x - 10.0, row_h));
-    let Some((_, buf)) = state.pages.rename_folder.as_mut() else { return };
-    let chars = buf.chars().count();
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(edit_rect));
-    let resp = child.add(
-        TextEdit::singleline(buf)
-            .id(id)
-            .frame(false)
-            .margin(egui::Margin::ZERO)
-            .font(text::label())
-            .text_color(color::TEXT)
-            .desired_width(edit_rect.width()),
-    );
-    let first_frame = ui.ctx().data_mut(|d| {
-        let k = id.with("init");
-        let first = d.get_temp::<bool>(k).is_none();
-        d.insert_temp(k, true);
-        first
-    });
-    if first_frame {
-        resp.request_focus();
-        if let Some(mut st) = TextEdit::load_state(ui.ctx(), id) {
-            let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(chars));
-            st.cursor.set_char_range(Some(all));
-            st.store(ui.ctx(), id);
-        }
-    }
-    let enter = ui.input(|i| i.key_pressed(Key::Enter));
-    let esc = ui.input(|i| i.key_pressed(Key::Escape));
-    if !((resp.lost_focus() && !first_frame) || enter || esc) {
+    let Some(naming) = &mut state.pages.rename_folder else { return };
+    let id = Id::new("page_folder_name_edit");
+    let words = TextEdit::singleline(&mut naming.text)
+        .id(id)
+        .frame(false)
+        .margin(egui::Margin::ZERO)
+        .font(text::label())
+        .text_color(color::TEXT)
+        .desired_width(edit_rect.width());
+    let field = ui.new_child(egui::UiBuilder::new().max_rect(edit_rect)).add(words);
+    if std::mem::take(&mut naming.fresh) {
+        widgets::mark_all_words(&field, &naming.text);
         return;
     }
-    ui.ctx().data_mut(|d| d.remove::<bool>(id.with("init")));
-    if let Some((old, new)) = state.pages.rename_folder.take() {
-        if !esc {
-            folders::rename(state, &old, &new, now_secs);
-        }
+    let Some(keep) = place::typing_over(&field) else { return };
+    let done = state.pages.rename_folder.take().filter(|_| keep);
+    if let Some(Naming { of, text, .. }) = done {
+        folders::rename(state, &of, &text, now_secs);
     }
 }

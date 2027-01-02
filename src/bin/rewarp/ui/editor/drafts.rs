@@ -27,7 +27,7 @@ const PREFS: &str = "editor";
 
 /// A name for a new project's file: the time.
 pub(super) fn new_id() -> String {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()).to_string()
+    rewarp::win32::unix_now().as_millis().to_string()
 }
 
 /// How the editor was left: kept between edits.
@@ -93,9 +93,8 @@ fn stamp(path: &str) -> (u64, u64) {
 
 /// What former versions wrote there: the size and the time of the file.
 fn former_stamp(path: &str) -> (u64, u64) {
-    let Ok(m) = std::fs::metadata(path) else { return (0, 0) };
-    let at = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
-    (m.len(), at.map_or(0, |d| d.as_secs()))
+    let Ok(file) = std::fs::metadata(path) else { return (0, 0) };
+    (file.len(), rewarp::win32::written_unix(&file).unwrap_or(0) as u64)
 }
 
 /// Whether the clip is another than the one the edit was made for.
@@ -140,14 +139,13 @@ fn list_in(dir: &std::path::Path) -> Vec<Listed> {
                 return None;
             }
             let d: Draft = serde_json::from_str(&std::fs::read_to_string(&path).ok()?).ok()?;
-            let changed = f.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
             Some(Listed {
                 id,
                 name: d.name,
                 path: d.edit.media.first()?.path.clone(),
                 clips: d.edit.all_parts().count(),
                 secs: d.edit.total(),
-                changed_unix: changed.as_secs() as i64,
+                changed_unix: rewarp::win32::written_unix(&f.metadata().ok()?)?,
             })
         })
         .collect();
@@ -267,6 +265,7 @@ pub(super) fn save(id: &str, clip: &SavedClip, name: &str, p: &Project, begun: O
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
 
     #[test]
     fn an_older_state_does_not_replace_a_newer_one() {
@@ -279,7 +278,8 @@ mod tests {
 
     #[test]
     fn a_star_is_no_change_of_the_clip() {
-        let file = std::env::temp_dir().join(format!("rewarp-stamp-{}.mp4", std::process::id()));
+        let dir = TestDir::new("stamp");
+        let file = dir.join("a.mp4");
         let path = file.to_string_lossy().into_owned();
         std::fs::write(&file, [&12_u32.to_be_bytes()[..], b"ftypisom"].concat()).unwrap();
         let (before, former) = (stamp(&path), former_stamp(&path));
@@ -294,7 +294,7 @@ mod tests {
 
     #[test]
     fn pictures_another_project_shows_are_kept() {
-        let all = std::env::temp_dir().join(format!("rewarp-drafts-{}", std::process::id()));
+        let all = TestDir::new("drafts");
         let (here, gone) = (all.join("edits"), all.join("edits").join("deleted"));
         std::fs::create_dir_all(&gone).unwrap();
         let shot = here.join("17").join("drawing-1.png").to_string_lossy().into_owned();
@@ -307,6 +307,5 @@ mod tests {
         assert!(!is_used(&here.join("1"), &places), "only the whole name counts");
         std::fs::remove_file(gone.join("18.json")).unwrap();
         assert!(!is_used(&here.join("17"), &places));
-        std::fs::remove_dir_all(&all).unwrap();
     }
 }

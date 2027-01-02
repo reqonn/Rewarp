@@ -114,7 +114,7 @@ impl Scrubber {
 
     /// The newest frame, if one arrived since the last call.
     pub fn take(&self) -> Option<ScrubFrame> {
-        self.s.out.lock().ok().and_then(|mut g| g.take())
+        self.s.out.lock().ok()?.take()
     }
 
     fn tell(&self, f: impl FnOnce(&mut Wish)) {

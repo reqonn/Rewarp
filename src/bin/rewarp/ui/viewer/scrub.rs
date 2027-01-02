@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::ui::scrub_pictures::ScrubPictures;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, text};
 
 /// The pointer rests this long before the player seeks along.
@@ -172,7 +173,7 @@ pub(super) fn hover_card(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame
     let reach = (line.width() / 2.0 - size.x / 2.0 - 8.0).max(0.0);
     let cx = x.clamp(line.center().x - reach, line.center().x + reach);
     let card = Rect::from_min_size(Pos2::new(cx - size.x / 2.0, line.top() - size.y - 10.0), size);
-    let p = ui.ctx().layer_painter(egui::LayerId::new(Order::Tooltip, Id::new("scrub_hover_card")));
+    let p = place::over_all(ui.ctx(), "scrub_hover_card");
     let round = Rounding::same(radius::MD);
     let shadow = Shadow {
         offset: Vec2::new(0.0, 6.0),
@@ -183,7 +184,7 @@ pub(super) fn hover_card(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame
     p.add(shadow.as_shape(card, round));
     p.rect_filled(card, round, color::inset());
     if let Some(tex) = state.viewer.scrub.near(f32::INFINITY) {
-        paint_rounded(&p, tex.id(), card, round, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        paint_rounded(&p, tex.id(), card, round, place::WHOLE, Color32::WHITE);
     }
     let time = exact_time((t - zero).max(0.0));
     let words = what.map_or(time.clone(), |what| format!("{}  {time}", tr(what.title())));

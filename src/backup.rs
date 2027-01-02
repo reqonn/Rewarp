@@ -4,7 +4,7 @@
 //!
 //! Backups live inside the clips folder (`<clips>/Rewarp backups/`), so they
 //! survive a Windows reinstall whenever the clips are on another drive, and
-//! travel with the clips if the folder is moved. The daemon writes an
+//! travel with the clips if the folder is moved. The recorder writes an
 //! automatic one soon after every change and cleans up old ones; ones the user
 //! makes are kept until they delete them. Restoring matches clips
 //! by their path inside the clips folder, then by file name.
@@ -117,7 +117,6 @@ fn move_backups(from: &Path, to: &Path) {
     let _ = from.parent().map(fs::remove_dir);
 }
 
-
 fn rel(clips_root: &Path, file: &str) -> String {
     Path::new(file)
         .strip_prefix(clips_root)
@@ -202,8 +201,7 @@ fn backups_in(dir: &Path) -> Vec<BackupFile> {
             if !name.ends_with(".json") {
                 return None;
             }
-            let written = e.metadata().ok()?.modified().ok()?;
-            let created_unix = written.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
+            let created_unix = crate::win32::written_unix(&e.metadata().ok()?)?;
             Some(BackupFile { path, kind, created_unix })
         })
         .collect();
@@ -350,10 +348,11 @@ pub fn merge_config(cfg: &mut AppConfig, b: &LibraryBackup) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
 
     #[test]
     fn only_automatic_backups_are_cleaned_up() {
-        let root = std::env::temp_dir().join(format!("rewarp_backup_kinds_{}", std::process::id()));
+        let root = TestDir::new("backup-kinds");
         let dir = backup_dir(&root);
         fs::create_dir_all(&dir).unwrap();
         for i in 0..KEEP_NEWEST + 3 {
@@ -366,7 +365,6 @@ mod tests {
         let left = list_backups(&root);
         assert_eq!(left.iter().filter(|b| b.kind == Kind::Automatic).count(), KEEP_NEWEST);
         assert_eq!(left.iter().filter(|b| b.kind == Kind::Manual).count(), KEEP_NEWEST + 3);
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

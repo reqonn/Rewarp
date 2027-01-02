@@ -5,8 +5,8 @@ use std::io::{BufRead, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use super::mp4_boxes::{
-    begin_media, box_bytes, aac_description, build_moov, pcm_description, video_description,
-    file_type, end_media, put_box, Kind, Track, MDAT_START, SOUND_RATE,
+    aac_description, begin_media, boxed, build_moov, end_media, file_type,
+    pcm_description, put_box, video_description, Kind, Track, MDAT_START, SOUND_RATE,
 };
 use super::mp4_parse::Matrix;
 use super::once::{or_without, Reader, SoundAside};
@@ -22,6 +22,8 @@ pub(super) const SHORTEST_SPAN: i64 = 100_000;
 const SHORTEST_LAST_FRAME: i64 = 50_000;
 pub(super) const SHORTEST_SOUND: i64 = 480;
 
+pub(super) const NO_WHOLE_PICTURE: &str = "No whole picture was recorded";
+
 /// The frame rate is not written: the packets carry their own times.
 pub fn save_mp4(
     path: &Path,
@@ -32,7 +34,7 @@ pub fn save_mp4(
     save_new_file(path, "mp4.tmp", |temp| {
         let StreamFormat { width, height, codec, .. } = format;
         let video = VideoSpan::of(packets)?;
-        let file = File::create(temp).map_err(|e| format!("create tmp mp4: {e}"))?;
+        let file = File::create(temp).map_err(|e| format!("create the clip: {e}"))?;
         let mut out = ClipFile::new(file)?;
 
         let mut params = ParamSets::default();
@@ -108,7 +110,7 @@ impl<'a> VideoSpan<'a> {
             .filter(|p| matches!(p.track, MediaTrack::Video) && !p.data.is_empty())
             .collect();
         frames.sort_by_key(|p| p.at_100ns);
-        let start = frames.first().ok_or("No video packets in snapshot")?.at_100ns;
+        let start = frames.first().ok_or("Nothing has been recorded yet")?.at_100ns;
         let ends = frames.iter().map(|p| p.at_100ns.saturating_add(p.lasts_100ns));
         let end = ends.max().unwrap_or(start);
         Ok(VideoSpan { frames, start, length: end.saturating_sub(start).max(SHORTEST_SPAN) })
@@ -138,7 +140,7 @@ fn write_video(
         }
     }
     if samples.is_empty() {
-        return Err("Video packets produced zero MP4 samples".into());
+        return Err(NO_WHOLE_PICTURE.into());
     }
     for (sample, ticks) in samples.iter_mut().zip(frame_durations(&written, video.start)) {
         sample.lasts = ticks;
@@ -210,7 +212,7 @@ pub(super) struct ClipFile {
 impl ClipFile {
     pub fn new(file: File) -> Result<Self, String> {
         let mut w = BufWriter::with_capacity(WRITE_BUFFER, file);
-        let ftyp = box_bytes(*b"ftyp", &file_type());
+        let ftyp = boxed(b"ftyp", &file_type());
         let mdat = ftyp.len() as u64;
         w.write_all(&ftyp).and_then(|()| begin_media(&mut w)).map_err(write_failed)?;
         Ok(ClipFile { w, mdat, pos: mdat + MDAT_START })
@@ -268,12 +270,12 @@ impl ClipFile {
     pub fn finish(mut self, tracks: &[ClipTrack]) -> Result<(), String> {
         end_media(&mut self.w, self.mdat)?;
         let tracks: Vec<_> = tracks.iter().map(ClipTrack::described).collect();
-        put_box(&mut self.w, *b"moov", &build_moov(&tracks, false))
-            .map_err(|e| format!("write moov: {e}"))?;
+        put_box(&mut self.w, b"moov", &build_moov(&tracks, false))
+            .map_err(|e| format!("finish the clip: {e}"))?;
         flush_to_disk(self.w).map_err(write_failed)
     }
 }
 
 fn write_failed(e: std::io::Error) -> String {
-    format!("write mp4: {e}")
+    format!("write the clip: {e}")
 }

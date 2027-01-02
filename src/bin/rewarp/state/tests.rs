@@ -13,6 +13,7 @@ use super::jobs::Starter;
 use super::making::{Copied, Finished, Muting, RunningExport};
 use super::recorder::{blank_state, Answer, Outgoing, Pace, RecorderLink, Sight};
 use super::*;
+use crate::test_dir::TestDir;
 
 pub(super) struct FakeRecorder {
     requests: Receiver<Outgoing>,
@@ -176,29 +177,29 @@ fn many_clips_change_with_one_request() {
     let (mut state, recorder) = test_state();
     let trash_ids = |state: &RewarpUiState| -> Vec<i64> { state.snapshot.library.trash.iter().map(|c| c.id).collect() };
     state.snapshot.library.clips = (1..=4).map(|id| clip(id, id, 1.0)).collect();
-    state.change_clips(Vec::new(), ClipChange::Star, 0.0);
+    state.change_clips(Vec::new(), ClipChange::Star);
     assert!(recorder.requests.try_recv().is_err());
 
-    state.change_clips(vec![1, 3], ClipChange::Star, 0.0);
+    state.change_clips(vec![1, 3], ClipChange::Star);
     assert!(matches!(recorder.next().request, Request::Clips { ids, change: ClipChange::Star } if ids == [1, 3]));
     let starred: Vec<bool> = state.snapshot.library.clips.iter().map(|c| c.favorite).collect();
     assert_eq!(starred, [true, false, true, false]);
-    state.change_clips(vec![1, 2], ClipChange::Folder(Some("Best".into())), 0.0);
+    state.change_clips(vec![1, 2], ClipChange::Folder(Some("Best".into())));
     assert_eq!(state.snapshot.library.clips.iter().filter(|c| c.collection.is_some()).count(), 2);
 
     let rev = state.clips_rev;
-    state.change_clips(vec![1, 3], ClipChange::ToTrash, 0.0);
+    state.change_clips(vec![1, 3], ClipChange::ToTrash);
     assert_eq!((ids(&state), trash_ids(&state), state.snapshot.library.undo), (vec![2, 4], vec![1, 3], None));
     assert!(state.clips_rev > rev);
-    state.change_clips(vec![1, 3], ClipChange::OutOfTrash, 0.0);
+    state.change_clips(vec![1, 3], ClipChange::OutOfTrash);
     assert_eq!((ids(&state), trash_ids(&state)), (vec![2, 4, 1, 3], vec![]));
     assert_eq!(recorder.requests.try_iter().count(), 3);
 
     // One alone can be undone.
-    state.change_clips(vec![2], ClipChange::ToTrash, 0.0);
+    state.change_clips(vec![2], ClipChange::ToTrash);
     assert!(matches!(recorder.next().request, Request::Clip { id: 2, change: ClipChange::ToTrash }));
     assert_eq!((trash_ids(&state), state.snapshot.library.undo), (vec![2], Some(2)));
-    state.change_clips(vec![2], ClipChange::OutOfTrash, 0.0);
+    state.change_clips(vec![2], ClipChange::OutOfTrash);
     assert!(trash_ids(&state).is_empty() && ids(&state).contains(&2));
 }
 
@@ -206,8 +207,8 @@ fn many_clips_change_with_one_request() {
 fn closing_waits_for_the_last_changes() {
     let (mut state, recorder) = test_state();
     state.finish_sending(Duration::from_secs(10));
-    state.ask_recorder(Request::Microphone(true), 0.0);
-    state.ask_recorder(Request::Microphone(false), 0.0);
+    state.ask_recorder(Request::Microphone(true));
+    state.ask_recorder(Request::Microphone(false));
     assert!(state.is_sending());
     let player = thread::spawn(move || {
         for _ in 0..2 {
@@ -221,7 +222,7 @@ fn closing_waits_for_the_last_changes() {
     let _recorder = player.join().unwrap();
 
     // Not for ever.
-    state.ask_recorder(Request::Microphone(true), 0.0);
+    state.ask_recorder(Request::Microphone(true));
     state.finish_sending(Duration::from_millis(20));
     assert!(state.is_sending());
 }
@@ -248,7 +249,7 @@ fn recording_toggle_with_and_without_countdown() {
     state.snapshot.config.replay.countdown_secs = 3;
     let press = |state: &mut RewarpUiState| {
         state.snapshot.recording.secs = 9;
-        state.ask_recorder(Request::Record, 0.0);
+        state.ask_recorder(Request::Record);
         let now = &state.snapshot;
         (
             now.recording.countdown,
@@ -285,17 +286,14 @@ fn clip_changes_show_at_once() {
     let (mut state, recorder) = test_state();
     state.snapshot.library.clips = vec![clip(1, 1, 1.0), clip(2, 2, 1.0)];
     let rename = |title: &str| Request::Clip { id: 1, change: ClipChange::Title(title.into()) };
-    state.ask_recorder(rename("  "), 0.0);
+    state.ask_recorder(rename("  "));
     assert_eq!(state.snapshot.library.clips[0].title, "Clip 1");
-    state.ask_recorder(rename(" Ace "), 0.0);
+    state.ask_recorder(rename(" Ace "));
     assert_eq!(state.snapshot.library.clips[0].title, "Ace");
-    state.ask_recorder(Request::Clip { id: 1, change: ClipChange::Star }, 0.0);
+    state.ask_recorder(Request::Clip { id: 1, change: ClipChange::Star });
     assert!(state.snapshot.library.clips[0].favorite);
-    state.ask_recorder(
-        Request::Clip { id: 99, change: ClipChange::Folder(None) },
-        0.0,
-    );
-    state.ask_recorder(Request::Clip { id: 1, change: ClipChange::ToTrash }, 0.0);
+    state.ask_recorder(Request::Clip { id: 99, change: ClipChange::Folder(None) });
+    state.ask_recorder(Request::Clip { id: 1, change: ClipChange::ToTrash });
     assert_eq!(ids(&state), [2]);
     assert_eq!(state.snapshot.library.undo, Some(1));
     assert_eq!(state.clips_rev, 6);
@@ -341,7 +339,7 @@ fn waiting_settings_do_not_undo_the_place_of_the_window() {
     let (mut state, recorder) = test_state();
     state.link.unsent = Some(state.snapshot.config.clone());
     let window = rewarp::config::WindowSettings { maximized: Some(true), ..Default::default() };
-    state.ask_recorder(Request::Window(window.clone()), 0.0);
+    state.ask_recorder(Request::Window(window.clone()));
     assert!(matches!(recorder.next().request, Request::Window(sent) if sent == window));
     assert_eq!(state.snapshot.config.window, window);
     assert_eq!(state.link.unsent.unwrap().window, window);
@@ -374,9 +372,9 @@ fn waiting_settings_do_not_undo_what_has_its_own_request() {
         on: false,
         ..Default::default()
     }, ..Default::default() });
-    state.ask_recorder(Request::Replay(true), 0.0);
-    state.ask_recorder(Request::MoveLibrary { to: "D:/clips".into() }, 0.0);
-    state.ask_recorder(Request::Limit { gb: 70, delete_oldest: true, agreed: Vec::new() }, 0.0);
+    state.ask_recorder(Request::Replay(true));
+    state.ask_recorder(Request::MoveLibrary { to: "D:/clips".into() });
+    state.ask_recorder(Request::Limit { gb: 70, delete_oldest: true, agreed: Vec::new() });
     assert!(matches!(recorder.next().request, Request::Replay(true)));
     assert!(matches!(recorder.next().request, Request::MoveLibrary { .. }));
     assert!(matches!(recorder.next().request, Request::Limit { gb: 70, .. }));
@@ -390,11 +388,11 @@ fn waiting_settings_do_not_undo_what_has_its_own_request() {
 #[test]
 fn settings_changed_during_a_move_keep_the_new_folder() {
     let (mut state, recorder) = test_state();
-    state.ask_recorder(Request::MoveLibrary { to: "D:/clips".into() }, 0.0);
+    state.ask_recorder(Request::MoveLibrary { to: "D:/clips".into() });
     recorder.next();
     // Not answered yet, as while all clips in there are looked at.
     state.snapshot.config.app.welcomed = true;
-    state.send_settings(0.0);
+    state.send_settings();
     assert!(matches!(recorder.next().request, Request::Settings(c) if c.library.folder == "D:/clips" && c.app.welcomed));
 }
 
@@ -426,10 +424,10 @@ fn settings_wait_for_a_backup_and_keep_what_it_brings() {
     let (mut state, recorder) = test_state();
     let ctx = egui::Context::default();
     state.snapshot.config.library.folders = vec!["Mine".into()];
-    state.ask_recorder(Request::Restore { path: "b.json".into(), real_folders: true }, 0.0);
+    state.ask_recorder(Request::Restore { path: "b.json".into(), real_folders: true });
     let restore = recorder.next();
     state.snapshot.config.app.welcomed = true;
-    state.send_settings(0.0);
+    state.send_settings();
     let settings = |recorder: &FakeRecorder| {
         recorder.requests.try_iter().find_map(|sent| if let Request::Settings(c) = sent.request { Some(c) } else { None })
     };
@@ -454,7 +452,7 @@ fn a_window_that_closes_does_not_undo_a_backup() {
     let mut config = AppConfig::default();
     config.window.page = Some("Trash".into());
     assert!(matches!(state.last_words(&config), Request::Settings(all) if all == config));
-    state.ask_recorder(Request::Restore { path: "b.json".into(), real_folders: true }, 0.0);
+    state.ask_recorder(Request::Restore { path: "b.json".into(), real_folders: true });
     assert!(matches!(state.last_words(&config), Request::Window(window) if window == config.window));
     recorder.answer(&recorder.next(), response(None));
     state.take_in_results(&egui::Context::default(), 1.0);
@@ -482,7 +480,7 @@ fn a_snapshot_older_than_a_change_is_ignored() {
     let ctx = egui::Context::default();
     state.take_in_results(&ctx, 1.0);
     let question = recorder.next();
-    state.ask_recorder(Request::Replay(true), 1.0);
+    state.ask_recorder(Request::Replay(true));
     let change = recorder.next();
     // Both answers arrive before the window looks: the change is answered, but
     // the snapshot is still from before it.
@@ -507,14 +505,14 @@ fn a_snapshot_older_than_a_change_is_ignored() {
 fn a_clip_is_saved_while_others_are_imported() {
     let (mut state, recorder) = test_state();
     let ctx = egui::Context::default();
-    state.ask_recorder(Request::SaveClip, 0.0);
+    state.ask_recorder(Request::SaveClip);
     assert!(!recorder.next().overtakes);
-    state.ask_recorder(Request::MoveLibrary { to: "D:/clips".into() }, 0.0);
+    state.ask_recorder(Request::MoveLibrary { to: "D:/clips".into() });
     let long = recorder.next();
-    state.ask_recorder(Request::Microphone(true), 0.0);
+    state.ask_recorder(Request::Microphone(true));
     let microphone = recorder.next();
     assert!(!long.overtakes && microphone.overtakes);
-    state.ask_recorder(Request::Record, 0.0);
+    state.ask_recorder(Request::Record);
     let fast = recorder.next();
     assert!(fast.overtakes);
 
@@ -531,7 +529,7 @@ fn a_clip_is_saved_while_others_are_imported() {
         recorder.answer(&asked, response(None));
     }
     state.take_in_results(&ctx, 0.2);
-    state.ask_recorder(Request::SaveClip, 0.2);
+    state.ask_recorder(Request::SaveClip);
     let all: Vec<Outgoing> = recorder.requests.try_iter().collect();
     assert!(!all.last().unwrap().overtakes, "nothing long is left");
 }
@@ -541,26 +539,26 @@ fn a_recording_never_begins_before_the_microphone_is_off() {
     let (mut state, recorder) = test_state();
     let ctx = egui::Context::default();
     // Sent, but not answered yet when a long import begins.
-    state.ask_recorder(Request::Microphone(false), 0.0);
+    state.ask_recorder(Request::Microphone(false));
     let mute = recorder.next();
-    state.ask_recorder(Request::Import { folders: Vec::new(), move_files: false }, 0.0);
+    state.ask_recorder(Request::Import { folders: Vec::new(), move_files: false });
     let import = recorder.next();
     assert!(!mute.overtakes && !import.overtakes);
-    state.ask_recorder(Request::Record, 0.0);
+    state.ask_recorder(Request::Record);
     let record = recorder.next();
     assert!(!record.overtakes, "it waits for the microphone");
-    state.ask_recorder(Request::SaveClip, 0.0);
+    state.ask_recorder(Request::SaveClip);
     assert!(recorder.next().overtakes, "what was recorded already does not change");
     recorder.answer(&mute, response(None));
     state.take_in_results(&ctx, 0.1);
     recorder.requests.try_iter().for_each(drop);
-    state.ask_recorder(Request::Record, 0.1);
+    state.ask_recorder(Request::Record);
     assert!(!recorder.next().overtakes, "it stops what the other one begins");
 
     recorder.answer(&record, response(None));
     state.take_in_results(&ctx, 0.2);
     recorder.requests.try_iter().for_each(drop);
-    state.ask_recorder(Request::Settings(AppConfig::default()), 0.2);
+    state.ask_recorder(Request::Settings(AppConfig::default()));
     assert!(!recorder.next().overtakes, "they also say where clips belong");
 }
 
@@ -569,21 +567,21 @@ fn a_recording_never_begins_before_the_microphone_is_off() {
 fn what_overtook_an_import_keeps_its_order_when_that_ends() {
     let (mut state, recorder) = test_state();
     let ctx = egui::Context::default();
-    state.ask_recorder(Request::Import { folders: Vec::new(), move_files: false }, 0.0);
+    state.ask_recorder(Request::Import { folders: Vec::new(), move_files: false });
     let import = recorder.next();
-    state.ask_recorder(Request::Microphone(false), 0.0);
+    state.ask_recorder(Request::Microphone(false));
     let mute = recorder.next();
     recorder.answer(&import, response(None));
     state.take_in_results(&ctx, 0.1);
     recorder.requests.try_iter().for_each(|question| recorder.answer(&question, response(None)));
-    state.ask_recorder(Request::Record, 0.1);
+    state.ask_recorder(Request::Record);
     let record = recorder.next();
     assert!(mute.overtakes && record.overtakes, "it waits behind the microphone");
 
     recorder.answer(&mute, response(None));
     recorder.answer(&record, response(None));
     state.take_in_results(&ctx, 0.2);
-    state.ask_recorder(Request::Record, 0.2);
+    state.ask_recorder(Request::Record);
     assert!(!recorder.requests.try_iter().last().unwrap().overtakes, "nothing is left to overtake");
 }
 
@@ -616,8 +614,8 @@ fn an_edit_that_was_not_saved_opens_again() {
     let answered = |ok: bool, busy_with: Option<i64>| {
         let (mut state, recorder) = test_state();
         state.snapshot.library.clips = vec![clip(7, 1, 20.0), clip(8, 1, 20.0)];
-        state.ask_recorder(Request::SaveEdit(edit.clone()), 0.0);
-        state.ask_recorder(Request::Record, 0.0);
+        state.ask_recorder(Request::SaveEdit(edit.clone()));
+        state.ask_recorder(Request::Record);
         if let Some(id) = busy_with {
             state.reset_viewer_for(&clip(id, 1, 20.0), 0.0);
         }
@@ -644,7 +642,7 @@ fn an_edit_that_was_not_saved_opens_again() {
 fn a_refused_change_asks_for_the_full_lists() {
     let (mut state, recorder) = test_state();
     state.snapshot.library.clips = vec![clip(1, 1, 1.0)];
-    state.ask_recorder(Request::Clip { id: 1, change: ClipChange::ToTrash }, 0.0);
+    state.ask_recorder(Request::Clip { id: 1, change: ClipChange::ToTrash });
     let refused = Reply {
         ok: false,
         ..message("Could not delete")
@@ -691,23 +689,32 @@ fn a_lost_recorder_is_started_every_ten_seconds() {
 }
 
 #[test]
-fn messages_become_banners_and_renew_pictures() {
+fn messages_become_banners() {
+    let (mut state, recorder) = test_state();
+    state.send_aside(Request::Microphone(true));
+    recorder.answer(&recorder.next(), message("Mic on"));
+    state.take_in_results(&egui::Context::default(), 1.0);
+    assert_eq!(banner(&state), "Mic on");
+}
+
+#[test]
+fn only_the_picture_of_a_replaced_clip_is_read_again() {
     let (mut state, recorder) = test_state();
     let ctx = egui::Context::default();
-    state.pictures.thumbs.insert("a".into(), None);
-    let mut hear = |text: &str| {
-        state.send_aside(Request::Microphone(true));
-        let sent = recorder
-            .requests
-            .try_iter()
-            .find(|sent| !sent.request.is_question());
-        recorder.answer(&sent.unwrap(), message(text));
+    let pictures = ["7.jpg", "8.jpg"];
+    state.snapshot.library.clips = [7, 8].map(|id| SavedClip { picture: format!("{id}.jpg"), ..clip(id, 1, 9.0) }).to_vec();
+    let mut known_after = |overwrite: bool| {
+        state.pictures.thumbs = pictures.map(|file| (file.to_owned(), None)).into();
+        state.ask_recorder(Request::SaveEdit(TrimEdit { id: 7, ends_at: 5.0, overwrite, ..Default::default() }));
+        recorder.answer(&recorder.next(), response(None));
         state.take_in_results(&ctx, 1.0);
-        (banner(&state).to_owned(), state.pictures.thumbs.len())
+        recorder.requests.try_iter().for_each(drop);
+        let mut known: Vec<_> = state.pictures.thumbs.keys().cloned().collect();
+        known.sort();
+        known
     };
-    assert_eq!(hear("Settings applied"), (String::new(), 1));
-    assert_eq!(hear("Mic on"), ("Mic on".to_owned(), 1));
-    assert_eq!(hear("Trimmed clip"), ("Trimmed clip".to_owned(), 0));
+    assert_eq!(known_after(false), pictures, "it became a clip of its own");
+    assert_eq!(known_after(true), ["8.jpg"]);
 }
 
 #[test]
@@ -940,7 +947,8 @@ fn is_as_it_was_left(state: &RewarpUiState) -> bool {
 #[test]
 fn a_smoother_clip_is_saved_by_the_recorder() {
     let ctx = egui::Context::default();
-    let file = std::env::temp_dir().join(format!("rewarp_pictures_{}.mp4", std::process::id()));
+    let dir = TestDir::new("made-pictures");
+    let file = dir.join("pictures.mp4");
     for ok in [true, false] {
         let (mut state, recorder, made) = saving_smoother(true);
         assert!(state.unfinished().save);
@@ -1132,8 +1140,8 @@ fn copies_are_told() {
     let (mut state, _recorder) = test_state();
     let ctx = egui::Context::default();
     for (result, text) in [
-        ((5, 0), "Copied 5 clips to folder"),
-        ((3, 1), "Copied 3 clips, 1 failed"),
+        ((5, 0), "5 clips copied"),
+        ((1, 2), "1 clip copied, 2 failed"),
     ] {
         let (tx, rx) = channel();
         state.waiting.export = Some(rx);
@@ -1155,19 +1163,19 @@ fn update_check_results() {
     let (mut state, _recorder) = test_state();
     let info = ReleaseInfo::default();
     let expected = [
-        (Ok(Some(info.clone())), false, Available(info)),
-        (Ok(None), true, UpToDate),
-        (Ok(None), false, Idle),
+        (Ok(Some(info.clone())), false, Ready(info)),
+        (Ok(None), true, Newest),
+        (Ok(None), false, NotAsked),
         (
             Err("offline".to_owned()),
             true,
-            CheckFailed("offline".into()),
+            NoAnswer("offline".into()),
         ),
-        (Err("offline".to_owned()), false, Idle),
+        (Err("offline".to_owned()), false, NotAsked),
     ];
     for (result, manual, status) in expected {
         let (tx, rx) = channel();
-        state.settings.update = Checking;
+        state.settings.update = Asking;
         state.updates.manual = manual;
         state.updates.check = Some(rx);
         tx.send(result).unwrap();
@@ -1197,7 +1205,7 @@ fn an_install_waits_for_the_editor() {
     let download = |state: &mut RewarpUiState, result: Result<Starter, String>| {
         let (tx, rx) = channel();
         state.updates.install = Some((info.clone(), rx));
-        state.settings.update = UpdateStep::Downloading(info.clone());
+        state.settings.update = UpdateStep::Loading(info.clone());
         assert!(tx.send(result).is_ok());
         state.take_download();
     };
@@ -1226,7 +1234,7 @@ fn an_install_waits_for_the_editor() {
     assert!(!state.start_ready_update() && state.update_waits_for().is_some());
     state.viewer.clip = None;
     // Nor while the recorder has not heard everything.
-    state.ask_recorder(Request::Microphone(true), 0.0);
+    state.ask_recorder(Request::Microphone(true));
     assert!(!state.start_ready_update());
     recorder.answer(&recorder.next(), response(None));
     state.finish_sending(Duration::from_secs(1));
@@ -1234,7 +1242,7 @@ fn an_install_waits_for_the_editor() {
     assert_eq!(started(), 1);
     assert!(!state.start_ready_update(), "only once");
 
-    let failed = |why: &str| UpdateStep::Error(ReleaseInfo::default(), why.into());
+    let failed = |why: &str| UpdateStep::Failed(ReleaseInfo::default(), why.into());
     download(&mut state, Err("no space".into()));
     assert_eq!(state.settings.update, failed("no space"));
     download(&mut state, Ok(Box::new(|| Err("blocked".into()))));

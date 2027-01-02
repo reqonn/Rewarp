@@ -4,6 +4,7 @@ use egui::{Align2, CursorIcon, Id, Painter, Pos2, Rect, Response, Rounding, Sens
 use rewarp::config::{Theme, LIME};
 use rewarp::ui_kit::colors::{swatch, Mixed, Rgb};
 use rewarp::ui_kit::icons;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space};
 
 use super::kit::{self, block, card};
@@ -36,11 +37,11 @@ const SWATCH: f32 = 13.0;
 const MIXER_W: f32 = 280.0;
 
 pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    card(ui, "Theme", |ui| block(ui, |ui| ui.scope(|ui| themes(ui, state, now)).inner));
+    card(ui, "Theme", |ui| block(ui, |ui| ui.scope(|ui| themes(ui, state)).inner));
     card(ui, "Accent color", |ui| block(ui, |ui| accents(ui, state, now)));
 }
 
-fn themes(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+fn themes(ui: &mut Ui, state: &mut RewarpUiState) {
     let gap = space::SM;
     let width = (ui.available_width() - gap * (IN_A_ROW - 1) as f32) / IN_A_ROW as f32;
     let chosen = state.snapshot.config.app.theme;
@@ -50,7 +51,7 @@ fn themes(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             for theme in some.iter().copied() {
                 if tile(ui, theme, width, theme == chosen).clicked() && theme != chosen {
                     state.snapshot.config.app.theme = theme;
-                    commit(state, now);
+                    commit(state);
                 }
             }
         });
@@ -107,7 +108,7 @@ fn accents(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     // The last one is for any other.
     let count = READY.len() + 1;
     let columns = ((ui.available_width() / CELL) as usize).clamp(1, count);
-    let (all, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), CELL * count.div_ceil(columns) as f32), Sense::hover());
+    let all = place::strip(ui, CELL * count.div_ceil(columns) as f32);
     // The first one begins where everything else in the card does.
     let start = all.min - Vec2::new(CELL / 2.0 - SWATCH - 4.0, 0.0);
     let place = |n: usize| Rect::from_min_size(start + Vec2::new((n % columns) as f32, (n / columns) as f32) * CELL, Vec2::splat(CELL));
@@ -118,7 +119,7 @@ fn accents(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         if swatch(ui, id(n), place(n), SWATCH, Some(c), !own && c == chosen).clicked() {
             state.settings.mixing = false;
             state.snapshot.config.app.accent = c;
-            commit(state, now);
+            commit(state);
         }
     }
     let any = swatch(ui, id(READY.len()), place(READY.len()), SWATCH, None, own).on_hover_text(tr("Any color"));

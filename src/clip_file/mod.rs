@@ -44,8 +44,8 @@ pub use edit::{
 };
 pub use mp4_mux::save_mp4;
 pub use mp4_parse::{
-    sound_track_names, probe_mp4_frame_times, key_frame_times,
-    read_video_facts, VideoFacts,
+    key_frame_times, probe_mp4_frame_times, read_video_facts,
+    sound_track_names, VideoFacts,
 };
 pub use sound::can_be_heard;
 pub use sound_group::group_sounds;
@@ -64,7 +64,9 @@ pub const OTHER_TRACK_NAME: &str = "Other Audio";
 /// Every name the mix ever had. Old clips keep theirs for good.
 const MIX_NAMES: [&str; 3] = [MIX_NAME, "Rewind Mix", "Master Mix"];
 
-const TOO_LONG: &str = "path too long — choose a shorter clips folder";
+const TOO_LONG: &str = "The path is too long. Choose a clips folder with a shorter one";
+const NO_PICTURES: &str = "The clip has no pictures";
+pub(crate) const NO_PICTURE_HERE: &str = "There is no picture in this part of the clip";
 /// From this length on, a failure is most likely caused by the length itself.
 const LONG_PATH: usize = 240;
 /// Windows: "The filename or extension is too long."
@@ -108,7 +110,7 @@ pub fn save_packets(
             if long || e.raw_os_error() == Some(ERROR_FILENAME_TOO_LONG) {
                 TOO_LONG.to_string()
             } else {
-                format!("create_dir_all failed: {e}")
+                format!("create folder: {e}")
             }
         })?;
     }
@@ -139,7 +141,7 @@ fn save_new_file(
 
 fn refuse_existing(target: &Path) -> Result<(), String> {
     if target.exists() {
-        return Err(format!("Output file already exists: {}", target.display()));
+        return Err(format!("There is a file with this name already: {}", target.display()));
     }
     Ok(())
 }

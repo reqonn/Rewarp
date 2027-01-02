@@ -27,7 +27,7 @@ pub(super) const PLACES: &[(&str, Open)] = &[
     }),
     ("details of a clip", |_, s| s.pages.details = Some(1)),
     ("renaming a clip", |_, s| (s.rename.clip, s.rename.just_opened) = (Some((1, "Ace".into())), true)),
-    ("name on a card", |_, s| s.pages.title_edit = Some((1, "Ace".into()))),
+    ("name on a card", |_, s| s.pages.title_edit = Some(pages::Naming::new(1, "Ace"))),
     ("emptying the Trash", |_, s| s.pages.confirm_empty_trash = true),
     ("restoring everything", |_, s| s.pages.confirm_restore_all = true),
     ("resetting the settings", |_, s| s.pages.confirm_reset = true),

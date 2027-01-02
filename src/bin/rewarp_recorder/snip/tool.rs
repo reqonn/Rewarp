@@ -3,7 +3,6 @@
 //! chosen before. The key does without it.
 
 use std::cell::RefCell;
-use std::mem::size_of;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::thread;

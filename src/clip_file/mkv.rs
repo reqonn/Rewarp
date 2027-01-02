@@ -5,7 +5,7 @@ use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use super::mp4_boxes::{config_box, SOUND_RATE};
-use super::mp4_mux::VideoSpan;
+use super::mp4_mux::{VideoSpan, NO_WHOLE_PICTURE};
 use super::once::{or_without, Reader, SoundAside};
 use super::sound::{Sound, SoundFormat, SoundSink};
 use super::video_nals::ParamSets;
@@ -31,7 +31,7 @@ pub(super) fn save_mkv(
     save_new_file(path, "mkv.tmp", |temp| {
         let StreamFormat { width, height, fps, codec } = format;
         let video = VideoSpan::of(packets)?;
-        let file = File::create(temp).map_err(|e| format!("create mkv: {e}"))?;
+        let file = File::create(temp).map_err(|e| format!("create the clip: {e}"))?;
 
         // Sound is encoded one track after the other, but the file needs all of them side by
         // side. The disk holds it in the meantime: an hour of sound is too much for memory.
@@ -238,7 +238,7 @@ fn spool_sound(
     if sources.is_empty() {
         return Ok(Vec::new());
     }
-    let file = File::create(path).map_err(|e| format!("create mkv: {e}"))?;
+    let file = File::create(path).map_err(|e| format!("create the clip: {e}"))?;
     let mut w = BufWriter::with_capacity(WRITE_BUFFER, file);
     let mut start = 0u64;
     let mut tracks = Vec::new();
@@ -282,7 +282,7 @@ fn write_blocks(
         out.block(1, time, key, &data)?;
     }
     if !any {
-        return Err("Video packets produced zero MP4 samples".into());
+        return Err(NO_WHOLE_PICTURE.into());
     }
     write_sound_until(out, sound, u64::MAX)
 }
@@ -374,7 +374,7 @@ impl MkvFile {
 }
 
 fn write_failed(e: std::io::Error) -> String {
-    format!("write mkv: {e}")
+    format!("write the clip: {e}")
 }
 
 #[cfg(test)]

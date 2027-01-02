@@ -1,8 +1,9 @@
 //! The list of layers, the topmost first. What is drawn lands on the one that
 //! is chosen; dragging lays one above or below others.
 
-use egui::{Align2, Color32, CursorIcon, Id, Key, PointerButton, Pos2, Rect, RichText, Rounding, ScrollArea, Sense, TextEdit, TextureHandle, TextureOptions, Ui, Vec2};
+use egui::{Align2, Color32, CursorIcon, Id, PointerButton, Pos2, Rect, RichText, Rounding, ScrollArea, Sense, TextEdit, TextureHandle, TextureOptions, Ui, Vec2};
 use rewarp::photo::{Kind, Mark, Photo, Sheet};
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{self, icons};
 
@@ -196,7 +197,7 @@ pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor, r: Rect) {
 fn rows(ui: &mut Ui, e: &mut PhotoEditor) {
     let sheets = e.h.now().sheets.clone();
     let count = sheets.len();
-    let (all, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), (count + 1) as f32 * ROW), Sense::hover());
+    let all = place::strip(ui, (count + 1) as f32 * ROW);
     let held = held_row(ui, e, &sheets, all.top());
     let mut wish = None;
     let mut on_top = None;
@@ -223,7 +224,7 @@ fn rows(ui: &mut Ui, e: &mut PhotoEditor) {
         }
     }
     let r = Rect::from_min_size(all.min + Vec2::new(0.0, count as f32 * ROW), Vec2::new(all.width(), ROW));
-    let ground = ui.interact(r, Id::new("photo_layer_ground"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    let ground = place::clickable(ui, r, "photo_layer_ground").on_hover_cursor(CursorIcon::PointingHand);
     if ground.hovered() {
         ui.painter().rect_filled(r.shrink2(Vec2::new(0.0, 1.0)), Rounding::same(radius::MD), color::hover());
     }
@@ -285,8 +286,7 @@ fn in_small(ui: &Ui, r: Rect, picture: Option<&TextureHandle>, level: f32) {
     let Some(picture) = picture else { return };
     let size = picture.size_vec2();
     let size = size * (SMALL.x / size.x).min(SMALL.y / size.y);
-    let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-    crate::drawing::paint_rounded(ui.painter(), picture.id(), Rect::from_center_size(place.center(), size), Rounding::same(3.0), whole, Color32::WHITE.gamma_multiply(level));
+    crate::drawing::paint_rounded(ui.painter(), picture.id(), Rect::from_center_size(place.center(), size), Rounding::same(3.0), place::WHOLE, Color32::WHITE.gamma_multiply(level));
 }
 
 /// Where a layer is in the list.
@@ -317,7 +317,7 @@ fn row(ui: &mut Ui, e: &mut PhotoEditor, line: Line, sheet: &Sheet) -> Option<Wi
     }
     let button = |ui: &Ui, what: &str, x: f32, icon: &str, resting, tip: &str| {
         let at = Rect::from_center_size(Pos2::new(x, r.center().y), Vec2::splat(28.0));
-        let resp = ui.interact(at, Id::new(("photo_layer", what, sheet.id)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let resp = place::clickable(ui, at, ("photo_layer", what, sheet.id)).on_hover_cursor(CursorIcon::PointingHand);
         icons::paint(ui.painter(), at.center(), icon, 15.0, if resp.hovered() { color::TEXT_BRIGHT } else { resting });
         resp.on_hover_text(tr(tip)).clicked()
     };
@@ -371,19 +371,12 @@ fn rename(ui: &mut Ui, e: &mut PhotoEditor, sheet: &Sheet, words: Rect) -> Optio
     let edit = TextEdit::singleline(typed).id(id).frame(false).margin(egui::Margin::ZERO).font(text::body()).text_color(color::TEXT).hint_text(hint).desired_width(line.width());
     let resp = ui.new_child(egui::UiBuilder::new().max_rect(line)).add(edit);
     if std::mem::take(first) {
-        resp.request_focus();
-        let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(typed.chars().count()));
-        let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-        state.cursor.set_char_range(Some(all));
-        state.store(ui.ctx(), id);
+        widgets::mark_all_words(&resp, typed);
         return None;
     }
-    let (enter, esc) = ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
-    if !(enter || esc || resp.lost_focus() || resp.clicked_elsewhere()) {
-        return None;
-    }
+    let keep = place::typing_over(&resp)?;
     let (_, typed, _) = e.layers.naming.take()?;
-    if !esc && typed.trim() != sheet.name {
+    if keep && typed.trim() != sheet.name {
         e.h.change(|p| p.name_sheet(sheet.id, &typed));
     }
     None

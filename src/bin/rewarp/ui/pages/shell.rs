@@ -1,10 +1,10 @@
-//! Window layout for the Clean style (Medal-like): a top navigation bar and
-//! an icon rail on the window background, and the page content in a frame
-//! with a rounded top-left corner that runs to the window edges.
+//! Window layout for the Clean style: a top navigation bar and an icon rail on
+//! the window background, and the page content in a frame with a rounded
+//! top-left corner that runs to the window edges.
 
-use egui::{Align, Layout, Margin, Pos2, Rect, Rounding};
+use egui::{Align, Layout, Margin, Pos2, Rect, Rounding, Vec2};
 use rewarp::ui_kit::theme::{color, radius, space};
-use rewarp::ui_kit::icons;
+use rewarp::ui_kit::{icons, place};
 
 use super::{folders, library, topbar, widgets, LibraryView};
 use crate::state::{MainPage, RewarpUiState, SettingsTab};
@@ -44,37 +44,31 @@ pub(in crate::ui) fn render_shell(
     // Before the page, which may have something else at the bottom.
     toast::keep_to(ctx, toast::Place { middle: title_line(ctx).x, bottom: ctx.screen_rect().bottom() - space::XXL, gap: Rect::NOTHING });
 
-    egui::CentralPanel::default()
-        .frame(egui::Frame::none().fill(color::side()).inner_margin(Margin {
-            left: 0.0,
-            right: space::SM,
-            top: 0.0,
-            bottom: space::SM,
-        }))
-        .show(ctx, |ui| {
-            let frame = ui.max_rect();
-            ui.painter().rect_filled(frame, Rounding::same(radius::LG), color::bg());
-            let content = Rect::from_min_max(
-                Pos2::new(frame.left() + space::XXL + 4.0, frame.top() + space::XL),
-                // The scroll bar sits in the right margin, at the edge of the page,
-                // not over the content (headers use `widgets::above_scroll`).
-                Pos2::new(frame.right(), frame.bottom()),
-            );
-            let mut c = ui.new_child(
-                egui::UiBuilder::new().max_rect(content).layout(Layout::top_down(Align::Min)),
-            );
-            c.set_clip_rect(frame);
-            if behind_dialog {
-                c.disable();
-            }
-            match state.browsing.page {
-                MainPage::Home => super::home::render(&mut c, state, now_secs),
-                MainPage::Projects => super::projects::render(&mut c, state),
-                MainPage::Screenshots => super::screenshots::render(&mut c, state, now_secs),
-                MainPage::Settings => super::settings::render(&mut c, state, now_secs),
-                _ => library::render_page(&mut c, state, now_secs),
-            }
-        });
+    place::rest_of_window(ctx, |ui| {
+        let all = ui.max_rect();
+        let frame = Rect::from_min_max(all.min, all.max - Vec2::splat(space::SM));
+        ui.painter().rect_filled(frame, Rounding::same(radius::LG), color::bg());
+        let content = Rect::from_min_max(
+            Pos2::new(frame.left() + space::XXL + 4.0, frame.top() + space::XL),
+            // The scroll bar sits in the right margin, at the edge of the page,
+            // not over the content (headers use `widgets::above_scroll`).
+            Pos2::new(frame.right(), frame.bottom()),
+        );
+        let mut c = ui.new_child(
+            egui::UiBuilder::new().max_rect(content).layout(Layout::top_down(Align::Min)),
+        );
+        c.set_clip_rect(frame);
+        if behind_dialog {
+            c.disable();
+        }
+        match state.browsing.page {
+            MainPage::Home => super::home::render(&mut c, state, now_secs),
+            MainPage::Projects => super::projects::render(&mut c, state),
+            MainPage::Screenshots => super::screenshots::render(&mut c, state, now_secs),
+            MainPage::Settings => super::settings::render(&mut c, state, now_secs),
+            _ => library::render_page(&mut c, state, now_secs),
+        }
+    });
 
     super::hover_play::end_frame(state);
     // Warm the GPU video decoder once, so the first hover preview or clip

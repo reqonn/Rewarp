@@ -72,7 +72,7 @@ pub(super) unsafe fn activate_program(pid: u32, only: bool) -> windows::core::Re
     let blob = Blob {
         kind: 65,
         reserved: [0; 3],
-        size: std::mem::size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32,
+        size: size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32,
         data: &mut params,
     };
     let _op = ActivateAudioInterfaceAsync(

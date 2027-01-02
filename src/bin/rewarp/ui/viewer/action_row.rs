@@ -2,6 +2,7 @@
 
 use super::*;
 use egui::UiBuilder;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::{icons, Button};
 
 pub(super) use super::save::save_edits;
@@ -86,7 +87,7 @@ pub(super) fn render(
         child
     };
     let mut left = side("row_left", Layout::left_to_right(Align::Center));
-    let mut right = side("row_right", Layout::right_to_left(Align::Center));
+    let mut right = side("row_right", place::from_right());
     let chosen = if f.trashed {
         trash_buttons(&mut left, &mut right, state, f)
     } else {

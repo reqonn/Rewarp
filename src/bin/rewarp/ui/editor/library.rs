@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use egui::{Align2, Color32, CursorIcon, Id, Pos2, Rect, Rounding, ScrollArea, Sense, Stroke, TextureHandle, Ui, Vec2};
 use rewarp::library::SavedClip;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{icons, modal, Button};
 
@@ -100,8 +101,6 @@ pub(crate) enum Picked {
 const SIDE_W: f32 = 196.0;
 const ROW_H: f32 = 34.0;
 
-const WHOLE: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(1.0, 1.0) };
-
 impl Picker {
     pub(crate) fn for_project() -> Self {
         Self { clips_only: true, ..Self::default() }
@@ -175,11 +174,11 @@ impl Picker {
         }
         let (pressed, dismissed) = modal(ctx, Id::new("editor_picker"), w, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            let (top, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::hover());
+            let top = place::strip(ui, 34.0);
             ui.painter().text(top.left_center(), Align2::LEFT_CENTER, tr(title), text::heading(), color::TEXT);
             search(ui, Rect::from_min_max(Pos2::new(top.right() - 240.0, top.top()), top.max), &mut self.find);
             ui.add_space(space::LG);
-            let (room, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::hover());
+            let room = place::strip(ui, h);
             let side = room.with_max_x(room.left() + SIDE_W);
             self.side(&mut super::child(ui, side), state);
             self.grid(&mut super::child(ui, room.with_min_x(side.right() + space::LG)), state, here);
@@ -219,7 +218,7 @@ impl Picker {
             }
         }
         ui.add_space(space::MD);
-        let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
+        let line = place::strip(ui, 24.0);
         ui.painter().text(line.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, tr("Games"), text::caption(), color::TEXT_DIM);
         let games = self.games(state);
         let all: usize = games.iter().map(|g| g.1).sum();
@@ -233,7 +232,7 @@ impl Picker {
                 let ink = if on { color::accent() } else { color::TEXT_MUTED };
                 match game {
                     Some(g) => {
-                        crate::ui::paint_game(ui, state, Rect::from_center_size(at, Vec2::splat(18.0)), &g.0, ink);
+                        crate::ui::paint_game(ui, state, Rect::from_center_size(at, Vec2::splat(18.0)), &g.0);
                     }
                     None => {
                         icons::paint(ui.painter(), at, icons::GRID_LARGE, 14.0, ink);
@@ -280,13 +279,13 @@ impl Picker {
         }
         ScrollArea::vertical().id_salt(("editor_picker_list", self.kind)).auto_shrink(false).show_rows(ui, row_h, found.len().div_ceil(cols), |ui, rows| {
             for row in rows {
-                let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::hover());
+                let line = place::strip(ui, row_h);
                 for col in 0..cols {
                     let Some(&one) = found.get(row * cols + col) else { break };
                     let Some(item) = self.item(state, one) else { continue };
                     let at = Rect::from_min_size(line.min + Vec2::new(col as f32 * (w + space::MD), 0.0), Vec2::new(w, pic_h));
                     let (name, tex, secs) = match (&item, one) {
-                        (Chosen::Clip(c), _) => (clip_name(c), state.thumbnail(ui.ctx(), &c.picture), Some(f64::from(c.secs))),
+                        (Chosen::Clip(c), _) => (clip_name(c), state.thumbnail(&c.picture), Some(f64::from(c.secs))),
                         (Chosen::Screenshot(path), Found::Shot(i)) => {
                             let Some(shots) = &mut self.shots else { continue };
                             let name = shots.list.get(i).map(|s| s.name.clone()).unwrap_or_default();
@@ -334,7 +333,7 @@ impl Picker {
 
 /// A row on the left, and the middle of the place for its icon.
 fn side_row(ui: &mut Ui, id: Id, name: &str, count: Option<usize>, on: bool) -> (egui::Response, Pos2) {
-    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::hover());
+    let r = place::strip(ui, ROW_H);
     let resp = ui.interact(r, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     if on || resp.hovered() {
         ui.painter().rect_filled(r.shrink2(Vec2::new(0.0, 1.0)), Rounding::same(radius::SM), if on { color::accent_soft() } else { color::hover() });
@@ -358,7 +357,7 @@ pub(in crate::ui) fn picture(ui: &Ui, at: Rect, tex: Option<&TextureHandle>, sec
         Some(t) => {
             let (own, want) = (t.aspect_ratio(), at.width() / at.height());
             let cut = if own > want { Vec2::new((1.0 - want / own) / 2.0, 0.0) } else { Vec2::new(0.0, (1.0 - own / want) / 2.0) };
-            let uv = Rect::from_min_max(WHOLE.min + cut, WHOLE.max - cut);
+            let uv = Rect::from_min_max(place::WHOLE.min + cut, place::WHOLE.max - cut);
             crate::drawing::paint_rounded(p, t.id(), at, round, uv, Color32::WHITE);
         }
         None => {

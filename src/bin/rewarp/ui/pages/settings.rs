@@ -1,6 +1,6 @@
-//! Settings page (Medal-like): a grouped list of pages on
-//! the left with a search field, and the selected page on the right: a
-//! header, the page's tabs and cards of setting rows.
+//! Settings page: a grouped list of pages on the left with a search field, and
+//! the selected page on the right: a header, the page's tabs and cards of
+//! setting rows.
 //!
 //! Discrete changes are sent at once with `send_settings`; sliders and
 //! text fields are debounced through `pending_config_update`.
@@ -34,6 +34,7 @@ use egui::{
     Rounding, Sense, TextEdit, Ui, UiBuilder, Vec2,
 };
 use rewarp::ui_kit::icons::{self, glyph};
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 
 use crate::state::{RewarpUiState, SettingsTab};
@@ -163,7 +164,7 @@ fn matches(cat: SettingsTab, query: &str) -> bool {
 pub(super) fn render(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
     // Opening another page or tab closes any dropdown left open and stops the
     // microphone test.
-    let prev_id = Id::new("page_settings_prev_cat");
+    let prev_id = Id::new("settings_shown_last");
     let place = (state.settings.category, state.settings.tab);
     if ui.data(|d| d.get_temp::<(SettingsTab, usize)>(prev_id)) != Some(place) {
         ui.data_mut(|d| d.insert_temp(prev_id, place));
@@ -199,10 +200,10 @@ fn render_nav(ui: &mut Ui, state: &mut RewarpUiState) {
         .rounding(Rounding::same(radius::MD))
         .inner_margin(Margin::symmetric(space::MD, 9.0))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            place::fill_width(ui);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = space::SM;
-                let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                let r = place::square(ui, 16.0);
                 icons::paint(ui.painter(), r.center(), icons::SEARCH, 14.0, color::TEXT_DIM);
                 ui.add(
                     TextEdit::singleline(&mut state.settings.search)
@@ -231,7 +232,7 @@ fn render_nav(ui: &mut Ui, state: &mut RewarpUiState) {
             if shown.is_empty() {
                 continue;
             }
-            let (hr, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
+            let hr = place::strip(ui, 24.0);
             ui.painter().text(
                 Pos2::new(hr.left() + space::MD, hr.center().y),
                 Align2::LEFT_CENTER,
@@ -243,7 +244,7 @@ fn render_nav(ui: &mut Ui, state: &mut RewarpUiState) {
             for cat in shown {
                 let m = meta(cat);
                 let active = query.is_empty() && state.settings.category == cat;
-                let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), NAV_ITEM_H), Sense::click());
+                let (r, resp) = place::strip_for(ui, NAV_ITEM_H, Sense::click());
                 let hover_t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.1);
                 if active {
                     ui.painter().rect_filled(r, Rounding::same(radius::MD), color::raised());
@@ -275,7 +276,7 @@ fn render_nav(ui: &mut Ui, state: &mut RewarpUiState) {
         }
     });
 
-    // Version and daemon memory, pinned to the bottom of the column.
+    // Version and memory of the recorder, at the bottom of the column.
     if ui.available_height() < 40.0 {
         return;
     }
@@ -354,30 +355,30 @@ fn page_body(ui: &mut Ui, state: &mut RewarpUiState, cat: SettingsTab, tab: usiz
     match (cat, tab) {
         (C::Capture, 0) => {
             recording::quality(ui, state, now);
-            recording::pointer(ui, state, now);
+            recording::pointer(ui, state);
         }
         (C::Capture, _) => {
             recording::encoding(ui, state, now);
         }
         #[cfg(feature = "auto-clips")]
-        (C::Clipping, 1) => auto_clips::auto_clips(ui, state, now),
+        (C::Clipping, 1) => auto_clips::auto_clips(ui, state),
         (C::Clipping, _) => {
             recording::clips(ui, state, now);
-            recording::full_recording(ui, state, now);
-            recording::player(ui, state, now);
+            recording::full_recording(ui, state);
+            recording::player(ui, state);
         }
         (C::Audio, 0) => sources::sources(ui, state, now),
-        (C::Audio, 1) => audio::microphone(ui, state, now),
+        (C::Audio, 1) => audio::microphone(ui, state),
         (C::Audio, _) => audio::sound_effects(ui, state, now),
         (C::Hotkeys, _) => recording::hotkeys(ui, state),
         (C::Screenshots, _) => screenshots::page(ui, state, now),
-        (C::Games, 0) => game_lists::page(ui, state, now),
+        (C::Games, 0) => game_lists::page(ui, state),
         (C::Games, _) => game_profiles::profiles(ui, state, now),
         (C::Storage, 0) => {
-            app::space(ui, state, now);
+            app::space(ui, state);
             app::folder(ui, state, now);
         }
-        (C::Storage, _) => backups::page(ui, state, now),
+        (C::Storage, _) => backups::page(ui, state),
         (C::Cloud, _) => cloud::page(ui, state, now),
         (C::Appearance, _) => appearance::page(ui, state, now),
         (C::About, _) => {
@@ -388,9 +389,9 @@ fn page_body(ui: &mut Ui, state: &mut RewarpUiState, cat: SettingsTab, tab: usiz
         }
         (C::General, _) => {
             app::general(ui, state, now);
-            app::notifications(ui, state, now);
-            performance::page(ui, state, now);
-            app::setup(ui, state, now);
+            app::notifications(ui, state);
+            performance::page(ui, state);
+            app::setup(ui, state);
         }
     }
 }
@@ -398,8 +399,8 @@ fn page_body(ui: &mut Ui, state: &mut RewarpUiState, cat: SettingsTab, tab: usiz
 pub(super) use screenshots::default_app_row as default_screenshot_app_row;
 
 /// Sends the config now (toggles, dropdowns, buttons).
-fn commit(state: &mut RewarpUiState, now_secs: f64) {
-    state.send_settings(now_secs);
+fn commit(state: &mut RewarpUiState) {
+    state.send_settings();
 }
 
 /// A card like the ones here, for what else is shown on a page.

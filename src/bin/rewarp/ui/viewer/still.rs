@@ -4,6 +4,7 @@
 use super::*;
 use crate::ui::pages::page_bar;
 use crate::ui::pages::widgets::{self, ItemKind};
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::text;
 use rewarp::ui_kit::{icons, Button};
 
@@ -121,8 +122,7 @@ pub(crate) fn show(
             let round = radius_of(card);
             window::paint_card(ui, card, round);
             if let Some(texture) = picture {
-                let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-                paint_rounded(ui.painter(), texture.id(), card, Rounding::same(round), uv, Color32::WHITE);
+                paint_rounded(ui.painter(), texture.id(), card, Rounding::same(round), place::WHOLE, Color32::WHITE);
             }
 
             let slide = Vec2::new(0.0, 36.0 * (1.0 - opened));
@@ -192,14 +192,10 @@ fn name(ui: &mut Ui, still: &mut Still, about: &About, line: Rect) -> Option<Wis
     if let Some((typed, first)) = &mut still.typing {
         let first = std::mem::take(first);
         let field = widgets::name_field(ui, Id::new("still_name_field"), typed, line, first);
-        let (enter, esc) = ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
-        let done = enter || (!first && (field.lost_focus() || field.clicked_elsewhere()));
-        if !esc && !done {
-            return None;
-        }
+        let keep = place::typing_over(&field)?;
         let (typed, _) = still.typing.take()?;
         let typed = typed.trim();
-        let new = !esc && !typed.is_empty() && about.name.as_deref() != Some(typed);
+        let new = keep && !typed.is_empty() && about.name.as_deref() != Some(typed);
         return new.then(|| Wish::Name(typed.to_owned()));
     }
     let (shown, tint) = match &about.name {
@@ -210,7 +206,7 @@ fn name(ui: &mut Ui, still: &mut Still, about: &About, line: Rect) -> Option<Wis
     let galley = ui.painter().layout_no_wrap(shown, text::title(), tint);
     let words = egui::Align2::LEFT_CENTER.align_size_within_rect(galley.size(), line);
     ui.painter().galley(words.min, galley, tint);
-    let resp = ui.interact(words, Id::new("still_name"), Sense::click()).on_hover_cursor(CursorIcon::Text).on_hover_text(tr("Rename"));
+    let resp = place::clickable(ui, words, "still_name").on_hover_cursor(CursorIcon::Text).on_hover_text(tr("Rename"));
     if resp.clicked() {
         still.typing = Some((about.name.clone().unwrap_or_default(), true));
         ui.ctx().request_repaint();
@@ -225,7 +221,7 @@ fn buttons(ui: &mut Ui, dock: Rect, row: Rect) -> Option<Wish> {
         child
     };
     let mut left = side("still_left", Layout::left_to_right(Align::Center));
-    let mut right = side("still_right", Layout::right_to_left(Align::Center));
+    let mut right = side("still_right", place::from_right());
     let copy = left.add(Button::secondary(tr("Copy")).icon(icons::COPY)).on_hover_text(tr("Copy the picture, ready to paste"));
     let edit = left.add(Button::secondary(tr("Edit")).icon(icons::EDIT)).on_hover_text(tr("Crop it, draw on it, add text"));
     let delete = right.add(Button::danger(tr("Delete")).icon(icons::TRASH));

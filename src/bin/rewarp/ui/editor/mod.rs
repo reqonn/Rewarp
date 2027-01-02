@@ -9,6 +9,7 @@ use std::sync::Arc;
 use egui::{Id, Key, Modifiers, Pos2, Rect, Rounding, Sense, Ui};
 use rewarp::editor::{History, Media, Part, Preview, Project, TitleStyle};
 use rewarp::library::SavedClip;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius};
 
 use crate::state::RewarpUiState;
@@ -648,7 +649,7 @@ fn show(state: &mut RewarpUiState, e: Editor) {
 /// Goes on with a project.
 pub(crate) fn open_project(ctx: &egui::Context, state: &mut RewarpUiState, id: &str) {
     let now = ctx.input(|i| i.time);
-    let path_of = |clip: i64| state.snapshot.library.clips.iter().find(|c| c.id == clip).map(|c| c.file.clone());
+    let path_of = |clip: i64| state.snapshot.library.clip(clip).map(|c| c.file.clone());
     let Some(f) = drafts::load(id, path_of) else {
         state.banner = Some(("This project's files could not be found".to_owned(), now));
         return;
@@ -754,7 +755,7 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
         e.sel = None;
     }
     e.sync(ctx.input(|i| i.pointer.any_down()));
-    egui::CentralPanel::default().frame(egui::Frame::none().fill(color::side())).show(ctx, |ui| {
+    place::rest_of_window(ctx, |ui| {
         close |= layout(ui, &mut e, state, ui.max_rect());
     });
     menu::render(ctx, &mut e);

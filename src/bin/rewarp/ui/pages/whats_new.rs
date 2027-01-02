@@ -6,9 +6,10 @@ use std::sync::{Arc, OnceLock};
 
 use egui::{Align2, Id, Pos2, Rect, RichText, Rounding, Sense, Ui, Vec2};
 use rewarp::ipc::Request;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{icons, Button};
-use rewarp::updater::{is_newer_version, open_url, THIS_VERSION, HOME_PAGE_URL, RELEASES_PAGE_URL};
+use rewarp::updater::{is_newer_version, open_url, HOME_PAGE_URL, RELEASES_PAGE_URL, THIS_VERSION};
 
 use crate::state::{MainPage, RewarpUiState, SettingsTab};
 use crate::ui::tr;
@@ -485,13 +486,13 @@ fn try_out(ctx: &egui::Context, state: &mut RewarpUiState, what: Trying, new: &W
 /// was clicked.
 fn rest(ui: &mut Ui, state: &RewarpUiState, since: &str) -> Option<Place> {
     let logo = state.pictures.app_icon.as_ref().map(egui::TextureHandle::id);
-    let (head, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 48.0), Sense::hover());
+    let head = place::strip(ui, 48.0);
     let mut x = head.left();
     if let Some(logo) = logo {
         let at = Rect::from_min_size(head.min, Vec2::splat(48.0));
         let mut shape = egui::epaint::RectShape::filled(at, Rounding::same(radius::LG), egui::Color32::WHITE);
         shape.fill_texture_id = logo;
-        shape.uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        shape.uv = place::WHOLE;
         ui.painter().add(shape);
         x = at.right() + space::MD;
     }
@@ -501,7 +502,7 @@ fn rest(ui: &mut Ui, state: &RewarpUiState, since: &str) -> Option<Place> {
     ui.add_space(space::LG);
     let mut go = None;
     egui::Frame::none().fill(color::inset()).rounding(Rounding::same(radius::MD)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
+        place::fill_width(ui);
         for news in news_since(since) {
             if row(ui, news) {
                 go = news.at;
@@ -523,14 +524,14 @@ fn rest(ui: &mut Ui, state: &RewarpUiState, since: &str) -> Option<Place> {
 /// Which page it is, and the buttons.
 fn foot(ui: &mut Ui, now: usize, count: usize, can_try: bool) -> Turn {
     let last = now + 1 >= count;
-    let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::hover());
+    let line = place::strip(ui, 36.0);
     if count > 1 {
         for n in 0..count {
             let ink = if n == now { color::TEXT } else { color::line() };
             ui.painter().circle_filled(Pos2::new(line.left() + 5.0 + n as f32 * 14.0, line.center().y), 3.5, ink);
         }
     }
-    let mut right = ui.new_child(egui::UiBuilder::new().max_rect(line).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    let mut right = ui.new_child(egui::UiBuilder::new().max_rect(line).layout(place::from_right()));
     right.spacing_mut().item_spacing.x = space::SM;
     if right.add(Button::accent(tr(if last { "Got it" } else { "Next" }))).clicked() {
         return if last { Turn::Done } else { Turn::Next };
@@ -547,7 +548,7 @@ fn foot(ui: &mut Ui, now: usize, count: usize, can_try: bool) -> Turn {
 /// True when it was clicked and leads somewhere.
 fn row(ui: &mut Ui, news: &News) -> bool {
     let leads = news.at.is_some();
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), if leads { Sense::click() } else { Sense::hover() });
+    let (r, resp) = place::strip_for(ui, ROW_H, if leads { Sense::click() } else { Sense::hover() });
     if leads {
         if resp.hovered() {
             ui.painter().rect_filled(r, Rounding::same(radius::MD), color::hover());
@@ -569,11 +570,11 @@ fn row(ui: &mut Ui, news: &News) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
 
     #[test]
     fn it_shows_once_and_only_after_an_update() {
-        let data = std::env::temp_dir().join(format!("rewarp_news_{}", std::process::id()));
-        std::fs::create_dir_all(&data).unwrap();
+        let data = TestDir::new("news");
         assert!(WhatsNew::after_update(&data, false).is_some(), "from a version that did not write it down");
         assert!(WhatsNew::after_update(&data, false).is_some(), "not seen until it is closed");
         seen(&data, "");
@@ -581,7 +582,6 @@ mod tests {
         std::fs::remove_file(seen_file(&data)).unwrap();
         assert!(WhatsNew::after_update(&data, true).is_none(), "somebody new");
         assert!(WhatsNew::after_update(&data, false).is_none(), "nor later");
-        std::fs::remove_dir_all(&data).unwrap();
     }
 
     #[test]

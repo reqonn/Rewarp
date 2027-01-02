@@ -31,9 +31,8 @@ pub(super) fn read_picture(path: &Path) -> Option<ColorImage> {
     if picture.width() > MAX_WIDTH || picture.height() > MAX_HEIGHT {
         picture = picture.resize(MAX_WIDTH, MAX_HEIGHT, FilterType::Triangle);
     }
-    let rgba = picture.into_rgba8();
-    let size = [rgba.width() as usize, rgba.height() as usize];
-    Some(ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
+    let size = [picture.width(), picture.height()].map(|side| side as usize);
+    Some(ColorImage::from_rgba_unmultiplied(size, &picture.into_rgba8()))
 }
 
 struct ThumbJob {
@@ -233,26 +232,19 @@ impl WindowIcon {
 }
 
 impl RewarpUiState {
-    /// `None` while the picture is being read, and for good if that failed.
-    pub fn thumbnail(
-        &mut self,
-        _ctx: &egui::Context,
-        picture_path: &str,
-    ) -> Option<TextureHandle> {
-        if picture_path.is_empty() {
-            return None;
-        }
-        match self.pictures.thumbs.get(picture_path) {
+    /// The small picture in this file. `None` while it is being read, and for good
+    /// if that failed.
+    pub fn thumbnail(&mut self, file: &str) -> Option<TextureHandle> {
+        match self.pictures.thumbs.get(file) {
             Some(Some(texture)) => {
-                self.thumbs.mark_used(picture_path);
-                Some(texture.clone())
+                self.thumbs.mark_used(file);
+                return Some(texture.clone());
             }
-            Some(None) => None,
-            None => {
-                self.thumbs.request(picture_path);
-                None
-            }
+            // A clip may have none.
+            None if !file.is_empty() => self.thumbs.request(file),
+            _ => {}
         }
+        None
     }
 
     /// The file has changed: read it again, and ignore a read under way.
@@ -260,12 +252,6 @@ impl RewarpUiState {
         self.pictures.thumbs.remove(picture_path);
         self.thumbs.last_used.remove(picture_path);
         self.thumbs.pending.remove(picture_path);
-    }
-
-    pub(super) fn forget_all_thumbnails(&mut self) {
-        self.pictures.thumbs.clear();
-        self.thumbs.last_used.clear();
-        self.thumbs.pending.clear();
     }
 
     pub(super) fn take_thumbnails(&mut self, ctx: &egui::Context) -> bool {
@@ -309,19 +295,15 @@ impl RewarpUiState {
         }
     }
 
-    pub fn game_icon(
-        &mut self,
-        ctx: &egui::Context,
-        game_name: &str,
-        px: usize,
-    ) -> Option<TextureHandle> {
-        match self.icons.slots.get_mut(game_name) {
+    /// The icon of a game, `px` pixels wide. `None` as long as there is none.
+    pub fn game_icon(&mut self, ctx: &egui::Context, game: &str, px: usize) -> Option<TextureHandle> {
+        match self.icons.slots.get_mut(game) {
             Some(IconSlot::Ready(icon)) => return Some(icon.at(ctx, px)),
             Some(IconSlot::Reading | IconSlot::Never) => return None,
             Some(IconSlot::Missing(since)) if since.elapsed() < LOOK_FOR_ICON_AGAIN => return None,
             Some(IconSlot::Missing(_)) | None => {}
         }
-        self.icons.request(game_name);
+        self.icons.request(game);
         None
     }
 
@@ -356,17 +338,19 @@ impl RewarpUiState {
 mod tests {
     use super::super::tests::{test_state, wait_until};
     use super::*;
+    use crate::test_dir::TestDir;
     use std::path::PathBuf;
 
-    fn picture_file(name: &str, width: u32, height: u32) -> PathBuf {
-        let path = std::env::temp_dir().join(format!("rewarp-{}-{name}.png", std::process::id()));
+    fn picture_file(dir: &TestDir, width: u32, height: u32) -> PathBuf {
+        let path = dir.join("a.png");
         image::RgbaImage::new(width, height).save(&path).unwrap();
         path
     }
 
     #[test]
     fn large_pictures_shrink_and_keep_their_shape() {
-        let path = picture_file("large", 2880, 1440);
+        let dir = TestDir::new("large-picture");
+        let path = picture_file(&dir, 2880, 1440);
         let size = read_picture(&path).unwrap().size;
         std::fs::remove_file(&path).unwrap();
         assert_eq!(size, [2560, 1280]);
@@ -377,12 +361,13 @@ mod tests {
     fn a_thumbnail_is_read_once_and_a_failure_is_remembered() {
         let (mut state, _recorder) = test_state();
         let ctx = egui::Context::default();
-        let path = picture_file("small", 4, 4);
+        let dir = TestDir::new("thumbnail");
+        let path = picture_file(&dir, 4, 4);
         let good = path.to_string_lossy().into_owned();
 
-        assert!(state.thumbnail(&ctx, "").is_none());
+        assert!(state.thumbnail("").is_none());
         for wanted in [good.as_str(), good.as_str(), "no such file.png"] {
-            assert!(state.thumbnail(&ctx, wanted).is_none());
+            assert!(state.thumbnail(wanted).is_none());
         }
         assert_eq!(state.thumbs.last_ticket, 2);
         wait_until(|| {
@@ -390,9 +375,9 @@ mod tests {
             state.pictures.thumbs.len() == 2
         });
         std::fs::remove_file(&path).unwrap();
-        assert!(state.thumbnail(&ctx, &good).is_some());
+        assert!(state.thumbnail(&good).is_some());
         assert!(state
-            .thumbnail(&ctx, "no such file.png")
+            .thumbnail("no such file.png")
             .is_none());
         assert_eq!(state.thumbs.last_ticket, 2);
     }
@@ -442,7 +427,7 @@ mod tests {
         state.drop_old_thumbnails();
         assert_eq!(state.pictures.thumbs.len(), MAX_THUMBS + 2, "all of them are on the screen");
         state.thumbs.on_screen_since = state.thumbs.uses;
-        state.thumbnail(&ctx, "0");
+        state.thumbnail("0");
         state.drop_old_thumbnails();
         assert!(state.pictures.thumbs.contains_key("0"));
         assert!(!state.pictures.thumbs.contains_key("1"));

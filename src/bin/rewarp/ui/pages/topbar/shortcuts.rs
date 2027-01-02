@@ -1,5 +1,6 @@
 //! The clip and record shortcuts, the quality, and their pop-outs.
 
+use rewarp::ui_kit::place;
 use rewarp::config::Hotkey;
 use super::*;
 
@@ -59,7 +60,7 @@ pub(super) fn record_shortcut(ui: &mut Ui, state: &mut RewarpUiState, now_secs: 
     rect
 }
 
-pub(super) fn clips_popout(ctx: &egui::Context, state: &mut RewarpUiState, anchor: Rect, now_secs: f64) {
+pub(super) fn clips_popout(ctx: &egui::Context, state: &mut RewarpUiState, anchor: Rect) {
     let id = Id::new("page_clips_popout");
     let mut manage = false;
     let close = widgets::popout(ctx, id, anchor, 400.0, |ui| {
@@ -93,7 +94,7 @@ pub(super) fn clips_popout(ctx: &egui::Context, state: &mut RewarpUiState, ancho
                 let l = ReplayLength::ALL.get(i).copied().unwrap_or(ReplayLength::Custom(cur.seconds()));
                 if l != cur && !(l.is_custom() && cur.is_custom()) {
                     state.snapshot.config.replay.length = l;
-                    state.send_settings(now_secs);
+                    state.send_settings();
                 }
             }
         });
@@ -113,7 +114,7 @@ pub(super) fn clips_popout(ctx: &egui::Context, state: &mut RewarpUiState, ancho
                 let w = total - total * 0.6 - gap;
                 if let Some(s) = widgets::length_stepper(ui, Id::new("page_pop_len"), cur.seconds(), Vec2::new(w, 44.0)) {
                     state.snapshot.config.replay.length = ReplayLength::Custom(s);
-                    state.send_settings(now_secs);
+                    state.send_settings();
                 }
             });
         }
@@ -124,7 +125,7 @@ pub(super) fn clips_popout(ctx: &egui::Context, state: &mut RewarpUiState, ancho
             icons::paint(p, at, icons::TRIM, 13.0, fg);
         });
         if ready && save.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-            state.ask_recorder(Request::SaveClip, now_secs);
+            state.ask_recorder(Request::SaveClip);
         }
     });
     if manage {
@@ -167,14 +168,14 @@ pub(super) fn record_popout(ctx: &egui::Context, state: &mut RewarpUiState, anch
         super::super::screens::choose(ui, state, now_secs);
         let mic_on = state.snapshot.config.sound.mic.on;
         if popout_row(ui, icons::MIC, "Record microphone", if mic_on { tr("On") } else { tr("Off") }, None).clicked() {
-            state.ask_recorder(Request::Microphone(!mic_on), now_secs);
+            state.ask_recorder(Request::Microphone(!mic_on));
         }
         let quality = state.snapshot.config.quality_in_top_bar();
         if popout_row(ui, icons::QUALITY, "Quality", &quality, Some(icons::GO)).clicked() {
             go_to = Some(SettingsTab::Capture);
         }
         ui.add_space(space::XS);
-        record_button(ui, state, active, now_secs);
+        record_button(ui, state, active);
     });
     if let Some(page) = go_to {
         state.open_settings(page, 0);
@@ -214,7 +215,7 @@ pub(super) fn quality_popout(ctx: &egui::Context, state: &mut RewarpUiState, anc
         if let Some(i) = widgets::dropdown(ui, Id::new("page_q_res"), field, tr(res_now.label()), &res_opts) {
             if res_all[i] != res_now {
                 state.snapshot.config.video.choose_size(res_all[i], state.snapshot.config.video.fps);
-                state.send_settings(now_secs);
+                state.send_settings();
             }
         }
         ui.add_space(space::XS);
@@ -238,7 +239,7 @@ pub(super) fn quality_popout(ctx: &egui::Context, state: &mut RewarpUiState, anc
                 ui.painter().text(r.center(), Align2::CENTER_CENTER, label, text::label(), fg);
                 if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && !sel {
                     state.snapshot.config.video.choose_size(res_now, fps);
-                    state.send_settings(now_secs);
+                    state.send_settings();
                 }
             }
         });
@@ -266,7 +267,7 @@ pub(super) fn quality_popout(ctx: &egui::Context, state: &mut RewarpUiState, anc
 /// Solid Start / Stop recording button at the bottom of the Record pop-out.
 /// Idle: a solid grey button (white text, small red record dot). Recording: red, with
 /// a stop square and the elapsed time.
-pub(super) fn record_button(ui: &mut Ui, state: &mut RewarpUiState, active: bool, now_secs: f64) {
+pub(super) fn record_button(ui: &mut Ui, state: &mut RewarpUiState, active: bool) {
     let (label, fg) = if active {
         let s = state.recording_secs();
         (format!("{}  \u{b7}  {:02}:{:02}", tr("Stop recording"), s / 60, s % 60), Color32::WHITE)
@@ -284,7 +285,7 @@ pub(super) fn record_button(ui: &mut Ui, state: &mut RewarpUiState, active: bool
         }
     });
     if button.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-        state.ask_recorder(Request::Record, now_secs);
+        state.ask_recorder(Request::Record);
     }
 }
 
@@ -305,7 +306,7 @@ fn solid_button(
     fills: [Color32; 2],
     mark: impl FnOnce(&egui::Painter, Pos2),
 ) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::click());
+    let (r, resp) = place::strip_for(ui, 44.0, Sense::click());
     let hov = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.10);
     let p = ui.painter();
     p.rect_filled(r, Rounding::same(radius::SM), widgets::lerp(fills[0], fills[1], hov));
@@ -328,7 +329,7 @@ fn heading_with_hotkeys(ui: &mut Ui, name: &str) -> bool {
     let mut clicked = false;
     ui.horizontal(|ui| {
         popout_heading(ui, name);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        place::at_right(ui, |ui| {
             let (r, resp) = ui.allocate_exact_size(Vec2::new(132.0, 20.0), Sense::click());
             let fg = if resp.hovered() { color::TEXT_BRIGHT } else { color::TEXT };
             icons::paint(ui.painter(), Pos2::new(r.right() - 6.0, r.center().y), icons::GO, 12.0, fg);

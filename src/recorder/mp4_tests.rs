@@ -2,8 +2,8 @@
 
 use super::tests::{frame, meta};
 use super::*;
-use crate::config::VideoCodec;
 use crate::clip_file::{read_video_facts, save_mp4};
+use crate::config::VideoCodec;
 use crate::replay_buffer::{FootagePart, StreamFormat};
 use crate::test_dir::TestDir;
 

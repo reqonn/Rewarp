@@ -5,18 +5,18 @@ pub(in crate::ui) use rewarp::library::{is_auto_title, is_unknown_game};
 use std::rc::Rc;
 
 use egui::{
-    Align, Align2, Color32, CursorIcon, Id, Key, Layout, Pos2, Rect, RichText, Rounding, Sense,
-    Stroke, Ui, Vec2,
+    Align2, Color32, CursorIcon, Id, Key, Pos2, Rect, RichText, Rounding, Sense, Stroke, Ui, Vec2,
 };
 use rewarp::config::Smoothness;
 use rewarp::ipc::Request;
 use rewarp::library::SavedClip;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{icons, Button};
 
 use super::widgets::{self, menu_divider, menu_heading, menu_item, menu_submenu, ItemKind};
-use super::{folders, screenshots, LibraryView, Section};
-use crate::state::{CloudMark, RewarpUiState, ClipSort};
+use super::{folders, screenshots, tile, LibraryView, Naming, Section};
+use crate::state::{ClipSort, CloudMark, RewarpUiState};
 use crate::ui::tr;
 
 mod card;
@@ -50,7 +50,7 @@ pub(super) fn render_page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64)
     let mut hit = false;
 
     // Clicks on empty page space land here; widgets added later win their own.
-    let page_bg = ui.interact(ui.max_rect(), Id::new("page_page_bg"), Sense::click());
+    let page_bg = place::clickable(ui, ui.max_rect(), "page_page_bg");
 
     widgets::above_scroll(ui, |ui| header(ui, state, &view, list.len()));
     ui.add_space(space::LG);
@@ -154,16 +154,13 @@ pub(super) fn clip_grid(
 ) {
     let list = &list[..one_row.map_or(list.len(), |l| l.min(list.len()))];
     let avail = ui.available_width();
-    let cols = one_row.unwrap_or_else(|| super::tile::columns(avail, state.pages.compact).0);
+    let cols = one_row.unwrap_or_else(|| tile::columns(avail, state.pages.compact).0);
     let card_w = (avail - CARD_GAP * (cols - 1) as f32) / cols as f32;
-    let thumb_h = super::tile::picture_height(card_w);
+    let thumb_h = tile::picture_height(card_w);
     let row_h = thumb_h + INFO_H + CARD_GAP;
     let rows = list.len().div_ceil(cols);
 
-    let start_y = ui.cursor().top();
-    let clip_r = ui.clip_rect();
-    let first = (((clip_r.top() - start_y) / row_h).floor().max(0.0) as usize).min(rows);
-    let last = (((clip_r.bottom() - start_y) / row_h).ceil().max(0.0) as usize).min(rows);
+    let seen = tile::rows_in_sight(ui, ui.cursor().top(), row_h, rows);
 
     // While a name is typed, Ctrl and Shift belong to the text.
     let typing = ui.ctx().wants_keyboard_input() || state.pages.title_edit.is_some();
@@ -183,19 +180,19 @@ pub(super) fn clip_grid(
         } else if selecting && ui.input(|i| i.key_pressed(Key::F) && !i.modifiers.any()) {
             // F: favourite the selection (or unfavourite if all already are).
             let ids = state.marked.ids.clone();
-            star_clips(state, &ids, !all_starred(state), now_secs);
+            star_clips(state, &ids, !all_starred(state));
         } else if state.marked.ids.len() == 1 && ui.input(|i| i.key_pressed(Key::Enter)) {
             // Enter: open the one selected clip.
             let id = state.marked.ids[0];
-            if let Some(c) = state.snapshot.library.clips.iter().find(|c| c.id == id).cloned() {
+            if let Some(c) = state.snapshot.library.clip(id).cloned() {
                 state.marked.clear();
                 open_from_list(ui.ctx(), state, &c, src, list, now_secs);
             }
         }
     }
 
-    ui.allocate_space(Vec2::new(avail, first as f32 * row_h));
-    for row in first..last {
+    ui.allocate_space(Vec2::new(avail, seen.start as f32 * row_h));
+    for row in seen.clone() {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = CARD_GAP;
             for col in 0..cols {
@@ -209,14 +206,14 @@ pub(super) fn clip_grid(
         });
         ui.add_space(CARD_GAP);
     }
-    ui.allocate_space(Vec2::new(avail, rows.saturating_sub(last) as f32 * row_h));
+    ui.allocate_space(Vec2::new(avail, (rows - seen.end) as f32 * row_h));
 
     // Scrolled away or filtered out while its name was typed: the name counts,
     // and the keys belong to the library again.
-    if let (Some((id, _)), Source::Library, None) = (&state.pages.title_edit, src, one_row) {
-        let drawn = &list[(first * cols).min(list.len())..(last * cols).min(list.len())];
-        if !drawn.iter().any(|&i| state.snapshot.library.clips.get(i).is_some_and(|c| c.id == *id)) {
-            card::finish_title(ui.ctx(), state, true, now_secs);
+    if let (Some(naming), Source::Library, None) = (&state.pages.title_edit, src, one_row) {
+        let drawn = &list[(seen.start * cols).min(list.len())..(seen.end * cols).min(list.len())];
+        if !drawn.iter().any(|&i| state.snapshot.library.clips.get(i).is_some_and(|c| c.id == naming.of)) {
+            card::finish_title(state, true);
         }
     }
 

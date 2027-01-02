@@ -22,6 +22,7 @@ concurrency:
 
 jobs:
   check:
+    # The rules for main wait for a check of this name.
     name: Check & test (Windows x64)
     if: github.event_name != 'schedule'
     runs-on: windows-latest
@@ -48,10 +49,10 @@ jobs:
         env:
           RUSTFLAGS: -Dwarnings
 
+      # The formatting is not checked: much of the code is not as rustfmt wants it.
       - name: Look for likely bugs
         run: cargo clippy --workspace --all-targets --locked -- -A clippy::all -D clippy::correctness -D clippy::suspicious
 
-      # Formatting is not enforced yet: the current tree is not rustfmt-clean.
       - name: Run tests
         run: cargo test --workspace --locked
 

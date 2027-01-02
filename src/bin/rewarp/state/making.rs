@@ -7,13 +7,13 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
+use rewarp::clip_file::ClipEdit;
 use rewarp::clip_tag::content_len;
 use rewarp::config::Smoothness;
 use rewarp::editor::render::{render, Options};
 use rewarp::editor::Project;
 use rewarp::ipc::{MadePictures, Request, TrimEdit};
 use rewarp::library::SavedClip;
-use rewarp::clip_file::ClipEdit;
 use rewarp::recode::{copy_path, pictures_path, CompressOptions};
 
 use super::jobs::finished;
@@ -309,7 +309,7 @@ impl RewarpUiState {
     }
 
     pub(super) fn take_made_file(&mut self, now_secs: f64) {
-        self.hand_over_pictures(now_secs);
+        self.hand_over_pictures();
         let Some(result) = self
             .export
             .running
@@ -323,7 +323,7 @@ impl RewarpUiState {
             Ok(Finished::Copy(copied)) => Ok(copied),
             Ok(Finished::Pictures(made)) => {
                 self.export.made = trim.map(|edit| TrimEdit { pictures: Some(made), ..edit });
-                return self.hand_over_pictures(now_secs);
+                return self.hand_over_pictures();
             }
             Err(error) => Err(error),
         };
@@ -352,14 +352,14 @@ impl RewarpUiState {
 
     /// The recorder makes a clip of them. When it is just starting again, it hears of
     /// it later.
-    fn hand_over_pictures(&mut self, now_secs: f64) {
+    fn hand_over_pictures(&mut self) {
         let Some(edit) = self.export.made.take_if(|_| self.link.up) else { return };
         self.waiting.making = None;
         if edit.overwrite && self.viewer.clip == Some(edit.id) {
             // It was opened again, but now its file has to be free.
             self.close_viewer();
         }
-        self.ask_recorder(Request::SaveEdit(edit), now_secs);
+        self.ask_recorder(Request::SaveEdit(edit));
     }
 }
 

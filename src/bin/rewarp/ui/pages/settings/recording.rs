@@ -29,9 +29,9 @@ pub(super) const DEVICE_DD_W: f32 = 240.0;
 
 pub(super) fn quality(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "", |ui| {
-        kit::block(ui, |ui| ui.scope(|ui| quality_tiles(ui, state, now)).inner);
+        kit::block(ui, |ui| ui.scope(|ui| quality_tiles(ui, state)).inner);
         divider(ui);
-        resolution_row(ui, state, now);
+        resolution_row(ui, state);
         divider(ui);
         fps_row(ui, state, now);
     });
@@ -70,7 +70,7 @@ pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
                 }
                 let Some(name) = picked else { return false };
                 state.snapshot.config.video.gpu = name;
-                commit(state, now);
+                commit(state);
                 true
             });
         });
@@ -85,7 +85,7 @@ pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
                         kit::option_disabled(ui, c.label(), why);
                     } else if kit::option(ui, c.label(), codec == c) {
                         state.snapshot.config.video.codec = c;
-                        commit(state, now);
+                        commit(state);
                         picked = true;
                     }
                 }
@@ -100,7 +100,7 @@ pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
                 for c in [ContainerFormat::Mp4, ContainerFormat::Mkv] {
                     if kit::option(ui, c.label(), ct == c) {
                         state.snapshot.config.video.container = c;
-                        commit(state, now);
+                        commit(state);
                         picked = true;
                     }
                 }
@@ -116,7 +116,7 @@ pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
                 for r in RateControl::ALL {
                     if kit::option(ui, full_name(r), rc == r) {
                         state.snapshot.config.video.choose_rate_control(r);
-                        commit(state, now);
+                        commit(state);
                         picked = true;
                     }
                 }
@@ -163,7 +163,7 @@ pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             let opts: Vec<(SharpenLevel, &str)> = SharpenLevel::ALL.iter().map(|l| (*l, l.label())).collect();
             if let Some(v) = kit::segmented(ui, "sharpen", &opts, cur) {
                 state.snapshot.config.video.sharpen = v;
-                commit(state, now);
+                commit(state);
             }
         });
     });
@@ -211,7 +211,7 @@ fn bitrate_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64, name: &str, des
     });
 }
 
-pub(super) fn resolution_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+pub(super) fn resolution_row(ui: &mut Ui, state: &mut RewarpUiState) {
     let res = state.snapshot.config.video.resolution;
     row(ui, "Resolution", tr("Native uses your screen's resolution."), |ui| {
         kit::dropdown(ui, "resolution", tr(res.label()), DD_W, DD_W, |ui| {
@@ -219,7 +219,7 @@ pub(super) fn resolution_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             for r in Resolution::ALL.into_iter().rev() {
                 if kit::option(ui, r.label(), res == r) {
                     state.snapshot.config.video.choose_size(r, state.snapshot.config.video.fps);
-                    commit(state, now);
+                    commit(state);
                     picked = true;
                 }
             }
@@ -248,14 +248,14 @@ pub(super) fn fps_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             for f in FrameRate::ALL {
                 if kit::option(ui, f.label(), fps == f) {
                     state.snapshot.config.video.choose_size(res, f);
-                    commit(state, now);
+                    commit(state);
                     picked = true;
                 }
             }
             if kit::option(ui, "Custom", fps.is_custom()) {
                 if !fps.is_custom() {
                     state.snapshot.config.video.choose_size(res, FrameRate::Custom(fps.as_u32()));
-                    commit(state, now);
+                    commit(state);
                 }
                 picked = true;
             }
@@ -292,7 +292,7 @@ fn what_suits(hz: u32, smooth: &[u32]) -> String {
 }
 
 /// Preset tiles (resolution + frame rate).
-pub(super) fn quality_tiles(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+pub(super) fn quality_tiles(ui: &mut Ui, state: &mut RewarpUiState) {
     let budget = state.snapshot.hardware.pixels_per_sec;
     let fits = |q: QualityTile| budget == 0 || encoder_keeps_up(q.pixel_rate(), budget);
     let recommended = if fits(QualityTile::Fhd60) { QualityTile::Fhd60 } else { QualityTile::Hd60 };
@@ -323,7 +323,7 @@ pub(super) fn quality_tiles(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             };
             if tile.show(ui, w).clicked() && !selected {
                 state.snapshot.config.video.choose_size(res, fps);
-                commit(state, now);
+                commit(state);
             }
         }
         });
@@ -351,14 +351,14 @@ fn clip_length_rows(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             for l in ReplayLength::ALL {
                 if kit::option(ui, l.settings_label(), len == l) {
                     state.snapshot.config.replay.length = l;
-                    commit(state, now);
+                    commit(state);
                     picked = true;
                 }
             }
             if kit::option(ui, "Custom", len.is_custom()) {
                 if !len.is_custom() {
                     state.snapshot.config.replay.length = ReplayLength::Custom(len.seconds());
-                    commit(state, now);
+                    commit(state);
                 }
                 picked = true;
             }
@@ -367,23 +367,23 @@ fn clip_length_rows(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     });
     if len.is_custom() {
         divider(ui);
-        custom_length_row(ui, state, now);
+        custom_length_row(ui, state);
     }
 }
 
-pub(super) fn custom_length_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+pub(super) fn custom_length_row(ui: &mut Ui, state: &mut RewarpUiState) {
     let len = state.snapshot.config.replay.length;
     row(ui, "Custom length", tr("5 seconds to 30 minutes."), |ui| {
             if let Some(s) = crate::ui::pages::widgets::length_stepper(ui, egui::Id::new("page_set_len"), len.seconds(), Vec2::new(DD_W, 36.0)) {
                 state.snapshot.config.replay.length = ReplayLength::Custom(s);
-                commit(state, now);
+                commit(state);
             }
     });
 }
 
 pub(super) fn clips(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "Instant replay", |ui| {
-        source_row(ui, state, now);
+        source_row(ui, state);
         divider(ui);
         clip_length_rows(ui, state, now);
         divider(ui);
@@ -396,7 +396,7 @@ pub(super) fn clips(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
                 for (secs, label) in tails {
                     if kit::option(ui, label, tail == secs) {
                         state.snapshot.config.replay.after_secs = secs;
-                        commit(state, now);
+                        commit(state);
                         picked = true;
                     }
                 }
@@ -407,18 +407,18 @@ pub(super) fn clips(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 }
 
 /// The mouse in recordings of the screen.
-pub(super) fn pointer(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+pub(super) fn pointer(ui: &mut Ui, state: &mut RewarpUiState) {
     card(ui, "", |ui| {
         row(ui, "Show mouse cursor", tr("Only for desktop recordings."), |ui| {
             if ui.add(Toggle::new(&mut state.snapshot.config.video.pointer)).changed() {
-                commit(state, now);
+                commit(state);
             }
         });
     });
 }
 
 /// What runs in the background. Which screen is chosen where one records.
-fn source_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+fn source_row(ui: &mut Ui, state: &mut RewarpUiState) {
     let current = Records::of(&state.snapshot.config.replay);
     let about = match current {
         Records::Games => "Only records games.",
@@ -429,7 +429,7 @@ fn source_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         let all = [(Records::Games, "Games"), (Records::Both, "Games and desktop"), (Records::Desktop, "Desktop")];
         if let Some(new) = kit::choice(ui, "records", current, &all, DD_W) {
             new.set(&mut state.snapshot.config.replay);
-            commit(state, now);
+            commit(state);
         }
     });
 }
@@ -456,13 +456,13 @@ impl Records {
     }
 }
 
-pub(super) fn full_recording(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+pub(super) fn full_recording(ui: &mut Ui, state: &mut RewarpUiState) {
     card(ui, "Recording", |ui| {
         let secs = [(0_u32, "Off"), (3, "3 seconds"), (5, "5 seconds"), (10, "10 seconds")];
         row(ui, "Countdown before recording", tr("Press the key again to cancel."), |ui| {
             if let Some(v) = kit::choice(ui, "countdown", state.snapshot.config.replay.countdown_secs, &secs, DD_W) {
                 state.snapshot.config.replay.countdown_secs = v;
-                commit(state, now);
+                commit(state);
             }
         });
         divider(ui);
@@ -470,17 +470,17 @@ pub(super) fn full_recording(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         row(ui, "Bookmark position", tr("Where the bookmark is placed when you press the key."), |ui| {
             if let Some(v) = kit::choice(ui, "bookmark_lead", state.snapshot.config.replay.bookmark_lead_secs, &secs, DD_W) {
                 state.snapshot.config.replay.bookmark_lead_secs = v;
-                commit(state, now);
+                commit(state);
             }
         });
     });
 }
 
-pub(super) fn player(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+pub(super) fn player(ui: &mut Ui, state: &mut RewarpUiState) {
     card(ui, "Playback", |ui| {
         row(ui, "Play clips when opened", tr("When off, clips open paused."), |ui| {
             if ui.add(Toggle::new(&mut state.snapshot.config.app.autoplay)).changed() {
-                commit(state, now);
+                commit(state);
             }
         });
         divider(ui);
@@ -488,7 +488,7 @@ pub(super) fn player(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             let looks = Smoothness::ALL.map(|look| (look, look.label()));
             if let Some(look) = kit::choice(ui, "smoothness", state.snapshot.config.app.smoothness, &looks, DD_W) {
                 state.snapshot.config.app.smoothness = look;
-                commit(state, now);
+                commit(state);
             }
         });
         divider(ui);
@@ -496,7 +496,7 @@ pub(super) fn player(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         row(ui, "Aspect ratio", tr("Only changes how clips look in Rewarp."), |ui| {
             if let Some(v) = kit::segmented(ui, "aspect", &[(false, "Original"), (true, "Stretch 16:9")], cur) {
                 state.snapshot.config.video.fill_wide = v;
-                commit(state, now);
+                commit(state);
             }
         });
     });

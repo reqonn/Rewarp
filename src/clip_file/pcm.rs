@@ -118,7 +118,7 @@ impl<'a> TimelineTrack<'a> {
 #[cfg(test)]
 mod unit {
     use super::*;
-    use crate::replay_buffer::{PacketData, MediaTrack};
+    use crate::replay_buffer::{MediaTrack, PacketData};
 
     fn packet(at_100ns: i64, frames: usize, value: u8) -> MediaPacket {
         MediaPacket {

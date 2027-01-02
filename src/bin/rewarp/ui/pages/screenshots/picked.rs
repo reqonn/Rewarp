@@ -187,6 +187,7 @@ mod tests {
     use super::super::Place;
     use super::*;
     use crate::state::MainPage;
+    use crate::test_dir::TestDir;
     use crate::ui::tests::{click, context, frame, key, texts, with_ctrl};
 
     #[test]
@@ -218,7 +219,7 @@ mod tests {
     /// Beside favorite clips the keys and the bar are for one kind at a time.
     #[test]
     fn one_kind_is_chosen_at_a_time() {
-        let clips = std::env::temp_dir().join(format!("rewarp-picked-{}", std::process::id()));
+        let clips = TestDir::new("picked");
         let folder = clips.join("Screenshots");
         std::fs::create_dir_all(&folder).unwrap();
         for name in ["a.png", "b.png", "c.png"] {
@@ -228,14 +229,7 @@ mod tests {
         state.snapshot.config.library.folder = clips.to_string_lossy().into_owned();
         state.snapshot.library.clips = (1..=4).map(crate::ui::viewer::tests::clip).collect();
         state.snapshot.library.clips.iter_mut().for_each(|c| c.favorite = c.id != 4);
-        state.navigate(MainPage::Screenshots);
-        for _ in 0..500 {
-            frame(&ctx, &mut state, vec![]);
-            if state.pages.screenshots.list.is_some() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        super::super::tests::show_list(&ctx, &mut state);
         state.frame.close_notice = true;
         frame(&ctx, &mut state, with_ctrl(Key::A));
         assert!(state.pages.screenshots.picked.is_empty(), "behind a question");
@@ -274,6 +268,5 @@ mod tests {
         state.clips_rev += 1;
         frame(&ctx, &mut state, with_ctrl(Key::A));
         assert_eq!(state.pages.screenshots.picked.len(), 3);
-        let _ = std::fs::remove_dir_all(clips);
     }
 }

@@ -88,7 +88,7 @@ impl Files {
     /// Only what was drawn.
     pub(super) fn save_drawing(&self, photo: Photo, folder: PathBuf) {
         self.run(move || {
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+            let now = rewarp::win32::unix_now().as_millis();
             let file = folder.join(format!("{DRAWING}{now}.png"));
             let (rest, areas) = hidden_areas(&photo);
             let mut saved = std::fs::create_dir_all(&folder).is_ok() && photo::drawing(&rest).save(&file).is_ok();

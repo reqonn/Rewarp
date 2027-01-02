@@ -9,7 +9,7 @@ mod state;
 mod live;
 
 pub use pipe::answer_pipe;
-pub use start::{keep_recorder_running, is_recorder_running, recorder_mutex, why_no_recorder, NoRecorder};
+pub use start::{is_recorder_running, keep_recorder_running, recorder_mutex, why_no_recorder, NoRecorder};
 pub use state::*;
 
 use std::sync::OnceLock;
@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 
 use crate::config::{AppConfig, Smoothness, WindowSettings};
-use crate::library::ExternalClipSource;
+use crate::library::FoundFolder;
 
 pub const RECORDER_EXE: &str = "rewarp-recorder.exe";
 
@@ -75,7 +75,6 @@ pub struct MadePictures {
 // moment between reading and answering it.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "cmd", content = "payload")]
 pub enum Request {
     State,
     /// The state without the clip lists if they are still at this version.
@@ -84,7 +83,6 @@ pub enum Request {
     Settings(AppConfig),
     /// How the window is now. It is only saved.
     Window(WindowSettings),
-    MeasureEncoder,
     Replay(bool),
     Microphone(bool),
     /// Saves a clip, like the key does.
@@ -175,7 +173,7 @@ impl Request {
             Self::SaveEdit(_) => EDIT,
             Self::Import { .. } | Self::FindOtherClips | Self::MoveLibrary { .. } => MANY_FILES,
             Self::Restore { .. } | Self::AddEdited { .. } | Self::EmptyTrash | Self::Clips { .. } => MANY_FILES,
-            Self::MeasureEncoder | Self::Settings(_) | Self::Limit { .. } | Self::BackUp => SOME_WORK,
+            Self::Settings(_) | Self::Limit { .. } | Self::BackUp => SOME_WORK,
             _ => AT_ONCE,
         })
     }
@@ -189,7 +187,7 @@ pub struct Reply {
     pub message: Option<String>,
     pub state: Option<RecorderState>,
     /// Clips of other programs, when asked for.
-    pub found: Option<Vec<ExternalClipSource>>,
+    pub found: Option<Vec<FoundFolder>>,
 }
 
 impl Reply {
@@ -232,12 +230,12 @@ mod tests {
 
     #[test]
     fn a_request_comes_back_from_json() {
-        assert_eq!(json(&Request::State), r#"{"cmd":"State"}"#);
-        assert!(serde_json::from_str::<Request>(r#"{"cmd":"NotYetInvented"}"#).is_err());
+        assert_eq!(json(&Request::State), r#""State""#);
+        assert!(serde_json::from_str::<Request>(r#""NotYetInvented""#).is_err());
         let there_and_back = json(&Request::Clip { id: 4, change: ClipChange::Title("a".into()) });
         assert_eq!(json(&serde_json::from_str(&there_and_back).unwrap()), there_and_back);
-        // From a window that was open during an update.
-        let old = r#"{"cmd":"AddEdited","payload":{"path":"a","source_id":1,"title":""}}"#;
+        // Without what was added later.
+        let old = r#"{"AddEdited":{"path":"a","source_id":1,"title":""}}"#;
         assert!(matches!(serde_json::from_str(old).unwrap(), Request::AddEdited { used, smooth: false, .. } if used.is_empty()));
     }
 

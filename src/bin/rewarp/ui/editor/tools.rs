@@ -1,6 +1,7 @@
 //! The bar between picture and timeline: undo, cutting, playing, zoom.
 
 use egui::{Align, Align2, Layout, Pos2, Rect, Ui, Vec2};
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, space, text};
 use rewarp::ui_kit::{icons, level_slider};
 
@@ -18,7 +19,7 @@ pub(super) fn render(ui: &mut Ui, e: &mut Editor, r: Rect) {
     let mut left = row(ui, Layout::left_to_right(Align::Center));
     edit(&mut left, e);
     play(ui, e, r.center());
-    let mut right = row(ui, Layout::right_to_left(Align::Center));
+    let mut right = row(ui, place::from_right());
     view(&mut right, e, r.width() > 900.0);
 }
 

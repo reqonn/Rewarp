@@ -22,12 +22,9 @@ pub(super) const VISUAL_ENTRY: usize = 78;
 /// `free` and the header of `mdat`.
 pub(super) const MDAT_START: u64 = 16;
 
-/// Used when the encoder never sent any, so that a file is written even then.
-const FALLBACK_SPS: [u8; 27] = [
-    0x67, 0x64, 0x00, 0x2A, 0xAC, 0xD9, 0x40, 0x78, 0x02, 0x27, 0xE5, 0xC0, 0x44, 0x00, 0x00, 0x03,
-    0x00, 0x04, 0x00, 0x00, 0x03, 0x00, 0xF0, 0x3C, 0x60, 0xC6, 0x58,
-];
-const FALLBACK_PPS: [u8; 6] = [0x68, 0xEB, 0xE3, 0xCB, 0x22, 0xC0];
+/// For encoders that never said what they do. Nobody can show such pictures, but
+/// the file opens and its sound plays. Profile high, level 4.2.
+const FALLBACK_AVC_PROFILE: [u8; 3] = [0x64, 0x00, 0x2A];
 const FALLBACK_HEVC_PROFILE: [u8; 12] = [0x01, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x99];
 const FALLBACK_AV1C: [u8; 4] = [0x81, 0x04, 0x0C, 0x00];
 /// AAC-LC, 48 kHz, stereo.
@@ -55,20 +52,34 @@ impl Track<'_> {
     }
 }
 
-pub(super) fn put_box<W: Write>(w: &mut W, tag: [u8; 4], payload: &[u8]) -> io::Result<()> {
-    let size = u32::try_from(payload.len() + 8)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "box over 4 GB"))?;
-    w.write_all(&size.to_be_bytes())?;
-    w.write_all(&tag)?;
-    w.write_all(payload)
+/// How every box begins: its length with these eight bytes, and its name.
+fn box_head(name: &[u8; 4], inside: usize) -> [u8; 8] {
+    let [a, b, c, d] = ((inside + 8) as u32).to_be_bytes();
+    let [e, f, g, h] = *name;
+    [a, b, c, d, e, f, g, h]
 }
 
-pub(super) fn box_bytes(tag: [u8; 4], payload: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(payload.len() + 8);
-    out.extend(((payload.len() + 8) as u32).to_be_bytes());
-    out.extend(tag);
-    out.extend(payload);
-    out
+pub(super) fn boxed(name: &[u8; 4], inside: &[u8]) -> Vec<u8> {
+    [&box_head(name, inside.len()), inside].concat()
+}
+
+/// [`boxed`], straight into a file.
+pub(super) fn put_box(to: &mut impl Write, name: &[u8; 4], inside: &[u8]) -> io::Result<()> {
+    if inside.len() > u32::MAX as usize - 8 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "box over 4 GB"));
+    }
+    to.write_all(&box_head(name, inside.len()))?;
+    to.write_all(inside)
+}
+
+/// A box that begins with a version (0) and with flags.
+fn with_flags(name: &[u8; 4], flags: u32, inside: &[u8]) -> Vec<u8> {
+    boxed(name, &[&flags.to_be_bytes(), inside].concat())
+}
+
+/// A box that lists other boxes, of which there is one.
+fn list_of_one(name: &[u8; 4], only: &[u8]) -> Vec<u8> {
+    with_flags(name, 0, &[&1_u32.to_be_bytes(), only].concat())
 }
 
 /// The contents of `ftyp`.
@@ -80,14 +91,14 @@ pub(super) fn file_type() -> Vec<u8> {
 
 /// The empty `free` box is spare room: a 64-bit size needs 8 bytes more than a 32-bit one.
 pub(super) fn begin_media(w: &mut BufWriter<File>) -> io::Result<()> {
-    put_box(w, *b"free", &[])?;
+    put_box(w, b"free", &[])?;
     w.write_all(&[0; 4])?;
     w.write_all(b"mdat")
 }
 
 /// Fills in the size of `mdat` and leaves the writer at the end of the file.
 pub(super) fn end_media(w: &mut BufWriter<File>, mdat_pos: u64) -> Result<(), String> {
-    patch_mdat(w, mdat_pos).map_err(|e| format!("write mp4: {e}"))
+    patch_mdat(w, mdat_pos).map_err(|e| format!("write the clip: {e}"))
 }
 
 fn patch_mdat(w: &mut BufWriter<File>, mdat_pos: u64) -> io::Result<()> {
@@ -147,11 +158,11 @@ fn movie_header(duration_ms: u32, next_track: u32) -> Vec<u8> {
     put16(&mut b, 24, 0x0100);
     put_unity_matrix(&mut b, 36);
     put32(&mut b, 96, next_track);
-    box_bytes(*b"mvhd", &b)
+    boxed(b"mvhd", &b)
 }
 
 fn build_trak(id: u32, track: &Track<'_>) -> Vec<u8> {
-    box_bytes(*b"trak", &[track_header(id, track), build_mdia(track)].concat())
+    boxed(b"trak", &[track_header(id, track), build_mdia(track)].concat())
 }
 
 fn track_header(id: u32, track: &Track<'_>) -> Vec<u8> {
@@ -176,7 +187,7 @@ fn track_header(id: u32, track: &Track<'_>) -> Vec<u8> {
         Kind::Video { turned: Some(matrix), .. } => b[40..76].copy_from_slice(&matrix),
         _ => put_unity_matrix(&mut b, 40),
     }
-    box_bytes(*b"tkhd", &b)
+    boxed(b"tkhd", &b)
 }
 
 fn build_mdia(track: &Track<'_>) -> Vec<u8> {
@@ -192,49 +203,50 @@ fn build_mdia(track: &Track<'_>) -> Vec<u8> {
     let hdlr = [&[0; 8], handler.as_slice(), &[0; 12], name.as_bytes(), &[0]].concat();
 
     let parts = [
-        box_bytes(*b"mdhd", &mdhd),
-        box_bytes(*b"hdlr", &hdlr),
-        box_bytes(*b"minf", &build_minf(track)),
+        boxed(b"mdhd", &mdhd),
+        boxed(b"hdlr", &hdlr),
+        boxed(b"minf", &build_minf(track)),
     ];
-    box_bytes(*b"mdia", &parts.concat())
+    boxed(b"mdia", &parts.concat())
 }
 
 fn build_minf(track: &Track<'_>) -> Vec<u8> {
     let media = match track.kind {
-        Kind::Video { .. } => box_bytes(*b"vmhd", &[0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]),
-        Kind::Sound { .. } => box_bytes(*b"smhd", &[0; 8]),
+        Kind::Video { .. } => with_flags(b"vmhd", 1, &[0; 8]),
+        Kind::Sound { .. } => with_flags(b"smhd", 0, &[0; 4]),
     };
-    // One reference with flag 1: the media data is in this very file.
-    let url = box_bytes(*b"url ", &[0, 0, 0, 1]);
-    let dref = box_bytes(*b"dref", &[&[0, 0, 0, 0, 0, 0, 0, 1], url.as_slice()].concat());
+    // The flag says that the media data is in this very file.
+    let dref = list_of_one(b"dref", &with_flags(b"url ", 1, &[]));
     let is_video = matches!(track.kind, Kind::Video { .. });
     let stbl = sample_tables(track.stsd, track.samples, is_video);
-    [media, box_bytes(*b"dinf", &dref), box_bytes(*b"stbl", &stbl)].concat()
+    [media, boxed(b"dinf", &dref), boxed(b"stbl", &stbl)].concat()
 }
 
 fn sample_tables(stsd: &[u8], samples: &[FileSample], is_video: bool) -> Vec<u8> {
     let mut out = stsd.to_vec();
     if let Some((bytes, count)) = plain_sound(stsd, samples) {
-        out.extend(value_table(*b"stts", &[1], [count, 1].into_iter()));
+        out.extend(value_table(b"stts", &[1], [count, 1].into_iter()));
         out.extend(plain_chunks(samples));
-        out.extend(value_table(*b"stsz", &[bytes, count], std::iter::empty()));
+        out.extend(value_table(b"stsz", &[bytes, count], std::iter::empty()));
         out.extend(chunk_table(samples));
         return out;
     }
-    out.extend(run_table(*b"stts", 0, samples.iter().map(|s| s.lasts)));
-    if samples.iter().any(|s| s.shown_later != 0) {
-        let version = u8::from(samples.iter().any(|s| s.shown_later < 0));
-        out.extend(run_table(*b"ctts", version, samples.iter().map(|s| s.shown_later as u32)));
+    out.extend(run_table(b"stts", 0, samples.iter().map(|s| s.lasts)));
+    let shifts = || samples.iter().map(|s| s.shown_later);
+    if shifts().any(|shift| shift != 0) {
+        // Shifts to an earlier time came with version 1.
+        let version = u8::from(shifts().any(i32::is_negative));
+        out.extend(run_table(b"ctts", version, shifts().map(|shift| shift as u32)));
     }
     if is_video && samples.iter().any(|s| s.is_key) {
         let keys = (1u32..).zip(samples).filter(|(_, s)| s.is_key).map(|(number, _)| number);
-        out.extend(value_table(*b"stss", &[], keys));
+        out.extend(value_table(b"stss", &[], keys));
     }
     // Every sample is a chunk of its own.
-    out.extend(value_table(*b"stsc", &[1], [1, 1, 1].into_iter()));
+    out.extend(value_table(b"stsc", &[1], [1, 1, 1].into_iter()));
     // 0: the samples have different sizes.
     let count = samples.len() as u32;
-    out.extend(value_table(*b"stsz", &[0, count], samples.iter().map(|s| s.size)));
+    out.extend(value_table(b"stsz", &[0, count], samples.iter().map(|s| s.size)));
     out.extend(chunk_table(samples));
     out
 }
@@ -264,11 +276,11 @@ fn plain_chunks(samples: &[FileSample]) -> Vec<u8> {
         new.then_some([chunk, s.lasts, 1])
     });
     let changes: Vec<_> = changes.collect();
-    value_table(*b"stsc", &[changes.len() as u32], changes.into_iter().flatten())
+    value_table(b"stsc", &[changes.len() as u32], changes.into_iter().flatten())
 }
 
 /// A table of (how many in a row, value).
-fn run_table(tag: [u8; 4], version: u8, values: impl Iterator<Item = u32>) -> Vec<u8> {
+fn run_table(name: &[u8; 4], version: u8, values: impl Iterator<Item = u32>) -> Vec<u8> {
     let mut runs: Vec<(u32, u32)> = Vec::new();
     for value in values {
         match runs.last_mut() {
@@ -282,11 +294,11 @@ fn run_table(tag: [u8; 4], version: u8, values: impl Iterator<Item = u32>) -> Ve
         b.extend(count.to_be_bytes());
         b.extend(value.to_be_bytes());
     }
-    box_bytes(tag, &b)
+    boxed(name, &b)
 }
 
 /// Plain 32-bit numbers behind `head`. An empty `head` stands for "the number of values".
-fn value_table(tag: [u8; 4], head: &[u32], values: impl Iterator<Item = u32>) -> Vec<u8> {
+fn value_table(name: &[u8; 4], head: &[u32], values: impl Iterator<Item = u32>) -> Vec<u8> {
     let values: Vec<u8> = values.flat_map(u32::to_be_bytes).collect();
     let mut b = vec![0; 4];
     if head.is_empty() {
@@ -294,28 +306,28 @@ fn value_table(tag: [u8; 4], head: &[u32], values: impl Iterator<Item = u32>) ->
     }
     b.extend(head.iter().flat_map(|n| n.to_be_bytes()));
     b.extend(values);
-    box_bytes(tag, &b)
+    boxed(name, &b)
 }
 
 fn chunk_table(samples: &[FileSample]) -> Vec<u8> {
     if samples.iter().all(|s| u32::try_from(s.offset).is_ok()) {
-        return value_table(*b"stco", &[], samples.iter().map(|s| s.offset as u32));
+        return value_table(b"stco", &[], samples.iter().map(|s| s.offset as u32));
     }
     let mut b = vec![0; 4];
     b.extend((samples.len() as u32).to_be_bytes());
     b.extend(samples.iter().flat_map(|s| s.offset.to_be_bytes()));
-    box_bytes(*b"co64", &b)
+    boxed(b"co64", &b)
 }
 
 // ---- sample descriptions ----
 
-fn single_entry_stsd(entry: Vec<u8>) -> Vec<u8> {
-    box_bytes(*b"stsd", &[&[0, 0, 0, 0, 0, 0, 0, 1], entry.as_slice()].concat())
+fn single_entry_stsd(entry: &[u8]) -> Vec<u8> {
+    list_of_one(b"stsd", entry)
 }
 
 /// Square pixels. Some players stretch the picture when this is missing.
 fn square_pixels() -> Vec<u8> {
-    box_bytes(*b"pasp", &[0, 0, 0, 1, 0, 0, 0, 1])
+    boxed(b"pasp", &[0, 0, 0, 1, 0, 0, 0, 1])
 }
 
 pub(super) fn video_description(
@@ -328,10 +340,10 @@ pub(super) fn video_description(
 }
 
 pub(super) fn video_stsd(codec: VideoCodec, width: u32, height: u32, cfg_box: &[u8]) -> Vec<u8> {
-    let tag = match codec {
-        VideoCodec::H264 => *b"avc1",
-        VideoCodec::Hevc => *b"hvc1",
-        VideoCodec::Av1 => *b"av01",
+    let name = match codec {
+        VideoCodec::H264 => b"avc1",
+        VideoCodec::Hevc => b"hvc1",
+        VideoCodec::Av1 => b"av01",
     };
     let mut b = vec![0u8; VISUAL_ENTRY];
     put16(&mut b, 6, 1); // data reference
@@ -344,15 +356,15 @@ pub(super) fn video_stsd(codec: VideoCodec, width: u32, height: u32, cfg_box: &[
     put16(&mut b, 76, 0xFFFF);
     b.extend(cfg_box);
     b.extend(square_pixels());
-    single_entry_stsd(box_bytes(tag, &b))
+    single_entry_stsd(&boxed(name, &b))
 }
 
 /// `avcC`, `hvcC` or `av1C`, header included.
 pub(super) fn config_box(codec: VideoCodec, params: &ParamSets) -> Vec<u8> {
     match codec {
-        VideoCodec::H264 => box_bytes(*b"avcC", &avc_config(params)),
-        VideoCodec::Hevc => box_bytes(*b"hvcC", &hevc_config(params)),
-        VideoCodec::Av1 => box_bytes(*b"av1C", &av1_config(&params.av1_header)),
+        VideoCodec::H264 => boxed(b"avcC", &avc_config(params)),
+        VideoCodec::Hevc => boxed(b"hvcC", &hevc_config(params)),
+        VideoCodec::Av1 => boxed(b"av1C", &av1_config(&params.av1_header)),
     }
 }
 
@@ -366,13 +378,16 @@ fn with_length(nal: &[u8]) -> Vec<u8> {
 }
 
 fn avc_config(params: &ParamSets) -> Vec<u8> {
-    // The first four bytes are needed below; anything shorter is no SPS.
-    let sps = first_set(&params.sps).filter(|sps| sps.len() >= 4).unwrap_or(&FALLBACK_SPS);
-    let pps = first_set(&params.pps).unwrap_or(&FALLBACK_PPS);
-    let mut b = vec![1, sps[1], sps[2], sps[3], 0xFF, 0xE1];
-    b.extend(with_length(sps));
-    b.push(1);
-    b.extend(with_length(pps));
+    // The profile and the level stand right behind the first byte.
+    let sps = first_set(&params.sps).filter(|sps| sps.len() >= 4);
+    let pps = first_set(&params.pps);
+    let mut b = vec![1];
+    b.extend(sps.map_or(&FALLBACK_AVC_PROFILE[..], |sps| &sps[1..4]));
+    // Lengths of four bytes, then how many sets of each kind there are.
+    b.extend([0xFF, 0xE0 | u8::from(sps.is_some())]);
+    b.extend(sps.map(with_length).unwrap_or_default());
+    b.push(u8::from(pps.is_some()));
+    b.extend(pps.map(with_length).unwrap_or_default());
     b
 }
 
@@ -467,7 +482,7 @@ fn sound_entry() -> [u8; 28] {
 }
 
 pub(super) fn pcm_description() -> Vec<u8> {
-    single_entry_stsd(box_bytes(*b"sowt", &sound_entry()))
+    single_entry_stsd(&boxed(b"sowt", &sound_entry()))
 }
 
 pub(super) fn aac_description(asc: &[u8]) -> Vec<u8> {
@@ -481,8 +496,8 @@ pub(super) fn aac_description(asc: &[u8]) -> Vec<u8> {
     stream.extend(descriptor(6, &[2]));
 
     let esds = [&[0; 4], descriptor(3, &stream).as_slice()].concat();
-    let entry = [&sound_entry(), box_bytes(*b"esds", &esds).as_slice()].concat();
-    single_entry_stsd(box_bytes(*b"mp4a", &entry))
+    let entry = [&sound_entry(), boxed(b"esds", &esds).as_slice()].concat();
+    single_entry_stsd(&boxed(b"mp4a", &entry))
 }
 
 fn descriptor(tag: u8, payload: &[u8]) -> Vec<u8> {
@@ -567,9 +582,12 @@ mod unit {
     fn parameter_sets_reach_the_header() {
         let mut params = ParamSets::default();
         let avc = avc_config(&params);
-        assert_eq!(avc[..8], [1, 0x64, 0x00, 0x2A, 0xFF, 0xE1, 0, 27]);
-        assert_eq!(avc[8..35], FALLBACK_SPS);
+        assert_eq!(avc, [1, 0x64, 0x00, 0x2A, 0xFF, 0xE0, 0], "none of either");
         assert_eq!(hevc_config(&params)[1..13], FALLBACK_HEVC_PROFILE);
+        let (sps, pps) = (vec![0x67, 0x4D, 0x40, 0x33, 5], vec![0x68, 9]);
+        let avc = avc_config(&ParamSets { sps: vec![sps.clone(), vec![1]], pps: vec![pps.clone()], ..Default::default() });
+        assert_eq!(avc[..8], [1, 0x4D, 0x40, 0x33, 0xFF, 0xE1, 0, 5]);
+        assert_eq!(avc[8..], [&sps[..], &[1, 0, 2], &pps].concat());
 
         let sps = [0x42, 1, 1, 1, 2, 0, 0, 3, 0, 5, 6, 7, 8, 9, 10, 11, 12];
         params.sps.push(sps.to_vec());
@@ -588,7 +606,7 @@ mod unit {
 
     #[test]
     fn pasp_is_added_once_and_only_to_whole_entries() {
-        let new = video_stsd(VideoCodec::H264, 640, 360, &box_bytes(*b"avcC", &[1, 2, 3]));
+        let new = video_stsd(VideoCodec::H264, 640, 360, &boxed(b"avcC", &[1, 2, 3]));
         let mut old = new[..new.len() - 16].to_vec();
         let len = old.len() as u32;
         put32(&mut old, 0, len);

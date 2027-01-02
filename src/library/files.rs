@@ -1,6 +1,7 @@
 //! Renames and moves clips, in the list and on disk.
 
 use super::*;
+use std::ffi::OsStr;
 
 impl ClipStore {
     /// Renames a clip. With `real_files` the file on disk is renamed too, to
@@ -10,13 +11,13 @@ impl ClipStore {
     pub fn give_title(&self, id: i64, title: &str, real_files: bool) -> Result<SavedClip, String> {
         let title = title.trim();
         if title.is_empty() {
-            return Err("Title cannot be empty".to_owned());
+            return Err("A clip needs a name".to_owned());
         }
         if real_files {
             let clip = self.clip(id)?;
             let old = Path::new(&clip.file);
             let dir = old.parent().unwrap_or(Path::new(""));
-            self.relocate(&clip, &unique_path(dir, &real_file_stem(title, clip.made_at), extension(old), old))?;
+            self.relocate(&clip, &unique_path(dir, &real_file_stem(title, clip.made_at), name_parts(old).1, old))?;
         }
         self.change("UPDATE clips SET title = ?1 WHERE id = ?2", params![title, id])?;
         self.clip(id)
@@ -32,22 +33,16 @@ impl ClipStore {
     /// Moves a clip's file to where it belongs. Empty folders left behind are
     /// removed. Files outside the clips folder stay.
     pub fn file_away(&self, id: i64, clips_root: &Path, layout: Layout) -> Result<(), String> {
-        let rec = self.clip(id)?;
-        let dir = layout.dir(clips_root, rec.collection.as_deref(), &rec.game);
-        let old = PathBuf::from(&rec.file);
-        if !old.starts_with(clips_root) {
+        let clip = self.clip(id)?;
+        let now = Path::new(&clip.file);
+        let dir = layout.dir(clips_root, clip.collection.as_deref(), &clip.game);
+        let Some(from) = now.parent().filter(|from| *from != dir && now.starts_with(clips_root)) else {
             return Ok(());
-        }
-        if old.parent() == Some(dir.as_path()) {
-            return Ok(());
-        }
+        };
         fs::create_dir_all(&dir).map_err(|e| format!("create folder: {e}"))?;
-        let stem = old.file_stem().and_then(|s| s.to_str()).unwrap_or("clip").to_owned();
-        let target = unique_path(&dir, &stem, extension(&old), &old);
-        self.relocate(&rec, &target)?;
-        if let Some(prev) = old.parent() {
-            remove_empty_dirs(prev, clips_root);
-        }
+        let (name, ending) = name_parts(now);
+        self.relocate(&clip, &unique_path(&dir, name, ending, now))?;
+        remove_empty_dirs(from, clips_root);
         Ok(())
     }
 
@@ -86,12 +81,12 @@ impl ClipStore {
             return Ok(());
         }
         if !old.exists() {
-            return Err("Clip file is missing on disk".to_owned());
+            return Err("The file of this clip is gone".to_owned());
         }
         crate::win32::rename_new(old, target).map_err(|e| format!("move file: {e}"))?;
         let mut picture = PathBuf::from(&clip.picture);
         if let Some(root) = picture.parent().and_then(Path::parent) {
-            let moved = thumb_path_for(root, target);
+            let moved = picture_for(root, target);
             if !picture.exists() || fs::rename(&picture, &moved).is_ok() {
                 picture = moved;
             }
@@ -113,28 +108,33 @@ impl ClipStore {
         for file in files {
             let Some(folder) = file.parent() else { continue };
             let dir = root.join(folder.strip_prefix(&hidden).unwrap_or(Path::new("")));
-            let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("clip");
-            let clip = known.iter().find(|c| Path::new(&c.file).as_os_str().eq_ignore_ascii_case(&file));
-            let moved = fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|()| {
-                let target = unique_path(&dir, stem, extension(&file), &file);
-                match clip {
-                    Some(clip) => self.relocate(clip, &target),
-                    None => crate::win32::rename_new(&file, &target).map_err(|e| e.to_string()),
-                }
-            });
-            match moved {
-                Ok(()) => remove_empty_dirs(folder, root),
-                Err(e) => crate::log::warn("library", &format!("recording not moved: {e}")),
+            let bring_out = || {
+                fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                let (name, ending) = name_parts(&file);
+                let target = unique_path(&dir, name, ending, &file);
+                let listed = known.iter().find(|clip| file.as_os_str().eq_ignore_ascii_case(&clip.file));
+                listed.map_or_else(
+                    || crate::win32::rename_new(&file, &target).map_err(|e| e.to_string()),
+                    |clip| self.relocate(clip, &target),
+                )
+            };
+            if let Err(why) = bring_out() {
+                crate::log::warn("library", &format!("recording not moved: {why}"));
+            } else {
+                remove_empty_dirs(folder, root);
             }
         }
     }
 
-    pub fn put_in_folder(&self, id: i64, collection: Option<&str>) -> Result<(), String> {
-        let folder = collection.map(str::trim).filter(|s| !s.is_empty());
-        self.change("UPDATE clips SET collection = ?1 WHERE id = ?2", params![folder, id])
+    pub fn put_in_folder(&self, id: i64, folder: Option<&str>) -> Result<(), String> {
+        let folder = folder.unwrap_or_default().trim();
+        self.change("UPDATE clips SET collection = NULLIF(?1, '') WHERE id = ?2", params![folder, id])
     }
 }
 
-fn extension(file: &Path) -> &str {
-    file.extension().and_then(|s| s.to_str()).unwrap_or("mp4")
+/// The name of a clip's file up to the ending, and the ending.
+fn name_parts(file: &Path) -> (&str, &str) {
+    let name = file.file_stem().and_then(OsStr::to_str);
+    let ending = file.extension().and_then(OsStr::to_str);
+    (name.unwrap_or("clip"), ending.unwrap_or("mp4"))
 }

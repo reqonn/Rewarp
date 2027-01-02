@@ -210,7 +210,6 @@ fn render_notes(notes: &[Note]) -> Vec<[f32; 2]> {
         .collect()
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

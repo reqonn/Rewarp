@@ -465,9 +465,10 @@ mod tests {
     use rewarp::ipc::CaptureTrouble;
 
     use super::super::super::core::RecorderCore;
-    use super::super::super::testing::{game, TestCore, TestDir};
+    use super::super::super::testing::{game, TestCore};
     use super::super::{Saved, Switch};
     use super::*;
+    use crate::test_dir::TestDir;
 
     const AWAY: POINT = POINT { x: -50, y: 0 };
 
@@ -592,10 +593,10 @@ mod tests {
 
     #[test]
     fn the_picture_of_the_clip_is_on_it() {
-        let (core, dir) = (TestCore::new(), TestDir::new());
-        let picture = dir.path().join("a.png");
+        let (core, dir) = (TestCore::new(), TestDir::new("notice"));
+        let picture = dir.join("a.png");
         image::RgbaImage::from_pixel(64, 36, image::Rgba([200, 100, 50, 255])).save(&picture).unwrap();
-        for (picture, colour) in [(picture, Color32::from_rgb(200, 100, 50)), (dir.path().join("none"), color::inset())] {
+        for (picture, colour) in [(picture, Color32::from_rgb(200, 100, 50)), (dir.join("none"), color::inset())] {
             let mut n = notice(&core, About::Saved(Saved { picture, ..clip(1) }));
             n.compose();
             let at = (30 * n.paint.canvas.whole().right as usize + 20) * 4;

@@ -27,7 +27,7 @@ pub struct Asking {
 }
 
 fn is_favorite(state: &RewarpUiState, id: i64) -> bool {
-    state.snapshot.library.clips.iter().any(|c| c.id == id && c.favorite)
+    state.snapshot.library.clip(id).is_some_and(|c| c.favorite)
 }
 
 pub(in crate::ui) fn clips(state: &mut RewarpUiState, ids: Vec<i64>, now: f64) {
@@ -37,12 +37,12 @@ pub(in crate::ui) fn clips(state: &mut RewarpUiState, ids: Vec<i64>, now: f64) {
 }
 
 /// True when it is gone already, and the viewer goes on by itself.
-pub(in crate::ui) fn viewed(state: &mut RewarpUiState, id: i64, after: Vec<i64>, now: f64) -> bool {
+pub(in crate::ui) fn viewed(state: &mut RewarpUiState, id: i64, after: Vec<i64>) -> bool {
     let favorite = is_favorite(state, id);
     if favorite {
         state.pages.deleting = Some(Asking { what: What::Viewed(id, after), favorites: 1, others: 0, sure: false });
     } else {
-        to_trash(state, &[id], now);
+        to_trash(state, &[id]);
     }
     !favorite
 }
@@ -61,8 +61,8 @@ fn start(state: &mut RewarpUiState, asking: Asking, now: f64) {
     }
 }
 
-fn to_trash(state: &mut RewarpUiState, ids: &[i64], now: f64) {
-    state.change_clips(ids.to_vec(), ClipChange::ToTrash, now);
+fn to_trash(state: &mut RewarpUiState, ids: &[i64]) {
+    state.change_clips(ids.to_vec(), ClipChange::ToTrash);
 }
 
 /// Without the tick the favorites stay.
@@ -70,11 +70,11 @@ fn go(ctx: Option<&egui::Context>, state: &mut RewarpUiState, asking: Asking, no
     match asking.what {
         What::Clips(mut ids) => {
             ids.retain(|id| asking.sure || !is_favorite(state, *id));
-            to_trash(state, &ids, now);
+            to_trash(state, &ids);
             state.marked.clear();
         }
         What::Viewed(id, after) => {
-            to_trash(state, &[id], now);
+            to_trash(state, &[id]);
             if let Some(ctx) = ctx {
                 crate::ui::viewer::go_on_after(ctx, state, after, now);
             }

@@ -47,7 +47,7 @@ use eframe::egui::{
 };
 use game_badge::paint_game;
 use helpers::{
-    ease_out, cut_to_width, minutes_text, shown_title, show_in_explorer,
+    cut_to_width, ease_out, minutes_text, show_in_explorer, shown_title,
     white_a,
 };
 pub(crate) use helpers::tr;
@@ -128,7 +128,7 @@ fn draw_on_top(ctx: &egui::Context, state: &mut RewarpUiState, now: f64, setup: 
     if !open.editor && !open.photo {
         pages::render_selection_bar(ctx, state, now, open.block_shell(state));
     }
-    modals::render_rename(ctx, state, now);
+    modals::render_rename(ctx, state);
     if !setup && !open.editor && !open.photo && !open.viewer {
         pages::whats_new::render(ctx, state);
     }
@@ -137,7 +137,7 @@ fn draw_on_top(ctx: &egui::Context, state: &mut RewarpUiState, now: f64, setup: 
     }
     pages::deleting::render(ctx, state, now);
     pages::cloud::render(ctx, state, now);
-    modals::render_close_notice(ctx, state, now);
+    modals::render_close_notice(ctx, state);
     editor::render_close_question(ctx, state);
     toast::render_toast(ctx, state, now);
     modals::render_encoder_warning(ctx, &state.snapshot, now);

@@ -1,8 +1,9 @@
 //! Edited clips: the quick trim in the viewer, and what the editor has made.
 //! The core is only locked to look things up and to enter the result.
 
-use rewarp::ipc::TrimEdit;
 use rewarp::clip_file::{edit_mp4_with_segments, kept_bookmarks, read_video_facts, ClipEdit, NewPictures};
+use rewarp::ipc::TrimEdit;
+use rewarp::library::NOT_FOUND;
 
 use super::*;
 
@@ -14,7 +15,7 @@ fn source_of(core: &Core, id: i64) -> Result<(Option<SavedClip>, PathBuf), Strin
 pub(super) fn trim(core: &Core, edit: &TrimEdit) -> Answer {
     let _in_use = limit::InUse::begin(core, edit.id);
     let (source, root) = source_of(core, edit.id)?;
-    let source = source.ok_or("Source clip not found")?;
+    let source = source.ok_or(NOT_FOUND)?;
     let from = PathBuf::from(&source.file);
     let now = unix_time();
     let same_sound = edit.silent_tracks.is_empty() && edit.silences.is_empty();
@@ -52,19 +53,18 @@ pub(super) fn trim(core: &Core, edit: &TrimEdit) -> Answer {
                 format!("The clip is in use, nothing was changed: {e}")
             })?;
         }
-        let picture = rewarp::library::thumb_path_for(&root, &to);
+        let picture = rewarp::library::picture_for(&root, &to);
         let _ = std::fs::remove_file(&picture);
         rewarp::library::ensure_thumbnail(&to, &picture, meta.duration_secs);
         let size = std::fs::metadata(&to).map_or(0, |m| m.len());
 
+        let failed = |e| format!("The library could not be changed: {e}");
         let mut g = lock(core)?;
         if to != from {
-            g.library.replace_file(edit.id, &to, &picture).map_err(|e| format!("Update clip: {e}"))?;
+            g.library.replace_file(edit.id, &to, &picture).map_err(failed)?;
             let _ = std::fs::remove_file(&source.picture);
         }
-        g.library
-            .clip_was_edited(edit.id, &meta, size)
-            .map_err(|e| format!("Update clip metadata: {e}"))?;
+        g.library.clip_was_edited(edit.id, &meta, size).map_err(failed)?;
         let _ = g.library.set_bookmarks(edit.id, &marks);
         if smooth {
             let _ = g.library.set_smooth(edit.id);
@@ -73,14 +73,14 @@ pub(super) fn trim(core: &Core, edit: &TrimEdit) -> Answer {
         g.tag_later(edit.id);
         g.room.keep(edit.id);
         g.clips_changed = true;
-        let message = format!("Saved edits to {}", source.title);
-        g.note_event(message.clone());
-        return done(&mut g, message);
+        g.note_event(format!("Edit saved: {}", source.title));
+        // Without its name, which can sound like an error.
+        return done(&mut g, "Edit saved".to_owned());
     }
 
     let title = format!("{} ({})", source.title, kind.1);
     // Made here, so that the core is not locked for it.
-    rewarp::library::ensure_thumbnail(&to, &rewarp::library::thumb_path_for(&root, &to), meta.duration_secs);
+    rewarp::library::ensure_thumbnail(&to, &rewarp::library::picture_for(&root, &to), meta.duration_secs);
     let mut g = lock(core)?;
     let clip = g
         .enter_own_clip(&to, &root, &title, &source.game, &meta, now)
@@ -91,8 +91,7 @@ pub(super) fn trim(core: &Core, edit: &TrimEdit) -> Answer {
     }
     g.tag_later(clip.id);
     g.clips_changed = true;
-    g.note_event(format!("Exported edited clip: {}", clip.title));
-    // Without its name, which can sound like an error.
+    g.note_event(format!("Edited clip saved: {}", clip.title));
     let answer = done(&mut g, "Saved as a new clip".to_owned());
     drop(g);
     limit::make_room_soon(core, vec![clip.id, source.id]);
@@ -125,7 +124,7 @@ pub(super) fn add_edited(core: &Core, path: &Path, source_id: i64, title: &str, 
     let (source, root) = source_of(core, source_id)?;
     let game = source.as_ref().map_or("Desktop", |s| s.game.as_str());
     let title = if title.is_empty() { format!("{game} Clip") } else { title.to_owned() };
-    rewarp::library::ensure_thumbnail(path, &rewarp::library::thumb_path_for(&root, path), meta.duration_secs);
+    rewarp::library::ensure_thumbnail(path, &rewarp::library::picture_for(&root, path), meta.duration_secs);
 
     let mut g = lock(core)?;
     let clip = g.enter_own_clip(path, &root, &title, game, &meta, unix_time()).map_err(failed)?;

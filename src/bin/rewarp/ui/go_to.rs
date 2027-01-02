@@ -38,7 +38,8 @@ mod tests {
 
     #[test]
     fn a_wish_counts_once_and_not_for_long() {
-        let file = std::env::temp_dir().join(format!("rewarp_go_{}", std::process::id()));
+        let dir = crate::test_dir::TestDir::new("go-to");
+        let file = dir.join("wish");
         assert!(!take(&file));
         std::fs::write(&file, "").unwrap();
         assert!(take(&file) && !take(&file));

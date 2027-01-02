@@ -8,6 +8,7 @@ use egui::{Align2, Context, CursorIcon, Id, Pos2, Rect, Rounding, Sense, Ui, Vec
 use rewarp::config::{AppConfig, FrameRate};
 use rewarp::ipc::Request;
 use rewarp::ui_kit::icons;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::win32::Monitor;
 
@@ -118,20 +119,20 @@ pub(super) fn choose(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     match pick {
         Some(Pick::Game(game)) => {
             if desktop {
-                state.ask_recorder(Request::Source(None), now);
+                state.ask_recorder(Request::Source(None));
             }
             if game != pinned {
                 state.snapshot.capture.preferred.clone_from(&game);
-                state.ask_recorder(Request::PinGame(game), now);
+                state.ask_recorder(Request::PinGame(game));
             }
         }
         Some(Pick::Screen(screen)) => {
             if state.snapshot.config.video.screen != screen {
                 state.snapshot.config.video.screen = screen;
-                state.send_settings(now);
+                state.send_settings();
             }
             if !desktop {
-                state.ask_recorder(Request::Source(Some(DESKTOP.to_owned())), now);
+                state.ask_recorder(Request::Source(Some(DESKTOP.to_owned())));
             }
         }
         None => {}
@@ -141,7 +142,7 @@ pub(super) fn choose(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 /// True when it was clicked and is not the chosen one already.
 #[allow(clippy::too_many_arguments)]
 fn row(ui: &mut Ui, state: &mut RewarpUiState, id: Id, game: Option<&str>, icon: &str, label: &str, about: &str, on: bool) -> bool {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::hover());
+    let rect = place::strip(ui, 34.0);
     let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     let lit = ui.ctx().animate_bool_with_time(id, resp.hovered() || on, 0.10);
     let fill = if on { color::grey_button() } else { color::HOVER_VEIL };
@@ -149,7 +150,7 @@ fn row(ui: &mut Ui, state: &mut RewarpUiState, id: Id, game: Option<&str>, icon:
     let ink = if on { color::accent() } else { color::TEXT };
     let middle = Pos2::new(rect.left() + 20.0, rect.center().y);
     match game {
-        Some(game) => paint_game(ui, state, Rect::from_center_size(middle, Vec2::splat(18.0)), game, color::TEXT_DIM),
+        Some(game) => paint_game(ui, state, Rect::from_center_size(middle, Vec2::splat(18.0)), game),
         None => {
             icons::paint(ui.painter(), middle, icon, 15.0, color::TEXT_DIM);
         }

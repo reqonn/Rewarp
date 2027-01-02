@@ -67,7 +67,6 @@ fn open_decoder(ctx: &Context, clip: &SavedClip, want_w: u32, gain: f32) -> Opti
     Some(dec)
 }
 
-
 /// Call for the card under the pointer. `scrub` is the pointer's position
 /// along the bar (0..1) while the bar is pressed or dragged. Returns the
 /// newest frame (once one has arrived) and the playback position (0..1).

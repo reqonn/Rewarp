@@ -20,8 +20,8 @@ use std::path::Path;
 
 use windows::Win32::Graphics::Direct3D11::{ID3D11Texture2D, D3D11_TEXTURE2D_DESC};
 
-use crate::config::VideoCodec;
 use crate::clip_file::{AacEncoder, Mp4Writer, AAC_FRAME};
+use crate::config::VideoCodec;
 
 #[cfg(test)]
 mod checks;
@@ -34,7 +34,6 @@ mod nvenc_api;
 pub use crate::mf::MediaFoundation;
 pub use gpu::Gpu;
 pub use nvenc::Tune;
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Backend {

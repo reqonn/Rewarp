@@ -14,7 +14,7 @@ const MEMORY: [(u32, &str); 7] =
     [(0, "Automatic"), (128, "128 MB"), (256, "256 MB"), (512, "512 MB"), (1024, "1 GB"), (2048, "2 GB"), (4096, "4 GB")];
 const PROCESSOR: [(u32, &str); 4] = [(100, "No limit"), (75, "75%"), (50, "50%"), (25, "25%")];
 
-pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState) {
     let mut config = state.snapshot.config.clone();
     card(ui, "Performance", |ui| {
         row(ui, "Eco mode", tr("Lower GPU usage, slightly lower quality."), |ui| {
@@ -39,7 +39,7 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     });
     if config != state.snapshot.config {
         state.snapshot.config = config;
-        commit(state, now);
+        commit(state);
     }
 }
 

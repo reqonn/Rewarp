@@ -4,6 +4,7 @@
 use egui::epaint::Mesh;
 use egui::{Color32, CursorIcon, Id, Margin, Pos2, Rect, Response, Rounding, Sense, Shape, Stroke, TextEdit, Ui, UiBuilder, Vec2};
 
+use super::place;
 use super::theme::{color, radius, space, text};
 
 /// Red, green and blue.
@@ -118,7 +119,7 @@ impl Mixer {
 
     /// Strength from left to right, brightness from bottom to top.
     fn field(&mut self, ui: &mut Ui, back: Color32) -> bool {
-        let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 104.0), Sense::click_and_drag());
+        let (r, resp) = place::strip_for(ui, 104.0, Sense::click_and_drag());
         let held = held_at(ui, &resp);
         if let Some(p) = held {
             self.hsv[1] = ((p.x - r.left()) / r.width()).clamp(0.0, 1.0);
@@ -146,7 +147,7 @@ impl Mixer {
     }
 
     fn hues(&mut self, ui: &mut Ui, back: Color32) -> bool {
-        let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 14.0), Sense::click_and_drag());
+        let (r, resp) = place::strip_for(ui, 14.0, Sense::click_and_drag());
         let held = held_at(ui, &resp);
         if let Some(p) = held {
             // The right end would be red again, as the left one.
@@ -176,7 +177,7 @@ impl Mixer {
     /// The code of the colour, for those who have one.
     fn code(&mut self, ui: &mut Ui, id: Id, now: Rgb) -> Option<Rgb> {
         const TALL: f32 = 34.0;
-        let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), TALL), Sense::hover());
+        let r = place::strip(ui, TALL);
         ui.painter().rect_filled(r, Rounding::same(radius::MD), color::inset());
         ui.painter().circle(Pos2::new(r.left() + 17.0, r.center().y), 7.0, solid(now), Stroke::new(1.0_f32, color::card_edge_hover()));
         let mut typed = self.code.clone().unwrap_or_else(|| format!("#{:02X}{:02X}{:02X}", now[0], now[1], now[2]));

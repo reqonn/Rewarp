@@ -5,10 +5,16 @@
 //! `REWARP_LEVELS=10,14,20` compares these CQ levels instead of the modes, and
 //! `REWARP_MAKER=intel` uses the card of that maker instead of the main one.
 
-use super::worker::{ToEncode, EncodeThread, Quality};
+use std::time::Duration;
+
+use super::worker::{EncodeThread, Quality, ToEncode};
 use super::*;
 use crate::recode::source::{probe, Pixels, Source as Reader};
 use windows::Win32::Graphics::Direct3D11::*;
+
+fn bytes_of(packets: &[MediaPacket]) -> usize {
+    packets.iter().map(|p| p.data.len()).sum()
+}
 
 #[test]
 #[ignore]
@@ -40,17 +46,7 @@ fn encoder_listens() {
             }
             lumas.push(img.pixels().map(|p| (16.5 + 0.1826 * f32::from(p[0]) + 0.6142 * f32::from(p[1]) + 0.062 * f32::from(p[2])) as u8).collect());
             let bgra: Vec<u8> = img.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
-            let desc = D3D11_TEXTURE2D_DESC {
-                Width: 1920,
-                Height: 1080,
-                MipLevels: 1,
-                ArraySize: 1,
-                Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
-                SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                Usage: D3D11_USAGE_DEFAULT,
-                BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
-                ..Default::default()
-            };
+            let desc = surface::picture_desc((1920, 1080), DXGI_FORMAT_B8G8R8A8_UNORM);
             let data = D3D11_SUBRESOURCE_DATA {
                 pSysMem: bgra.as_ptr().cast(),
                 SysMemPitch: 1920 * 4,
@@ -132,20 +128,14 @@ fn encoder_listens() {
             };
             for (i, tex) in pictures.iter().cycle().take(pictures.len() * 4).enumerate() {
                 let t = i as i64 * 166_667;
-                let _ = th.send(ToEncode {
-                    tex: tex.clone(),
-                    slot: None,
-                    rel_pts: t,
-                    abs_pts: start + t,
-                    duration: 166_667,
-                });
-                std::thread::sleep(std::time::Duration::from_millis(16));
+                let _ = th.send(ToEncode { tex: tex.clone(), slot: None, rel_pts: t, abs_pts: start + t, duration: 166_667 });
+                thread::sleep(Duration::from_millis(16));
                 count(&th);
             }
-            std::thread::sleep(std::time::Duration::from_millis(150));
+            thread::sleep(Duration::from_millis(150));
             count(&th);
             // Once it has settled.
-            let last: usize = all.iter().rev().take(60).map(|p| p.data.len()).sum();
+            let last = bytes_of(&all[all.len().saturating_sub(60)..]);
             println!("{name:20} last second {} Mbit/s", last * 8 / 1_000_000);
             if std::env::var_os("REWARP_MODE").is_some() {
                 continue;
@@ -169,7 +159,7 @@ fn encoder_listens() {
             }
             let _ = std::fs::remove_file(&path);
             let mean = psnr.iter().sum::<f64>() / psnr.len().max(1) as f64;
-            let sizes: Vec<usize> = all.chunks(10).map(|c| c.iter().map(|p| p.data.len()).sum::<usize>() / 1024 / c.len()).collect();
+            let sizes: Vec<usize> = all.chunks(10).map(|some| bytes_of(some) / 1024 / some.len()).collect();
             println!(
                 "{name:20} key KB {key:?}  {:>3} Mbit/s  PSNR {mean:.2} worst {:.2} over {} ({:?}) KB per frame {sizes:?}",
                 rest * 8 * 60 / n.max(1) / 1_000_000,

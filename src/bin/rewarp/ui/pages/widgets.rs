@@ -10,6 +10,7 @@ use egui::{
     RichText, Rounding, Sense, Stroke, Ui, Vec2,
 };
 use rewarp::ui_kit::icons;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, on_popover, radius, space, text};
 
 use crate::ui::tr;
@@ -187,13 +188,10 @@ pub(super) fn popout(
         d.remove::<Rect>(k);
         r
     });
-    let close = (keep.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)))
-        || ctx.input(|i| {
-            i.pointer.primary_clicked()
-                && i.pointer.interact_pos().is_some_and(|p| {
-                    !card.contains(p) && !anchor.contains(p) && !keep.is_some_and(|k| k.contains(p))
-                })
-        });
+    let close = match keep {
+        Some(list) => place::clicked_beside(ctx, &[card, anchor, list]),
+        None => place::clicked_beside(ctx, &[card, anchor]) || ctx.input(|i| i.key_pressed(egui::Key::Escape)),
+    };
     if close {
         ctx.data_mut(|d| d.remove::<f64>(id.with("t0")));
     }
@@ -272,11 +270,7 @@ pub(super) fn dropdown(ui: &mut Ui, id: Id, size: Vec2, current: &str, options: 
             });
         if open {
             ctx.data_mut(|d| d.insert_temp(Id::new(DROPDOWN_KEEP), list.union(field)));
-            let outside = !toggled
-                && ctx.input(|i| {
-                    i.pointer.primary_clicked()
-                        && i.pointer.interact_pos().is_some_and(|p| !list.contains(p) && !field.contains(p))
-                });
+            let outside = !toggled && place::clicked_beside(&ctx, &[list, field]);
             if picked.is_some() || outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 open = false;
             }
@@ -304,8 +298,8 @@ pub(super) fn popout_row(
     value: &str,
     trailing: Option<&str>,
 ) -> Response {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 42.0), Sense::hover());
-    let resp = ui.interact(rect, Id::new(("popout_row", label)), Sense::click());
+    let rect = place::strip(ui, 42.0);
+    let resp = place::clickable(ui, rect, ("popout_row", label));
     let p = ui.painter();
     if resp.hovered() {
         // Clearly lighter than the pop-out behind it.
@@ -435,10 +429,8 @@ pub(crate) fn typed_stepper(ui: &mut Ui, id: Id, rect: Rect, value: &str, hint: 
                 resp.request_focus();
                 ui.ctx().data_mut(|d| d.insert_temp(field_id, true));
             }
-            let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
-            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if esc || enter || resp.lost_focus() {
-                if !esc && !buf.trim().is_empty() {
+            if let Some(keep) = place::typing_over(&resp) {
+                if keep && !buf.trim().is_empty() {
                     out = Some(Typed::Text(buf.clone()));
                 }
                 ui.ctx().data_mut(|d| {
@@ -487,7 +479,7 @@ pub(crate) fn segmented_in<T: Copy + PartialEq>(ui: &mut Ui, rect: Rect, id_salt
     let mut picked = None;
     for (i, (value, label)) in options.iter().enumerate() {
         let r = Rect::from_min_size(Pos2::new(inner.left() + i as f32 * w, inner.top()), Vec2::new(w, inner.height()));
-        let resp = ui.interact(r, Id::new(("segmented", id_salt, i)), Sense::click());
+        let resp = place::clickable(ui, r, ("segmented", id_salt, i));
         let on = *value == current;
         if on {
             ui.painter().rect_filled(r, Rounding::same(radius::SM), color::raised());

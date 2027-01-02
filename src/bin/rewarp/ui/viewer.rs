@@ -83,6 +83,11 @@ fn would_lose_trim(state: &RewarpUiState, dur: f32) -> bool {
     is_trimmed(state, dur) && trim.taken != Some(trim.range())
 }
 
+/// What the viewer is drawn on, in the window as well as full screen.
+fn sheet(corner: Pos2) -> egui::Area {
+    egui::Area::new(Id::new("viewer")).order(Order::Foreground).fixed_pos(corner).constrain(false).fade_in(false)
+}
+
 /// How long a clip counts as at least.
 fn secs_of(clip: &SavedClip) -> f32 {
     clip.secs.max(0.5)
@@ -103,7 +108,7 @@ pub(in crate::ui) fn draw_viewer(ctx: &egui::Context, state: &mut RewarpUiState,
         return;
     };
     let smooth_pos = state.player.at_secs;
-    let trashed = state.snapshot.library.trash.iter().any(|c| c.id == id);
+    let trashed = state.snapshot.library.trashed(id).is_some();
     let around = neighbours::cached(ctx, state, id, trashed);
     let dur = secs_of(&clip);
     let f = ViewerFrame {
@@ -121,7 +126,7 @@ pub(in crate::ui) fn draw_viewer(ctx: &egui::Context, state: &mut RewarpUiState,
             || state.pages.deleting.is_some()
             || state.frame.close_notice
             || crate::ui::editor::asks_to_close(ctx),
-        scrub_id: Id::new(("trim_scrub_drag", id)),
+        scrub_id: Id::new(("viewer_trim_held", id)),
     };
     menus::begin_frame(state, &f);
 
@@ -171,11 +176,11 @@ fn load_thumbnails(
     around: &neighbours::Around,
 ) -> Option<egui::TextureHandle> {
     for path in around.thumbs.iter().flatten() {
-        state.thumbnail(f.ctx, path);
+        state.thumbnail(path);
     }
     // Thumbnails are 16:9, so they only stand in for clips of that shape.
     let usable = f.clip.width == 0 || fit::is_16_9(f.clip.width as f32 / f.clip.height.max(1) as f32, 0.02);
-    usable.then(|| state.thumbnail(f.ctx, &f.clip.picture)).flatten()
+    usable.then(|| state.thumbnail(&f.clip.picture)).flatten()
 }
 
 pub(in crate::ui) fn file_size_text(bytes: u64) -> String {

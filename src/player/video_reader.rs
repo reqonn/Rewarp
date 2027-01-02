@@ -15,7 +15,7 @@ use super::frame_pool::SpareFrames;
 use super::pixels::{bgra_image, Crop, Nv12};
 use super::processor::Blit;
 use super::room::Place;
-use crate::mf::{is_stored_as, open_reader, seek, unpack, visible, MediaFoundation};
+use crate::mf::{is_stored_as, open_reader, read_on, seek, unpack, visible, with_bytes, MediaFoundation};
 use crate::turn::Turn;
 
 mod blurred;
@@ -24,9 +24,6 @@ pub(super) use blurred::NO_BLUR;
 
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 const ALL: u32 = MF_SOURCE_READER_ALL_STREAMS.0 as u32;
-const END: u32 = MF_SOURCE_READERF_ENDOFSTREAM.0 as u32;
-const TYPE_CHANGED: u32 =
-    (MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED.0 | MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0) as u32;
 /// Answers without a picture before giving up.
 const MOST_EMPTY: u32 = 12;
 /// Times are rounded: a picture that begins this much later, in seconds, is meant too.
@@ -178,20 +175,13 @@ impl VideoReader {
         if let Some((pts, frame)) = self.back.take() {
             return Read::Frame(pts, frame);
         }
-        let (mut flags, mut at, mut sample) = (0, 0, None);
-        // SAFETY: a plain call with room for its answers.
-        let read = unsafe { self.reader.ReadSample(VIDEO, 0, None, Some(&mut flags), Some(&mut at), Some(&mut sample)) };
-        if read.is_err() {
-            return Read::Failed;
+        let Ok(given) = read_on(&self.reader, VIDEO) else { return Read::Failed };
+        if given.has_new_format() {
+            self.format = read_format(&self.reader).unwrap_or(self.format);
         }
-        if flags & TYPE_CHANGED != 0 {
-            if let Some(format) = read_format(&self.reader) {
-                self.format = format;
-            }
-        }
-        match sample {
-            _ if flags & END != 0 => Read::End,
-            Some(frame) => Read::Frame((at as f64 / 1e7).max(0.0) as f32, frame),
+        match given.sample {
+            _ if given.is_end() => Read::End,
+            Some(frame) => Read::Frame((given.at as f64 / 1e7).max(0.0) as f32, frame),
             None => Read::Nothing,
         }
     }
@@ -246,22 +236,14 @@ impl VideoReader {
                 tell_slow("it does not convert the pictures");
             }
         }
-        // SAFETY: the data is read between locking and unlocking the buffer,
-        // up to the length Windows gives.
-        unsafe {
-            let buffer = frame.ConvertToContiguousBuffer().ok()?;
-            let (mut data, mut len) = (std::ptr::null_mut(), 0);
-            buffer.Lock(&mut data, None, Some(&mut len)).ok()?;
-            let data = if data.is_null() { &[][..] } else { std::slice::from_raw_parts(data, len as usize) };
-            let image = if nv12 {
-                let picture = Nv12::new(data, see, stride, full_range);
-                picture.map(|p| if blit.out_w < see.w { p.half(see, pool) } else { p.full(see, pool) })
-            } else {
-                bgra_image(data, see.w, see.h, stride, pool)
-            };
-            let _ = buffer.Unlock();
-            image
-        }
+        let image = with_bytes(frame, |data| {
+            if !nv12 {
+                return bgra_image(data, see.w, see.h, stride, pool);
+            }
+            let picture = Nv12::new(data, see, stride, full_range)?;
+            Some(if blit.out_w < see.w { picture.half(see, pool) } else { picture.full(see, pool) })
+        });
+        image.ok().flatten()
     }
 
     /// The next frame at or after `min_pts`, or an earlier one when finding it

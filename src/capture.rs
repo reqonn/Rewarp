@@ -42,7 +42,7 @@ mod remake_test;
 mod quality_test;
 
 pub use hardware::{
-    look_at_hardware, look_at_hardware_anew, look_at_hardware_quickly, has_graphics_card, saves_power, Codecs, Gpu,
+    has_graphics_card, look_at_hardware, look_at_hardware_anew, look_at_hardware_quickly, saves_power, Codecs, Gpu,
     PcHardware,
 };
 pub use laps::lap;
@@ -54,14 +54,14 @@ pub(crate) use remake::{make_again, Again};
 mod shared {
     pub(super) use super::encoder::*;
     pub(super) use super::hardware::{
-        maker_of, encoder_vendor, encoders, software_h264_encoders, CardMaker,
+        encoder_vendor, encoders, maker_of, software_h264_encoders, CardMaker,
     };
     pub(super) use super::silent_encoders::EncoderId;
     pub(super) use super::slots::{Slot, Slots};
     pub(super) use super::sources::Sources;
     pub(super) use super::surface::{desc_of, duplicate_monitor, Pool, Scaler, Scaling};
     pub(super) use super::window_source::WindowCapture;
-    pub(super) use super::worker::{ToEncode, EncodeThread, Quality};
+    pub(super) use super::worker::{EncodeThread, Quality, ToEncode};
     pub(super) use crate::config::{AppConfig, RateControl, VideoCodec};
     pub(super) use crate::gpu;
     pub(super) use crate::replay_buffer::MediaPacket;
@@ -95,13 +95,13 @@ use stage::*;
 use time_grid::TimeGrid;
 
 use crate::card_effects::GpuEffect;
-use crate::game_finder::{has_title_bar, window_exists, screen_of_window, monitor_size_of};
+use crate::game_finder::{has_title_bar, monitor_size_of, screen_of_window, window_exists};
 use crate::read_text::built_in::Area;
 use crate::screenshot::copy::{start_copy, FrameSender};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16G16B16A16_FLOAT;
 
 // Encoder settings the `windows` crate does not name.
-const CODECAPI_AVENC_VIDEO_ENABLE_SPATIAL_AQ: GUID = GUID::from_u128(0x659cb943_15ca_448d_b99a_875619db4de4);
+pub(crate) const CODECAPI_AVENC_VIDEO_ENABLE_SPATIAL_AQ: GUID = GUID::from_u128(0x659cb943_15ca_448d_b99a_875619db4de4);
 const CODECAPI_AVENC_VIDEO_OUTPUT_COLOR_NOMINAL_RANGE: GUID =
     GUID::from_u128(0x972835ed_87b5_4e95_9500_c73958566e54);
 
@@ -287,7 +287,7 @@ impl CardCapture {
     }
 
     /// Whether an encoder is running, also Windows' software one.
-    pub fn encodes_on_card(&self) -> bool {
+    pub fn has_encoder(&self) -> bool {
         !matches!(self.encoding.state, EncoderState::Missing)
     }
 
@@ -318,7 +318,7 @@ impl CardCapture {
 
     /// The same for a part of the picture.
     pub fn request_part(&mut self, tx: FrameSender, part: Option<Area>) {
-        if self.encodes_on_card() && self.stage.wanted.len() < MOST_WANTED {
+        if self.has_encoder() && self.stage.wanted.len() < MOST_WANTED {
             self.stage.wanted.push((tx, part));
         }
     }
@@ -326,7 +326,7 @@ impl CardCapture {
     /// One tick, to be called at the frame rate. The packets it returns are
     /// often from earlier ticks.
     pub fn next_packets(&mut self) -> Vec<MediaPacket> {
-        if !self.encodes_on_card() {
+        if !self.has_encoder() {
             return Vec::new();
         }
         let begun = now_100ns();

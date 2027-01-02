@@ -24,23 +24,23 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             let options = SnipBar::ALL.map(|b| (b, b.label()));
             if let Some(chosen) = kit::segmented(ui, "snip_bar", &options, state.snapshot.config.screenshots.bar) {
                 state.snapshot.config.screenshots.bar = chosen;
-                commit(state, now);
+                commit(state);
             }
         });
         divider(ui);
-        switch(ui, state, now, "Show mouse cursor", "Shows your cursor in the screenshot.", |s| &mut s.pointer);
+        switch(ui, state, "Show mouse cursor", "Shows your cursor in the screenshot.", |s| &mut s.pointer);
     });
     card(ui, "After a screenshot", |ui| {
-        copy_row(ui, state, now);
+        copy_row(ui, state);
         divider(ui);
-        save_row(ui, state, now);
+        save_row(ui, state);
         divider(ui);
         folder_row(ui, state);
         divider(ui);
-        switch(ui, state, now, "Open the editor", "Go straight to editing after each screenshot.", |s| &mut s.edit);
+        switch(ui, state, "Open the editor", "Go straight to editing after each screenshot.", |s| &mut s.edit);
         if !state.snapshot.config.screenshots.edit {
             divider(ui);
-            preview(ui, state, now);
+            preview(ui, state);
         }
     });
     card(ui, "Copy text", |ui| more_languages(ui, now));
@@ -115,43 +115,43 @@ pub(in crate::ui::pages) fn default_app_row(ui: &mut Ui, now: f64) {
     });
 }
 
-fn copy_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    switch(ui, state, now, "Copy to clipboard", "Paste screenshots and screen recordings with Ctrl + V.", |s| &mut s.copy);
+fn copy_row(ui: &mut Ui, state: &mut RewarpUiState) {
+    switch(ui, state, "Copy to clipboard", "Paste screenshots and screen recordings with Ctrl + V.", |s| &mut s.copy);
 }
 
-pub(super) fn save_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    switch(ui, state, now, "Save to your PC", "Keeps every screenshot in the Screenshots folder.", |s| &mut s.save);
+pub(super) fn save_row(ui: &mut Ui, state: &mut RewarpUiState) {
+    switch(ui, state, "Save to your PC", "Keeps every screenshot in the Screenshots folder.", |s| &mut s.save);
 }
 
-fn preview(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+fn preview(ui: &mut Ui, state: &mut RewarpUiState) {
     row(ui, "Preview", tr("A small card in the corner with your screenshot."), |ui| {
         let options = ScreenshotCard::ALL.map(|c| (c, c.label()));
         if let Some(chosen) = kit::segmented(ui, "screenshot_card", &options, state.snapshot.config.screenshots.card) {
             state.snapshot.config.screenshots.card = chosen;
-            commit(state, now);
+            commit(state);
         }
     });
     if state.snapshot.config.screenshots.card != ScreenshotCard::Off {
         divider(ui);
-        seconds(ui, state, now, "Hide the preview after", "How long it stays on your screen.", |s| &mut s.card_secs);
+        seconds(ui, state, "Hide the preview after", "How long it stays on your screen.", |s| &mut s.card_secs);
     }
 }
 
-fn switch(ui: &mut Ui, state: &mut RewarpUiState, now: f64, name: &str, about: &'static str, of: fn(&mut ScreenshotSettings) -> &mut bool) {
+fn switch(ui: &mut Ui, state: &mut RewarpUiState, name: &str, about: &'static str, of: fn(&mut ScreenshotSettings) -> &mut bool) {
     row(ui, name, tr(about), |ui| {
         let on = of(&mut state.snapshot.config.screenshots);
         if ui.add(Toggle::new(on)).changed() {
-            commit(state, now);
+            commit(state);
         }
     });
 }
 
-fn seconds(ui: &mut Ui, state: &mut RewarpUiState, now: f64, name: &str, about: &'static str, of: fn(&mut ScreenshotSettings) -> &mut u32) {
+fn seconds(ui: &mut Ui, state: &mut RewarpUiState, name: &str, about: &'static str, of: fn(&mut ScreenshotSettings) -> &mut u32) {
     row(ui, name, tr(about), |ui| {
         let secs = of(&mut state.snapshot.config.screenshots);
         if let Some(chosen) = kit::segmented(ui, name, &SECONDS, *secs) {
             *secs = chosen;
-            commit(state, now);
+            commit(state);
         }
     });
 }

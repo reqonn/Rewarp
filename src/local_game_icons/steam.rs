@@ -239,8 +239,8 @@ fn vdf_word(rest: &mut std::str::Chars) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::Folder;
     use super::*;
+    use crate::test_dir::TestDir;
 
     const LIBRARIES: &str = r#"
 "libraryfolders"
@@ -269,17 +269,17 @@ mod tests {
 
     #[test]
     fn libraries_are_read_once_each() {
-        let folder = Folder::new("libraries");
+        let folder = TestDir::new("icons-libraries");
         for place in ["config", "steamapps"] {
             let paths: Vec<PathBuf> = {
-                std::fs::create_dir_all(folder.0.join(place)).unwrap();
-                std::fs::write(folder.0.join(place).join("libraryfolders.vdf"), LIBRARIES).unwrap();
-                libraries(&folder.0)
+                std::fs::create_dir_all(folder.join(place)).unwrap();
+                std::fs::write(folder.join(place).join("libraryfolders.vdf"), LIBRARIES).unwrap();
+                libraries(&folder)
             };
             assert_eq!(
                 paths,
                 [
-                    folder.0.clone(),
+                    folder.to_path_buf(),
                     PathBuf::from(r"C:\Program Files (x86)\Steam"),
                     PathBuf::from(r"D:\SteamLibrary"),
                 ]
@@ -291,12 +291,12 @@ mod tests {
 
     #[test]
     fn games_are_found_by_name_or_folder() {
-        let folder = Folder::new("manifests");
-        let apps = folder.0.join("steamapps");
+        let folder = TestDir::new("icons-manifests");
+        let apps = folder.join("steamapps");
         std::fs::create_dir_all(&apps).unwrap();
         std::fs::write(apps.join("appmanifest_730.acf"), MANIFEST).unwrap();
         std::fs::write(apps.join("appmanifest_x.acf"), MANIFEST).unwrap();
-        let games = read_games(std::slice::from_ref(&folder.0));
+        let games = read_games(&[folder.to_path_buf()]);
         assert_eq!(games.len(), 1);
         for name in ["Counter Strike 2", "counter-strike global offensive"] {
             assert_eq!(find_game(&games, name).unwrap().id, "730", "{name}");
@@ -323,10 +323,10 @@ mod tests {
 
     #[test]
     fn icons_are_found_in_both_places() {
-        let folder = Folder::new("cache");
-        let cache = folder.0.join(r"appcache\librarycache");
+        let folder = TestDir::new("icons-cache");
+        let cache = folder.join(r"appcache\librarycache");
         let find = |id: &str| {
-            icon_files(&folder.0, id)
+            icon_files(&folder, id)
                 .iter()
                 .find_map(|file| read_picture(file))
         };

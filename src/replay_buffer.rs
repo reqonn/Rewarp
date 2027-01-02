@@ -10,7 +10,7 @@ mod parts;
 mod tests;
 
 pub(crate) use data::SECOND;
-pub use data::{MediaPacket, PacketData, MediaTrack, StreamFormat};
+pub use data::{MediaPacket, MediaTrack, PacketData, StreamFormat};
 pub use overflow::Overflow;
 pub(crate) use parts::{is_pause, same_setup, ROUNDING};
 pub use parts::{useful_parts, Footage, FootagePart, Gaps};

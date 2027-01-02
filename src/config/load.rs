@@ -176,15 +176,11 @@ fn set_damaged_aside(dir: &Path, problems: &[(&str, Problem)], warning: &Warning
 fn set_aside(dir: &Path, name: &str, reason: &str) -> String {
     let now = crate::win32::unix_time();
     let backup = dir.join(format!("{name}.bad.{now}"));
-    match fs::rename(dir.join(name), &backup) {
-        Ok(()) => format!(
-            "{name} failed to parse ({reason}); backed up to {} and reset to defaults.",
-            backup.display()
-        ),
-        Err(err) => format!(
-            "{name} failed to parse ({reason}); it could not be backed up ({err}) and was reset to defaults."
-        ),
-    }
+    let old = match fs::rename(dir.join(name), &backup) {
+        Ok(()) => format!("is now {}", backup.display()),
+        Err(err) => format!("could not be kept ({err})"),
+    };
+    format!("{name} is damaged ({reason}), so the settings are back to their defaults. The old file {old}")
 }
 
 fn look_at(dir: &Path, name: &str, parse: Reader) -> Found {

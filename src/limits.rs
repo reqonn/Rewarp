@@ -65,7 +65,7 @@ fn cpu_sets() -> Vec<u32> {
     let mut size = 0;
     // SAFETY: without a buffer it only tells the size.
     let _ = unsafe { GetSystemCpuSetInformation(None, 0, &mut size, GetCurrentProcess(), 0) };
-    let entry = std::mem::size_of::<SYSTEM_CPU_SET_INFORMATION>();
+    let entry = size_of::<SYSTEM_CPU_SET_INFORMATION>();
     let mut sets = vec![SYSTEM_CPU_SET_INFORMATION::default(); (size as usize).div_ceil(entry)];
     // SAFETY: the buffer is as large as told, and aligned for its entries.
     let ok = unsafe { GetSystemCpuSetInformation(Some(sets.as_mut_ptr()), (sets.len() * entry) as u32, &mut size, GetCurrentProcess(), 0) };

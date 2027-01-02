@@ -1,10 +1,11 @@
 //! The eraser. The pixel eraser takes away what it goes over, the object eraser
 //! all of what it touches. Both only work on the chosen layer.
 
-use egui::{Align2, Color32, CursorIcon, Id, Pos2, Rect, Rounding, Sense, Stroke, Ui, Vec2};
+use egui::{Align2, Color32, CursorIcon, Pos2, Rect, Rounding, Sense, Stroke, Ui, Vec2};
 use rewarp::photo::{Point, Rub, Rubber};
 
 use rewarp::ui_kit::icons;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 
 use super::canvas::Map;
@@ -156,7 +157,7 @@ fn wave(r: Rect) -> Vec<Pos2> {
 /// One of the two erasers, with a picture of what it does.
 fn kind(ui: &mut Ui, whole: bool, name: &str, width: f32, on: bool) -> bool {
     let (r, _) = ui.allocate_exact_size(Vec2::new(width, 86.0), Sense::hover());
-    let resp = ui.interact(r, Id::new(("photo_eraser", whole)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    let resp = place::clickable(ui, r, ("photo_eraser", whole)).on_hover_cursor(CursorIcon::PointingHand);
     let fill = if on { color::grey_button_hover() } else if resp.hovered() { color::grey_button() } else { color::hover() };
     let p = ui.painter();
     p.rect_filled(r, Rounding::same(radius::MD), fill);
@@ -186,7 +187,7 @@ fn kind(ui: &mut Ui, whole: bool, name: &str, width: f32, on: bool) -> bool {
 
 /// How large it is on screen, with a line it goes through.
 fn preview(ui: &mut Ui, e: &PhotoEditor) {
-    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 88.0), Sense::hover());
+    let r = place::strip(ui, 88.0);
     let p = ui.painter().with_clip_rect(r);
     p.rect_filled(r, Rounding::same(radius::MD), color::inset());
     let across = r.shrink2(Vec2::new(20.0, 26.0));
@@ -199,11 +200,11 @@ fn preview(ui: &mut Ui, e: &PhotoEditor) {
 
 /// Dots from small to large.
 fn ready(ui: &mut Ui, e: &mut PhotoEditor) {
-    let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::hover());
+    let line = place::strip(ui, 40.0);
     let each = line.width() / READY.len() as f32;
     for (n, thick) in READY.into_iter().enumerate() {
         let r = Rect::from_min_size(line.min + Vec2::new(n as f32 * each, 0.0), Vec2::new(each, line.height())).shrink(2.0);
-        let resp = ui.interact(r, Id::new(("photo_eraser_size", n)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let resp = place::clickable(ui, r, ("photo_eraser_size", n)).on_hover_cursor(CursorIcon::PointingHand);
         let on = (e.eraser.thick - thick).abs() < 0.01;
         if on || resp.hovered() {
             ui.painter().rect_filled(r, Rounding::same(radius::MD), if on { color::grey_button_hover() } else { color::hover() });

@@ -1,5 +1,6 @@
 //! The clips as a list with columns.
 
+use rewarp::ui_kit::place;
 use super::*;
 
 // ---------------------------------------------------------------------------
@@ -38,11 +39,11 @@ pub(in crate::ui) fn render_details(ctx: &egui::Context, state: &mut RewarpUiSta
         let title = widgets::fit(ui, &title, text::heading(), ui.available_width());
         ui.label(RichText::new(title).font(text::heading()).color(if auto { color::TEXT_MUTED } else { color::TEXT }));
         ui.add_space(space::XS + 2.0);
-        let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), Sense::hover());
+        let line = place::strip(ui, 20.0);
         let mut x = line.left();
         if !is_unknown_game(&clip.game) {
             let badge = Rect::from_center_size(Pos2::new(x + 8.0, line.center().y), Vec2::splat(16.0));
-            crate::ui::paint_game(ui, state, badge, &clip.game, color::TEXT_DIM);
+            crate::ui::paint_game(ui, state, badge, &clip.game);
             x = badge.right() + space::SM;
         }
         let sub = format!("{}  \u{b7}  {}", game_label(&clip.game), when);
@@ -51,7 +52,7 @@ pub(in crate::ui) fn render_details(ctx: &egui::Context, state: &mut RewarpUiSta
 
         // Facts in one inset list with hairlines between rows.
         let list_h = rows.len() as f32 * ROW_H;
-        let (list, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), list_h), Sense::hover());
+        let list = place::strip(ui, list_h);
         let p = ui.painter();
         p.rect_filled(list, Rounding::same(radius::MD), color::inset());
         for (i, (k, v)) in rows.iter().enumerate() {
@@ -71,7 +72,7 @@ pub(in crate::ui) fn render_details(ctx: &egui::Context, state: &mut RewarpUiSta
             .rounding(Rounding::same(radius::MD))
             .inner_margin(egui::Margin::symmetric(space::MD, space::SM + 2.0))
             .show(ui, |ui| {
-                ui.set_width(ui.available_width());
+                place::fill_width(ui);
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(ui.available_width() - 96.0);
@@ -79,7 +80,7 @@ pub(in crate::ui) fn render_details(ctx: &egui::Context, state: &mut RewarpUiSta
                         ui.label(RichText::new(tr("Location")).font(text::caption()).color(color::TEXT_MUTED));
                         ui.add(egui::Label::new(RichText::new(&clip.file).font(text::caption()).color(color::TEXT)).wrap());
                     });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    place::at_right(ui, |ui| {
                         if ui.add(Button::ghost(tr("Copy path")).small()).clicked() {
                             ui.ctx().copy_text(clip.file.clone());
                             copied = true;
@@ -92,7 +93,7 @@ pub(in crate::ui) fn render_details(ctx: &egui::Context, state: &mut RewarpUiSta
             if ui.add(Button::secondary(tr("Show in File Explorer"))).clicked() {
                 reveal = true;
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            place::at_right(ui, |ui| {
                 if ui.add(Button::primary(tr("Close"))).clicked() {
                     close = true;
                 }
@@ -104,7 +105,7 @@ pub(in crate::ui) fn render_details(ctx: &egui::Context, state: &mut RewarpUiSta
         state.banner = Some((tr("Path copied").to_owned(), now_secs));
     }
     if reveal {
-        crate::ui::show_in_explorer(state, &clip.file, now_secs);
+        crate::ui::show_in_explorer(state, &clip.file);
     }
     if close {
         state.pages.details = None;

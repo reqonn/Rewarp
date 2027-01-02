@@ -3,6 +3,7 @@
 
 use egui::{Align2, Color32, ColorImage, Id, Pos2, Rect, RichText, Rounding, Sense, Stroke, TextureHandle, TextureOptions, Ui, Vec2};
 use rewarp::editor::{titles, Edges, Shape, Title, TitleStyle};
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{icons, Button};
 
@@ -50,7 +51,7 @@ pub(super) fn rail(ui: &mut Ui, e: &mut Editor, r: Rect) {
     let h = (r.height() / rows - space::XS).min(62.0);
     for (i, (panel, icon, label)) in ITEMS.into_iter().enumerate() {
         let at = Rect::from_min_size(Pos2::new(r.left() + 6.0, r.top() + i as f32 * (h + space::XS)), Vec2::new(r.width() - 12.0, h));
-        let resp = ui.interact(at, Id::new(("editor_rail", i)), Sense::click());
+        let resp = place::clickable(ui, at, ("editor_rail", i));
         let on = e.panel == Some(panel);
         if on || resp.hovered() {
             ui.painter().rect_filled(at, Rounding::same(radius::MD), if on { color::raised() } else { color::hover() });
@@ -134,14 +135,14 @@ fn styles(ui: &mut Ui, e: &mut Editor) {
     let ppp = ui.ctx().pixels_per_point();
     let w = ((ui.available_width() - space::SM) / 2.0).floor();
     for (row, pair) in STYLES.chunks(2).enumerate() {
-        let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 84.0), Sense::hover());
+        let line = place::strip(ui, 84.0);
         for (col, (style, name)) in pair.iter().enumerate() {
             let r = Rect::from_min_size(line.min + Vec2::new(col as f32 * (w + space::SM), 0.0), Vec2::new(w, line.height()));
             let resp = parts::card(ui, Id::new(("editor_add_text", row * 2 + col)), r, false);
             if let Some(t) = sample(ui, *style, (30.0 * ppp) as u32) {
                 let size = t.size_vec2() / ppp;
                 let at = Rect::from_center_size(r.center() - Vec2::new(0.0, 10.0), size * ((r.width() - 8.0) / size.x).min(1.0));
-                ui.painter().image(t.id(), at, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                ui.painter().image(t.id(), at, place::WHOLE, Color32::WHITE);
             }
             ui.painter().text(Pos2::new(r.center().x, r.bottom() - 14.0), Align2::CENTER_CENTER, tr(name), text::caption(), color::TEXT_MUTED);
             if resp.clicked() {
@@ -182,7 +183,7 @@ fn frame(ui: &mut Ui, e: &mut Editor) {
     parts::heading(ui, "Shape");
     let now = e.h.now().shape;
     for (i, (shape, name, what, ratio)) in SHAPES.into_iter().enumerate() {
-        let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 48.0), Sense::hover());
+        let r = place::strip(ui, 48.0);
         let on = now == shape;
         let resp = parts::card(ui, Id::new(("editor_shape", i)), r, on);
         let size = if ratio > 1.0 { Vec2::new(24.0, 24.0 / ratio) } else { Vec2::new(24.0 * ratio, 24.0) };

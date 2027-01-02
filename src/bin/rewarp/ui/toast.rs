@@ -7,6 +7,7 @@ use crate::state::Made;
 use rewarp::ipc::ClipChange;
 use super::helpers::glide;
 use super::*;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{close_button_at, icons};
 
@@ -48,7 +49,7 @@ impl Toast {
     }
 }
 
-/// Messages are plain strings (many come from the daemon); the ones that
+/// Messages are plain strings (many come from the recorder); the ones that
 /// report a failure all start alike. What a clip or folder is called says
 /// nothing about that.
 fn is_problem(msg: &str) -> bool {
@@ -208,7 +209,7 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
     let Some(toast) = live.clone().or(before) else { return };
     ctx.data_mut(|d| d.insert_temp(last_id, toast.clone()));
     if live.as_ref().is_some_and(|t| t.undo.is_some()) && ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Z)) && !ctx.wants_keyboard_input() {
-        undo(state, &toast, now);
+        undo(state, &toast);
     }
 
     let screen = ctx.screen_rect();
@@ -243,7 +244,7 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
         Vec2::new(w, H),
     );
 
-    let area = egui::Area::new(Id::new("status_toast")).order(Order::Tooltip).constrain(false).fixed_pos(rect.min);
+    let area = egui::Area::new(Id::new("toast")).order(Order::Tooltip).constrain(false).fixed_pos(rect.min);
     area.show(ctx, |ui| {
         ui.set_opacity(ease);
         // Takes the clicks that would go to what is below it.
@@ -287,7 +288,7 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
         if let Some(g) = action_g {
             let r = Rect::from_min_max(Pos2::new(right - g.size().x - space::MD * 2.0, mid - BTN_H / 2.0), Pos2::new(right, mid + BTN_H / 2.0));
             p.vline(r.left() - space::SM, (mid - 10.0)..=(mid + 10.0), Stroke::new(1.0_f32, color::menu_divider()));
-            let resp = ui.interact(r, Id::new("toast_action"), Sense::click());
+            let resp = place::clickable(ui, r, "toast_action");
             if resp.hovered() {
                 p.rect_filled(r, Rounding::same(radius::SM), color::hover());
             }
@@ -300,18 +301,18 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
                             job.stop();
                         }
                     }
-                    Kind::Counting => state.ask_recorder(Request::Record, now),
+                    Kind::Counting => state.ask_recorder(Request::Record),
                     _ if !toast.links.is_empty() => state.copy_cloud_links(&toast.links),
-                    _ => undo(state, &toast, now),
+                    _ => undo(state, &toast),
                 }
             }
         }
     });
 }
 
-fn undo(state: &mut RewarpUiState, toast: &Toast, now: f64) {
+fn undo(state: &mut RewarpUiState, toast: &Toast) {
     if let Some(id) = toast.undo {
-        state.ask_recorder(Request::Clip { id, change: ClipChange::OutOfTrash }, now);
+        state.ask_recorder(Request::Clip { id, change: ClipChange::OutOfTrash });
         state.banner = None;
     }
 }
@@ -352,7 +353,7 @@ mod tests {
             let _ = ctx.run(egui::RawInput::default(), |ctx| toast = current(ctx, &mut state, 1.0));
             toast.unwrap().kind
         };
-        let busy = "Save already in progress";
+        let busy = "The last clip is still being saved";
         assert!(kind(busy, Some(busy)) == Kind::Problem);
         assert!(kind(busy, None) == Kind::Done && kind("Clip renamed", Some(busy)) == Kind::Done);
     }
@@ -376,7 +377,7 @@ mod tests {
     #[test]
     fn failures_are_told_from_successes() {
         assert!(is_problem("Could not compress: disk full"));
-        assert!(is_problem("Copied 3 clips, 1 failed"));
+        assert!(is_problem("3 clips copied, 1 failed"));
         for msg in ["Hotkey already in use", "This picture cannot be read", "The clipboard is in use"] {
             assert!(is_problem(msg), "{msg}");
         }

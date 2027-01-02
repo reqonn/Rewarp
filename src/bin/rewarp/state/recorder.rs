@@ -8,11 +8,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use rewarp::config::{AppConfig, LibrarySettings};
 use rewarp::ipc::{ClipChange, RecorderState, Request, Reply, TrimEdit};
-use rewarp::library::{SavedClip, ExternalClipSource};
+use rewarp::library::{clips_in_words, FoundFolder, SavedClip};
 use rewarp::win32::unix_time;
 
 use super::{RewarpUiState, Waker};
@@ -329,8 +329,8 @@ impl RewarpUiState {
         self.recorder.send(req);
     }
 
-    /// Shows the change at once, then sends it. The time is not needed.
-    pub fn ask_recorder(&mut self, req: Request, _now_secs: f64) {
+    /// Shows the change at once, then sends it.
+    pub fn ask_recorder(&mut self, req: Request) {
         let req = match req {
             // They do not know yet what the backup brings, and would undo it.
             Request::Settings(config) if !self.recorder.restoring.is_empty() => {
@@ -345,7 +345,7 @@ impl RewarpUiState {
     }
 
     /// The same change to all these clips, as one request.
-    pub fn change_clips(&mut self, ids: Vec<i64>, change: ClipChange, now_secs: f64) {
+    pub fn change_clips(&mut self, ids: Vec<i64>, change: ClipChange) {
         let library = &mut self.snapshot.library;
         match ids.len() {
             0 => {}
@@ -353,7 +353,7 @@ impl RewarpUiState {
             1 => {
                 let id = ids[0];
                 if change == ClipChange::ToTrash {
-                    if let Some(clip) = library.clips.iter().find(|clip| clip.id == id).cloned() {
+                    if let Some(clip) = library.clip(id).cloned() {
                         library.trash.insert(0, clip);
                     }
                 } else if change == ClipChange::OutOfTrash {
@@ -363,9 +363,9 @@ impl RewarpUiState {
                         self.bump_clips_rev();
                     }
                 }
-                self.ask_recorder(Request::Clip { id, change }, now_secs);
+                self.ask_recorder(Request::Clip { id, change });
             }
-            _ => self.ask_recorder(Request::Clips { ids, change }, now_secs),
+            _ => self.ask_recorder(Request::Clips { ids, change }),
         }
     }
 
@@ -402,9 +402,9 @@ impl RewarpUiState {
         }
     }
 
-    pub fn send_settings(&mut self, now_secs: f64) {
+    pub fn send_settings(&mut self) {
         let config = self.snapshot.config.clone();
-        self.ask_recorder(Request::Settings(config), now_secs);
+        self.ask_recorder(Request::Settings(config));
     }
 
     fn show_change(&mut self, req: &Request) {
@@ -616,11 +616,9 @@ impl RewarpUiState {
         match result {
             Err(TryRecvError::Empty) => return false,
             Err(TryRecvError::Disconnected) => {}
-            Ok((copied, 0)) => {
-                self.show_banner(format!("Copied {copied} clips to folder"), now_secs);
-            }
             Ok((copied, failed)) => {
-                self.show_banner(format!("Copied {copied} clips, {failed} failed"), now_secs);
+                let told = format!("{} copied", clips_in_words(copied));
+                self.show_banner(if failed > 0 { format!("{told}, {failed} failed") } else { told }, now_secs);
             }
         }
         self.waiting.export = None;
@@ -666,6 +664,7 @@ impl RewarpUiState {
             self.recorder.needs_full_lists = true;
             return;
         };
+        let replaced = answer.edit.as_ref().filter(|edit| edit.overwrite).map(|edit| edit.id);
         if !response.ok && !answer.question {
             // The change is already on screen but did not happen. The recorder
             // sees no news in that, so ask for its lists explicitly.
@@ -682,6 +681,10 @@ impl RewarpUiState {
                 self.take_over_snapshot(snapshot);
             }
         }
+        // The file of its picture is another one now.
+        if let Some(picture) = replaced.and_then(|id| self.any_clip(id)).map(|clip| clip.picture.clone()) {
+            self.read_thumbnail_again(&picture);
+        }
         if let Some(sources) = response.found {
             self.take_external_sources(sources);
         }
@@ -689,26 +692,15 @@ impl RewarpUiState {
             if !response.ok {
                 self.refused = Some(message.clone());
             }
-            self.take_message(message, now_secs);
+            self.show_banner(message, now_secs);
         }
     }
 
-    fn take_external_sources(&mut self, sources: Vec<ExternalClipSource>) {
+    fn take_external_sources(&mut self, sources: Vec<FoundFolder>) {
         self.import.ticked = vec![true; sources.len()];
         self.import.found = sources;
         self.import.looked = true;
         self.import.preview = None;
-    }
-
-    fn take_message(&mut self, message: String, now_secs: f64) {
-        const PICTURES_CHANGED: [&str; 3] = ["Trimmed", "Saved edits to", "Library updated:"];
-        if message == "Settings applied" {
-            return;
-        }
-        if PICTURES_CHANGED.iter().any(|part| message.contains(part)) {
-            self.forget_all_thumbnails();
-        }
-        self.show_banner(message, now_secs);
     }
 
     pub(super) fn notice_silence(&mut self, now_secs: f64) {
@@ -746,7 +738,7 @@ impl RewarpUiState {
         if now_secs - self.link.send_at < SETTINGS_SETTLE_SECS {
             ctx.request_repaint_after(Duration::from_millis(80));
         } else if let Some(config) = self.link.unsent.take() {
-            self.ask_recorder(Request::Settings(config), now_secs);
+            self.ask_recorder(Request::Settings(config));
         }
     }
 
@@ -827,8 +819,8 @@ impl RewarpUiState {
 
 /// Until the clock shows the next second, and a little more so that it does.
 fn until_next_second() -> Duration {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    Duration::from_millis(1005 - u64::from(now.subsec_millis()))
+    let into_this_one = rewarp::win32::unix_now().subsec_millis();
+    Duration::from_millis(1005 - u64::from(into_this_one))
 }
 
 #[cfg(test)]

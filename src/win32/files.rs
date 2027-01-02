@@ -1,7 +1,7 @@
 //! Files as the user meets them in Explorer: show, copy, hide, throw away.
 
-use super::{our_window, os_to_wide_null, to_wide_null, long_path, ComApartment};
-use std::ffi::OsString;
+use super::{long_path, os_to_wide_null, our_window, ComApartment};
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, FileTimes};
 use std::io::ErrorKind;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -28,32 +28,31 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 /// Opens a page of the Windows settings, like `ms-settings:startupapps`. Only
 /// ones named in our code, never text from elsewhere.
 pub fn open_windows_settings(page: &str) {
-    if !page.starts_with("ms-settings:") {
-        return;
+    if page.starts_with("ms-settings:") {
+        shell(w!("open"), page.as_ref());
     }
-    let page = to_wide_null(page);
-    // SAFETY: the text lives until the call returns.
-    unsafe { ShellExecuteW(None, w!("open"), PCWSTR(page.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
 }
 
 /// Opens a text file of ours in the program that is set for them.
 pub fn open_text_file(file: &Path) -> bool {
-    open_with_shell(w!("open"), file)
+    shell(w!("open"), shell_path(file).as_os_str())
 }
 
 /// Opens a folder in Explorer.
 pub fn open_folder(folder: &Path) -> bool {
     // Not "open": next to a program of the same name that would start it.
-    open_with_shell(w!("explore"), folder)
+    shell(w!("explore"), shell_path(folder).as_os_str())
 }
 
-fn open_with_shell(what: PCWSTR, path: &Path) -> bool {
+/// Does what choosing `entry` in the menu of `thing` does in Explorer. That can
+/// be a file, a folder or an address. False if nothing happens.
+pub(crate) fn shell(entry: PCWSTR, thing: &OsStr) -> bool {
     let _com = ComApartment::enter();
-    let path = os_to_wide_null(shell_path(path).as_os_str());
+    let (thing, nothing) = (os_to_wide_null(thing), PCWSTR::null());
     // SAFETY: both texts end in a zero and live until the call returns.
-    let result = unsafe { ShellExecuteW(None, what, PCWSTR(path.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+    let answer = unsafe { ShellExecuteW(None, entry, PCWSTR(thing.as_ptr()), nothing, nothing, SW_SHOWNORMAL) };
     // Everything up to 32 is an error.
-    result.0 as usize > 32
+    answer.0 as usize > 32
 }
 
 /// Clipboard format for a list of files.

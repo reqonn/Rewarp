@@ -49,6 +49,13 @@ pub fn hurry_this_thread() {
     set_current_thread_priority(THREAD_PRIORITY_ABOVE_NORMAL);
 }
 
+/// For work that has to be on time: exact timers, and the calling thread before
+/// others. Both last as long as the value, or as the thread.
+pub fn run_on_time() -> FineClock {
+    hurry_this_thread();
+    FineClock::one_ms()
+}
+
 /// While it exists, the calling thread is one of those that run on time.
 pub struct UrgentThread {
     before: THREAD_PRIORITY,

@@ -28,7 +28,7 @@ pub(super) fn processes() -> Vec<(u32, u32, String)> {
     unsafe {
         let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return all };
         let mut entry =
-            PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+            PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
         let mut more = Process32FirstW(snap, &mut entry).is_ok();
         while more {
             let name = entry.szExeFile.split(|&c| c == 0).next().unwrap_or_default();

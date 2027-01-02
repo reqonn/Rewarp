@@ -1,6 +1,6 @@
 //! The Windows pickers for files and folders.
 
-use super::{os_to_wide_null, shell_path, long_path, ComApartment};
+use super::{long_path, os_to_wide_null, shell_path, ComApartment};
 use std::path::{Path, PathBuf};
 use windows::core::{Result, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::ERROR_CANCELLED;
@@ -16,7 +16,7 @@ use windows::Win32::UI::Shell::{
 type Filter = (&'static str, &'static str);
 
 /// Follows every other filter, for files with an unusual ending.
-const ALL_FILES: Filter = ("All Files (*.*)", "*.*");
+const ALL_FILES: Filter = ("All files (*.*)", "*.*");
 const VIDEOS: Filter = ("Videos", "*.mp4;*.mkv;*.mov;*.m4v;*.avi;*.wmv;*.webm");
 const MEDIA: Filter = ("Videos and pictures", "*.mp4;*.mkv;*.mov;*.m4v;*.avi;*.wmv;*.webm;*.png;*.jpg;*.jpeg;*.bmp;*.webp");
 const SOUNDS: Filter = (
@@ -24,7 +24,7 @@ const SOUNDS: Filter = (
     "*.mp3;*.wav;*.m4a;*.aac;*.flac;*.wma;*.ogg;*.opus;*.mp4;*.mkv;*.mov",
 );
 const PICTURES: Filter = ("Pictures", "*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif");
-const PROGRAMS: Filter = ("Executable Files (*.exe)", "*.exe");
+const PROGRAMS: Filter = ("Programs (*.exe)", "*.exe");
 
 /// What the user may choose.
 #[derive(Clone, Copy)]
@@ -37,7 +37,7 @@ enum Choice {
 
 /// Asks where clips should be stored.
 pub fn ask_for_folder(initial_dir: &str) -> Option<String> {
-    pick("Select Rewarp Clips Folder", Choice::Folder, initial_dir)
+    pick("Choose a folder for your clips", Choice::Folder, initial_dir)
 }
 
 /// Asks for a backup of settings and library to restore.
@@ -47,7 +47,7 @@ pub fn ask_for_backup(initial_dir: &str) -> Option<String> {
 
 /// Asks where the selected clips should be copied to.
 pub fn ask_where_to_export() -> Option<String> {
-    pick("Export Selected Clips To Folder", Choice::Folder, "")
+    pick("Copy the clips to", Choice::Folder, "")
 }
 
 /// Asks for a video.
@@ -73,7 +73,7 @@ pub fn ask_for_picture() -> Option<String> {
 /// Asks for the program of a game.
 pub fn ask_for_program() -> Option<String> {
     let choice = Choice::File(Some(PROGRAMS));
-    pick("Select Game Executable (.exe)", choice, "")
+    pick("Choose the program of the game", choice, "")
 }
 
 /// What was chosen. Nothing for cancel and for any failure, which is only told

@@ -24,10 +24,9 @@ fn play_icon_size(rect: Rect) -> f32 {
 }
 
 /// Stands in for the icon of a game. It looks the same for every game.
-pub fn paint_unknown_game(painter: &Painter, rect: Rect, _game_name: &str, _accent: Color32) {
-    let grey = Color32::from_rgb(150, 150, 158);
+pub fn paint_unknown_game(painter: &Painter, rect: Rect) {
     let size = shorter_side(rect) * 0.95;
-    icons::paint(painter, rect.center(), icons::GAMES, size, grey);
+    icons::paint(painter, rect.center(), icons::GAMES, size, color::TEXT_MUTED);
 }
 
 /// A picture with rounded, smooth corners. `uv` is stretched over `rect`.

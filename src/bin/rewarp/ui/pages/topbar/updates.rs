@@ -1,11 +1,12 @@
 //! The bell and its pop-out.
 
+use rewarp::ui_kit::place;
 use rewarp::library::StorageWarning;
 
 use super::*;
 
 pub(super) fn bell_button(ui: &mut Ui, state: &mut RewarpUiState) -> Rect {
-    let has_update = matches!(state.settings.update, UpdateStep::Available(_));
+    let has_update = matches!(state.settings.update, UpdateStep::Ready(_));
     let open = state.pages.updates_open;
     let (rect, resp) = icon_chip(ui, icons::NOTIFICATIONS, if open { color::TEXT } else { color::TEXT_MUTED }, open);
     let warning = state.snapshot.library.warning;
@@ -36,7 +37,7 @@ fn storage_warning(ui: &mut Ui, state: &mut RewarpUiState, warning: StorageWarni
         .rounding(Rounding::same(radius::SM))
         .inner_margin(egui::Margin::same(space::MD))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            place::fill_width(ui);
             ui.label(RichText::new(tr(warning.title())).font(text::label()).color(color::WARNING));
             ui.label(RichText::new(tr(warning.advice())).font(text::caption()).color(color::TEXT_MUTED));
             ui.add_space(space::XS);
@@ -57,14 +58,14 @@ pub(super) fn updates_popout(ctx: &egui::Context, state: &mut RewarpUiState, anc
         popout_heading(ui, "Updates");
         let current = rewarp::updater::THIS_VERSION;
         let (title, sub) = match &state.settings.update {
-            UpdateStep::Available(info) => (format!("{} {}", tr("Rewarp"), info.version), tr("A new version is ready to install.").to_owned()),
-            UpdateStep::Downloading(info) => {
+            UpdateStep::Ready(info) => (format!("{} {}", tr("Rewarp"), info.version), tr("A new version is ready to install.").to_owned()),
+            UpdateStep::Loading(info) => {
                 let about = state.update_waits_for().unwrap_or("Rewarp restarts when it's done.");
                 (format!("{} {}", tr("Installing"), info.version), tr(about).to_owned())
             }
-            UpdateStep::Checking => (tr("Checking for updates…").to_owned(), format!("{} {current}", tr("You have"))),
-            UpdateStep::Error(info, e) => (format!("{} {}", tr("Couldn't install"), info.version), e.clone()),
-            UpdateStep::CheckFailed(e) => (tr("Couldn't check for updates").to_owned(), e.clone()),
+            UpdateStep::Asking => (tr("Checking for updates…").to_owned(), format!("{} {current}", tr("You have"))),
+            UpdateStep::Failed(info, e) => (format!("{} {}", tr("Couldn't install"), info.version), e.clone()),
+            UpdateStep::NoAnswer(e) => (tr("Couldn't check for updates").to_owned(), e.clone()),
             _ if rewarp::store::is_store_app() => (format!("Rewarp {current}"), tr("Updates come from the Microsoft Store.").to_owned()),
             _ => (tr("You're up to date").to_owned(), format!("Rewarp {current}")),
         };
@@ -73,17 +74,17 @@ pub(super) fn updates_popout(ctx: &egui::Context, state: &mut RewarpUiState, anc
             .rounding(Rounding::same(radius::SM))
             .inner_margin(egui::Margin::same(space::MD))
             .show(ui, |ui| {
-                ui.set_width(ui.available_width());
+                place::fill_width(ui);
                 ui.label(RichText::new(title).font(text::label()).color(color::TEXT));
                 ui.label(RichText::new(sub).font(text::caption()).color(color::TEXT_MUTED));
                 ui.add_space(space::XS);
                 match state.settings.update.clone() {
-                    UpdateStep::Available(info) | UpdateStep::Error(info, _) => {
+                    UpdateStep::Ready(info) | UpdateStep::Failed(info, _) => {
                         if ui.add(Button::accent(tr("Install update")).small()).clicked() {
                             state.get_update(info);
                         }
                     }
-                    UpdateStep::Checking | UpdateStep::Downloading(_) => {}
+                    UpdateStep::Asking | UpdateStep::Loading(_) => {}
                     _ => {
                         ui.horizontal(|ui| {
                             if rewarp::store::is_store_app() {
@@ -112,7 +113,7 @@ pub(super) fn updates_popout(ctx: &egui::Context, state: &mut RewarpUiState, anc
             ui.horizontal(|ui| {
                 let msg = widgets::fit(ui, &e.message, text::body(), ui.available_width() - 70.0);
                 ui.label(RichText::new(msg).font(text::body()).color(color::TEXT));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                place::at_right(ui, |ui| {
                     ui.label(RichText::new(crate::state::RewarpUiState::ago_text(e.unix_secs.min(now))).font(text::caption()).color(color::TEXT_DIM));
                 });
             });

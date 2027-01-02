@@ -13,7 +13,6 @@ mod popup;
 mod tool;
 mod waiting;
 
-use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -34,7 +33,7 @@ use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, HDC, HMONITOR, MONITORINFO,
+    EnumDisplayMonitors, MonitorFromPoint, HDC, HMONITOR, MONITORINFO,
     MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -503,14 +502,10 @@ pub(super) fn scale_at(at: POINT) -> (f32, RECT) {
 
 /// The same for this screen, with all of its area.
 pub(super) fn screen_info(screen: HMONITOR) -> (f32, MONITORINFO) {
-    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
     let (mut dpi, mut same) = (96, 96);
-    // SAFETY: the out parameters outlive the calls.
-    unsafe {
-        let _ = GetMonitorInfoW(screen, &mut info);
-        let _ = GetDpiForMonitor(screen, MDT_EFFECTIVE_DPI, &mut dpi, &mut same);
-    }
-    (dpi as f32 / 96.0, info)
+    // SAFETY: the out parameters outlive the call.
+    let _ = unsafe { GetDpiForMonitor(screen, MDT_EFFECTIVE_DPI, &mut dpi, &mut same) };
+    (dpi as f32 / 96.0, rewarp::win32::screen_info(screen).unwrap_or_default())
 }
 
 /// The windows one can see, from front to back.

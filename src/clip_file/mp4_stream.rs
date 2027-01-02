@@ -8,7 +8,7 @@ use std::path::Path;
 
 use crate::config::VideoCodec;
 
-use super::mp4_boxes::{begin_media, aac_description, build_moov, video_description, end_media, put_box, Kind, Track};
+use super::mp4_boxes::{aac_description, begin_media, build_moov, end_media, put_box, video_description, Kind, Track};
 use super::video_nals::{av1_sequence_header, strip_av1_delimiters, ParamSets};
 use super::FileSample;
 
@@ -68,8 +68,8 @@ impl Mp4Writer {
         let room = index_bytes(frames, audio_packets);
         let start = 8 + brand.len() as u64;
         let write = |f: &mut BufWriter<File>| -> std::io::Result<()> {
-            put_box(f, *b"ftyp", &brand)?;
-            put_box(f, *b"free", &vec![0; room as usize - 8])?;
+            put_box(f, b"ftyp", &brand)?;
+            put_box(f, b"free", &vec![0; room as usize - 8])?;
             begin_media(f)
         };
         write(&mut f).map_err(|e| format!("write video file: {e}"))?;
@@ -190,12 +190,12 @@ impl Mp4Writer {
             // A leftover gap must be empty or hold at least a box header.
             if need == room || need + 8 <= room {
                 self.f.seek(SeekFrom::Start(start))?;
-                put_box(&mut self.f, *b"moov", &moov)?;
+                put_box(&mut self.f, b"moov", &moov)?;
                 if need < room {
-                    put_box(&mut self.f, *b"free", &vec![0; (room - need - 8) as usize])?;
+                    put_box(&mut self.f, b"free", &vec![0; (room - need - 8) as usize])?;
                 }
             } else {
-                put_box(&mut self.f, *b"moov", &moov)?;
+                put_box(&mut self.f, b"moov", &moov)?;
             }
             self.f.flush()?;
             self.f.get_ref().metadata().map(|m| m.len())
@@ -222,7 +222,8 @@ mod tests {
 
     #[test]
     fn index_goes_to_the_front_and_parses() {
-        let path = std::env::temp_dir().join(format!("rewarp_mp4_stream_{}.mp4", std::process::id()));
+        let dir = crate::test_dir::TestDir::new("mp4-stream");
+        let path = dir.join("a.mp4");
         for frames in [4, 4000, 0] {
             let mut m = Mp4Writer::create(&path, VideoCodec::H264, 640, 360, frames, 4).unwrap();
             m.set_header(&[0, 0, 0, 1, 0x67, 0x64, 0, 42, 1, 0, 0, 0, 1, 0x68, 1, 2]);
@@ -239,6 +240,5 @@ mod tests {
             let mdat = data.windows(4).position(|w| w == b"mdat").unwrap();
             assert!(frames == 0 || moov < mdat);
         }
-        let _ = std::fs::remove_file(&path);
     }
 }

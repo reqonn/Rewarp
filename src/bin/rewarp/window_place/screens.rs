@@ -3,9 +3,7 @@
 use super::{Monitor, PxRect};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT, TRUE};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
-use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
-};
+use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::{
     GetDpiForMonitor, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -46,21 +44,18 @@ unsafe extern "system" fn add_monitor(
     _: *mut RECT,
     list: LPARAM,
 ) -> BOOL {
-    let mut info =
-        MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let Some(info) = rewarp::win32::screen_info(handle) else { return TRUE };
     let (mut dpi, mut dpi_y) = (96, 96);
     // SAFETY: `list` is the vector of `present_monitors`, used by nobody else
     // during the call; the other pointers are to locals of the right type.
     unsafe {
-        if GetMonitorInfoW(handle, &mut info).as_bool() {
-            let known = GetDpiForMonitor(handle, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y).is_ok();
-            (*(list.0 as *mut Vec<Monitor>)).push(Monitor {
-                bounds: info.rcMonitor.into(),
-                work: info.rcWork.into(),
-                scale: if known { dpi as f32 / 96.0 } else { 1.0 },
-                primary: info.dwFlags & MONITORINFOF_PRIMARY != 0,
-            });
-        }
+        let known = GetDpiForMonitor(handle, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y).is_ok();
+        (*(list.0 as *mut Vec<Monitor>)).push(Monitor {
+            bounds: info.rcMonitor.into(),
+            work: info.rcWork.into(),
+            scale: if known { dpi as f32 / 96.0 } else { 1.0 },
+            primary: info.dwFlags & MONITORINFOF_PRIMARY != 0,
+        });
     }
     TRUE
 }
@@ -119,7 +114,7 @@ fn cloak(window: HWND, on: bool) {
     let on = BOOL::from(on);
     // SAFETY: the attribute is a BOOL, and `on` outlives the call.
     let _ = unsafe {
-        DwmSetWindowAttribute(window, DWMWA_CLOAK, (&on as *const BOOL).cast(), std::mem::size_of::<BOOL>() as u32)
+        DwmSetWindowAttribute(window, DWMWA_CLOAK, (&on as *const BOOL).cast(), size_of::<BOOL>() as u32)
     };
 }
 

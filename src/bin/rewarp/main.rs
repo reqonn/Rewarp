@@ -69,6 +69,10 @@ fn setup_step(args: &[String]) -> Option<usize> {
 }
 
 #[cfg(test)]
+#[path = "../../test_dir.rs"]
+mod test_dir;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

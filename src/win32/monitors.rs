@@ -3,6 +3,7 @@
 use super::*;
 use windows::Win32::Devices::Display::*;
 use windows::Win32::Graphics::Gdi::{EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS, MONITORINFOEXW};
+use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
 
 /// A screen connected to this PC.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,7 +44,7 @@ fn screens_in_use() -> Vec<DISPLAYCONFIG_PATH_INFO> {
 fn windows_name_of(path: &DISPLAYCONFIG_PATH_INFO) -> Option<String> {
     let mut src = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
     src.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
-    src.header.size = std::mem::size_of_val(&src) as u32;
+    src.header.size = size_of_val(&src) as u32;
     (src.header.adapterId, src.header.id) = (path.sourceInfo.adapterId, path.sourceInfo.id);
     // SAFETY: the header says what it is and how large.
     (unsafe { DisplayConfigGetDeviceInfo(&mut src.header) } == 0).then(|| text_of_wide(&src.viewGdiDeviceName))
@@ -55,7 +56,7 @@ pub(super) fn monitor_models() -> Vec<(String, Option<String>, bool)> {
         let name = windows_name_of(path)?;
         let mut to = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
         to.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
-        to.header.size = std::mem::size_of_val(&to) as u32;
+        to.header.size = size_of_val(&to) as u32;
         (to.header.adapterId, to.header.id) = (path.targetInfo.adapterId, path.targetInfo.id);
         // SAFETY: as above.
         if unsafe { DisplayConfigGetDeviceInfo(&mut to.header) } != 0 {
@@ -76,19 +77,31 @@ pub fn ordinary_white(screen: HMONITOR) -> Option<f32> {
     let path = screens_in_use().into_iter().find(|path| windows_name_of(path).as_ref() == Some(&name))?;
     let mut white = DISPLAYCONFIG_SDR_WHITE_LEVEL::default();
     white.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL;
-    white.header.size = std::mem::size_of_val(&white) as u32;
+    white.header.size = size_of_val(&white) as u32;
     (white.header.adapterId, white.header.id) = (path.targetInfo.adapterId, path.targetInfo.id);
     // SAFETY: the header says what it is and how large.
     let known = unsafe { DisplayConfigGetDeviceInfo(&mut white.header) } == 0 && white.SDRWhiteLevel > 0;
     known.then(|| white.SDRWhiteLevel as f32 / 1000.0)
 }
 
+/// What Windows knows about a screen. `None` once it is gone.
+fn about(screen: HMONITOR) -> Option<MONITORINFOEXW> {
+    let mut about = MONITORINFOEXW::default();
+    about.monitorInfo.cbSize = size_of_val(&about) as u32;
+    // SAFETY: the larger structure begins with the smaller one, and its size
+    // tells Windows which of them it is.
+    unsafe { GetMonitorInfoW(screen, (&raw mut about).cast()) }.as_bool().then_some(about)
+}
+
+/// Where a screen is on the desktop, how much of it the taskbar leaves free and
+/// whether it is the main one. `None` once it is gone.
+pub fn screen_info(screen: HMONITOR) -> Option<MONITORINFO> {
+    about(screen).map(|about| about.monitorInfo)
+}
+
 /// Windows' name for a screen, like "\\.\DISPLAY1".
 fn name_of(screen: HMONITOR) -> Option<String> {
-    let mut info = MONITORINFOEXW::default();
-    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
-    // SAFETY: `info` is as large as it says; a screen that is gone gives an error.
-    unsafe { GetMonitorInfoW(screen, &mut info.monitorInfo) }.as_bool().then(|| text_of_wide(&info.szDevice))
+    about(screen).map(|about| text_of_wide(&about.szDevice))
 }
 
 /// All screens, the main one first, the others from left to right.
@@ -111,19 +124,15 @@ fn plain_monitors() -> Vec<Monitor> {
 
     unsafe extern "system" fn add(h: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> BOOL {
         let list = &mut *(out.0 as *mut Vec<(i32, Monitor)>);
-        let mut info = MONITORINFOEXW::default();
-        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
-        if GetMonitorInfoW(h, &mut info.monitorInfo).as_bool() {
-            let r = info.monitorInfo.rcMonitor;
-            let name = String::from_utf16_lossy(&info.szDevice).trim_end_matches('\0').to_owned();
-            let main = info.monitorInfo.dwFlags & 1 != 0;
+        if let Some(about) = about(h) {
+            let r = about.monitorInfo.rcMonitor;
             list.push((r.left, Monitor {
                 handle: h.0 as isize,
-                name,
+                name: text_of_wide(&about.szDevice),
                 width: (r.right - r.left) as u32,
                 height: (r.bottom - r.top) as u32,
                 hz: 0,
-                main,
+                main: about.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
                 model: None,
                 built_in: false,
             }));
@@ -147,10 +156,8 @@ pub fn screen_or_main(name: &str) -> Option<isize> {
 
 /// Where a screen is on the desktop.
 pub fn monitor_rect(screen: HMONITOR) -> Option<RECT> {
-    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-    let known = unsafe { GetMonitorInfoW(screen, &mut info) }.as_bool();
-    let r = info.rcMonitor;
-    (known && r.right > r.left && r.bottom > r.top).then_some(r)
+    let r = screen_info(screen)?.rcMonitor;
+    (r.right > r.left && r.bottom > r.top).then_some(r)
 }
 
 /// The screen with our window.
@@ -169,19 +176,15 @@ pub struct OurScreen {
 pub fn our_screen() -> Option<OurScreen> {
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     let ours = our_window()?;
-    let mut info = MONITORINFOEXW::default();
-    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
-    // SAFETY: only asks. `info` is as large as it says and outlives the calls.
-    unsafe {
-        let screen = MonitorFromWindow(ours, MONITOR_DEFAULTTONEAREST);
-        GetMonitorInfoW(screen, &mut info.monitorInfo).as_bool().then_some(())?;
-        Some(OurScreen {
-            handle: screen.0 as isize,
-            name: text_of_wide(&info.szDevice),
-            hz: refresh_hz(PCWSTR(info.szDevice.as_ptr()))?,
-            in_front: GetForegroundWindow() == ours,
-        })
-    }
+    // SAFETY: both only ask, and a window that is gone does no harm.
+    let (screen, in_front) = unsafe { (MonitorFromWindow(ours, MONITOR_DEFAULTTONEAREST), GetForegroundWindow() == ours) };
+    let about = about(screen)?;
+    Some(OurScreen {
+        handle: screen.0 as isize,
+        name: text_of_wide(&about.szDevice),
+        hz: refresh_hz(PCWSTR(about.szDevice.as_ptr()))?,
+        in_front,
+    })
 }
 
 /// How often the screen with our window (or the main one) shows a picture.
@@ -190,7 +193,7 @@ pub fn refresh_rate() -> u32 {
 }
 
 fn refresh_hz(screen: PCWSTR) -> Option<u32> {
-    let mut mode = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+    let mut mode = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
     // SAFETY: `screen` is null or ends with a zero, and `mode` is writable.
     let known = unsafe { EnumDisplaySettingsW(screen, ENUM_CURRENT_SETTINGS, &mut mode) }.as_bool();
     (known && (24..=1000).contains(&mode.dmDisplayFrequency)).then_some(mode.dmDisplayFrequency)

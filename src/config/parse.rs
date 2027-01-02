@@ -106,7 +106,7 @@ fn repair(tree: &mut Tree, defaults: &Value, place: &mut Vec<String>, reset: &mu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{ReplayLength, FrameRate, Resolution, UiSound};
+    use crate::config::{FrameRate, ReplayLength, Resolution, UiSound};
 
     #[track_caller]
     fn toml(text: &str) -> AppConfig {

@@ -149,7 +149,7 @@ mod tests {
     use egui::ColorImage;
 
     use super::*;
-    use crate::player::decoder::{How, ClipPlayer, LONGEST_JUMP};
+    use crate::player::decoder::{ClipPlayer, How, LONGEST_JUMP};
     use crate::test_card::{film, wall};
     use crate::test_dir::TestDir;
 

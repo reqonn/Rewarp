@@ -52,7 +52,7 @@ pub(super) fn frame(ui: &mut Ui, state: &mut RewarpUiState, at: Rect, favorite: 
 pub(super) fn of_clip(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, at: Rect, visible: f32) -> Option<Action> {
     let bar = frame(ui, state, at, (!f.trashed).then_some(f.clip.favorite));
     if bar.star {
-        state.ask_recorder(Request::Clip { id: f.clip.id, change: ClipChange::Star }, f.now_secs);
+        state.ask_recorder(Request::Clip { id: f.clip.id, change: ClipChange::Star });
     }
     let mut chosen = bar.back.then_some(Action::Close);
     if let Some(button) = &bar.more {
@@ -79,7 +79,7 @@ fn more_menu(state: &mut RewarpUiState, f: &ViewerFrame, button: &Response) -> O
             return true;
         }
         if widgets::menu_item(ui, "Show in File Explorer", widgets::ItemKind::Normal, None) {
-            show_in_explorer(state, &f.clip.file, f.now_secs);
+            show_in_explorer(state, &f.clip.file);
             return true;
         }
         false
@@ -92,7 +92,7 @@ pub(super) fn details(ui: &mut Ui, state: &mut RewarpUiState, game: &str, about:
     let mut left = line.left();
     if !pages::is_unknown_game(game) {
         let icon = Rect::from_min_size(Pos2::new(left, line.center().y - 8.0), Vec2::splat(16.0));
-        paint_game(ui, state, icon, game, color::TEXT_MUTED);
+        paint_game(ui, state, icon, game);
         left = icon.right() + 7.0;
     }
     let shown = cut_to_width(ui.painter(), about, text::body(), line.right() - left);

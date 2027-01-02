@@ -14,7 +14,7 @@ pub(in crate::ui) fn page_menus(ctx: &egui::Context, state: &mut RewarpUiState, 
             }
         });
         if chosen {
-            folders::create_now(ctx, state, now_secs);
+            folders::create_now(state, now_secs);
         }
         if chosen || close {
             widgets::forget_menu(ctx, id);
@@ -38,7 +38,7 @@ pub(in crate::ui) fn page_menus(ctx: &egui::Context, state: &mut RewarpUiState, 
         });
         match action {
             Some(0) => state.pages.view = LibraryView::Folder(folder),
-            Some(1) => state.pages.rename_folder = Some((folder.clone(), folders::leaf(&folder).to_owned())),
+            Some(1) => state.pages.rename_folder = Some(Naming::new(folder.clone(), folders::leaf(&folder))),
             Some(_) => state.pages.delete_folder = Some(folder),
             None => {}
         }
@@ -74,9 +74,9 @@ fn chosen<'a>(state: &'a RewarpUiState, ids: &'a [i64]) -> impl Iterator<Item = 
 }
 
 /// Gives all these clips a star, or takes it away.
-pub(in crate::ui) fn star_clips(state: &mut RewarpUiState, ids: &[i64], on: bool, now_secs: f64) {
+pub(in crate::ui) fn star_clips(state: &mut RewarpUiState, ids: &[i64], on: bool) {
     let others: Vec<i64> = chosen(state, ids).filter(|c| c.favorite != on).map(|c| c.id).collect();
-    state.change_clips(others, ClipChange::Star, now_secs);
+    state.change_clips(others, ClipChange::Star);
 }
 
 /// What was chosen for the clip in the viewer is returned: there it may be
@@ -84,11 +84,11 @@ pub(in crate::ui) fn star_clips(state: &mut RewarpUiState, ids: &[i64], on: bool
 pub(in crate::ui) fn render_clip_menu(ctx: &egui::Context, state: &mut RewarpUiState, now_secs: f64) -> Option<Action> {
     crate::ui::pages::trash::confirm(ctx, state, now_secs);
     let (clip_id, pos) = state.pages.clip_menu?;
-    if let Some(clip) = state.snapshot.library.trash.iter().find(|c| c.id == clip_id).cloned() {
+    if let Some(clip) = state.snapshot.library.trashed(clip_id).cloned() {
         crate::ui::pages::trash::clip_menu(ctx, state, &clip, pos, now_secs);
         return None;
     }
-    let Some(clip) = state.snapshot.library.clips.iter().find(|c| c.id == clip_id).cloned() else {
+    let Some(clip) = state.snapshot.library.clip(clip_id).cloned() else {
         state.pages.clip_menu = None;
         return None;
     };
@@ -247,19 +247,19 @@ pub(in crate::ui) fn render_clip_menu(ctx: &egui::Context, state: &mut RewarpUiS
                 let clips = chosen(state, &targets).cloned().collect();
                 crate::ui::editor::start_montage(ctx, state, clips);
             }
-            Act::Reveal => crate::ui::show_in_explorer(state, &clip.file, now_secs),
+            Act::Reveal => crate::ui::show_in_explorer(state, &clip.file),
             Act::Compress(mb) => {
                 let o = crate::ui::compress_options(state, &clip, mb);
                 state.start_compress(&clip, o, None, now_secs)
             },
             Act::Details => state.pages.details = Some(clip.id),
             Act::Favorite => {
-                star_clips(state, &targets, many || !clip.favorite, now_secs);
+                star_clips(state, &targets, many || !clip.favorite);
             }
             Act::MoveTo(f) => folders::move_clips(state, &targets, Some(&f), now_secs),
             Act::NewFolder => {
                 state.pages.pending_move = targets.clone();
-                folders::create_now(ctx, state, now_secs);
+                folders::create_now(state, now_secs);
             }
             Act::Unfile => {
                 folders::move_clips(state, &targets, None, now_secs);

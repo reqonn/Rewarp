@@ -14,7 +14,7 @@ use egui::ColorImage;
 
 use super::decoder::{How, Link, PlayerAsk};
 use super::video_reader::{missing_decoder, Landed, VideoReader};
-use crate::win32::{refresh_rate, FineTimer, FineClock};
+use crate::win32::{refresh_rate, FineClock, FineTimer};
 
 mod smooth;
 mod sound;
@@ -250,8 +250,8 @@ impl Worker {
 
     fn handle(&mut self, cmd: PlayerAsk) -> ControlFlow<()> {
         match cmd {
-            PlayerAsk::Stop => return Break(()),
-            PlayerAsk::SetPlaying(on) if on != self.playing => {
+            PlayerAsk::End => return Break(()),
+            PlayerAsk::Play(on) if on != self.playing => {
                 self.playing = on;
                 // `play` starts the clock and the sound where the picture is.
                 self.fine_timer = on.then(FineClock::one_ms);
@@ -262,16 +262,16 @@ impl Worker {
                 }
                 self.clock.began = None;
             }
-            PlayerAsk::SetPlaying(_) => {}
-            PlayerAsk::Seek(t) => self.seek = Some(t),
-            PlayerAsk::SetTargetDims(w, h) => self.set_size((w, h)),
-            PlayerAsk::SetSmoothness(amount) => self.set_smoothness(amount),
-            PlayerAsk::SetTrackVolumes(v) => self.sound.wishes.volumes = v,
-            PlayerAsk::SetMuted(tracks) => {
+            PlayerAsk::Play(_) => {}
+            PlayerAsk::GoTo(t) => self.seek = Some(t),
+            PlayerAsk::Size(w, h) => self.set_size((w, h)),
+            PlayerAsk::Smoothness(amount) => self.set_smoothness(amount),
+            PlayerAsk::Volumes(v) => self.sound.wishes.volumes = v,
+            PlayerAsk::Mute(tracks) => {
                 self.sound.wishes.muted = tracks;
                 self.sound.requeue(self.position());
             }
-            PlayerAsk::LoadSound => {
+            PlayerAsk::Sound => {
                 let (gain, cancel) = (self.link.gain_bits.clone(), self.link.cancel.clone());
                 let (at, wishes) = (self.position(), std::mem::take(&mut self.sound.wishes));
                 self.sound = Sound::load(self.path.clone(), self.secs_hint, at, gain, cancel);

@@ -5,13 +5,13 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use super::mp4_boxes::{box_bytes, pcm_description, with_pasp};
-use super::mp4_parse::{boxes, read_movie, seconds, start_times, Movie, FileTrack};
+use super::mp4_boxes::{boxed, pcm_description, with_pasp};
+use super::mp4_parse::{boxes, read_movie, seconds, start_times, FileTrack, Movie};
 use super::*;
 use crate::player::whole_sound;
 use crate::config::VideoCodec;
 use crate::library::Mark;
-use crate::replay_buffer::{PacketData, MediaTrack};
+use crate::replay_buffer::{MediaTrack, PacketData};
 use crate::test_dir::TestDir;
 
 pub(super) const SEC: i64 = 10_000_000;
@@ -251,7 +251,7 @@ fn saving_never_overwrites_and_cleans_up() {
         }, container, Some(&Default::default()))
     };
     let error = put(&path, &packets, ContainerFormat::Mp4).unwrap_err();
-    assert!(error.starts_with("Output file already exists: "), "{error}");
+    assert!(error.starts_with("There is a file with this name already: "), "{error}");
     assert_eq!(fs::read(&path).unwrap(), b"precious");
 
     let sets_only = [packet(MediaTrack::Video, 0, 1, true, vec![0, 0, 1, 0x67, 1])];
@@ -259,8 +259,8 @@ fn saving_never_overwrites_and_cleans_up() {
     for (container, name) in [(ContainerFormat::Mp4, "a.mp4"), (ContainerFormat::Mkv, "a.mkv")] {
         let new = dir.join(name);
         let error = put(&new, &sets_only, container).unwrap_err();
-        assert_eq!(error, "Video packets produced zero MP4 samples");
-        assert_eq!(put(&new, &empty, container).unwrap_err(), "No video packets in snapshot");
+        assert_eq!(error, "No whole picture was recorded");
+        assert_eq!(put(&new, &empty, container).unwrap_err(), "Nothing has been recorded yet");
         assert_eq!(files_in(&dir), ["clip.mp4"]);
     }
     put(&dir.join("fps0.mkv"), &packets, ContainerFormat::Mkv).unwrap();
@@ -546,10 +546,10 @@ fn without_new_pictures_edits_start_at_key_frames() {
         assert_eq!(sample_data(&source_file, old), sample_data(&first, new));
     }
     let error = edit_clip_file(&source, &target, &trim(50.0, 60.0)).unwrap_err();
-    assert_eq!(error, "No video frames in selected range");
+    assert_eq!(error, NO_PICTURE_HERE);
     let all = ClipEdit { cuts: &[(0.0, 9.0)], ..trim(0.0, 6.0) };
     let error = edit_clip_file(&source, &target, &all).unwrap_err();
-    assert_eq!(error, "Nothing left in clip after cuts");
+    assert_eq!(error, "Nothing would be left of this clip");
 }
 
 #[test]
@@ -689,17 +689,17 @@ fn volumes_change_the_mix_or_the_only_track() {
 
 fn table(tag: &[u8; 4], numbers: &[u32]) -> Vec<u8> {
     let numbers: Vec<u8> = numbers.iter().flat_map(|n| n.to_be_bytes()).collect();
-    box_bytes(*tag, &[&[0; 4], numbers.as_slice()].concat())
+    boxed(tag, &[&[0; 4], numbers.as_slice()].concat())
 }
 
 fn old_trak(handler: &[u8; 4], name: &str, timescale: u32, length: u32, stbl: &[u8]) -> Vec<u8> {
     let hdlr = [&[0; 8], handler.as_slice(), &[0; 12], name.as_bytes(), &[0]].concat();
     let mdia = [
         table(b"mdhd", &[0, 0, timescale, length, 0]),
-        box_bytes(*b"hdlr", &hdlr),
-        box_bytes(*b"minf", &box_bytes(*b"stbl", stbl)),
+        boxed(b"hdlr", &hdlr),
+        boxed(b"minf", &boxed(b"stbl", stbl)),
     ];
-    box_bytes(*b"trak", &box_bytes(*b"mdia", &mdia.concat()))
+    boxed(b"trak", &boxed(b"mdia", &mdia.concat()))
 }
 
 /// Tables first, `co64`, several samples per chunk, negative `ctts`, no `pasp`, PCM sound.
@@ -707,8 +707,8 @@ fn old_file() -> Vec<u8> {
     let mut entry = vec![0; 78];
     entry[25] = 64;
     entry[27] = 48;
-    let avc1 = box_bytes(*b"avc1", &entry);
-    let video_stsd = box_bytes(*b"stsd", &[&[0, 0, 0, 0, 0, 0, 0, 1], &avc1[..]].concat());
+    let avc1 = boxed(b"avc1", &entry);
+    let video_stsd = boxed(b"stsd", &[&[0, 0, 0, 0, 0, 0, 0, 1], &avc1[..]].concat());
     let build = |media: u32| {
         let video = [
             video_stsd.clone(),
@@ -730,11 +730,11 @@ fn old_file() -> Vec<u8> {
             old_trak(b"vide", "", 1000, 4000, &video.concat()),
             old_trak(b"soun", "Rewind Audio", 48_000, 192_000, &sound.concat()),
         ];
-        box_bytes(*b"moov", &traks.concat())
+        boxed(b"moov", &traks.concat())
     };
     let media = build(0).len() as u32 + 8;
     let content: Vec<u8> = (0..200u8).chain((0..768_000).map(|_| 1)).collect();
-    [build(media), box_bytes(*b"mdat", &content)].concat()
+    [build(media), boxed(b"mdat", &content)].concat()
 }
 
 #[test]
@@ -844,7 +844,7 @@ fn files_with_wrong_bytes() {
     }
     for _ in 0..50 {
         let noise: Vec<u8> = (0..random(300)).map(|_| random(256) as u8).collect();
-        poke(&dir, &[box_bytes(*b"moov", &noise), noise].concat());
+        poke(&dir, &[boxed(b"moov", &noise), noise].concat());
     }
 }
 

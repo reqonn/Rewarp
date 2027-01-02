@@ -2,6 +2,7 @@
 
 use egui::{Align, Align2, CursorIcon, Id, Key, Layout, Pos2, Rect, RichText, Rounding, Sense, TextEdit, Ui, Vec2};
 use rewarp::photo::{Cover, Kind, Letters, Mark};
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{self, icons};
 
@@ -75,7 +76,7 @@ fn heading(ui: &mut Ui, words: &str) {
 }
 
 pub(super) fn label(ui: &mut Ui, words: &str, value: &str) {
-    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::hover());
+    let r = place::strip(ui, 18.0);
     ui.painter().text(r.left_center(), Align2::LEFT_CENTER, tr(words), text::body(), color::TEXT_MUTED);
     ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, value, text::body(), color::TEXT_DIM);
     ui.add_space(space::XS);
@@ -91,7 +92,7 @@ pub(super) fn wide(ui: &mut Ui, id: &str, icon: Option<&str>, words: &str, width
 /// `fills`: at rest and under the pointer.
 fn painted(ui: &mut Ui, id: &str, icon: Option<&str>, words: &str, width: f32, fills: [egui::Color32; 2], ink: egui::Color32) -> bool {
     let (r, _) = ui.allocate_exact_size(Vec2::new(width, 34.0), Sense::hover());
-    let resp = ui.interact(r, Id::new(("photo_wide", id)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    let resp = place::clickable(ui, r, ("photo_wide", id)).on_hover_cursor(CursorIcon::PointingHand);
     ui.painter().rect_filled(r, Rounding::same(radius::MD), fills[usize::from(resp.hovered())]);
     let words = ui.painter().layout_no_wrap(words.to_owned(), text::label(), ink);
     let sign = if icon.is_some() { 22.0 } else { 0.0 };
@@ -285,7 +286,7 @@ pub(super) const WORDS: &str = "photo_words";
 
 /// The field for the words of a text.
 fn words(ui: &mut Ui, e: &mut PhotoEditor) {
-    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::hover());
+    let r = place::strip(ui, 36.0);
     ui.painter().rect_filled(r, Rounding::same(radius::MD), color::inset());
     ui.add_space(space::LG);
     let Some(mark) = e.selected().filter(|m| m.kind == Kind::Text) else {

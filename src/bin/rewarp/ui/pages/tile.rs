@@ -1,8 +1,11 @@
 //! What the cards of clips, screenshots and projects share, so that they look
 //! alike on every page: measures, corners, hovering and how deleted ones look.
 
-use egui::{Align2, Color32, Id, Painter, Pos2, Rect, Rounding, Stroke, TextureHandle, Ui, Vec2};
+use std::ops::Range;
+
+use egui::{Align2, Color32, Id, Painter, Pos2, Rangef, Rect, Rounding, Stroke, TextureHandle, Ui, Vec2};
 use rewarp::ui_kit::icons;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, text};
 
 use super::widgets;
@@ -28,6 +31,18 @@ pub(super) fn columns(width: f32, compact: bool) -> (usize, f32) {
 
 pub(super) fn picture_height(width: f32) -> f32 {
     (width * 9.0 / 16.0).round()
+}
+
+/// Which of these rows can be seen, when the first one begins at `top`.
+pub(super) fn rows_in_sight(ui: &Ui, top: f32, height: f32, rows: usize) -> Range<usize> {
+    rows_between(ui.clip_rect().y_range(), top, height, rows)
+}
+
+fn rows_between(seen: Rangef, top: f32, height: f32, rows: usize) -> Range<usize> {
+    let down_to = |y: f32| (y - top) / height;
+    // Numbers below 0, for what is above the first row, become 0.
+    let (first, end) = (down_to(seen.min).floor() as usize, down_to(seen.max).ceil() as usize);
+    first.min(rows)..end.min(rows)
 }
 
 /// Pictures of deleted ones are darker.
@@ -61,7 +76,7 @@ pub(super) fn picture(p: &Painter, place: Rect, texture: Option<&TextureHandle>,
     };
     let (own, want) = (t.aspect_ratio(), place.width() / place.height());
     let cut = if own > want { Vec2::new((1.0 - want / own) / 2.0, 0.0) } else { Vec2::new(0.0, (1.0 - own / want) / 2.0) };
-    let part = Rect::from_min_max(Pos2::ZERO + cut, Pos2::new(1.0, 1.0) - cut);
+    let part = Rect::from_min_max(place::WHOLE.min + cut, place::WHOLE.max - cut);
     crate::drawing::paint_rounded(p, t.id(), place, TOP, part, tint(deleted));
 }
 
@@ -113,6 +128,18 @@ mod tests {
     fn deleted_ones_are_darker() {
         assert!(tint(true).r() < tint(false).r());
         assert!(name_color(true).r() < name_color(false).r());
+    }
+
+    #[test]
+    fn only_rows_in_sight_are_drawn() {
+        let rows = |from, to, top| rows_between(Rangef::new(from, to), top, 100.0, 10);
+        assert_eq!(rows(0.0, 250.0, 0.0), 0..3);
+        // Scrolled down, and the list begins below the edge.
+        assert_eq!(rows(50.0, 350.0, -400.0), 4..8);
+        assert_eq!(rows(0.0, 250.0, 180.0), 0..1);
+        assert_eq!(rows(0.0, 250.0, 480.0), 0..0);
+        // Far past the end.
+        assert_eq!(rows(0.0, 900.0, -5000.0), 10..10);
     }
 
     #[test]

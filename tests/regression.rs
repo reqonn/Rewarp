@@ -18,7 +18,7 @@ use rewarp::clip_file::{
     edit_clip_file, is_mix_name, save_packets,
     sound_track_names, read_video_facts, ClipEdit, VideoFacts, MIX_NAME,
 };
-use rewarp::replay_buffer::{ReplayBuffer, MediaPacket, MediaTrack, StreamFormat};
+use rewarp::replay_buffer::{MediaPacket, MediaTrack, ReplayBuffer, StreamFormat};
 use rewarp::win32::long_path;
 use test_dir::TestDir;
 

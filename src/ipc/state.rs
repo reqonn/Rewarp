@@ -130,6 +130,22 @@ pub struct LibraryState {
     pub backups_rev: u32,
 }
 
+impl LibraryState {
+    /// The clip with this number, if it is not in the Trash.
+    pub fn clip(&self, id: i64) -> Option<&SavedClip> {
+        by_number(&self.clips, id)
+    }
+
+    /// The same of those in the Trash.
+    pub fn trashed(&self, id: i64) -> Option<&SavedClip> {
+        by_number(&self.trash, id)
+    }
+}
+
+fn by_number(clips: &[SavedClip], id: i64) -> Option<&SavedClip> {
+    clips.iter().find(|clip| clip.id == id)
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SoundState {
     pub outputs: Vec<String>,
@@ -172,7 +188,6 @@ impl ShowClip {
         (0..Self::FRESH_SECS).contains(&unix_time().saturating_sub(self.asked_at))
     }
 }
-
 
 #[cfg(test)]
 mod tests {

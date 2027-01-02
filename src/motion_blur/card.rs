@@ -250,7 +250,7 @@ pub(super) struct Programs {
 
 impl Programs {
     pub fn new(device: &ID3D11Device) -> Result<Self, String> {
-        let size = std::mem::size_of::<Everything>() as u32;
+        let size = size_of::<Everything>() as u32;
         let buffer = D3D11_BUFFER_DESC { ByteWidth: size, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
         let sampler = D3D11_SAMPLER_DESC {
             Filter: D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT,

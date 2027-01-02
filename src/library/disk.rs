@@ -21,6 +21,21 @@ pub fn room_on_drive(path: &Path) -> Option<u64> {
     drive_space(path).map(|(free, _)| free)
 }
 
+/// Stays free next to a new clip, so that Windows and the recorder can go on.
+pub const ROOM_TO_SPARE: u64 = 500 << 20;
+
+/// Whether `needed` bytes fit where this much is `free`. If that is not known,
+/// it is no reason to lose a clip.
+pub fn check_room(free: Option<u64>, needed: u64) -> Result<(), String> {
+    const MB: u64 = 1 << 20;
+    match free {
+        Some(free) if free < needed => {
+            Err(format!("Not enough space on the drive: {} MB free, {} MB needed", free / MB, needed.div_ceil(MB)))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Every file in `dir` and below, except in hidden folders (".thumbnails"),
 /// those of Windows (the Recycle Bin of a drive) and behind links, which may
 /// lead anywhere or in circles.
@@ -104,6 +119,15 @@ mod tests {
     }
 
     #[test]
+    fn a_full_drive_is_noticed_before_anything_is_written() {
+        let mb = 1 << 20;
+        assert!(check_room(None, u64::MAX).is_ok(), "nobody knows");
+        assert!(check_room(Some(600 * mb), 600 * mb).is_ok());
+        let told = check_room(Some(600 * mb - 1), 599 * mb + 1).unwrap_err();
+        assert_eq!(told, "Not enough space on the drive: 599 MB free, 600 MB needed");
+    }
+
+    #[test]
     fn what_windows_keeps_for_itself_is_not_looked_through() {
         let dir = TestDir::new("disk-system");
         for folder in ["Hades", "$RECYCLE.BIN", "Put away", ".thumbnails"] {
@@ -141,7 +165,7 @@ mod tests {
         crate::clip_tag::write(&file, &crate::clip_tag::ClipTag::default()).unwrap();
         assert!(has_own_clips(&dir));
         fs::remove_file(&file).unwrap();
-        fs::write(thumb_path_for(&dir, &file), "picture").unwrap();
+        fs::write(picture_for(&dir, &file), "picture").unwrap();
         assert!(has_own_clips(&dir));
     }
 }

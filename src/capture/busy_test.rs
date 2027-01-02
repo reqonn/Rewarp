@@ -70,8 +70,7 @@ fn keep_busy(card: &str, fill_mb: usize, stop: &AtomicBool) -> f64 {
 #[test]
 #[ignore = "keeps the graphics card busy for half a minute"]
 fn a_screenshot_costs_no_pictures() {
-    let _timer = crate::win32::FineClock::one_ms();
-    crate::win32::hurry_this_thread();
+    let _on_time = crate::win32::run_on_time();
     let hw = look_at_hardware("");
     let mut pipe = CardCapture::open(&AppConfig::default(), &hw, Source::default()).expect("a pipeline");
     let picture = surface::black_picture(&pipe.stage.device, &pipe.stage.context, (1920, 1080)).unwrap();
@@ -126,16 +125,11 @@ fn a_game_that_takes_all_of_the_card_costs_no_pictures() {
     use crate::config::{FrameRate, Resolution};
     const SECS: u32 = 6;
     const WARM_UP: u32 = 2;
-    let _timer = crate::win32::FineClock::one_ms();
-    crate::win32::hurry_this_thread();
+    let _on_time = crate::win32::run_on_time();
     let hw = look_at_hardware("");
     let mut all_late = Vec::new();
-    for (resolution, fps) in [
-        (Resolution::P1080, FrameRate::Fps60),
-        (Resolution::P1440, FrameRate::Fps60),
-        (Resolution::P1080, FrameRate::Fps120),
-        (Resolution::K4, FrameRate::Fps60),
-    ] {
+    use {FrameRate::*, Resolution::*};
+    for (resolution, fps) in [(P1080, Fps60), (P1440, Fps60), (P1080, Fps120), (K4, Fps60)] {
         let video = crate::config::VideoSettings { resolution, fps, codec: VideoCodec::Hevc, ..Default::default() };
         let cfg = AppConfig { video, ..AppConfig::default() };
         let source = Source { upscale: true, ..Source::default() };
@@ -182,8 +176,7 @@ fn a_game_that_takes_all_of_the_card_costs_no_pictures() {
 #[ignore = "keeps the graphics card busy for some seconds"]
 fn what_each_step_takes() {
     const STEPS: [&str; 7] = ["making the texture", "copying", "sending it off", "waiting", "reading", "giving it back", "dropping it"];
-    let _timer = crate::win32::FineClock::one_ms();
-    crate::win32::hurry_this_thread();
+    let _on_time = crate::win32::run_on_time();
     let card = look_at_hardware("").gpu.name;
     let (device, context, _) = hardware::open_recording_device(&card).unwrap();
     let from = surface::black_picture(&device, &context, (1920, 1080)).unwrap();

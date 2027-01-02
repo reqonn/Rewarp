@@ -15,9 +15,7 @@ use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
 use windows::Win32::Foundation::POINT;
-use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
-};
+use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::System::WinRT::Direct3D11::{
     CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
 };
@@ -278,9 +276,7 @@ fn primary_monitor() -> HMONITOR {
 }
 
 fn monitor_exists(monitor: HMONITOR) -> bool {
-    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-    // SAFETY: `info` has its size set; a wrong handle only gives an error.
-    unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool()
+    crate::win32::screen_info(monitor).is_some()
 }
 
 #[cfg(test)]

@@ -6,8 +6,8 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use super::mkv_read::{self, MkvHead};
-use super::mp4_boxes::box_bytes;
-use super::FileSample;
+use super::mp4_boxes::boxed;
+use super::{FileSample, NO_PICTURES};
 
 /// A recording of a whole day with every sound track stays below this.
 const MAX_MOOV: u64 = 512 << 20;
@@ -120,12 +120,12 @@ fn open_movie(path: &Path) -> Result<Movie, String> {
 }
 
 fn open(path: &Path) -> Result<File, String> {
-    File::open(path).map_err(|e| format!("open mp4: {e}"))
+    File::open(path).map_err(|e| format!("open the clip: {e}"))
 }
 
 /// The contents of `moov`, wherever it is at top level.
 fn read_moov(file: &mut File) -> Result<Vec<u8>, String> {
-    let failed = |e: std::io::Error| format!("read mp4: {e}");
+    let failed = |e: std::io::Error| format!("read the clip: {e}");
     let len = file.metadata().map_err(failed)?.len();
     let mut pos = 0;
     while pos < len {
@@ -135,7 +135,7 @@ fn read_moov(file: &mut File) -> Result<Vec<u8>, String> {
         let Some((tag, header, size)) = box_extent(&head, len - pos) else { break };
         if tag == *b"moov" {
             if size > MAX_MOOV {
-                return Err("moov atom exceeds 512 MB limit".into());
+                return Err("The clip's index is too large to be right".into());
             }
             file.seek(SeekFrom::Start(pos + header)).map_err(failed)?;
             let mut moov = Vec::new();
@@ -144,7 +144,7 @@ fn read_moov(file: &mut File) -> Result<Vec<u8>, String> {
         }
         pos += size;
     }
-    Err("Missing moov atom".into())
+    Err("The clip was never finished".into())
 }
 
 fn parse_moov(moov: &[u8]) -> Result<Movie, String> {
@@ -154,7 +154,7 @@ fn parse_moov(moov: &[u8]) -> Result<Movie, String> {
         .filter_map(|(_, trak)| parse_trak(trak))
         .collect();
     if tracks.is_empty() {
-        return Err("No valid tracks in MP4".into());
+        return Err("There is nothing in the clip".into());
     }
     Ok(Movie { tracks, timescale, duration })
 }
@@ -191,7 +191,7 @@ fn parse_trak(trak: &[u8]) -> Option<FileTrack> {
         turned: turning(trak),
         timescale,
         media_ticks,
-        setup_box: box_bytes(*b"stsd", stsd),
+        setup_box: boxed(b"stsd", stsd),
         codec_name: codec_name(stsd),
         track_title: track_title(hdlr),
         samples,
@@ -426,7 +426,7 @@ pub fn read_video_facts(path: &Path) -> Result<VideoFacts, String> {
         }
     }
     let movie = read_movie(&mut file)?;
-    let video = movie.video().ok_or("No video track in MP4")?;
+    let video = movie.video().ok_or(NO_PICTURES)?;
     warn_if_lengths_differ(path, video);
     let duration = track_seconds(video, &movie);
     let (width, height) = shown_size(video);
@@ -499,7 +499,7 @@ fn warn_if_lengths_differ(path: &Path, video: &FileTrack) {
     let file = path.file_name().unwrap_or_default().to_string_lossy();
     let secs = |ticks| seconds(ticks, video.timescale);
     crate::log::warn_once(
-        "remuxer",
+        "clip file",
         &format!("{file} says {:.2} s, but has frames for {:.2} s", secs(header), secs(frames)),
     );
 }
@@ -548,7 +548,7 @@ mod unit {
 
     fn table(tag: &[u8; 4], numbers: &[u32]) -> Vec<u8> {
         let numbers: Vec<u8> = numbers.iter().flat_map(|n| n.to_be_bytes()).collect();
-        box_bytes(*tag, &[&[0; 4], numbers.as_slice()].concat())
+        boxed(tag, &[&[0; 4], numbers.as_slice()].concat())
     }
 
     fn example_tables() -> Vec<u8> {
@@ -616,7 +616,8 @@ mod unit {
 
     #[test]
     fn the_tables_of_long_recordings_are_read() {
-        let path = std::env::temp_dir().join(format!("rewarp_moov_{}.mp4", std::process::id()));
+        let dir = crate::test_dir::TestDir::new("moov");
+        let path = dir.join("long.mp4");
         let moov_of = |size: u32| {
             std::fs::write(&path, [&size.to_be_bytes()[..], b"moov"].concat()).unwrap();
             // Only makes the file longer, which takes no time.
@@ -626,7 +627,6 @@ mod unit {
             read_moov(&mut File::open(&path).unwrap()).map(|moov| moov.len())
         };
         let (long, too_long) = (moov_of(65 << 20), moov_of((512 << 20) + 1));
-        let _ = std::fs::remove_file(&path);
         assert_eq!(long, Ok((65 << 20) - 8));
         assert!(too_long.is_err());
     }
@@ -678,7 +678,7 @@ mod unit {
             let mut tkhd = vec![0; if version == 1 { 52 } else { 40 }];
             tkhd[0] = version;
             tkhd.extend([a, b, 0, c, d, 0, 1080 << 16, 0, 1 << 30].into_iter().flat_map(u32::to_be_bytes));
-            turning(&box_bytes(*b"tkhd", &tkhd))
+            turning(&boxed(b"tkhd", &tkhd))
         };
         for version in [0, 1] {
             assert_eq!(head(version, [1, 0, 0, 1]), None);
@@ -688,7 +688,7 @@ mod unit {
                 assert_eq!(head(version, broken), None);
             }
         }
-        assert_eq!(turning(&box_bytes(*b"tkhd", &[0; 75])), None);
+        assert_eq!(turning(&boxed(b"tkhd", &[0; 75])), None);
         assert_eq!(turning(&[]), None);
     }
 

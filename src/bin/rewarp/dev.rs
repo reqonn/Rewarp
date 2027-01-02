@@ -74,8 +74,8 @@ pub fn frame_mark(ctx: &eframe::egui::Context, frame: &eframe::Frame) {
 
 /// `REWARP_DEV_STEADY=1`: as if the screen followed the window.
 pub fn steady() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| var("REWARP_DEV_STEADY").is_some())
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| var("REWARP_DEV_STEADY").is_some());
+    *ON
 }
 
 /// `REWARP_DEV_NO_VSYNC=1`: as with V-Sync switched off in the graphics driver.
@@ -165,7 +165,7 @@ impl DevOverrides {
         }
         if let Some(v) = var("REWARP_DEV_UPDATE") {
             let info = rewarp::updater::ReleaseInfo { tag: format!("v{v}"), version: v, ..Default::default() };
-            state.settings.update = crate::state::UpdateStep::Available(info);
+            state.settings.update = crate::state::UpdateStep::Ready(info);
         }
         if var("REWARP_DEV_ZOOM").is_some() {
             crate::ui::hold_zoom_notice(ctx);

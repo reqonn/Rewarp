@@ -1,10 +1,10 @@
 use super::button_row;
 use crate::state::RewarpUiState;
 use crate::ui::tr;
-use eframe::egui::{self, Frame, Id, Key, Margin, RichText, Rounding, TextEdit, Ui};
+use eframe::egui::{self, Frame, Id, Margin, RichText, Rounding, TextEdit, Ui};
 use rewarp::ipc::{ClipChange, Request};
 use rewarp::ui_kit::theme::{color, radius, space, text};
-use rewarp::ui_kit::{modal, Button};
+use rewarp::ui_kit::{modal, place, Button};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Choice {
@@ -13,7 +13,7 @@ enum Choice {
     Cancel,
 }
 
-pub fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
+pub fn render(ctx: &egui::Context, state: &mut RewarpUiState) {
     let Some((id, mut title)) = state.rename.clip.take() else { return };
     let just_opened = std::mem::take(&mut state.rename.just_opened);
     if just_opened {
@@ -30,7 +30,7 @@ pub fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
             let title = title.trim();
             if !title.is_empty() {
                 let title = title.to_owned();
-                state.ask_recorder(Request::Clip { id, change: ClipChange::Title(title) }, now);
+                state.ask_recorder(Request::Clip { id, change: ClipChange::Title(title) });
             }
         }
         Choice::KeepOpen if !dismissed => state.rename.clip = Some((id, title)),
@@ -63,7 +63,7 @@ fn content(ui: &mut Ui, title: &mut String, just_opened: bool) -> Choice {
     if just_opened {
         field.request_focus();
     }
-    let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+    let entered = place::entered(&field);
     ui.add_space(space::LG);
     let (save, cancel) = button_row(ui, |ui| {
         ui.spacing_mut().item_spacing.x = space::SM;

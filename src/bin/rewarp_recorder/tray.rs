@@ -6,10 +6,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
-use rewarp::app_icon::{draw_grey_app_icon, draw_app_icon};
+use rewarp::app_icon::{draw_app_icon, draw_grey_app_icon};
 use rewarp::ipc::CaptureTrouble;
 use rewarp::log;
-use rewarp::win32::{icon_of_pixels, free_icon};
+use rewarp::win32::{free_icon, icon_of_pixels};
 use windows::core::w;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -304,10 +304,10 @@ unsafe extern "system" fn on_message(
                 // For a new version from the Store only this program has to go.
                 let only_this = lparam.0 as u32 & ENDSESSION_CLOSEAPP != 0;
                 let why = if only_this { "has to close it, as for an update" } else { "shuts down or signs out" };
-                log::info("daemon", &format!("exit: Windows {why}"));
+                log::info("recorder", &format!("exit: Windows {why}"));
                 super::crash::ENDING.store(true, Ordering::Release);
                 if core.is_some_and(|core| !finish_saves(core, SESSION_ENDS_WITHIN)) {
-                    log::warn("daemon", "there was no time to finish saving");
+                    log::warn("recorder", "there was no time to finish saving");
                 }
                 if only_this {
                     PostQuitMessage(0);
@@ -317,7 +317,7 @@ unsafe extern "system" fn on_message(
                 // Not when the recorder destroys the window itself at the end.
                 if tray_window().is_some() {
                     let name = if message == WM_CLOSE { "WM_CLOSE" } else { "WM_DESTROY" };
-                    log::info("daemon", &format!("exit: tray window got {name}"));
+                    log::info("recorder", &format!("exit: tray window got {name}"));
                     PostQuitMessage(0);
                 }
             }
@@ -351,7 +351,7 @@ unsafe fn show_menu(hwnd: HWND, core: &Core) {
             on_thread(core, move |core| hold(core).set_replay(on));
         }
         Action::Quit => {
-            log::info("daemon", "exit: Quit chosen from the tray menu");
+            log::info("recorder", "exit: Quit chosen from the tray menu");
             window::quit();
             // SAFETY: ends the message loop of this thread.
             unsafe { PostQuitMessage(0) };

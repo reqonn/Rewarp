@@ -2,6 +2,7 @@
 //! size of the result, and the film strip with two handles.
 
 use super::*;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 
 pub(super) const INFO_H: f32 = 28.0;
@@ -191,7 +192,7 @@ fn drag_to(state: &mut RewarpUiState, f: &ViewerFrame, grab: Grab, t: f32) {
 
 /// The exact time above a trim end while it is dragged.
 fn time_bubble(ui: &Ui, bottom: Pos2, t: f32) {
-    let p = ui.ctx().layer_painter(egui::LayerId::new(Order::Tooltip, Id::new("trim_time_bubble")));
+    let p = place::over_all(ui.ctx(), "trim_time_bubble");
     let label = scrub::exact_time(t);
     let g = p.layout_no_wrap(label, text::label(), color::TEXT);
     let r = Rect::from_min_size(bottom - Vec2::new(g.size().x / 2.0 + 8.0, g.size().y + 8.0), g.size() + Vec2::new(16.0, 8.0));

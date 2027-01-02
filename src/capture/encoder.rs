@@ -292,8 +292,7 @@ unsafe fn set_up(
     let (full_range, nv12) = formats.inspect_err(|_| shut_down(&mft))?;
     set_all(full_range);
 
-    let _ = mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
-    let _ = mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+    crate::mf::begin(&mft);
 
     let events = if works_alone { mft.cast().ok() } else { None };
     let mut setup = Setup::default();

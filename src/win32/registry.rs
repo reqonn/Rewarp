@@ -12,7 +12,7 @@ use super::to_wide_null;
 pub fn reg_string(hive: HKEY, key: &str, name: &str) -> Option<String> {
     let (key, name) = (to_wide_null(key), to_wide_null(name));
     let mut buf = [0_u16; 1024];
-    let mut bytes = std::mem::size_of_val(&buf) as u32;
+    let mut bytes = size_of_val(&buf) as u32;
     // SAFETY: the buffer is as long as `bytes` says.
     unsafe {
         let kinds = RRF_RT_REG_SZ | RRF_RT_REG_BINARY;
@@ -47,7 +47,7 @@ pub fn reg_first_byte(hive: HKEY, key: &str, name: &str) -> Option<u8> {
 /// Writes a text; the key is made if needed.
 pub fn reg_set_string(hive: HKEY, key: &str, name: &str, text: &str) -> bool {
     let text = to_wide_null(text);
-    let bytes = std::mem::size_of_val(&text[..]) as u32;
+    let bytes = size_of_val(&text[..]) as u32;
     // SAFETY: `text` has as many bytes as that.
     unsafe { reg_set(hive, key, name, REG_SZ.0, text.as_ptr().cast(), bytes) }
 }

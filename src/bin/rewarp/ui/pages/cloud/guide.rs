@@ -2,7 +2,8 @@
 //! each step a field for what comes out of it.
 
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
-use egui::{Align, Align2, Color32, CursorIcon, Key, Label, Layout, Pos2, Rect, RichText, Rounding, Sense, Stroke, Ui, UiBuilder, Vec2};
+use egui::{Align, Align2, Color32, CursorIcon, Label, Layout, Pos2, Rect, RichText, Rounding, Sense, Stroke, Ui, UiBuilder, Vec2};
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{icons, Button};
 
@@ -111,7 +112,7 @@ pub fn steps(ui: &mut Ui, on: Ground, form: &mut Form) -> Pressed {
         let here = one_step(ui, on, form, n + 1, step, done);
         pressed = if here == Pressed::Nothing { pressed } else { here };
         ui.add_space(on.pad());
-        let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+        let line = place::strip(ui, 1.0);
         ui.painter().hline(line.x_range(), line.center().y, Stroke::new(1.0_f32, on.line()));
     }
     pressed
@@ -125,7 +126,7 @@ fn one_step(ui: &mut Ui, on: Ground, form: &mut Form, number: usize, step: &Step
     let mut words_w = wide - INDENT;
     if let Some(button) = step.button.filter(|_| beside) {
         let line = Rect::from_min_size(start, Vec2::new(wide, WORDS_H));
-        let mut place = ui.new_child(UiBuilder::new().id_salt((number, "button")).max_rect(line).layout(Layout::right_to_left(Align::Center)));
+        let mut place = ui.new_child(UiBuilder::new().id_salt((number, "button")).max_rect(line).layout(place::from_right()));
         pressed = place.add(Button::secondary(tr(button.0))).clicked();
         words_w -= place.min_rect().width() + space::XXL;
     }
@@ -152,7 +153,7 @@ fn one_step(ui: &mut Ui, on: Ground, form: &mut Form, number: usize, step: &Step
 /// Its number, or a tick once it is done, and what to do.
 fn words(ui: &mut Ui, on: Ground, width: f32, number: usize, step: &Step, done: bool) {
     let what = ui.fonts(|fonts| fonts.layout_job(marked(tr(step.text), width)));
-    let (all, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), NUMBER + BETWEEN + what.size().y), Sense::hover());
+    let all = place::strip(ui, NUMBER + BETWEEN + what.size().y);
     let p = ui.painter();
     let middle = all.min + Vec2::splat(NUMBER / 2.0);
     if done {
@@ -190,7 +191,7 @@ fn fields(ui: &mut Ui, form: &mut Form, fields: &[Field], each_row: usize) -> bo
             for field in row {
                 let hint = form.provider.hint(*field);
                 let answer = ui.push_id(*field as u8, |ui| ui.add_enabled_ui(!busy, |ui| settings_field(ui, form.value(*field), hint, w, *field == Field::Secret)).inner).inner;
-                enter |= answer.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                enter |= place::entered(&answer);
                 if answer.changed() {
                     form.problem = None;
                 }
@@ -204,7 +205,7 @@ fn fields(ui: &mut Ui, form: &mut Form, fields: &[Field], each_row: usize) -> bo
 pub fn foot(ui: &mut Ui, on: Ground, form: &Form) -> Pressed {
     let busy = form.asked.is_some();
     let mut pressed = Pressed::Nothing;
-    ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 34.0), Layout::right_to_left(Align::Center), |ui| {
+    ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 34.0), place::from_right(), |ui| {
         ui.spacing_mut().item_spacing = Vec2::new(space::SM, 0.0);
         let go = Button::accent(tr(form.guide.go(busy)));
         if ui.add(go.enabled(!busy && form.is_enough())).clicked() {

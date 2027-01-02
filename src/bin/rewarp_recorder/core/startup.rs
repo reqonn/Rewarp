@@ -1,9 +1,9 @@
 //! Loading everything the recorder starts with.
 
-use std::path::Path;
 use std::fs;
+use std::path::Path;
 
-use rewarp::audio::{list_microphones, list_speakers, full_name, set_sounds};
+use rewarp::audio::{full_name, list_microphones, list_speakers, set_sounds};
 use rewarp::capture::{look_at_hardware, look_at_hardware_quickly};
 use rewarp::config::{AppConfig, VideoCodec};
 use rewarp::library::{rights::when_free, ClipStore};
@@ -67,16 +67,12 @@ impl RecorderCore {
     /// A state for tests, with everything in `dir`.
     #[cfg(test)]
     pub(crate) fn for_tests(dir: &Path) -> Self {
-        let config = AppConfig {
-            library: rewarp::config::LibrarySettings {
-                folder: dir.join("clips").to_string_lossy().into_owned(),
-                ..Default::default()
-            },
-            app: rewarp::config::AppSettings { sounds: false, ..Default::default() },
-            replay: rewarp::config::ReplaySettings { follow_games: true, countdown_secs: 0, ..Default::default() },
-            ..AppConfig::default()
-        };
+        let mut config = AppConfig::default();
+        config.library.folder = dir.join("clips").to_string_lossy().into();
+        config.replay.follow_games = true;
+        config.replay.countdown_secs = 0;
         // Tests make no noise.
+        config.app.sounds = false;
         set_sounds(&config);
         let hardware = rewarp::capture::PcHardware {
             gpu: rewarp::capture::Gpu { name: "Test card".into(), vendor: 0x10DE, ..Default::default() },
@@ -165,7 +161,7 @@ fn open_library(data_dir: &Path) -> Opened {
             lost: true,
             in_memory: false,
             notice: Some(format!(
-                "clips.db was corrupt (backed up to {}); rebuilt index from clips folder.",
+                "Your library was damaged and is made again from your clips. The old one is now {}",
                 backup.display()
             )),
         },
@@ -184,23 +180,23 @@ fn open_library(data_dir: &Path) -> Opened {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::TestDir;
+    use crate::test_dir::TestDir;
 
     #[test]
     fn a_damaged_library_is_put_aside() {
-        let dir = TestDir::new();
-        fs::write(dir.path().join("clips.db.corrupt"), "older").unwrap();
-        fs::write(dir.path().join("clips.db"), "corrupt").unwrap();
-        let opened = open_library(dir.path());
+        let dir = TestDir::new("startup");
+        fs::write(dir.join("clips.db.corrupt"), "older").unwrap();
+        fs::write(dir.join("clips.db"), "corrupt").unwrap();
+        let opened = open_library(&dir);
         assert!(opened.lost && !opened.in_memory);
-        assert!(opened.notice.unwrap().starts_with("clips.db was corrupt (backed up to "));
-        assert_eq!(fs::read_to_string(dir.path().join("clips.db.corrupt")).unwrap(), "corrupt");
+        assert!(opened.notice.unwrap().starts_with("Your library was damaged and is made again from your clips. "));
+        assert_eq!(fs::read_to_string(dir.join("clips.db.corrupt")).unwrap(), "corrupt");
     }
 
     #[test]
     fn without_a_folder_the_library_lives_in_memory() {
-        let dir = TestDir::new();
-        let blocked = dir.path().join("file");
+        let dir = TestDir::new("startup");
+        let blocked = dir.join("file");
         fs::write(&blocked, "").unwrap();
         let opened = open_library(&blocked);
         assert!(opened.in_memory && opened.lost && opened.notice.is_some());
@@ -208,25 +204,25 @@ mod tests {
 
     #[test]
     fn a_library_that_cannot_be_opened_now_is_kept() {
-        let dir = TestDir::new();
-        let file = |name: &str| dir.path().join(name);
+        let dir = TestDir::new("startup");
+        let file = |name: &str| dir.join(name);
         drop(ClipStore::open(&file("clips.db")).unwrap());
         let healthy = fs::read(file("clips.db")).unwrap();
         // Like a drive without room for the files beside it.
         fs::create_dir(file("clips.db-shm")).unwrap();
         for _ in 0..2 {
-            let opened = open_library(dir.path());
+            let opened = open_library(&dir);
             assert!(opened.in_memory && opened.notice.is_some());
             assert!(fs::read(file("clips.db")).unwrap() == healthy, "it is still there");
         }
         fs::remove_dir(file("clips.db-shm")).unwrap();
-        assert!(!open_library(dir.path()).lost);
+        assert!(!open_library(&dir).lost);
     }
 
     #[test]
     fn what_waits_goes_with_its_database() {
-        let dir = TestDir::new();
-        let file = |name: &str| dir.path().join(name);
+        let dir = TestDir::new("startup");
+        let file = |name: &str| dir.join(name);
         for (name, text) in [("a", "a"), ("a-wal", "waits"), ("b", "old"), ("b-wal", "old")] {
             fs::write(file(name), text).unwrap();
         }
@@ -243,8 +239,8 @@ mod tests {
     #[test]
     fn a_database_that_cannot_take_what_waits_stays() {
         use std::os::windows::fs::OpenOptionsExt;
-        let dir = TestDir::new();
-        let file = |name: &str| dir.path().join(name);
+        let dir = TestDir::new("startup");
+        let file = |name: &str| dir.join(name);
         let read = |name: &str| fs::read_to_string(file(name)).unwrap();
         let all = [("a", "a"), ("a-wal", "waits"), ("b", "old"), ("b-wal", "waits for old")];
         for (name, text) in all {
@@ -258,13 +254,13 @@ mod tests {
         }
         rename_database(&file("a"), &file("b")).unwrap();
         assert_eq!((read("b"), read("b-wal")), ("a".into(), "waits".into()));
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
     }
 
     #[test]
     fn a_fine_library_gives_no_notice() {
-        let dir = TestDir::new();
-        let opened = open_library(dir.path());
+        let dir = TestDir::new("startup");
+        let opened = open_library(&dir);
         assert!(!opened.lost && !opened.in_memory && opened.notice.is_none());
     }
 

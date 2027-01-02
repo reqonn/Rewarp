@@ -10,7 +10,7 @@ use rewarp::ipc::ClipChange;
 use rewarp::ui_kit::theme::{color, text};
 use rewarp::ui_kit::{ConfirmDialog, DialogOutcome};
 
-use super::LibraryView;
+use super::{LibraryView, Naming};
 use crate::state::RewarpUiState;
 use crate::ui::tr;
 
@@ -140,21 +140,18 @@ fn clean_name(name: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-/// Folder names live in the config; skip the daemon's generic "Settings
-/// applied" reply and say what actually happened instead.
+/// Says what happened: folder names are settings, and the recorder takes those
+/// without a word.
 fn announce(state: &mut RewarpUiState, msg: &str, now_secs: f64) {
     state.banner = Some((tr(msg).to_owned(), now_secs));
 }
 
-/// The id of the folder-name text field (shared by every rename).
-pub(super) const NAME_EDIT: (&str, bool) = ("page_folder_name_edit", false);
-
 /// "New folder": creates the folder right away (next free name) inside the
 /// folder being viewed (or at the top), files any pending clips into it, and
 /// opens its name for editing. An unfinished rename is saved first.
-pub(super) fn create_now(ctx: &egui::Context, state: &mut RewarpUiState, now_secs: f64) {
-    if let Some((old, new)) = state.pages.rename_folder.take() {
-        rename(state, &old, &new, now_secs);
+pub(super) fn create_now(state: &mut RewarpUiState, now_secs: f64) {
+    if let Some(naming) = state.pages.rename_folder.take() {
+        rename(state, &naming.of, &naming.text, now_secs);
     }
     let parent_path = match &state.pages.view {
         LibraryView::Folder(p) if depth(p) < MAX_DEPTH => Some(p.clone()),
@@ -167,7 +164,7 @@ pub(super) fn create_now(ctx: &egui::Context, state: &mut RewarpUiState, now_sec
     let path = free_path(state, parent_path.as_deref(), tr("New folder"), None);
     state.snapshot.config.library.folders.push(path.clone());
     disk_folders(state, vec![path.clone()], Vec::new());
-    state.send_settings(now_secs);
+    state.send_settings();
     let pending = std::mem::take(&mut state.pages.pending_move);
     if !pending.is_empty() {
         move_clips(state, &pending, Some(&path), now_secs);
@@ -176,13 +173,11 @@ pub(super) fn create_now(ctx: &egui::Context, state: &mut RewarpUiState, now_sec
         // Show the parent so the new tile (and its name field) is on screen.
         state.pages.view = LibraryView::Folder(p.clone());
     }
-    // Fresh focus + select-all for the new name field.
-    ctx.data_mut(|d| d.remove::<bool>(egui::Id::new(NAME_EDIT).with("init")));
-    state.pages.rename_folder = Some((path.clone(), leaf(&path).to_owned()));
+    state.pages.rename_folder = Some(Naming::new(path.clone(), leaf(&path)));
 }
 
 /// Puts a folder before or after another one next to it.
-pub(super) fn reorder(state: &mut RewarpUiState, name: &str, target: &str, after: bool, now_secs: f64) {
+pub(super) fn reorder(state: &mut RewarpUiState, name: &str, target: &str, after: bool) {
     let mut folders = folder_list(state);
     let before = folders.clone();
     if name == target || parent(name) != parent(target) {
@@ -195,7 +190,7 @@ pub(super) fn reorder(state: &mut RewarpUiState, name: &str, target: &str, after
         return;
     }
     state.snapshot.config.library.folders = folders;
-    state.send_settings(now_secs);
+    state.send_settings();
 }
 
 /// Renames the folder at `old` to `new_leaf` (its last part), moving its
@@ -220,7 +215,7 @@ pub(super) fn rename(state: &mut RewarpUiState, old: &str, new_leaf: &str, now_s
         *f = swap(f);
     }
     state.snapshot.config.library.folders = folders;
-    state.send_settings(now_secs);
+    state.send_settings();
     let mut moves: std::collections::BTreeMap<String, Vec<i64>> = Default::default();
     for c in &state.snapshot.library.clips {
         if let Some(p) = c.collection.as_deref().filter(|p| is_within(p, old)) {
@@ -269,10 +264,10 @@ pub(super) fn delete(state: &mut RewarpUiState, path: &str, with_clips: bool, no
         0,
         TrashedFolder { name: path.to_owned(), clip_ids: own, deleted_at_unix: now_unix, subfolders, with_clips },
     );
-    state.send_settings(now_secs);
+    state.send_settings();
     move_clips_quiet(state, &all_ids, None, now_secs);
     if with_clips {
-        state.change_clips(all_ids.clone(), ClipChange::ToTrash, now_secs);
+        state.change_clips(all_ids.clone(), ClipChange::ToTrash);
         state.marked.ids.retain(|id| !all_ids.contains(id));
     }
     announce(state, "Folder moved to the Trash", now_secs);
@@ -311,12 +306,12 @@ pub(super) fn restore(state: &mut RewarpUiState, name: &str, now_secs: f64) {
     }
     if t.with_clips {
         for (_, ids) in &files {
-            super::trash::restore_clips(state, ids, now_secs);
+            super::trash::restore_clips(state, ids);
         }
     }
     disk_folders(state, files.iter().map(|(p, _)| p.clone()).collect(), Vec::new());
     state.snapshot.config.library.folders = folders;
-    state.send_settings(now_secs);
+    state.send_settings();
     for (path, ids) in files {
         let ids: Vec<i64> = state
             .snapshot
@@ -335,9 +330,9 @@ pub(super) fn restore(state: &mut RewarpUiState, name: &str, now_secs: f64) {
 }
 
 /// Removes a folder from the Trash for good. Its clips are untouched.
-pub(super) fn delete_forever(state: &mut RewarpUiState, name: &str, now_secs: f64) {
+pub(super) fn delete_forever(state: &mut RewarpUiState, name: &str) {
     state.snapshot.config.library.trashed.retain(|t| t.name != name);
-    state.send_settings(now_secs);
+    state.send_settings();
 }
 
 /// Like [`move_clips`] without the "Moved to" toast (renames, restores).
@@ -349,7 +344,7 @@ fn move_clips_quiet(state: &mut RewarpUiState, ids: &[i64], folder: Option<&str>
 
 pub(super) fn move_clips(state: &mut RewarpUiState, ids: &[i64], folder: Option<&str>, now_secs: f64) {
     // Seen at once; the recorder's next snapshot confirms it.
-    state.change_clips(ids.to_vec(), ClipChange::Folder(folder.map(str::to_owned)), now_secs);
+    state.change_clips(ids.to_vec(), ClipChange::Folder(folder.map(str::to_owned)));
     if let Some(f) = folder {
         if !ids.is_empty() {
             let msg = if ids.len() == 1 {
@@ -431,7 +426,7 @@ mod path_tests {
 }
 
 /// Real-files mode only: mirrors an empty folder change on disk, off the UI
-/// thread. Clips themselves are moved by the daemon (it keeps their paths
+/// thread. Clips themselves are moved by the recorder (it keeps their paths
 /// in step); this only creates new empty folders and removes ones left
 /// empty. `remove_dir` never deletes a folder that still has files.
 fn disk_folders(state: &RewarpUiState, create: Vec<String>, remove: Vec<String>) {

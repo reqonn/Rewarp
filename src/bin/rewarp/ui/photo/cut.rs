@@ -198,7 +198,6 @@ mod tests {
         assert_eq!(dragged(area, [0, 0], [500.0, -500.0], size, 0.0), [60.0, 0.0, 100.0, 30.0]);
     }
 
-
     #[test]
     fn a_frame_as_large_as_the_picture_can_be_moved() {
         for size in [[2560.0, 1600.0], [1280.0, 800.0], [1920.0, 800.0], [3840.0, 1600.0], [2256.0, 1504.0], [333.0, 77.0]] {
@@ -234,7 +233,6 @@ mod tests {
         cut.hold(0.0, size);
         assert_eq!(cut.area, [0.0, 0.0, 160.0, 90.0]);
     }
-
 
     #[test]
     fn going_through_the_shapes_never_shrinks_it() {

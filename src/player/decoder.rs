@@ -34,19 +34,23 @@ pub(super) struct How {
     pub(super) longest_jump: Duration,
 }
 
+/// What the window wants from the worker.
 pub(super) enum PlayerAsk {
-    SetPlaying(bool),
-    Seek(f32),
-    SetTargetDims(u32, u32),
-    /// From 0 to 1.
-    SetSmoothness(f32),
-    /// Track number and volume.
-    SetTrackVolumes(Vec<(usize, f32)>),
-    /// Numbers of the tracks to leave out.
-    SetMuted(Vec<usize>),
+    /// To play, or to stand still.
+    Play(bool),
+    /// To be at this second.
+    GoTo(f32),
     /// The sound was left out so far, and is to be heard now.
-    LoadSound,
-    Stop,
+    Sound,
+    /// Numbers of the tracks to leave out.
+    Mute(Vec<usize>),
+    /// How loud a track is, by its number.
+    Volumes(Vec<(usize, f32)>),
+    /// Pictures that fit into this.
+    Size(u32, u32),
+    /// From 0 to 1.
+    Smoothness(f32),
+    End,
 }
 
 /// What the worker tells the window.
@@ -134,13 +138,11 @@ pub struct ClipPlayer {
 }
 
 impl ClipPlayer {
-    /// Never waits for the drive: whether the file can be played turns out later.
-    pub fn open_clip(
-        path: &Path,
-        secs_hint: f32,
-        ctx: Option<egui::Context>,
-    ) -> Result<Self, String> {
-        Self::open(path, secs_hint, ctx, How { most_fps: u32::MAX, sound: true, longest_jump: LONGEST_JUMP })
+    /// For the viewer. Never waits for the drive: whether the file can be played
+    /// turns out later. `secs` is how long the clip should be.
+    pub fn open_clip(file: &Path, secs: f32, ctx: Option<egui::Context>) -> Result<Self, String> {
+        let how = How { most_fps: u32::MAX, sound: true, longest_jump: LONGEST_JUMP };
+        Self::open(file, secs, ctx, how)
     }
 
     /// For a preview: 60 pictures a second at most, and its sound is only loaded
@@ -202,14 +204,15 @@ impl ClipPlayer {
 
     pub fn set_playing(&self, playing: bool) {
         if self.playing.swap(playing, Ordering::Relaxed) != playing {
-            self.send(PlayerAsk::SetPlaying(playing));
+            self.send(PlayerAsk::Play(playing));
         }
     }
 
-    pub fn seek(&self, secs: f32) {
-        let secs = if secs.is_finite() { secs.max(0.0) } else { 0.0 };
+    /// Goes to this second of the clip. `seek_landed` tells when it is there.
+    pub fn seek(&self, to: f32) {
+        let to = if to.is_finite() { to.max(0.0) } else { 0.0 };
         self.link.seek_count.fetch_add(1, Ordering::AcqRel);
-        self.send(PlayerAsk::Seek(secs));
+        self.send(PlayerAsk::GoTo(to));
     }
 
     /// True once the picture of the newest seek is out.
@@ -232,20 +235,22 @@ impl ClipPlayer {
     pub fn set_volume(&self, gain: f32) {
         store_f32(&self.link.gain_bits, gain, 0.0, 1.0);
         if gain > 0.0 && !self.has_sound.swap(true, Ordering::Relaxed) {
-            self.send(PlayerAsk::LoadSound);
+            self.send(PlayerAsk::Sound);
         }
     }
 
     pub fn set_muted_tracks(&self, tracks: Vec<usize>) {
-        self.send(PlayerAsk::SetMuted(tracks));
+        self.send(PlayerAsk::Mute(tracks));
     }
 
-    pub fn set_volumes(&self, volumes: Vec<(usize, f32)>) {
-        self.send(PlayerAsk::SetTrackVolumes(volumes));
+    /// How loud each track is, by its number.
+    pub fn set_volumes(&self, each: Vec<(usize, f32)>) {
+        self.send(PlayerAsk::Volumes(each));
     }
 
-    pub fn fit_into(&self, w: u32, h: u32) {
-        self.send(PlayerAsk::SetTargetDims(w, h));
+    /// Pictures are made to fit into this, in pixels.
+    pub fn fit_into(&self, width: u32, height: u32) {
+        self.send(PlayerAsk::Size(width, height));
     }
 
     /// How much smoother than it was recorded the clip looks, from 0 to 1; see
@@ -253,7 +258,7 @@ impl ClipPlayer {
     pub fn set_smoothness(&self, amount: f32) {
         let amount = if amount.is_nan() { 0.0 } else { amount.clamp(0.0, 1.0) };
         if self.smoothness.swap(amount.to_bits(), Ordering::Relaxed) != amount.to_bits() {
-            self.send(PlayerAsk::SetSmoothness(amount));
+            self.send(PlayerAsk::Smoothness(amount));
         }
     }
 
@@ -308,7 +313,7 @@ impl Drop for ClipPlayer {
     /// Waits for the worker, so its files and sound device are free afterwards.
     fn drop(&mut self) {
         call_off(&self.link.cancel);
-        self.send(PlayerAsk::Stop);
+        self.send(PlayerAsk::End);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -348,7 +353,7 @@ mod tests {
         let (tx, rx) = channel();
         let decoder = ClipPlayer::start(sound, move |cmds, _link| {
             for cmd in cmds {
-                let stop = matches!(cmd, PlayerAsk::Stop);
+                let stop = matches!(cmd, PlayerAsk::End);
                 let _ = tx.send(cmd);
                 if stop {
                     return;
@@ -374,7 +379,7 @@ mod tests {
             let (decoder, sent) = recorded_with(sound);
             gains.iter().for_each(|g| decoder.set_volume(*g));
             drop(decoder);
-            sent.iter().filter(|c| matches!(c, PlayerAsk::LoadSound)).count()
+            sent.iter().filter(|c| matches!(c, PlayerAsk::Sound)).count()
         };
         assert_eq!(loads(false, &[0.0, 0.0]), 0);
         assert_eq!(loads(false, &[0.0, 0.5, 0.0, 0.7]), 1);
@@ -395,7 +400,7 @@ mod tests {
         let gain = decoder.link.gain_bits.clone();
         decoder.end();
         assert_eq!(gain.load(Ordering::Relaxed), 0.0_f32.to_bits());
-        assert!(matches!(sent.recv(), Ok(PlayerAsk::Stop)));
+        assert!(matches!(sent.recv(), Ok(PlayerAsk::End)));
     }
 
     #[test]
@@ -407,7 +412,7 @@ mod tests {
         drop(decoder);
         let states: Vec<bool> = sent
             .iter()
-            .filter_map(|c| if let PlayerAsk::SetPlaying(p) = c { Some(p) } else { None })
+            .filter_map(|c| if let PlayerAsk::Play(p) = c { Some(p) } else { None })
             .collect();
         assert_eq!(states, [false, true]);
     }
@@ -425,7 +430,7 @@ mod tests {
         drop(decoder);
         let places: Vec<f32> = sent
             .iter()
-            .filter_map(|c| if let PlayerAsk::Seek(s) = c { Some(s) } else { None })
+            .filter_map(|c| if let PlayerAsk::GoTo(s) = c { Some(s) } else { None })
             .collect();
         assert_eq!(places, [0.0, 7.0]);
     }
@@ -490,7 +495,7 @@ mod tests {
         let done = Arc::new(AtomicBool::new(false));
         let flag = done.clone();
         let decoder = ClipPlayer::start(true, move |cmds, link| {
-            while !matches!(cmds.recv(), Ok(PlayerAsk::Stop) | Err(_)) {}
+            while !matches!(cmds.recv(), Ok(PlayerAsk::End) | Err(_)) {}
             assert!(link.cancel.load(Ordering::Acquire));
             std::thread::sleep(std::time::Duration::from_millis(30));
             flag.store(true, Ordering::Release);

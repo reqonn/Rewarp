@@ -5,7 +5,7 @@ use std::path::Path;
 
 use super::decoder_setup::Setup;
 use super::mp4_mux::{ClipFile, ClipTrack};
-use super::mp4_parse::{read_video_facts, read_movie};
+use super::mp4_parse::{read_movie, read_video_facts};
 use super::FileSample;
 
 /// The pictures of two videos in one, as if it had changed its size on the way.

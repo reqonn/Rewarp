@@ -8,9 +8,11 @@ Rewarp is two Windows programs built from one Cargo package, and a Setup.
 | `rewarp-recorder.exe` | `src/bin/rewarp_recorder/` | Windowless background service: capture, replay buffer, saving clips, the clip database. |
 | `Rewarp-Setup-x64.exe` | `installer/setup.iss` | Setup, made with [Inno Setup](https://jrsoftware.org/isinfo.php) by `tools/setup.ps1`. Its window is in `installer/window.pas`. Installs, updates and removes both programs for one user, without an administrator. Closes them the way the tray menu does and never touches clips. `tools/test-setup.ps1` tries it out. |
 
-The UI and the daemon talk over a named pipe using the types in `src/ipc.rs`
-(`Request` → daemon, `Reply` with a state snapshot ← daemon). The UI
-keeps running if the daemon restarts.
+The window and the recorder talk over a named pipe using the types in `src/ipc.rs`
+(`Request` → recorder, `Reply` with a state snapshot ← recorder). The window
+keeps running if the recorder restarts. Only programs of the same folder talk to
+each other, so these types may change with any version. What is saved may not:
+settings, the clip database, marks in clip files.
 
 ## Recorder (`src/bin/rewarp_recorder/`)
 
@@ -37,7 +39,7 @@ keeps running if the daemon restarts.
 
 ## Lib crate (`src/lib.rs`)
 
-Shared by all three binaries.
+Shared by both programs.
 
 | Module | What it does |
 |---|---|
@@ -77,10 +79,10 @@ Shared by all three binaries.
 | `player::room` | How many videos are open at once: new ones wait while earlier ones are still closing, but never for ever. Whatever opens videos waits there and ends them with `call_off`. |
 | `editor` | The video editor's engine, without any UI: the edit as plain data with undo (`model`, its operations in `model/change`: a main track whose `parts` follow each other, `layers` anywhere on tracks above it), its sound (`mix`), titles (`titles`), colours (`look`), live preview (`preview`, pictures from `player::Reel`) and the finished file (`render`, pictures from `recode::film`, frames put together in `canvas`). A clip may change the size of its pictures on the way: `film` takes what follows as another clip. Preview and file share layout, sound, titles and motion blur; keep it that way. Motion blur must never slow down playing: where the PC can't keep up, the preview leaves it out until it is paused. |
 | `editor::memory` | Counts the pictures the editor keeps in memory (stage and scrubbing) against `limits::editing_bytes`. The timeline has small pictures of its own, loaded by a few threads (`ui/editor/strips/queue`). |
-| `library` + `library/` | SQLite clip database: metadata, favourites, folders (`collection` column). `sync` finds new and missing files, `names` makes file names, `rights` says what to do when Windows does not let a clip be changed, `import` copies from other recorders, `trash` also finds what can go for the storage limit (whether it goes is decided in the recorder's `requests/limit`), `disk` counts sizes. |
-| `config` + `config/` | User settings, saved as TOML and JSON (`file`); the choices in them (`options`); bitrates and memory (`budget`). |
+| `library` + `library/` | SQLite clip database: metadata, favourites, folders (`collection` column). `sync` finds new and missing files, `names` makes file names, `rights` says what to do when Windows does not let a clip be changed, `import` copies from other recorders, `trash` also finds what can go for the storage limit (whether it goes is decided in the recorder's `requests/limit`), `disk` counts sizes and says whether there is room for a new file (`check_room`). |
+| `config` + `config/` | User settings, saved as TOML and JSON (`load`, `save`); the choices in them (`choices`, `video`); what the card can encode in time (`encoder_load`) and how much memory the replay needs (`size_estimate`). Settings of versions before 2.2 are read by `former`. |
 | `game_finder`, `local_game_icons` | Detecting the running game (`names` decides what is a game, `apps` lists open programs, `processes` running ones, `known` holds names for programs); its icon comes from the exe, Steam's cache, Epic's list, the installed-programs list, or from the game's window when an anti-cheat program guards the exe (`window_icon`; no network). |
-| `ipc` + `ipc/` | UI ⇄ daemon message types, the pipe (`pipe`), and starting the recorder (`start`). Both ends only talk to a program of their own folder; the window says so when the recorder belongs to another copy of Rewarp. |
+| `ipc` + `ipc/` | What window and recorder tell each other, the pipe (`pipe`), and starting the recorder (`start`). Both ends only talk to a program of their own folder; the window says so when the recorder belongs to another copy of Rewarp. |
 | `win32` + `win32/` | Win32 helpers, one file per topic: pickers, window state, monitors, keys, registry, timers. Look here before calling Windows directly. |
 | `mf` | Media Foundation helpers for everybody: keeping it running, opening and seeking clips, finding encoders. |
 | `turn` | Videos that are stored lying on their side, as phones do it: pictures and sizes as they are meant to be seen. |
@@ -129,17 +131,17 @@ Shared by all three binaries.
   open clip or screenshot, the editors, the first steps.
 - `pages/cloud.rs` + `pages/cloud/`: connecting a cloud storage. `providers` has
   the steps for each company, `guide` draws them.
-- `art.rs`: small pieces of painting that several pages share.
+- `drawing.rs`: small pieces of painting that several pages share.
 - `app.rs`: opens the window; `window_place` puts it where it was; `dev` has the
   switches for scripted checks in debug builds or with the Cargo feature `dev`.
   The same guard applies to `scripted` in the library.
 
 ### Frame flow
 
-1. `state` polls the daemon for a new snapshot (non-blocking).
+1. `state` polls the recorder for a new snapshot (non-blocking).
 2. `ui::draw_window` draws the rail, top bar and the active screen from the
    snapshot plus local state.
-3. User actions either change local state or send an `Request`; the daemon
+3. User actions either change local state or send a `Request`; the recorder
    replies with an updated snapshot.
 
 ## Shared helpers
@@ -153,11 +155,16 @@ Use these instead of writing the same again.
 | Menus, pop-outs, dropdowns, scrolling pages | `ui/pages/widgets.rs` |
 | A row or card in the settings | `ui/pages/settings/kit.rs` |
 | Rows of tiles | `ui/pages/tile.rs` |
+| Places: a strip, the right end of a line, a click beside something | `ui_kit::place` |
+| A name that is typed where it stands | `ui/pages/mod.rs` `Naming`, `place::typing_over` |
 | A text in the window | `tr` (English only for now) |
 | A graphics device or texture | `gpu::create_device`, `gpu::texture_desc` |
-| Media Foundation: starting it, media types, finding encoders | `mf` |
+| Media Foundation: starting it, reading samples, media types, finding encoders | `mf` |
 | A bitmap for GDI | `canvas` |
 | Registry, monitors, clipboard, file pickers, opening files and folders, start-up entry | `win32` |
+| The time, a date in a text | `win32` (`unix_time`, `now_100ns`, `format_local_datetime`) |
+| Room on the drive before something is written | `library::check_room` |
+| "3 clips" in a message | `library::clips_in_words` |
 | Web requests | `https`; one connection for many of them: `https::line` |
 | Processor cores and memory limits | `limits`, `threads` |
 | A folder for a test | `test_dir::TestDir` |
@@ -166,7 +173,10 @@ Use these instead of writing the same again.
 
 - A new reusable widget → `src/ui_kit/`.
 - A new screen or a screen rewrite → its own module under `src/bin/rewarp/ui/`.
-- Work that touches disk, capture or the database → the daemon, exposed
+- Work that touches disk, capture or the database → the recorder, exposed
   through a new `Request` variant.
+- A new event or answer of the recorder → a short sentence anybody understands. If
+  the name of a clip, a game or a folder is in it, its first words also go into the
+  lists in `report/private.rs`, which keep such names out of reports.
 - Pure logic you want to unit-test → a lib crate module with `#[cfg(test)]`
   tests.

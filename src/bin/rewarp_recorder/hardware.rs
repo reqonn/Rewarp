@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rewarp::replay_buffer::Room;
-use rewarp::capture::{look_at_hardware, look_at_hardware_anew, encoder_opens, measure_encoder_speed, PcHardware};
+use rewarp::capture::{encoder_opens, look_at_hardware, look_at_hardware_anew, measure_encoder_speed, PcHardware};
 use rewarp::config::{AppConfig, EncoderSpeed, FrameRate, Resolution, VideoCodec};
 use rewarp::gpu::CardWatch;
 use rewarp::log;
@@ -23,10 +23,6 @@ pub(super) static PROBE_READY: Signal = Signal::new();
 pub(super) static CAPTURE_RESTS: AtomicBool = AtomicBool::new(false);
 
 const CAPTURE_LETS_GO_WITHIN: Duration = Duration::from_millis(1500);
-
-/// The last measurement, until it is put to use. The measured settings
-/// themselves do not get there, so this carries it over.
-static JUST_MEASURED: Mutex<Option<EncoderSpeed>> = Mutex::new(None);
 
 /// What was measured since the start, by card: with two of them, each switch
 /// would otherwise pause the replay to measure again. Only the last one is saved.
@@ -150,62 +146,46 @@ pub(super) fn replay_budget(config: &AppConfig, dims: (u32, u32)) -> Room {
     config.replay_room(if known { dims } else { (1920, 1080) })
 }
 
-/// Measures how much the encoder can take and notes it in copies of the
-/// hardware and settings. Capture pauses for some seconds, so never call this
-/// under a lock. False when nothing could be measured.
-pub(super) fn measure_alone(hardware: &mut PcHardware, config: &mut AppConfig) -> bool {
-    Claim::take(&MEASURING).is_some_and(|claim| measure(claim, hardware, config))
-}
-
-/// The capture stays paused for as long as the claim lives.
-fn measure(claim: Claim, hardware: &mut PcHardware, config: &mut AppConfig) -> bool {
+/// Measures how much the encoder can take. `None` if that did not work. The
+/// capture pauses for some seconds, for as long as the claim lives, so never call
+/// this under a lock.
+fn measure(claim: Claim, hardware: &PcHardware) -> Option<EncoderSpeed> {
     let _paused = claim.wake_on_release(&VIDEO_CHANGE);
     VIDEO_CHANGE.wake();
     let give_up = Instant::now() + CAPTURE_LETS_GO_WITHIN;
     while !CAPTURE_RESTS.load(Ordering::Acquire) && Instant::now() < give_up {
         PROBE_READY.wait(Some(give_up.saturating_duration_since(Instant::now())));
     }
-    let Some(speed) = measure_encoder_speed(hardware) else { return false };
-    hardware.pixels_per_sec = speed.pixels_per_sec;
-    config.speed = speed.clone();
-    *hold(&JUST_MEASURED) = Some(speed);
-    true
+    measure_encoder_speed(hardware)
 }
 
-/// Puts a measurement to use. A running recording goes on in the new format.
-pub(super) fn respect_encoder_speed(core: &mut RecorderCore, hardware: PcHardware) {
-    put_measurement_to_use(core, hardware, true);
-}
-
-/// `lower_settings`: the user's own are to fit this card from now on. Not for
-/// one that may only stand in for a while; then just the capture is limited.
-fn put_measurement_to_use(core: &mut RecorderCore, hardware: PcHardware, lower_settings: bool) {
-    let before = core.config.clone();
-    let measured = hold(&JUST_MEASURED).take();
-    if core.hardware.measured_as() != hardware.measured_as() {
-        // Another card was chosen meanwhile. That one is measured next.
+/// Puts the speed that was measured with this `card` to use. A running recording
+/// goes on in the new format. `lower_settings`: the user's own are to fit this
+/// card from now on. Not for one that may only stand in for a while; then just
+/// the capture is limited.
+fn use_speed(core: &mut RecorderCore, card: &str, speed: EncoderSpeed, lower_settings: bool) {
+    if core.hardware.measured_as() != card {
+        // Another one was chosen meanwhile. That one is measured next.
         return;
     }
-    core.config.speed = measured.unwrap_or_else(|| EncoderSpeed {
-        pixels_per_sec: hardware.pixels_per_sec,
-        measured_on: hardware.measured_as(),
-        h264_at_120: before.speed.h264_at_120,
-    });
-    // Only the speed: the list of cards may be newer than this copy.
-    core.hardware.pixels_per_sec = hardware.pixels_per_sec;
+    let before = core.config.clone();
+    log::info("capture", &format!("{} records {} megapixels a second", speed.measured_on, speed.pixels_per_sec / 1_000_000));
+    core.hardware.pixels_per_sec = speed.pixels_per_sec;
+    core.config.speed = speed;
     // The processor may only stand in for the card.
-    if lower_settings && core.config.speed.measured_on == core.hardware.measured_as() {
+    if lower_settings && core.config.speed.measured_on == card {
         fit_to_hardware(&mut core.config, &core.hardware);
     }
     core.fit_buffer();
     core.save_settings();
+    let told = if same_stream(&before, &core.config) { "Graphics card checked".to_owned() } else { says_what_fits(&core.config) };
+    core.note_event(told);
+}
 
-    let mut event = format!("Encoder capacity: ~{} Mpix/s", core.hardware.pixels_per_sec / 1_000_000);
-    if !same_stream(&before, &core.config) {
-        let (size, fps) = (core.config.video.resolution.label(), core.config.video.fps.tight_label());
-        event += &format!(" — switched to {size} {fps}");
-    }
-    core.note_event(event);
+/// What the user is told when this is less than what they chose.
+pub(super) fn says_what_fits(config: &AppConfig) -> String {
+    let (size, fps) = (config.video.resolution.label(), config.video.fps.tight_label());
+    format!("Your graphics card records up to {size} {fps}, so that is used now")
 }
 
 const FIRST_LOOK_AFTER: Duration = Duration::from_secs(2);
@@ -366,7 +346,7 @@ fn may_be_measured(c: &RecorderCore) -> bool {
 /// Measures the encoder if that was never done for this card. One that could
 /// not be measured is not tried again.
 fn measure_if_new(core: &Core, not_measurable: &mut Option<String>) {
-    let (claim, mut hardware, mut config) = {
+    let (claim, hardware) = {
         let c = hold(core);
         if !may_be_measured(&c) {
             return;
@@ -378,19 +358,18 @@ fn measure_if_new(core: &Core, not_measurable: &mut Option<String>) {
         // check and the claim. One that starts later gets its first
         // picture when the measurement is over.
         let Some(claim) = Claim::take(&MEASURING) else { return };
-        (claim, c.hardware.clone(), c.config.clone())
+        (claim, c.hardware.clone())
     };
     let card = hardware.measured_as();
-    let measured = catching(|| Ok(measure(claim, &mut hardware, &mut config)));
-    match measured {
-        Ok(true) => {
+    match catching(|| Ok(measure(claim, &hardware))) {
+        Ok(Some(speed)) => {
             let mut c = hold(core);
             // The settings are fitted once, to the first card, and to one that
             // was chosen. Another one may only stand in for a while.
             let to_fit = c.config.speed.pixels_per_sec == 0 || !c.config.video.gpu.is_empty();
-            put_measurement_to_use(&mut c, hardware, to_fit);
+            use_speed(&mut c, &card, speed, to_fit);
         }
-        Ok(false) => {
+        Ok(None) => {
             *not_measurable = Some(card);
             log::info("capture", "the encoder could not be measured now");
         }
@@ -430,7 +409,7 @@ mod tests {
     use super::super::testing::{one_at_a_time, TestCore};
     use super::*;
     use rewarp::capture::{Codecs, Gpu};
-    use rewarp::config::{ReplayLength, RateControl};
+    use rewarp::config::{RateControl, ReplayLength};
 
     const NVIDIA: u32 = 0x10DE;
 
@@ -508,15 +487,13 @@ mod tests {
         assert!(!processor_stands_in(&c), "nothing is recorded yet");
         (c.captures, c.recorded_on) = (true, processor.clone());
         assert!(processor_stands_in(&c));
-        c.recording_active.store(true, Ordering::Release);
+        c.gauges.set_recording(true);
         assert!(!processor_stands_in(&c), "a recording goes on as it is");
-        c.recording_active.store(false, Ordering::Release);
+        c.gauges.set_recording(false);
 
         // The speed of the processor is no reason to lower what the user chose.
         c.config.video.resolution = Resolution::P1440;
-        *hold(&JUST_MEASURED) = Some(EncoderSpeed { pixels_per_sec: 90_000_000, measured_on: processor, h264_at_120: false });
-        let measured = PcHardware { pixels_per_sec: 90_000_000, ..c.hardware.clone() };
-        put_measurement_to_use(&mut c, measured, true);
+        use_speed(&mut c, &card, speed(&processor, 90_000_000), true);
         assert_eq!((c.hardware.pixels_per_sec, c.config.video.resolution), (90_000_000, Resolution::P1440));
 
         back_to_the_card(&mut c);
@@ -544,8 +521,8 @@ mod tests {
         let mut c = core.hold();
         (c.config.video.resolution, c.config.video.codec) = (Resolution::K4, VideoCodec::Av1);
         let before = c.config.video.clone();
-        let weak = PcHardware { pixels_per_sec: 70_000_000, ..c.hardware.clone() };
-        put_measurement_to_use(&mut c, weak, false);
+        let card = c.hardware.measured_as();
+        use_speed(&mut c, &card, speed(&card, 70_000_000), false);
         assert_eq!(c.config.video, before);
         assert_eq!(c.hardware.pixels_per_sec, 70_000_000);
         let live = c.live_config().video;
@@ -705,36 +682,34 @@ mod tests {
         }
     }
 
+    fn speed(measured_on: &str, pixels_per_sec: u64) -> EncoderSpeed {
+        EncoderSpeed { pixels_per_sec, measured_on: measured_on.to_owned(), h264_at_120: false }
+    }
+
     #[test]
     fn a_measurement_reaches_the_settings() {
         let _turn = one_at_a_time();
         let core = TestCore::new();
-        let mut hardware = core.hold().hardware.clone();
-        hardware.pixels_per_sec = 500_000_000;
-        let measured_on = hardware.measured_as();
-        *hold(&JUST_MEASURED) = Some(EncoderSpeed { pixels_per_sec: 500_000_000, measured_on, h264_at_120: true });
+        let card = core.hold().hardware.measured_as();
+        let found = EncoderSpeed { h264_at_120: true, ..speed(&card, 500_000_000) };
+        use_speed(&mut core.hold(), "a card that was there before", found.clone(), true);
+        assert_ne!(core.hold().config.speed, found);
 
-        respect_encoder_speed(&mut core.hold(), hardware);
-        let c = core.hold();
-        assert_eq!(c.config.speed.pixels_per_sec, 500_000_000);
-        assert_eq!(c.config.speed.measured_on, c.hardware.gpu.name);
-        assert!(c.config.speed.h264_at_120);
-        drop(c);
-        assert_eq!(core.events()[0], "Encoder capacity: ~500 Mpix/s");
+        use_speed(&mut core.hold(), &card, found.clone(), true);
+        assert_eq!(core.hold().config.speed, found);
+        assert_eq!(core.hold().hardware.pixels_per_sec, 500_000_000);
+        assert_eq!(core.events(), ["Graphics card checked"]);
     }
 
     #[test]
     fn a_weak_card_lowers_the_settings_and_says_so() {
         let _turn = one_at_a_time();
         let core = TestCore::new();
-        let weak = PcHardware { pixels_per_sec: 130_000_000, ..core.hold().hardware.clone() };
         core.hold().config.video.resolution = Resolution::P1440;
-        core.hold().recording_active.store(true, Ordering::Release);
-        respect_encoder_speed(&mut core.hold(), weak);
+        core.hold().gauges.set_recording(true);
+        let card = core.hold().hardware.measured_as();
+        use_speed(&mut core.hold(), &card, speed(&card, 130_000_000), true);
         assert!(core.hold().is_recording());
-        assert_eq!(
-            core.events()[0],
-            "Encoder capacity: ~130 Mpix/s — switched to 1080p 60fps"
-        );
+        assert_eq!(core.events()[0], "Your graphics card records up to 1080p 60fps, so that is used now");
     }
 }

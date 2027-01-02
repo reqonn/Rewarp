@@ -2,7 +2,7 @@
 
 use egui::Ui;
 use rewarp::ui_kit::Button;
-use rewarp::updater::{open_url, THIS_VERSION, HOME_PAGE_URL};
+use rewarp::updater::{open_url, HOME_PAGE_URL, THIS_VERSION};
 
 use super::kit::{card, divider, row};
 use crate::state::{RewarpUiState, UpdateStep};
@@ -17,25 +17,25 @@ pub(super) fn updates(ui: &mut Ui, state: &mut RewarpUiState) {
     }
     card(ui, "Updates", |ui| {
         let status = match &state.settings.update {
-            UpdateStep::Idle => tr("See if a newer version is out.").to_owned(),
-            UpdateStep::Checking => tr("Checking GitHub releases…").to_owned(),
-            UpdateStep::UpToDate => tr("You're up to date.").to_owned(),
-            UpdateStep::Available(info) => format!("{} {}", info.tag, tr("is available.")),
-            UpdateStep::Downloading(info) => match state.update_waits_for() {
+            UpdateStep::NotAsked => tr("See if a newer version is out.").to_owned(),
+            UpdateStep::Asking => tr("Checking for updates…").to_owned(),
+            UpdateStep::Newest => tr("You're up to date.").to_owned(),
+            UpdateStep::Ready(info) => format!("{} {}", info.tag, tr("is available.")),
+            UpdateStep::Loading(info) => match state.update_waits_for() {
                 Some(why) => tr(why).to_owned(),
                 None => format!("{} {}…", tr("Downloading"), info.tag),
             },
-            UpdateStep::Error(_, err) => format!("{} {err}", tr("Update failed:")),
-            UpdateStep::CheckFailed(err) => err.clone(),
+            UpdateStep::Failed(_, err) => format!("{} {err}", tr("Update failed:")),
+            UpdateStep::NoAnswer(err) => err.clone(),
         };
-        let busy = matches!(state.settings.update, UpdateStep::Checking | UpdateStep::Downloading(_));
+        let busy = matches!(state.settings.update, UpdateStep::Asking | UpdateStep::Loading(_));
         let offer = match &state.settings.update {
-            UpdateStep::Available(info) | UpdateStep::Error(info, _) => Some(info.clone()),
+            UpdateStep::Ready(info) | UpdateStep::Failed(info, _) => Some(info.clone()),
             _ => None,
         };
         let title = format!("Rewarp v{THIS_VERSION}");
         row(ui, &title, &status, |ui| {
-            let label = if matches!(state.settings.update, UpdateStep::Checking) { "Checking…" } else { "Check now" };
+            let label = if matches!(state.settings.update, UpdateStep::Asking) { "Checking…" } else { "Check now" };
             let btn = Button::secondary(tr(label));
             if ui.add_enabled(!busy, btn).clicked() {
                 state.look_for_update(true);

@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use rewarp::config::Smoothness;
 use rewarp::ipc::TrimEdit;
-use rewarp::library::{SavedClip, Mark};
-use rewarp::player::{TrackName, Smoothing};
+use rewarp::library::{Mark, SavedClip};
+use rewarp::player::{Smoothing, TrackName};
 
 use super::{RewarpUiState, Trim};
 

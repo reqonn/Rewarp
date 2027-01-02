@@ -243,7 +243,7 @@ fn av1_sets(config: &[u8]) -> Option<Vec<Vec<u8>>> {
 mod tests {
     use std::io::Cursor;
 
-    use super::super::mp4_boxes::{box_bytes, video_description, video_stsd};
+    use super::super::mp4_boxes::{boxed, video_description, video_stsd};
     use super::super::tests::{frame_data, CODECS};
     use super::super::video_nals::ParamSets;
     use super::*;
@@ -304,7 +304,7 @@ mod tests {
 
     #[test]
     fn formats_that_cannot_be_made_again() {
-        let avc = |config: &[u8]| video_stsd(VideoCodec::H264, 64, 64, &box_bytes(*b"avcC", config));
+        let avc = |config: &[u8]| video_stsd(VideoCodec::H264, 64, 64, &boxed(b"avcC", config));
         let good = [1, 100, 0, 42, 0xFF, 0xE1, 0, 4, 0x67, 100, 0, 42, 1, 0, 2, 0x68, 1];
         assert!(Setup::read(&avc(&good)).is_some());
         for (at, value) in [(1, 110), (1, 244), (4, 0xFD), (5, 0xE0), (12, 0), (7, 0), (7, 200)] {

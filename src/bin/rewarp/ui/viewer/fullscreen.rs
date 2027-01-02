@@ -22,7 +22,7 @@ pub(super) fn render(state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLayout
         screen.min + Vec2::new(pad(left), pad(top)),
         (screen.max - Vec2::new(pad(right), pad(bottom))).max(screen.min + Vec2::splat(1.0)),
     );
-    egui::Area::new(Id::new("clip_modal_overlay")).order(Order::Foreground).fixed_pos(screen.left_top()).show(ctx, |ui| {
+    sheet(screen.min).show(ctx, |ui| {
         ui.set_min_size(screen.size());
         ui.set_max_size(screen.size());
 

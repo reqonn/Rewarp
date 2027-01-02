@@ -7,10 +7,10 @@
 use super::files::{create_new, sound_path, sum_of};
 use super::writer::put_record;
 use super::{ReadyClip, SpoolMeta, HEADER_LEN, KIND_ENCODED, KIND_END, KIND_PICTURE, LOG, SECOND, SHORTEST};
-use crate::config::AppNames;
-use crate::log;
 use crate::clip_file::live::{begin_file, has_lengths, Batch, LiveClip};
 use crate::clip_file::to_lengths;
+use crate::config::AppNames;
+use crate::log;
 use crate::replay_buffer::{MediaPacket, StreamFormat};
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
@@ -57,7 +57,7 @@ impl From<NewLive> for LiveFile {
 impl LiveFile {
     /// Gives how long the file is so far. Must run on the writer's thread.
     pub fn begin(&mut self, file: &mut BufWriter<File>) -> Result<u64, String> {
-        self.mdat = begin_file(file).map_err(|e| format!("write spool failed: {e}"))?;
+        self.mdat = begin_file(file).map_err(|e| format!("write the recording: {e}"))?;
         self.clip = LiveClip::new(self.format, self.separate.clone());
         Ok(self.mdat + crate::clip_file::live::GAP)
     }
@@ -150,9 +150,9 @@ impl LiveFile {
         let mut header = [0; HEADER_LEN];
         header[0] = KIND_END;
         header[17] = 1;
-        file.write_all(&header).map_err(|e| format!("write spool failed: {e}"))?;
+        file.write_all(&header).map_err(|e| format!("write the recording: {e}"))?;
         done.write_tables(file, self.mdat)?;
-        file.flush().and_then(|()| file.get_ref().sync_all()).map_err(|e| format!("save spool failed: {e}"))?;
+        file.flush().and_then(|()| file.get_ref().sync_all()).map_err(|e| format!("save the recording: {e}"))?;
         let whole = at + HEADER_LEN as u64 + done.moov.len() as u64;
         if file.get_ref().metadata().map(|m| m.len()).ok() != Some(whole) {
             return Err("the finished recording has the wrong length".into());

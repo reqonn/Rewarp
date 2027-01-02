@@ -1,42 +1,21 @@
 //! What the tests share. No test here records, plays or opens anything.
 
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::fs;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
-use std::{env, fs};
 
+use rewarp::clip_file::VideoFacts;
 use rewarp::config::{AppConfig, VideoCodec};
 use rewarp::game_finder::RunningGame;
-use rewarp::clip_file::VideoFacts;
 use rewarp::replay_buffer::{MediaPacket, MediaTrack, StreamFormat};
 use rewarp::win32::now_100ns;
 
 use super::core::{hold, Core, RecorderCore, TICKS_PER_SEC};
+use crate::test_dir::TestDir;
 
-/// A folder of its own for each test, removed afterwards.
-pub(crate) struct TestDir(PathBuf);
-
-impl TestDir {
-    pub(crate) fn new() -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = env::temp_dir().join(format!("rewarp-recorder-test-{}-{n}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-
-    pub(crate) fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TestDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+/// For saves. They run below normal priority and wait on a busy computer.
+const PATIENCE: Duration = Duration::from_secs(120);
 
 /// A recorder state in a folder of its own.
 pub(crate) struct TestCore {
@@ -46,8 +25,8 @@ pub(crate) struct TestCore {
 
 impl TestCore {
     pub(crate) fn new() -> Self {
-        let dir = TestDir::new();
-        Self { core: Arc::new(Mutex::new(RecorderCore::for_tests(dir.path()))), dir }
+        let dir = TestDir::new("recorder");
+        Self { core: Arc::new(Mutex::new(RecorderCore::for_tests(&dir))), dir }
     }
 
     pub(crate) fn hold(&self) -> MutexGuard<'_, RecorderCore> {
@@ -59,7 +38,7 @@ impl TestCore {
     }
 
     pub(crate) fn clips_folder(&self) -> PathBuf {
-        self.dir.path().join("clips")
+        self.dir.join("clips")
     }
 
     /// `secs` seconds of video that end now, two pictures a second.
@@ -115,12 +94,12 @@ impl TestCore {
 
     pub(crate) fn wait_for_saves(&self) {
         let background = self.hold().background.clone();
-        assert!(background.wait_idle(Duration::from_secs(20)));
+        assert!(background.wait_idle(PATIENCE));
     }
 
     /// The settings as they are on the disk.
     pub(crate) fn saved_settings(&self) -> AppConfig {
-        AppConfig::read_from(&self.dir.path().join("data"))
+        AppConfig::read_from(&self.dir.join("data"))
     }
 }
 
@@ -128,7 +107,7 @@ impl Drop for TestCore {
     /// Settings still being written would bring the folder back.
     fn drop(&mut self) {
         let background = self.hold().background.clone();
-        background.wait_idle(Duration::from_secs(20));
+        background.wait_idle(PATIENCE);
     }
 }
 

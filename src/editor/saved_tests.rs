@@ -7,11 +7,11 @@ use std::sync::atomic::{AtomicBool, AtomicU32};
 use super::model::{Media, Project};
 use super::render;
 use crate::motion_blur::Exposure;
-use crate::test_card::{film, film_with_gaps, wall};
-use crate::test_dir::TestDir;
 use crate::recode::film::tests::{all, clip, contrast, one_late, FRAMES, SIZE};
 use crate::recode::film::Wanted;
 use crate::recode::source::probe;
+use crate::test_card::{film, film_with_gaps, wall};
+use crate::test_dir::TestDir;
 use crate::video_out::{Gpu, MediaFoundation};
 
 /// Where pictures are missing the one before them is still there, also when a part

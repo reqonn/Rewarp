@@ -11,7 +11,7 @@ enum Choice {
     Cancel,
 }
 
-pub fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
+pub fn render(ctx: &egui::Context, state: &mut RewarpUiState) {
     if !state.frame.close_notice {
         return;
     }
@@ -36,7 +36,7 @@ pub fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
     if matches!(choice, Choice::Close) {
         if never_again {
             state.snapshot.config.app.close_without_notice = true;
-            state.send_settings(now);
+            state.send_settings();
         }
         closing::close_window(ctx, state);
     }

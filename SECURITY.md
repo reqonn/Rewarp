@@ -1,14 +1,14 @@
-# Security Policy
+# Security
 
-## Supported Versions
+Found a security problem in Rewarp? Please do not open an issue for it, as
+everybody can read those. Report it in private: open the
+[Security tab](https://github.com/reqonn/Rewarp/security) and choose "Report a
+vulnerability".
 
-| Version | Supported |
-| ------- | --------- |
-| Latest  | Yes       |
-| Older   | No        |
+What helps:
 
-## Reporting a Vulnerability
+- how to make it happen, step by step
+- your version of Rewarp and of Windows
+- what somebody could do with it
 
-Please **do not** open a public GitHub issue for security vulnerabilities.
-
-Instead, report vulnerabilities privately via **GitHub Security Advisories** (`Security` tab -> `Report a vulnerability`) in this repository. Include steps to reproduce, affected version, and impact. We will review and respond as soon as possible.
+Only the newest version gets fixes, so please try that one first.

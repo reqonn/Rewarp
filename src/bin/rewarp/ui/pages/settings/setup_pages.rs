@@ -4,8 +4,9 @@
 //! window (960 × 600): at most four rows, or one row of tiles plus three.
 
 use rewarp::config::Hotkey;
-use egui::{Align2, Margin, Pos2, RichText, Rounding, Sense, Ui, Vec2};
+use egui::{Align2, Margin, Pos2, RichText, Rounding, Ui, Vec2};
 use rewarp::config::ReplayLength;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::Button;
 
@@ -22,28 +23,28 @@ fn panel(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
         .rounding(Rounding::same(radius::LG))
         .inner_margin(Margin::symmetric(space::XL, space::XS))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            place::fill_width(ui);
             ui.spacing_mut().item_spacing.y = 0.0;
             add(ui);
         });
 }
 
 pub(in crate::ui::pages) fn quality(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    recording::quality_tiles(ui, state, now);
+    recording::quality_tiles(ui, state);
     ui.add_space(space::MD);
     panel(ui, |ui| {
-        recording::resolution_row(ui, state, now);
+        recording::resolution_row(ui, state);
         divider(ui);
         recording::fps_row(ui, state, now);
     });
 }
 
 pub(in crate::ui::pages) fn clips(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    length_tiles(ui, state, now);
+    length_tiles(ui, state);
     ui.add_space(space::MD);
     panel(ui, |ui| {
         if state.snapshot.config.replay.length.is_custom() {
-            recording::custom_length_row(ui, state, now);
+            recording::custom_length_row(ui, state);
             divider(ui);
         }
         recording::keys_row(ui, state, Hotkey::SaveClip);
@@ -56,11 +57,11 @@ pub(in crate::ui::pages) fn clips(ui: &mut Ui, state: &mut RewarpUiState, now: f
     note(ui, &format!("{} {} {}", tr("The replay buffer uses"), recording::ram_label(ui, state, now), tr("of RAM.")));
 }
 
-pub(in crate::ui::pages) fn audio(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+pub(in crate::ui::pages) fn audio(ui: &mut Ui, state: &mut RewarpUiState, _now: f64) {
     panel(ui, |ui| {
-        audio::output_device_row(ui, state, now);
+        audio::output_device_row(ui, state);
         divider(ui);
-        audio::mic_rows(ui, state, now);
+        audio::mic_rows(ui, state);
     });
 }
 
@@ -72,7 +73,7 @@ pub(in crate::ui::pages) fn screenshots(ui: &mut Ui, state: &mut RewarpUiState, 
         divider(ui);
         recording::keys_row(ui, state, Hotkey::QuickScreenshot);
         divider(ui);
-        screenshots::save_row(ui, state, now);
+        screenshots::save_row(ui, state);
     });
 }
 
@@ -80,12 +81,12 @@ pub(in crate::ui::pages) fn storage(ui: &mut Ui, state: &mut RewarpUiState, now:
     panel(ui, |ui| {
         app::clips_folder_row(ui, state, now);
         divider(ui);
-        app::limit_rows(ui, state, now);
+        app::limit_rows(ui, state);
         divider(ui);
         cloud::setup_row(ui, state);
     });
     ui.add_space(space::MD);
-    restore_offer(ui, state, now);
+    restore_offer(ui, state);
 }
 
 pub(in crate::ui::pages) fn finish(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
@@ -98,9 +99,9 @@ pub(in crate::ui::pages) fn finish(ui: &mut Ui, state: &mut RewarpUiState, now: 
     panel(ui, |ui| {
         app::start_with_windows_row(ui, state, now);
         divider(ui);
-        audio::sounds_row(ui, state, now);
+        audio::sounds_row(ui, state);
         divider(ui);
-        app::discord_row(ui, state, now);
+        app::discord_row(ui, state);
     });
     ui.add_space(space::MD);
     let cfg = &state.snapshot.config;
@@ -115,7 +116,7 @@ fn key_to_remember(ui: &mut Ui, state: &RewarpUiState) {
     let cfg = &state.snapshot.config;
     let key = rewarp::win32::keys_text(&cfg.keys.save_clip);
     let len = tr(cfg.replay.length.settings_label()).to_owned();
-    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 92.0), Sense::hover());
+    let r = place::strip(ui, 92.0);
     ui.painter().rect_filled(r, Rounding::same(radius::LG), color::surface());
     let w = widgets::keycap_width(ui, &key);
     widgets::keycap(ui, Pos2::new(r.center().x - w * 0.5, r.top() + 34.0), &key);
@@ -134,7 +135,7 @@ fn note(ui: &mut Ui, s: &str) {
 }
 
 /// One tile per clip length, plus "Custom".
-fn length_tiles(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+fn length_tiles(ui: &mut Ui, state: &mut RewarpUiState) {
     let len = state.snapshot.config.replay.length;
     let n = ReplayLength::ALL.len() as f32 + 1.0;
     let gap = space::SM;
@@ -153,7 +154,7 @@ fn length_tiles(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     });
     if let Some(l) = pick.filter(|l| *l != len) {
         state.snapshot.config.replay.length = l;
-        commit(state, now);
+        commit(state);
     }
 }
 
@@ -162,14 +163,14 @@ type BackupSlot = std::sync::Arc<std::sync::OnceLock<Option<rewarp::backup::Prev
 
 /// After a reinstall the clips folder may hold a library backup. Offered here,
 /// under the folder it was found in, and only when it would change something.
-fn restore_offer(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+fn restore_offer(ui: &mut Ui, state: &mut RewarpUiState) {
     let folder = state.snapshot.config.library.folder.clone();
     let key = egui::Id::new(("page_setup_backup", folder.as_str()));
     let done_key = key.with("done");
     if ui.ctx().data(|d| d.get_temp::<bool>(done_key)).unwrap_or(false) {
         panel(ui, |ui| {
             row(ui, "Your library is back", tr("Names, folders and favorites are as they were."), |ui| {
-                let (r, _) = ui.allocate_exact_size(Vec2::splat(rewarp::ui_kit::theme::size::ICON), Sense::hover());
+                let r = place::square(ui, rewarp::ui_kit::theme::size::ICON);
                 rewarp::ui_kit::paint_tick(ui.painter(), r.center(), true);
             });
         });
@@ -208,7 +209,7 @@ fn restore_offer(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
                     path: b.path.to_string_lossy().into_owned(),
                     real_folders: b.real_files,
                 };
-                state.ask_recorder(req, now);
+                state.ask_recorder(req);
                 ui.ctx().data_mut(|d| d.insert_temp(done_key, true));
             }
         });

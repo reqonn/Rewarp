@@ -4,10 +4,9 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use rewarp::library::sanitize_filename;
-use rewarp::win32::local_datetime_parts;
+use rewarp::win32::{local_datetime_parts, unix_now};
 
 use super::write::Kind;
 use crate::core::hold;
@@ -30,7 +29,7 @@ pub(super) fn made_up_title(game: &str, kind: Kind, unix: i64) -> String {
         Kind::Clip => "Clip",
         Kind::Recording => "Recording",
     };
-    let ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |now| now.subsec_millis());
+    let ms = unix_now().subsec_millis();
     format!("{game} {word} {unix}_{ms:03}_{}", next_number())
 }
 
@@ -72,13 +71,13 @@ fn claim_free(dir: &Path, stem: &str, ext: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::TestDir;
+    use crate::test_dir::TestDir;
 
     #[test]
     fn a_name_is_given_out_once() {
-        let dir = TestDir::new();
-        std::fs::write(dir.path().join("a.mp4"), "").unwrap();
-        let name = |stem| claim_free(dir.path(), stem, "mp4").file_name().unwrap().to_owned();
+        let dir = TestDir::new("save-names");
+        std::fs::write(dir.join("a.mp4"), "").unwrap();
+        let name = |stem| claim_free(&dir, stem, "mp4").file_name().unwrap().to_owned();
         assert_eq!(name("a"), "a (2).mp4");
         // Not on disk yet, but taken; Windows ignores case.
         assert_eq!(name("A"), "A (3).mp4");

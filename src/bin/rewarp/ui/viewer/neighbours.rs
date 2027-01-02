@@ -23,7 +23,7 @@ pub(super) fn listed(state: &mut RewarpUiState, clip_id: i64, trashed: bool) -> 
 pub(super) fn neighbours(state: &mut RewarpUiState, clip_id: i64, trashed: bool) -> (Option<i64>, Option<i64>) {
     let list = listed(state, clip_id, trashed);
     // The list may be from when the clip was opened: skip what was deleted since.
-    beside(&list, clip_id, |id| trashed || state.snapshot.library.clips.iter().any(|c| c.id == id))
+    beside(&list, clip_id, |id| trashed || state.snapshot.library.clip(id).is_some())
 }
 
 fn beside(list: &[i64], id: i64, there: impl Fn(i64) -> bool) -> (Option<i64>, Option<i64>) {

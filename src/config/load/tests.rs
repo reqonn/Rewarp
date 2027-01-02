@@ -1,6 +1,6 @@
 use super::*;
 use crate::config::{
-    ReplayLength, FrameRate, GameProfile, Resolution, TrashedFolder, TrashedSubfolder,
+    FrameRate, GameProfile, ReplayLength, Resolution, TrashedFolder, TrashedSubfolder,
 };
 use crate::test_dir::TestDir;
 use std::fs::File;
@@ -119,11 +119,8 @@ fn a_lone_damaged_file_is_set_aside() {
         assert!(backups[0].starts_with(&format!("{name}.bad.")));
         assert_eq!(text_of(&dir, &backups[0]), BROKEN);
         let warning = warning.unwrap();
-        assert!(warning.starts_with(&format!("{name} failed to parse (")));
-        let end = format!(
-            "); backed up to {} and reset to defaults.",
-            dir.join(&backups[0]).display()
-        );
+        assert!(warning.starts_with(&format!("{name} is damaged (")));
+        let end = format!("), so the settings are back to their defaults. The old file is now {}", dir.join(&backups[0]).display());
         assert!(warning.ends_with(&end), "{warning}");
         assert_eq!(load_quietly(&dir), (AppConfig::default(), None));
     }

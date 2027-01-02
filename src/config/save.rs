@@ -121,13 +121,9 @@ mod tests {
     }
 
     fn settings_in(dir: &Path) -> AppConfig {
-        AppConfig {
-            library: crate::config::LibrarySettings {
-                folder: dir.join("clips").to_string_lossy().into_owned(),
-                ..Default::default()
-            },
-            ..Default::default()
-        }
+        let mut settings = AppConfig::default();
+        settings.library.folder = dir.join("clips").to_string_lossy().into();
+        settings
     }
 
     #[test]

@@ -6,7 +6,7 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use super::worker::{ToEncode, EncodeThread, Quality};
+use super::worker::{EncodeThread, Quality, ToEncode};
 use super::*;
 use crate::video_out::Gpu;
 use windows::Win32::Graphics::Dxgi::IDXGIAdapter;

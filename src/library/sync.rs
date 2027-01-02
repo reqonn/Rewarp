@@ -1,8 +1,8 @@
 //! Keeps the list of clips in step with the files on disk.
 
 use super::*;
-use crate::clip_tag::{self, ClipTag};
 use crate::clip_file::put_back;
+use crate::clip_tag::{self, ClipTag};
 use std::collections::HashMap;
 
 /// What became of the clips on the list.
@@ -152,7 +152,7 @@ impl ClipStore {
     /// The file of a clip is here now. Its picture may have come along with the
     /// folder.
     fn moved_to(&self, clip: &SavedClip, file: &Path, root: &Path, layout: Layout) -> Result<(), String> {
-        let (old, new) = (Path::new(&clip.picture), thumb_path_for(root, file));
+        let (old, new) = (Path::new(&clip.picture), picture_for(root, file));
         let along = root.join(PICTURES).join(old.file_name().unwrap_or_default());
         for from in [old, &along] {
             if !new.exists() && from.is_file() {
@@ -183,7 +183,7 @@ impl ClipStore {
     /// `layout` is how the files are sorted.
     pub fn sync_folder(&self, root: &Path, layout: Layout) -> Result<(), String> {
         if !root.is_dir() {
-            return Err(format!("Clips folder unavailable: {}", root.display()));
+            return Err(format!("The clips folder cannot be reached: {}", root.display()));
         }
         self.bring_out_recordings(root);
         self.follow_moved(&videos_below(root), root, layout)?;
@@ -238,7 +238,7 @@ impl ClipStore {
             }
         }
         // Pictures of an older kind have another name.
-        let picture = thumb_path_for(root, file);
+        let picture = picture_for(root, file);
         if Path::new(&clip.picture) != picture || !picture.exists() {
             ensure_thumbnail(file, &picture, secs);
             if picture.exists() {
@@ -255,12 +255,9 @@ impl ClipStore {
             let kind = file.extension().unwrap_or_default().to_string_lossy().to_ascii_uppercase();
             VideoFacts { duration_secs: 0.0, width: 0, height: 0, fps: 0, codec: kind, track_count: 0 }
         });
-        let title = file.file_stem().and_then(|s| s.to_str()).unwrap_or("Captured Clip");
-        let made = on_disk
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or_else(unix_time, |d| d.as_secs() as i64);
-        let clip = self.add_clip(file, root, title, &infer_game(file, root, layout), &meta, made)?;
+        let title = file.file_stem().unwrap_or_default().to_string_lossy();
+        let made = on_disk.and_then(|m| crate::win32::written_unix(&m)).unwrap_or_else(unix_time);
+        let clip = self.add_clip(file, root, &title, &infer_game(file, root, layout), &meta, made)?;
         // One Rewarp knew before (reinstall, or moved outside Rewarp) brings
         // its game, name, folder and star along.
         if let Some(tag) = clip_tag::read(file) {
@@ -275,7 +272,7 @@ impl ClipStore {
         crate::win32::hide_path(&dir);
         let mut used = HashSet::new();
         for clip in self.clips("", [])? {
-            used.insert(thumb_path_for(root, Path::new(&clip.file)));
+            used.insert(picture_for(root, Path::new(&clip.file)));
             used.insert(PathBuf::from(clip.picture));
         }
         for file in entries.flatten().map(|e| e.path()) {

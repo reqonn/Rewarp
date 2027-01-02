@@ -23,7 +23,6 @@ pub const TITLE: &str = "Rewarp";
 pub const PHOTO_TITLE: &str = rewarp::photo::WINDOW_TITLE;
 const PHOTO_SIZE: [f32; 2] = [1320.0, 840.0];
 
-
 /// How long closing waits for the recorder to take the last changes.
 const LAST_CHANGES: Duration = Duration::from_secs(8);
 
@@ -279,7 +278,7 @@ impl App {
         if ours && self.settled.is_new(self.left, now) {
             let window = self.window_to_save(&self.state.snapshot.config.window);
             if window != self.state.snapshot.config.window {
-                self.state.ask_recorder(Request::Window(window), now);
+                self.state.ask_recorder(Request::Window(window));
             }
         }
     }
@@ -334,7 +333,6 @@ impl App {
         }
     }
 }
-
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {

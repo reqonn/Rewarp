@@ -1,9 +1,10 @@
 //! A small picture of how the mark in hand will look, in the thickness it has on
 //! screen. It is drawn by the same code as the real one.
 
-use egui::{Color32, ColorImage, Pos2, Rect, Rounding, Sense, TextureOptions, Ui, Vec2};
+use egui::{Color32, ColorImage, Rounding, TextureOptions, Ui};
 use image::{Rgba, RgbaImage};
 use rewarp::photo::{self, Cover, Kind, Mark, Photo, Point};
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::replace_picture;
 use rewarp::ui_kit::theme::radius;
 
@@ -14,7 +15,7 @@ const DARK: [u8; 4] = [10, 10, 11, 255];
 const LIGHT: [u8; 4] = [214, 214, 219, 255];
 
 pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor, mark: &Mark) {
-    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), TALL), Sense::hover());
+    let r = place::strip(ui, TALL);
     let ppp = ui.ctx().pixels_per_point();
     let size = [r.width(), r.height()].map(|v| (v * ppp).round().max(8.0) as u32);
     let like = in_small(mark, size, e.view.percent());
@@ -30,8 +31,7 @@ pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor, mark: &Mark) {
         }
     }
     if let Some((_, _, texture)) = &e.sample {
-        let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-        crate::drawing::paint_rounded(ui.painter(), texture.id(), r, Rounding::same(radius::MD), whole, Color32::WHITE);
+        crate::drawing::paint_rounded(ui.painter(), texture.id(), r, Rounding::same(radius::MD), place::WHOLE, Color32::WHITE);
     }
 }
 

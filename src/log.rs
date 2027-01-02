@@ -196,7 +196,7 @@ fn describe_panic(place: Option<&str>, payload: &(dyn Any + Send)) -> String {
         .downcast_ref::<&str>()
         .copied()
         .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-        .unwrap_or("non-string panic payload");
+        .unwrap_or("no reason given");
     format!("PANIC at {}: {message}", place.unwrap_or("unknown"))
 }
 

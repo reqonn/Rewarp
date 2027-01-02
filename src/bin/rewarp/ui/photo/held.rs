@@ -1,8 +1,9 @@
 //! The one thing that is being drawn, moved or changed. While that goes on it is
 //! not in the picture but lies over it, so nothing else has to be drawn anew.
 
-use egui::{Color32, ColorImage, Pos2, Rect, Rounding, TextureHandle, TextureOptions, Ui};
+use egui::{Color32, ColorImage, Rounding, TextureHandle, TextureOptions, Ui};
 use rewarp::photo::{self, Area, Cover, Kind, Mark, Piece};
+use rewarp::ui_kit::place;
 
 use super::canvas::Map;
 use super::{look_of, pixels, PhotoEditor};
@@ -128,8 +129,6 @@ pub(super) fn mixed(picture: &image::RgbaImage) -> ColorImage {
     ColorImage::from_rgba_premultiplied([picture.width() as usize, picture.height() as usize], picture.as_raw())
 }
 
-const WHOLE: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(1.0, 1.0) };
-
 pub(super) fn paint(ui: &Ui, p: &egui::Painter, e: &mut PhotoEditor, map: Map) {
     let Some(mark) = e.held().cloned() else {
         e.over = None;
@@ -140,7 +139,7 @@ pub(super) fn paint(ui: &Ui, p: &egui::Painter, e: &mut PhotoEditor, map: Map) {
         let texture = e.texture_of(ui.ctx(), piece);
         let r = map.area(mark.bounds(size));
         let round = if mark.round { photo::corner_of(r.width(), r.height()) } else { 0.0 };
-        crate::drawing::paint_rounded(p, texture.id(), r, Rounding::same(round), WHOLE, Color32::WHITE.gamma_multiply(mark.solid));
+        crate::drawing::paint_rounded(p, texture.id(), r, Rounding::same(round), place::WHOLE, Color32::WHITE.gamma_multiply(mark.solid));
     } else if let Some(at) = mark.points.first() {
         let covers = mark.kind == Kind::Blur && mark.cover != Cover::Solid;
         let (mut like, scale, below) = if mark.kind == Kind::Blur {
@@ -163,7 +162,7 @@ pub(super) fn paint(ui: &Ui, p: &egui::Painter, e: &mut PhotoEditor, map: Map) {
         if let Some(over) = &e.over {
             let a = over.area.map(|v| v * by);
             let r = map.area([at[0] + a[0], at[1] + a[1], at[0] + a[2], at[1] + a[3]]);
-            p.image(over.texture.id(), r, WHOLE, Color32::WHITE);
+            p.image(over.texture.id(), r, place::WHOLE, Color32::WHITE);
         }
     }
 }
@@ -172,7 +171,7 @@ pub(super) fn paint(ui: &Ui, p: &egui::Painter, e: &mut PhotoEditor, map: Map) {
 pub(super) fn paint_above(p: &egui::Painter, e: &PhotoEditor, map: Map) {
     let size = e.h.now().size;
     if let Some(above) = e.above.as_ref().and_then(|a| a.texture.as_ref()) {
-        p.image(above.id(), map.area([0.0, 0.0, size.0 as f32, size.1 as f32]), WHOLE, Color32::WHITE);
+        p.image(above.id(), map.area([0.0, 0.0, size.0 as f32, size.1 as f32]), place::WHOLE, Color32::WHITE);
     }
 }
 

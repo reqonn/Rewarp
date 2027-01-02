@@ -5,6 +5,7 @@ use egui::{Id, Margin, Rect, Rounding, TextEdit, Ui, Vec2};
 use rewarp::config::Smoothness;
 use rewarp::editor::model::ZOOM;
 use rewarp::editor::{Lettering, Look, Music, Part, Title};
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{icons, Button};
 
@@ -131,7 +132,7 @@ fn fades(ui: &mut Ui, len: f64, a: &mut f32, b: &mut f32) -> bool {
 
 fn name_row(ui: &mut Ui, name: &str, len: f64) {
     let name = widgets::fit(ui, name, text::title(), ui.available_width() - 60.0);
-    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), egui::Sense::hover());
+    let r = place::strip(ui, 22.0);
     ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, name, text::title(), color::TEXT);
     ui.painter().text(r.right_center(), egui::Align2::RIGHT_CENTER, clock(len), text::caption(), color::TEXT_DIM);
     ui.add_space(space::MD);

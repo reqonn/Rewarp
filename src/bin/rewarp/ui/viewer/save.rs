@@ -52,7 +52,7 @@ pub(super) fn save_edits(state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLa
     if overwrite {
         release_file(state, f.clip);
     }
-    state.ask_recorder(Request::SaveEdit(edit), f.now_secs);
+    state.ask_recorder(Request::SaveEdit(edit));
     state.close_viewer();
 }
 

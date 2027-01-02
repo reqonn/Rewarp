@@ -14,7 +14,7 @@ use windows::Win32::System::Threading::{
 };
 
 use super::super::audio_decode::{
-    byte_at as byte_at_f64, decode_audio_tracks, find_sound_tracks, TrackName, TrackPcm, Span,
+    byte_at as byte_at_f64, decode_audio_tracks, find_sound_tracks, Span, TrackName, TrackPcm,
 };
 use super::super::audio_mix::Mixer;
 use super::super::stretch::Stretch;
@@ -174,7 +174,7 @@ impl Sound {
         // Already past (or nearly at) the end of what there was.
         let runs_out = !self.has(now) || byte_at(now) >= self.end.saturating_sub(19_200);
         self.from = loaded.tracks.first().map_or(0, |t| t.from);
-        self.end = self.from + (loaded.tracks.iter().map(|t| t.pcm.len()).max().unwrap_or(0) & !3);
+        self.end = self.from + (longest(&loaded.tracks) & !3);
         self.last = loaded.last;
         self.tracks = loaded.tracks;
         if !loaded.more {
@@ -259,6 +259,11 @@ impl Drop for Sound {
     }
 }
 
+/// Bytes of the longest track.
+fn longest(tracks: &[TrackPcm]) -> usize {
+    tracks.iter().fold(0, |most, track| most.max(track.pcm.len()))
+}
+
 fn load(
     path: &Path,
     clip_secs: f64,
@@ -287,8 +292,7 @@ fn load(
             if tracks.is_empty() || cancelled() {
                 return false;
             }
-            let longest = tracks.iter().map(|t| t.pcm.len()).max().unwrap_or(0);
-            let short = longest + byte_at(0.5) < byte_at_f64(span.to - span.from);
+            let short = longest(&tracks) + byte_at(0.5) < byte_at_f64(span.to - span.from);
             let last = short || (!more && span.to >= clip_secs);
             let out = gain.take().map(PcmOut::open);
             tx.send(Loaded { tracks, out, more, last }).is_ok()

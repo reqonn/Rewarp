@@ -2,20 +2,19 @@
 //! the player's), and the converter that scales any picture into an NV12
 //! texture on the GPU.
 
-use crate::gpu::{texture_desc, Hold};
-use std::mem::ManuallyDrop;
-
 use windows::core::Interface;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_RATIONAL, 
+    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_RATIONAL,
 };
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory1};
 use windows::Win32::Media::MediaFoundation::IMFDXGIDeviceManager;
 
 use super::PictureIn;
-use crate::gpu::{create_device, share_with_media_foundation, use_from_any_thread, vendor_of, NVIDIA};
+use crate::gpu::{
+    create_device, for_processor, process, share_with_media_foundation, texture_desc, use_from_any_thread, vendor_of, Hold, NVIDIA,
+};
 use crate::turn::Turn;
 
 #[derive(Clone)]
@@ -49,7 +48,7 @@ impl Gpu {
                     break;
                 }
             }
-            let (device, _) = create_device(pick.as_ref()).map_err(err("D3D11 device"))?;
+            let (device, _) = create_device(pick.as_ref()).map_err(err("graphics device"))?;
             Self::from_device(&device)
         }
     }
@@ -59,7 +58,7 @@ impl Gpu {
         // SAFETY: plain COM calls, results checked.
         unsafe {
             use_from_any_thread(device);
-            let context = device.GetImmediateContext().map_err(err("D3D11 context"))?;
+            let context = device.GetImmediateContext().map_err(err("graphics context"))?;
             let manager = share_with_media_foundation(device).map_err(err("device manager"))?;
             Ok(Self {
                 device: device.clone(),
@@ -67,7 +66,7 @@ impl Gpu {
                 video_context: context.cast().map_err(err("no video support"))?,
                 context,
                 manager,
-                threads: device.cast().map_err(err("D3D11 device"))?,
+                threads: device.cast().map_err(err("graphics device"))?,
                 vendor: vendor_of(device),
             })
         }
@@ -211,23 +210,8 @@ impl Converter {
             }
             let c = self.chain.as_mut().ok_or("no converter")?;
             let view = c.output_view(gpu, dst)?;
-            let desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
-                FourCC: 0,
-                ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
-                Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
-                    Texture2D: D3D11_TEX2D_VPIV { MipSlice: 0, ArraySlice: slice },
-                },
-            };
-            let mut iv = None;
-            gpu.video_device.CreateVideoProcessorInputView(src, &c.enumerator, &desc, Some(&mut iv)).map_err(err("input view"))?;
-            let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
-                Enable: true.into(),
-                pInputSurface: ManuallyDrop::new(iv),
-                ..Default::default()
-            };
-            let r = gpu.video_context.VideoProcessorBlt(&c.processor, &view, 0, std::slice::from_ref(&stream));
-            ManuallyDrop::drop(&mut stream.pInputSurface);
-            r.map_err(err("convert"))
+            let from = for_processor(&gpu.video_device, &c.enumerator, src, slice).map_err(err("input view"))?;
+            process(&gpu.video_context, &c.processor, from, &view).map_err(err("convert"))
         }
     }
 }

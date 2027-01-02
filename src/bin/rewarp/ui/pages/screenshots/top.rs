@@ -2,7 +2,8 @@
 
 use std::path::Path;
 
-use egui::{Align, Align2, Layout, Pos2, RichText, Sense, Ui, Vec2};
+use egui::{Align2, Pos2, RichText, Sense, Ui, Vec2};
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, space, text};
 use rewarp::ui_kit::{icons, Button};
 use rewarp::win32::reveal_in_explorer;
@@ -15,7 +16,7 @@ use crate::ui::tr;
 
 pub(super) fn header(ui: &mut Ui, state: &mut RewarpUiState, folder: &Path) {
     widgets::above_scroll(ui, |ui| {
-        let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::hover());
+        let r = place::strip(ui, 44.0);
         ui.painter().text(r.left_top(), Align2::LEFT_TOP, tr("Screenshots"), text::heading(), color::TEXT);
         let any = state.pages.screenshots.list.as_ref().map(|l| !l.is_empty());
         if any.is_some() {
@@ -23,7 +24,7 @@ pub(super) fn header(ui: &mut Ui, state: &mut RewarpUiState, folder: &Path) {
             let line = format!("{count} {}", tr(if count == 1 { "picture" } else { "pictures" }));
             ui.painter().text(Pos2::new(r.left(), r.bottom() + 1.5), Align2::LEFT_BOTTOM, line, text::body(), color::TEXT_MUTED);
         }
-        let mut right = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(Layout::right_to_left(Align::Center)));
+        let mut right = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(place::from_right()));
         right.spacing_mut().item_spacing.x = space::SM;
         if any == Some(true) {
             style_toggle(&mut right, state);

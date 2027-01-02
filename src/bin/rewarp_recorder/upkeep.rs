@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use rewarp::backup::{self, Kind, LibraryBackup};
 use rewarp::clip_tag::{self, ClipTag};
-use rewarp::library::{is_inside, is_told_by_file, rights, Layout, StorageWarning};
+use rewarp::library::{clips_in_words, is_inside, is_told_by_file, rights, Layout, StorageWarning};
 
 use super::*;
 
@@ -135,7 +135,7 @@ fn remove_missing(
     if let Ok(mut g) = core.lock() {
         g.clips_changed = true;
         if found.gone > 0 {
-            g.note_event(format!("Library updated: {} missing clip(s) removed", found.gone));
+            g.note_event(format!("No longer in your clips folder: {}", clips_in_words(found.gone)));
         }
     }
 }
@@ -150,7 +150,7 @@ fn update_files(
     (root, layout): (&Path, Layout),
     check: &[i64],
 ) -> usize {
-    let changed = core.lock().map(|mut g| std::mem::take(&mut g.pending_tags)).unwrap_or_default();
+    let changed = std::mem::take(&mut hold(core).pending_tags);
     let ids: BTreeSet<i64> = changed.iter().chain(check).copied().collect();
     let (mut busy, mut mended) = (Vec::new(), 0);
     for clip in ids.into_iter().filter_map(|id| lib.clip_by_id(id).ok().flatten()) {
@@ -173,7 +173,7 @@ fn update_files(
         }
     }
     if !busy.is_empty() {
-        let _ = core.lock().map(|mut g| g.pending_tags.extend(busy));
+        hold(core).pending_tags.extend(busy);
     }
     mended
 }

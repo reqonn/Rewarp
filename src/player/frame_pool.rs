@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use egui::{Color32, ColorImage};
 
-const PIXEL: usize = std::mem::size_of::<Color32>();
+const PIXEL: usize = size_of::<Color32>();
 /// Kept for the next frames, all sizes together.
 const MOST_BYTES: usize = 128 << 20;
 /// Memory this many times too large is left for a frame that needs it.

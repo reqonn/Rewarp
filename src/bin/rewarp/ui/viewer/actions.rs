@@ -96,7 +96,7 @@ fn open_keeping_fullscreen(ctx: &egui::Context, state: &mut RewarpUiState, clip:
 /// favorite only after a question.
 pub(super) fn delete_clip(state: &mut RewarpUiState, f: &ViewerFrame) {
     let after: Vec<i64> = [f.clip_after, f.clip_before].into_iter().flatten().collect();
-    if crate::ui::pages::deleting::viewed(state, f.clip.id, after.clone(), f.now_secs) {
+    if crate::ui::pages::deleting::viewed(state, f.clip.id, after.clone()) {
         go_on_after(f.ctx, state, after, f.now_secs);
     }
 }

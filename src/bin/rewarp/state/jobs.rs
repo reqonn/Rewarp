@@ -58,7 +58,7 @@ impl RewarpUiState {
             return;
         }
         // A look at the server must not hide a download that is running.
-        if matches!(self.settings.update, UpdateStep::Downloading(_)) {
+        if matches!(self.settings.update, UpdateStep::Loading(_)) {
             return;
         }
         if self.updates.check.is_some() {
@@ -76,7 +76,7 @@ impl RewarpUiState {
         self.updates.last_check = Instant::now();
         self.updates.manual = manual;
         self.updates.check = Some(rx);
-        self.settings.update = UpdateStep::Checking;
+        self.settings.update = UpdateStep::Asking;
     }
 
     pub fn get_update(&mut self, info: ReleaseInfo) {
@@ -91,7 +91,7 @@ impl RewarpUiState {
             waker.wake();
         });
         self.updates.install = Some((info.clone(), rx));
-        self.settings.update = UpdateStep::Downloading(info);
+        self.settings.update = UpdateStep::Loading(info);
     }
 
     pub(super) fn poll_updates(&mut self) {
@@ -111,7 +111,7 @@ impl RewarpUiState {
         use UpdateStep::*;
         !rewarp::store::is_store_app()
             && !self.only_photo
-            && matches!(self.settings.update, Idle | UpToDate | CheckFailed(_))
+            && matches!(self.settings.update, NotAsked | Newest | NoAnswer(_))
             && self.updates.last_check.elapsed() >= LOOK_FOR_UPDATES_EVERY
     }
 
@@ -121,14 +121,14 @@ impl RewarpUiState {
         };
         self.updates.check = None;
         // An install may have been started in the meantime; it goes first.
-        if self.settings.update != UpdateStep::Checking {
+        if self.settings.update != UpdateStep::Asking {
             return;
         }
         self.settings.update = match result {
-            Ok(Some(info)) => UpdateStep::Available(info),
-            _ if !self.updates.manual => UpdateStep::Idle,
-            Ok(None) => UpdateStep::UpToDate,
-            Err(error) => UpdateStep::CheckFailed(error),
+            Ok(Some(info)) => UpdateStep::Ready(info),
+            _ if !self.updates.manual => UpdateStep::NotAsked,
+            Ok(None) => UpdateStep::Newest,
+            Err(error) => UpdateStep::NoAnswer(error),
         };
     }
 
@@ -151,8 +151,8 @@ impl RewarpUiState {
     }
 
     fn update_failed(&mut self, info: ReleaseInfo, error: String) {
-        if matches!(&self.settings.update, UpdateStep::Downloading(current) if *current == info) {
-            self.settings.update = UpdateStep::Error(info, error);
+        if matches!(&self.settings.update, UpdateStep::Loading(current) if *current == info) {
+            self.settings.update = UpdateStep::Failed(info, error);
         }
     }
 

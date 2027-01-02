@@ -5,7 +5,8 @@ use std::path::Path;
 
 use egui::{Ui, Vec2};
 use rewarp::ipc::{LibraryState, Request};
-use rewarp::library::{counted_bytes, SavedClip, Layout as Order};
+use rewarp::library::{counted_bytes, Layout as Order, SavedClip};
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, space};
 use rewarp::ui_kit::{Button, ButtonKind, ConfirmDialog, DialogOutcome, Toggle};
 
@@ -36,13 +37,13 @@ pub(super) fn folder(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             },
         );
         divider(ui);
-        layout_row(ui, state, now);
+        layout_row(ui, state);
     });
 }
 
 /// How the clips lie in folders on the PC. Changing it moves them, so that all
 /// are sorted the same way.
-fn layout_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+fn layout_row(ui: &mut Ui, state: &mut RewarpUiState) {
     let layout = state.snapshot.config.library.layout();
     let about = match layout {
         Order::Together => "All clips are together in the clips folder.",
@@ -66,14 +67,14 @@ fn layout_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     };
     if ask == DialogOutcome::Confirmed {
         state.snapshot.config.library.set_layout(chosen);
-        commit(state, now);
+        commit(state);
     }
     if ask != DialogOutcome::Open {
         state.pages.new_layout = None;
     }
 }
 
-pub(super) fn space(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+pub(super) fn space(ui: &mut Ui, state: &mut RewarpUiState) {
     card(ui, "", |ui| drive(ui, state));
     card(ui, "Limits", |ui| {
         let days = state.snapshot.config.library.trash_days.clamp(1, 90);
@@ -84,7 +85,7 @@ pub(super) fn space(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
                 for d in [1_u32, 3, 5, 7, 14, 30] {
                     if kit::option(ui, &label(d), d == days) {
                         state.snapshot.config.library.trash_days = d;
-                        commit(state, now);
+                        commit(state);
                         picked = true;
                     }
                 }
@@ -92,7 +93,7 @@ pub(super) fn space(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             });
         });
         divider(ui);
-        limit_rows(ui, state, now);
+        limit_rows(ui, state);
     });
 }
 
@@ -141,7 +142,7 @@ impl NewLimit {
     }
 }
 
-pub(super) fn limit_rows(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+pub(super) fn limit_rows(ui: &mut Ui, state: &mut RewarpUiState) {
     let library = &state.snapshot.config.library;
     let set = (library.limit_gb, library.delete_oldest);
     let shown = state.pages.new_limit.as_ref().map_or(set, |new| (new.gb, new.delete_oldest));
@@ -154,11 +155,11 @@ pub(super) fn limit_rows(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     if (gb, delete_oldest) != shown {
         state.pages.new_limit = Some(NewLimit { gb, delete_oldest, asked: None });
     }
-    take_new_limit(ui, state, now);
+    take_new_limit(ui, state);
 }
 
 /// Asks first when clips would be deleted at once.
-fn take_new_limit(ui: &Ui, state: &mut RewarpUiState, now: f64) {
+fn take_new_limit(ui: &Ui, state: &mut RewarpUiState) {
     let Some(mut new) = state.pages.new_limit.take() else { return };
     let answer = match &new.asked {
         // The slider is still being dragged.
@@ -182,7 +183,7 @@ fn take_new_limit(ui: &Ui, state: &mut RewarpUiState, now: f64) {
     let agreed: Vec<i64> = clips.iter().map(|clip| clip.id).collect();
     let told = new.asked.take().map(|asked| asked.clips).unwrap_or_default();
     if agreed.iter().all(|id| told.contains(id)) {
-        state.ask_recorder(Request::Limit { gb: new.gb, delete_oldest: new.delete_oldest, agreed }, now);
+        state.ask_recorder(Request::Limit { gb: new.gb, delete_oldest: new.delete_oldest, agreed });
         return;
     }
     // The user knows nothing of some of them.
@@ -285,10 +286,10 @@ fn startup_settings_open_only_when_enabling_did_not_take_effect() {
     assert!(!needs_windows(None, false));
 }
 
-pub(super) fn discord_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+pub(super) fn discord_row(ui: &mut Ui, state: &mut RewarpUiState) {
     row(ui, "Show activity on Discord", tr("Shows the game you're playing."), |ui| {
         if ui.add(Toggle::new(&mut state.snapshot.config.app.discord)).changed() {
-            commit(state, now);
+            commit(state);
         }
     });
 }
@@ -314,7 +315,7 @@ fn drive(ui: &mut Ui, state: &mut RewarpUiState) {
         if g >= 100.0 { format!("{g:.0} GB") } else { format!("{g:.1} GB") }
     };
     ui.add_space(space::MD);
-    let (head, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), egui::Sense::hover());
+    let head = place::strip(ui, 22.0);
     let name = format!("{} {}", tr("Drive"), folder.chars().take(2).collect::<String>());
     ui.painter().text(head.left_center(), egui::Align2::LEFT_CENTER, name, kit::label_font(), color::TEXT);
     if found.is_some() {
@@ -322,7 +323,7 @@ fn drive(ui: &mut Ui, state: &mut RewarpUiState) {
         ui.painter().text(head.right_center(), egui::Align2::RIGHT_CENTER, line, kit::desc_font(), color::TEXT_MUTED);
     }
     ui.add_space(space::SM);
-    let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 8.0), egui::Sense::hover());
+    let bar = place::strip(ui, 8.0);
     let round = egui::Rounding::same(4.0);
     let part = |bytes: u64| if total > 0 { bar.width() * (bytes as f64 / total as f64) as f32 } else { 0.0 };
     // A few clips on a big drive stay visible.
@@ -358,18 +359,18 @@ pub(super) fn general(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             tr("It comes back when you quit the game."),
             |ui| {
                 if ui.add(Toggle::new(&mut state.snapshot.config.app.close_for_games)).changed() {
-                    commit(state, now);
+                    commit(state);
                 }
             },
         );
         divider(ui);
-        discord_row(ui, state, now);
+        discord_row(ui, state);
     });
 }
 
 /// The small cards in the corner of the screen. That of a screenshot has its
 /// settings on the page for screenshots.
-pub(super) fn notifications(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+pub(super) fn notifications(ui: &mut Ui, state: &mut RewarpUiState) {
     card(ui, "Notifications", |ui| {
         let config = &mut state.snapshot.config;
         let mut changed = false;
@@ -384,12 +385,12 @@ pub(super) fn notifications(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         divider(ui);
         switch(ui, "Clip saved", "Click it to open the clip.", &mut config.replay.say_saved);
         if changed {
-            commit(state, now);
+            commit(state);
         }
     });
 }
 
-pub(super) fn setup(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+pub(super) fn setup(ui: &mut Ui, state: &mut RewarpUiState) {
     card(ui, "Setup", |ui| {
         row(ui, "Run setup again", tr("Opens the first-time setup again."), |ui| {
             if ui.add(Button::secondary(tr("Start setup"))).clicked() {
@@ -415,11 +416,11 @@ pub(super) fn setup(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         .show(ui.ctx());
     if ask == DialogOutcome::Confirmed {
         state.snapshot.config = state.snapshot.config.reset();
-        commit(state, now);
+        commit(state);
         let library = &state.snapshot.config.library;
         let (gb, delete_oldest) = (library.limit_gb, library.delete_oldest);
         // Nobody was told that clips go.
-        state.ask_recorder(Request::Limit { gb, delete_oldest, agreed: Vec::new() }, now);
+        state.ask_recorder(Request::Limit { gb, delete_oldest, agreed: Vec::new() });
     }
     state.pages.confirm_reset = ask == DialogOutcome::Open;
 }

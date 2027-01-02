@@ -1,5 +1,8 @@
 //! Pointer, menus, saving, drawing.
 
+use std::thread;
+use std::time::{Duration, Instant};
+
 use super::*;
 use rewarp::config::Smoothness;
 use rewarp::ui_kit::icons;
@@ -181,7 +184,7 @@ fn dragging_the_line_seeks_and_holds_the_controls() {
     let mut v = Viewer::new();
     v.key(Key::Space);
     v.frame(vec![]);
-    let flag = Id::new(("player_scrub_drag", 2_i64));
+    let flag = Id::new(("viewer_line_held", 2_i64));
     let dragged = |v: &Viewer| v.ctx.data(|d| d.get_temp::<bool>(flag)).unwrap_or(false);
     let at = |frac: f32| Pos2::new(151.0 + 978.0 * frac, 622.0 - 48.0);
     v.frame(vec![Event::PointerMoved(at(0.2))]);
@@ -262,7 +265,8 @@ fn the_right_click_menu_knows_the_trim() {
 
 #[test]
 fn a_montage_keeps_to_the_trim() {
-    let file = std::env::temp_dir().join(format!("rewarp_montage_{}.mp4", std::process::id()));
+    let dir = crate::test_dir::TestDir::new("montage");
+    let file = dir.join("a.mp4");
     std::fs::write(&file, "").unwrap();
     let kill = |secs: u32| rewarp::library::Mark { ms: secs * 1000, what: Some(rewarp::auto_clip::Highlight::Kill) };
     let parts = |from: f32, to: f32| {
@@ -279,7 +283,6 @@ fn a_montage_keeps_to_the_trim() {
     assert_eq!(parts(0.0, 100.0), [(5.0, 12.5), (45.0, 52.5), (85.0, 92.5)]);
     assert_eq!(parts(8.0, 86.0), [(8.0, 12.5), (45.0, 52.5), (85.0, 86.0)]);
     assert_eq!(parts(20.0, 30.0), [(20.0, 30.0)], "no kill in there");
-    std::fs::remove_file(file).unwrap();
 }
 
 #[test]
@@ -320,17 +323,18 @@ fn the_controls_hide_with_the_cursor_and_the_viewer_rests() {
     }
     assert!(v.find(icons::PAUSE).is_none());
     assert_eq!(v.out.platform_output.cursor_icon, CursorIcon::None);
-    let delay = |v: &Viewer| v.out.viewport_output.values().next().unwrap().repaint_delay;
-    // Threads that load something ask for one more picture when they are done.
-    for _ in 0..200 {
-        if delay(&v) >= std::time::Duration::from_millis(20) {
+    // Threads that load something ask for one more picture when they are done,
+    // which can take a while on a busy computer.
+    let began = Instant::now();
+    loop {
+        let next = v.out.viewport_output.values().next().unwrap().repaint_delay;
+        if next >= Duration::from_millis(20) {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        assert!(began.elapsed() < Duration::from_secs(60), "still repainting: {next:?} {:?}", v.ctx.repaint_causes());
+        thread::sleep(Duration::from_millis(10));
         v.frame(vec![]);
     }
-    let delay = delay(&v);
-    assert!(delay >= std::time::Duration::from_millis(20), "still repainting: {delay:?} {:?}", v.ctx.repaint_causes());
 }
 
 #[test]

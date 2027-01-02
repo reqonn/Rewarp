@@ -275,7 +275,7 @@ fn garbage_never_panics() {
 #[test]
 fn a_missing_spool_is_an_error() {
     let error = read_spool_parts(Path::new("Z:/nowhere.spool"), &meta()).unwrap_err();
-    assert!(error.starts_with("open spool failed: "));
+    assert!(error.starts_with("open the recording: "));
 }
 
 // ---- which parts ----
@@ -594,10 +594,10 @@ fn a_spool_that_cannot_be_created_is_an_error() {
     let file = dir.join("file");
     fs::write(&file, "").unwrap();
     let start = |path| RunningRecording::start(path, &meta()).err().unwrap();
-    assert!(start(file.join("x.spool")).starts_with("create_dir_all failed: "));
+    assert!(start(file.join("x.spool")).starts_with("create folder: "));
     let folder = dir.join("folder.spool");
     fs::create_dir(&folder).unwrap();
-    assert!(start(folder).starts_with("create spool file failed: "));
+    assert!(start(folder).starts_with("create the recording: "));
 }
 
 // ---- the check ----

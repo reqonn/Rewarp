@@ -10,9 +10,9 @@ use std::sync::Arc;
 use egui::TextureHandle;
 use rewarp::config::{AppConfig, Smoothness};
 use rewarp::ipc::TrimEdit;
-use rewarp::library::ExternalClipSource;
+use rewarp::library::FoundFolder;
 
-use super::{MainPage, SettingsTab, ClipSort, UpdateStep};
+use super::{ClipSort, MainPage, SettingsTab, UpdateStep};
 
 /// How things stand between the window and the recorder.
 #[derive(Default)]
@@ -302,7 +302,7 @@ impl Default for SettingsPage {
             own_sound: None,
             mixer: Default::default(),
             mixing: false,
-            update: UpdateStep::Idle,
+            update: UpdateStep::NotAsked,
         }
     }
 }
@@ -319,7 +319,7 @@ pub struct FirstRun {
 pub struct ImportDialog {
     pub open: bool,
     pub looked: bool,
-    pub found: Vec<ExternalClipSource>,
+    pub found: Vec<FoundFolder>,
     /// One tick per entry of `found`.
     pub ticked: Vec<bool>,
     pub move_files: bool,

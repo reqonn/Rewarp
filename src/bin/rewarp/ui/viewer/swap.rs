@@ -1,6 +1,7 @@
 //! Going to the next or previous clip: the old picture slides out and fades
 //! while the new one slides in from the side you are heading to.
 
+use rewarp::ui_kit::place;
 use super::*;
 
 const SECS: f64 = 0.16;
@@ -22,7 +23,7 @@ const NUDGE: &str = "viewer_arrow_nudge";
 
 /// Call just before another clip opens, while the old one is still there.
 pub(super) fn begin(ctx: &egui::Context, state: &mut RewarpUiState, to: i64, now: f64) {
-    let trashed = state.snapshot.library.trash.iter().any(|c| c.id == to);
+    let trashed = state.snapshot.library.trashed(to).is_some();
     let clips = neighbours::listed(state, to, trashed);
     let place = |id: Option<i64>| clips.iter().position(|c| Some(*c) == id);
     let dir = if place(Some(to)) < place(state.viewer.clip) { -1.0 } else { 1.0 };
@@ -54,8 +55,7 @@ pub(super) fn step(ui: &mut Ui, state: &mut RewarpUiState, video: Rect, now: f64
     let e = ease_out(t);
     if let Some(tex) = s.old.as_ref().filter(|_| s.old_rect.is_positive()) {
         let at = s.old_rect.translate(Vec2::new(-s.dir * TRAVEL * e, 0.0));
-        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-        paint_rounded(ui.painter(), tex.id(), at, Rounding::same(VIDEO_RADIUS), uv, Color32::WHITE.gamma_multiply(1.0 - e));
+        paint_rounded(ui.painter(), tex.id(), at, Rounding::same(VIDEO_RADIUS), place::WHOLE, Color32::WHITE.gamma_multiply(1.0 - e));
     }
     (Vec2::new(s.dir * TRAVEL * (1.0 - e), 0.0), e)
 }

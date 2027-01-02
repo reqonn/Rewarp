@@ -108,7 +108,7 @@ fn one_that_came_back_from_the_trash_is_not_the_oldest() {
     let (id, oldest) = (thrown.id, library.clips.last().unwrap().id);
     library.trash = vec![thrown];
     // The recorder has not answered yet.
-    state.change_clips(vec![id], rewarp::ipc::ClipChange::OutOfTrash, 0.0);
+    state.change_clips(vec![id], rewarp::ipc::ClipChange::OutOfTrash);
     switch(&ctx, &mut state, "200 GB");
     click(&ctx, &mut state, "Delete clips");
     assert_eq!(told(&state), [(200, true, vec![oldest])]);
@@ -141,7 +141,7 @@ fn a_question_stays_the_same_until_it_is_answered() {
 fn the_size_belongs_to_the_folder_it_was_counted_in() {
     let (ctx, mut state) = storage(200, false);
     // Not answered yet, so the size is still that of the folder before.
-    state.ask_recorder(Request::MoveLibrary { to: "D:/another".into() }, 0.0);
+    state.ask_recorder(Request::MoveLibrary { to: "D:/another".into() });
     state.sent();
     switch(&ctx, &mut state, "200 GB");
     click(&ctx, &mut state, "Delete clips");

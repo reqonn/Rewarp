@@ -1,7 +1,8 @@
 //! Around the picture: the bar at the top and the tools on the left.
 
-use egui::{Align2, CursorIcon, Id, Key, Pos2, Rect, RichText, Rounding, Sense, Stroke, Ui, Vec2};
+use egui::{Align2, CursorIcon, Key, Pos2, Rect, RichText, Rounding, Stroke, Ui, Vec2};
 use rewarp::photo::Kind;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{self, icons, Button};
 
@@ -84,7 +85,7 @@ pub(super) fn tools(ui: &mut Ui, e: &mut PhotoEditor, places: &Places) {
             ui.painter().hline(rail.shrink(space::MD).x_range(), at.y - APART / 2.0 - 1.0, Stroke::new(1.0_f32, color::line()));
         }
         let r = Rect::from_min_size(at + Vec2::splat(1.0), Vec2::new(wide - 2.0, tall - 4.0));
-        let resp = ui.interact(r, Id::new(("photo_tool", n)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let resp = place::clickable(ui, r, ("photo_tool", n)).on_hover_cursor(CursorIcon::PointingHand);
         let on = e.tool == tool.tool || e.tool == Tool::Draw(Kind::Oval) && tool.tool == Tool::Draw(Kind::Box);
         let lit = ui.ctx().animate_bool_with_time(resp.id, on || resp.hovered(), 0.10);
         let fill = if on { color::grey_button() } else { color::hover() };

@@ -12,10 +12,10 @@ use windows::Win32::Media::MediaFoundation::*;
 
 use super::gpu::Gpu;
 use super::{Rate, Settings};
+use crate::capture::CODECAPI_AVENC_VIDEO_ENABLE_SPATIAL_AQ;
 use crate::config::VideoCodec;
 use crate::win32::to_wide_null;
 
-const ENABLE_SPATIAL_AQ: GUID = GUID::from_u128(0x659cb943_15ca_448d_b99a_875619db4de4);
 /// Sound is handed over in pieces of 100 ms.
 const AUDIO_CHUNK: usize = 4800 * 4;
 /// An encoder that takes this long for a frame is considered stuck.
@@ -107,7 +107,7 @@ unsafe fn encoder_options(s: &Settings, full: bool, kind: Encoder) -> Result<IMF
             set(&CODECAPI_AVEncMPVDefaultBPictureCount, 2)?;
         }
         set(&CODECAPI_AVEncCommonQualityVsSpeed, 100)?;
-        set(&ENABLE_SPATIAL_AQ, 1)?;
+        set(&CODECAPI_AVENC_VIDEO_ENABLE_SPATIAL_AQ, 1)?;
     }
     Ok(a)
 }
@@ -255,10 +255,8 @@ impl MfSink {
                     Err(e) => return Err(format!("no free texture: {e}")),
                 }
             };
-            let buf: IMFDXGIBuffer = sample.GetBufferByIndex(0).and_then(|b| b.cast()).map_err(err("texture"))?;
-            let mut raw = std::ptr::null_mut();
-            buf.GetResource(&ID3D11Texture2D::IID, &mut raw).map_err(err("texture"))?;
-            Ok(Some((sample, ID3D11Texture2D::from_raw(raw))))
+            let (texture, _) = mf::texture_of(&sample).map_err(err("texture"))?;
+            Ok(Some((sample, texture)))
         }
     }
 
@@ -294,7 +292,7 @@ impl MfSink {
         let mut moved = (u32::MAX, start);
         loop {
             let mut s = MF_SINK_WRITER_STATISTICS {
-                cb: std::mem::size_of::<MF_SINK_WRITER_STATISTICS>() as u32,
+                cb: size_of::<MF_SINK_WRITER_STATISTICS>() as u32,
                 ..Default::default()
             };
             // SAFETY: the struct carries its own size.

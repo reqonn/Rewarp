@@ -1,6 +1,6 @@
 ---
 name: Rewarp
-description: Local-only Windows 11 instant-replay clipper and gameplay recorder
+description: Clips and records games on Windows. Everything stays on the PC
 source-of-truth: src/ui_kit/theme.rs
 colors:
   bg: "#0b0b0c"

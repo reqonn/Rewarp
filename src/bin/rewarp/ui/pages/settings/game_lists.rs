@@ -3,10 +3,11 @@
 
 use std::sync::{Arc, OnceLock};
 
-use egui::{Align, Id, Key, Layout, Rect, Ui, Vec2};
+use egui::{Id, Key, Rect, Ui, Vec2};
 use rewarp::game_finder::normalize_game_entry;
 use rewarp::local_game_icons::{installed_names, suggest, InstalledName};
-use rewarp::ui_kit::theme::{color, space};
+use rewarp::ui_kit::place;
+use rewarp::ui_kit::theme::space;
 use rewarp::ui_kit::Button;
 
 use super::commit;
@@ -87,16 +88,16 @@ impl TypedGame {
     }
 }
 
-pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    card(ui, "", |ui| list(ui, state, now, GameList::Added, "Added games", "For games Rewarp doesn't find by itself."));
-    card(ui, "", |ui| list(ui, state, now, GameList::Ignored, "Ignored apps", "These are never recorded as a game."));
+pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState) {
+    card(ui, "", |ui| list(ui, state, GameList::Added, "Added games", "For games Rewarp doesn't find by itself."));
+    card(ui, "", |ui| list(ui, state, GameList::Ignored, "Ignored apps", "These are never recorded as a game."));
     kit::caption(ui, tr("Rewarp only looks at window names. It never touches the game itself."));
 }
 
-fn list(ui: &mut Ui, state: &mut RewarpUiState, now: f64, which: GameList, title: &str, desc: &str) {
-    row(ui, title, tr(desc), |ui| add_menu(ui, state, now, which));
+fn list(ui: &mut Ui, state: &mut RewarpUiState, which: GameList, title: &str, desc: &str) {
+    row(ui, title, tr(desc), |ui| add_menu(ui, state, which));
     if state.settings.typing.as_ref().is_some_and(|typing| typing.list == which) {
-        by_name(ui, state, now, which);
+        by_name(ui, state, which);
     }
     let entries = lists(state, which).0.clone();
     if entries.is_empty() {
@@ -114,11 +115,11 @@ fn list(ui: &mut Ui, state: &mut RewarpUiState, now: f64, which: GameList, title
     ui.add_space(space::LG);
     if let Some(i) = remove {
         lists(state, which).0.remove(i);
-        commit(state, now);
+        commit(state);
     }
 }
 
-fn add_menu(ui: &mut Ui, state: &mut RewarpUiState, now: f64, which: GameList) {
+fn add_menu(ui: &mut Ui, state: &mut RewarpUiState, which: GameList) {
     let id = Id::new(("page_settings_dd", "open_apps", which == GameList::Added));
     let (resp, open) = kit::dropdown_button(ui, id, tr("Add"), 96.0);
     if resp.clicked() && open {
@@ -129,11 +130,11 @@ fn add_menu(ui: &mut Ui, state: &mut RewarpUiState, now: f64, which: GameList) {
     }
     kit::dropdown_menu(ui, id, resp.rect, MENU_W, |ui| {
         menu_heading(ui, "Open apps");
-        let mut done = open_apps(ui, state, now, which);
+        let mut done = open_apps(ui, state, which);
         menu_divider(ui);
         if menu_item(ui, "Choose a file…", ItemKind::Normal, None) {
             if let Some(chosen) = rewarp::win32::ask_for_program() {
-                add(state, which, &chosen, now);
+                add(state, which, &chosen);
             }
             done = true;
         }
@@ -146,7 +147,7 @@ fn add_menu(ui: &mut Ui, state: &mut RewarpUiState, now: f64, which: GameList) {
 }
 
 /// Returns true when one was picked. One that is on the list is taken off it.
-fn open_apps(ui: &mut Ui, state: &mut RewarpUiState, now: f64, which: GameList) -> bool {
+fn open_apps(ui: &mut Ui, state: &mut RewarpUiState, which: GameList) -> bool {
     let mut apps = std::mem::take(&mut state.settings.open_apps);
     let listed = lists(state, which).0;
     let on = |app: &OpenApp| {
@@ -170,21 +171,21 @@ fn open_apps(ui: &mut Ui, state: &mut RewarpUiState, now: f64, which: GameList) 
     let before = listed.len();
     listed.retain(|x| !x.eq_ignore_ascii_case(&entry));
     if listed.len() < before {
-        commit(state, now);
+        commit(state);
     } else {
-        add(state, which, &entry, now);
+        add(state, which, &entry);
     }
     true
 }
 
 /// For a game that is not open: what is installed is suggested meanwhile.
-fn by_name(ui: &mut Ui, state: &mut RewarpUiState, now: f64, which: GameList) {
+fn by_name(ui: &mut Ui, state: &mut RewarpUiState, which: GameList) {
     let Some(mut typing) = state.settings.typing.take() else { return };
     let (mut take, mut close) = (None, false);
     let mut field = Rect::NOTHING;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = space::SM;
-        let resp = kit::text_field(ui, &mut typing.text, "Game.exe or title", FIELD_W, false);
+        let resp = kit::text_field(ui, &mut typing.text, "Game.exe or window title", FIELD_W, false);
         field = resp.rect.expand2(Vec2::new(space::LG, space::MD));
         if typing.text.is_empty() && !resp.has_focus() && !resp.lost_focus() {
             resp.request_focus();
@@ -196,20 +197,20 @@ fn by_name(ui: &mut Ui, state: &mut RewarpUiState, now: f64, which: GameList) {
         if resp.has_focus() {
             typing.move_mark(ui);
         }
-        if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+        if place::entered(&resp) {
             take = Some(typing.marked().unwrap_or_else(|| typing.text.clone()));
         }
         if ui.add(Button::secondary(tr("Add"))).clicked() {
             take = Some(typing.text.clone());
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        place::at_right(ui, |ui| {
             close = ui.add(Button::ghost(tr("Cancel"))).clicked() || ui.input(|i| i.key_pressed(Key::Escape));
         });
     });
     ui.add_space(space::LG);
     take = suggestions(ui, state, &mut typing, field).or(take);
     if let Some(name) = take.filter(|name| !name.trim().is_empty()) {
-        add(state, which, name.trim(), now);
+        add(state, which, name.trim());
         close = true;
     }
     if close {
@@ -228,7 +229,7 @@ fn suggestions(ui: &Ui, state: &mut RewarpUiState, typing: &mut TypedGame, field
     let below = field.left_bottom() + Vec2::new(0.0, space::XS);
     let left = popup_menu(ui.ctx(), Id::new(SUGGESTIONS), below, MENU_W, |ui| {
         for (i, found) in typing.shown.iter().enumerate() {
-            let badge = |ui: &mut Ui, r: Rect| paint_game(ui, state, r, &found.name, color::TEXT_DIM);
+            let badge = |ui: &mut Ui, r: Rect| paint_game(ui, state, r, &found.name);
             if kit::app_option(ui, ICON, &found.name, "", false, typing.mark == Some(i), badge) {
                 picked = Some(found.name.clone());
             }
@@ -252,7 +253,7 @@ fn lists(state: &mut RewarpUiState, which: GameList) -> (&mut Vec<String>, &mut 
 }
 
 /// An app is only ever on one of them.
-fn add(state: &mut RewarpUiState, which: GameList, raw: &str, now: f64) {
+fn add(state: &mut RewarpUiState, which: GameList, raw: &str) {
     let entry = normalize_game_entry(raw);
     if entry.is_empty() {
         return;
@@ -262,5 +263,5 @@ fn add(state: &mut RewarpUiState, which: GameList, raw: &str, now: f64) {
     if !mine.iter().any(|x| x.eq_ignore_ascii_case(&entry)) {
         mine.push(entry);
     }
-    commit(state, now);
+    commit(state);
 }

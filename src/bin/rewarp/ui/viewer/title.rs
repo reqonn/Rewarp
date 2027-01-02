@@ -4,6 +4,7 @@ use rewarp::ipc::ClipChange;
 use super::*;
 use crate::ui::pages::widgets;
 use rewarp::library::is_auto_title;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::text;
 
 pub(super) fn render(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, line: Rect) {
@@ -24,7 +25,7 @@ pub(super) fn render(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, li
     if f.trashed {
         return;
     }
-    let resp = ui.interact(words, Id::new(("viewer_title", f.clip.id)), Sense::click());
+    let resp = place::clickable(ui, words, ("viewer_title", f.clip.id));
     if resp.hovered() {
         f.ctx.set_cursor_icon(CursorIcon::Text);
     }
@@ -40,14 +41,10 @@ fn edit(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, line: Rect) {
     let first = std::mem::take(&mut state.viewer.title.just_opened);
     let id = Id::new(("viewer_title_field", f.clip.id));
     let field = widgets::name_field(ui, id, &mut state.viewer.title.text, line, first);
-    let (enter, esc) = ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
-    if esc {
-        state.viewer.title.editing = false;
-    } else if enter || (!first && (field.lost_focus() || field.clicked_elsewhere())) {
-        state.viewer.title.editing = false;
-        if let Some(title) = new_title(f.clip, &state.viewer.title.text) {
-            state.ask_recorder(Request::Clip { id: f.clip.id, change: ClipChange::Title(title) }, f.now_secs);
-        }
+    let Some(keep) = place::typing_over(&field) else { return };
+    state.viewer.title.editing = false;
+    if let Some(title) = new_title(f.clip, &state.viewer.title.text).filter(|_| keep) {
+        state.ask_recorder(Request::Clip { id: f.clip.id, change: ClipChange::Title(title) });
     }
 }
 

@@ -1,17 +1,19 @@
-//! The top navigation bar (Medal-style): logo, back/forward, the Recorder
-//! button, the clip and record shortcuts and the mic, then notifications,
-//! search and window controls. It sits on the window background, outside the
-//! content frame, so it reads as one piece with the left rail.
+//! The bar at the top: logo, back and forward, the recorder, the clip and
+//! record shortcuts and the microphone, then search, notifications and the
+//! window's own buttons. It has the same background as the rail on the left, so
+//! both look like one piece.
 
 use egui::{
-    Align, Align2, Color32, CursorIcon, Id, Layout, Pos2, Rect, RichText, Rounding, Sense, Stroke,
+    Align2, Color32, CursorIcon, Id, Pos2, Rect, RichText, Rounding, Sense, Stroke,
     TextEdit, Ui, Vec2, ViewportCommand,
 };
-use rewarp::config::{ReplayLength, FrameRate, Resolution};
+use rewarp::config::{FrameRate, ReplayLength, Resolution};
 use rewarp::ipc::Request;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{icons, Button, Toggle};
 
+use super::page_bar;
 use super::widgets::{self, popout_heading, popout_row};
 use crate::state::{MainPage, RewarpUiState, SettingsTab, UpdateStep};
 use crate::ui::layers::Layers;
@@ -34,7 +36,6 @@ pub(super) fn render(
     state: &mut RewarpUiState,
     now_secs: f64,
 ) {
-    let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
     ui.spacing_mut().item_spacing.x = space::XS;
 
     if logo(ui, state).clicked() {
@@ -53,23 +54,17 @@ pub(super) fn render(
     let clip_anchor = clip_shortcut(ui, state, room);
     let rec_key_anchor = record_shortcut(ui, state, now_secs, room);
     let quality_anchor = if room == Room::Tight { Rect::NOTHING } else { quality_chip(ui, state) };
-    mic_button(ui, state, now_secs);
+    mic_button(ui, state);
 
     // Free space drags the window.
     let search_w = (ui.available_width() - RIGHT_W - 24.0).clamp(SEARCH_MIN, SEARCH_MAX);
     let drag_w = (ui.available_width() - RIGHT_W - search_w).max(0.0);
-    let drag = ui.allocate_response(Vec2::new(drag_w, BAR_H), Sense::click_and_drag());
-    if drag.drag_started_by(egui::PointerButton::Primary) {
-        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-    }
-    if drag.double_clicked() {
-        state.frame.want_maximized = Some(!is_maximized);
-        ctx.request_repaint();
-    }
+    let free = ui.allocate_response(Vec2::new(drag_w, BAR_H), Sense::click_and_drag());
+    page_bar::moves_window(state, &free);
 
     let mut bell_anchor = Rect::NOTHING;
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        window_controls(ui, ctx, state, is_maximized);
+    place::at_right(ui, |ui| {
+        window_controls(ui, state);
         ui.spacing_mut().item_spacing.x = space::SM;
         ui.add_space(space::SM);
         search_box(ui, state, search_w);
@@ -80,7 +75,7 @@ pub(super) fn render(
         recorder_popout(ctx, state, rec_anchor, now_secs);
     }
     if state.pages.clips_open {
-        clips_popout(ctx, state, clip_anchor, now_secs);
+        clips_popout(ctx, state, clip_anchor);
     }
     if state.pages.updates_open {
         updates_popout(ctx, state, bell_anchor);
@@ -136,7 +131,7 @@ pub(super) fn logo(ui: &mut Ui, state: &RewarpUiState) -> egui::Response {
     let (place, resp) = ui.allocate_exact_size(Vec2::new(super::shell::RAIL_W, BAR_H), Sense::click_and_drag());
     if let Some(tex) = &state.pictures.app_icon {
         let r = Rect::from_center_size(place.center(), Vec2::splat(30.0));
-        ui.painter().image(tex.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        ui.painter().image(tex.id(), r, place::WHOLE, Color32::WHITE);
     }
     if resp.drag_started() {
         ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
@@ -149,21 +144,19 @@ pub(super) fn back_arrow(ui: &mut Ui, enabled: bool) -> egui::Response {
 }
 
 fn nav_arrow(ui: &mut Ui, icon: &str, enabled: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(32.0, CHIP_H), Sense::click());
-    if enabled && resp.hovered() {
-        ui.painter().rect_filled(rect, Rounding::same(radius::MD), color::hover());
+    let (place, resp) = ui.allocate_exact_size(Vec2::new(32.0, CHIP_H), Sense::click());
+    if !enabled {
+        icons::paint(ui.painter(), place.center(), icon, 16.0, color::hover());
+        return resp;
     }
-    let fg = if enabled { color::TEXT_MUTED } else { color::hover() };
-    icons::paint(ui.painter(), rect.center(), icon, 16.0, fg);
-    if enabled {
-        resp.on_hover_cursor(CursorIcon::PointingHand)
-    } else {
-        resp
+    if resp.hovered() {
+        ui.painter().rect_filled(place, radius::MD, color::hover());
     }
+    icons::paint(ui.painter(), place.center(), icon, 16.0, color::TEXT_MUTED);
+    resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-/// A flat chip in the bar. Hover (or its open pop-out) gives it a soft fill
-/// and a faint edge, like Medal's.
+/// A flat chip in the bar, filled softly under the pointer.
 fn chip(ui: &mut Ui, width: f32, open: bool) -> (Rect, egui::Response) {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, CHIP_H), Sense::click());
     // Soft fill on hover or while its pop-out is open; no outline.
@@ -180,7 +173,7 @@ fn icon_chip(ui: &mut Ui, icon: &str, fg: Color32, open: bool) -> (Rect, egui::R
     (rect, resp)
 }
 
-fn mic_button(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
+fn mic_button(ui: &mut Ui, state: &mut RewarpUiState) {
     let on = state.snapshot.config.sound.mic.on;
     let fg = if on { color::TEXT } else { color::DANGER };
     let (rect, resp) = icon_chip(ui, icons::MIC, fg, false);
@@ -193,7 +186,7 @@ fn mic_button(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
     }
     let tip = if on { "Microphone is recorded. Click to mute" } else { "Microphone is muted. Click to record it" };
     if resp.on_hover_text(tr(tip)).clicked() {
-        state.ask_recorder(Request::Microphone(!on), now_secs);
+        state.ask_recorder(Request::Microphone(!on));
     }
 }
 
@@ -204,7 +197,9 @@ pub(super) const WINDOW_CONTROLS_W: f32 = space::SM + 36.0 * 3.0 + 2.0 * 2.0;
 
 /// Minimize, maximize and close, from the right. The close button ends where
 /// the page under it ends.
-pub(super) fn window_controls(ui: &mut Ui, ctx: &egui::Context, state: &mut RewarpUiState, is_maximized: bool) {
+pub(super) fn window_controls(ui: &mut Ui, state: &mut RewarpUiState) {
+    let ctx = &ui.ctx().clone();
+    let is_maximized = place::is_maximized(ctx);
     ui.spacing_mut().item_spacing.x = 2.0;
     ui.add_space(space::SM);
     if window_button(ui, WindowButton::Close).clicked() {

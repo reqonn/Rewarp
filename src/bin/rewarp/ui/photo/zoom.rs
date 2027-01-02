@@ -1,6 +1,7 @@
 //! How closely one looks: a small bar in the middle below the picture.
 
 use egui::{Align2, CursorIcon, Id, Pos2, Rect, Rounding, Sense, Ui, Vec2};
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, text};
 use rewarp::ui_kit::{self, icons};
 
@@ -32,7 +33,7 @@ pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor, stage: Rect) {
     button(icons::MINUS, r.left() + 18.0, 1.0 / 1.25, "Zoom out");
     button(icons::ADD, r.right() - 18.0, 1.25, "Zoom in");
     let middle = Rect::from_center_size(r.center(), Vec2::new(r.width() - 72.0, 28.0));
-    let resp = ui.interact(middle, Id::new("photo_fit"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    let resp = place::clickable(ui, middle, "photo_fit").on_hover_cursor(CursorIcon::PointingHand);
     let ink = if resp.hovered() { color::TEXT_BRIGHT } else { color::TEXT };
     ui.painter().text(middle.center(), Align2::CENTER_CENTER, format!("{:.0}%", e.view.percent() * 100.0), text::body(), ink);
     let tip = if e.view.is_all() { "Actual size" } else { "Show all of it" };

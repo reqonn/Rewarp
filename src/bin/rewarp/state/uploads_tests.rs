@@ -5,6 +5,7 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 
 use super::super::tests::{test_state, wait_until};
 use super::*;
+use crate::test_dir::TestDir;
 
 enum Go {
     At(u64),
@@ -452,8 +453,8 @@ fn new_clips_stay_here_once_it_is_switched_off() {
 
 #[test]
 fn it_goes_on_the_next_time() {
-    let file = std::env::temp_dir().join(format!("rewarp-uploads-{}.json", std::process::id()));
-    let _ = std::fs::remove_file(&file);
+    let dir = TestDir::new("uploads");
+    let file = dir.join("uploads.json");
     let mut stage = Stage::new(Some(file.clone()));
     stage.state.upload_clips(&[1, 2], 0.0);
     stage.begins(1);
@@ -470,13 +471,12 @@ fn it_goes_on_the_next_time() {
     stage.begins(2);
     stage.ends(Ok("2"));
     stage.until(|state| state.uploads.there().0 == 2);
-    std::fs::remove_file(&file).unwrap();
 }
 
 #[test]
 fn a_stop_is_kept_at_once() {
-    let file = std::env::temp_dir().join(format!("rewarp-uploads-stop-{}.json", std::process::id()));
-    let _ = std::fs::remove_file(&file);
+    let dir = TestDir::new("uploads-stopped");
+    let file = dir.join("uploads.json");
     let mut stage = Stage::new(Some(file.clone()));
     // A game runs, so nothing else is written.
     stage.game.store(true, Ordering::Relaxed);
@@ -484,7 +484,6 @@ fn a_stop_is_kept_at_once() {
     stage.until(|state| state.uploads.on_their_way() == (2, None));
     stage.state.uploads.stop(&[2]);
     wait_until(|| std::fs::read_to_string(&file).is_ok_and(|text| text.contains("\"unwanted\":{\"2\":200}")));
-    std::fs::remove_file(&file).unwrap();
 }
 
 #[test]

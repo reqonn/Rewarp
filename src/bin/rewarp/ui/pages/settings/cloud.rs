@@ -1,7 +1,8 @@
 //! The Cloud storage page: the guide to connect one, or which one is connected,
 //! what goes there by itself and what is on its way.
 
-use egui::{Sense, Ui, Vec2};
+use egui::Ui;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::size;
 use rewarp::ui_kit::{paint_tick, Button, Toggle};
 
@@ -34,7 +35,7 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             let mut on = *from > 0;
             if ui.add(Toggle::new(&mut on)).changed() {
                 *from = if on { rewarp::win32::unix_time() } else { 0 };
-                commit(state, now);
+                commit(state);
             }
         });
         divider(ui);
@@ -43,7 +44,7 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         row(ui, "Links that never expire", about, |ui| {
             if !address.is_empty() && ui.add(Button::secondary(tr("Remove"))).clicked() {
                 state.snapshot.config.cloud.public_address.clear();
-                commit(state, now);
+                commit(state);
             }
             if ui.add(Button::secondary(tr(if address.is_empty() { "Set up" } else { "Change" }))).clicked() {
                 state.pages.cloud.set_up_links(&state.snapshot.config.cloud);
@@ -86,7 +87,7 @@ pub(super) fn setup_row(ui: &mut Ui, state: &mut RewarpUiState) {
     let cloud = &state.snapshot.config.cloud;
     if cloud.is_connected() {
         row(ui, "Cloud storage", &format!("{}  \u{b7}  {}", name_of(cloud), cloud.bucket), |ui| {
-            let (at, _) = ui.allocate_exact_size(Vec2::splat(size::ICON), Sense::hover());
+            let at = place::square(ui, size::ICON);
             paint_tick(ui.painter(), at.center(), true);
         });
         return;

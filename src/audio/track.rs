@@ -4,7 +4,7 @@
 use super::limiter::to_i16;
 use super::pending::{Mixer, Pending};
 use super::stream::SoundStream;
-use crate::replay_buffer::{MediaPacket, PacketData, MediaTrack};
+use crate::replay_buffer::{MediaPacket, MediaTrack, PacketData};
 use crate::win32::now_100ns;
 
 /// Bytes in a frame, and in a millisecond, of 48 kHz, stereo, 16 bit.

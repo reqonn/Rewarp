@@ -2,6 +2,7 @@
 
 use egui::Ui;
 use rewarp::config::{AutoClipSettings, AutoKeep};
+use rewarp::ui_kit::theme::color;
 use rewarp::ui_kit::Toggle;
 
 use super::commit;
@@ -35,42 +36,42 @@ const MOMENTS: [Switch; 6] = [
     ("Deaths", "The moment you die.", |auto| &mut auto.moments.deaths),
 ];
 
-pub(super) fn auto_clips(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+pub(super) fn auto_clips(ui: &mut Ui, state: &mut RewarpUiState) {
     card(ui, "", |ui| {
-        switch(ui, state, now, ON);
+        switch(ui, state, ON);
         if !state.snapshot.config.games.auto.on {
             return;
         }
         divider(ui);
-        what_to_save(ui, state, now);
+        what_to_save(ui, state);
     });
     if state.snapshot.config.games.auto.on {
-        switches(ui, state, now, "Games", &GAMES);
-        switches(ui, state, now, "Moments", &MOMENTS);
+        switches(ui, state, "Games", &GAMES);
+        switches(ui, state, "Moments", &MOMENTS);
     }
 }
 
-fn switches(ui: &mut Ui, state: &mut RewarpUiState, now: f64, title: &str, all: &[Switch]) {
+fn switches(ui: &mut Ui, state: &mut RewarpUiState, title: &str, all: &[Switch]) {
     card(ui, title, |ui| {
         for (i, one) in all.iter().enumerate() {
             if i > 0 {
                 divider(ui);
             }
-            switch(ui, state, now, *one);
+            switch(ui, state, *one);
         }
     });
 }
 
-fn switch(ui: &mut Ui, state: &mut RewarpUiState, now: f64, (name, about, of): Switch) {
+fn switch(ui: &mut Ui, state: &mut RewarpUiState, (name, about, of): Switch) {
     row(ui, name, tr(about), |ui| {
         let on = of(&mut state.snapshot.config.games.auto);
         if ui.add(Toggle::new(on)).changed() {
-            commit(state, now);
+            commit(state);
         }
     });
 }
 
-fn what_to_save(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+fn what_to_save(ui: &mut Ui, state: &mut RewarpUiState) {
     let current = state.snapshot.config.games.auto.keep;
     let about = match current {
         AutoKeep::Clips => "A clip of every moment.",
@@ -81,7 +82,7 @@ fn what_to_save(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         let options = AutoKeep::ALL.map(|keep| (keep, keep.label()));
         if let Some(keep) = kit::choice(ui, "auto_keep", current, &options, DD_W) {
             state.snapshot.config.games.auto.keep = keep;
-            commit(state, now);
+            commit(state);
         }
     });
 }

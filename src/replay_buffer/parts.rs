@@ -2,8 +2,8 @@
 //! The replay buffer and the recordings share these rules.
 
 use super::data::{MediaPacket, StreamFormat, SECOND};
-use crate::config::VideoCodec;
 use crate::clip_file::{annex_b_nals, av1_sequence_header};
+use crate::config::VideoCodec;
 
 /// Up to this long the last picture simply stands still. Anything longer
 /// (sleep, a locked screen) is cut out.

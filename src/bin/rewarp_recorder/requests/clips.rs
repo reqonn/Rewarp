@@ -104,7 +104,7 @@ pub(super) fn set_folder(core: &Core, path: String) -> Answer {
         };
         rewarp::log::info("request", "another clips folder was chosen");
         log_failed(sync(Path::new(&path), layout));
-        Ok("Clips folder updated".to_owned())
+        Ok("Clips folder changed".to_owned())
     })
 }
 
@@ -127,8 +127,8 @@ pub(super) fn import(core: &Core, folders: Vec<String>, move_files: bool) -> Ans
             file_all_away(core, &root, layout);
         }
         let message = if let Err(e) = synced {
-            rewarp::log::warn("daemon", &format!("import sync failed: {e}"));
-            format!("Imported {} clip(s) — library refresh failed, see log", brought.imported)
+            rewarp::log::warn("library", &format!("the imported clips are not in the library yet: {e}"));
+            format!("{}, but the library could not be read again", brought.message())
         } else {
             brought.message()
         };
@@ -164,10 +164,7 @@ pub(super) fn restore(core: &Core, file: &Path, real_folders: bool) -> Answer {
             g.tag_later(clip.id);
         }
         g.save_settings();
-        Ok(if missing > 0 {
-            format!("Restored {restored} clips ({missing} from the backup were not found)")
-        } else {
-            format!("Restored {restored} clips")
-        })
+        let told = format!("Restored {}", clips_in_words(restored));
+        Ok(if missing > 0 { format!("{told} ({missing} from the backup were not found)") } else { told })
     })
 }

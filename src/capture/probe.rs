@@ -91,7 +91,7 @@ fn measure(hw: &PcHardware, codec: VideoCodec, size: Resolution, time: i64) -> O
     let mut pacer = Pacer::new(pipeline.fps);
     let mut arrivals = Arrivals::default();
     let end = now_100ns() + time;
-    while pipeline.encodes_on_card() && now_100ns() < end {
+    while pipeline.has_encoder() && now_100ns() < end {
         let packets = pipeline.next_packets().len();
         arrivals.add(packets, now_100ns());
         pacer.wait();

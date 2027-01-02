@@ -195,13 +195,13 @@ pub fn private_memory_mb() -> u64 {
 
 /// Memory of the PC that is free, in MiB; 0 if unknown.
 pub fn free_memory_mb() -> u64 {
-    let mut status = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    let mut status = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
     // SAFETY: the struct is writable and carries its own size.
     unsafe { GlobalMemoryStatusEx(&mut status) }.map_or(0, |()| status.ullAvailPhys >> 20)
 }
 
 fn memory_counters() -> Option<MemoryCounters> {
-    let size = std::mem::size_of::<MemoryCounters>() as u32;
+    let size = size_of::<MemoryCounters>() as u32;
     let mut counters = MemoryCounters {
         size,
         ..Default::default()
@@ -245,10 +245,7 @@ pub fn process_age_ms() -> f64 {
     let Some(created) = process_creation_ticks() else {
         return 0.0;
     };
-    let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
-        return 0.0;
-    };
-    let now = now.as_nanos() as i128 / 100 + TICKS_1601_TO_1970;
+    let now = unix_now().as_nanos() as i128 / 100 + TICKS_1601_TO_1970;
     (now - i128::from(created)).max(0) as f64 / 10_000.0
 }
 
@@ -323,7 +320,7 @@ pub fn physical_memory_bytes() -> u64 {
     static TOTAL: OnceLock<u64> = OnceLock::new();
     *TOTAL.get_or_init(|| {
         let mut status = MEMORYSTATUSEX {
-            dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+            dwLength: size_of::<MEMORYSTATUSEX>() as u32,
             ..Default::default()
         };
         // SAFETY: the struct is writable and carries its own size.
@@ -405,7 +402,7 @@ mod tests {
         assert!(should_save_power(&status(1, 1)));
         assert!(!should_save_power(&status(1, 0)));
         assert!(!should_save_power(&status(255, 0)));
-        assert_eq!(std::mem::size_of::<PowerStatus>(), 12);
+        assert_eq!(size_of::<PowerStatus>(), 12);
     }
 
     #[test]

@@ -9,7 +9,7 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED};
 use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
 
-use super::{pipe, pipe_name, ask_and_wait, Request};
+use super::{ask_and_wait, pipe, pipe_name, Request};
 
 /// Why there is no recorder for this window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

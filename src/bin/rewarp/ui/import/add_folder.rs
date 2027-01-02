@@ -2,13 +2,13 @@
 //! thread of their own.
 
 use eframe::egui::{Context, Id};
-use rewarp::library::ExternalClipSource;
+use rewarp::library::FoundFolder;
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 pub enum Added {
-    Source(ExternalClipSource),
+    Source(FoundFolder),
     NoClips,
     Cancelled,
 }

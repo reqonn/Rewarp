@@ -7,7 +7,7 @@ mod startup;
 
 use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
@@ -48,7 +48,7 @@ const MAX_BOOKMARK_LEAD_SECS: u32 = 60;
 /// set of independent values, so going on is better than a dead recorder.
 pub(super) fn hold<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| {
-        log::error("daemon", "a thread crashed while it held a lock; going on");
+        log::error("recorder", "a thread crashed while it held a lock; going on");
         mutex.clear_poison();
         poisoned.into_inner()
     })
@@ -64,15 +64,46 @@ pub(super) struct PacketIntake {
     pub(super) holds_replay: bool,
     /// The user chose another source: the next video replaces the footage.
     pub(super) start_fresh: bool,
-    pub(super) ring_buffer_bytes: Arc<AtomicU64>,
-    pub(super) recording_active: Arc<AtomicBool>,
+    gauges: Arc<Gauges>,
 }
 
 impl PacketIntake {
-    /// Copies the numbers the status shows, so that it needs no second lock.
+    /// To be called after every change to the replay or the recording.
     pub(super) fn show_numbers(&self) {
-        self.ring_buffer_bytes.store(self.replay_buffer.held_bytes() as u64, Ordering::Relaxed);
-        self.recording_active.store(self.being_recorded.is_some(), Ordering::Release);
+        self.gauges.held_bytes.store(self.replay_buffer.held_bytes(), Ordering::Relaxed);
+        self.gauges.set_recording(self.being_recorded.is_some());
+    }
+}
+
+/// What the status shows of the [`PacketIntake`], so that it needs no second lock.
+#[derive(Default)]
+pub(super) struct Gauges {
+    held_bytes: AtomicUsize,
+    recording: AtomicBool,
+    /// In Unix seconds, 0 without a recording.
+    began: AtomicI64,
+}
+
+impl Gauges {
+    /// Memory in use for the last seconds.
+    pub(super) fn held_bytes(&self) -> usize {
+        self.held_bytes.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn is_recording(&self) -> bool {
+        self.recording.load(Ordering::Acquire)
+    }
+
+    pub(super) fn set_recording(&self, on: bool) {
+        self.recording.store(on, Ordering::Release);
+    }
+
+    pub(super) fn began(&self) -> i64 {
+        self.began.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn set_began(&self, unix_secs: i64) {
+        self.began.store(unix_secs, Ordering::Relaxed);
     }
 }
 
@@ -145,7 +176,7 @@ pub(super) struct RecorderCore {
     pub(super) backups_rev: u32,
 
     pub(super) intake: Arc<Mutex<PacketIntake>>,
-    pub(super) ring_buffer_bytes: Arc<AtomicU64>,
+    pub(super) gauges: Arc<Gauges>,
     pub(super) captures: bool,
     /// Nothing has come for a while although it should.
     pub(super) trouble: Option<CaptureTrouble>,
@@ -172,8 +203,6 @@ pub(super) struct RecorderCore {
     pub(super) running_games: Vec<String>,
 
     pub(super) phase: Phase,
-    pub(super) recording_active: Arc<AtomicBool>,
-    pub(super) recording_started_at_secs: Arc<AtomicU64>,
     pub(super) recording_target: Option<String>,
     /// Desktop was chosen only because there was nothing else to record.
     pub(super) desktop_for_recording: bool,
@@ -214,9 +243,7 @@ impl RecorderCore {
         hardware: PcHardware,
         library: ClipStore,
     ) -> Self {
-        let ring_buffer_bytes = Arc::new(AtomicU64::new(0));
-        let recording_active = Arc::new(AtomicBool::new(false));
-        let recording_started_at_secs = Arc::new(AtomicU64::new(0));
+        let gauges = Arc::<Gauges>::default();
         let live = effective_config(&config, None, &hardware);
         let sink = PacketIntake {
             replay_buffer: ReplayBuffer::new(
@@ -227,8 +254,7 @@ impl RecorderCore {
             being_recorded: None,
             holds_replay: config.replay.on,
             start_fresh: false,
-            ring_buffer_bytes: ring_buffer_bytes.clone(),
-            recording_active: recording_active.clone(),
+            gauges: gauges.clone(),
         };
         Self {
             settings_file: SettingsFile::new(data_dir.clone()),
@@ -252,7 +278,7 @@ impl RecorderCore {
             last_backup_unix: 0,
             backups_rev: 0,
             intake: Arc::new(Mutex::new(sink)),
-            ring_buffer_bytes,
+            gauges,
             captures: false,
             trouble: None,
             captured_size: (0, 0),
@@ -269,8 +295,6 @@ impl RecorderCore {
             preferred_game: None,
             running_games: Vec::new(),
             phase: Phase::Idle,
-            recording_active,
-            recording_started_at_secs,
             recording_target: None,
             desktop_for_recording: false,
             desktop_after_recording: false,
@@ -512,7 +536,7 @@ impl RecorderCore {
     }
 
     pub(super) fn is_recording(&self) -> bool {
-        self.recording_active.load(Ordering::Acquire)
+        self.gauges.is_recording()
     }
 
     /// A recording runs or is about to.
@@ -709,10 +733,10 @@ mod tests {
         c.track_game(&game(1, "Profiled"));
         let own = c.live_config().video.resolution;
         assert_ne!(own, c.config.video.resolution);
-        c.recording_active.store(true, Ordering::Release);
+        c.gauges.set_recording(true);
         c.track_game(&game(2, "Quake"));
         assert_eq!(c.live_config().video.resolution, own);
-        c.recording_active.store(false, Ordering::Release);
+        c.gauges.set_recording(false);
         assert_eq!(c.live_config().video.resolution, c.config.video.resolution);
     }
 
@@ -735,7 +759,7 @@ mod tests {
         assert!(c.has_recent_footage());
         c.set_replay(false);
         assert!(!c.has_recent_footage() && !c.captures && !c.config.replay.on);
-        assert_eq!(c.ring_buffer_bytes.load(Ordering::Relaxed), 0);
+        assert_eq!(c.gauges.held_bytes(), 0);
         assert_eq!(c.events[0].message, "Instant replay turned off");
     }
 

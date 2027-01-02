@@ -135,7 +135,6 @@ fn plain(word: &str) -> String {
     out
 }
 
-
 /// Arabic is found from left to right. Numbers and Latin words in it are the
 /// right way round already.
 fn turned(text: &str) -> String {

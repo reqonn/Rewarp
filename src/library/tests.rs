@@ -244,12 +244,11 @@ fn a_failed_upgrade_changes_nothing() {
     let path = dir.join("clips.db");
     // A table where an index should go makes the last step fail.
     let conn = old_database(&path);
-    conn.execute_batch("CREATE TABLE idx_clips_prune (x)")
-        .unwrap();
+    conn.execute_batch("CREATE TABLE clips_by_time (x)").unwrap();
     let error = ClipStore::open(&path).err().unwrap();
     assert!(error.starts_with("init schema: "), "{error}");
     assert_eq!(missing(&conn), ["bookmarks", "smooth"]);
-    conn.execute_batch("DROP TABLE idx_clips_prune").unwrap();
+    conn.execute_batch("DROP TABLE clips_by_time").unwrap();
     assert_eq!(
         ClipStore::open(&path).unwrap().clip(7).unwrap().title,
         "Ace"
@@ -366,8 +365,8 @@ fn a_clips_folder_that_was_moved_keeps_every_clip() {
     library.write_tag(ids[0]).unwrap();
     library.throw_away(ids[2], 50).unwrap();
     fs::create_dir_all(old.join(PICTURES)).unwrap();
-    fs::write(thumb_path_for(&old, &old.join("c.mp4")), "picture").unwrap();
-    library.replace_file(ids[2], &old.join("c.mp4"), &thumb_path_for(&old, &old.join("c.mp4"))).unwrap();
+    fs::write(picture_for(&old, &old.join("c.mp4")), "picture").unwrap();
+    library.replace_file(ids[2], &old.join("c.mp4"), &picture_for(&old, &old.join("c.mp4"))).unwrap();
 
     fs::rename(&old, &new).unwrap();
     library.sync_folder(&new, Layout::ByGame).unwrap();
@@ -377,7 +376,7 @@ fn a_clips_folder_that_was_moved_keeps_every_clip() {
     }
     assert_eq!(listed(&library).len(), 3, "none is there twice");
     assert_eq!(library.clips_in_trash().unwrap()[0].id, ids[2], "what was deleted stays deleted");
-    assert!(thumb_path_for(&new, &new.join("c.mp4")).exists(), "its picture came along");
+    assert!(picture_for(&new, &new.join("c.mp4")).exists(), "its picture came along");
 }
 
 #[test]

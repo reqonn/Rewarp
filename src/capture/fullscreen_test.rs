@@ -283,62 +283,29 @@ fn ways() {
             let state = SHQueryUserNotificationState();
             println!("  Windows says full screen: {:?}, in front: {}", state.map(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN), GetForegroundWindow() == window);
             let monitor = crate::game_finder::screen_of_window(window.0 as isize);
-            let mut dup = None;
-            let mut errors = Vec::new();
-            let t0 = Instant::now();
-            watch("duplication", |s| {
-                if dup.is_none() {
-                    match duplicate_monitor(&device, monitor, false) {
-                        Ok(d) => dup = Some(d),
-                        Err(e) => errors.push((t0.elapsed().as_millis(), "open", e.code().0 as u32 & 0xFF)),
+            for (name, hdr) in [("duplication", false), ("duplication 1", true)] {
+                let (mut dup, mut errors, t0) = (None, Vec::new(), Instant::now());
+                watch(name, |s| {
+                    let mut failed = |at, e: windows::core::Error| errors.push((t0.elapsed().as_millis(), at, e.code().0 as u32 & 0xFF));
+                    if dup.is_none() {
+                        dup = duplicate_monitor(&device, monitor, hdr).map_err(|e| failed("open", e)).ok();
                     }
-                }
-                let Some(d) = dup.clone() else { return };
-                let (mut info, mut res) = (DXGI_OUTDUPL_FRAME_INFO::default(), None);
-                match d.AcquireNextFrame(8, &mut info, &mut res) {
-                    Ok(()) => {
-                        if info.LastPresentTime != 0 {
-                            s.look(&device, &context, &res.unwrap().cast().unwrap());
+                    let Some(d) = dup.clone() else { return };
+                    let (mut info, mut res) = (DXGI_OUTDUPL_FRAME_INFO::default(), None);
+                    match d.AcquireNextFrame(8, &mut info, &mut res) {
+                        Ok(()) if info.LastPresentTime != 0 => s.look(&device, &context, &res.unwrap().cast().unwrap()),
+                        Ok(()) => {}
+                        Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return,
+                        Err(e) => {
+                            failed("next", e);
+                            dup = None;
+                            return;
                         }
-                        let _ = d.ReleaseFrame();
                     }
-                    Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {}
-                    Err(e) => {
-                        errors.push((t0.elapsed().as_millis(), "next", e.code().0 as u32 & 0xFF));
-                        dup = None;
-                    }
-                }
-            });
-            println!("    {} errors {:?}", errors.len(), errors.iter().take(14).collect::<Vec<_>>());
-            drop(dup);
-            let mut dup = None;
-            let mut errors = Vec::new();
-            let t0 = Instant::now();
-            watch("duplication 1", |s| {
-                if dup.is_none() {
-                    match duplicate_monitor(&device, monitor, true) {
-                        Ok(d) => dup = Some(d),
-                        Err(e) => errors.push((t0.elapsed().as_millis(), "open", e.code().0 as u32 & 0xFF)),
-                    }
-                }
-                let Some(d) = dup.clone() else { return };
-                let (mut info, mut res) = (DXGI_OUTDUPL_FRAME_INFO::default(), None);
-                match d.AcquireNextFrame(8, &mut info, &mut res) {
-                    Ok(()) => {
-                        if info.LastPresentTime != 0 {
-                            s.look(&device, &context, &res.unwrap().cast().unwrap());
-                        }
-                        let _ = d.ReleaseFrame();
-                    }
-                    Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {}
-                    Err(e) => {
-                        errors.push((t0.elapsed().as_millis(), "next", e.code().0 as u32 & 0xFF));
-                        dup = None;
-                    }
-                }
-            });
-            println!("    {} errors {:?}", errors.len(), errors.iter().take(14).collect::<Vec<_>>());
-            drop(dup);
+                    let _ = d.ReleaseFrame();
+                });
+                println!("    {} errors {:?}", errors.len(), errors.iter().take(14).collect::<Vec<_>>());
+            }
             match WindowCapture::of_window(&device, window.0 as isize, false, 60, false) {
                 Some(mut c) => watch("window capture", |s| {
                     c.next(false, |t, _| s.look(&device, &context, t));
