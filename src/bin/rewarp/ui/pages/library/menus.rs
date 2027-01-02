@@ -58,11 +58,11 @@ pub(in crate::ui) fn open_clip_menu(ctx: &egui::Context, state: &mut RewarpUiSta
     state.pages.clip_menu = Some((clip, at));
 }
 
-/// Puts the clip's file on the clipboard and says so. Where clips look smoother
-/// than they are, a file that is so has to be made first.
+/// Puts the clip's file on the clipboard and says so. With motion blur a file that
+/// has it is made first.
 pub(in crate::ui) fn copy_clip(state: &mut RewarpUiState, clip: &SavedClip, now_secs: f64) {
-    if state.smoothness_of(clip) != Smoothness::Off {
-        return state.start_smooth_copy(clip, false, now_secs);
+    if state.motion_blur_of(clip) != MotionBlur::Off {
+        return state.start_blurred_copy(clip, false, now_secs);
     }
     let ok = rewarp::win32::copy_file_to_clipboard(&clip.file);
     let msg = if ok { "Clip copied. Paste it anywhere with Ctrl+V" } else { "Couldn't copy the clip" };

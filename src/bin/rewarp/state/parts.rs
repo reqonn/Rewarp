@@ -8,9 +8,10 @@ use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
 use egui::TextureHandle;
-use rewarp::config::{AppConfig, Smoothness};
+use rewarp::config::{AppConfig, MotionBlur};
 use rewarp::ipc::TrimEdit;
 use rewarp::library::FoundFolder;
+use rewarp::player::BlurTurnedOn;
 
 use super::{ClipSort, MainPage, SettingsTab, UpdateStep};
 
@@ -102,7 +103,7 @@ pub struct Unfinished {
     pub compress: bool,
     /// An edited clip is made for the clipboard.
     pub copy: bool,
-    /// A clip is saved as smooth as it was shown.
+    /// A clip is saved with its motion blur.
     pub save: bool,
     pub upload: bool,
 }
@@ -158,8 +159,9 @@ pub struct Viewer {
     pub trim: Trim,
     pub title: TitleField,
     pub muted_tracks: Vec<usize>,
-    /// The look chosen for the open clip. `None`: as in the settings.
-    pub smoothness: Option<Smoothness>,
+    /// Chosen for the open clip. `None`: as in the settings.
+    pub motion_blur: Option<MotionBlur>,
+    pub blur_turned_on: BlurTurnedOn,
     pub film: crate::ui::FilmCache,
     pub scrub: crate::ui::ScrubView,
     pub swap: Option<crate::ui::ClipSwap>,
@@ -239,7 +241,7 @@ impl Making {
     pub fn word(&self) -> &'static str {
         match self.what {
             Made::Smaller => "Compressing",
-            Made::Smoother => "Copying",
+            Made::Blurred => "Copying",
             Made::Clip => "Saving your clip",
         }
     }
@@ -250,8 +252,8 @@ impl Making {
 pub enum Made {
     /// A smaller copy for the clipboard.
     Smaller,
-    /// One as smooth as the clip looks in the player.
-    Smoother,
+    /// One with the motion blur the clip has in the player.
+    Blurred,
     /// That as a clip, in place of the old one or beside it.
     Clip,
 }

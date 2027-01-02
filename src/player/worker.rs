@@ -17,11 +17,11 @@ use super::fault::find_fault;
 use super::video_reader::{Landed, VideoReader};
 use crate::win32::{refresh_rate, FineClock, FineTimer};
 
-mod smooth;
+mod blur;
 mod sound;
 
-use smooth::Smooth;
-pub use smooth::Smoothing;
+use blur::Blur;
+pub use blur::BlurState;
 use sound::Sound;
 
 /// A shorter stretch does not play by itself.
@@ -64,7 +64,7 @@ struct Worker {
     ctx: Option<egui::Context>,
     cmds: Receiver<PlayerAsk>,
     video: VideoReader,
-    smooth: Smooth,
+    blur: Blur,
     sound: Sound,
     clock: Clock,
     playing: bool,
@@ -145,7 +145,7 @@ pub(super) fn run(
     let mut w = Worker {
         ctx,
         cmds,
-        smooth: Smooth::default(),
+        blur: Blur::default(),
         sound,
         clock: Clock { began: None, rate: 1.0 },
         playing: true,
@@ -265,7 +265,7 @@ impl Worker {
             PlayerAsk::Play(_) => {}
             PlayerAsk::GoTo(t) => self.seek = Some(t),
             PlayerAsk::Size(w, h) => self.set_size((w, h)),
-            PlayerAsk::Smoothness(amount) => self.set_smoothness(amount),
+            PlayerAsk::MotionBlur(amount) => self.set_motion_blur(amount),
             PlayerAsk::Volumes(v) => self.sound.wishes.volumes = v,
             PlayerAsk::Mute(tracks) => {
                 self.sound.wishes.muted = tracks;
@@ -327,7 +327,7 @@ impl Worker {
         }
         let wait = if filling {
             80
-        } else if self.sound.loading() || self.smooth.waits() {
+        } else if self.sound.loading() || self.blur.waits() {
             50
         } else {
             return self.cmds.recv().map_or(Break(()), |cmd| self.handle(cmd));
@@ -507,7 +507,7 @@ impl Worker {
     /// screen. Slowed down, more of them are seen.
     fn frame_gap(&self) -> f32 {
         let most = if self.link.unfocused.load(Ordering::Acquire) { 60 } else { self.how.most_fps };
-        let (most, rate) = if self.smooth.is_on() { (most.min(smooth::MOST_FPS), self.clock.rate) } else { (most, self.clock.rate.min(1.0)) };
+        let (most, rate) = if self.blur.is_on() { (most.min(blur::MOST_FPS), self.clock.rate) } else { (most, self.clock.rate.min(1.0)) };
         rate / (self.display_hz.min(most).max(30) as f32 * 1.15)
     }
 

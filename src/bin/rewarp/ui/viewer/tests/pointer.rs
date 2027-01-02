@@ -4,7 +4,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::*;
-use rewarp::config::Smoothness;
+use rewarp::config::MotionBlur;
 use rewarp::ui_kit::icons;
 
 #[test]
@@ -95,8 +95,8 @@ fn the_speed_menu_sets_the_speed() {
 }
 
 /// Opens the menu, chooses this and waits until the buttons are there or gone.
-fn choose_look(v: &mut Viewer, entry: &str) {
-    v.click(v.find(icons::SMOOTH).expect("button"));
+fn choose_blur(v: &mut Viewer, entry: &str) {
+    v.click(v.find(icons::MOTION_BLUR).expect("button"));
     v.frame(vec![]);
     v.click(v.find(entry).expect(entry));
     for _ in 0..4 {
@@ -105,56 +105,50 @@ fn choose_look(v: &mut Viewer, entry: &str) {
 }
 
 /// Clip 2, 3 and the settings.
-fn looks(v: &Viewer) -> [Smoothness; 3] {
-    [v.state.smoothness_of(&clip(2)), v.state.smoothness_of(&clip(3)), v.state.snapshot.config.app.smoothness]
+fn blurs(v: &Viewer) -> [MotionBlur; 3] {
+    [v.state.motion_blur_of(&clip(2)), v.state.motion_blur_of(&clip(3)), v.state.snapshot.config.app.motion_blur]
 }
 
 #[test]
-fn a_look_is_an_edit_of_the_open_clip() {
-    use Smoothness::*;
+fn motion_blur_is_an_edit_of_the_open_clip() {
+    use MotionBlur::*;
     const BUTTONS: [&str; 3] = ["Save as new clip", "Replace original", "Reset"];
     let mut v = Viewer::new();
     v.key(Key::Space);
     v.frame(vec![]);
-    v.click(v.find(icons::SMOOTH).expect("button"));
+    v.click(v.find(icons::MOTION_BLUR).expect("button"));
     v.frame(vec![]);
-    for missing in ["Copy and Compress include it.", "Use for all clips"] {
-        assert!(v.find(missing).is_none(), "it is off for all");
-    }
-    v.click(v.find(icons::SMOOTH).expect("button"));
+    assert!(v.find("Use for all clips").is_none(), "it is off for all");
+    v.click(v.find(icons::MOTION_BLUR).expect("button"));
 
-    choose_look(&mut v, "Cinematic");
-    assert_eq!(looks(&v), [Cinematic, Off, Off]);
+    choose_blur(&mut v, "High");
+    assert_eq!(blurs(&v), [High, Off, Off]);
     assert!(BUTTONS.iter().all(|button| v.find(button).is_some()));
     assert!(!crate::ui::has_unsaved_trim(&v.state), "nobody is asked about it");
-    v.click(v.find(icons::SMOOTH).expect("button"));
-    v.frame(vec![]);
-    assert!(v.find("Copy and Compress include it.").is_some());
-    v.click(v.find(icons::SMOOTH).expect("button"));
     v.click(v.find("Reset").expect("reset button"));
     for _ in 0..4 {
         v.frame(vec![]);
     }
-    assert_eq!(looks(&v), [Off; 3]);
+    assert_eq!(blurs(&v), [Off; 3]);
     assert!(BUTTONS.iter().all(|button| v.find(button).is_none()));
 
-    choose_look(&mut v, "Subtle");
-    choose_look(&mut v, "Use for all clips");
-    assert_eq!(looks(&v), [Subtle; 3]);
+    choose_blur(&mut v, "Low");
+    choose_blur(&mut v, "Use for all clips");
+    assert_eq!(blurs(&v), [Low; 3]);
     assert!(v.find("Save as new clip").is_none(), "all are shown like that");
-    choose_look(&mut v, "Off");
-    assert_eq!(looks(&v), [Off, Subtle, Subtle]);
+    choose_blur(&mut v, "Off");
+    assert_eq!(blurs(&v), [Off, Low, Low]);
     assert!(v.find("Save as new clip").is_none(), "that is the clip as it is");
 }
 
 /// The recorder cannot do it, so the window makes the pictures first.
 #[test]
-fn saving_a_look_closes_and_makes_it() {
+fn saving_motion_blur_closes_and_makes_it() {
     for replace in [false, true] {
         let mut v = Viewer::new();
         v.key(Key::Space);
         v.frame(vec![]);
-        choose_look(&mut v, "Smooth");
+        choose_blur(&mut v, "Medium");
         v.click(v.find(if replace { "Replace original" } else { "Save as new clip" }).expect("button"));
         if replace {
             v.frame(vec![]);
@@ -166,17 +160,58 @@ fn saving_a_look_closes_and_makes_it() {
     }
 }
 
+/// On a PC that is too slow to play it the clip pauses, once, and only when somebody
+/// turns it on.
 #[test]
-fn what_is_smooth_already_stays_as_it_is() {
+fn a_slow_pc_pauses_to_show_motion_blur() {
+    let slow = |all: MotionBlur| {
+        Viewer::with(|state| {
+            state.player.open_with = ClipPlayer::open_nothing_slowly;
+            state.snapshot.config.app.motion_blur = all;
+        })
+    };
+    // The player answers from a thread of its own.
+    let soon = |v: &mut Viewer| {
+        for _ in 0..20 {
+            thread::sleep(Duration::from_millis(5));
+            v.frame(vec![]);
+        }
+    };
+    // While it plays the bar only comes when the pointer moves, and slides in.
+    let choose = |v: &mut Viewer, level: &str| {
+        for x in 0..5 {
+            v.frame(vec![Event::PointerMoved(ON_VIDEO + Vec2::new(x as f32, 0.0))]);
+        }
+        choose_blur(v, level);
+        soon(v);
+    };
+    let mut v = slow(MotionBlur::High);
+    soon(&mut v);
+    assert!(v.state.player.playing, "nobody chose it just now");
+
+    let mut v = slow(MotionBlur::Off);
+    choose(&mut v, "High");
+    assert!(!v.state.player.playing, "the picture shows it");
+    v.key(Key::Space);
+    soon(&mut v);
+    assert!(v.state.player.playing, "it only pauses once");
+    choose(&mut v, "Off");
+    assert!(v.state.player.playing);
+    choose(&mut v, "Low");
+    assert!(!v.state.player.playing, "it was turned on again");
+}
+
+#[test]
+fn a_clip_that_has_motion_blur_stays_as_it_is() {
     let mut v = Viewer::new();
-    v.state.snapshot.config.app.smoothness = Smoothness::Extra;
-    v.state.snapshot.library.clips[1].smooth = true;
+    v.state.snapshot.config.app.motion_blur = MotionBlur::Max;
+    v.state.snapshot.library.clips[1].blurred = true;
     v.key(Key::Space);
     v.frame(vec![]);
-    v.click(v.find(icons::SMOOTH).expect("button"));
+    v.click(v.find(icons::MOTION_BLUR).expect("button"));
     v.frame(vec![]);
     assert!(v.find("This clip already has it.").is_some());
-    assert!(v.find("Extra").is_none(), "there is nothing to choose");
+    assert!(v.find("Max").is_none(), "there is nothing to choose");
 }
 
 #[test]

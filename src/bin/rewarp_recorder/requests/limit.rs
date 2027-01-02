@@ -509,7 +509,7 @@ mod tests {
         let made = root.join("edit.mp4");
         std::fs::copy(&clip.file, &made).unwrap();
         let path = made.to_string_lossy().into_owned();
-        let edit = Request::AddEdited { path, source_id: clip.id, title: String::new(), used: vec![others[1]], smooth: false };
+        let edit = Request::AddEdited { path, source_id: clip.id, title: String::new(), used: vec![others[1]], blurred: false };
         assert_eq!(done(edit), [11, 10]);
 
         // One that is trimmed itself does not have to go any more.

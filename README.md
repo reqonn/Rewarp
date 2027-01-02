@@ -24,7 +24,7 @@
 - **Library:** sorted by game, with folders, favorites and search
 - **Separate sound tracks:** game, microphone and other apps
 - **Small files:** choose a size and the clip fits
-- **Smoothness:** your clips look like they were recorded at a higher frame rate
+- **Motion blur:** makes your clips look smoother
 - **Themes:** eight themes, or pick your own colors
 - **Your own cloud storage:** upload clips to Cloudflare R2, Backblaze B2, Amazon S3 or any other S3 storage, and share a link
 - **Safe:** Trash, automatic backups and crash recovery
@@ -151,7 +151,7 @@ Rewarp is inspired by [BioBuch's Rewind](https://github.com/BioBuch/Rewind). Tha
 | Trim and cut | ✅ | ✅ |
 | Add text and music to a clip | ❌ | ✅ |
 | Slow motion and speed up | ❌ | ✅ |
-| Makes clips look smoother | ❌ | ✅ |
+| Motion blur for smoother clips | ❌ | ✅ |
 | Put several clips into one video | ❌ | ✅ |
 | Save an edit and finish it later | ❌ | ✅ |
 | Trash for deleted clips | ❌ | ✅ |

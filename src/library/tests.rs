@@ -37,7 +37,7 @@ fn sample(width: u32, height: u32, duration_secs: f32) -> SavedClip {
         bytes: 1,
         made_at: 0,
         marks: Vec::new(),
-        smooth: false,
+        blurred: false,
         id: 1,
         title: String::new(),
         game: String::new(),
@@ -127,7 +127,7 @@ fn registering_again_keeps_what_the_user_added() {
         .unwrap();
     assert_eq!((first.bytes, first.picture.as_str()), (5, ""));
     assert_eq!(library.toggle_favorite(first.id), Ok(true));
-    library.set_smooth(first.id).unwrap();
+    library.set_blurred(first.id).unwrap();
     library.set_bookmarks(first.id, &[8400, 1200].map(Mark::plain)).unwrap();
     library
         .change(
@@ -139,7 +139,7 @@ fn registering_again_keeps_what_the_user_added() {
     let again = library
         .add_clip(&file, &dir, "New", "Rust", &meta(1280, 720), 2)
         .unwrap();
-    assert_eq!((again.id, again.favorite, again.smooth), (first.id, true, true));
+    assert_eq!((again.id, again.favorite, again.blurred), (first.id, true, true));
     assert_eq!(again.collection.as_deref(), Some("A/B"));
     assert_eq!(again.marks, [8400, 1200].map(Mark::plain));
     assert_eq!((again.title.as_str(), again.game.as_str()), ("New", "Rust"));
@@ -214,12 +214,12 @@ fn missing(conn: &Connection) -> Vec<&'static str> {
 fn old_database(path: &Path) -> Connection {
     let conn = Connection::open(path).unwrap();
     let mut table = create_table();
-    for later in ["bookmarks TEXT, ", ", smooth INTEGER NOT NULL DEFAULT 0"] {
+    for later in ["bookmarks TEXT, ", ", blurred INTEGER NOT NULL DEFAULT 0"] {
         assert!(table.contains(later));
         table = table.replace(later, "");
     }
     conn.execute_batch(&table).unwrap();
-    assert_eq!(missing(&conn), ["bookmarks", "smooth"]);
+    assert_eq!(missing(&conn), ["bookmarks", "blurred"]);
     conn.execute_batch(
         "INSERT INTO clips VALUES
          (7, 'a.mp4', '', 'Ace', 'Hades', 3.5, 1920, 1080, 60, 'H.264', 9, 1, 1, 'A', NULL)",
@@ -236,7 +236,7 @@ fn upgrades_an_old_database() {
     for _ in 0..2 {
         let library = ClipStore::open(&path).unwrap();
         let clip = library.clip(7).unwrap();
-        assert_eq!((clip.title.as_str(), clip.favorite, clip.smooth), ("Ace", true, false));
+        assert_eq!((clip.title.as_str(), clip.favorite, clip.blurred), ("Ace", true, false));
         library.set_bookmarks(7, &[1, 2].map(Mark::plain)).unwrap();
         assert_eq!(library.clip(7).unwrap().marks, [1, 2].map(Mark::plain));
         assert!(is_current(&library.conn).unwrap());
@@ -252,7 +252,7 @@ fn a_failed_upgrade_changes_nothing() {
     conn.execute_batch("CREATE TABLE clips_by_time (x)").unwrap();
     let error = ClipStore::open(&path).err().unwrap();
     assert!(error.starts_with("bring the list of clips up to date: "), "{error}");
-    assert_eq!(missing(&conn), ["bookmarks", "smooth"]);
+    assert_eq!(missing(&conn), ["bookmarks", "blurred"]);
     conn.execute_batch("DROP TABLE clips_by_time").unwrap();
     assert_eq!(
         ClipStore::open(&path).unwrap().clip(7).unwrap().title,
@@ -653,12 +653,12 @@ fn from_a_library_sorted_by_game_the_folders_of_the_app_are_kept() {
     let root: &Path = &dir;
     let file = root.join("Hades").join("a.mp4");
     put(&file, b"clip");
-    let tag = crate::clip_tag::ClipTag { game: "Hades".into(), title: "Ace".into(), collection: Some("Aces".into()), smooth: true, ..Default::default() };
+    let tag = crate::clip_tag::ClipTag { game: "Hades".into(), title: "Ace".into(), collection: Some("Aces".into()), blurred: true, ..Default::default() };
     crate::clip_tag::write(&file, &tag).unwrap();
     let library = memory();
     library.sync_folder(root, Layout::AsInApp).unwrap();
     let found = library.found_files().unwrap().remove(0);
-    assert_eq!((found.collection.as_deref(), found.smooth), (Some("Aces"), true));
+    assert_eq!((found.collection.as_deref(), found.blurred), (Some("Aces"), true));
 }
 
 #[test]

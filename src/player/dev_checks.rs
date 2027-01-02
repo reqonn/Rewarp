@@ -51,17 +51,17 @@ mod viewer_bench {
     use super::*;
     /// Measures the clip viewer's decoder on a real clip:
     /// `REWARP_TEST_CLIP=<mp4> cargo test --release --lib viewer_playback_bench -- --ignored --nocapture`
-    /// With `REWARP_TEST_BLUR=0.5` half as smooth as can be, and in the size
+    /// With `REWARP_TEST_BLUR=0.5` half of the motion blur there is, and in the size
     /// `REWARP_TEST_SIZE=1920x1080`.
     #[test]
     #[ignore]
     fn viewer_playback_bench() {
         let set = |name: &str| std::env::var(name).ok();
         let Some(path) = set("REWARP_TEST_CLIP") else { return };
-        let smooth = set("REWARP_TEST_BLUR").and_then(|v| v.parse().ok()).unwrap_or(0.0_f32);
+        let blur = set("REWARP_TEST_BLUR").and_then(|v| v.parse().ok()).unwrap_or(0.0_f32);
         let size = set("REWARP_TEST_SIZE").and_then(|v| v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))));
         let (w, h) = size.unwrap_or((1190, 670));
-        if smooth > 0.0 {
+        if blur > 0.0 {
             let t = Instant::now();
             while !crate::motion_blur::ready() {
                 thread::sleep(Duration::from_millis(1));
@@ -70,7 +70,7 @@ mod viewer_bench {
         }
         let t0 = Instant::now();
         let d = ClipPlayer::open_clip(Path::new(&path), 30.0, None).expect("open");
-        d.set_smoothness(smooth);
+        d.set_motion_blur(blur);
         d.fit_into(w, h);
         d.set_volume(0.0);
         let mut seq = 0;
@@ -124,7 +124,7 @@ mod viewer_bench {
             }
             println!("click seek to {target}: {landed:?} (pos {:.2})", d.plays_at());
         }
-        println!("{w}x{h}, smooth {smooth}: {:?}", d.smoothing());
+        println!("{w}x{h}, motion blur {blur}: {:?}", d.blur_state());
     }
 }
 
@@ -134,13 +134,13 @@ mod steps_bench {
     use super::*;
     use crate::motion_blur::{ready, Exposure};
 
-    /// How long smoother pictures take with each step down:
-    /// `REWARP_TEST_CLIP=<mp4> REWARP_TEST_BLUR=0.5 cargo test --release --lib smooth_steps_bench -- --ignored --nocapture`
+    /// How long pictures with motion blur take with each step down:
+    /// `REWARP_TEST_CLIP=<mp4> REWARP_TEST_BLUR=0.5 cargo test --release --lib blur_steps_bench -- --ignored --nocapture`
     /// in the size `REWARP_TEST_SIZE=1920x1080`, from the second `REWARP_TEST_FROM` on,
     /// `REWARP_TEST_RATE=2` times as fast.
     #[test]
     #[ignore = "needs a clip of your own"]
-    fn smooth_steps_bench() {
+    fn blur_steps_bench() {
         let set = |name: &str| std::env::var(name).ok();
         let number = |name: &str, or: f32| set(name).and_then(|v| v.parse().ok()).unwrap_or(or);
         let Some(path) = set("REWARP_TEST_CLIP") else { return };
@@ -155,7 +155,7 @@ mod steps_bench {
             // As the player does it: not more than 120 a second.
             let step = (1.0 / reader.fps().max(1) as f32).max(rate / 120.0);
             reader.fit_into(w, h);
-            let light = Exposure::smooth(number("REWARP_TEST_BLUR", 0.5), reader.fps(), rate, 60, (f64::MIN, f64::MAX));
+            let light = Exposure::for_amount(number("REWARP_TEST_BLUR", 0.5), reader.fps(), rate, 60, (f64::MIN, f64::MAX));
             let on = reader.play_with_shutter(light, f64::from(step), down);
             reader.seek(from);
             let (mut at, mut took) = (from, Vec::new());
@@ -237,7 +237,7 @@ mod export_checks {
                     height: 0,
                     fps: 0,
                     codec: crate::recode::CompressCodec::Auto,
-                    smooth: crate::config::Smoothness::Off,
+                    blur: crate::config::MotionBlur::Off,
                 },
                 None,
                 meta.duration_secs,
@@ -286,7 +286,7 @@ mod sound_checks {
 
 #[cfg(test)]
 mod quality_checks {
-    use crate::config::{Smoothness, VideoCodec};
+    use crate::config::{MotionBlur, VideoCodec};
     use std::sync::atomic::AtomicU32;
     use std::sync::Arc;
 
@@ -365,7 +365,7 @@ mod quality_checks {
         (sum / f64::from(n), err as f64 / (f64::from(n) * 64.0))
     }
 
-    /// `20`, `20:720`, `20:1080:30`, `20:0:0:hevc`, `20:0:0:auto:cinematic`.
+    /// `20`, `20:720`, `20:1080:30`, `20:0:0:hevc`, `20:0:0:auto:high`.
     fn options(s: &str) -> CompressOptions {
         let mut p = s.split(':');
         let mut num = || p.next().and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -376,9 +376,9 @@ mod quality_checks {
             Some("av1") => CompressCodec::Av1,
             _ => CompressCodec::Auto,
         };
-        let named = |v: &str| Smoothness::ALL.into_iter().find(|s| s.label().eq_ignore_ascii_case(v));
-        let smooth = p.next().and_then(named).unwrap_or(Smoothness::Off);
-        CompressOptions { max_mb, height, fps, codec, smooth }
+        let named = |v: &str| MotionBlur::ALL.into_iter().find(|s| s.label().eq_ignore_ascii_case(v));
+        let blur = p.next().and_then(named).unwrap_or(MotionBlur::Off);
+        CompressOptions { max_mb, height, fps, codec, blur }
     }
 
     /// `preset=7 ultra=1 pass=2 la=32 b=4 aq=8 taq=1 vbv=4 peak=3 hardware software cpu`

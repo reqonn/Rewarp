@@ -2,7 +2,7 @@
 //! the network, the settings folder or the clipboard.
 
 use std::thread;
-use rewarp::config::{AppConfig, Hotkey, Smoothness};
+use rewarp::config::{AppConfig, Hotkey, MotionBlur};
 use rewarp::library::Mark;
 use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant};
@@ -85,7 +85,7 @@ pub(super) fn clip(id: i64, created_at_unix: i64, duration_secs: f32) -> SavedCl
         bytes: 1,
         made_at: created_at_unix,
         marks: vec![Mark::plain(1500)],
-        smooth: false,
+        blurred: false,
         id,
         title: format!("Clip {id}"),
         game: "Some Game".into(),
@@ -853,7 +853,7 @@ fn opening_a_clip_starts_fresh() {
     assert_eq!(state.viewer.trim.to, 0.5);
     assert_eq!(state.open_clip_marks(), [Mark::plain(1500)]);
     state.viewer.muted_tracks = vec![0, 3];
-    state.viewer.smoothness = Some(Smoothness::Extra);
+    state.viewer.motion_blur = Some(MotionBlur::Max);
     state.viewer.ask_discard = Some(Leaving::Clip);
     state.reset_viewer_for(&second, 6.0);
     assert_eq!((state.viewer.opened_at, state.viewer.clip_since), (5.0, 6.0));
@@ -862,7 +862,7 @@ fn opening_a_clip_starts_fresh() {
         (8.0, "Clip 2")
     );
     assert!(state.viewer.muted_tracks.is_empty() && state.viewer.ask_discard.is_none());
-    assert_eq!(state.smoothness_of(&second), Smoothness::Off);
+    assert_eq!(state.motion_blur_of(&second), MotionBlur::Off);
     state.viewer.clip = None;
     assert!(state.open_clip_marks().is_empty());
 }
@@ -902,28 +902,28 @@ fn running_export(state: &mut RewarpUiState) -> Sender<Result<Finished, String>>
 #[test]
 fn files_that_were_made_are_told() {
     let (mut state, _recorder) = test_state();
-    let done = |on_clipboard, not_smooth| {
+    let done = |on_clipboard, not_blurred| {
         Ok(Finished::Copy(Copied {
             path: "out.mp4".into(),
             bytes: 19_084_083,
             on_clipboard,
-            not_smooth,
+            not_blurred,
         }))
     };
     let stopped = || Err("Cancelled".to_owned());
     let failed = || Err("disk full".to_owned());
-    let rough = "Copied without smoothness. Your graphics card can't make it.";
+    let rough = "Copied without motion blur. Your graphics card doesn't support it.";
     let expected = [
         (Made::Smaller, done(true, false), "Ready: 18.2 MB, copied. Paste it with Ctrl+V", 12.5),
         (Made::Smaller, done(true, true), rough, 12.5),
         (Made::Smaller, done(false, false), "Saved 18.2 MB to out.mp4", 12.5),
         (Made::Smaller, stopped(), "Stopped", 12.0),
         (Made::Smaller, failed(), "Could not compress: disk full", 12.0),
-        (Made::Smoother, done(true, false), "Clip copied. Paste it anywhere with Ctrl+V", 12.5),
-        (Made::Smoother, done(true, true), rough, 12.5),
-        (Made::Smoother, done(false, false), "Saved 18.2 MB to out.mp4", 12.5),
-        (Made::Smoother, stopped(), "Stopped", 12.0),
-        (Made::Smoother, failed(), "Could not copy the clip: disk full", 12.0),
+        (Made::Blurred, done(true, false), "Clip copied. Paste it anywhere with Ctrl+V", 12.5),
+        (Made::Blurred, done(true, true), rough, 12.5),
+        (Made::Blurred, done(false, false), "Saved 18.2 MB to out.mp4", 12.5),
+        (Made::Blurred, stopped(), "Stopped", 12.0),
+        (Made::Blurred, failed(), "Could not copy the clip: disk full", 12.0),
         (Made::Clip, stopped(), "Stopped", 12.0),
         (Made::Clip, failed(), "Could not save the clip: disk full", 12.0),
     ];
@@ -938,15 +938,15 @@ fn files_that_were_made_are_told() {
 
 /// How a clip is shown in the player is how it is copied.
 #[test]
-fn clips_are_as_smooth_as_was_chosen() {
+fn clips_have_the_motion_blur_that_was_chosen() {
     let (mut state, _recorder) = test_state();
     let plain = clip(7, 1, 20.0);
-    let done = SavedClip { smooth: true, ..plain.clone() };
-    assert_eq!(state.smoothness_of(&plain), Smoothness::Off);
-    state.snapshot.config.app.smoothness = Smoothness::Cinematic;
-    assert_eq!(state.smoothness_of(&plain), Smoothness::Cinematic);
-    assert_eq!(state.smoothness_of(&done), Smoothness::Off, "it was made smooth already");
-    assert!(!state.was_made_smoother(&plain), "every clip is shown like that");
+    let done = SavedClip { blurred: true, ..plain.clone() };
+    assert_eq!(state.motion_blur_of(&plain), MotionBlur::Off);
+    state.snapshot.config.app.motion_blur = MotionBlur::High;
+    assert_eq!(state.motion_blur_of(&plain), MotionBlur::High);
+    assert_eq!(state.motion_blur_of(&done), MotionBlur::Off, "it has it already");
+    assert!(!state.blur_was_chosen(&plain), "every clip is shown like that");
 
     let whole = crate::ui::editor::as_shown(&state, &plain);
     assert_eq!((whole.total(), whole.has_blur()), (20.0, true));
@@ -961,22 +961,22 @@ fn clips_are_as_smooth_as_was_chosen() {
     assert_eq!(other.total(), 20.0);
 
     // Chosen in the viewer, it is only for the clip in there.
-    let looks = |state: &RewarpUiState| [7, 8].map(|id| state.smoothness_of(&clip(id, 1, 20.0)));
-    state.viewer.smoothness = Some(Smoothness::Off);
-    assert_eq!(looks(&state), [Smoothness::Off, Smoothness::Cinematic]);
-    assert!(!state.was_made_smoother(&plain), "it is as it was recorded");
-    state.viewer.smoothness = Some(Smoothness::Subtle);
-    assert_eq!(looks(&state), [Smoothness::Subtle, Smoothness::Cinematic]);
-    assert!(state.was_made_smoother(&plain) && !state.was_made_smoother(&done));
+    let looks = |state: &RewarpUiState| [7, 8].map(|id| state.motion_blur_of(&clip(id, 1, 20.0)));
+    state.viewer.motion_blur = Some(MotionBlur::Off);
+    assert_eq!(looks(&state), [MotionBlur::Off, MotionBlur::High]);
+    assert!(!state.blur_was_chosen(&plain), "it is as it was recorded");
+    state.viewer.motion_blur = Some(MotionBlur::Low);
+    assert_eq!(looks(&state), [MotionBlur::Low, MotionBlur::High]);
+    assert!(state.blur_was_chosen(&plain) && !state.blur_was_chosen(&done));
 }
 
-/// An edit of clip 7 that is smoother, while its pictures are being made.
-fn saving_smoother(overwrite: bool) -> (RewarpUiState, FakeRecorder, Sender<Result<Finished, String>>) {
+/// An edit of clip 7 with motion blur, while its pictures are being made.
+fn saving_blurred(overwrite: bool) -> (RewarpUiState, FakeRecorder, Sender<Result<Finished, String>>) {
     let (mut state, recorder) = test_state();
     state.snapshot.library.clips = vec![clip(7, 1, 20.0), clip(8, 1, 20.0)];
     state.reset_viewer_for(&clip(7, 1, 20.0), 1.0);
     (state.viewer.trim.from, state.viewer.muted_tracks) = (3.0, vec![1]);
-    state.viewer.smoothness = Some(Smoothness::Cinematic);
+    state.viewer.motion_blur = Some(MotionBlur::High);
     let made = running_export(&mut state);
     state.export.running.as_mut().unwrap().trim.as_mut().unwrap().overwrite = overwrite;
     state.waiting.making = Some(making(Made::Clip));
@@ -986,16 +986,16 @@ fn saving_smoother(overwrite: bool) -> (RewarpUiState, FakeRecorder, Sender<Resu
 
 fn is_as_it_was_left(state: &RewarpUiState) -> bool {
     let viewer = &state.viewer;
-    viewer.clip == Some(7) && viewer.trim.from == 3.0 && viewer.muted_tracks == [1] && viewer.smoothness == Some(Smoothness::Cinematic)
+    viewer.clip == Some(7) && viewer.trim.from == 3.0 && viewer.muted_tracks == [1] && viewer.motion_blur == Some(MotionBlur::High)
 }
 
 #[test]
-fn a_smoother_clip_is_saved_by_the_recorder() {
+fn a_clip_with_motion_blur_is_saved_by_the_recorder() {
     let ctx = egui::Context::default();
     let dir = TestDir::new("made-pictures");
     let file = dir.join("pictures.mp4");
     for ok in [true, false] {
-        let (mut state, recorder, made) = saving_smoother(true);
+        let (mut state, recorder, made) = saving_blurred(true);
         assert!(state.unfinished().save);
         let pictures = MadePictures { path: file.to_string_lossy().into_owned(), made_from: 5 };
         std::fs::write(&pictures.path, "").unwrap();
@@ -1026,7 +1026,7 @@ fn a_smoother_clip_is_saved_by_the_recorder() {
 #[test]
 fn a_clip_that_was_trimmed_again_is_replaced_when_it_is_closed() {
     let opened_again = |overwrite: bool| {
-        let (mut state, recorder, made) = saving_smoother(overwrite);
+        let (mut state, recorder, made) = saving_blurred(overwrite);
         state.reset_viewer_for(&clip(7, 1, 20.0), 2.0);
         state.viewer.trim.to = 12.0;
         made.send(Ok(Finished::Pictures(MadePictures { path: "made.mp4".into(), made_from: 5 }))).unwrap();
@@ -1050,21 +1050,21 @@ fn a_clip_that_was_trimmed_again_is_replaced_when_it_is_closed() {
 }
 
 #[test]
-fn a_smoother_clip_that_was_not_saved_opens_again() {
+fn a_clip_with_motion_blur_that_was_not_saved_opens_again() {
     let ctx = egui::Context::default();
-    let (mut state, recorder, made) = saving_smoother(false);
+    let (mut state, recorder, made) = saving_blurred(false);
     made.send(Err("disk full".to_owned())).unwrap();
     state.take_in_results(&ctx, 2.0);
     assert!(is_as_it_was_left(&state));
     assert_eq!(banner(&state), "Could not save the clip: disk full");
 
     // "Stop" takes back that it was closed for saving, also right at the end.
-    let (mut state, _recorder, made) = saving_smoother(false);
+    let (mut state, _recorder, made) = saving_blurred(false);
     state.stop_making(2.0);
     drop(made);
     state.take_in_results(&ctx, 2.0);
     assert!(is_as_it_was_left(&state) && !state.unfinished().save);
-    let (mut state, recorder_2, made) = saving_smoother(false);
+    let (mut state, recorder_2, made) = saving_blurred(false);
     state.link.up = false;
     made.send(Ok(Finished::Pictures(MadePictures { path: "gone.mp4".into(), made_from: 5 }))).unwrap();
     state.take_made_file(2.0);
@@ -1087,10 +1087,10 @@ fn a_file_that_comes_too_late_is_thrown_away() {
         path
     };
     let pictures = |path: &Path| Finished::Pictures(MadePictures { path: path.to_string_lossy().into_owned(), made_from: 5 });
-    let copy = |path: &Path, on_clipboard| Finished::Copy(Copied { path: path.to_owned(), bytes: 1, on_clipboard, not_smooth: false });
+    let copy = |path: &Path, on_clipboard| Finished::Copy(Copied { path: path.to_owned(), bytes: 1, on_clipboard, not_blurred: false });
     let all @ [made, copied, pasted, late] = &["made", "copied", "pasted", "late"].map(file);
     for done in [pictures(made), copy(copied, false), copy(pasted, true)] {
-        let (mut state, _recorder, tx) = saving_smoother(false);
+        let (mut state, _recorder, tx) = saving_blurred(false);
         tx.send(Ok(done)).unwrap();
         state.stop_making(2.0);
     }
@@ -1113,15 +1113,15 @@ fn a_second_copy_waits_for_the_first() {
     let (mut state, _recorder) = test_state();
     let under_way = [
         (Made::Smaller, "Already compressing a clip"),
-        (Made::Smoother, "Already copying a clip"),
+        (Made::Blurred, "Already copying a clip"),
         (Made::Clip, "Already saving a clip"),
     ];
     for (what, text) in under_way {
         let _thread = running_export(&mut state);
         state.waiting.making = Some(making(what));
-        state.start_smooth_copy(&clip(7, 1, 20.0), false, 1.0);
+        state.start_blurred_copy(&clip(7, 1, 20.0), false, 1.0);
         assert_eq!(banner(&state), text);
-        assert!(!state.start_smooth_save(&clip(7, 1, 20.0), TrimEdit::default(), 1.0));
+        assert!(!state.start_blurred_save(&clip(7, 1, 20.0), TrimEdit::default(), 1.0));
     }
 }
 
@@ -1149,7 +1149,7 @@ fn only_a_trim_that_got_somewhere_goes_without_a_question() {
         state.take_edited_copy(1.0);
         assert_eq!(crate::ui::has_unsaved_trim(&state), asks);
     }
-    let done = Ok(Finished::Copy(Copied { path: "out.mp4".into(), bytes: 1, on_clipboard: true, not_smooth: false }));
+    let done = Ok(Finished::Copy(Copied { path: "out.mp4".into(), bytes: 1, on_clipboard: true, not_blurred: false }));
     for (result, asks) in [(done, false), (Err("disk full".to_owned()), true)] {
         trimmed(&mut state);
         running_export(&mut state).send(result).unwrap();

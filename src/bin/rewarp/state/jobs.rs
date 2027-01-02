@@ -161,7 +161,7 @@ impl RewarpUiState {
         Unfinished {
             export: self.waiting.export.is_some(),
             compress: making == Some(Made::Smaller),
-            copy: self.waiting.copy.is_some() || making == Some(Made::Smoother),
+            copy: self.waiting.copy.is_some() || making == Some(Made::Blurred),
             save: making == Some(Made::Clip),
             upload: self.uploads.asked_for() > 0,
         }

@@ -1,5 +1,5 @@
-//! Files that are made of a clip: a smaller copy for the clipboard, or one that is
-//! as smooth as the clip looks in the player, for the clipboard or as a clip.
+//! Files that are made of a clip: a smaller copy for the clipboard, or one with the
+//! motion blur it has in the player, for the clipboard or as a clip.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -9,7 +9,6 @@ use std::thread::{self, JoinHandle};
 
 use rewarp::clip_file::ClipEdit;
 use rewarp::clip_tag::content_mark;
-use rewarp::config::Smoothness;
 use rewarp::editor::render::{render, Options};
 use rewarp::editor::Project;
 use rewarp::ipc::{MadePictures, Request, TrimEdit};
@@ -41,8 +40,8 @@ pub(super) struct Copied {
     pub(super) path: PathBuf,
     pub(super) bytes: u64,
     pub(super) on_clipboard: bool,
-    /// It should be smoother than the clip, but this PC cannot do that.
-    pub(super) not_smooth: bool,
+    /// It should have motion blur, but this PC cannot make it.
+    pub(super) not_blurred: bool,
 }
 
 pub(super) struct RunningExport {
@@ -128,7 +127,7 @@ impl CompressJob {
             on_clipboard: reins.to_clipboard(&made.path),
             path: made.path,
             bytes: made.bytes,
-            not_smooth: made.not_smooth,
+            not_blurred: made.not_blurred,
         }))
     }
 
@@ -167,21 +166,19 @@ impl CompressJob {
     }
 }
 
-/// Everything the thread needs to make a clip as smooth as it is shown.
-struct SmoothJob {
+/// Everything the thread needs to make a clip with the motion blur it is shown with.
+struct BlurJob {
     source: PathBuf,
-    smoothness: Smoothness,
     /// The clip as it is in the viewer.
     project: Project,
     options: Options,
 }
 
-impl SmoothJob {
+impl BlurJob {
     fn new(state: &RewarpUiState, clip: &SavedClip) -> Self {
         let project = crate::ui::editor::as_shown(state, clip);
         Self {
             source: PathBuf::from(&clip.file),
-            smoothness: state.smoothness_of(clip),
             options: crate::ui::editor::format_like(clip, &project),
             project,
         }
@@ -189,10 +186,10 @@ impl SmoothJob {
 
     /// A video for the clipboard, with all sounds in one.
     fn copy(&self, reins: &Reins) -> Result<Finished, String> {
-        let path = copy_path(&self.source, self.smoothness);
+        let path = copy_path(&self.source);
         let made = render(&self.project, &path, self.options, &reins.progress, &reins.cancel)?;
         let on_clipboard = reins.to_clipboard(&path);
-        Ok(Finished::Copy(Copied { on_clipboard, path, bytes: made.bytes, not_smooth: made.blur_is_missing }))
+        Ok(Finished::Copy(Copied { on_clipboard, path, bytes: made.bytes, not_blurred: made.blur_is_missing }))
     }
 
     /// Only the pictures: the recorder leaves the clip its separate sounds.
@@ -203,7 +200,7 @@ impl SmoothJob {
         if made.blur_is_missing {
             // They look just like those of the clip.
             let _ = std::fs::remove_file(&path);
-            return Err("your graphics card can't make it smoother".to_owned());
+            return Err("your graphics card doesn't support motion blur".to_owned());
         }
         Ok(Finished::Pictures(MadePictures { path: path.to_string_lossy().into_owned(), made_from }))
     }
@@ -233,28 +230,28 @@ impl RewarpUiState {
         self.make(Made::Smaller, trim, move |reins| job.run(reins));
     }
 
-    /// Copies a clip as smooth as it is shown, which takes a while: every picture
-    /// is made anew. The one in the viewer as it is there, maybe `trimmed`.
-    pub fn start_smooth_copy(&mut self, clip: &SavedClip, trimmed: bool, now_secs: f64) {
+    /// Copies a clip with its motion blur, which takes a while: every picture is
+    /// made anew. The one in the viewer as it is there, maybe `trimmed`.
+    pub fn start_blurred_copy(&mut self, clip: &SavedClip, trimmed: bool, now_secs: f64) {
         if self.is_making(now_secs) {
             return;
         }
-        let job = SmoothJob::new(self, clip);
+        let job = BlurJob::new(self, clip);
         let trim = if trimmed { self.hand_out_trim() } else { None };
-        self.make(Made::Smoother, trim, move |reins| {
+        self.make(Made::Blurred, trim, move |reins| {
             // Games come first.
             rewarp::win32::lower_thread_priority();
             job.copy(reins)
         });
     }
 
-    /// Saves the clip in the viewer as smooth as it is shown there. False when
+    /// Saves the clip in the viewer with the motion blur it has there. False when
     /// another file is being made.
-    pub fn start_smooth_save(&mut self, clip: &SavedClip, edit: TrimEdit, now_secs: f64) -> bool {
+    pub fn start_blurred_save(&mut self, clip: &SavedClip, edit: TrimEdit, now_secs: f64) -> bool {
         if self.is_making(now_secs) {
             return false;
         }
-        let job = SmoothJob::new(self, clip);
+        let job = BlurJob::new(self, clip);
         self.make(Made::Clip, Some(edit), move |reins| {
             rewarp::win32::lower_thread_priority();
             job.pictures(reins)
@@ -267,7 +264,7 @@ impl RewarpUiState {
         let Some(making) = &self.waiting.making else { return false };
         let text = match making.what {
             Made::Smaller => "Already compressing a clip",
-            Made::Smoother => "Already copying a clip",
+            Made::Blurred => "Already copying a clip",
             Made::Clip => "Already saving a clip",
         };
         self.show_banner(text, now_secs);
@@ -357,7 +354,7 @@ impl RewarpUiState {
                         "Could not compress"
                     }
                     // Logged where it went wrong, without the name of the clip that can be in it.
-                    Made::Smoother => "Could not copy the clip",
+                    Made::Blurred => "Could not copy the clip",
                     Made::Clip => "Could not save the clip",
                 };
                 (format!("{failed}: {error}"), 2.0)
@@ -402,8 +399,8 @@ fn told(what: Made, copied: &Copied) -> String {
     let mb = copied.bytes as f64 / (1024.0 * 1024.0);
     match (copied.on_clipboard, what) {
         (false, _) => format!("Saved {mb:.1} MB to {}", copied.path.display()),
-        (true, _) if copied.not_smooth => "Copied without smoothness. Your graphics card can't make it.".to_owned(),
+        (true, _) if copied.not_blurred => "Copied without motion blur. Your graphics card doesn't support it.".to_owned(),
         (true, Made::Smaller) => format!("Ready: {mb:.1} MB, copied. Paste it with Ctrl+V"),
-        (true, Made::Smoother | Made::Clip) => "Clip copied. Paste it anywhere with Ctrl+V".to_owned(),
+        (true, Made::Blurred | Made::Clip) => "Clip copied. Paste it anywhere with Ctrl+V".to_owned(),
     }
 }

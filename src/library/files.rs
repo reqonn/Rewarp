@@ -68,8 +68,8 @@ impl ClipStore {
         if !marks.is_empty() {
             self.set_bookmarks(id, &marks)?;
         }
-        if tag.smooth {
-            self.set_smooth(id)?;
+        if tag.blurred {
+            self.set_blurred(id)?;
         }
         Ok(())
     }

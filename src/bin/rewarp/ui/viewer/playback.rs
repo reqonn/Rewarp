@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use rewarp::player::BlurState;
 use rewarp::ui_kit::show_picture;
 
 use super::*;
@@ -26,9 +27,13 @@ pub(super) fn update_player(state: &mut RewarpUiState, f: &ViewerFrame) -> bool 
     // Neither seen nor heard, it rests, and goes on from there.
     let rests = minimized && state.player.gain() <= 0.0;
     let (start, end) = kept_range(state, f);
-    let smoothness = state.smoothness_of(f.clip);
+    let motion_blur = state.motion_blur_of(f.clip);
+    let too_slow = state.player.blur_state() == BlurState::OnlyPaused;
+    if state.viewer.blur_turned_on.must_pause(state.player.playing, too_slow, f.now_secs) {
+        state.player.playing = false;
+    }
     if let Some(decoder) = &state.player.decoder {
-        decoder.set_smoothness(smoothness.amount());
+        decoder.set_motion_blur(motion_blur.amount());
         decoder.set_range(start, end);
         decoder.set_volume(state.player.gain());
         decoder.set_in_background(!front);

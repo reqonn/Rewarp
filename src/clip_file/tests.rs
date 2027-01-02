@@ -608,7 +608,7 @@ fn a_muted_track_is_gone_from_the_mix_too() {
     assert_eq!(movie(&target).tracks.len(), 1);
 }
 
-/// As when the window has made them smoother. The sounds are those of the clip.
+/// As when the window has given them motion blur. The sounds are those of the clip.
 #[test]
 fn an_edit_can_have_the_pictures_of_another_video() {
     let dir = TestDir::new("pictures");

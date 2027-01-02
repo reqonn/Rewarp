@@ -58,7 +58,7 @@ const COLUMNS: [(&str, &str); 17] = [
     ("collection", "TEXT"),
     ("bookmarks", "TEXT"),
     ("deleted_at_unix", "INTEGER"),
-    ("smooth", "INTEGER NOT NULL DEFAULT 0"),
+    ("blurred", "INTEGER NOT NULL DEFAULT 0"),
 ];
 const FILE_COLUMNS: std::ops::Range<usize> = 1..12;
 
@@ -120,10 +120,9 @@ pub struct SavedClip {
     pub collection: Option<String>,
     #[serde(rename = "bookmarks_ms", default)]
     pub marks: Vec<Mark>,
-    /// Its pictures were made smoother already; doing it again would only
-    /// smear them.
+    /// It has motion blur in its file already; a second time would only smear it.
     #[serde(default)]
-    pub smooth: bool,
+    pub blurred: bool,
 }
 
 impl SavedClip {
@@ -371,9 +370,9 @@ impl ClipStore {
         )
     }
 
-    /// Notes that the pictures of a clip were made smoother.
-    pub fn set_smooth(&self, id: i64) -> Result<(), String> {
-        self.change("UPDATE clips SET smooth = 1 WHERE id = ?1", [id])
+    /// Notes that a clip has motion blur in its file.
+    pub fn set_blurred(&self, id: i64) -> Result<(), String> {
+        self.change("UPDATE clips SET blurred = 1 WHERE id = ?1", [id])
     }
 }
 
@@ -471,7 +470,7 @@ fn read_clip(row: &Row) -> rusqlite::Result<SavedClip> {
         codec: row.get(9)?,
         favorite: row.get(12)?,
         collection: row.get(13)?,
-        smooth: row.get(16)?,
+        blurred: row.get(16)?,
     })
 }
 
