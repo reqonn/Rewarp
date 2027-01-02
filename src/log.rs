@@ -4,7 +4,7 @@
 //! entry and is never reported to the caller.
 
 use crate::config::AppConfig;
-use crate::win_ffi;
+use crate::win32;
 use std::any::Any;
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -19,7 +19,7 @@ use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
 pub const KEEP_DAYS: u64 = 7;
 
 /// A log of this size is put away and a new one begun.
-const MAX_LOG_BYTES: u64 = 4 * 1024 * 1024;
+const BIGGEST_LOG: u64 = 4 * 1024 * 1024;
 /// All finished logs together may take this much room.
 const MAX_FINISHED_BYTES: u64 = 40 * 1024 * 1024;
 /// How far into a log its day is looked for.
@@ -70,7 +70,7 @@ impl Level {
 
 /// The folder of all logs, also when a test program logs elsewhere.
 pub fn log_dir() -> PathBuf {
-    AppConfig::app_data_dir().join("logs")
+    AppConfig::rewarp_folder().join("logs")
 }
 
 /// Today's log.
@@ -80,7 +80,7 @@ pub fn log_path() -> PathBuf {
 
 /// The local time as it stands in the log: `YYYY-MM-DD HH:MM:SS`.
 pub fn now_text() -> String {
-    time_text(win_ffi::unix_now_secs())
+    time_text(win32::unix_time())
 }
 
 /// Logs something that failed.
@@ -126,7 +126,7 @@ pub fn starting() {
 pub fn windows_name() -> String {
     let value = |name| {
         let key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
-        win_ffi::reg_string(HKEY_LOCAL_MACHINE, key, name).unwrap_or_default()
+        win32::reg_string(HKEY_LOCAL_MACHINE, key, name).unwrap_or_default()
     };
     describe_windows(
         &value("ProductName"),
@@ -137,7 +137,7 @@ pub fn windows_name() -> String {
 
 /// Logs every panic from now on and leaves the crash mark, then goes on to the
 /// hook that was there before.
-pub fn install_panic_hook(component: &'static str) {
+pub fn log_panics(component: &'static str) {
     // The standard library refuses to change the hook during a panic.
     if std::thread::panicking() {
         return;
@@ -252,7 +252,7 @@ fn is_cargo_test_stem(stem: &str) -> bool {
 }
 
 fn time_text(unix: i64) -> String {
-    match win_ffi::local_datetime_parts(unix) {
+    match win32::local_datetime_parts(unix) {
         Some((year, month, day, hour, minute, second)) => {
             format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}")
         }
@@ -327,7 +327,7 @@ impl Journal {
         if is_test_program() {
             return Self::at(std::env::temp_dir().join(LOG_NAME));
         }
-        tidy(&AppConfig::app_data_dir());
+        tidy(&AppConfig::rewarp_folder());
         Self::at(log_path())
     }
 
@@ -343,7 +343,7 @@ impl Journal {
 
     fn add(&mut self, now: &str, level: Level, target: &str, msg: &str) {
         let today = leading_day(now.as_bytes());
-        if self.file.is_none() || self.size >= MAX_LOG_BYTES || self.day.as_deref() != today {
+        if self.file.is_none() || self.size >= BIGGEST_LOG || self.day.as_deref() != today {
             self.open(today);
         }
         let Some(file) = self.file.as_mut() else {
@@ -383,7 +383,7 @@ impl Journal {
         let size = file.metadata().map_or(0, |data| data.len());
         // A full log that could not be put away is counted from zero, else
         // every single entry would try again.
-        self.size = if size >= MAX_LOG_BYTES { 0 } else { size };
+        self.size = if size >= BIGGEST_LOG { 0 } else { size };
         self.file = Some(file);
     }
 }
@@ -400,7 +400,7 @@ fn finished_label(path: &Path, today: Option<&str>) -> Option<String> {
         // Not knowing either day is no reason to begin a new log.
         _ => false,
     };
-    (size >= MAX_LOG_BYTES || is_other_day).then(|| label_for(day))
+    (size >= BIGGEST_LOG || is_other_day).then(|| label_for(day))
 }
 
 fn label_for(day: io::Result<Option<String>>) -> String {

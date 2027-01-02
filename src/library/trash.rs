@@ -12,18 +12,18 @@ pub struct Deletable {
     pub bytes: u64,
 }
 
-impl ClipLibrary {
-    pub fn soft_delete_clip(&self, id: i64, now_unix: i64) -> Result<(), String> {
+impl ClipStore {
+    pub fn throw_away(&self, id: i64, now_unix: i64) -> Result<(), String> {
         self.change("UPDATE clips SET deleted_at_unix = ?1 WHERE id = ?2", [now_unix, id])
     }
 
-    pub fn undo_delete_clip(&self, id: i64) -> Result<(), String> {
+    pub fn take_out_of_trash(&self, id: i64) -> Result<(), String> {
         self.change("UPDATE clips SET deleted_at_unix = NULL WHERE id = ?1", [id])
     }
 
     /// Clips in the Trash, most recently deleted first. Of those deleted at once
     /// the newest is first, which is the reverse of [`Self::look_for_room`].
-    pub fn list_deleted_clips(&self) -> Result<Vec<ClipRecord>, String> {
+    pub fn clips_in_trash(&self) -> Result<Vec<SavedClip>, String> {
         self.clips("WHERE deleted_at_unix IS NOT NULL ORDER BY deleted_at_unix DESC, created_at_unix DESC, id DESC", [])
     }
 
@@ -54,8 +54,8 @@ impl ClipLibrary {
 
     /// Permanently deletes everything in the Trash.
     pub fn empty_trash(&self, root: &Path) -> Result<usize, String> {
-        let purged = self.purge_expired_deletes(root, i64::MAX, 0)?;
-        if self.list_deleted_clips()?.iter().any(|clip| is_away(root, Path::new(&clip.file))) {
+        let purged = self.empty_old_trash(root, i64::MAX, 0)?;
+        if self.clips_in_trash()?.iter().any(|clip| is_away(root, Path::new(&clip.file))) {
             return Err(AWAY.to_owned());
         }
         Ok(purged)
@@ -64,7 +64,7 @@ impl ClipLibrary {
     /// Permanently deletes what has been in the Trash for `grace_secs`. Clips
     /// on a drive that is not connected wait: forgotten now, they would come
     /// back into the library with the drive.
-    pub fn purge_expired_deletes(&self, root: &Path, now_unix: i64, grace_secs: i64) -> Result<usize, String> {
+    pub fn empty_old_trash(&self, root: &Path, now_unix: i64, grace_secs: i64) -> Result<usize, String> {
         let mut purged = 0;
         for clip in self.clips("WHERE deleted_at_unix <= ?1", [now_unix - grace_secs])? {
             if is_away(root, Path::new(&clip.file)) || self.was_replaced(&clip) {
@@ -89,7 +89,7 @@ impl ClipLibrary {
     /// gives the clips that may be deleted to make room, in this order: those in
     /// the Trash, then the oldest. Never a favourite, nor one called `keep`.
     pub fn look_for_room(&self, root: &Path, keep: &[i64]) -> Result<(u64, Vec<Deletable>), String> {
-        let trashed: HashSet<i64> = self.list_deleted_clips()?.iter().map(|clip| clip.id).collect();
+        let trashed: HashSet<i64> = self.clips_in_trash()?.iter().map(|clip| clip.id).collect();
         let (mut used, mut deletable) = (0, Vec::new());
         for clip in self.clips("ORDER BY deleted_at_unix IS NULL, deleted_at_unix, created_at_unix, id", [])? {
             let file = PathBuf::from(clip.file);
@@ -120,7 +120,7 @@ impl ClipLibrary {
 
     /// Another video lies where this deleted clip was. It is not deleted: the clip
     /// is taken off the list, and the next look at the folder finds the video.
-    fn was_replaced(&self, clip: &ClipRecord) -> bool {
+    fn was_replaced(&self, clip: &SavedClip) -> bool {
         is_another(clip) && self.forget_lost(clip)
     }
 }
@@ -136,9 +136,9 @@ fn is_away(root: &Path, file: &Path) -> bool {
 
 /// Moves a clip's file to the Recycle Bin and deletes its picture. False when
 /// the file is still there.
-fn remove_files(clip: &ClipRecord) -> bool {
+fn remove_files(clip: &SavedClip) -> bool {
     let file = Path::new(&clip.file);
-    let gone = crate::win_ffi::move_to_recycle_bin(file).is_ok() || !file.exists();
+    let gone = crate::win32::move_to_recycle_bin(file).is_ok() || !file.exists();
     if gone && !clip.picture.is_empty() {
         let _ = fs::remove_file(&clip.picture);
     }
@@ -150,14 +150,14 @@ mod tests {
     use super::*;
     use crate::test_dir::TestDir;
 
-    fn library_with(root: &Path, db: &Path, names: &[&str]) -> (ClipLibrary, Vec<i64>) {
+    fn library_with(root: &Path, db: &Path, names: &[&str]) -> (ClipStore, Vec<i64>) {
         fs::create_dir_all(root).unwrap();
-        let library = ClipLibrary::open(db).unwrap();
-        let meta = Mp4Metadata { duration_secs: 1.0, width: 1920, height: 1080, fps: 60, codec: "HEVC".into(), track_count: 1 };
+        let library = ClipStore::open(db).unwrap();
+        let meta = VideoFacts { duration_secs: 1.0, width: 1920, height: 1080, fps: 60, codec: "HEVC".into(), track_count: 1 };
         let add = |name: &&str| {
             let file = root.join(name);
             fs::write(&file, "clip").unwrap();
-            library.register_clip(&file, root, name, "Quake", &meta, 1).unwrap().id
+            library.add_clip(&file, root, name, "Quake", &meta, 1).unwrap().id
         };
         let ids = names.iter().map(add).collect();
         (library, ids)
@@ -168,17 +168,17 @@ mod tests {
         let dir = TestDir::new("trash_away");
         let (root, elsewhere) = (dir.join("clips"), dir.join("unplugged"));
         let (library, ids) = library_with(&root, &dir.join("clips.db"), &["a.mp4"]);
-        library.soft_delete_clip(ids[0], 1).unwrap();
+        library.throw_away(ids[0], 1).unwrap();
         fs::rename(&root, &elsewhere).unwrap();
-        assert_eq!(library.purge_expired_deletes(&root, 1000, 10), Ok(0));
+        assert_eq!(library.empty_old_trash(&root, 1000, 10), Ok(0));
         assert_eq!(library.empty_trash(&root), Err(AWAY.to_owned()));
         assert_eq!(library.delete_forever(ids[0], &root), Err(AWAY.to_owned()));
-        assert_eq!(library.list_deleted_clips().unwrap().len(), 1);
+        assert_eq!(library.clips_in_trash().unwrap().len(), 1);
 
         // The folder is there again, but this file really is gone.
         fs::create_dir_all(&root).unwrap();
-        assert_eq!(library.purge_expired_deletes(&root, 1000, 10), Ok(1));
-        assert!(library.list_deleted_clips().unwrap().is_empty());
+        assert_eq!(library.empty_old_trash(&root, 1000, 10), Ok(1));
+        assert!(library.clips_in_trash().unwrap().is_empty());
     }
 
     #[test]
@@ -189,10 +189,10 @@ mod tests {
         let (library, ids) = library_with(&root, &dir.join("clips.db"), &names);
         library.change("UPDATE clips SET created_at_unix = 9 WHERE id = ?1", [ids[0]]).unwrap();
         library.toggle_favorite(ids[2]).unwrap();
-        library.soft_delete_clip(ids[4], 20).unwrap();
-        library.soft_delete_clip(ids[5], 10).unwrap();
+        library.throw_away(ids[4], 20).unwrap();
+        library.throw_away(ids[5], 10).unwrap();
         // At the same time as one that was recorded earlier.
-        library.soft_delete_clip(ids[7], 20).unwrap();
+        library.throw_away(ids[7], 20).unwrap();
         library.change("UPDATE clips SET created_at_unix = 0 WHERE id = ?1", [ids[7]]).unwrap();
         fs::remove_file(root.join("gone.mp4")).unwrap();
         let (used, found) = library.look_for_room(&root, &[ids[3]]).unwrap();
@@ -201,7 +201,7 @@ mod tests {
         let trashed = [(ids[5], true, 4), (ids[7], true, 4), (ids[4], true, 4)];
         assert_eq!(order, [trashed.as_slice(), &[(ids[1], false, 4), (ids[0], false, 4)]].concat());
         // The question about the limit goes through the lists the other way round.
-        let shown = [library.list_active_clips().unwrap(), library.list_deleted_clips().unwrap()].concat();
+        let shown = [library.listed_clips().unwrap(), library.clips_in_trash().unwrap()].concat();
         let shown = shown.iter().rev().map(|clip| clip.id).filter(|id| found.iter().any(|clip| clip.id == *id));
         assert_eq!(shown.collect::<Vec<_>>(), order.iter().map(|clip| clip.0).collect::<Vec<_>>());
         for clip in &found {
@@ -217,12 +217,12 @@ mod tests {
         let (root, elsewhere) = (dir.join("clips"), dir.join("unplugged"));
         let names = ["starred.mp4", "restored.mp4", "thrown.mp4", "deleted.mp4", "last.mp4", "edited.mkv"];
         let (library, ids) = library_with(&root, &dir.join("clips.db"), &names);
-        library.soft_delete_clip(ids[1], 1).unwrap();
+        library.throw_away(ids[1], 1).unwrap();
         let (_, found) = library.look_for_room(&root, &[]).unwrap();
         let delete = |id: i64| library.delete_for_room(&root, found.iter().find(|clip| clip.id == id).unwrap());
         library.toggle_favorite(ids[0]).unwrap();
-        library.undo_delete_clip(ids[1]).unwrap();
-        library.soft_delete_clip(ids[2], 2).unwrap();
+        library.take_out_of_trash(ids[1]).unwrap();
+        library.throw_away(ids[2], 2).unwrap();
         assert_eq!([ids[0], ids[1], ids[2]].map(delete), [Ok(false), Ok(false), Ok(false)]);
         // An edited MKV is an MP4.
         fs::rename(root.join("edited.mkv"), root.join("edited.mp4")).unwrap();
@@ -230,13 +230,13 @@ mod tests {
         library.change("UPDATE clips SET file_path = ?1 WHERE id = ?2", params![edited, ids[5]]).unwrap();
         assert!(delete(ids[5]) == Ok(false) && root.join("edited.mp4").exists());
         // By somebody else: it takes no room any more.
-        library.soft_delete_clip(ids[3], 2).unwrap();
+        library.throw_away(ids[3], 2).unwrap();
         library.delete_forever(ids[3], &root).unwrap();
         assert_eq!(delete(ids[3]), Ok(true));
         // Its drive is gone, not the clip.
         fs::rename(&root, &elsewhere).unwrap();
         assert_eq!(delete(ids[4]), Ok(false));
-        assert!(library.get_by_id(ids[4]).unwrap().is_some());
+        assert!(library.clip_by_id(ids[4]).unwrap().is_some());
         assert_eq!(library.look_for_room(&root, &[]).map(|(used, found)| (used, found.len())), Ok((0, 0)));
     }
 
@@ -247,7 +247,7 @@ mod tests {
         let names = ["forever.mp4", "expired.mp4", "room.mp4", "deleted.mp4", "kept.mp4"];
         let (library, ids) = library_with(&root, &dir.join("clips.db"), &names);
         for id in &ids[..4] {
-            library.soft_delete_clip(*id, 1).unwrap();
+            library.throw_away(*id, 1).unwrap();
         }
         for name in &names[..3] {
             fs::write(root.join(name), "another video").unwrap();
@@ -259,7 +259,7 @@ mod tests {
         assert_eq!(for_room(ids[2]), Ok(false));
         assert_eq!(for_room(ids[4]), Ok(true));
         assert_eq!(library.delete_forever(ids[0], &root), Ok(()));
-        assert_eq!(library.purge_expired_deletes(&root, 1000, 10), Ok(1));
+        assert_eq!(library.empty_old_trash(&root, 1000, 10), Ok(1));
         assert!(library.clips("", []).unwrap().is_empty());
         let left = names.map(|name| root.join(name).exists());
         assert_eq!(left, [true, true, true, false, false]);
@@ -272,6 +272,6 @@ mod tests {
         let wanted = [ids[0], 999, ids[1]];
         let failed = library.all_at_once(|| wanted.iter().filter(|id| library.toggle_favorite(**id).is_err()).count());
         assert_eq!(failed, Ok(1));
-        assert!(library.list_active_clips().unwrap().iter().all(|c| c.favorite));
+        assert!(library.listed_clips().unwrap().iter().all(|c| c.favorite));
     }
 }

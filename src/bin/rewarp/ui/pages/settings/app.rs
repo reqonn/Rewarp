@@ -5,15 +5,15 @@ use std::path::Path;
 
 use egui::{Ui, Vec2};
 use rewarp::ipc::{LibraryState, Request};
-use rewarp::library::{counted_bytes, ClipRecord, Layout as Order};
+use rewarp::library::{counted_bytes, SavedClip, Layout as Order};
 use rewarp::ui_kit::theme::{color, space};
 use rewarp::ui_kit::{Button, ButtonKind, ConfirmDialog, DialogOutcome, Toggle};
 
 use super::kit::{self, card, divider, row};
 use super::recording::DD_W;
 use super::commit;
-use crate::state::{NavTab, RewarpUiState};
-use crate::ui::tr_ui;
+use crate::state::{MainPage, RewarpUiState};
+use crate::ui::tr;
 
 // ---------------------------------------------------------------------------
 // Storage
@@ -26,12 +26,12 @@ pub(super) fn folder(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         row(
             ui,
             "Import clips",
-            tr_ui("From Medal, ShadowPlay, OBS, Outplayed and more."),
+            tr("From Medal, ShadowPlay, OBS, Outplayed and more."),
             |ui| {
-                if ui.add(Button::secondary(tr_ui("Scan and import"))).clicked() {
+                if ui.add(Button::secondary(tr("Scan and import"))).clicked() {
                     state.import.open = true;
                     state.import.looked = false;
-                    state.send_async(Request::FindOtherClips);
+                    state.send_aside(Request::FindOtherClips);
                 }
             },
         );
@@ -49,7 +49,7 @@ fn layout_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         Order::ByGame => "Every game gets its own folder.",
         Order::AsInApp => "Folders and names you make in Rewarp are the same on your PC.",
     };
-    row(ui, "Sort clips on your PC", tr_ui(about), |ui| {
+    row(ui, "Sort clips on your PC", tr(about), |ui| {
         let all = [(Order::Together, "One folder"), (Order::ByGame, "By game"), (Order::AsInApp, "My folders")];
         if let Some(chosen) = kit::segmented(ui, "clip_layout", &all, layout).filter(|c| *c != layout) {
             state.pages.new_layout = Some(chosen);
@@ -59,9 +59,9 @@ fn layout_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     let ask = if state.snapshot.library.clips.is_empty() {
         DialogOutcome::Confirmed
     } else {
-        ConfirmDialog::new("clip_layout_ask", tr_ui("Move your clips to match?"), tr_ui("The clips you have are moved into the new order on your PC. Nothing is deleted."))
-            .confirm(tr_ui("Move clips"))
-            .cancel(tr_ui("Cancel"))
+        ConfirmDialog::new("clip_layout_ask", tr("Move your clips to match?"), tr("The clips you have are moved into the new order on your PC. Nothing is deleted."))
+            .confirm(tr("Move clips"))
+            .cancel(tr("Cancel"))
             .show(ui.ctx())
     };
     if ask == DialogOutcome::Confirmed {
@@ -77,8 +77,8 @@ pub(super) fn space(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "", |ui| drive(ui, state));
     card(ui, "Limits", |ui| {
         let days = state.snapshot.config.library.trash_days.clamp(1, 90);
-        let label = |d: u32| if d == 1 { tr_ui("1 day").to_owned() } else { format!("{d} {}", tr_ui("days")) };
-        row(ui, "Empty the Trash after", tr_ui("Deleted clips can be restored until then."), |ui| {
+        let label = |d: u32| if d == 1 { tr("1 day").to_owned() } else { format!("{d} {}", tr("days")) };
+        row(ui, "Empty the Trash after", tr("Deleted clips can be restored until then."), |ui| {
             kit::dropdown(ui, "trash_days", &label(days), DD_W, DD_W, |ui| {
                 let mut picked = false;
                 for d in [1_u32, 3, 5, 7, 14, 30] {
@@ -99,7 +99,7 @@ pub(super) fn space(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 pub(super) fn clips_folder_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     let dir = state.snapshot.config.library.folder.clone();
     row(ui, "Save clips to", &kit::path(&dir), |ui| {
-        if ui.add(Button::secondary(tr_ui("Change folder"))).clicked() {
+        if ui.add(Button::secondary(tr("Change folder"))).clicked() {
             state.pick_clips_folder(now);
         }
     });
@@ -123,7 +123,7 @@ struct Question {
 impl NewLimit {
     /// The clips that would be deleted at once: in the order of the recorder,
     /// until the others in the folder fit.
-    fn deletes<'a>(&self, library: &'a LibraryState, folder: &Path) -> Vec<&'a ClipRecord> {
+    fn deletes<'a>(&self, library: &'a LibraryState, folder: &Path) -> Vec<&'a SavedClip> {
         if !self.delete_oldest || self.gb == 0 {
             return Vec::new();
         }
@@ -132,7 +132,7 @@ impl NewLimit {
         clips.sort_by_key(|clip| (clip.made_at, clip.id));
         let oldest_first = library.trash.iter().rev().chain(clips);
         let mut over = library.used_bytes.saturating_sub(u64::from(self.gb) << 30);
-        let goes = |clip: &&ClipRecord| {
+        let goes = |clip: &&SavedClip| {
             let bytes = if over > 0 && !clip.favorite { counted_bytes(folder, std::iter::once(*clip)) } else { 0 };
             over = over.saturating_sub(bytes);
             bytes > 0
@@ -146,9 +146,9 @@ pub(super) fn limit_rows(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     let set = (library.limit_gb, library.delete_oldest);
     let shown = state.pages.new_limit.as_ref().map_or(set, |new| (new.gb, new.delete_oldest));
     let (mut gb, mut delete_oldest) = shown;
-    storage_limit_row(ui, state.used_storage_gb(), &mut gb);
+    storage_limit_row(ui, state.used_gb(), &mut gb);
     divider(ui);
-    row(ui, "Delete oldest clips automatically", tr_ui("When the limit is reached. Favorites stay."), |ui| {
+    row(ui, "Delete oldest clips automatically", tr("When the limit is reached. Favorites stay."), |ui| {
         ui.add(Toggle::new(&mut delete_oldest));
     });
     if (gb, delete_oldest) != shown {
@@ -164,9 +164,9 @@ fn take_new_limit(ui: &Ui, state: &mut RewarpUiState, now: f64) {
         // The slider is still being dragged.
         None if ui.input(|i| i.pointer.any_down()) => DialogOutcome::Open,
         None => DialogOutcome::Confirmed,
-        Some(asked) => ConfirmDialog::new("storage_limit_ask", tr_ui("Delete your oldest clips now?"), &asked.about)
-            .confirm(tr_ui("Delete clips"))
-            .cancel(tr_ui("Cancel"))
+        Some(asked) => ConfirmDialog::new("storage_limit_ask", tr("Delete your oldest clips now?"), &asked.about)
+            .confirm(tr("Delete clips"))
+            .cancel(tr("Cancel"))
             .destructive()
             .show(ui.ctx()),
     };
@@ -182,12 +182,12 @@ fn take_new_limit(ui: &Ui, state: &mut RewarpUiState, now: f64) {
     let agreed: Vec<i64> = clips.iter().map(|clip| clip.id).collect();
     let told = new.asked.take().map(|asked| asked.clips).unwrap_or_default();
     if agreed.iter().all(|id| told.contains(id)) {
-        state.dispatch_ipc(Request::Limit { gb: new.gb, delete_oldest: new.delete_oldest, agreed }, now);
+        state.ask_recorder(Request::Limit { gb: new.gb, delete_oldest: new.delete_oldest, agreed }, now);
         return;
     }
     // The user knows nothing of some of them.
     let gb = counted_bytes(folder, clips.into_iter()) as f64 / f64::from(1 << 30);
-    let used = state.used_storage_gb();
+    let used = state.used_gb();
     let about = format!("Your clips take {used:.1} GB and the limit is {} GB. The oldest {gb:.1} GB are deleted now. Favorites stay.", new.gb);
     new.asked = Some(Question { about, clips: agreed.into_iter().collect() });
     state.pages.new_limit = Some(new);
@@ -196,12 +196,12 @@ fn take_new_limit(ui: &Ui, state: &mut RewarpUiState, now: f64) {
 
 fn storage_limit_row(ui: &mut Ui, used: f32, limit: &mut u32) {
     let desc = if *limit == 0 {
-        format!("{used:.1} GB {}", tr_ui("used. No limit."))
+        format!("{used:.1} GB {}", tr("used. No limit."))
     } else {
-        format!("{used:.1} GB {} {limit} GB", tr_ui("used of"))
+        format!("{used:.1} GB {} {limit} GB", tr("used of"))
     };
     let mut v = if *limit == 0 { 510.0 } else { (*limit as f32).clamp(10.0, 500.0) };
-    let value = if *limit == 0 { tr_ui("No limit").to_owned() } else { format!("{limit} GB") };
+    let value = if *limit == 0 { tr("No limit").to_owned() } else { format!("{limit} GB") };
     row(ui, "Storage limit", &desc, |ui| {
         kit::value_label(ui, &value, 72.0);
         if kit::slider(ui, "storage_limit", &mut v, 10.0..=510.0, 220.0) {
@@ -227,7 +227,7 @@ impl Startup {
         self.changing = change.is_some();
         let repaint = ctx.clone();
         std::thread::spawn(move || {
-            use rewarp::win_ffi::{is_start_with_windows_enabled, open_windows_settings, set_start_with_windows};
+            use rewarp::win32::{is_start_with_windows_enabled, open_windows_settings, set_start_with_windows};
             let recorder = std::env::current_exe().unwrap_or_default().with_file_name(rewarp::ipc::RECORDER_EXE);
             let result = change.map(|on| set_start_with_windows(on, &recorder));
             let actual = is_start_with_windows_enabled(&recorder);
@@ -268,7 +268,7 @@ pub(super) fn start_with_windows_row(ui: &mut Ui, state: &mut RewarpUiState, now
         startup.ask(ui.ctx(), None);
     }
     let about = startup.notice.unwrap_or("Ready to clip as soon as you sign in.");
-    row(ui, "Start with Windows", tr_ui(about), |ui| {
+    row(ui, "Start with Windows", tr(about), |ui| {
         let mut on = startup.on.unwrap_or_default();
         let ready = startup.on.is_some() && !startup.changing && !rewarp::scripted::alone();
         if ui.add_enabled(ready, Toggle::new(&mut on)).changed() {
@@ -286,7 +286,7 @@ fn startup_settings_open_only_when_enabling_did_not_take_effect() {
 }
 
 pub(super) fn discord_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    row(ui, "Show activity on Discord", tr_ui("Shows the game you're playing."), |ui| {
+    row(ui, "Show activity on Discord", tr("Shows the game you're playing."), |ui| {
         if ui.add(Toggle::new(&mut state.snapshot.config.app.discord)).changed() {
             commit(state, now);
         }
@@ -315,10 +315,10 @@ fn drive(ui: &mut Ui, state: &mut RewarpUiState) {
     };
     ui.add_space(space::MD);
     let (head, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), egui::Sense::hover());
-    let name = format!("{} {}", tr_ui("Drive"), folder.chars().take(2).collect::<String>());
+    let name = format!("{} {}", tr("Drive"), folder.chars().take(2).collect::<String>());
     ui.painter().text(head.left_center(), egui::Align2::LEFT_CENTER, name, kit::label_font(), color::TEXT);
     if found.is_some() {
-        let line = format!("{} {} {}", gb(free), tr_ui("free of"), gb(total));
+        let line = format!("{} {} {}", gb(free), tr("free of"), gb(total));
         ui.painter().text(head.right_center(), egui::Align2::RIGHT_CENTER, line, kit::desc_font(), color::TEXT_MUTED);
     }
     ui.add_space(space::SM);
@@ -335,7 +335,7 @@ fn drive(ui: &mut Ui, state: &mut RewarpUiState) {
         ui.spacing_mut().item_spacing.x = space::XXL;
         for (label, bytes, c) in [("Rewarp", mine, color::accent()), ("Other files", others, color::TEXT_DIM), ("Free", free, color::hover())] {
             let size = if found.is_some() || label == "Rewarp" { gb(bytes) } else { "–".to_owned() };
-            let g = ui.painter().layout_no_wrap(format!("{}  {size}", tr_ui(label)), kit::desc_font(), color::TEXT_MUTED);
+            let g = ui.painter().layout_no_wrap(format!("{}  {size}", tr(label)), kit::desc_font(), color::TEXT_MUTED);
             let (r, _) = ui.allocate_exact_size(Vec2::new(g.size().x + 16.0, 18.0), egui::Sense::hover());
             ui.painter().circle_filled(egui::Pos2::new(r.left() + 4.0, r.center().y), 4.0, c);
             ui.painter().galley(egui::Pos2::new(r.left() + 16.0, r.center().y - g.size().y / 2.0), g, color::TEXT_MUTED);
@@ -355,7 +355,7 @@ pub(super) fn general(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         row(
             ui,
             "Close window while gaming",
-            tr_ui("It comes back when you quit the game."),
+            tr("It comes back when you quit the game."),
             |ui| {
                 if ui.add(Toggle::new(&mut state.snapshot.config.app.close_for_games)).changed() {
                     commit(state, now);
@@ -374,7 +374,7 @@ pub(super) fn notifications(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         let config = &mut state.snapshot.config;
         let mut changed = false;
         let mut switch = |ui: &mut Ui, name, about, on| {
-            row(ui, name, tr_ui(about), |ui| changed |= ui.add(Toggle::new(on)).changed());
+            row(ui, name, tr(about), |ui| changed |= ui.add(Toggle::new(on)).changed());
         };
         switch(ui, "Reminder when capture is disabled", "Appears when you start a game.", &mut config.replay.remind);
         divider(ui);
@@ -391,16 +391,16 @@ pub(super) fn notifications(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 
 pub(super) fn setup(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "Setup", |ui| {
-        row(ui, "Run setup again", tr_ui("Opens the first-time setup again."), |ui| {
-            if ui.add(Button::secondary(tr_ui("Start setup"))).clicked() {
+        row(ui, "Run setup again", tr("Opens the first-time setup again."), |ui| {
+            if ui.add(Button::secondary(tr("Start setup"))).clicked() {
                 state.first_run.again = true;
                 state.first_run.step = 0;
-                state.browsing.page = NavTab::Home;
+                state.browsing.page = MainPage::Home;
             }
         });
         divider(ui);
-        row(ui, "Reset settings", tr_ui("Your clips and folders stay."), |ui| {
-            if ui.add(Button::new(tr_ui("Reset"), ButtonKind::Danger)).clicked() {
+        row(ui, "Reset settings", tr("Your clips and folders stay."), |ui| {
+            if ui.add(Button::new(tr("Reset"), ButtonKind::Danger)).clicked() {
                 state.pages.confirm_reset = true;
             }
         });
@@ -408,9 +408,9 @@ pub(super) fn setup(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     if !state.pages.confirm_reset {
         return;
     }
-    let ask = ConfirmDialog::new("reset_settings", tr_ui("Reset all settings?"), tr_ui("Everything goes back to how it was after installing, hotkeys too."))
-        .confirm(tr_ui("Reset settings"))
-        .cancel(tr_ui("Cancel"))
+    let ask = ConfirmDialog::new("reset_settings", tr("Reset all settings?"), tr("Everything goes back to how it was after installing, hotkeys too."))
+        .confirm(tr("Reset settings"))
+        .cancel(tr("Cancel"))
         .destructive()
         .show(ui.ctx());
     if ask == DialogOutcome::Confirmed {
@@ -419,7 +419,7 @@ pub(super) fn setup(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         let library = &state.snapshot.config.library;
         let (gb, delete_oldest) = (library.limit_gb, library.delete_oldest);
         // Nobody was told that clips go.
-        state.dispatch_ipc(Request::Limit { gb, delete_oldest, agreed: Vec::new() }, now);
+        state.ask_recorder(Request::Limit { gb, delete_oldest, agreed: Vec::new() }, now);
     }
     state.pages.confirm_reset = ask == DialogOutcome::Open;
 }

@@ -13,11 +13,11 @@ pub(super) fn render(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, li
     }
     let made_up = is_auto_title(&f.clip.title, &f.clip.game);
     let (name, tint) = if made_up {
-        (tr_ui("Untitled").to_owned(), color::TEXT_MUTED)
+        (tr("Untitled").to_owned(), color::TEXT_MUTED)
     } else {
-        (friendly_clip_title(&f.clip.title, &f.clip.game), color::TEXT)
+        (shown_title(&f.clip.title, &f.clip.game), color::TEXT)
     };
-    let shown = fit_text_width(ui.painter(), &name, text::title(), line.width());
+    let shown = cut_to_width(ui.painter(), &name, text::title(), line.width());
     let galley = ui.painter().layout_no_wrap(shown, text::title(), tint);
     let words = egui::Align2::LEFT_CENTER.align_size_within_rect(galley.size(), line);
     ui.painter().galley(words.min, galley, tint);
@@ -46,14 +46,14 @@ fn edit(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, line: Rect) {
     } else if enter || (!first && (field.lost_focus() || field.clicked_elsewhere())) {
         state.viewer.title.editing = false;
         if let Some(title) = new_title(f.clip, &state.viewer.title.text) {
-            state.dispatch_ipc(Request::Clip { id: f.clip.id, change: ClipChange::Title(title) }, f.now_secs);
+            state.ask_recorder(Request::Clip { id: f.clip.id, change: ClipChange::Title(title) }, f.now_secs);
         }
     }
 }
 
 /// The typed name, if it is one and not the present one.
-pub(super) fn new_title(clip: &ClipRecord, typed: &str) -> Option<String> {
+pub(super) fn new_title(clip: &SavedClip, typed: &str) -> Option<String> {
     let typed = typed.trim();
-    let same = typed == clip.title || typed == friendly_clip_title(&clip.title, &clip.game);
+    let same = typed == clip.title || typed == shown_title(&clip.title, &clip.game);
     (!typed.is_empty() && !same).then(|| typed.to_owned())
 }

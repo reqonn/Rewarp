@@ -266,8 +266,8 @@ pub(super) fn screen_at(area: RECT) -> HMONITOR {
 
 pub(super) fn screen_to_test() -> RECT {
     let n = std::env::var("REWARP_TEST_SCREEN").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-    let screens = crate::win_ffi::monitors();
-    crate::win_ffi::monitor_rect(HMONITOR(screens[n].handle as *mut _)).unwrap()
+    let screens = crate::win32::monitors();
+    crate::win32::monitor_rect(HMONITOR(screens[n].handle as *mut _)).unwrap()
 }
 
 #[test]
@@ -282,7 +282,7 @@ fn ways() {
             let (_game, window) = start_game(mode, screen_to_test());
             let state = SHQueryUserNotificationState();
             println!("  Windows says full screen: {:?}, in front: {}", state.map(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN), GetForegroundWindow() == window);
-            let monitor = crate::game_detector::monitor_for_hwnd(window.0 as isize);
+            let monitor = crate::game_finder::screen_of_window(window.0 as isize);
             let mut dup = None;
             let mut errors = Vec::new();
             let t0 = Instant::now();
@@ -339,13 +339,13 @@ fn ways() {
             });
             println!("    {} errors {:?}", errors.len(), errors.iter().take(14).collect::<Vec<_>>());
             drop(dup);
-            match WgcCapture::of_window(&device, window.0 as isize, false, 60, false) {
+            match WindowCapture::of_window(&device, window.0 as isize, false, 60, false) {
                 Some(mut c) => watch("window capture", |s| {
                     c.next(false, |t, _| s.look(&device, &context, t));
                 }),
                 None => println!("  window capture refused"),
             }
-            match WgcCapture::of_monitor(&device, monitor, false, 60, false) {
+            match WindowCapture::of_monitor(&device, monitor, false, 60, false) {
                 Some(mut c) => watch("screen capture", |s| {
                     c.next(false, |t, _| s.look(&device, &context, t));
                 }),
@@ -365,7 +365,7 @@ fn every_kind_of_full_screen_is_recorded() {
     unsafe {
         let _ = RoInitialize(RO_INIT_MULTITHREADED);
         let (device, context) = gpu::create_device(None).unwrap();
-        let _timer = crate::win_ffi::TimerPeriodGuard::acquire_1ms();
+        let _timer = crate::win32::FineClock::one_ms();
         let look = |tex: &ID3D11Texture2D| {
             let mut seen = Seen::default();
             seen.look(&device, &context, tex);
@@ -396,14 +396,14 @@ fn every_kind_of_full_screen_is_recorded() {
             println!("{mode:?}, recorded as the desktop: {desktop}, with the mouse pointer: {cursor}");
             let (_game, window) = start_game(mode, screen_to_test());
             let window = window.0 as isize;
-            let monitor = crate::game_detector::monitor_for_hwnd(window);
+            let monitor = crate::game_finder::screen_of_window(window);
             let mut sources = Sources::open(&device, Some(window).filter(|_| !desktop), monitor, cursor, fps);
             let mut pace = crate::pace::Pacer::new(fps);
             let (start, mut way, mut slowest) = (Instant::now(), "", 0);
             let mut round = || {
-                let begun = qpc_now_100ns();
+                let begun = now_100ns();
                 let got = sources.next(true, |tex, _| Some(look(tex)));
-                slowest = slowest.max((qpc_now_100ns() - begun) / 10_000);
+                slowest = slowest.max((now_100ns() - begun) / 10_000);
                 if way != sources.name() {
                     way = sources.name();
                     println!("  at {} ms: {way}", start.elapsed().as_millis());
@@ -447,14 +447,14 @@ fn leaving_full_screen_shows_no_desktop() {
         let (device, context) = gpu::create_device(None).unwrap();
         let (_game, window) = start_game(Mode::Exclusive, screen_to_test());
         let window = window.0 as isize;
-        let monitor = crate::game_detector::monitor_for_hwnd(window);
+        let monitor = crate::game_finder::screen_of_window(window);
         let mut sources = Sources::open(&device, Some(window), monitor, true, 60);
-        let _timer = crate::win_ffi::TimerPeriodGuard::acquire_1ms();
+        let _timer = crate::win32::FineClock::one_ms();
         let mut pace = crate::pace::Pacer::new(60);
         let start = Instant::now();
         let (mut other, mut late) = (0, 0);
         while start.elapsed() < Duration::from_millis(6800) {
-            let (mut seen, begun) = (Seen::default(), qpc_now_100ns());
+            let (mut seen, begun) = (Seen::default(), now_100ns());
             sources.next(true, |t, _| Some(seen.look(&device, &context, t)));
             sources.look_ahead(begun + SECOND / 60 - REST_OF_A_ROUND);
             for c in seen.colours {
@@ -497,30 +497,30 @@ fn look_at_a_recording() {
 #[test]
 #[ignore]
 fn the_video_of_an_exclusive_game_is_not_black() {
-    use crate::ring_buffer::{CompressedRingBuffer, StreamFormat};
+    use crate::replay_buffer::{ReplayBuffer, StreamFormat};
     see_real_pixels();
     let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
-    let hw = detect_hardware("");
+    let hw = look_at_hardware("");
     let cfg = AppConfig {
         video: crate::config::VideoSettings { pointer: true, ..Default::default() },
         ..AppConfig::default()
     };
     let (_game, window) = start_game(Mode::Exclusive, screen_to_test());
-    let _timer = crate::win_ffi::TimerPeriodGuard::acquire_1ms();
+    let _timer = crate::win32::FineClock::one_ms();
     let source = Source { window: Some(window.0 as isize), ..Source::default() };
-    let mut pipe = GpuCapturePipeline::open(&cfg, &hw, source).expect("pipeline");
-    let mut ring = CompressedRingBuffer::new(60, 1 << 30);
-    ring.begin_stream(StreamFormat { width: pipe.width, height: pipe.height, fps: 60, codec: pipe.active_codec });
+    let mut pipe = CardCapture::open(&cfg, &hw, source).expect("pipeline");
+    let mut ring = ReplayBuffer::new(60, 1 << 30);
+    ring.begin_stream(StreamFormat { width: pipe.width, height: pipe.height, fps: 60, codec: pipe.codec_in_use });
     let mut pace = crate::pace::Pacer::new(60);
     for _ in 0..300 {
-        pipe.capture_and_encode_frame().into_iter().for_each(|p| ring.push(p));
+        pipe.next_packets().into_iter().for_each(|p| ring.push(p));
         pace.wait();
     }
     drop(pipe);
     let parts = ring.footage().parts(60);
     let f = parts[0].format;
     let file = std::env::temp_dir().join(format!("rewarp_fullscreen_{}.mp4", std::process::id()));
-    crate::remuxer::save_mp4(&file, &parts[0].packets, f, None).unwrap();
+    crate::clip_file::save_mp4(&file, &parts[0].packets, f, None).unwrap();
     // The switch at the start may be black.
     let (mut black, mut all, mut still, mut last) = (0, 0, 0, None);
     for i in 0..110 {
@@ -546,12 +546,12 @@ fn an_exclusive_game_is_recorded_on_the_card_of_its_screen() {
     let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
     let area = screen_to_test();
     let screen = screen_at(area);
-    let (hw, shows) = detect_hardware("")
+    let (hw, shows) = look_at_hardware("")
         .choices
         .iter()
         .find_map(|name| {
             let (device, _, _) = hardware::open_recording_device(name).unwrap();
-            Some((detect_hardware(name), hardware::other_card_showing(&device, screen)?))
+            Some((look_at_hardware(name), hardware::other_card_showing(&device, screen)?))
         })
         .expect("a second card with an encoder");
     let cfg = AppConfig {
@@ -559,10 +559,10 @@ fn an_exclusive_game_is_recorded_on_the_card_of_its_screen() {
         ..AppConfig::default()
     };
     let (_game, window) = start_game(Mode::Exclusive, area);
-    let _timer = crate::win_ffi::TimerPeriodGuard::acquire_1ms();
+    let _timer = crate::win32::FineClock::one_ms();
     let source = Source { window: Some(window.0 as isize), ..Source::default() };
     let mut pace = crate::pace::Pacer::new(60);
-    let mut pipe = GpuCapturePipeline::open(&cfg, &hw, source).expect("pipeline");
+    let mut pipe = CardCapture::open(&cfg, &hw, source).expect("pipeline");
     // Only a game in front is recorded, so nobody may use the PC meanwhile.
     let still_in_front = || {
         assert!(unsafe { GetForegroundWindow() } == window, "something else took the focus, so this says nothing: run it again");
@@ -570,19 +570,19 @@ fn an_exclusive_game_is_recorded_on_the_card_of_its_screen() {
     let start = Instant::now();
     while pipe.other_card.is_none() && start.elapsed() < Duration::from_secs(3) {
         still_in_front();
-        pipe.capture_and_encode_frame();
+        pipe.next_packets();
         pace.wait();
     }
     println!("{} asked for the other card: {} after {:?}", hw.gpu.name, pipe.other_card.is_some(), start.elapsed());
     assert_eq!(pipe.other_card.as_ref(), Some(&shows));
     drop(pipe);
-    let hw = detect_hardware(&shows);
-    let mut pipe = GpuCapturePipeline::open(&cfg, &hw, source).expect("pipeline");
+    let hw = look_at_hardware(&shows);
+    let mut pipe = CardCapture::open(&cfg, &hw, source).expect("pipeline");
     assert_eq!(pipe.recorded_on, shows);
     let mut packets = 0;
     for _ in 0..150 {
         still_in_front();
-        packets += pipe.capture_and_encode_frame().len();
+        packets += pipe.next_packets().len();
         pace.wait();
     }
     println!("{packets} frames, {}", pipe.sources.name());

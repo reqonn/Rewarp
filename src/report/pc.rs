@@ -8,7 +8,7 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 
-use crate::win_ffi::{from_wide_slice, monitors, Monitor};
+use crate::win32::{text_of_wide, monitors, Monitor};
 
 /// One line for each card, like `NVIDIA GeForce RTX 5060, driver 32.0.15.9186,
 /// 1920x1080 at 239 Hz (100%)`.
@@ -25,7 +25,7 @@ fn describe(card: &IDXGIAdapter1, screens: &[Monitor]) -> Option<String> {
     if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
         return None;
     }
-    let mut parts = vec![from_wide_slice(&desc.Description).trim().to_owned()];
+    let mut parts = vec![text_of_wide(&desc.Description).trim().to_owned()];
     parts.push(driver.map_or_else(|_| "driver unknown".to_owned(), |version| format!("driver {}", version_text(version))));
     // SAFETY: past the last screen this is an error, which ends the list.
     let outputs = (0..).map_while(|i| unsafe { card.EnumOutputs(i) }.ok());

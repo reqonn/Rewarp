@@ -22,8 +22,8 @@ pub use room::StorageWarning;
 pub use trash::Deletable;
 
 // Some of these are here for the submodules, which import all of this file.
-use crate::remuxer::{probe_mp4_metadata, Mp4Metadata};
-use crate::win_ffi::unix_now_secs;
+use crate::clip_file::{read_video_facts, VideoFacts};
+use crate::win32::unix_time;
 use rusqlite::{params, Connection, ErrorCode, Row, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -95,7 +95,7 @@ const CREATE_INDEXES: &str = "
 /// One clip of the list. Also sent between our programs and kept in the drafts
 /// of the editor as JSON, so the names used there are fixed.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ClipRecord {
+pub struct SavedClip {
     pub id: i64,
     #[serde(rename = "file_path")]
     pub file: String,
@@ -125,10 +125,10 @@ pub struct ClipRecord {
     pub smooth: bool,
 }
 
-impl ClipRecord {
+impl SavedClip {
     /// Short name of the resolution. Goes by the short and the long side, so
     /// that upright videos are named like lying ones.
-    pub fn resolution_badge(&self) -> String {
+    pub fn size_badge(&self) -> String {
         let short = self.width.min(self.height);
         let long = self.width.max(self.height);
         match short {
@@ -140,12 +140,12 @@ impl ClipRecord {
         }
     }
 
-    pub fn duration_str(&self) -> String {
-        duration_str(self.secs)
+    pub fn length_text(&self) -> String {
+        length_text(self.secs)
     }
 
     /// How long ago the clip was made, roughly.
-    pub fn relative_time(&self, now_unix: i64) -> String {
+    pub fn time_ago(&self, now_unix: i64) -> String {
         const MINUTE: i64 = 60;
         const HOUR: i64 = 60 * MINUTE;
         const DAY: i64 = 24 * HOUR;
@@ -159,7 +159,7 @@ impl ClipRecord {
 }
 
 /// Length as `minutes:seconds`. Clips are short, so there are no hours.
-pub fn duration_str(secs: f32) -> String {
+pub fn length_text(secs: f32) -> String {
     // The cast turns negative and invalid lengths into 0.
     let secs = secs.round() as u64;
     format!("{}:{:02}", secs / 60, secs % 60)
@@ -167,11 +167,11 @@ pub fn duration_str(secs: f32) -> String {
 
 /// One connection to the list. Can be handed to another thread; sharing it
 /// needs a lock.
-pub struct ClipLibrary {
+pub struct ClipStore {
     conn: Connection,
 }
 
-impl ClipLibrary {
+impl ClipStore {
     /// Opens the list, making or upgrading it as needed. A damaged file is an
     /// error, so that the caller can set it aside and start afresh.
     pub fn open(db_path: &Path) -> Result<Self, String> {
@@ -186,15 +186,15 @@ impl ClipLibrary {
     /// Opens the user's list on a connection of its own, for long work that
     /// must not hold the recorder's lock.
     pub fn open_own() -> Result<Self, String> {
-        Self::open(&crate::config::AppConfig::app_data_dir().join("clips.db"))
+        Self::open(&crate::config::AppConfig::rewarp_folder().join("clips.db"))
     }
 
     // ---- Building blocks, also for the submodules ----
 
     /// The clips chosen by the SQL that follows the table name. An entry that
     /// can't be read is left out, so that one bad one doesn't hide the rest.
-    fn clips(&self, which: &str, args: impl rusqlite::Params) -> Result<Vec<ClipRecord>, String> {
-        let query = || -> rusqlite::Result<Vec<ClipRecord>> {
+    fn clips(&self, which: &str, args: impl rusqlite::Params) -> Result<Vec<SavedClip>, String> {
+        let query = || -> rusqlite::Result<Vec<SavedClip>> {
             let sql = format!("SELECT {} FROM clips {which}", list(&COLUMNS, "{}"));
             let mut statement = self.conn.prepare_cached(&sql)?;
             let mut rows = statement.query(args)?;
@@ -217,12 +217,12 @@ impl ClipLibrary {
     }
 
     /// A clip that has to be there.
-    fn clip(&self, id: i64) -> Result<ClipRecord, String> {
-        self.get_by_id(id)?.ok_or_else(|| NOT_FOUND.to_string())
+    fn clip(&self, id: i64) -> Result<SavedClip, String> {
+        self.clip_by_id(id)?.ok_or_else(|| NOT_FOUND.to_string())
     }
 
     /// Finds a clip by exactly this path, also in the Trash.
-    fn get_by_path(&self, file: &str) -> Result<Option<ClipRecord>, String> {
+    fn clip_by_file(&self, file: &str) -> Result<Option<SavedClip>, String> {
         Ok(self.clips("WHERE file_path = ?1", [file])?.pop())
     }
 
@@ -234,7 +234,7 @@ impl ClipLibrary {
     // ---- Reading ----
 
     /// All clips outside the Trash, newest first.
-    pub fn list_active_clips(&self) -> Result<Vec<ClipRecord>, String> {
+    pub fn listed_clips(&self) -> Result<Vec<SavedClip>, String> {
         self.clips(
             "WHERE deleted_at_unix IS NULL ORDER BY created_at_unix DESC, id DESC",
             [],
@@ -242,7 +242,7 @@ impl ClipLibrary {
     }
 
     /// Finds a clip, also in the Trash.
-    pub fn get_by_id(&self, id: i64) -> Result<Option<ClipRecord>, String> {
+    pub fn clip_by_id(&self, id: i64) -> Result<Option<SavedClip>, String> {
         Ok(self.clips("WHERE id = ?1", [id])?.pop())
     }
 
@@ -250,20 +250,20 @@ impl ClipLibrary {
 
     /// Enters a file in the list. If it is there already, what is known about
     /// the file is replaced and what the user added is kept.
-    pub fn register_clip(
+    pub fn add_clip(
         &self,
         file: &Path,
         clips_root: &Path,
         title: &str,
         game: &str,
-        meta: &Mp4Metadata,
+        meta: &VideoFacts,
         created_at_unix: i64,
-    ) -> Result<ClipRecord, String> {
+    ) -> Result<SavedClip, String> {
         ensure_thumbnail(file, &thumb_path_for(clips_root, file), meta.duration_secs);
         self.enter_clip(file, clips_root, title, game, meta, created_at_unix)
     }
 
-    /// Like [`Self::register_clip`], but only uses a picture that is there
+    /// Like [`Self::add_clip`], but only uses a picture that is there
     /// already. Making one takes too long under the recorder's lock.
     pub fn enter_clip(
         &self,
@@ -271,9 +271,9 @@ impl ClipLibrary {
         clips_root: &Path,
         title: &str,
         game: &str,
-        meta: &Mp4Metadata,
+        meta: &VideoFacts,
         created_at_unix: i64,
-    ) -> Result<ClipRecord, String> {
+    ) -> Result<SavedClip, String> {
         let path = file.to_string_lossy();
         let size_bytes = fs::metadata(file).map_or(0, |found| found.len());
         let picture = thumb_path_for(clips_root, file);
@@ -301,7 +301,7 @@ impl ClipLibrary {
             ],
         )
         .map_err(|e| format!("insert clip: {e}"))?;
-        let entered = self.get_by_path(&path).ok().flatten();
+        let entered = self.clip_by_file(&path).ok().flatten();
         entered.ok_or_else(|| "Failed to retrieve inserted clip".to_string())
     }
 
@@ -321,10 +321,10 @@ impl ClipLibrary {
     }
 
     /// Notes what changed about the file when it was cut or converted.
-    pub fn update_clip_after_edit(
+    pub fn clip_was_edited(
         &self,
         id: i64,
-        meta: &Mp4Metadata,
+        meta: &VideoFacts,
         size_bytes: u64,
     ) -> Result<(), String> {
         self.change(
@@ -437,7 +437,7 @@ fn read_through(conn: &Connection) -> rusqlite::Result<()> {
 // ---- Values --------------------------------------------------------------
 
 /// Reads a row of [`COLUMNS`]. Impossible numbers become 0, "unknown".
-fn read_clip(row: &Row) -> rusqlite::Result<ClipRecord> {
+fn read_clip(row: &Row) -> rusqlite::Result<SavedClip> {
     let number = |column: usize, min: u32, max: u32| -> rusqlite::Result<u32> {
         let value = u32::try_from(row.get::<_, i64>(column)?).unwrap_or(0);
         Ok(if (min..=max).contains(&value) {
@@ -448,7 +448,7 @@ fn read_clip(row: &Row) -> rusqlite::Result<ClipRecord> {
     };
     // Damaged bookmarks are no reason to hide the clip.
     let bookmarks: Option<String> = row.get(14).unwrap_or_default();
-    Ok(ClipRecord {
+    Ok(SavedClip {
         file: row.get(1)?,
         picture: row.get(2)?,
         secs: row.get(5)?,

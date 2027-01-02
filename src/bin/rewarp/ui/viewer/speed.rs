@@ -35,7 +35,7 @@ pub(super) fn button(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, re
     let words = galley(ui, state.player.speed);
     let at = rect.center() - words.size() / 2.0;
     ui.painter().galley(at, words, Color32::WHITE);
-    let resp = resp.on_hover_text(tr_ui("Playback speed"));
+    let resp = resp.on_hover_text(tr("Playback speed"));
 
     let pos = Pos2::new(rect.right() - MENU_W, rect.top() - 8.0 - MENU_H);
     menus::attached(state, f, menus::ViewerMenu::Speed, &resp, pos, MENU_W, menu);

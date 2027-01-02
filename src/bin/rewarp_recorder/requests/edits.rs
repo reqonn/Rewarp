@@ -2,13 +2,13 @@
 //! The core is only locked to look things up and to enter the result.
 
 use rewarp::ipc::TrimEdit;
-use rewarp::remuxer::{edit_mp4_with_segments, kept_bookmarks, probe_mp4_metadata, ClipEditSpec, NewPictures};
+use rewarp::clip_file::{edit_mp4_with_segments, kept_bookmarks, read_video_facts, ClipEdit, NewPictures};
 
 use super::*;
 
-fn source_of(core: &Core, id: i64) -> Result<(Option<ClipRecord>, PathBuf), String> {
+fn source_of(core: &Core, id: i64) -> Result<(Option<SavedClip>, PathBuf), String> {
     let g = lock(core)?;
-    Ok((g.library.get_by_id(id).ok().flatten(), PathBuf::from(&g.config.library.folder)))
+    Ok((g.library.clip_by_id(id).ok().flatten(), PathBuf::from(&g.config.library.folder)))
 }
 
 pub(super) fn trim(core: &Core, edit: &TrimEdit) -> Answer {
@@ -16,9 +16,9 @@ pub(super) fn trim(core: &Core, edit: &TrimEdit) -> Answer {
     let (source, root) = source_of(core, edit.id)?;
     let source = source.ok_or("Source clip not found")?;
     let from = PathBuf::from(&source.file);
-    let now = unix_now_secs();
-    let same_sound = edit.muted_audio_tracks.is_empty() && edit.audio_mute_ranges.is_empty();
-    let kind = if same_sound && edit.cut_ranges.is_empty() && edit.pictures.is_none() {
+    let now = unix_time();
+    let same_sound = edit.silent_tracks.is_empty() && edit.silences.is_empty();
+    let kind = if same_sound && edit.cuts.is_empty() && edit.pictures.is_none() {
         ("trim", "Trim")
     } else {
         ("edited", "Edited")
@@ -26,16 +26,16 @@ pub(super) fn trim(core: &Core, edit: &TrimEdit) -> Answer {
     let to = target(&from, edit.overwrite, kind.0, now);
     rewarp::log::info(
         "trim",
-        &format!("{:.2}-{:.2} s of {} to {}", edit.start_secs, edit.end_secs, from.display(), to.display()),
+        &format!("{:.2}-{:.2} s of {} to {}", edit.starts_at, edit.ends_at, from.display(), to.display()),
     );
 
-    let spec = ClipEditSpec {
-        start_secs: edit.start_secs,
-        end_secs: edit.end_secs,
-        cut_ranges: &edit.cut_ranges,
-        muted_audio_tracks: &edit.muted_audio_tracks,
-        audio_mute_ranges: &edit.audio_mute_ranges,
-        track_volumes: &edit.track_volumes,
+    let spec = ClipEdit {
+        starts_at: edit.starts_at,
+        ends_at: edit.ends_at,
+        cuts: &edit.cuts,
+        silent_tracks: &edit.silent_tracks,
+        silences: &edit.silences,
+        volumes: &edit.volumes,
         pictures: edit.pictures.as_ref().map(|new| NewPictures { file: Path::new(&new.path), made_from: new.made_from }),
         cancel: None,
     };
@@ -63,7 +63,7 @@ pub(super) fn trim(core: &Core, edit: &TrimEdit) -> Answer {
             let _ = std::fs::remove_file(&source.picture);
         }
         g.library
-            .update_clip_after_edit(edit.id, &meta, size)
+            .clip_was_edited(edit.id, &meta, size)
             .map_err(|e| format!("Update clip metadata: {e}"))?;
         let _ = g.library.set_bookmarks(edit.id, &marks);
         if smooth {
@@ -72,9 +72,9 @@ pub(super) fn trim(core: &Core, edit: &TrimEdit) -> Answer {
         // The new file has none of its details yet.
         g.tag_later(edit.id);
         g.room.keep(edit.id);
-        g.clips_dirty = true;
+        g.clips_changed = true;
         let message = format!("Saved edits to {}", source.title);
-        g.push_event(message.clone());
+        g.note_event(message.clone());
         return done(&mut g, message);
     }
 
@@ -90,8 +90,8 @@ pub(super) fn trim(core: &Core, edit: &TrimEdit) -> Answer {
         let _ = g.library.set_smooth(clip.id);
     }
     g.tag_later(clip.id);
-    g.clips_dirty = true;
-    g.push_event(format!("Exported edited clip: {}", clip.title));
+    g.clips_changed = true;
+    g.note_event(format!("Exported edited clip: {}", clip.title));
     // Without its name, which can sound like an error.
     let answer = done(&mut g, "Saved as a new clip".to_owned());
     drop(g);
@@ -121,23 +121,23 @@ fn target(from: &Path, overwrite: bool, suffix: &str, now: i64) -> PathBuf {
 /// The clips in it are `used`.
 pub(super) fn add_edited(core: &Core, path: &Path, source_id: i64, title: &str, used: Vec<i64>, smooth: bool) -> Answer {
     let failed = |e| format!("Could not add the edited clip: {e}");
-    let meta = probe_mp4_metadata(path).map_err(failed)?;
+    let meta = read_video_facts(path).map_err(failed)?;
     let (source, root) = source_of(core, source_id)?;
     let game = source.as_ref().map_or("Desktop", |s| s.game.as_str());
     let title = if title.is_empty() { format!("{game} Clip") } else { title.to_owned() };
     rewarp::library::ensure_thumbnail(path, &rewarp::library::thumb_path_for(&root, path), meta.duration_secs);
 
     let mut g = lock(core)?;
-    let clip = g.enter_own_clip(path, &root, &title, game, &meta, unix_now_secs()).map_err(failed)?;
+    let clip = g.enter_own_clip(path, &root, &title, game, &meta, unix_time()).map_err(failed)?;
     if let Some(folder) = source.as_ref().and_then(|s| s.collection.as_deref()) {
-        let _ = g.library.set_collection(clip.id, Some(folder));
+        let _ = g.library.put_in_folder(clip.id, Some(folder));
     }
     if smooth {
         let _ = g.library.set_smooth(clip.id);
     }
     g.tag_later(clip.id);
-    g.clips_dirty = true;
-    g.push_event(format!("Edited clip saved: {}", clip.title));
+    g.clips_changed = true;
+    g.note_event(format!("Edited clip saved: {}", clip.title));
     let answer = done(&mut g, "Your edit is in the library".to_owned());
     drop(g);
     limit::make_room_soon(core, [vec![clip.id, source_id], used].concat());

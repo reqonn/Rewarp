@@ -114,6 +114,6 @@ Rewarp runs next to games, so the UI must be cheap.
 ## Windows specifics
 
 - File and folder pickers must be owned by the visible window
-  (`win_ffi::pick_*_dialog` handles this). Never open a picker from the daemon;
+  (`win32::pick_*_dialog` handles this). Never open a picker from the daemon;
   it has no window.
 - Test fullscreen and maximised states when touching window code.

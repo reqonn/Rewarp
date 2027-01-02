@@ -31,7 +31,7 @@ pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor, mark: &Mark) {
     }
     if let Some((_, _, texture)) = &e.sample {
         let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-        crate::art::paint_rounded_image(ui.painter(), texture.id(), r, Rounding::same(radius::MD), whole, Color32::WHITE);
+        crate::drawing::paint_rounded(ui.painter(), texture.id(), r, Rounding::same(radius::MD), whole, Color32::WHITE);
     }
 }
 

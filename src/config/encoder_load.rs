@@ -12,7 +12,7 @@ use Resolution::{P1080, P1440, P720};
 const ACCEPTED_PERCENT: u128 = 110;
 
 /// Whether the card keeps up with this many pixels per second.
-pub fn fits_encode_budget(pixels_per_sec: u64, budget_pixels_per_sec: u64) -> bool {
+pub fn encoder_keeps_up(pixels_per_sec: u64, budget_pixels_per_sec: u64) -> bool {
     // Wide enough that no budget can overflow.
     let accepted = u128::from(budget_pixels_per_sec) * ACCEPTED_PERCENT / 100;
     budget_pixels_per_sec == 0 || u128::from(pixels_per_sec) <= accepted
@@ -21,14 +21,14 @@ pub fn fits_encode_budget(pixels_per_sec: u64, budget_pixels_per_sec: u64) -> bo
 impl AppConfig {
     /// Whether the card keeps up with the chosen picture. `source` is the size
     /// that Native comes to; (0, 0) counts as Full HD.
-    pub fn fits_encode_budget(&self, budget_pixels_per_sec: u64, source: (u32, u32)) -> bool {
-        let size = self.video.resolution.resolved_dimensions(source);
-        fits_encode_budget(pixels(size) * u64::from(self.video.fps.as_u32()), budget_pixels_per_sec)
+    pub fn encoder_keeps_up(&self, budget_pixels_per_sec: u64, source: (u32, u32)) -> bool {
+        let size = self.video.resolution.size_for(source);
+        encoder_keeps_up(pixels(size) * u64::from(self.video.fps.as_u32()), budget_pixels_per_sec)
     }
 
     /// Lowers resolution and frame rate until the card keeps up, unless the
     /// user picked them. Returns whether anything changed.
-    pub fn downgrade_to_encode_budget(&mut self, budget_pixels_per_sec: u64) -> bool {
+    pub fn lower_to_encoder_speed(&mut self, budget_pixels_per_sec: u64) -> bool {
         if self.video.own_choice {
             return false;
         }
@@ -36,7 +36,7 @@ impl AppConfig {
         if budget_pixels_per_sec != 0 {
             self.avoid_untested_h264_at_120();
         }
-        if !self.fits_encode_budget(budget_pixels_per_sec, (0, 0)) {
+        if !self.encoder_keeps_up(budget_pixels_per_sec, (0, 0)) {
             let (resolution, fps) = best_fit(self.video.resolution, self.video.fps, budget_pixels_per_sec);
             self.video.set_size(resolution, fps);
         }
@@ -77,7 +77,7 @@ fn best_fit(resolution: Resolution, fps: FrameRate, budget: u64) -> (Resolution,
     candidates(fps)
         .into_iter()
         .filter(|(size, _)| size.assumed_pixels() <= most_pixels)
-        .find(|&(size, rate)| fits_encode_budget(pixel_rate(size, rate), budget))
+        .find(|&(size, rate)| encoder_keeps_up(pixel_rate(size, rate), budget))
         .unwrap_or((P720, slowest))
 }
 
@@ -89,11 +89,11 @@ mod tests {
 
     #[test]
     fn ten_percent_over_is_accepted() {
-        assert!(fits_encode_budget(u64::MAX, 0));
-        assert!(fits_encode_budget(110, 100));
-        assert!(!fits_encode_budget(111, 100));
-        assert!(!fits_encode_budget(497_664_000, 250_000_000));
-        assert!(fits_encode_budget(u64::MAX, u64::MAX));
+        assert!(encoder_keeps_up(u64::MAX, 0));
+        assert!(encoder_keeps_up(110, 100));
+        assert!(!encoder_keeps_up(111, 100));
+        assert!(!encoder_keeps_up(497_664_000, 250_000_000));
+        assert!(encoder_keeps_up(u64::MAX, u64::MAX));
     }
 
     fn lowered(
@@ -108,7 +108,7 @@ mod tests {
             ..Default::default()
         };
         cfg.video.set_size(from.0, from.1);
-        let changed = cfg.downgrade_to_encode_budget(budget);
+        let changed = cfg.lower_to_encoder_speed(budget);
         assert_eq!(cfg.video.codec, codec);
         assert_eq!(cfg.video.bitrates().0, crate::config::recommended_mbps(cfg.video.resolution, cfg.video.fps));
         ((cfg.video.resolution, cfg.video.fps), changed)
@@ -144,7 +144,7 @@ mod tests {
     fn native_counts_with_its_real_size() {
         let mut cfg = AppConfig::default();
         cfg.video.set_size(Native, Fps60);
-        let fits = |cfg: &AppConfig, source| cfg.fits_encode_budget(250_000_000, source);
+        let fits = |cfg: &AppConfig, source| cfg.encoder_keeps_up(250_000_000, source);
         assert!(fits(&cfg, (0, 0)) && fits(&cfg, (2560, 1440)));
         assert!(!fits(&cfg, (3840, 2160)));
         cfg.video.set_size(P1080, Fps60);
@@ -169,7 +169,7 @@ mod tests {
     fn what_the_user_picked_stays() {
         let mut cfg = AppConfig::default();
         (cfg.video.resolution, cfg.video.fps, cfg.video.own_choice) = (K4, Fps120, true);
-        assert!(!cfg.downgrade_to_encode_budget(1_000_000));
+        assert!(!cfg.lower_to_encoder_speed(1_000_000));
         assert_eq!((cfg.video.resolution, cfg.video.fps), (K4, Fps120));
     }
 

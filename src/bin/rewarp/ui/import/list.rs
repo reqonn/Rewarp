@@ -1,7 +1,7 @@
 //! The folders that were found, and a look at the files in one of them.
 
 use crate::state::RewarpUiState;
-use crate::ui::{fit_text_width, tr_ui};
+use crate::ui::{cut_to_width, tr};
 use eframe::egui::{
     pos2, vec2, Align2, Color32, FontId, Id, Layout, Painter, Rect, Response, ScrollArea, Sense,
     Ui, UiBuilder,
@@ -66,7 +66,7 @@ fn row(ui: &mut Ui, n: usize, source: &ExternalClipSource, on: bool, open: bool)
     let amount = painter.text(
         pos2(button.left() - space::MD, rect.center().y),
         Align2::RIGHT_CENTER,
-        amount_text(source.clip_count, source.total_bytes),
+        amount_text(source.clip_count, source.held_bytes),
         text::caption(),
         color::TEXT_MUTED,
     );
@@ -76,7 +76,7 @@ fn row(ui: &mut Ui, n: usize, source: &ExternalClipSource, on: bool, open: bool)
     fitted(painter, left, rect.top() + 19.0, &source.app_name, text::label(), color::TEXT, room);
     fitted(painter, left, rect.top() + 38.0, &folder, text::caption(), color::TEXT_DIM, room);
 
-    let label = if open { tr_ui("Hide") } else { tr_ui("Preview") };
+    let label = if open { tr("Hide") } else { tr("Preview") };
     if small_button(ui, button, label).clicked() {
         Clicked::Preview
     } else if response.clicked() {
@@ -115,7 +115,7 @@ fn preview(ui: &mut Ui, source: &ExternalClipSource) {
         } else {
             format!("{} · {}", clip.target_game, size_text(clip.size_bytes))
         };
-        let details = fit_text_width(painter, &details, text::caption(), (right - left) / 2.0);
+        let details = cut_to_width(painter, &details, text::caption(), (right - left) / 2.0);
         let at = pos2(right, y);
         let ink = color::TEXT_MUTED;
         let drawn = painter.text(at, Align2::RIGHT_CENTER, details, text::caption(), ink);
@@ -123,18 +123,18 @@ fn preview(ui: &mut Ui, source: &ExternalClipSource) {
         fitted(painter, left, y, &clip.file_name, text::caption(), color::TEXT, room);
     }
     if more > 0 {
-        let label = format!("+ {more} {}", tr_ui("more"));
+        let label = format!("+ {more} {}", tr("more"));
         fitted(painter, left, line(shown), &label, text::caption(), color::TEXT_DIM, right - left);
     }
 }
 
 fn fitted(painter: &Painter, x: f32, y: f32, text: &str, font: FontId, ink: Color32, room: f32) {
-    let short = fit_text_width(painter, text, font.clone(), room);
+    let short = cut_to_width(painter, text, font.clone(), room);
     painter.text(pos2(x, y), Align2::LEFT_CENTER, short, font, ink);
 }
 
 pub(super) fn amount_text(clips: usize, bytes: u64) -> String {
-    let word = if clips == 1 { tr_ui("clip") } else { tr_ui("clips") };
+    let word = if clips == 1 { tr("clip") } else { tr("clips") };
     format!("{clips} {word} · {}", size_text(bytes))
 }
 

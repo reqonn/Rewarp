@@ -11,7 +11,7 @@ use super::library::{picture, Chosen, Picked};
 use super::{media_of, parts, Editor};
 use crate::state::RewarpUiState;
 use crate::ui::pages::widgets;
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 /// A video of the panel on its way to the timeline: its place in the edit's
 /// list.
@@ -22,12 +22,12 @@ const WHOLE: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(1.0, 1.0) };
 
 pub(super) fn render(ui: &mut Ui, e: &mut Editor, state: &mut RewarpUiState) {
     parts::heading(ui, "Media");
-    if ui.add(Button::secondary(tr_ui("Import from library")).icon(icons::CLIPS).full_width()).clicked() {
+    if ui.add(Button::secondary(tr("Import from library")).icon(icons::CLIPS).full_width()).clicked() {
         e.open_picker();
     }
     ui.add_space(space::SM);
-    if ui.add(Button::secondary(tr_ui("Import from PC")).icon(icons::FOLDER_OPEN).full_width()).clicked() {
-        e.add_files(ui.ctx(), rewarp::win_ffi::pick_media_files_dialog());
+    if ui.add(Button::secondary(tr("Import from PC")).icon(icons::FOLDER_OPEN).full_width()).clicked() {
+        e.add_files(ui.ctx(), rewarp::win32::ask_for_media());
     }
     ui.add_space(space::MD);
     const COLS: usize = 2;
@@ -53,7 +53,7 @@ fn tile(ui: &mut Ui, e: &mut Editor, state: &mut RewarpUiState, i: usize, m: &Me
     let used = e.h.now().uses(i);
     let resp = ui.interact(at.with_max_y(at.bottom() + 20.0), Id::new(("editor_media", &m.path)), Sense::click_and_drag());
     let known = state.snapshot.library.clips.iter().find(|c| c.file == m.path).map(|c| c.picture.clone());
-    let tex = match known.and_then(|t| state.get_or_load_thumbnail(ui.ctx(), &t)) {
+    let tex = match known.and_then(|t| state.thumbnail(ui.ctx(), &t)) {
         Some(t) => Some(t),
         None => e.strips.picture(ui.ctx(), m, m.secs / 2.0).cloned(),
     };
@@ -67,7 +67,7 @@ fn tile(ui: &mut Ui, e: &mut Editor, state: &mut RewarpUiState, i: usize, m: &Me
             let top = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::new("editor_media_ghost")));
             let r = Rect::from_center_size(pos, Vec2::new(96.0, 54.0));
             if let Some(t) = &tex {
-                crate::art::paint_rounded_image(&top, t.id(), r, Rounding::same(radius::SM), WHOLE, Color32::from_white_alpha(225));
+                crate::drawing::paint_rounded(&top, t.id(), r, Rounding::same(radius::SM), WHOLE, Color32::from_white_alpha(225));
             } else {
                 top.rect_filled(r, Rounding::same(radius::SM), color::raised());
             }
@@ -101,7 +101,7 @@ fn tile(ui: &mut Ui, e: &mut Editor, state: &mut RewarpUiState, i: usize, m: &Me
     let name = widgets::fit(ui, &m.name, text::caption(), at.width());
     let fg = if resp.hovered() { color::TEXT } else { color::TEXT_MUTED };
     p.text(Pos2::new(at.left(), at.bottom() + 11.0), Align2::LEFT_CENTER, name, text::caption(), fg);
-    if !held && resp.on_hover_text(tr_ui("Click to add, or drag it to the timeline")).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+    if !held && resp.on_hover_text(tr("Click to add, or drag it to the timeline")).on_hover_cursor(CursorIcon::PointingHand).clicked() {
         crate::ui::second_click::once(ui.ctx());
         e.add_video(m.clone());
     }

@@ -9,7 +9,7 @@ use rewarp::ui_kit::theme::{color, space, text};
 use rewarp::ui_kit::{modal, paint_tick, Button};
 
 use crate::state::RewarpUiState;
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 enum What {
     Clips(Vec<i64>),
@@ -87,11 +87,11 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now:
     let Some(mut asking) = state.pages.deleting.take() else { return };
     let (n, all) = (asking.favorites, asking.favorites + asking.others);
     let (title, words) = match (n, all) {
-        (1, 1) => (tr_ui("Delete this favorite?"), tr_ui("You starred it. It goes to the Trash.").to_owned()),
-        (n, all) if n == all => (tr_ui("Delete your favorites?"), format!("{n} {}", tr_ui("favorites go to the Trash."))),
-        (n, all) => (tr_ui("Some of these are favorites"), format!("{n} {} {all}. {}", tr_ui("of"), tr_ui("The others go to the Trash."))),
+        (1, 1) => (tr("Delete this favorite?"), tr("You starred it. It goes to the Trash.").to_owned()),
+        (n, all) if n == all => (tr("Delete your favorites?"), format!("{n} {}", tr("favorites go to the Trash."))),
+        (n, all) => (tr("Some of these are favorites"), format!("{n} {} {all}. {}", tr("of"), tr("The others go to the Trash."))),
     };
-    let label = if n == 1 { tr_ui("Also delete the favorite").to_owned() } else { format!("{} ({n})", tr_ui("Also delete the favorites")) };
+    let label = if n == 1 { tr("Also delete the favorite").to_owned() } else { format!("{} ({n})", tr("Also delete the favorites")) };
     let (pressed, dismissed) = modal(ctx, Id::new("delete_favorites"), 420.0, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.label(RichText::new(title).font(text::heading()).color(color::TEXT));
@@ -101,7 +101,7 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now:
         tick(ui, &label, &mut asking.sure);
         ui.add_space(space::LG);
         let can = asking.sure || asking.others > 0;
-        rewarp::ui_kit::button::right_aligned_row(ui, vec![Button::secondary(tr_ui("Cancel")), Button::danger(tr_ui("Delete")).enabled(can)])
+        rewarp::ui_kit::button::right_aligned_row(ui, vec![Button::secondary(tr("Cancel")), Button::danger(tr("Delete")).enabled(can)])
     });
     match pressed {
         Some(1) => go(Some(ctx), state, asking, now),

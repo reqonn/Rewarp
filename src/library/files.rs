@@ -2,12 +2,12 @@
 
 use super::*;
 
-impl ClipLibrary {
+impl ClipStore {
     /// Renames a clip. With `real_files` the file on disk is renamed too, to
     /// "Your-name_2026-12-19_14-05-33.mp4" (the name plus when the clip was
     /// taken, so equal names rarely collide; a number is added if they do).
     /// Without it, only the name shown in Rewarp changes.
-    pub fn rename_clip(&self, id: i64, title: &str, real_files: bool) -> Result<ClipRecord, String> {
+    pub fn give_title(&self, id: i64, title: &str, real_files: bool) -> Result<SavedClip, String> {
         let title = title.trim();
         if title.is_empty() {
             return Err("Title cannot be empty".to_owned());
@@ -25,7 +25,7 @@ impl ClipLibrary {
     /// Files a clip into `collection` (a folder path like "A/B", or None).
     /// Where the disk is sorted as the app is, the file also moves.
     pub fn move_clip(&self, id: i64, collection: Option<&str>, clips_root: &Path, layout: Layout) -> Result<(), String> {
-        self.set_collection(id, collection)?;
+        self.put_in_folder(id, collection)?;
         if layout == Layout::AsInApp { self.file_away(id, clips_root, layout) } else { Ok(()) }
     }
 
@@ -80,7 +80,7 @@ impl ClipLibrary {
     }
 
     /// Moves a clip's file and picture, and records it.
-    fn relocate(&self, clip: &ClipRecord, target: &Path) -> Result<(), String> {
+    fn relocate(&self, clip: &SavedClip, target: &Path) -> Result<(), String> {
         let old = Path::new(&clip.file);
         if old == target {
             return Ok(());
@@ -88,7 +88,7 @@ impl ClipLibrary {
         if !old.exists() {
             return Err("Clip file is missing on disk".to_owned());
         }
-        crate::win_ffi::rename_new(old, target).map_err(|e| format!("move file: {e}"))?;
+        crate::win32::rename_new(old, target).map_err(|e| format!("move file: {e}"))?;
         let mut picture = PathBuf::from(&clip.picture);
         if let Some(root) = picture.parent().and_then(Path::parent) {
             let moved = thumb_path_for(root, target);
@@ -105,7 +105,7 @@ impl ClipLibrary {
     /// unfinished ones. They belong beside the other clips.
     pub(super) fn bring_out_recordings(&self, root: &Path) {
         let hidden = crate::recorder::recording_folder(root);
-        let files = scan_media_files(&hidden);
+        let files = videos_below(&hidden);
         if files.is_empty() {
             return;
         }
@@ -119,7 +119,7 @@ impl ClipLibrary {
                 let target = unique_path(&dir, stem, extension(&file), &file);
                 match clip {
                     Some(clip) => self.relocate(clip, &target),
-                    None => crate::win_ffi::rename_new(&file, &target).map_err(|e| e.to_string()),
+                    None => crate::win32::rename_new(&file, &target).map_err(|e| e.to_string()),
                 }
             });
             match moved {
@@ -129,7 +129,7 @@ impl ClipLibrary {
         }
     }
 
-    pub fn set_collection(&self, id: i64, collection: Option<&str>) -> Result<(), String> {
+    pub fn put_in_folder(&self, id: i64, collection: Option<&str>) -> Result<(), String> {
         let folder = collection.map(str::trim).filter(|s| !s.is_empty());
         self.change("UPDATE clips SET collection = ?1 WHERE id = ?2", params![folder, id])
     }

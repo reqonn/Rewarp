@@ -9,7 +9,7 @@ use rewarp::ui_kit::theme::{color, radius, space};
 use super::kit::{self, block, card};
 use super::{commit, commit_soon};
 use crate::state::RewarpUiState;
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 /// The accent colors to choose from. No red: that one is for recording and
 /// deleting.
@@ -67,7 +67,7 @@ fn tile(ui: &mut Ui, theme: Theme, width: f32, chosen: bool) -> Response {
     let app = Rect::from_min_max(r.min + edge, Pos2::new(r.right() - edge.x, r.bottom() - NAME_H));
     small_app(p, app, theme);
     let y = r.bottom() - NAME_H / 2.0;
-    p.text(Pos2::new(app.left() + space::XS, y), Align2::LEFT_CENTER, tr_ui(theme.label()), kit::label_font(), color::TEXT);
+    p.text(Pos2::new(app.left() + space::XS, y), Align2::LEFT_CENTER, tr(theme.label()), kit::label_font(), color::TEXT);
     if chosen {
         let at = Pos2::new(app.right() - 10.0, y);
         p.circle_filled(at, 9.0, color::accent());
@@ -121,7 +121,7 @@ fn accents(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             commit(state, now);
         }
     }
-    let any = swatch(ui, id(READY.len()), place(READY.len()), SWATCH, None, own).on_hover_text(tr_ui("Any color"));
+    let any = swatch(ui, id(READY.len()), place(READY.len()), SWATCH, None, own).on_hover_text(tr("Any color"));
     let opened = any.clicked() && !own;
     state.settings.mixing |= opened;
     if !own && !opened {

@@ -37,12 +37,12 @@ fn add_mark(row: &mut [f32], y: f32) {
 }
 
 /// The logo on its dark tile, `size` pixels wide, as RGBA.
-pub fn render_icon_rgba(size: u32) -> Vec<u8> {
+pub fn draw_app_icon(size: u32) -> Vec<u8> {
     render([236.0, 239.0], size)
 }
 
 /// The same in grey, for when nothing is recorded.
-pub fn render_grey_icon_rgba(size: u32) -> Vec<u8> {
+pub fn draw_grey_app_icon(size: u32) -> Vec<u8> {
     render([102.0, 110.0], size)
 }
 
@@ -87,7 +87,7 @@ mod tests {
     fn bitmap(size: u32) -> Vec<u8> {
         let header = [40, size, size * 2, 32 << 16 | 1, 0, 0, 0, 0, 0, 0];
         let mut bitmap: Vec<u8> = header.into_iter().flat_map(u32::to_le_bytes).collect();
-        for row in render_icon_rgba(size).chunks(size as usize * 4).rev() {
+        for row in draw_app_icon(size).chunks(size as usize * 4).rev() {
             bitmap.extend(row.chunks(4).flat_map(|p| [p[2], p[1], p[0], p[3]]));
         }
         bitmap.resize(bitmap.len() + (size.div_ceil(32) * 4 * size) as usize, 0);
@@ -96,7 +96,7 @@ mod tests {
 
     fn png(size: u32) -> Vec<u8> {
         let mut png = std::io::Cursor::new(Vec::new());
-        RgbaImage::from_raw(size, size, render_icon_rgba(size)).unwrap().write_to(&mut png, ImageFormat::Png).unwrap();
+        RgbaImage::from_raw(size, size, draw_app_icon(size)).unwrap().write_to(&mut png, ImageFormat::Png).unwrap();
         png.into_inner()
     }
 
@@ -132,14 +132,14 @@ mod tests {
 
     #[test]
     fn small_icon_preserves_the_chevrons_and_counter() {
-        let icon = RgbaImage::from_raw(16, 16, render_icon_rgba(16)).unwrap();
+        let icon = RgbaImage::from_raw(16, 16, draw_app_icon(16)).unwrap();
         assert_eq!(icon[(0, 0)][3], 0);
         assert_eq!(icon[(2, 7)].0, [236, 236, 239, 255]);
         // The narrow diagonal gap includes partial coverage at 16px.
         assert!(icon[(5, 7)][0] < 64);
         assert_eq!(icon[(7, 7)].0, [236, 236, 239, 255]);
         assert_eq!(icon[(10, 6)].0, [12, 12, 13, 255]);
-        let grey = RgbaImage::from_raw(16, 16, render_grey_icon_rgba(16)).unwrap();
+        let grey = RgbaImage::from_raw(16, 16, draw_grey_app_icon(16)).unwrap();
         assert_eq!([grey[(2, 7)].0, grey[(10, 6)].0], [[102, 102, 110, 255], [12, 12, 13, 255]]);
     }
 
@@ -152,7 +152,7 @@ mod tests {
             (256, "target/logo-preview.png"),
             (32, "target/logo-preview-32.png"),
         ] {
-            let rgba = render_icon_rgba(size);
+            let rgba = draw_app_icon(size);
             RgbaImage::from_raw(size, size, rgba)
                 .unwrap()
                 .save(path)

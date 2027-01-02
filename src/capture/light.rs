@@ -60,7 +60,7 @@ impl Look {
             self.known = Some((screen, hdr_on(self.factory.as_ref()?, monitor) == Some(true)));
         }
         let hdr = self.known.is_some_and(|(_, hdr)| hdr);
-        hdr.then(|| crate::win_ffi::ordinary_white(monitor).unwrap_or(USUAL_WHITE))
+        hdr.then(|| crate::win32::ordinary_white(monitor).unwrap_or(USUAL_WHITE))
     }
 }
 
@@ -81,7 +81,7 @@ mod tests {
     #[test]
     #[ignore = "only shows what this PC has"]
     fn what_windows_says_about_each_screen() {
-        for screen in crate::win_ffi::monitors() {
+        for screen in crate::win32::monitors() {
             let start = std::time::Instant::now();
             let mut look = Look::default();
             let (white, first) = (look.at(screen.handle), start.elapsed());

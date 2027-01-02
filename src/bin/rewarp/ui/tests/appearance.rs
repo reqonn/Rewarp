@@ -3,11 +3,11 @@
 use rewarp::config::{Theme, LIME};
 
 use super::*;
-use crate::state::SettingsCategory;
+use crate::state::SettingsTab;
 
 fn appearance() -> (egui::Context, RewarpUiState) {
     let (ctx, mut state) = (context(), RewarpUiState::for_tests());
-    state.open_settings(SettingsCategory::Appearance, 0);
+    state.open_settings(SettingsTab::Appearance, 0);
     for _ in 0..4 {
         frame(&ctx, &mut state, vec![]);
     }

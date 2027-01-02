@@ -3,37 +3,37 @@
 use std::path::Path;
 use std::fs;
 
-use rewarp::audio::{enumerate_input_devices, enumerate_output_devices, full_name, set_sounds};
-use rewarp::capture::{detect_hardware, detect_hardware_quickly};
+use rewarp::audio::{list_microphones, list_speakers, full_name, set_sounds};
+use rewarp::capture::{look_at_hardware, look_at_hardware_quickly};
 use rewarp::config::{AppConfig, VideoCodec};
-use rewarp::library::{rights::when_free, ClipLibrary};
+use rewarp::library::{rights::when_free, ClipStore};
 use rewarp::ui_kit::theme::color;
 use rewarp::{audio::gate, log, report};
 
-use super::{DaemonCore, DESKTOP};
-use crate::hardware::{describe, sanitize_config_for_hardware, use_measurement};
+use super::{RecorderCore, DESKTOP};
+use crate::hardware::{describe, fit_to_hardware, use_measurement};
 
-impl DaemonCore {
+impl RecorderCore {
     /// Loads settings and library and looks at the hardware. The first look
     /// for a game is left to the game watch, which starts with one.
     pub(crate) fn new() -> Self {
-        let data_dir = AppConfig::app_data_dir();
-        let mut config = AppConfig::load_from_dir(&data_dir);
+        let data_dir = AppConfig::rewarp_folder();
+        let mut config = AppConfig::read_from(&data_dir);
         gate::set_mic_on(config.sound.mic.on);
         set_sounds(&config);
         color::follow(&config.app);
 
         // Without AV1 there is nothing to wait for; `watch_hardware` looks closely later.
-        let look = if config.video.codec == VideoCodec::Av1 { detect_hardware } else { detect_hardware_quickly };
+        let look = if config.video.codec == VideoCodec::Av1 { look_at_hardware } else { look_at_hardware_quickly };
         let mut hardware = look(&config.video.gpu);
         use_measurement(&mut config, &mut hardware);
-        sanitize_config_for_hardware(&mut config, &hardware);
+        fit_to_hardware(&mut config, &hardware);
         log::info("hardware", &describe(&hardware, &config));
         log::info("settings", &report::settings(&config));
 
         let opened = open_library(&data_dir);
 
-        let (outputs, inputs) = (enumerate_output_devices(), enumerate_input_devices());
+        let (outputs, inputs) = (list_speakers(), list_microphones());
         complete_name(&mut config.sound.output, &outputs);
         complete_name(&mut config.sound.mic.device, &inputs);
 
@@ -41,24 +41,24 @@ impl DaemonCore {
         config.replay.begin();
 
         let mut core = Self::assemble(data_dir, config, hardware, opened.library);
-        core.manual_source = on_desktop.then(|| DESKTOP.to_owned());
+        core.chosen_source = on_desktop.then(|| DESKTOP.to_owned());
         // In memory it is only out of reach: a backup would undo newer changes.
         core.library_was_lost = opened.lost && !opened.in_memory;
         core.library_in_memory = opened.in_memory;
         core.set_sounds(outputs, inputs, Vec::new());
-        for notice in AppConfig::take_last_load_warning().into_iter().chain(opened.notice) {
-            core.push_event(notice);
+        for notice in AppConfig::take_load_warning().into_iter().chain(opened.notice) {
+            core.note_event(notice);
         }
         core
     }
 
     /// Only what a screenshot needs. Leaves the clip list and devices alone.
     pub(crate) fn for_screenshots() -> Result<Self, String> {
-        let data_dir = AppConfig::app_data_dir();
-        let config = AppConfig::load_from_dir(&data_dir);
+        let data_dir = AppConfig::rewarp_folder();
+        let config = AppConfig::read_from(&data_dir);
         set_sounds(&config);
         color::follow(&config.app);
-        let library = ClipLibrary::open(Path::new(":memory:"))?;
+        let library = ClipStore::open(Path::new(":memory:"))?;
         let mut core = Self::assemble(data_dir, config, Default::default(), library);
         core.library_in_memory = true;
         Ok(core)
@@ -78,12 +78,12 @@ impl DaemonCore {
         };
         // Tests make no noise.
         set_sounds(&config);
-        let hardware = rewarp::capture::HardwareInfo {
+        let hardware = rewarp::capture::PcHardware {
             gpu: rewarp::capture::Gpu { name: "Test card".into(), vendor: 0x10DE, ..Default::default() },
             codecs: rewarp::capture::Codecs { h264: true, hevc: true, ..Default::default() },
-            ..rewarp::capture::HardwareInfo::default()
+            ..rewarp::capture::PcHardware::default()
         };
-        let library = ClipLibrary::open(Path::new(":memory:")).unwrap();
+        let library = ClipStore::open(Path::new(":memory:")).unwrap();
         let mut core = Self::assemble(dir.join("data"), config, hardware, library);
         core.library_in_memory = true;
         core
@@ -98,7 +98,7 @@ fn complete_name(saved: &mut String, devices: &[String]) {
 }
 
 struct Opened {
-    library: ClipLibrary,
+    library: ClipStore,
     /// The old list is gone, so the clips folder must be read again.
     lost: bool,
     in_memory: bool,
@@ -141,7 +141,7 @@ fn open_library(data_dir: &Path) -> Opened {
     let path = data_dir.join("clips.db");
     let opened = fs::create_dir_all(data_dir)
         .map_err(|e| e.to_string())
-        .and_then(|()| ClipLibrary::open(&path));
+        .and_then(|()| ClipStore::open(&path));
     let first_error = match opened {
         Ok(library) => return Opened { library, lost: false, in_memory: false, notice: None },
         Err(e) => e,
@@ -151,7 +151,7 @@ fn open_library(data_dir: &Path) -> Opened {
     let backup = data_dir.join("clips.db.corrupt");
     // Renaming replaces an older backup.
     let retried = rename_database(&path, &backup).map_err(|_| first_error).and_then(|()| {
-        ClipLibrary::open(&path).inspect_err(|e| {
+        ClipStore::open(&path).inspect_err(|e| {
             // Not the old one's fault then, for example a full drive.
             log::error("library", &format!("a new clips.db cannot be opened either, so the old one stays: {e}"));
             if let Err(e) = rename_database(&backup, &path) {
@@ -170,7 +170,7 @@ fn open_library(data_dir: &Path) -> Opened {
             )),
         },
         Err(e) => Opened {
-            library: ClipLibrary::open(Path::new(":memory:"))
+            library: ClipStore::open(Path::new(":memory:"))
                 .expect("a clip list in memory needs no disk"),
             lost: true,
             in_memory: true,
@@ -210,7 +210,7 @@ mod tests {
     fn a_library_that_cannot_be_opened_now_is_kept() {
         let dir = TestDir::new();
         let file = |name: &str| dir.path().join(name);
-        drop(ClipLibrary::open(&file("clips.db")).unwrap());
+        drop(ClipStore::open(&file("clips.db")).unwrap());
         let healthy = fs::read(file("clips.db")).unwrap();
         // Like a drive without room for the files beside it.
         fs::create_dir(file("clips.db-shm")).unwrap();

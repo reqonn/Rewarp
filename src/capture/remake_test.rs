@@ -6,9 +6,9 @@ use std::time::Instant;
 
 use super::hardware::{open_recording_device, recording_cards};
 use crate::mf::MediaFoundation;
-use crate::remuxer::{edit_mp4_with_segments, probe_mp4_frame_times, ClipEditSpec};
+use crate::clip_file::{edit_mp4_with_segments, probe_mp4_frame_times, ClipEdit};
 use crate::test_dir::TestDir;
-use crate::transcoder::source::{probe, Info, Pixels, Source};
+use crate::recode::source::{probe, Info, Pixels, Source};
 use crate::video_out::Gpu;
 
 /// Only every so many rows are compared, which is enough and saves time.
@@ -32,14 +32,14 @@ impl<'a> Pictures<'a> {
             Pixels::Texture(from, slice, see) => (self.gpu.unwrap().read_decoded(&from, slice, &see), see.width, see.height),
         };
         let rows = data.chunks(width as usize).take(height as usize).step_by(ROWS);
-        Some((frame.pts_100ns, rows.flatten().copied().collect()))
+        Some((frame.at_100ns, rows.flatten().copied().collect()))
     }
 }
 
 /// When the first picture is shown, in seconds: later than at 0 if some build on later ones.
 fn delay(path: &Path, info: &Info) -> f64 {
     let first = Pictures::open(path, info, None, 0.0).clip.next().unwrap().unwrap();
-    first.pts_100ns as f64 / 1e7
+    first.at_100ns as f64 / 1e7
 }
 
 /// How much two pictures are alike, in dB; 99 if they are the same.
@@ -108,15 +108,15 @@ fn trims_show_what_was_there() {
         println!("{}", clip.file_name().unwrap().to_string_lossy());
         let plans: [(f32, f32, &[(f32, f32)]); 3] =
             [(0.37, 1.9, &[]), (1.73, 4.4, &[(2.21, 3.43)]), (2.05, 2.6, &[])];
-        for (start_secs, end_secs, cut_ranges) in plans {
-            let spec = ClipEditSpec { start_secs, end_secs, cut_ranges, ..Default::default() };
+        for (starts_at, ends_at, cuts) in plans {
+            let spec = ClipEdit { starts_at, ends_at, cuts, ..Default::default() };
             let _ = std::fs::remove_file(&target);
             let began = Instant::now();
             let (_, kept) = edit_mp4_with_segments(clip, &target, &spec).unwrap();
             let took = began.elapsed().as_millis();
             // One picture, and up to two more by which those that build on later ones are delayed.
-            assert!((-0.002..0.052).contains(&(start_secs - kept[0].0)), "it begins at {} s", kept[0].0);
-            print!("  {start_secs}-{end_secs}: {took} ms");
+            assert!((-0.002..0.052).contains(&(starts_at - kept[0].0)), "it begins at {} s", kept[0].0);
+            print!("  {starts_at}-{ends_at}: {took} ms");
             for (name, gpu) in &decoders {
                 let (new, copied) = compare(clip, &target, &kept, *gpu);
                 print!(" | {name}: new {new:.1} dB, copied {copied:.1} dB");

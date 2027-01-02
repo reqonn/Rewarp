@@ -898,6 +898,6 @@ fn the_x_of_the_app_still_says_that_replay_goes_on() {
     run.state.photo = None;
     run.state.link.up = true;
     run.state.snapshot.capture.wanted = true;
-    after_the_x(&mut run, crate::ui::render_app);
+    after_the_x(&mut run, crate::ui::draw_window);
     assert!(run.state.frame.close_notice);
 }

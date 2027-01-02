@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use rewarp::ipc::TrimEdit;
 use rewarp::updater::ReleaseInfo;
 
-use super::{Made, RewarpUiState, Unfinished, UpdateStatus};
+use super::{Made, RewarpUiState, Unfinished, UpdateStep};
 
 const LOOK_FOR_UPDATES_EVERY: Duration = Duration::from_secs(4 * 60 * 60);
 
@@ -53,12 +53,12 @@ fn photo_window_is_open() -> bool {
 }
 
 impl RewarpUiState {
-    pub fn trigger_update_check(&mut self, manual: bool) {
+    pub fn look_for_update(&mut self, manual: bool) {
         if rewarp::store::is_store_app() || self.only_photo {
             return;
         }
         // A look at the server must not hide a download that is running.
-        if matches!(self.settings.update, UpdateStatus::Downloading(_)) {
+        if matches!(self.settings.update, UpdateStep::Downloading(_)) {
             return;
         }
         if self.updates.check.is_some() {
@@ -76,10 +76,10 @@ impl RewarpUiState {
         self.updates.last_check = Instant::now();
         self.updates.manual = manual;
         self.updates.check = Some(rx);
-        self.settings.update = UpdateStatus::Checking;
+        self.settings.update = UpdateStep::Checking;
     }
 
-    pub fn start_update_install(&mut self, info: ReleaseInfo) {
+    pub fn get_update(&mut self, info: ReleaseInfo) {
         if self.updates.install.is_some() || self.updates.ready.is_some() {
             return;
         }
@@ -91,12 +91,12 @@ impl RewarpUiState {
             waker.wake();
         });
         self.updates.install = Some((info.clone(), rx));
-        self.settings.update = UpdateStatus::Downloading(info);
+        self.settings.update = UpdateStep::Downloading(info);
     }
 
     pub(super) fn poll_updates(&mut self) {
         if self.update_check_due() {
-            self.trigger_update_check(false);
+            self.look_for_update(false);
         }
         self.take_update_check();
         self.take_download();
@@ -108,7 +108,7 @@ impl RewarpUiState {
     }
 
     pub(super) fn update_check_due(&self) -> bool {
-        use UpdateStatus::*;
+        use UpdateStep::*;
         !rewarp::store::is_store_app()
             && !self.only_photo
             && matches!(self.settings.update, Idle | UpToDate | CheckFailed(_))
@@ -121,14 +121,14 @@ impl RewarpUiState {
         };
         self.updates.check = None;
         // An install may have been started in the meantime; it goes first.
-        if self.settings.update != UpdateStatus::Checking {
+        if self.settings.update != UpdateStep::Checking {
             return;
         }
         self.settings.update = match result {
-            Ok(Some(info)) => UpdateStatus::Available(info),
-            _ if !self.updates.manual => UpdateStatus::Idle,
-            Ok(None) => UpdateStatus::UpToDate,
-            Err(error) => UpdateStatus::CheckFailed(error),
+            Ok(Some(info)) => UpdateStep::Available(info),
+            _ if !self.updates.manual => UpdateStep::Idle,
+            Ok(None) => UpdateStep::UpToDate,
+            Err(error) => UpdateStep::CheckFailed(error),
         };
     }
 
@@ -151,8 +151,8 @@ impl RewarpUiState {
     }
 
     fn update_failed(&mut self, info: ReleaseInfo, error: String) {
-        if matches!(&self.settings.update, UpdateStatus::Downloading(current) if *current == info) {
-            self.settings.update = UpdateStatus::Error(info, error);
+        if matches!(&self.settings.update, UpdateStep::Downloading(current) if *current == info) {
+            self.settings.update = UpdateStep::Error(info, error);
         }
     }
 
@@ -232,13 +232,13 @@ impl RewarpUiState {
 
     /// The trim of the open clip becomes a file, so it is not lost any more.
     pub fn hand_out_trim(&mut self) -> Option<TrimEdit> {
-        let (start_secs, end_secs) = self.viewer.trim.range();
-        self.viewer.trim.taken = Some((start_secs, end_secs));
+        let (starts_at, ends_at) = self.viewer.trim.range();
+        self.viewer.trim.taken = Some((starts_at, ends_at));
         Some(TrimEdit {
             id: self.viewer.clip?,
-            start_secs,
-            end_secs,
-            muted_audio_tracks: self.viewer.muted_tracks.clone(),
+            starts_at,
+            ends_at,
+            silent_tracks: self.viewer.muted_tracks.clone(),
             smoothness: self.viewer.smoothness,
             ..Default::default()
         })
@@ -250,7 +250,7 @@ impl RewarpUiState {
         let Some(trim) = trim else { return };
         if self.viewer.clip != Some(trim.id) {
             self.open_again(trim);
-        } else if self.viewer.trim.taken == Some((trim.start_secs, trim.end_secs)) {
+        } else if self.viewer.trim.taken == Some((trim.starts_at, trim.ends_at)) {
             self.viewer.trim.taken = None;
         } else if self.viewer.trim.taken.is_none() && !crate::ui::has_unsaved_trim(self) {
             // It was closed and opened by hand.

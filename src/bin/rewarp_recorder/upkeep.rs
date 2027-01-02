@@ -38,8 +38,8 @@ impl Every {
     }
 }
 
-pub(super) fn run_upkeep(core: &Arc<Mutex<DaemonCore>>, stop: &AtomicBool) {
-    rewarp::win_ffi::lower_thread_priority();
+pub(super) fn run_upkeep(core: &Arc<Mutex<RecorderCore>>, stop: &AtomicBool) {
+    rewarp::win32::lower_thread_priority();
     {
         // Only the backup knows which clips are favorites.
         let _coming = ComingIn::begin(core);
@@ -55,7 +55,7 @@ pub(super) fn run_upkeep(core: &Arc<Mutex<DaemonCore>>, stop: &AtomicBool) {
     let mut health = rewarp::health::Health::default();
     let mut tell_taken = TellTaken::default();
     while !stop.load(Ordering::Acquire) {
-        if let (Ok(lib), Ok(cfg)) = (ClipLibrary::open_own(), core.lock().map(|g| g.config.clone())) {
+        if let (Ok(lib), Ok(cfg)) = (ClipStore::open_own(), core.lock().map(|g| g.config.clone())) {
             let root = PathBuf::from(&cfg.library.folder);
             let layout = cfg.library.layout();
             if missing.is_due() {
@@ -84,8 +84,8 @@ pub(super) fn run_upkeep(core: &Arc<Mutex<DaemonCore>>, stop: &AtomicBool) {
             empty_trash(core, &lib, &cfg);
         }
         health.look(|| {
-            let kept = core.lock().ok().map(|g| g.packet_sink.clone());
-            let kept = kept.and_then(|sink| sink.lock().ok().map(|s| s.ring_buffer.memory_bytes() >> 20)).unwrap_or(0);
+            let kept = core.lock().ok().map(|g| g.intake.clone());
+            let kept = kept.and_then(|sink| sink.lock().ok().map(|s| s.replay_buffer.memory_bytes() >> 20)).unwrap_or(0);
             format!("; {kept} MB of it are the replay")
         });
         tell_taken.look();
@@ -96,8 +96,8 @@ pub(super) fn run_upkeep(core: &Arc<Mutex<DaemonCore>>, stop: &AtomicBool) {
 }
 
 /// The clips in the clips folder. The newest is taken first, from the end.
-fn clips_to_check(lib: &ClipLibrary, root: &Path) -> Vec<i64> {
-    let clips = lib.list_active_clips().unwrap_or_default();
+fn clips_to_check(lib: &ClipStore, root: &Path) -> Vec<i64> {
+    let clips = lib.listed_clips().unwrap_or_default();
     clips.iter().rev().filter(|c| is_inside(root, Path::new(&c.file))).map(|c| c.id).collect()
 }
 
@@ -105,7 +105,7 @@ fn clips_to_check(lib: &ClipLibrary, root: &Path) -> Vec<i64> {
 /// is true.
 fn warn_of_no_room(
     core: &Core,
-    lib: &ClipLibrary,
+    lib: &ClipStore,
     cfg: &AppConfig,
     warned: &mut std::collections::HashSet<StorageWarning>,
 ) {
@@ -123,8 +123,8 @@ fn warn_of_no_room(
 }
 
 fn remove_missing(
-    core: &Arc<Mutex<DaemonCore>>,
-    lib: &ClipLibrary,
+    core: &Arc<Mutex<RecorderCore>>,
+    lib: &ClipStore,
     (root, layout): (&Path, Layout),
     seen_missing: &mut std::collections::HashSet<i64>,
 ) {
@@ -133,9 +133,9 @@ fn remove_missing(
         return;
     }
     if let Ok(mut g) = core.lock() {
-        g.clips_dirty = true;
+        g.clips_changed = true;
         if found.gone > 0 {
-            g.push_event(format!("Library updated: {} missing clip(s) removed", found.gone));
+            g.note_event(format!("Library updated: {} missing clip(s) removed", found.gone));
         }
     }
 }
@@ -145,20 +145,20 @@ fn remove_missing(
 /// to `check`. Returns how many of them were from a version whose clips play
 /// their sound twice on phones.
 fn update_files(
-    core: &Arc<Mutex<DaemonCore>>,
-    lib: &ClipLibrary,
+    core: &Arc<Mutex<RecorderCore>>,
+    lib: &ClipStore,
     (root, layout): (&Path, Layout),
     check: &[i64],
 ) -> usize {
     let changed = core.lock().map(|mut g| std::mem::take(&mut g.pending_tags)).unwrap_or_default();
     let ids: BTreeSet<i64> = changed.iter().chain(check).copied().collect();
     let (mut busy, mut mended) = (Vec::new(), 0);
-    for clip in ids.into_iter().filter_map(|id| lib.get_by_id(id).ok().flatten()) {
+    for clip in ids.into_iter().filter_map(|id| lib.clip_by_id(id).ok().flatten()) {
         let file = Path::new(&clip.file);
         if !file.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4")) || !file.exists() {
             continue;
         }
-        let grouped = rewarp::remuxer::group_sounds(file);
+        let grouped = rewarp::clip_file::group_sounds(file);
         mended += usize::from(grouped.as_ref().is_ok_and(|done| *done));
         let (written, now) = (clip_tag::read(file), ClipTag::from(&clip));
         // A video from elsewhere is left alone while there is nothing to remember.
@@ -180,13 +180,13 @@ fn update_files(
 
 /// The list of clips was damaged and made anew from the files: names, folders
 /// and favorites come back from the newest backup, before a new one is made.
-fn restore_lost_library(core: &Arc<Mutex<DaemonCore>>) {
+fn restore_lost_library(core: &Arc<Mutex<RecorderCore>>) {
     let Some(root) = core.lock().ok().and_then(|mut g| {
         std::mem::take(&mut g.library_was_lost).then(|| PathBuf::from(&g.config.library.folder))
     }) else {
         return;
     };
-    let restored = ClipLibrary::open_own().and_then(|lib| {
+    let restored = ClipStore::open_own().and_then(|lib| {
         let newest = backup::list_backups(&root).into_iter().next().ok_or("there is no backup")?;
         backup::apply_backup(&lib, &backup::read_backup(&newest.path)?, &root)
     });
@@ -194,8 +194,8 @@ fn restore_lost_library(core: &Arc<Mutex<DaemonCore>>) {
         Ok((n, _)) => {
             rewarp::log::info("backup", &format!("the library was damaged; {n} clips restored from the newest backup"));
             if let Ok(mut g) = core.lock() {
-                g.clips_dirty = true;
-                g.push_event("Your library was damaged and has been restored".to_owned());
+                g.clips_changed = true;
+                g.note_event("Your library was damaged and has been restored".to_owned());
             }
         }
         Err(e) => rewarp::log::warn("backup", &format!("the damaged library could not be restored: {e}")),
@@ -215,7 +215,7 @@ struct Backups {
 impl Backups {
     const AT_MOST: Duration = Duration::from_secs(120);
 
-    fn follow(&mut self, core: &Arc<Mutex<DaemonCore>>, lib: &ClipLibrary, cfg: &AppConfig) {
+    fn follow(&mut self, core: &Arc<Mutex<RecorderCore>>, lib: &ClipStore, cfg: &AppConfig) {
         let root = Path::new(&cfg.library.folder);
         let newest = || backup::list_backups(root).into_iter().find(|b| b.kind == Kind::Automatic);
         if self.saved.as_ref().is_none_or(|s| s.clips_folder != cfg.library.folder) {
@@ -224,7 +224,7 @@ impl Backups {
         let last = newest().map_or(0, |b| b.created_unix);
         let mut written = None;
         if cfg.library.backups && root.is_dir() {
-            if let Some(changed) = backup::contents(lib, cfg, unix_now_secs()).ok().and_then(|now| self.is_due(now)) {
+            if let Some(changed) = backup::contents(lib, cfg, unix_time()).ok().and_then(|now| self.is_due(now)) {
                 match backup::write(&changed, Kind::Automatic) {
                     Ok(_) => {
                         written = Some(changed.created_unix);
@@ -259,11 +259,11 @@ impl Backups {
     }
 }
 
-fn empty_trash(core: &Arc<Mutex<DaemonCore>>, lib: &ClipLibrary, cfg: &AppConfig) {
-    let now = unix_now_secs();
+fn empty_trash(core: &Arc<Mutex<RecorderCore>>, lib: &ClipStore, cfg: &AppConfig) {
+    let now = unix_time();
     let screenshots = Path::new(&cfg.library.folder).join("Screenshots");
     rewarp::screenshot::trash::throw_away(&screenshots, Duration::from_secs(cfg.trash_retention_secs().unsigned_abs()));
-    let gone = lib.purge_expired_deletes(Path::new(&cfg.library.folder), now, cfg.trash_retention_secs()).unwrap_or_else(|e| {
+    let gone = lib.empty_old_trash(Path::new(&cfg.library.folder), now, cfg.trash_retention_secs()).unwrap_or_else(|e| {
         rewarp::log::warn_once("library", &format!("the Trash cannot be emptied: {e}"));
         0
     });
@@ -271,8 +271,8 @@ fn empty_trash(core: &Arc<Mutex<DaemonCore>>, lib: &ClipLibrary, cfg: &AppConfig
         rewarp::log::info("library", &format!("{gone} clips deleted for good: their time in the Trash was up"));
     }
     if let Ok(mut g) = core.lock() {
-        g.clips_dirty |= gone > 0;
-        g.pending_undo = g.pending_undo.filter(|(_, deleted)| now - deleted < UNDO_SECS);
+        g.clips_changed |= gone > 0;
+        g.undo_for = g.undo_for.filter(|(_, deleted)| now - deleted < UNDO_SECS);
     }
 }
 
@@ -280,7 +280,7 @@ fn empty_trash(core: &Arc<Mutex<DaemonCore>>, lib: &ClipLibrary, cfg: &AppConfig
 mod tests {
     use super::*;
     use crate::testing::TestCore;
-    use rewarp::remuxer::Mp4Metadata;
+    use rewarp::clip_file::VideoFacts;
     use std::os::windows::fs::OpenOptionsExt;
 
     /// The boxes of a clip from before version 2.6: its mix is in no group.
@@ -303,9 +303,9 @@ mod tests {
         let file = root.join("ace.mp4");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(&file, older_clip()).unwrap();
-        let lib = ClipLibrary::open(&root.join("clips.db")).unwrap();
-        let about = Mp4Metadata { duration_secs: 1.0, width: 1920, height: 1080, fps: 60, codec: "HEVC".into(), track_count: 3 };
-        let id = lib.register_clip(&file, &root, "ace", "Quake", &about, 1).unwrap().id;
+        let lib = ClipStore::open(&root.join("clips.db")).unwrap();
+        let about = VideoFacts { duration_secs: 1.0, width: 1920, height: 1080, fps: 60, codec: "HEVC".into(), track_count: 3 };
+        let id = lib.add_clip(&file, &root, "ace", "Quake", &about, 1).unwrap().id;
         lib.write_tag(id).unwrap();
 
         const OTHERS_MAY_READ: u32 = 1;
@@ -327,9 +327,9 @@ mod tests {
         std::fs::create_dir_all(root.join("Hades")).unwrap();
         let video = [&12_u32.to_be_bytes()[..], b"ftypisom"].concat();
         std::fs::write(&file, &video).unwrap();
-        let lib = ClipLibrary::open(&root.join("clips.db")).unwrap();
-        let about = Mp4Metadata { duration_secs: 1.0, width: 1920, height: 1080, fps: 60, codec: "HEVC".into(), track_count: 1 };
-        let id = lib.register_clip(&file, &root, "holiday", "Hades", &about, 1).unwrap().id;
+        let lib = ClipStore::open(&root.join("clips.db")).unwrap();
+        let about = VideoFacts { duration_secs: 1.0, width: 1920, height: 1080, fps: 60, codec: "HEVC".into(), track_count: 1 };
+        let id = lib.add_clip(&file, &root, "holiday", "Hades", &about, 1).unwrap().id;
         let update = |check: &[i64]| update_files(&core.arc(), &lib, (&root, Layout::ByGame), check);
         update(&[id]);
         assert_eq!(std::fs::read(&file).unwrap(), video);
@@ -359,9 +359,9 @@ mod tests {
         let core = TestCore::new();
         let root = core.clips_folder();
         std::fs::create_dir_all(&root).unwrap();
-        let lib = ClipLibrary::open(&root.join("clips.db")).unwrap();
-        let about = Mp4Metadata { duration_secs: 1.0, width: 1920, height: 1080, fps: 60, codec: "HEVC".into(), track_count: 1 };
-        let add = |folder: &Path, at: i64| lib.register_clip(&folder.join("a.mp4"), folder, "a", "Hades", &about, at).unwrap().id;
+        let lib = ClipStore::open(&root.join("clips.db")).unwrap();
+        let about = VideoFacts { duration_secs: 1.0, width: 1920, height: 1080, fps: 60, codec: "HEVC".into(), track_count: 1 };
+        let add = |folder: &Path, at: i64| lib.add_clip(&folder.join("a.mp4"), folder, "a", "Hades", &about, at).unwrap().id;
         let before = root.with_file_name("before");
         let ids = [add(&root.join("Hades"), 1), add(&before, 2), add(&root, 3)];
         assert_eq!(clips_to_check(&lib, &root), [ids[0], ids[2]], "the newest is last");
@@ -371,7 +371,7 @@ mod tests {
     fn a_change_is_backed_up_once_it_has_settled() {
         let with = |title: &str| LibraryBackup {
             version: 1,
-            created_unix: unix_now_secs(),
+            created_unix: unix_time(),
             clips_folder: String::new(),
             folders: Vec::new(),
             trashed_folders: Vec::new(),

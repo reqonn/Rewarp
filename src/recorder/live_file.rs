@@ -9,9 +9,9 @@ use super::writer::put_record;
 use super::{ReadyClip, SpoolMeta, HEADER_LEN, KIND_ENCODED, KIND_END, KIND_PICTURE, LOG, SECOND, SHORTEST};
 use crate::config::AppNames;
 use crate::log;
-use crate::remuxer::live::{begin_file, has_lengths, Batch, LiveClip};
-use crate::remuxer::to_lengths;
-use crate::ring_buffer::{EncodedPacket, StreamFormat};
+use crate::clip_file::live::{begin_file, has_lengths, Batch, LiveClip};
+use crate::clip_file::to_lengths;
+use crate::replay_buffer::{MediaPacket, StreamFormat};
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
@@ -59,7 +59,7 @@ impl LiveFile {
     pub fn begin(&mut self, file: &mut BufWriter<File>) -> Result<u64, String> {
         self.mdat = begin_file(file).map_err(|e| format!("write spool failed: {e}"))?;
         self.clip = LiveClip::new(self.format, self.separate.clone());
-        Ok(self.mdat + crate::remuxer::live::GAP)
+        Ok(self.mdat + crate::clip_file::live::GAP)
     }
 
     /// The most room that the sound takes when the recording is saved from its
@@ -93,30 +93,30 @@ impl LiveFile {
         &mut self,
         file: &mut BufWriter<File>,
         mut at: u64,
-        packet: &EncodedPacket,
+        packet: &MediaPacket,
         kind: u8,
         data: &[u8],
     ) -> Result<u64, String> {
-        let times = [packet.pts_100ns, packet.dts_100ns, packet.duration_100ns];
+        let times = [packet.at_100ns, packet.decode_at_100ns, packet.lasts_100ns];
         if !packet.is_video() {
             if !self.sounds.contains(&kind) {
                 self.sounds.push(kind);
             }
-            put_record(&mut self.sound, kind, times, packet.is_idr_keyframe, data)?;
+            put_record(&mut self.sound, kind, times, packet.is_key, data)?;
             self.with(|clip| clip.sound(packet));
             return Ok(at);
         }
-        self.span = Some((self.span.map_or(packet.pts_100ns, |(from, _)| from), packet.pts_100ns));
+        self.span = Some((self.span.map_or(packet.at_100ns, |(from, _)| from), packet.at_100ns));
         let place = at + HEADER_LEN as u64;
         let batches = if has_lengths(self.format.codec) {
             let stored = to_lengths(data);
             if stored.is_empty() {
                 return Ok(at);
             }
-            at += put_record(file, KIND_PICTURE, times, packet.is_idr_keyframe, &stored)?;
+            at += put_record(file, KIND_PICTURE, times, packet.is_key, &stored)?;
             self.with(|clip| clip.picture(packet, &stored, place))
         } else {
-            at += put_record(file, kind, times, packet.is_idr_keyframe, data)?;
+            at += put_record(file, kind, times, packet.is_key, data)?;
             self.with(|clip| clip.picture(packet, data, place))
         };
         self.put_batches(file, at, &batches.unwrap_or_default())

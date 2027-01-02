@@ -34,7 +34,7 @@ impl Glance {
     ///
     /// Safety: as for `start`.
     pub(super) unsafe fn start_after(&mut self, every: i64, device: &ID3D11Device, tex: &ID3D11Texture2D) {
-        let now = qpc_now_100ns();
+        let now = now_100ns();
         if now - self.last >= every {
             self.last = now;
             self.start(device, tex);

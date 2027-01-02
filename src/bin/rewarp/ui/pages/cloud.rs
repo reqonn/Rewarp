@@ -13,10 +13,10 @@ use rewarp::config::CloudSettings;
 use rewarp::ui_kit::theme::space;
 use rewarp::ui_kit::{icons, modal, ConfirmDialog, DialogOutcome};
 use rewarp::updater::open_url;
-use rewarp::win_ffi::copy_text_to_clipboard;
+use rewarp::win32::copy_text_to_clipboard;
 
 use crate::state::RewarpUiState;
-use crate::ui::tr_ui;
+use crate::ui::tr;
 use guide::{Ground, Pressed};
 use providers::{Does, Field, Provider, Step};
 
@@ -206,7 +206,7 @@ fn act(ctx: &egui::Context, state: &mut RewarpUiState, pressed: Pressed, now: f6
         Pressed::Step(Does::Open(page)) => open_url(page),
         Pressed::Step(Does::CopyPolicy) => {
             if copy_text_to_clipboard(&cloud::amazon_policy(&state.snapshot.config.cloud)) {
-                state.banner = Some((tr_ui("Policy copied").to_owned(), now));
+                state.banner = Some((tr("Policy copied").to_owned(), now));
             }
         }
         Pressed::Go => ask(ctx, state),
@@ -218,9 +218,9 @@ fn act(ctx: &egui::Context, state: &mut RewarpUiState, pressed: Pressed, now: f6
 pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
     take_answer(state, now);
     if state.pages.cloud.disconnect {
-        let answer = ConfirmDialog::new("cloud_disconnect", tr_ui("Disconnect your cloud storage?"), tr_ui("Your uploaded clips stay there. To connect again you need your keys."))
-            .confirm(tr_ui("Disconnect"))
-            .cancel(tr_ui("Cancel"))
+        let answer = ConfirmDialog::new("cloud_disconnect", tr("Disconnect your cloud storage?"), tr("Your uploaded clips stay there. To connect again you need your keys."))
+            .confirm(tr("Disconnect"))
+            .cancel(tr("Cancel"))
             .destructive()
             .show(ctx);
         state.pages.cloud.disconnect = answer == DialogOutcome::Open;
@@ -230,9 +230,9 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now:
     }
     if let Some(clips) = state.pages.cloud.remove.take() {
         let title = if clips.len() == 1 { "Remove this clip from your cloud storage?" } else { "Remove these clips from your cloud storage?" };
-        let answer = ConfirmDialog::new("cloud_remove", tr_ui(title), tr_ui("Links to them stop working. The clips stay on this PC."))
-            .confirm(tr_ui("Remove"))
-            .cancel(tr_ui("Cancel"))
+        let answer = ConfirmDialog::new("cloud_remove", tr(title), tr("Links to them stop working. The clips stay on this PC."))
+            .confirm(tr("Remove"))
+            .cancel(tr("Cancel"))
             .destructive()
             .show(ctx);
         match answer {
@@ -256,11 +256,11 @@ fn window(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
         ScrollArea::vertical().max_height(most).min_scrolled_height(most).show(ui, |ui| {
             match form.guide {
                 Guide::Storage => {
-                    super::send_logs::head(ui, icons::CLOUD, tr_ui("Cloud storage"), tr_ui(ABOUT));
+                    super::send_logs::head(ui, icons::CLOUD, tr("Cloud storage"), tr(ABOUT));
                     ui.add_space(space::LG);
                     guide::tiles(ui, Ground::Window, form);
                 }
-                Guide::Links => super::send_logs::head(ui, icons::LINK, tr_ui("Links that never expire"), tr_ui("Everyone who has a link can open the clip.")),
+                Guide::Links => super::send_logs::head(ui, icons::LINK, tr("Links that never expire"), tr("Everyone who has a link can open the clip.")),
             }
             ui.add_space(space::XS);
             steps_and_foot(ui, Ground::Window, form)
@@ -327,7 +327,7 @@ fn take_answer(state: &mut RewarpUiState, now: f64) {
     let settings = &mut state.snapshot.config.cloud;
     let words = match found {
         Found::Storage(place) => {
-            use_place(settings, &place, key_id, rewarp::win_ffi::unix_now_secs());
+            use_place(settings, &place, key_id, rewarp::win32::unix_time());
             "Cloud storage connected"
         }
         Found::Links(address) => {
@@ -335,8 +335,8 @@ fn take_answer(state: &mut RewarpUiState, now: f64) {
             "Your links never expire now"
         }
     };
-    state.push_config_update(now);
-    state.banner = Some((tr_ui(words).to_owned(), now));
+    state.send_settings(now);
+    state.banner = Some((tr(words).to_owned(), now));
 }
 
 /// Takes a storage over into the settings. Another one than before has another
@@ -357,7 +357,7 @@ fn use_place(cloud: &mut CloudSettings, place: &Place, key_id: String, now: i64)
 fn disconnect(state: &mut RewarpUiState, now: f64) {
     state.uploads.stop_everything();
     state.snapshot.config.cloud = CloudSettings::default();
-    state.push_config_update(now);
+    state.send_settings(now);
     state.pages.cloud.form = Form::default();
     thread::spawn(cloud::forget_secret);
 }

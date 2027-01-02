@@ -8,7 +8,7 @@ use rewarp::ui_kit::Button;
 
 use super::{parts, stage, Editor};
 use crate::ui::photo::{Cut, Map, SHAPES};
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 pub(super) struct Cropping {
     id: u64,
@@ -87,11 +87,11 @@ pub(super) fn panel(ui: &mut Ui, e: &mut Editor) {
         }
     });
     ui.add_space(space::MD);
-    if ui.add(Button::accent(tr_ui("Crop")).full_width()).clicked() {
+    if ui.add(Button::accent(tr("Crop")).full_width()).clicked() {
         e.end_crop(true);
     }
     ui.add_space(space::SM);
-    if ui.add(Button::secondary(tr_ui("Cancel")).full_width()).clicked() {
+    if ui.add(Button::secondary(tr("Cancel")).full_width()).clicked() {
         e.end_crop(false);
     }
 }

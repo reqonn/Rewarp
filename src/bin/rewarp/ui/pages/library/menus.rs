@@ -60,16 +60,16 @@ pub(in crate::ui) fn open_clip_menu(ctx: &egui::Context, state: &mut RewarpUiSta
 
 /// Puts the clip's file on the clipboard and says so. Where clips look smoother
 /// than they are, a file that is so has to be made first.
-pub(in crate::ui) fn copy_clip(state: &mut RewarpUiState, clip: &ClipRecord, now_secs: f64) {
+pub(in crate::ui) fn copy_clip(state: &mut RewarpUiState, clip: &SavedClip, now_secs: f64) {
     if state.smoothness_of(clip) != Smoothness::Off {
         return state.start_smooth_copy(clip, false, now_secs);
     }
-    let ok = rewarp::win_ffi::copy_file_to_clipboard(&clip.file);
+    let ok = rewarp::win32::copy_file_to_clipboard(&clip.file);
     let msg = if ok { "Clip copied. Paste it anywhere with Ctrl+V" } else { "Couldn't copy the clip" };
-    state.banner = Some((tr_ui(msg).to_owned(), now_secs));
+    state.banner = Some((tr(msg).to_owned(), now_secs));
 }
 
-fn chosen<'a>(state: &'a RewarpUiState, ids: &'a [i64]) -> impl Iterator<Item = &'a ClipRecord> {
+fn chosen<'a>(state: &'a RewarpUiState, ids: &'a [i64]) -> impl Iterator<Item = &'a SavedClip> {
     state.snapshot.library.clips.iter().filter(|c| ids.contains(&c.id))
 }
 
@@ -131,7 +131,7 @@ pub(in crate::ui) fn render_clip_menu(ctx: &egui::Context, state: &mut RewarpUiS
     let mut exp_at = None;
     let close = widgets::popup_menu(ctx, id, pos, MENU_W, |ui| {
         if many {
-            menu_heading(ui, &format!("{} {}", targets.len(), tr_ui("clips selected")));
+            menu_heading(ui, &format!("{} {}", targets.len(), tr("clips selected")));
             if can_montage && menu_item(ui, "Make a montage", ItemKind::Primary, None) {
                 act = Some(Act::Montage);
             }
@@ -200,7 +200,7 @@ pub(in crate::ui) fn render_clip_menu(ctx: &egui::Context, state: &mut RewarpUiS
             for (mb, use_for) in crate::ui::COMPRESS_SIZES {
                 let possible = crate::ui::compress_is_possible(&clip, secs, silent, &crate::ui::compress_options(state, &clip, mb));
                 let kind = if possible { ItemKind::Normal } else { ItemKind::Disabled };
-                if menu_item(ui, &format!("{mb} MB"), kind, Some(tr_ui(use_for))) {
+                if menu_item(ui, &format!("{mb} MB"), kind, Some(tr(use_for))) {
                     act = Some(Act::Compress(mb));
                 }
             }
@@ -247,7 +247,7 @@ pub(in crate::ui) fn render_clip_menu(ctx: &egui::Context, state: &mut RewarpUiS
                 let clips = chosen(state, &targets).cloned().collect();
                 crate::ui::editor::start_montage(ctx, state, clips);
             }
-            Act::Reveal => crate::ui::reveal_clip_with_toast(state, &clip.file, now_secs),
+            Act::Reveal => crate::ui::show_in_explorer(state, &clip.file, now_secs),
             Act::Compress(mb) => {
                 let o = crate::ui::compress_options(state, &clip, mb);
                 state.start_compress(&clip, o, None, now_secs)
@@ -263,14 +263,14 @@ pub(in crate::ui) fn render_clip_menu(ctx: &egui::Context, state: &mut RewarpUiS
             }
             Act::Unfile => {
                 folders::move_clips(state, &targets, None, now_secs);
-                state.banner = Some((tr_ui("Moved back to your library").to_owned(), now_secs));
+                state.banner = Some((tr("Moved back to your library").to_owned(), now_secs));
             }
             Act::Delete => crate::ui::pages::deleting::clips(state, targets.clone(), now_secs),
             Act::Upload => state.upload_clips(&targets, now_secs),
             Act::StopUpload => state.uploads.stop(&targets),
             Act::CopyLinks => state.copy_cloud_links(&targets),
             Act::RemoveFromCloud => {
-                let there = |c: &&ClipRecord| state.uploads.mark(c) == Some(CloudMark::There);
+                let there = |c: &&SavedClip| state.uploads.mark(c) == Some(CloudMark::There);
                 let clips = chosen(state, &targets).filter(there).map(|c| c.id).collect();
                 state.pages.cloud.ask_to_remove(clips);
             }

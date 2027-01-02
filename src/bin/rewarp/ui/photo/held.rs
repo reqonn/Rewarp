@@ -140,7 +140,7 @@ pub(super) fn paint(ui: &Ui, p: &egui::Painter, e: &mut PhotoEditor, map: Map) {
         let texture = e.texture_of(ui.ctx(), piece);
         let r = map.area(mark.bounds(size));
         let round = if mark.round { photo::corner_of(r.width(), r.height()) } else { 0.0 };
-        crate::art::paint_rounded_image(p, texture.id(), r, Rounding::same(round), WHOLE, Color32::WHITE.gamma_multiply(mark.solid));
+        crate::drawing::paint_rounded(p, texture.id(), r, Rounding::same(round), WHOLE, Color32::WHITE.gamma_multiply(mark.solid));
     } else if let Some(at) = mark.points.first() {
         let covers = mark.kind == Kind::Blur && mark.cover != Cover::Solid;
         let (mut like, scale, below) = if mark.kind == Kind::Blur {

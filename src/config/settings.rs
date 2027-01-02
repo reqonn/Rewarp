@@ -4,15 +4,15 @@
 //! order people see there. New fields need nothing but a default. How the
 //! file looked before there were groups is in `former`.
 
-use super::paths::default_clips_folder;
+use super::paths::usual_clips_folder;
 use super::{
-    ScreenshotCard, SnipBar, AutoKeep, ClipLength, ContainerFormat, EcoMode,
+    ScreenshotCard, SnipBar, AutoKeep, ReplayLength, ContainerFormat, EcoMode,
     FrameRate, Hotkey, RateControl, Resolution, SharpenLevel, Smoothness, Theme, UiSound, VideoCodec, LIME,
 };
 use serde::{Deserialize, Serialize};
 
 /// Rewarp's own application at Discord, shown as "playing" there.
-pub const DEFAULT_DISCORD_APP_ID: &str = "1584129210803298368";
+pub const DISCORD_APP: &str = "1584129210803298368";
 pub(super) const DEFAULT_VOICE_APP: &str = "Discord.exe";
 pub(super) const DEFAULT_MUSIC_APP: &str = "Spotify.exe";
 /// How a hotkey that is not set is written.
@@ -97,7 +97,7 @@ group! {
         say_switched: bool = true,
         /// Shows a clip or recording that was saved.
         say_saved: bool = true,
-        length: ClipLength = ClipLength::Sec30,
+        length: ReplayLength = ReplayLength::Sec30,
         /// Seconds kept after the key press.
         after_secs: u32 = 0,
         /// The desktop too, while no game runs.
@@ -202,7 +202,7 @@ impl Hotkeys {
 group! {
     /// Where clips are and how long they stay.
     LibrarySettings {
-        folder: String = default_clips_folder(),
+        folder: String = usual_clips_folder(),
         /// 0 = no limit.
         limit_gb: u32 = 50,
         delete_oldest: bool = false,
@@ -313,7 +313,7 @@ group! {
         /// Sounds of the user in place of ours.
         own_sounds: Vec<OwnSound> = Vec::new(),
         discord: bool = true,
-        discord_id: String = DEFAULT_DISCORD_APP_ID.to_owned(),
+        discord_id: String = DISCORD_APP.to_owned(),
     }
 }
 
@@ -385,7 +385,7 @@ pub struct OwnSound {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GameProfile {
     pub game: String,
-    pub clip_length: Option<ClipLength>,
+    pub clip_length: Option<ReplayLength>,
     pub resolution: Option<Resolution>,
     pub fps: Option<FrameRate>,
     /// Seconds kept after the key press.
@@ -420,7 +420,7 @@ mod tests {
     #[test]
     fn values_are_saved_under_their_variant_names() {
         let mut cfg = AppConfig::default();
-        cfg.replay.length = ClipLength::Custom(90);
+        cfg.replay.length = ReplayLength::Custom(90);
         cfg.video.resolution = Resolution::K4;
         cfg.screenshots.card = ScreenshotCard::Minimal;
         let value = serde_json::to_value(cfg).unwrap();

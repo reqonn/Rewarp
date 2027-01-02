@@ -6,7 +6,7 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use super::worker::{EncodeJob, EncodeThread, Quality};
+use super::worker::{ToEncode, EncodeThread, Quality};
 use super::*;
 use crate::video_out::Gpu;
 use windows::Win32::Graphics::Dxgi::IDXGIAdapter;
@@ -147,7 +147,7 @@ fn av1_keeps_up(adapter: &IDXGIAdapter) -> Option<bool> {
         width: SIZE.0,
         height: SIZE.1,
         cfg: &cfg,
-        vendor_id: gpu::vendor_of(&device),
+        maker_id: gpu::vendor_of(&device),
         card: gpu::card_of(&device),
         budget: 0,
         eco: false,
@@ -155,14 +155,14 @@ fn av1_keeps_up(adapter: &IDXGIAdapter) -> Option<bool> {
     };
     // SAFETY: the pictures, the manager and the encoder are all of this device.
     let encoder = unsafe { open_encoder(VideoCodec::Av1, &wanted, &gpu.manager) }.ok()?;
-    let quality = Quality { constant: false, qp: base_qp(&cfg), cap_bps: 0, fps: 60 };
+    let quality = Quality { constant: false, qp: base_qp(&cfg), bps_limit: 0, fps: 60 };
     let thread = EncodeThread::start(encoder, Arc::new(Slots::new(0)), AT_ONCE, Arc::default(), quality, 0);
     let (mut sent, mut came) = (0, Vec::new());
     let mut give_up = Instant::now() + FIRST_WITHIN;
     while !are_fast(&came) && Instant::now() < give_up {
         let next = |n: usize| {
             let (tex, at) = (pictures[n % pictures.len()].clone(), n as i64 * SECOND / 60);
-            EncodeJob { tex, slot: None, rel_pts: at, abs_pts: at, duration: SECOND / 60 }
+            ToEncode { tex, slot: None, rel_pts: at, abs_pts: at, duration: SECOND / 60 }
         };
         while thread.send(next(sent)).is_ok() {
             sent += 1;
@@ -288,7 +288,7 @@ mod tests {
     fn every_av1_encoder_is_judged() {
         let _com = crate::mf::Com::start();
         crate::mf::keep_running();
-        for card in detect_hardware("").choices {
+        for card in look_at_hardware("").choices {
             let luid = number_of(&card);
             if encoders(MFVideoFormat_AV1, Some(luid)).is_empty() {
                 continue;
@@ -300,8 +300,8 @@ mod tests {
                 assert!(keeps_up.is_some());
             }
             let start = Instant::now();
-            let quick = hardware::detect_hardware_quickly(&card);
-            let (took, close) = (start.elapsed(), detect_hardware(&card));
+            let quick = hardware::look_at_hardware_quickly(&card);
+            let (took, close) = (start.elapsed(), look_at_hardware(&card));
             println!("quickly: {:?} in {took:?}, closely: {:?}", quick.codecs, close.codecs);
             assert!(quick.codecs.av1 && (close.codecs.av1 || quick.needs_a_closer_look()));
         }
@@ -312,7 +312,7 @@ mod tests {
     #[ignore = "needs an Intel chip whose driver has AV1, and a screen"]
     fn the_next_encoder_takes_over() {
         hardware::FORCE_CARD.set(Some(gpu::INTEL));
-        let mut hw = detect_hardware("");
+        let mut hw = look_at_hardware("");
         hardware::FORCE_CARD.set(None);
         let listed = !encoders(MFVideoFormat_AV1, Some(number_of(&hw.gpu.name))).is_empty();
         if hw.gpu.vendor != gpu::INTEL || !listed {
@@ -323,15 +323,15 @@ mod tests {
         let cfg = AppConfig { video: VideoSettings { codec: VideoCodec::Av1, ..Default::default() }, ..AppConfig::default() };
         let mut used = Vec::new();
         for _ in 0..3 {
-            let mut pipe = GpuCapturePipeline::open(&cfg, &hw, Source::default()).expect("a pipeline");
+            let mut pipe = CardCapture::open(&cfg, &hw, Source::default()).expect("a pipeline");
             let (mut pace, mut packets) = (Pacer::new(pipe.fps), 0);
             for _ in 0..90 {
-                packets += pipe.capture_and_encode_frame().len();
+                packets += pipe.next_packets().len();
                 pace.wait();
             }
             let next = packets == 0 && pipe.try_next_encoder();
-            println!("{:?} gave {packets} packets, the next one is to be used: {next}", pipe.active_codec);
-            used.push((pipe.active_codec, packets > 0, next));
+            println!("{:?} gave {packets} packets, the next one is to be used: {next}", pipe.codec_in_use);
+            used.push((pipe.codec_in_use, packets > 0, next));
         }
         assert_eq!(used, [(VideoCodec::Av1, false, false), (VideoCodec::Av1, false, true), (VideoCodec::Hevc, true, false)]);
     }

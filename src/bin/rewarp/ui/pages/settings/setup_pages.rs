@@ -5,7 +5,7 @@
 
 use rewarp::config::Hotkey;
 use egui::{Align2, Margin, Pos2, RichText, Rounding, Sense, Ui, Vec2};
-use rewarp::config::ClipLength;
+use rewarp::config::ReplayLength;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::Button;
 
@@ -13,7 +13,7 @@ use super::kit::{self, divider, row};
 use super::{app, audio, cloud, commit, recording, screenshots};
 use crate::state::{RewarpUiState};
 use crate::ui::pages::widgets;
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 /// Untitled group of rows.
 fn panel(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
@@ -46,14 +46,14 @@ pub(in crate::ui::pages) fn clips(ui: &mut Ui, state: &mut RewarpUiState, now: f
             recording::custom_length_row(ui, state, now);
             divider(ui);
         }
-        recording::hotkey_row(ui, state, Hotkey::SaveClip);
+        recording::keys_row(ui, state, Hotkey::SaveClip);
         divider(ui);
-        recording::hotkey_row(ui, state, Hotkey::Record);
+        recording::keys_row(ui, state, Hotkey::Record);
         divider(ui);
-        recording::hotkey_row(ui, state, Hotkey::Microphone);
+        recording::keys_row(ui, state, Hotkey::Microphone);
     });
     ui.add_space(space::MD);
-    note(ui, &format!("{} {} {}", tr_ui("The replay buffer uses"), recording::ram_label(ui, state, now), tr_ui("of RAM.")));
+    note(ui, &format!("{} {} {}", tr("The replay buffer uses"), recording::ram_label(ui, state, now), tr("of RAM.")));
 }
 
 pub(in crate::ui::pages) fn audio(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
@@ -68,9 +68,9 @@ pub(in crate::ui::pages) fn screenshots(ui: &mut Ui, state: &mut RewarpUiState, 
     panel(ui, |ui| {
         screenshots::default_app_row(ui, now);
         divider(ui);
-        recording::hotkey_row(ui, state, Hotkey::Screenshot);
+        recording::keys_row(ui, state, Hotkey::Screenshot);
         divider(ui);
-        recording::hotkey_row(ui, state, Hotkey::QuickScreenshot);
+        recording::keys_row(ui, state, Hotkey::QuickScreenshot);
         divider(ui);
         screenshots::save_row(ui, state, now);
     });
@@ -92,7 +92,7 @@ pub(in crate::ui::pages) fn finish(ui: &mut Ui, state: &mut RewarpUiState, now: 
     if widgets::has_hotkey(&state.snapshot.config.keys.save_clip) {
         key_to_remember(ui, state);
     } else {
-        panel(ui, |ui| recording::hotkey_row(ui, state, Hotkey::SaveClip));
+        panel(ui, |ui| recording::keys_row(ui, state, Hotkey::SaveClip));
     }
     ui.add_space(space::MD);
     panel(ui, |ui| {
@@ -104,17 +104,17 @@ pub(in crate::ui::pages) fn finish(ui: &mut Ui, state: &mut RewarpUiState, now: 
     });
     ui.add_space(space::MD);
     let cfg = &state.snapshot.config;
-    let mic = if cfg.sound.mic.on { tr_ui("Microphone on") } else { tr_ui("Microphone off") };
+    let mic = if cfg.sound.mic.on { tr("Microphone on") } else { tr("Microphone off") };
     let folder = widgets::fit(ui, &cfg.library.folder, text::body(), 320.0);
-    let summary = [tr_ui(cfg.video.resolution.label()), tr_ui(cfg.video.fps.label()), mic, folder.as_str()].join("  \u{b7}  ");
+    let summary = [tr(cfg.video.resolution.label()), tr(cfg.video.fps.label()), mic, folder.as_str()].join("  \u{b7}  ");
     note(ui, &summary);
 }
 
 /// The one thing to remember: press this key.
 fn key_to_remember(ui: &mut Ui, state: &RewarpUiState) {
     let cfg = &state.snapshot.config;
-    let key = rewarp::win_ffi::hotkey_display_label(&cfg.keys.save_clip);
-    let len = tr_ui(cfg.replay.length.settings_label()).to_owned();
+    let key = rewarp::win32::keys_text(&cfg.keys.save_clip);
+    let len = tr(cfg.replay.length.settings_label()).to_owned();
     let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 92.0), Sense::hover());
     ui.painter().rect_filled(r, Rounding::same(radius::LG), color::surface());
     let w = widgets::keycap_width(ui, &key);
@@ -122,7 +122,7 @@ fn key_to_remember(ui: &mut Ui, state: &RewarpUiState) {
     ui.painter().text(
         Pos2::new(r.center().x, r.bottom() - 24.0),
         Align2::CENTER_CENTER,
-        format!("{} {len}", tr_ui("Press this in a game to save the last")),
+        format!("{} {len}", tr("Press this in a game to save the last")),
         text::body(),
         color::TEXT_MUTED,
     );
@@ -136,19 +136,19 @@ fn note(ui: &mut Ui, s: &str) {
 /// One tile per clip length, plus "Custom".
 fn length_tiles(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     let len = state.snapshot.config.replay.length;
-    let n = ClipLength::ALL.len() as f32 + 1.0;
+    let n = ReplayLength::ALL.len() as f32 + 1.0;
     let gap = space::SM;
     let size = Vec2::new((ui.available_width() - gap * (n - 1.0)) / n, 52.0);
     let mut pick = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
-        for l in ClipLength::ALL {
-            if kit::small_tile(ui, size, tr_ui(l.settings_label()), len == l).clicked() {
+        for l in ReplayLength::ALL {
+            if kit::small_tile(ui, size, tr(l.settings_label()), len == l).clicked() {
                 pick = Some(l);
             }
         }
-        if kit::small_tile(ui, size, tr_ui("Custom"), len.is_custom()).clicked() && !len.is_custom() {
-            pick = Some(ClipLength::Custom(len.seconds()));
+        if kit::small_tile(ui, size, tr("Custom"), len.is_custom()).clicked() && !len.is_custom() {
+            pick = Some(ReplayLength::Custom(len.seconds()));
         }
     });
     if let Some(l) = pick.filter(|l| *l != len) {
@@ -168,7 +168,7 @@ fn restore_offer(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     let done_key = key.with("done");
     if ui.ctx().data(|d| d.get_temp::<bool>(done_key)).unwrap_or(false) {
         panel(ui, |ui| {
-            row(ui, "Your library is back", tr_ui("Names, folders and favorites are as they were."), |ui| {
+            row(ui, "Your library is back", tr("Names, folders and favorites are as they were."), |ui| {
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(rewarp::ui_kit::theme::size::ICON), Sense::hover());
                 rewarp::ui_kit::paint_tick(ui.painter(), r.center(), true);
             });
@@ -191,24 +191,24 @@ fn restore_offer(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         }
     };
     let Some(b) = slot.get().and_then(Option::as_ref) else { return };
-    let count = |n: usize, one: &str, many: &str| format!("{n} {}", tr_ui(if n == 1 { one } else { many }));
+    let count = |n: usize, one: &str, many: &str| format!("{n} {}", tr(if n == 1 { one } else { many }));
     let desc = format!(
         "{}, {}, {}. {} {}. {}",
         count(b.clips, "clip", "clips"),
         count(b.folders, "folder", "folders"),
         count(b.favorites, "favorite", "favorites"),
-        tr_ui("Saved"),
-        rewarp::win_ffi::format_local_datetime(b.created_unix),
-        tr_ui("Gives these clips their old names, folders and stars. Nothing is deleted.")
+        tr("Saved"),
+        rewarp::win32::format_local_datetime(b.created_unix),
+        tr("Gives these clips their old names, folders and stars. Nothing is deleted.")
     );
     panel(ui, |ui| {
         row(ui, "Rewarp was used here before", &desc, |ui| {
-            if ui.add(Button::secondary(tr_ui("Bring it back"))).clicked() {
+            if ui.add(Button::secondary(tr("Bring it back"))).clicked() {
                 let req = rewarp::ipc::Request::Restore {
                     path: b.path.to_string_lossy().into_owned(),
                     real_folders: b.real_files,
                 };
-                state.dispatch_ipc(req, now);
+                state.ask_recorder(req, now);
                 ui.ctx().data_mut(|d| d.insert_temp(done_key, true));
             }
         });

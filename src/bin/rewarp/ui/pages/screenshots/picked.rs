@@ -186,7 +186,7 @@ mod tests {
 
     use super::super::Place;
     use super::*;
-    use crate::state::NavTab;
+    use crate::state::MainPage;
     use crate::ui::tests::{click, context, frame, key, texts, with_ctrl};
 
     #[test]
@@ -228,7 +228,7 @@ mod tests {
         state.snapshot.config.library.folder = clips.to_string_lossy().into_owned();
         state.snapshot.library.clips = (1..=4).map(crate::ui::viewer::tests::clip).collect();
         state.snapshot.library.clips.iter_mut().for_each(|c| c.favorite = c.id != 4);
-        state.navigate(NavTab::Screenshots);
+        state.navigate(MainPage::Screenshots);
         for _ in 0..500 {
             frame(&ctx, &mut state, vec![]);
             if state.pages.screenshots.list.is_some() {
@@ -254,7 +254,7 @@ mod tests {
             page.list.iter_mut().flatten().for_each(|s| s.favorite = true);
             page.list_rev += 1;
         };
-        state.navigate(NavTab::Favorites);
+        state.navigate(MainPage::Favorites);
         for _ in 0..20 {
             frame(&ctx, &mut state, vec![]);
             std::thread::sleep(Duration::from_millis(10));

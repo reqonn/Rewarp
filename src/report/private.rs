@@ -7,7 +7,7 @@ use std::path::Path;
 use serde_json::{Deserializer, Value};
 
 use crate::config::AppConfig;
-use crate::game_detector::is_our_name;
+use crate::game_finder::is_our_name;
 
 /// What comes after these is the name of a clip, a screenshot or a folder.
 const NAMED: [&str; 9] = [

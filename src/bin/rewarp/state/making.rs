@@ -12,9 +12,9 @@ use rewarp::config::Smoothness;
 use rewarp::editor::render::{render, Options};
 use rewarp::editor::Project;
 use rewarp::ipc::{MadePictures, Request, TrimEdit};
-use rewarp::library::ClipRecord;
-use rewarp::remuxer::ClipEditSpec;
-use rewarp::transcoder::{copy_path, pictures_path, CompressOptions};
+use rewarp::library::SavedClip;
+use rewarp::clip_file::ClipEdit;
+use rewarp::recode::{copy_path, pictures_path, CompressOptions};
 
 use super::jobs::finished;
 use super::{Made, Making, RewarpUiState};
@@ -78,7 +78,7 @@ struct Reins {
 impl Reins {
     /// After "Stop" the clipboard of the user is none of our business.
     fn to_clipboard(&self, file: &Path) -> bool {
-        !self.cancel.load(Ordering::Relaxed) && rewarp::win_ffi::copy_file_to_clipboard(&file.to_string_lossy())
+        !self.cancel.load(Ordering::Relaxed) && rewarp::win32::copy_file_to_clipboard(&file.to_string_lossy())
     }
 }
 
@@ -95,7 +95,7 @@ struct CompressJob {
 
 impl CompressJob {
     fn run(&self, reins: &Reins) -> Result<Finished, String> {
-        let out = rewarp::transcoder::compress_path(&self.title, self.clip_id, self.options);
+        let out = rewarp::recode::compress_path(&self.title, self.clip_id, self.options);
         let whole = |gains| self.encode(&self.source, &out, self.trim, self.duration_secs, gains, reins);
         let made = match &self.muting {
             Muting::Nothing => whole(None),
@@ -128,8 +128,8 @@ impl CompressJob {
         duration_secs: f32,
         gains: Option<&[(usize, f32)]>,
         reins: &Reins,
-    ) -> Result<rewarp::transcoder::Compressed, String> {
-        rewarp::transcoder::compress(
+    ) -> Result<rewarp::recode::Compressed, String> {
+        rewarp::recode::compress(
             source,
             out,
             self.options,
@@ -143,15 +143,15 @@ impl CompressJob {
 
     /// Writes the trimmed clip without its only sound track; gives its length.
     fn cut_silent(&self, cut: &Path, reins: &Reins) -> Result<f32, String> {
-        let (start_secs, end_secs) = self.trim.unwrap_or((0.0, self.duration_secs.max(0.1)));
-        let spec = ClipEditSpec {
-            start_secs,
-            end_secs,
-            muted_audio_tracks: &[0],
+        let (starts_at, ends_at) = self.trim.unwrap_or((0.0, self.duration_secs.max(0.1)));
+        let spec = ClipEdit {
+            starts_at,
+            ends_at,
+            silent_tracks: &[0],
             cancel: Some(&reins.cancel),
             ..Default::default()
         };
-        rewarp::remuxer::edit_mp4_lossless(&self.source, cut, &spec).map(|made| made.duration_secs)
+        rewarp::clip_file::edit_clip_file(&self.source, cut, &spec).map(|made| made.duration_secs)
     }
 }
 
@@ -165,7 +165,7 @@ struct SmoothJob {
 }
 
 impl SmoothJob {
-    fn new(state: &RewarpUiState, clip: &ClipRecord) -> Self {
+    fn new(state: &RewarpUiState, clip: &SavedClip) -> Self {
         let project = crate::ui::editor::as_shown(state, clip);
         Self {
             source: PathBuf::from(&clip.file),
@@ -200,9 +200,9 @@ impl SmoothJob {
 impl RewarpUiState {
     pub fn start_compress(
         &mut self,
-        clip: &ClipRecord,
+        clip: &SavedClip,
         o: CompressOptions,
-        trim_range: Option<(f32, f32)>,
+        kept_range: Option<(f32, f32)>,
         now_secs: f64,
     ) {
         if self.is_making(now_secs) {
@@ -214,16 +214,16 @@ impl RewarpUiState {
             clip_id: clip.id,
             duration_secs: clip.secs,
             options: o,
-            trim: trim_range,
+            trim: kept_range,
             muting: self.muting_for(clip.id),
         };
-        let trim = trim_range.and_then(|_| self.hand_out_trim());
+        let trim = kept_range.and_then(|_| self.hand_out_trim());
         self.make(Made::Smaller, trim, move |reins| job.run(reins));
     }
 
     /// Copies a clip as smooth as it is shown, which takes a while: every picture
     /// is made anew. The one in the viewer as it is there, maybe `trimmed`.
-    pub fn start_smooth_copy(&mut self, clip: &ClipRecord, trimmed: bool, now_secs: f64) {
+    pub fn start_smooth_copy(&mut self, clip: &SavedClip, trimmed: bool, now_secs: f64) {
         if self.is_making(now_secs) {
             return;
         }
@@ -231,20 +231,20 @@ impl RewarpUiState {
         let trim = if trimmed { self.hand_out_trim() } else { None };
         self.make(Made::Smoother, trim, move |reins| {
             // Games come first.
-            rewarp::win_ffi::lower_thread_priority();
+            rewarp::win32::lower_thread_priority();
             job.copy(reins)
         });
     }
 
     /// Saves the clip in the viewer as smooth as it is shown there. False when
     /// another file is being made.
-    pub fn start_smooth_save(&mut self, clip: &ClipRecord, edit: TrimEdit, now_secs: f64) -> bool {
+    pub fn start_smooth_save(&mut self, clip: &SavedClip, edit: TrimEdit, now_secs: f64) -> bool {
         if self.is_making(now_secs) {
             return false;
         }
         let job = SmoothJob::new(self, clip);
         self.make(Made::Clip, Some(edit), move |reins| {
-            rewarp::win_ffi::lower_thread_priority();
+            rewarp::win32::lower_thread_priority();
             job.pictures(reins)
         });
         true
@@ -284,12 +284,12 @@ impl RewarpUiState {
         if self.viewer.clip != Some(clip_id) {
             return Muting::Nothing;
         }
-        let track_count = self.audio_tracks_cached(clip_id).len();
-        Muting::plan(track_count, self.active_stem_gains_vec(track_count))
+        let track_count = self.sound_tracks_of(clip_id).len();
+        Muting::plan(track_count, self.muted_as_volumes(track_count))
     }
 
     /// The thread ends by itself; nobody waits for its result.
-    pub fn cancel_export(&mut self, now_secs: f64) {
+    pub fn stop_making(&mut self, now_secs: f64) {
         let trim = if let Some(job) = self.export.running.take() {
             job.cancel.store(true, Ordering::Relaxed);
             job.trim
@@ -357,9 +357,9 @@ impl RewarpUiState {
         self.waiting.making = None;
         if edit.overwrite && self.viewer.clip == Some(edit.id) {
             // It was opened again, but now its file has to be free.
-            self.close_clip_modal();
+            self.close_viewer();
         }
-        self.dispatch_ipc(Request::SaveEdit(edit), now_secs);
+        self.ask_recorder(Request::SaveEdit(edit), now_secs);
     }
 }
 

@@ -12,8 +12,8 @@ mod pointer;
 const SCREEN: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(1280.0, 800.0) };
 const ON_VIDEO: Pos2 = Pos2::new(640.0, 300.0);
 
-pub(in crate::ui) fn clip(id: i64) -> ClipRecord {
-    ClipRecord {
+pub(in crate::ui) fn clip(id: i64) -> SavedClip {
+    SavedClip {
         file: format!("C:/clips/{id}.mp4"),
         secs: 15.0,
         bytes: 43_725_619,
@@ -51,7 +51,7 @@ impl Viewer {
         state.snapshot.config.app.autoplay = true;
         state.snapshot.library.clips = vec![clip(1), clip(2), clip(3)];
         let mut v = Self { ctx: crate::ui::tests::context(), state, now: 10.0, toggles: 0, out: Default::default() };
-        v.state.open_clip_modal_with_ctx(&v.ctx, &clip(2), v.now);
+        v.state.open_clip(&v.ctx, &clip(2), v.now);
         for _ in 0..4 {
             v.frame(vec![]);
         }
@@ -63,7 +63,7 @@ impl Viewer {
         let raw = RawInput { screen_rect: Some(SCREEN), time: Some(self.now), events, ..Default::default() };
         let before = self.state.player.playing;
         let state = &mut self.state;
-        self.out = self.ctx.run(raw, |ctx| render_app(ctx, state));
+        self.out = self.ctx.run(raw, |ctx| draw_window(ctx, state));
         self.toggles += usize::from(self.state.player.playing != before);
     }
 

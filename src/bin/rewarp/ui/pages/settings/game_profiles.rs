@@ -2,7 +2,7 @@
 //! rate and so on, used instead of the normal ones while it runs.
 
 use egui::{Align, Align2, CursorIcon, Id, Layout, Pos2, Rect, RichText, Sense, Ui, Vec2};
-use rewarp::config::{ClipLength, FrameRate, GameProfile, Resolution, VideoCodec};
+use rewarp::config::{ReplayLength, FrameRate, GameProfile, Resolution, VideoCodec};
 use rewarp::ui_kit::theme::{color, space, text};
 use rewarp::ui_kit::{icons, Button};
 
@@ -11,13 +11,13 @@ use super::recording::DD_W;
 use super::kit::{self, card, row};
 use crate::state::RewarpUiState;
 use crate::ui::pages::{library, screens, widgets};
-use crate::ui::{paint_game_badge, tr_ui};
+use crate::ui::{paint_game, tr};
 
 pub(super) fn profiles(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     /// From this many on they can be searched.
     const MANY: usize = 8;
     card(ui, "", |ui| {
-        row(ui, "Per-game settings", tr_ui("Other games use your default settings."), |ui| add_game(ui, state, now));
+        row(ui, "Per-game settings", tr("Other games use your default settings."), |ui| add_game(ui, state, now));
     });
     let all = &state.snapshot.config.games.profiles;
     if all.is_empty() {
@@ -52,7 +52,7 @@ pub(super) fn profiles(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 /// "Add a game": games with clips or running right now, without a profile.
 fn add_game(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     let mut picked = None;
-    kit::dropdown(ui, "profile_add", tr_ui("Add a game"), DD_W, 260.0, |ui| {
+    kit::dropdown(ui, "profile_add", tr("Add a game"), DD_W, 260.0, |ui| {
         let mut games = state.snapshot.capture.games.clone();
         games.extend(library::game_list(state).into_iter().map(|(g, _)| g));
         let mut seen: Vec<String> = state.snapshot.config.games.profiles.iter().map(|p| p.game.clone()).collect();
@@ -61,7 +61,7 @@ fn add_game(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             if known || !rewarp::local_game_icons::is_fetchable_game(&g) {
                 continue;
             }
-            if kit::app_option(ui, 18.0, &g, "", false, false, |ui, r| paint_game_badge(ui, state, r, &g, color::TEXT_DIM)) {
+            if kit::app_option(ui, 18.0, &g, "", false, false, |ui, r| paint_game(ui, state, r, &g, color::TEXT_DIM)) {
                 picked = Some(g.clone());
             }
             seen.push(g);
@@ -81,15 +81,15 @@ fn add_game(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 
 /// What is different for a game, in a few words.
 fn summary(p: &GameProfile) -> String {
-    let after = |s: u32| if s == 0 { tr_ui("no extra time").to_owned() } else { format!("+{s} {}", tr_ui("seconds")) };
+    let after = |s: u32| if s == 0 { tr("no extra time").to_owned() } else { format!("+{s} {}", tr("seconds")) };
     let parts = [
-        p.clip_length.map(|l| tr_ui(l.settings_label()).to_owned()),
+        p.clip_length.map(|l| tr(l.settings_label()).to_owned()),
         p.post_buffer.map(after),
-        p.resolution.map(|r| tr_ui(r.label()).to_owned()),
-        p.fps.map(|f| tr_ui(f.label()).to_owned()),
+        p.resolution.map(|r| tr(r.label()).to_owned()),
+        p.fps.map(|f| tr(f.label()).to_owned()),
     ];
     let parts: Vec<String> = parts.into_iter().flatten().collect();
-    if parts.is_empty() { tr_ui("Normal").to_owned() } else { parts.join("  ·  ") }
+    if parts.is_empty() { tr("Normal").to_owned() } else { parts.join("  ·  ") }
 }
 
 /// One game on a line, which opens to its choices. Returns true when it should
@@ -101,7 +101,7 @@ fn game(ui: &mut Ui, state: &mut RewarpUiState, i: usize, now: f64) -> bool {
     let resp = ui.interact(head, Id::new(("profile_head", &p.game)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     let y = head.center().y;
     let icon = Rect::from_center_size(Pos2::new(head.left() + 12.0, y), Vec2::splat(22.0));
-    paint_game_badge(ui, state, icon, &p.game, color::TEXT_DIM);
+    paint_game(ui, state, icon, &p.game, color::TEXT_DIM);
     let quiet = if resp.hovered() { color::TEXT } else { color::TEXT_MUTED };
     icons::paint(ui.painter(), Pos2::new(head.right() - 6.0, y), if open { icons::CHEVRON_UP } else { icons::CHEVRON_DOWN }, 12.0, quiet);
     let (x, mut right) = (icon.right() + space::MD, head.right() - 12.0 - space::LG);
@@ -123,8 +123,8 @@ fn game(ui: &mut Ui, state: &mut RewarpUiState, i: usize, now: f64) -> bool {
     let own_fps = p.fps.unwrap_or(state.snapshot.config.video.fps).as_u32();
     let has_own_fps = p.fps.is_some_and(FrameRate::is_custom);
     let smooth = if has_own_fps { screens::smooth_rates(ui.ctx(), &state.snapshot.config, now) } else { Vec::new() };
-    let len: Vec<(Option<ClipLength>, &str)> = std::iter::once((None, "Normal"))
-        .chain(ClipLength::ALL.into_iter().map(|l| (Some(l), l.settings_label())))
+    let len: Vec<(Option<ReplayLength>, &str)> = std::iter::once((None, "Normal"))
+        .chain(ReplayLength::ALL.into_iter().map(|l| (Some(l), l.settings_label())))
         .collect();
     let res: Vec<(Option<Resolution>, &str)> = std::iter::once((None, "Normal"))
         .chain(Resolution::ALL.into_iter().rev().map(|r| (Some(r), r.label())))
@@ -172,7 +172,7 @@ fn game(ui: &mut Ui, state: &mut RewarpUiState, i: usize, now: f64) -> bool {
     ui.add_space(space::MD);
     let mut remove = false;
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-        remove = ui.add(Button::ghost(tr_ui("Remove")).icon(icons::TRASH)).clicked();
+        remove = ui.add(Button::ghost(tr("Remove")).icon(icons::TRASH)).clicked();
     });
     ui.add_space(space::MD);
     if next != p {
@@ -188,7 +188,7 @@ fn game(ui: &mut Ui, state: &mut RewarpUiState, i: usize, now: f64) -> bool {
 fn field(ui: &mut Ui, name: &str, width: f32, control: impl FnOnce(&mut Ui)) {
     ui.allocate_ui_with_layout(Vec2::new(width, 0.0), Layout::top_down(Align::Min), |ui| {
         ui.spacing_mut().item_spacing.y = space::XS + 2.0;
-        ui.label(RichText::new(tr_ui(name)).font(text::caption()).color(color::TEXT_MUTED));
+        ui.label(RichText::new(tr(name)).font(text::caption()).color(color::TEXT_MUTED));
         control(ui);
     });
 }

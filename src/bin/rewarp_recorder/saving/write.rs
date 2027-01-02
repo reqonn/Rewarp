@@ -8,12 +8,12 @@ use std::time::Instant;
 use rewarp::auto_clip::Highlight;
 use rewarp::config::{AppNames, ContainerFormat};
 use rewarp::library::rights::when_free;
-use rewarp::library::{ensure_thumbnail, free_disk_space_bytes, thumb_path_for, Layout, Mark};
+use rewarp::library::{ensure_thumbnail, room_on_drive, thumb_path_for, Layout, Mark};
 use rewarp::log;
 use rewarp::recorder::ReadyClip;
-use rewarp::remuxer::{can_be_heard, probe_mp4_metadata, save_packets, Mp4Metadata};
-use rewarp::ring_buffer::{FootagePart, PacketTrack, StreamFormat};
-use rewarp::win_ffi::rename_new;
+use rewarp::clip_file::{can_be_heard, read_video_facts, save_packets, VideoFacts};
+use rewarp::replay_buffer::{FootagePart, MediaTrack, StreamFormat};
+use rewarp::win32::rename_new;
 
 use super::names::{claim_path, made_up_title};
 use crate::core::{hold, with_library, Bookmark, Core, TICKS_PER_SEC};
@@ -96,7 +96,7 @@ pub(crate) fn move_in(
     if !ready.is_whole(file).map_err(|e| format!("read recording: {e}"))? {
         return Err("it is not as it was finished".into());
     }
-    let mut meta = probe_mp4_metadata(file)?;
+    let mut meta = read_video_facts(file)?;
     if meta.track_count != tracks {
         return Err(format!("it has {} tracks, not {tracks}", meta.track_count));
     }
@@ -116,7 +116,7 @@ pub(crate) fn move_in(
     Ok(enter(core, job, part, path, &meta, created_unix))
 }
 
-fn enter(core: &Core, job: &ClipJob, part: &FootagePart, path: PathBuf, meta: &Mp4Metadata, created_unix: i64) -> Written {
+fn enter(core: &Core, job: &ClipJob, part: &FootagePart, path: PathBuf, meta: &VideoFacts, created_unix: i64) -> Written {
     // Made here because reading a picture out of the video takes a while.
     let picture = thumb_path_for(&job.root, &path);
     ensure_thumbnail(&path, &picture, meta.duration_secs);
@@ -134,7 +134,7 @@ fn enter(core: &Core, job: &ClipJob, part: &FootagePart, path: PathBuf, meta: &M
     Written { id, title, game: job.game.clone(), secs: meta.duration_secs, file: path, picture }
 }
 
-fn make_file(job: &ClipJob, part: &FootagePart, created_unix: i64) -> Result<(PathBuf, Mp4Metadata), String> {
+fn make_file(job: &ClipJob, part: &FootagePart, created_unix: i64) -> Result<(PathBuf, VideoFacts), String> {
     check_space(free_space_near(&job.root), part.video_bytes())?;
     let dir = job.layout.dir(&job.root, None, &job.game);
     fs::create_dir_all(&dir).map_err(|e| format!("create folder: {e}"))?;
@@ -144,9 +144,9 @@ fn make_file(job: &ClipJob, part: &FootagePart, created_unix: i64) -> Result<(Pa
         |path| save_packets(path, &part.packets, format, job.container, job.separate_audio.as_ref()),
     )?;
 
-    let read = probe_mp4_metadata(&path).inspect_err(|e| log::warn("save", &format!("the new file cannot be read: {e}"))).ok();
+    let read = read_video_facts(&path).inspect_err(|e| log::warn("save", &format!("the new file cannot be read: {e}"))).ok();
     let secs = read.as_ref().map(|m| m.duration_secs).filter(|s| s.is_finite() && *s > 0.0);
-    let meta = Mp4Metadata {
+    let meta = VideoFacts {
         duration_secs: secs.unwrap_or_else(|| part.secs() as f32).max(SHORTEST_CLIP_SECS),
         width: format.width,
         height: format.height,
@@ -180,14 +180,14 @@ fn register(
     job: &ClipJob,
     part: &FootagePart,
     path: &Path,
-    meta: &Mp4Metadata,
+    meta: &VideoFacts,
     title: &str,
     created_unix: i64,
 ) -> Option<i64> {
     let marks = marks_in(part, &job.marks, meta.duration_secs);
     let mut c = hold(core);
     let clip = c.enter_own_clip(path, &job.root, title, &job.game, meta, created_unix);
-    c.clips_dirty = true;
+    c.clips_changed = true;
     match clip {
         Ok(clip) => {
             if !marks.is_empty() {
@@ -198,7 +198,7 @@ fn register(
             Some(clip.id)
         }
         Err(e) => {
-            c.push_event(format!("Saved to {} but library DB failed: {e}", path.display()));
+            c.note_event(format!("Saved to {} but library DB failed: {e}", path.display()));
             None
         }
     }
@@ -226,7 +226,7 @@ fn bookmark_times(marks: impl Iterator<Item = (i64, i64, Option<Highlight>)>, se
 
 /// Free space on the drive of a folder that may not exist yet.
 pub(crate) fn free_space_near(folder: &Path) -> Option<u64> {
-    folder.ancestors().find(|dir| dir.exists()).and_then(free_disk_space_bytes)
+    folder.ancestors().find(|dir| dir.exists()).and_then(room_on_drive)
 }
 
 /// Unknown free space is no reason to lose a clip.
@@ -242,13 +242,13 @@ fn check_space(free: Option<u64>, video_bytes: u64) -> Result<(), String> {
     }
 }
 
-fn name_of(track: PacketTrack) -> &'static str {
+fn name_of(track: MediaTrack) -> &'static str {
     match track {
-        PacketTrack::Video => "video",
-        PacketTrack::GameAudio => "game",
-        PacketTrack::OtherAudio => "other",
-        PacketTrack::MicAudio => "microphone",
-        PacketTrack::AppAudio(slot) => ["app 1", "app 2", "app 3", "app 4"].get(usize::from(slot)).copied().unwrap_or("app"),
+        MediaTrack::Video => "video",
+        MediaTrack::GameAudio => "game",
+        MediaTrack::OtherAudio => "other",
+        MediaTrack::MicAudio => "microphone",
+        MediaTrack::AppAudio(slot) => ["app 1", "app 2", "app 3", "app 4"].get(usize::from(slot)).copied().unwrap_or("app"),
     }
 }
 
@@ -265,8 +265,8 @@ fn packets_by_track(part: &FootagePart) -> BTreeMap<&'static str, usize> {
 /// some of them.
 fn is_silent(part: &FootagePart, track: &str, count: usize) -> bool {
     const LISTENED_TO: usize = 600;
-    let packets = part.packets.iter().filter(|p| p.track != PacketTrack::Video && name_of(p.track) == track);
-    track != name_of(PacketTrack::Video) && !packets.step_by((count / LISTENED_TO).max(5)).any(can_be_heard)
+    let packets = part.packets.iter().filter(|p| p.track != MediaTrack::Video && name_of(p.track) == track);
+    track != name_of(MediaTrack::Video) && !packets.step_by((count / LISTENED_TO).max(5)).any(can_be_heard)
 }
 
 /// "My clip has no sound" is the most common report, so note what was there.
@@ -313,7 +313,7 @@ mod tests {
     fn part(core: &TestCore, secs: i64) -> FootagePart {
         core.fill_buffer_with(&[(format(1080), secs)]);
         let c = core.hold();
-        let footage = hold(&c.packet_sink).ring_buffer.footage();
+        let footage = hold(&c.intake).replay_buffer.footage();
         footage.parts(60).remove(0)
     }
 

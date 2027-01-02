@@ -27,7 +27,7 @@ use rewarp::screenshot::app::Wish;
 use rewarp::screenshot::{
     capture_screens, local_time_now, save_png, screenshot_file_name, unique_screenshot_path, RawFrame,
 };
-use rewarp::win_ffi::{copy_picture_to_clipboard, copy_text_to_clipboard};
+use rewarp::win32::{copy_picture_to_clipboard, copy_text_to_clipboard};
 use windows::core::w;
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT, TRUE};
 use windows::Win32::Graphics::Dwm::{
@@ -45,7 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WS_EX_TRANSPARENT,
 };
 
-use super::core::{hold, Core, DaemonCore, ScreenArea, DESKTOP};
+use super::core::{hold, Core, RecorderCore, ScreenArea, DESKTOP};
 use super::corner::{By, Room};
 use super::lifecycle::{catching, Claim};
 use super::saving::tell_trouble;
@@ -90,13 +90,13 @@ pub(super) fn screenshot_key(core: &Core) {
         }
     });
     if let Err(e) = spawned {
-        hold(core).push_event(format!("Screenshot failed: {e}"));
+        hold(core).note_event(format!("Screenshot failed: {e}"));
     }
 }
 
 fn tell_failure(core: &Core, error: &str) {
     play(Chime::Failed);
-    hold(core).push_event(format!("Screenshot failed: {error}"));
+    hold(core).note_event(format!("Screenshot failed: {error}"));
 }
 
 /// The snipping tool without the recorder: nothing is recorded, and the
@@ -115,7 +115,7 @@ pub(super) fn alone(wish: Wish) -> Option<Film> {
 }
 
 fn core_alone() -> Option<Core> {
-    let core = DaemonCore::for_screenshots().map(|core| Arc::new(Mutex::new(core)));
+    let core = RecorderCore::for_screenshots().map(|core| Arc::new(Mutex::new(core)));
     core.inspect_err(|e| rewarp::log::warn("screenshot", &format!("the snipping tool does not start: {e}"))).ok()
 }
 
@@ -252,7 +252,7 @@ fn game_in_front(core: &Core) -> Option<isize> {
     // SAFETY: only asks.
     let front = unsafe { GetForegroundWindow() }.0 as isize;
     let c = hold(core);
-    c.active_hwnd.filter(|game| *game == front && c.recorded_game().is_some())
+    c.game_window.filter(|game| *game == front && c.recorded_game().is_some())
 }
 
 /// Opens the bar with these buttons `chosen`, after so many seconds.
@@ -342,7 +342,7 @@ fn ask(core: &Core, chosen: (bar::Take, choice::Shape)) -> Result<Asked, String>
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let mut c = hold(core);
         c.last_screenshot = Some(path.clone());
-        c.push_event(format!("Screenshot saved: {name}"));
+        c.note_event(format!("Screenshot saved: {name}"));
     }
     play(Chime::Screenshot);
     if look.edit {
@@ -389,8 +389,8 @@ fn film(area: RECT, all: RECT) -> Result<Made, String> {
     let middle = POINT { x: (marked.left + marked.right) / 2, y: (marked.top + marked.bottom) / 2 };
     // SAFETY: only asks; there is always a nearest screen.
     let screen = unsafe { MonitorFromPoint(middle, MONITOR_DEFAULTTONEAREST) };
-    let known = rewarp::win_ffi::monitors().into_iter().find(|m| m.handle == screen.0 as isize);
-    let place = rewarp::win_ffi::monitor_rect(screen);
+    let known = rewarp::win32::monitors().into_iter().find(|m| m.handle == screen.0 as isize);
+    let place = rewarp::win32::monitor_rect(screen);
     let (Some(known), Some(place)) = (known, place) else { return Err("the screen is gone".into()) };
     let frame = on_screen(marked, place).ok_or("this area is too small")?;
     let rect = [frame.left - place.left, frame.top - place.top, frame.right - place.left, frame.bottom - place.top];
@@ -463,7 +463,7 @@ fn drop_or_keep(core: &Core, path: &Path, copied: bool) {
         Ok(_) => "The screenshot could not be copied, so it was saved".to_owned(),
         Err(e) => format!("Screenshot failed: {e}"),
     };
-    hold(core).push_event(said);
+    hold(core).note_event(said);
 }
 
 /// The part of a picture. `area` lies within it.

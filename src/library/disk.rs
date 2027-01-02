@@ -11,13 +11,13 @@ pub fn drive_space(path: &Path) -> Option<(u64, u64)> {
     use windows::core::PCWSTR;
     use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 
-    let wide = crate::win_ffi::to_wide_null(&path.to_string_lossy());
+    let wide = crate::win32::to_wide_null(&path.to_string_lossy());
     let (mut free, mut total) = (0_u64, 0_u64);
     unsafe { GetDiskFreeSpaceExW(PCWSTR(wide.as_ptr()), Some(&mut free), Some(&mut total), None) }.ok()?;
     Some((free, total))
 }
 
-pub fn free_disk_space_bytes(path: &Path) -> Option<u64> {
+pub fn room_on_drive(path: &Path) -> Option<u64> {
     drive_space(path).map(|(free, _)| free)
 }
 
@@ -86,7 +86,7 @@ pub fn remove_unfinished_files(dir: &Path) {
 /// What counts towards the size limit: the clips in the clips folder, also
 /// those in the Trash. With other files in it, the limit would cost the user
 /// every clip.
-pub fn counted_bytes<'a>(root: &Path, clips: impl Iterator<Item = &'a ClipRecord>) -> u64 {
+pub fn counted_bytes<'a>(root: &Path, clips: impl Iterator<Item = &'a SavedClip>) -> u64 {
     clips.filter(|clip| is_inside(root, Path::new(&clip.file))).map(|clip| clip.bytes).sum()
 }
 

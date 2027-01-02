@@ -7,16 +7,16 @@ use rewarp::player::Smoothing;
 use super::*;
 
 pub struct Player {
-    pub decoder: Option<VideoDecoder>,
+    pub decoder: Option<ClipPlayer>,
     /// The picture on screen.
     pub texture: Option<TextureHandle>,
     /// What `texture` was made of. Its memory goes back to the decoder.
     pub frame: Option<Arc<ColorImage>>,
-    pub frame_seq: u64,
+    pub frame_number: u64,
     /// The size the decoder was asked for.
     pub target: (u32, u32),
     pub playing: bool,
-    pub pos_secs: f32,
+    pub at_secs: f32,
     pub speed: f32,
 
     // These stay from clip to clip.
@@ -30,10 +30,10 @@ impl Default for Player {
             decoder: None,
             texture: None,
             frame: None,
-            frame_seq: 0,
+            frame_number: 0,
             target: (0, 0),
             playing: false,
-            pos_secs: 0.0,
+            at_secs: 0.0,
             speed: 1.0,
             volume: 0.85,
             muted: false,
@@ -68,7 +68,7 @@ impl Player {
 
     /// The clip's own size, for the shape on screen: pictures come smaller, so
     /// their shape is a little off. They are believed when the library is wrong.
-    pub fn shape(&self, clip: &ClipRecord) -> Option<[usize; 2]> {
+    pub fn shape(&self, clip: &SavedClip) -> Option<[usize; 2]> {
         let known = [clip.width as usize, clip.height as usize];
         let ratio = |[w, h]: [usize; 2]| w as f32 / h.max(1) as f32;
         match self.picture_size() {
@@ -79,14 +79,14 @@ impl Player {
     }
 
     /// Opens a clip in place of the one before.
-    pub fn open(&mut self, clip: &ClipRecord, play: bool, smoothness: Smoothness, ctx: &egui::Context) {
+    pub fn open(&mut self, clip: &SavedClip, play: bool, smoothness: Smoothness, ctx: &egui::Context) {
         self.close();
         let file = Path::new(&clip.file);
         self.playing = play;
-        self.decoder = VideoDecoder::open_with_ctx(file, clip.secs, Some(ctx.clone())).ok();
+        self.decoder = ClipPlayer::open_clip(file, clip.secs, Some(ctx.clone())).ok();
         if let Some(decoder) = &self.decoder {
             decoder.set_smoothness(smoothness.amount());
-            decoder.set_audio_gain(self.gain());
+            decoder.set_volume(self.gain());
             decoder.set_playing(play);
         }
     }

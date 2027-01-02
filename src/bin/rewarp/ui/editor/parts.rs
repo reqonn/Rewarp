@@ -5,11 +5,11 @@ use rewarp::ui_kit::{colors, icons};
 use rewarp::ui_kit::theme::{color, radius, space, text};
 
 use crate::ui::pages::{settings_slider, widgets};
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 pub(super) fn heading(ui: &mut Ui, label: &str) {
     let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::hover());
-    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, tr_ui(label), text::title(), color::TEXT);
+    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, tr(label), text::title(), color::TEXT);
     ui.add_space(space::SM);
 }
 
@@ -59,7 +59,7 @@ pub(super) fn pills<T: Copy + PartialEq>(ui: &mut Ui, salt: &str, options: &[(T,
             let on = now == Some(*v);
             let (fill, fg) = if on { (color::PRIMARY, color::ON_PRIMARY) } else if resp.hovered() { (color::hover(), color::TEXT) } else { (color::raised(), color::TEXT) };
             ui.painter().rect_filled(r, Rounding::same(radius::SM), fill);
-            let shown = widgets::fit(ui, tr_ui(label), text::label(), w - 8.0);
+            let shown = widgets::fit(ui, tr(label), text::label(), w - 8.0);
             ui.painter().text(r.center(), Align2::CENTER_CENTER, shown, text::label(), fg);
             if resp.clicked() && !on {
                 out = Some(*v);
@@ -73,7 +73,7 @@ pub(super) fn pills<T: Copy + PartialEq>(ui: &mut Ui, salt: &str, options: &[(T,
 /// Label on the left, value on the right.
 pub(super) fn caption(ui: &mut Ui, label: &str, value: &str) {
     let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
-    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, tr_ui(label), text::body(), color::TEXT_MUTED);
+    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, tr(label), text::body(), color::TEXT_MUTED);
     ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, value, text::label(), color::TEXT);
 }
 
@@ -107,7 +107,7 @@ pub(super) fn switch(ui: &mut Ui, icon: &str, tip: &str, on: bool) -> Response {
         ui.painter().rect_filled(r, Rounding::same(radius::MD), if on && !resp.hovered() { color::raised() } else { color::hover() });
     }
     icons::paint(ui.painter(), r.center(), icon, 17.0, if on { color::TEXT } else { color::TEXT_DIM });
-    resp.on_hover_text(tr_ui(tip)).on_hover_cursor(CursorIcon::PointingHand)
+    resp.on_hover_text(tr(tip)).on_hover_cursor(CursorIcon::PointingHand)
 }
 
 /// Thin line between groups of tools.
@@ -135,7 +135,7 @@ pub(super) fn tool_in(ui: &mut Ui, r: Rect, icon: &str, size: f32, tip: &str, on
         (true, false) => color::TEXT_MUTED,
     };
     icons::paint(ui.painter(), r.center(), icon, size, fg);
-    let resp = resp.on_hover_text(tr_ui(tip));
+    let resp = resp.on_hover_text(tr(tip));
     if on { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp }
 }
 

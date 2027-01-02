@@ -5,7 +5,7 @@ use super::files::{create_new, is_live, remove_spool, write_spool_meta};
 use super::live_file::{LiveFile, NewLive};
 use super::{SpoolMark, SpoolMeta, LOG};
 use crate::log;
-use crate::ring_buffer::{EncodedPacket, StreamFormat};
+use crate::replay_buffer::{MediaPacket, StreamFormat};
 use std::fs::{self, File};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -20,7 +20,7 @@ const WARN_EVERY: u64 = 60;
 
 /// A running recording. Dropping it keeps the files, so that a recording cut
 /// off by a shutdown is found at the next start.
-pub struct RecordingSpooler {
+pub struct RunningRecording {
     path: PathBuf,
     /// `None` once closed, which is what ends the writer.
     pub(super) queue: Option<SyncSender<Item>>,
@@ -35,7 +35,7 @@ pub struct RecordingSpooler {
     next_format: Mutex<Option<StreamFormat>>,
 }
 
-impl RecordingSpooler {
+impl RunningRecording {
     pub fn start(spool_path: PathBuf, meta: &SpoolMeta) -> Result<Self, String> {
         if let Some(folder) = spool_path.parent() {
             fs::create_dir_all(folder).map_err(|e| format!("create_dir_all failed: {e}"))?;
@@ -119,7 +119,7 @@ impl RecordingSpooler {
     }
 
     /// Never waits. If the disk cannot keep up, the packet is lost.
-    pub fn push(&self, pkt: EncodedPacket) {
+    pub fn push(&self, pkt: MediaPacket) {
         let Some(queue) = &self.queue else { return };
         let is_video = pkt.is_video();
         if !self.format_is_told(queue) {
@@ -153,7 +153,7 @@ impl RecordingSpooler {
 
     /// Waits for room, as tests bring hours at once.
     #[cfg(test)]
-    pub(crate) fn push_patiently(&self, pkt: EncodedPacket) {
+    pub(crate) fn push_patiently(&self, pkt: MediaPacket) {
         let Some(queue) = &self.queue else { return };
         while !self.format_is_told(queue) {
             thread::sleep(std::time::Duration::from_millis(1));
@@ -198,7 +198,7 @@ impl RecordingSpooler {
     }
 }
 
-impl Drop for RecordingSpooler {
+impl Drop for RunningRecording {
     fn drop(&mut self) {
         self.close();
     }

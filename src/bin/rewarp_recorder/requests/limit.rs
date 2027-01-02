@@ -108,7 +108,7 @@ impl Drop for InUse<'_> {
     }
 }
 
-impl DaemonCore {
+impl RecorderCore {
     /// Enters a clip that Rewarp has made. There is to be room for it.
     pub(in super::super) fn enter_own_clip(
         &mut self,
@@ -116,9 +116,9 @@ impl DaemonCore {
         root: &Path,
         title: &str,
         game: &str,
-        meta: &Mp4Metadata,
+        meta: &VideoFacts,
         made_at: i64,
-    ) -> Result<ClipRecord, String> {
+    ) -> Result<SavedClip, String> {
         let clip = self.library.enter_clip(file, root, title, game, meta, made_at)?;
         if is_inside(Path::new(&self.config.library.folder), file) {
             self.room.own += clip.bytes;
@@ -130,7 +130,7 @@ impl DaemonCore {
         self.config.library.delete_oldest = false;
         self.room.agreed.clear();
         self.save_settings();
-        self.push_event(OVER_NOW);
+        self.note_event(OVER_NOW);
     }
 }
 
@@ -153,7 +153,7 @@ pub(super) fn bring_in(core: &Core, work: impl FnOnce() -> Result<String, String
     let over = library.delete_oldest && limit > 0 && used(core, &library.folder) > known.max(limit);
     {
         let mut c = hold(core);
-        c.clips_dirty = true;
+        c.clips_changed = true;
         if over {
             c.stop_deleting();
         }
@@ -234,10 +234,10 @@ fn keep_limit(core: &Core) {
         Ok(deleted) => {
             let clips = if deleted == 1 { "clip" } else { "clips" };
             let mut c = hold(core);
-            c.push_event(format!("Storage limit reached: {deleted} old {clips} deleted"));
-            c.clips_dirty = true;
+            c.note_event(format!("Storage limit reached: {deleted} old {clips} deleted"));
+            c.clips_changed = true;
         }
-        Err(e) => hold(core).push_event(format!("Storage quota cleanup failed: {e}")),
+        Err(e) => hold(core).note_event(format!("Storage quota cleanup failed: {e}")),
     }
 }
 
@@ -276,7 +276,7 @@ fn delete_oldest(core: &Core) -> Result<usize, String> {
         (c.config.library.clone(), c.room.own, c.room.agreed.clone(), c.room.staying())
     };
     let limit = u64::from(library.limit_gb) * GB;
-    let still_so = |c: &DaemonCore| {
+    let still_so = |c: &RecorderCore| {
         let now = &c.config.library;
         (now.limit_gb, now.delete_oldest, &now.folder) == (library.limit_gb, library.delete_oldest, &library.folder)
     };
@@ -351,7 +351,7 @@ mod tests {
     use super::*;
 
     fn ask(core: &TestCore, request: Request) -> Reply {
-        handle_ipc_request(request, &core.arc())
+        answer_request(request, &core.arc())
     }
 
     /// A limit of 50 GB that deletes clips, and one clip of 30 GB.
@@ -365,8 +365,8 @@ mod tests {
         core
     }
 
-    fn meta() -> Mp4Metadata {
-        Mp4Metadata { duration_secs: 1.0, width: 1920, height: 1080, fps: 60, codec: "HEVC".into(), track_count: 1 }
+    fn meta() -> VideoFacts {
+        VideoFacts { duration_secs: 1.0, width: 1920, height: 1080, fps: 60, codec: "HEVC".into(), track_count: 1 }
     }
 
     fn file(folder: &Path, gb: u64) -> PathBuf {
@@ -380,8 +380,8 @@ mod tests {
     fn add(core: &TestCore, folder: &Path, gb: u64) -> i64 {
         let file = file(folder, gb);
         let c = core.hold();
-        let made_at = c.library.list_active_clips().unwrap().len() as i64;
-        c.library.register_clip(&file, folder, "a", "Quake", &meta(), made_at).unwrap().id
+        let made_at = c.library.listed_clips().unwrap().len() as i64;
+        c.library.add_clip(&file, folder, "a", "Quake", &meta(), made_at).unwrap().id
     }
 
     /// One that Rewarp has made just now.
@@ -398,7 +398,7 @@ mod tests {
 
     /// The first two seconds of a clip.
     fn trim(id: i64, overwrite: bool) -> Request {
-        Request::SaveEdit(rewarp::ipc::TrimEdit { id, end_secs: 2.0, overwrite, ..Default::default() })
+        Request::SaveEdit(rewarp::ipc::TrimEdit { id, ends_at: 2.0, overwrite, ..Default::default() })
     }
 
     /// Opens a file so that others may do this with it. A virus scanner may still
@@ -417,7 +417,7 @@ mod tests {
 
     /// The sizes of the clips that are there, oldest first.
     fn left(core: &TestCore) -> Vec<u64> {
-        let clips = core.hold().library.list_active_clips().unwrap();
+        let clips = core.hold().library.listed_clips().unwrap();
         assert!(clips.iter().all(|clip| Path::new(&clip.file).is_file()));
         clips.iter().rev().map(|clip| clip.bytes / GB).collect()
     }
@@ -482,12 +482,12 @@ mod tests {
         let core = TestCore::new();
         core.hold().track_game(&game(1, "Quake"));
         core.fill_buffer(4);
-        trigger_save_clip(&core.arc()).unwrap();
+        save_replay(&core.arc()).unwrap();
         core.wait_for_saves();
         let root = core.clips_folder();
-        let clip = core.hold().library.list_active_clips().unwrap().remove(0);
+        let clip = core.hold().library.listed_clips().unwrap().remove(0);
         // The oldest one, in a folder that is full.
-        core.hold().library.register_clip(Path::new(&clip.file), &root, "a", "Quake", &meta(), 0).unwrap();
+        core.hold().library.add_clip(Path::new(&clip.file), &root, "a", "Quake", &meta(), 0).unwrap();
         let others = [10, 11, 12].map(|gb| add(&core, &root, gb));
         {
             let library = &mut core.hold().config.library;
@@ -670,7 +670,7 @@ mod tests {
         for (many, gb, stays_on) in [(false, 30, false), (true, 30, false), (false, 52, true)] {
             let core = recorder();
             let thrown = add(&core, &core.clips_folder(), 25);
-            core.hold().library.soft_delete_clip(thrown, 1).unwrap();
+            core.hold().library.throw_away(thrown, 1).unwrap();
             let shared = core.arc();
             let coming = ComingIn::begin(&shared);
             assert!(set(&core, gb, true, &[thrown]).ok);
@@ -686,7 +686,7 @@ mod tests {
     fn a_clip_that_was_brought_back_is_not_the_next_to_go() {
         let core = recorder();
         add(&core, &core.clips_folder(), 5);
-        core.hold().library.soft_delete_clip(1, 1).unwrap();
+        core.hold().library.throw_away(1, 1).unwrap();
         let shared = core.arc();
         let coming = ComingIn::begin(&shared);
         let new = save(&core, 2);
@@ -719,13 +719,13 @@ mod tests {
         core.hold().config.video.container = rewarp::config::ContainerFormat::Mkv;
         core.hold().track_game(&game(1, "Quake"));
         core.fill_buffer(4);
-        trigger_save_clip(&core.arc()).unwrap();
+        save_replay(&core.arc()).unwrap();
         core.wait_for_saves();
-        let clip = core.hold().library.list_active_clips().unwrap().remove(0);
+        let clip = core.hold().library.listed_clips().unwrap().remove(0);
         // The old file cannot be deleted yet, so the trim waits.
         let open = held(Path::new(&clip.file), READ);
         let shared = core.arc();
-        let trimming = std::thread::spawn(move || handle_ipc_request(trim(clip.id, true), &shared));
+        let trimming = std::thread::spawn(move || answer_request(trim(clip.id, true), &shared));
         while !Path::new(&clip.file).with_extension("mp4").exists() {
             assert!(!trimming.is_finished());
             std::thread::yield_now();
@@ -751,7 +751,7 @@ mod tests {
             assert!(ask(&core, Request::Limit { gb: 1, delete_oldest: true, agreed }).ok);
             let in_time = loop {
                 let mut c = core.hold();
-                match c.library.list_active_clips().unwrap().len() {
+                match c.library.listed_clips().unwrap().len() {
                     17 => {}
                     // It may be the next one already.
                     0..4 => break false,

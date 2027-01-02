@@ -8,9 +8,9 @@ use std::sync::Arc;
 
 use super::*;
 use crate::config::Smoothness;
-use crate::transcoder::sound::Sound;
-use crate::transcoder::source::{probe, Pixels, Source};
-use crate::transcoder::{compress_with, CompressCodec, CompressOptions, Force};
+use crate::recode::sound::Sound;
+use crate::recode::source::{probe, Pixels, Source};
+use crate::recode::{compress_with, CompressCodec, CompressOptions, Force};
 
 const W: usize = 1280;
 const H: usize = 720;
@@ -48,7 +48,7 @@ fn marks(path: &Path) -> (Vec<f64>, Vec<f64>) {
     let (mut seen, mut heard): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
     while let Some(f) = src.next().expect("decode") {
         let Pixels::Memory(px, ..) = src.pixels(&f).expect("pixels") else { panic!("texture") };
-        let t = f.pts_100ns as f64 / 1e7;
+        let t = f.at_100ns as f64 / 1e7;
         if px[..1000].iter().map(|v| u32::from(*v)).sum::<u32>() > 160_000 && seen.last().is_none_or(|l| t - l > 0.2) {
             seen.push(t);
         }
@@ -102,7 +102,7 @@ fn every_encoder_keeps_time() {
             fps: 60.0,
             codec,
             rate: Rate::Bitrate(6_000_000),
-            audio_bps: 192_000,
+            sound_bps: 192_000,
             secs: SECS as f64,
             tune: None,
         };
@@ -121,7 +121,7 @@ fn every_encoder_keeps_time() {
         }
         let done = out.finish().expect("finish");
         assert_eq!(done.frames, SECS as u64 * 60);
-        let times = crate::remuxer::probe_mp4_frame_times(&path);
+        let times = crate::clip_file::probe_mp4_frame_times(&path);
         assert_eq!(times.len(), SECS * 60, "{backend:?} {codec:?}");
         last.clone_from(&path);
         let name = format!("{backend:?} {codec:?} {:.2} Mbps", done.bytes as f64 * 8e-6 / SECS as f64);

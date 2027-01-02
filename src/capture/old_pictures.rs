@@ -57,7 +57,7 @@ impl Marker {
     ///
     /// Safety: `tex` must be on `device`.
     pub(super) unsafe fn start_after(&mut self, every: i64, device: &ID3D11Device, tex: &ID3D11Texture2D) {
-        let now = qpc_now_100ns();
+        let now = now_100ns();
         if now - self.last >= every && !self.in_flight {
             self.last = now;
             self.start(device, tex);
@@ -269,7 +269,7 @@ impl Sorter {
             }
         }
         let place = &mut self.places[free];
-        (place.came, place.number) = (qpc_now_100ns(), number);
+        (place.came, place.number) = (now_100ns(), number);
         context.CopyResource(&place.tex, tex);
         place.marker.start(device, &place.tex);
         self.waiting.push_back(free);
@@ -286,7 +286,7 @@ impl Sorter {
                 return;
             }
             self.waiting.pop_front();
-            let new = self.old.is_new(qpc_now_100ns(), mark);
+            let new = self.old.is_new(now_100ns(), mark);
             let Place { came, number, .. } = self.places[first];
             if new && came > self.taken {
                 self.ready = Some(first);
@@ -305,7 +305,7 @@ impl Sorter {
             if self.newest().is_some() || !self.has_any() {
                 return self.has_any();
             }
-            if qpc_now_100ns() >= until {
+            if now_100ns() >= until {
                 return true;
             }
             thread::sleep(std::time::Duration::from_micros(300));
@@ -331,7 +331,7 @@ impl Sorter {
 
     /// Whether there are old pictures among the others at the moment.
     fn has_old_ones(&self) -> bool {
-        self.old.seen_at.is_none_or(|at| qpc_now_100ns() - at < OLD_ONES_END)
+        self.old.seen_at.is_none_or(|at| now_100ns() - at < OLD_ONES_END)
     }
 
     /// The one to hand out. Without old ones between them it needs no answer.
@@ -510,7 +510,7 @@ mod tests {
             for light in [0.1, 0.2] {
                 show(&mut sorter, light);
             }
-            let until = || qpc_now_100ns() + SECOND;
+            let until = || now_100ns() + SECOND;
             assert!(sorter.wait_until(until()));
             answer(|| { sorter.sort(); sorter.waiting.is_empty().then_some(()) });
             // The one that is ready keeps its place until a newer one is.

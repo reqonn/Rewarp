@@ -119,7 +119,7 @@ impl Shared {
     /// How much of the run was heard, as the sound device tells it.
     fn heard(&self, run: &Run) -> Option<f64> {
         let began = run.began?.elapsed().as_secs_f64();
-        let heard = self.sound.played_bytes() as f64 / BYTES_PER_SEC;
+        let heard = self.sound.bytes_heard() as f64 / BYTES_PER_SEC;
         // No sound device: go by the wall clock.
         Some(if heard <= 0.0 && began > 0.8 { began - 0.1 } else { heard })
     }
@@ -471,7 +471,7 @@ fn sound_loop(s: &Shared) {
             if g.run.as_ref().is_none_or(|r| r.no != seen) {
                 break;
             }
-            s.sound.push_pcm(&pcm);
+            s.sound.play_pcm(&pcm);
             sent += pcm.len() as f64 / BYTES_PER_SEC;
         }
     }
@@ -506,7 +506,7 @@ impl Shared {
 /// Frames closer together than the screen can show are left out: turning them
 /// into pictures is most of the work.
 fn step(speed: f32) -> f64 {
-    step_on(speed, crate::win_ffi::display_refresh_hz())
+    step_on(speed, crate::win32::refresh_rate())
 }
 
 fn step_on(speed: f32, hz: u32) -> f64 {
@@ -719,7 +719,7 @@ mod bench {
     #[ignore]
     fn preview_bench() {
         let Ok(path) = std::env::var("REWARP_TEST_CLIP") else { return };
-        let of = crate::remuxer::probe_mp4_metadata(Path::new(&path)).expect("clip");
+        let of = crate::clip_file::read_video_facts(Path::new(&path)).expect("clip");
         let secs = f64::from(of.duration_secs);
         let media = Media {
             path,

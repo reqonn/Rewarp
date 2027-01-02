@@ -9,9 +9,9 @@ use super::render;
 use crate::motion_blur::Exposure;
 use crate::test_card::{film, film_with_gaps, wall};
 use crate::test_dir::TestDir;
-use crate::transcoder::film::tests::{all, clip, contrast, one_late, FRAMES, SIZE};
-use crate::transcoder::film::Wanted;
-use crate::transcoder::source::probe;
+use crate::recode::film::tests::{all, clip, contrast, one_late, FRAMES, SIZE};
+use crate::recode::film::Wanted;
+use crate::recode::source::probe;
 use crate::video_out::{Gpu, MediaFoundation};
 
 /// Where pictures are missing the one before them is still there, also when a part
@@ -29,7 +29,7 @@ fn a_part_begins_with_the_picture_that_is_there() {
     let project = Project::of_stretches(vec![(of, vec![(0.5, 1.2)])]).unwrap();
     let options = render::Options { quality: 12, ..Default::default() };
     render::render(&project, &out, options, &AtomicU32::new(0), &AtomicBool::new(false)).unwrap();
-    let begin = crate::remuxer::probe_mp4_frame_times(&out);
+    let begin = crate::clip_file::probe_mp4_frame_times(&out);
     assert!(begin[0] < 0.001 && (begin[1] - (times[10] - 0.5)).abs() < 0.002, "{begin:?}");
     let sharp = Wanted { gpu: None, blurs: None, light: Exposure::NONE };
     let (before, made) = (one_late(&path, sharp), one_late(&out, sharp));
@@ -97,7 +97,7 @@ fn save_bench() {
     let set = |name: &str| std::env::var(name).ok();
     let number = |name: &str, or: f64| set(name).and_then(|v| v.parse().ok()).unwrap_or(or);
     let (Some(path), Some(dir)) = (set("REWARP_TEST_CLIP"), set("REWARP_DUMP_DIR")) else { return };
-    let of = crate::remuxer::probe_mp4_metadata(Path::new(&path)).expect("clip");
+    let of = crate::clip_file::read_video_facts(Path::new(&path)).expect("clip");
     let (from, secs) = (number("REWARP_DUMP_FROM", 0.0), number("REWARP_TEST_SECS", 4.0));
     let media = Media { secs: f64::from(of.duration_secs), still: false, fps: of.fps, ..Media::picture(path, "clip".into(), of.width, of.height) };
     let mut project = Project::of_stretches(vec![(media, vec![(from, from + secs)])]).unwrap();

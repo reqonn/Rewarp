@@ -117,7 +117,7 @@ code wins; update this file in the same change.
 - Buttons name the action: "Delete", "Discard", "Keep editing". Never "OK",
   "Yes" or "No".
 - Sentence case everywhere ("Start recording", not "Start Recording").
-- Every visible string goes through `tr_ui`. Rewarp is in English only for now.
+- Every visible string goes through `tr`. Rewarp is in English only for now.
 
 ## Don'ts
 

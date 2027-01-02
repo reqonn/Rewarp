@@ -9,7 +9,7 @@ use rewarp::ui_kit::Button;
 use super::settings::setup_pages as pages;
 use super::{page_bar, topbar};
 use crate::state::RewarpUiState;
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 struct Step {
     /// Short name on the progress line.
@@ -92,9 +92,9 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now_
             page.add_space(space::XXL);
             let s = &STEPS[step];
             page.vertical_centered(|ui| {
-                ui.label(RichText::new(tr_ui(s.title)).font(text::heading()).color(color::TEXT));
+                ui.label(RichText::new(tr(s.title)).font(text::heading()).color(color::TEXT));
                 ui.add_space(space::XS + 2.0);
-                ui.label(RichText::new(tr_ui(s.hint)).font(text::body()).color(color::TEXT_MUTED));
+                ui.label(RichText::new(tr(s.hint)).font(text::body()).color(color::TEXT_MUTED));
             });
             page.add_space(space::XL);
             page.push_id(step, |ui| (s.body)(ui, state, now_secs));
@@ -137,7 +137,7 @@ fn progress(ui: &mut Ui, state: &mut RewarpUiState, step: usize) {
         } else {
             color::TEXT_DIM
         };
-        ui.painter().text(Pos2::new(r.center().x, r.bottom()), Align2::CENTER_BOTTOM, tr_ui(s.name), text::label(), fg);
+        ui.painter().text(Pos2::new(r.center().x, r.bottom()), Align2::CENTER_BOTTOM, tr(s.name), text::label(), fg);
         if back && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             go_to(state, i);
         }
@@ -147,18 +147,18 @@ fn progress(ui: &mut Ui, state: &mut RewarpUiState, step: usize) {
 fn footer(ui: &mut Ui, state: &mut RewarpUiState, step: usize, now_secs: f64) {
     ui.spacing_mut().item_spacing.x = space::SM;
     let last = step + 1 == STEPS.len();
-    if ui.add(Button::primary(tr_ui(if last { "Start using Rewarp" } else { "Continue" }))).clicked() {
+    if ui.add(Button::primary(tr(if last { "Start using Rewarp" } else { "Continue" }))).clicked() {
         if last {
             finish(state, now_secs);
         } else {
             go_to(state, step + 1);
         }
     }
-    if step > 0 && ui.add(Button::secondary(tr_ui("Back"))).clicked() {
+    if step > 0 && ui.add(Button::secondary(tr("Back"))).clicked() {
         go_to(state, step - 1);
     }
     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-        if !last && ui.add(Button::ghost(tr_ui("Skip setup"))).clicked() {
+        if !last && ui.add(Button::ghost(tr("Skip setup"))).clicked() {
             finish(state, now_secs);
         }
     });
@@ -174,5 +174,5 @@ fn finish(state: &mut RewarpUiState, now_secs: f64) {
     go_to(state, 0);
     state.first_run.again = false;
     state.snapshot.config.app.welcomed = true;
-    state.push_config_update(now_secs);
+    state.send_settings(now_secs);
 }

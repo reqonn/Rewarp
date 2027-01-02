@@ -11,7 +11,7 @@ use std::time::Instant;
 use egui::ColorImage;
 
 use super::super::blitter::{Begun, Blitter};
-use super::super::frame_pool::FrameBufferPool;
+use super::super::frame_pool::SpareFrames;
 use super::{is_long, Landed, Next, Read, VideoReader, MOST_EMPTY};
 use crate::motion_blur::{reach, Exposure};
 
@@ -107,7 +107,7 @@ impl VideoReader {
     }
 
     /// The same for pictures that are played, each about `step` seconds of the
-    /// clip after the one before. Comes after `set_target_dims`. `down`: so many
+    /// clip after the one before. Comes after `fit_into`. `down`: so many
     /// steps the card was too slow for, see [`MOST`]. Returns the one it is on now:
     /// a card without memory of its own begins further down.
     pub(in crate::player) fn play_with_shutter(&mut self, light: Exposure, step: f64, down: u8) -> u8 {
@@ -117,8 +117,8 @@ impl VideoReader {
         self.shutter.step = Some(step as f32);
         if let Some(most) = most.filter(|_| down > 0 && self.shutter.opens()) {
             self.shutter.quick = true;
-            let (w, h) = at_most(*most, self.effective_out_dims());
-            self.set_target_dims(w, h);
+            let (w, h) = at_most(*most, self.size_out());
+            self.fit_into(w, h);
         }
         down
     }
@@ -136,7 +136,7 @@ impl VideoReader {
 
     /// The picture of `pts` once more, with the shutter as it is now. `None`
     /// when it has to be read again for that.
-    pub(in crate::player) fn again(&mut self, pts: f32, pool: &FrameBufferPool) -> Option<ColorImage> {
+    pub(in crate::player) fn again(&mut self, pts: f32, pool: &SpareFrames) -> Option<ColorImage> {
         let (pts, light) = (f64::from(pts), self.shutter.light);
         let blitter = self.blitter.as_mut().filter(|b| !b.needs_more(pts, light))?;
         let begun = blitter.begin(pts, light)?;
@@ -146,7 +146,7 @@ impl VideoReader {
 
     /// Like `land`, but as blurred as those that follow, and with no picture
     /// before the right one. `None` also when it cannot be done.
-    pub(super) fn land_blurred(&mut self, secs: f32, deadline: Instant, pool: &FrameBufferPool, stop: &dyn Fn() -> bool) -> Option<Landed> {
+    pub(super) fn land_blurred(&mut self, secs: f32, deadline: Instant, pool: &SpareFrames, stop: &dyn Fn() -> bool) -> Option<Landed> {
         // Each call gets at least one picture further.
         let asked = Cell::new(0);
         let is_over = || stop() || asked.replace(asked.get() + 1) > 0 && Instant::now() >= deadline;
@@ -170,7 +170,7 @@ impl VideoReader {
     }
 
     /// Like `next_frame_for`.
-    pub(super) fn next_blurred_for(&mut self, min_pts: f32, wanted: f32, pool: &FrameBufferPool, stop: &AtomicBool) -> Option<Next> {
+    pub(super) fn next_blurred_for(&mut self, min_pts: f32, wanted: f32, pool: &SpareFrames, stop: &AtomicBool) -> Option<Next> {
         let is_over = || stop.load(Ordering::Acquire);
         let mut passed = false;
         let before = self.shutter.begun.take();
@@ -267,7 +267,7 @@ mod tests {
     }
 
     fn next(reader: &mut VideoReader, at: f32) -> Option<(f32, ColorImage)> {
-        reader.next_frame_at(at, &FrameBufferPool::new(), &AtomicBool::new(false))
+        reader.next_frame_at(at, &SpareFrames::new(), &AtomicBool::new(false))
     }
 
     /// Every picture that is at least `step` after the one before.
@@ -362,7 +362,7 @@ mod tests {
         let Some(mut reader) = reader(&dir, SIZE, 30) else { return };
         let all = read(&mut reader, 0.0, 0.001);
         for playing in [false, true] {
-            reader.set_target_dims(SIZE.0, SIZE.1);
+            reader.fit_into(SIZE.0, SIZE.1);
             reader.set_shutter(ONE_FRAME);
             if playing {
                 reader.play_with_shutter(ONE_FRAME, 0.001, 0);
@@ -372,7 +372,7 @@ mod tests {
             while let Some(picture) = next(&mut reader, got.last().map_or(0.0, |p: &(f32, ColorImage)| p.0 + 0.001)) {
                 got.push(picture);
                 if got.len() == 8 {
-                    reader.set_target_dims(160, 96);
+                    reader.fit_into(160, 96);
                 }
             }
             assert_eq!(times(&got), times(&all), "playing: {playing}");
@@ -392,7 +392,7 @@ mod tests {
             reader.set_shutter(ONE_FRAME);
             if playing {
                 reader.play_with_shutter(ONE_FRAME, 0.001, 0);
-                reader.set_target_dims(SIZE.0, SIZE.1);
+                reader.fit_into(SIZE.0, SIZE.1);
             }
             reader.seek(0.0);
             let mut got: Vec<_> = (0..5).map(|n| next(&mut reader, n as f32 * FRAME).unwrap()).collect();
@@ -442,7 +442,7 @@ mod tests {
         let mut got: Vec<(f32, ColorImage)> = Vec::new();
         let mut seen = Vec::new();
         for down in 0..=NO_BLUR {
-            reader.set_target_dims(size.0, size.1);
+            reader.fit_into(size.0, size.1);
             assert_eq!(reader.play_with_shutter(ONE_FRAME, 0.001, down), down.max(weak));
             for _ in 0..7 {
                 got.push(next(&mut reader, got.last().map_or(0.0, |p| p.0 + 0.001)).unwrap());
@@ -461,7 +461,7 @@ mod tests {
     fn another_shutter_changes_the_picture_that_is_shown() {
         let dir = TestDir::new("again-blur");
         let Some(mut reader) = reader(&dir, SIZE, 12) else { return };
-        let pool = FrameBufferPool::new();
+        let pool = SpareFrames::new();
         let sharp = next(&mut reader, 0.2).unwrap();
         assert!(reader.again(sharp.0, &pool).is_none(), "it was not read for that");
         reader.set_shutter(Exposure::of(0.3 * f64::from(FRAME)));

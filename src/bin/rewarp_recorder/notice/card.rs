@@ -307,7 +307,7 @@ impl Notice {
     /// Stays with the game when that goes to another window or screen.
     fn follow(&mut self) {
         let of_game = matches!(self.about, About::Game(_) | About::Trouble(Trouble::Capture(_)));
-        let game = of_game.then(|| hold(&self.core).active_hwnd).flatten();
+        let game = of_game.then(|| hold(&self.core).game_window).flatten();
         if let Some(window) = game {
             self.place.follow(By::Window(window));
         }
@@ -464,7 +464,7 @@ mod tests {
 
     use rewarp::ipc::CaptureTrouble;
 
-    use super::super::super::core::DaemonCore;
+    use super::super::super::core::RecorderCore;
     use super::super::super::testing::{game, TestCore, TestDir};
     use super::super::{Saved, Switch};
     use super::*;
@@ -516,7 +516,7 @@ mod tests {
     #[test]
     fn it_goes_when_there_is_nothing_to_say_any_more() {
         let core = TestCore::new();
-        for settle in [(|c: &mut DaemonCore| c.forget_game()) as fn(&mut DaemonCore), |c| c.config.replay.remind = false] {
+        for settle in [(|c: &mut RecorderCore| c.forget_game()) as fn(&mut RecorderCore), |c| c.config.replay.remind = false] {
             off(&core);
             core.hold().config.replay.remind = true;
             let mut n = reminder(&core);
@@ -727,7 +727,7 @@ mod tests {
         let core = TestCore::new();
         off(&core);
         let window = std::env::var("REWARP_GAME_WINDOW").ok().and_then(|hwnd| hwnd.parse().ok());
-        core.hold().active_hwnd = window;
+        core.hold().game_window = window;
         let at = window.map_or(By::Point(POINT::default()), By::Window);
         static RUNS: [AtomicBool; 3] = [const { AtomicBool::new(false) }; 3];
         let cards: Vec<_> = [About::Game("Quake".into()), About::Switched(Switch::Capture), About::Saved(clip(1))]

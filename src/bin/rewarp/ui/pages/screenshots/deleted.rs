@@ -9,7 +9,7 @@ use crate::state::RewarpUiState;
 use crate::ui::pages::tile::{self, GAP, INFO_H};
 use crate::ui::pages::trash::{restore_or_delete, Forever};
 use crate::ui::pages::widgets::{chosen_edge, forget_menu, menu_divider, menu_item, popup_menu, ItemKind};
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 /// How often the folder is looked at while the page is open.
 const LOOK: f64 = 4.0;
@@ -93,7 +93,7 @@ pub(in crate::ui::pages) fn tend(ctx: &egui::Context, state: &mut RewarpUiState,
     page.small.begin_frame(ctx);
     page.start(ctx);
     if let Some(words) = page.take(ctx) {
-        state.banner = Some((tr_ui(words).to_owned(), now));
+        state.banner = Some((tr(words).to_owned(), now));
     }
     if page.look_again(&folder, now) {
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(LOOK));

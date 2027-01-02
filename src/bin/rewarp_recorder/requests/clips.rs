@@ -17,7 +17,7 @@ pub(in super::super) fn sync_library(core: &Core) {
     let _coming = limit::ComingIn::begin(core);
     match sync(&folder, layout) {
         Ok(()) => {
-            let _ = core.lock().map(|mut g| g.clips_dirty = true);
+            let _ = core.lock().map(|mut g| g.clips_changed = true);
         }
         Err(e) => log_failed(Err(e)),
     }
@@ -32,7 +32,7 @@ fn log_failed(synced: Result<(), String>) {
 /// Takes a while with many new clips, so never under the core lock. `layout` is
 /// how the files in there are sorted.
 pub(super) fn sync(folder: &Path, layout: Layout) -> Result<(), String> {
-    ClipLibrary::open_own()?.sync_folder(folder, layout)
+    ClipStore::open_own()?.sync_folder(folder, layout)
 }
 
 /// The same change to many clips. Those that work are changed, also when
@@ -42,13 +42,13 @@ pub(super) fn change_many(core: &Core, ids: &[i64], change: &ClipChange) -> Answ
         let c = hold(core);
         (PathBuf::from(&c.config.library.folder), c.config.library.layout())
     };
-    let now = unix_now_secs();
+    let now = unix_time();
     let result = with_library(core, |library| {
         let one = |id: i64| match change {
             ClipChange::Star => library.toggle_favorite(id).map(drop),
             ClipChange::Folder(to) => library.move_clip(id, to.as_deref(), &root, layout),
-            ClipChange::ToTrash => library.soft_delete_clip(id, now),
-            ClipChange::OutOfTrash => library.undo_delete_clip(id),
+            ClipChange::ToTrash => library.throw_away(id, now),
+            ClipChange::OutOfTrash => library.take_out_of_trash(id),
             ClipChange::Title(_) | ClipChange::DeleteForever => Err("This works for one clip only".to_owned()),
         };
         let all = || ids.iter().filter_map(|&id| one(id).err()).collect::<Vec<String>>();
@@ -67,11 +67,11 @@ pub(super) fn change_many(core: &Core, ids: &[i64], change: &ClipChange) -> Answ
     };
     rewarp::log::info("request", &format!("{} clips {what}", ids.len()));
     let mut c = hold(core);
-    c.clips_dirty = true;
+    c.clips_changed = true;
     let message = match change {
         ClipChange::ToTrash => {
             // "Undo" is for a single clip.
-            c.pending_undo = None;
+            c.undo_for = None;
             Some("Moved to the Trash".to_owned())
         }
         _ => {
@@ -119,7 +119,7 @@ pub(super) fn import(core: &Core, folders: Vec<String>, move_files: bool) -> Ans
         if lock(core)?.config.library.layout() == Layout::AsInApp {
             log_failed(sync(&root, Layout::AsInApp));
         }
-        let brought = import_external_clips(&folders, &root, move_files)?;
+        let brought = bring_in_clips(&folders, &root, move_files)?;
         // They came into folders of their games, which tell the game.
         let synced = sync(&root, Layout::ByGame);
         let layout = lock(core)?.config.library.layout();
@@ -132,7 +132,7 @@ pub(super) fn import(core: &Core, folders: Vec<String>, move_files: bool) -> Ans
         } else {
             brought.message()
         };
-        lock(core)?.push_event(message.clone());
+        lock(core)?.note_event(message.clone());
         Ok(message)
     })
 }
@@ -155,7 +155,7 @@ pub(super) fn restore(core: &Core, file: &Path, real_folders: bool) -> Answer {
         if real_folders {
             file_all_away(core, &root, Layout::AsInApp);
         }
-        let clips = with_library(core, ClipLibrary::list_active_clips).unwrap_or_default();
+        let clips = with_library(core, ClipStore::listed_clips).unwrap_or_default();
         let mut g = lock(core)?;
         g.use_clips_folder(root.to_string_lossy().into_owned());
         rewarp::backup::merge_config(&mut g.config, &backup);

@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicBool;
 
 use rewarp::library::remove_unfinished_files;
 use rewarp::log;
-use rewarp::win_ffi::copy_file_to_clipboard;
+use rewarp::win32::copy_file_to_clipboard;
 use rewarp::recorder::{
     check_recording_packets, clips_root_of, is_in_use, keep_spool, put_spool_aside, read_spool_meta, read_spool_parts,
     remove_spool, update_spool_meta, RecordingCheck, RECORDING_TOO_SHORT_MSG,
@@ -48,15 +48,15 @@ pub(crate) fn finish_in_background(core: &Core, recording: Stopped) {
         let mut c = hold(core);
         match saved {
             Some(clip) => {
-                c.clip_flash_counter += 1;
-                c.push_event(format!("Recording saved: {}", clip.title));
+                c.clip_flashes += 1;
+                c.note_event(format!("Recording saved: {}", clip.title));
                 match copied {
-                    Some(true) => c.push_event("Recording copied to the clipboard"),
-                    Some(false) => c.push_event("The clipboard is in use"),
+                    Some(true) => c.note_event("Recording copied to the clipboard"),
+                    Some(false) => c.note_event("The clipboard is in use"),
                     None => {}
                 }
             }
-            None => c.push_event(RECORDING_TOO_SHORT_MSG),
+            None => c.note_event(RECORDING_TOO_SHORT_MSG),
         }
         Ok(())
     });
@@ -161,12 +161,12 @@ pub(crate) fn save_interrupted(core: &Core, spools: Vec<PathBuf>, stop: &AtomicB
         let saved = catching(|| save_spool(core, &spool, Some(RECOVERED_TITLE), Vec::new()));
         match saved {
             Ok(Some(_)) => {
-                hold(core).push_event("Recovered a recording that was interrupted");
+                hold(core).note_event("Recovered a recording that was interrupted");
             }
             Ok(None) => log::info("save", "an interrupted recording was too short to save"),
             Err(e) => {
                 log::warn("save", &format!("recovery failed, will retry next start: {e}"));
-                hold(core).push_event(failed(&e));
+                hold(core).note_event(failed(&e));
             }
         }
     }
@@ -177,7 +177,7 @@ mod tests {
     use super::*;
     use crate::testing::{format, video, TestCore};
     use rewarp::config::ContainerFormat;
-    use rewarp::recorder::{leftover_spools, spool_dir, RecordingSpooler, SpoolMeta};
+    use rewarp::recorder::{leftover_spools, spool_dir, RunningRecording, SpoolMeta};
 
     /// A spool with a part of each length, in changing formats.
     fn make_spool(core: &TestCore, game: &str, part_secs: &[i64]) -> PathBuf {
@@ -196,7 +196,7 @@ mod tests {
             ready: None,
             marks: Vec::new(),
         };
-        let spooler = RecordingSpooler::start(path, &details).unwrap();
+        let spooler = RunningRecording::start(path, &details).unwrap();
         let mut time = 0;
         for (n, secs) in part_secs.iter().enumerate() {
             let format = format(if n % 2 == 0 { 1080 } else { 720 });
@@ -242,7 +242,7 @@ mod tests {
         let details = read_spool_meta(&spool).unwrap();
         remove_spool(&spool);
         let path = spool.with_extension(rewarp::recorder::LIVE);
-        let spooler = RecordingSpooler::start(path, &details).unwrap();
+        let spooler = RunningRecording::start(path, &details).unwrap();
         spooler.begin_stream(format(1080));
         video(0, 60).into_iter().for_each(|picture| spooler.push(picture));
         spooler.finish()
@@ -381,8 +381,8 @@ mod tests {
     #[test]
     #[ignore = "writes gigabytes"]
     fn a_long_recording_needs_little_memory() {
-        use rewarp::remuxer::{edit_mp4_lossless, ClipEditSpec};
-        use rewarp::ring_buffer::{EncodedPacket, PacketTrack};
+        use rewarp::clip_file::{edit_clip_file, ClipEdit};
+        use rewarp::replay_buffer::{MediaPacket, MediaTrack};
         let minutes: i64 = std::env::var("REWARP_MINUTES").map_or(60, |m| m.parse().unwrap());
         let core = TestCore::new();
         let path = spool_dir(&core.clips_folder()).join(".recording_1000_1.spool");
@@ -402,16 +402,16 @@ mod tests {
         };
         let loud: Vec<u8> = (0..48_000_u32).flat_map(|n| ((n * 37 % 20_000) as i16 - 10_000).to_le_bytes().repeat(2)).collect();
         let (before, most) = most_memory_during(|| {
-            let spooler = RecordingSpooler::start(path.clone(), &details).unwrap();
+            let spooler = RunningRecording::start(path.clone(), &details).unwrap();
             spooler.begin_stream(format(1080));
             for second in 0..minutes * 60 {
                 let time = second * TICKS_PER_SEC;
-                let sound = [PacketTrack::GameAudio, PacketTrack::MicAudio].map(|track| EncodedPacket {
+                let sound = [MediaTrack::GameAudio, MediaTrack::MicAudio].map(|track| MediaPacket {
                     track,
-                    pts_100ns: time,
-                    dts_100ns: time,
-                    duration_100ns: TICKS_PER_SEC,
-                    is_idr_keyframe: true,
+                    at_100ns: time,
+                    decode_at_100ns: time,
+                    lasts_100ns: TICKS_PER_SEC,
+                    is_key: true,
                     data: loud.clone().into(),
                 });
                 for packet in video(time, 1).into_iter().chain(sound) {
@@ -436,12 +436,12 @@ mod tests {
         let target = clip.with_extension("edit.mp4");
         let began = std::time::Instant::now();
         let (before, most) = most_memory_during(|| {
-            let spec = ClipEditSpec {
-                end_secs: (minutes * 60) as f32,
-                track_volumes: &[(0, 0.5), (1, 1.5)],
+            let spec = ClipEdit {
+                ends_at: (minutes * 60) as f32,
+                volumes: &[(0, 0.5), (1, 1.5)],
                 ..Default::default()
             };
-            edit_mp4_lossless(&clip, &target, &spec).unwrap();
+            edit_clip_file(&clip, &target, &spec).unwrap();
         });
         println!("volume changed: {before} -> {most} MB in {:.1} s", began.elapsed().as_secs_f32());
         assert!(most - before < 200);

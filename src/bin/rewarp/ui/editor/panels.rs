@@ -8,7 +8,7 @@ use rewarp::ui_kit::{icons, Button};
 
 use super::{parts, Editor};
 use crate::state::RewarpUiState;
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Panel {
@@ -69,7 +69,7 @@ pub(super) fn rail(ui: &mut Ui, e: &mut Editor, r: Rect) {
 fn entry(ui: &Ui, at: Rect, icon: &str, icon_color: Color32, label: &str, fg: Color32) {
     let (size, up, font) = if at.height() < 52.0 { (16.0, 0.31, text::caption()) } else { (22.0, 0.39, text::body()) };
     icons::paint(ui.painter(), Pos2::new(at.center().x, at.top() + at.height() * up), icon, size, icon_color);
-    ui.painter().text(Pos2::new(at.center().x, at.bottom() - at.height() * 0.24), Align2::CENTER_CENTER, tr_ui(label), font, fg);
+    ui.painter().text(Pos2::new(at.center().x, at.bottom() - at.height() * 0.24), Align2::CENTER_CENTER, tr(label), font, fg);
 }
 
 /// No panel: the tools of the photo editor, over the video.
@@ -82,7 +82,7 @@ fn draw_button(ui: &mut Ui, e: &mut Editor, at: Rect) {
     }
     let fg = if lit { color::TEXT } else if can { color::TEXT_MUTED } else { color::TEXT_DIM };
     entry(ui, at, icons::PEN, fg, "Draw", fg);
-    let resp = resp.on_hover_text(tr_ui("Arrows, shapes, blur and more on your video"));
+    let resp = resp.on_hover_text(tr("Arrows, shapes, blur and more on your video"));
     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         e.draw_here();
     }
@@ -99,20 +99,20 @@ pub(super) fn render(ui: &mut Ui, e: &mut Editor, state: &mut RewarpUiState, r: 
 }
 
 fn hint(ui: &mut Ui, s: &str) {
-    ui.label(RichText::new(tr_ui(s)).font(text::caption()).color(color::TEXT_DIM));
+    ui.label(RichText::new(tr(s)).font(text::caption()).color(color::TEXT_DIM));
 }
 
 // --- text ------------------------------------------------------------------
 
 /// A sample of a title style, drawn by the engine itself.
 fn sample(ui: &Ui, style: TitleStyle, px: u32) -> Option<TextureHandle> {
-    let key = Id::new(("editor_style", style as u8, px, tr_ui("Text").len()));
+    let key = Id::new(("editor_style", style as u8, px, tr("Text").len()));
     if let Some(t) = ui.data(|d| d.get_temp::<TextureHandle>(key)) {
         return Some(t);
     }
     let t = Title {
         id: 0,
-        text: tr_ui("Text").to_owned(),
+        text: tr("Text").to_owned(),
         at: 0.0,
         secs: 1.0,
         pos: (0.5, 0.5),
@@ -143,7 +143,7 @@ fn styles(ui: &mut Ui, e: &mut Editor) {
                 let at = Rect::from_center_size(r.center() - Vec2::new(0.0, 10.0), size * ((r.width() - 8.0) / size.x).min(1.0));
                 ui.painter().image(t.id(), at, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
             }
-            ui.painter().text(Pos2::new(r.center().x, r.bottom() - 14.0), Align2::CENTER_CENTER, tr_ui(name), text::caption(), color::TEXT_MUTED);
+            ui.painter().text(Pos2::new(r.center().x, r.bottom() - 14.0), Align2::CENTER_CENTER, tr(name), text::caption(), color::TEXT_MUTED);
             if resp.clicked() {
                 crate::ui::second_click::once(ui.ctx());
                 e.add_title(*style);
@@ -159,8 +159,8 @@ fn styles(ui: &mut Ui, e: &mut Editor) {
 
 fn music(ui: &mut Ui, e: &mut Editor) {
     parts::heading(ui, "Add music");
-    if ui.add(Button::secondary(tr_ui("From your PC")).icon(icons::FOLDER_OPEN).full_width()).clicked() {
-        if let Some(path) = rewarp::win_ffi::pick_sound_file_dialog() {
+    if ui.add(Button::secondary(tr("From your PC")).icon(icons::FOLDER_OPEN).full_width()).clicked() {
+        if let Some(path) = rewarp::win32::ask_for_sound() {
             e.add_sound_file(ui.ctx(), path);
         }
     }
@@ -189,8 +189,8 @@ fn frame(ui: &mut Ui, e: &mut Editor) {
         let mark = Rect::from_center_size(Pos2::new(r.left() + 26.0, r.center().y), size);
         ui.painter().rect_stroke(mark, Rounding::same(2.5), Stroke::new(1.6_f32, if on { color::accent() } else { color::TEXT_MUTED }));
         let x = r.left() + 50.0;
-        ui.painter().text(Pos2::new(x, r.center().y - 8.0), Align2::LEFT_CENTER, tr_ui(name), text::label(), color::TEXT);
-        ui.painter().text(Pos2::new(x, r.center().y + 9.0), Align2::LEFT_CENTER, tr_ui(what), text::caption(), color::TEXT_MUTED);
+        ui.painter().text(Pos2::new(x, r.center().y - 8.0), Align2::LEFT_CENTER, tr(name), text::label(), color::TEXT);
+        ui.painter().text(Pos2::new(x, r.center().y + 9.0), Align2::LEFT_CENTER, tr(what), text::caption(), color::TEXT_MUTED);
         if resp.clicked() && !on {
             e.h.edit("shape", |p| p.shape = shape);
             e.h.settle();

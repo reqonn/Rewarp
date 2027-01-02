@@ -9,23 +9,23 @@ use rewarp::ui_kit::theme::color;
 use rewarp::ui_kit::{icon_button, icons, Button, Toggle};
 
 use super::kit::{self, card, divider, row};
-use super::recording::{hotkey_row, DEVICE_DD_W, SLIDER_W};
+use super::recording::{keys_row, DEVICE_DD_W, SLIDER_W};
 use super::{commit, commit_soon};
 use crate::state::{RewarpUiState};
 use crate::ui::pages::widgets;
-use crate::ui::tr_ui;
+use crate::ui::tr;
 use rewarp::ipc::Request;
 
 // --- output ----------------------------------------------------------------
 
 /// The one Windows uses goes by one name, for output and input.
 fn device_name(name: &str) -> &str {
-    if [DEFAULT_OUTPUT, DEFAULT_INPUT].contains(&name) { tr_ui("Windows default") } else { name }
+    if [DEFAULT_OUTPUT, DEFAULT_INPUT].contains(&name) { tr("Windows default") } else { name }
 }
 
 pub(super) fn output_device_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     let dev = state.snapshot.config.sound.output.clone();
-    row(ui, "Output device", tr_ui("The device Rewarp records."), |ui| {
+    row(ui, "Output device", tr("The device Rewarp records."), |ui| {
         kit::dropdown(ui, "game_audio", device_name(&dev), DEVICE_DD_W, 300.0, |ui| {
             let mut picked = false;
             for d in state.snapshot.sound.outputs.clone() {
@@ -44,15 +44,15 @@ pub(super) fn output_device_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64
 
 /// Record on/off, input device and a live level test.
 pub(super) fn mic_rows(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    row(ui, "Record microphone", tr_ui("Adds your voice to your clips."), |ui| {
+    row(ui, "Record microphone", tr("Adds your voice to your clips."), |ui| {
         let mut on = state.snapshot.config.sound.mic.on;
         if ui.add(Toggle::new(&mut on)).changed() {
-            state.dispatch_ipc(Request::Microphone(on), now);
+            state.ask_recorder(Request::Microphone(on), now);
         }
     });
     divider(ui);
     let dev = state.snapshot.config.sound.mic.device.clone();
-    row(ui, "Input device", tr_ui("The microphone you talk into."), |ui| {
+    row(ui, "Input device", tr("The microphone you talk into."), |ui| {
         kit::dropdown(ui, "mic_device", device_name(&dev), DEVICE_DD_W, 300.0, |ui| {
             let mut picked = false;
             for d in state.snapshot.sound.inputs.clone() {
@@ -79,9 +79,9 @@ fn mic_test_row(ui: &mut Ui, state: &mut RewarpUiState) {
     }
     let failed = state.pages.mic_test.as_ref().is_some_and(|m| m.failed());
     let desc = if failed { "This microphone could not be opened." } else { "The bar moves when you talk." };
-    row(ui, "Test microphone", tr_ui(desc), |ui| {
+    row(ui, "Test microphone", tr(desc), |ui| {
         let running = state.pages.mic_test.is_some() && !failed;
-        if ui.add(Button::secondary(tr_ui(if running { "Stop" } else { "Test" }))).clicked() {
+        if ui.add(Button::secondary(tr(if running { "Stop" } else { "Test" }))).clicked() {
             state.pages.mic_test = (!running).then(|| rewarp::audio::mic_meter::MicMeter::start(&state.snapshot.config.sound.mic.device));
         }
         let level = match &state.pages.mic_test {
@@ -99,20 +99,20 @@ pub(super) fn microphone(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "", |ui| {
         mic_rows(ui, state, now);
         divider(ui);
-        row(ui, "Reduce background noise", tr_ui("Removes fan, keyboard and other background noise."), |ui| {
+        row(ui, "Reduce background noise", tr("Removes fan, keyboard and other background noise."), |ui| {
             if ui.add(Toggle::new(&mut state.snapshot.config.sound.mic.noise_reduction)).changed() {
                 commit(state, now);
             }
         });
         divider(ui);
-        row(ui, "Push to talk", tr_ui("Only records while you hold the key."), |ui| {
+        row(ui, "Push to talk", tr("Only records while you hold the key."), |ui| {
             if ui.add(Toggle::new(&mut state.snapshot.config.sound.mic.push_to_talk)).changed() {
                 commit(state, now);
             }
         });
         if state.snapshot.config.sound.mic.push_to_talk {
             divider(ui);
-            hotkey_row(ui, state, Hotkey::PushToTalk);
+            keys_row(ui, state, Hotkey::PushToTalk);
         }
     });
 }
@@ -120,7 +120,7 @@ pub(super) fn microphone(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 // --- sound effects -----------------------------------------------------------
 
 pub(super) fn sounds_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    row(ui, "Play sounds", tr_ui("When you clip, record or mute your mic."), |ui| {
+    row(ui, "Play sounds", tr("When you clip, record or mute your mic."), |ui| {
         if ui.add(Toggle::new(&mut state.snapshot.config.app.sounds)).changed() {
             commit(state, now);
         }
@@ -151,7 +151,7 @@ pub(super) fn sound_effects(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
                     divider(ui);
                 }
                 let own = own_sound(state, sound).map(|o| o.name.clone());
-                let from = own.map_or_else(|| tr_ui("Rewarp's sound").to_owned(), |name| widgets::fit(ui, &name, kit::desc_font(), 220.0));
+                let from = own.map_or_else(|| tr("Rewarp's sound").to_owned(), |name| widgets::fit(ui, &name, kit::desc_font(), 220.0));
                 row(ui, sound.label(), &from, |ui| one_sound(ui, state, sound, now));
             }
         });
@@ -175,7 +175,7 @@ fn take_chosen(state: &mut RewarpUiState, now: f64) {
             all.push(own);
             changed_own(state, now);
         }
-        Err(why) => state.banner = Some((tr_ui(&why).to_owned(), now)),
+        Err(why) => state.banner = Some((tr(&why).to_owned(), now)),
     }
 }
 
@@ -186,7 +186,7 @@ fn changed_own(state: &mut RewarpUiState, now: f64) {
 }
 
 fn choose_own(ctx: &egui::Context, state: &mut RewarpUiState, sound: UiSound) {
-    let Some(file) = rewarp::win_ffi::pick_sound_file_dialog() else { return };
+    let Some(file) = rewarp::win32::ask_for_sound() else { return };
     let (tx, rx) = std::sync::mpsc::channel();
     let ctx = ctx.clone();
     std::thread::spawn(move || {
@@ -214,16 +214,16 @@ fn one_sound(ui: &mut Ui, state: &mut RewarpUiState, sound: UiSound, now: f64) {
     let own = own_sound(state, sound).cloned();
     if own.is_some() {
         let back = icon_button(ui, icons::RESTORE, 30.0, 14.0, color::TEXT_MUTED);
-        if back.on_hover_text(tr_ui("Back to Rewarp's sound")).clicked() {
+        if back.on_hover_text(tr("Back to Rewarp's sound")).clicked() {
             state.snapshot.config.app.own_sounds.retain(|o| o.sound != sound);
             changed_own(state, now);
         }
     }
-    if ui.add(Button::secondary(tr_ui("Change"))).on_hover_text(tr_ui("Use your own sound, up to 5 seconds")).clicked() {
+    if ui.add(Button::secondary(tr("Change"))).on_hover_text(tr("Use your own sound, up to 5 seconds")).clicked() {
         choose_own(ui.ctx(), state, sound);
     }
     let play = icon_button(ui, icons::PLAY, 30.0, 13.0, color::TEXT_MUTED);
-    if play.on_hover_text(tr_ui("Listen")).clicked() {
+    if play.on_hover_text(tr("Listen")).clicked() {
         rewarp::audio::preview_sound(sound, own.as_ref(), state.snapshot.config.app.sound_volume);
     }
 }

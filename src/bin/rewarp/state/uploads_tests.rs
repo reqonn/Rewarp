@@ -19,8 +19,8 @@ struct Stage {
     game: Arc<AtomicBool>,
 }
 
-fn clip(id: i64, made_at: i64) -> ClipRecord {
-    ClipRecord {
+fn clip(id: i64, made_at: i64) -> SavedClip {
+    SavedClip {
         file: format!("C:/nowhere/{id}.mp4"),
         picture: String::new(),
         secs: 10.0,
@@ -55,7 +55,7 @@ impl RewarpUiState {
         {
             let mut all = uploads.shared.lock();
             (all.cloud, all.ready, all.working) = (cloud.clone(), true, true);
-            let ClipRecord { id, bytes, secs, made_at, .. } = clips[0];
+            let SavedClip { id, bytes, secs, made_at, .. } = clips[0];
             all.kept.clips.insert(id, There { place: place.clone(), key: "a.mp4".into(), bytes, secs, made_at });
             all.now = Some(Now { clip: clips[1].id, made_at: clips[1].made_at, percent: 40, by_itself: false, stop: None });
             all.queue.push_back(Job::new(&clips[2], false));
@@ -123,7 +123,7 @@ impl Stage {
     }
 
     /// The library looks different now.
-    fn change(&mut self, change: impl FnOnce(&mut Vec<ClipRecord>)) {
+    fn change(&mut self, change: impl FnOnce(&mut Vec<SavedClip>)) {
         change(&mut self.state.snapshot.library.clips);
         self.state.clips_rev += 1;
         self.state.poll_uploads(0.0);

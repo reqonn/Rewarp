@@ -7,7 +7,7 @@ use std::sync::Arc;
 use super::look;
 use super::model::{Edges, Part, Placed, Project};
 use super::titles::{self, Picture};
-use crate::transcoder::source::Pixels;
+use crate::recode::source::Pixels;
 use image::RgbaImage;
 use crate::video_out::{cpu, gpu::Converter, Gpu, PictureIn};
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;

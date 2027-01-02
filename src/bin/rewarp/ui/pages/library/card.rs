@@ -9,22 +9,22 @@ use crate::ui::pages::tile;
 pub(super) fn open_from_list(
     ctx: &egui::Context,
     state: &mut RewarpUiState,
-    clip: &ClipRecord,
+    clip: &SavedClip,
     src: Source,
     list: &[usize],
     now_secs: f64,
 ) {
     let clips = clips_of(state, src);
     let ids = list.iter().filter_map(|&i| clips.get(i)).map(|c| c.id).collect();
-    state.viewer.list = (state.browsing.page != crate::state::NavTab::Home).then_some(ids);
-    state.open_clip_modal_with_ctx(ctx, clip, now_secs);
+    state.viewer.list = (state.browsing.page != crate::state::MainPage::Home).then_some(ids);
+    state.open_clip(ctx, clip, now_secs);
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(in crate::ui) fn clip_card(
     ui: &mut Ui,
     state: &mut RewarpUiState,
-    clip: &ClipRecord,
+    clip: &SavedClip,
     src: Source,
     card_w: f32,
     thumb_h: f32,
@@ -49,7 +49,7 @@ pub(in crate::ui) fn clip_card(
     // The card keeps its colour on hover (a thin edge shows hover instead).
     tile::back(&p, card);
 
-    let thumb_tex = state.get_or_load_thumbnail(ui.ctx(), &clip.picture);
+    let thumb_tex = state.thumbnail(ui.ctx(), &clip.picture);
     tile::picture(&p, thumb, thumb_tex.as_ref(), icons::CLIPS, trash);
     // Play a muted preview as soon as the pointer is on the card. The bar
     // along the bottom of the thumbnail scrubs while pressed or dragged.
@@ -84,7 +84,7 @@ pub(in crate::ui) fn clip_card(
             let size = tex.size_vec2();
             let shape = size.x / size.y.max(1.0) * thumb.height() / thumb.width();
             if (shape - 1.0).abs() < 0.02 {
-                crate::art::paint_rounded_image(&p, tex.id(), thumb, round, full, Color32::WHITE);
+                crate::drawing::paint_rounded(&p, tex.id(), thumb, round, full, Color32::WHITE);
             } else {
                 // Framed like the thumbnail: whole, on black.
                 p.rect_filled(thumb, round, Color32::BLACK);
@@ -111,7 +111,7 @@ pub(in crate::ui) fn clip_card(
         p.rect_filled(thumb, round, Color32::from_black_alpha(dim));
     }
 
-    let length = tile::duration(&p, thumb, clip.duration_str());
+    let length = tile::duration(&p, thumb, clip.length_text());
     if let Some(mark) = state.uploads.mark(clip).filter(|_| !trash) {
         tile::cloud(&p, length, mark);
     }
@@ -142,7 +142,7 @@ pub(in crate::ui) fn clip_card(
             select_click(state, list, pos_in_list, true, shift);
         } else if star_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             clicked = true;
-            state.dispatch_ipc(Request::Clip { id: clip.id, change: ClipChange::Star }, now_secs);
+            state.ask_recorder(Request::Clip { id: clip.id, change: ClipChange::Star }, now_secs);
         }
 
         // On hover: preview sound on/off in the bottom-left corner, in line
@@ -163,7 +163,7 @@ pub(in crate::ui) fn clip_card(
         clicked |= title_editor(ui, state, title_rect, now_secs);
     } else {
         let auto = is_auto_title(&clip.title, &clip.game);
-        let shown = if auto { tr_ui("Untitled").to_owned() } else { clip.title.clone() };
+        let shown = if auto { tr("Untitled").to_owned() } else { clip.title.clone() };
         let fg = tile::name_color(trash || auto);
         let g = p.layout_no_wrap(widgets::fit(ui, &shown, text::title(), title_rect.width() - 8.0), text::title(), fg);
         let tp = Pos2::new(title_rect.left() + 4.0, title_rect.center().y - g.size().y / 2.0);
@@ -180,17 +180,17 @@ pub(in crate::ui) fn clip_card(
             }
         }
     }
-    let now_unix = rewarp::win_ffi::unix_now_secs();
+    let now_unix = rewarp::win32::unix_time();
     let meta_y = thumb.bottom() + tile::LINE_Y;
     let badge = Rect::from_center_size(Pos2::new(card.left() + pad + 8.0, meta_y), Vec2::splat(16.0));
     // Clips with no known game ("Imported") read "Unknown", with no icon.
     let unknown = is_unknown_game(&clip.game);
     if !unknown {
-        crate::ui::paint_game_badge(ui, state, badge, &clip.game, color::TEXT_DIM);
+        crate::ui::paint_game(ui, state, badge, &clip.game, color::TEXT_DIM);
     }
-    let (ago, size) = (clip.relative_time(now_unix), crate::ui::format_file_size(clip.bytes));
+    let (ago, size) = (clip.time_ago(now_unix), crate::ui::file_size_text(clip.bytes));
     let folder = clip.collection.as_ref().filter(|f| !trash && !matches!(&state.pages.view, LibraryView::Folder(v) if v == *f));
-    let mut facts = vec![game_label(&clip.game), tr_ui(&ago), &size];
+    let mut facts = vec![game_label(&clip.game), tr(&ago), &size];
     facts.extend(folder.map(|f| folders::leaf(f)));
     let mx = if unknown { card.left() + pad } else { badge.right() + 7.0 };
     let meta = widgets::facts(ui, &facts, 2, text::body(), card.right() - mx - pad);
@@ -261,8 +261,8 @@ pub(in crate::ui) fn clip_card(
                     }
                         .as_shape(back, rr),
                 );
-                match state.get_or_load_thumbnail(ui.ctx(), path) {
-                    Some(tex) => crate::art::paint_rounded_image(
+                match state.thumbnail(ui.ctx(), path) {
+                    Some(tex) => crate::drawing::paint_rounded(
                         &gp,
                         tex.id(),
                         back,
@@ -285,7 +285,7 @@ pub(in crate::ui) fn clip_card(
                 .as_shape(r, rr),
             );
             match &thumb_tex {
-                Some(tex) => crate::art::paint_rounded_image(
+                Some(tex) => crate::drawing::paint_rounded(
                     &gp,
                     tex.id(),
                     r,
@@ -403,5 +403,5 @@ pub(super) fn finish_title(ctx: &egui::Context, state: &mut RewarpUiState, keep:
     }
     clip.title = new.to_owned();
     state.clips_rev = state.clips_rev.wrapping_add(1);
-    state.dispatch_ipc(Request::Clip { id, change: ClipChange::Title(new.to_owned()) }, now_secs);
+    state.ask_recorder(Request::Clip { id, change: ClipChange::Title(new.to_owned()) }, now_secs);
 }

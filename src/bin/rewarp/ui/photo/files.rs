@@ -10,7 +10,7 @@ use rewarp::picture_file;
 
 use super::goal::hidden_areas;
 use rewarp::screenshot::original;
-use rewarp::win_ffi::{copy_picture_to_clipboard, copy_text_to_clipboard, move_to_recycle_bin, picture_on_clipboard, PastedPicture};
+use rewarp::win32::{copy_picture_to_clipboard, copy_text_to_clipboard, move_to_recycle_bin, picture_on_clipboard, PastedPicture};
 
 /// What the files of drawings begin with.
 pub(crate) const DRAWING: &str = "drawing-";

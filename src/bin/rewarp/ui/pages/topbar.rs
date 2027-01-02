@@ -7,15 +7,15 @@ use egui::{
     Align, Align2, Color32, CursorIcon, Id, Layout, Pos2, Rect, RichText, Rounding, Sense, Stroke,
     TextEdit, Ui, Vec2, ViewportCommand,
 };
-use rewarp::config::{ClipLength, FrameRate, Resolution};
+use rewarp::config::{ReplayLength, FrameRate, Resolution};
 use rewarp::ipc::Request;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{icons, Button, Toggle};
 
 use super::widgets::{self, popout_heading, popout_row};
-use crate::state::{NavTab, RewarpUiState, SettingsCategory, UpdateStatus};
+use crate::state::{MainPage, RewarpUiState, SettingsTab, UpdateStep};
 use crate::ui::layers::Layers;
-use crate::ui::{paint_game_badge, tr_ui, window_ctrl_button, WindowButton};
+use crate::ui::{paint_game, tr, window_button, WindowButton};
 
 mod recorder;
 mod shortcuts;
@@ -38,7 +38,7 @@ pub(super) fn render(
     ui.spacing_mut().item_spacing.x = space::XS;
 
     if logo(ui, state).clicked() {
-        state.navigate(NavTab::Home);
+        state.navigate(MainPage::Home);
     }
     if back_arrow(ui, state.can_go_back()).clicked() {
         state.go_back();
@@ -115,8 +115,8 @@ impl Room {
         let keys: f32 = [&cfg.keys.save_clip, &cfg.keys.record].iter().map(|k| widgets::keycap_width(ui, k) + space::SM).sum();
         let game = text_w(&recorder_status(state).0).min(GAME_W) + 46.0;
         // Labels that change while recording, at their widest.
-        let names = text_w("Clip 30m") + text_w(&format!("{} \u{b7} 00:00", tr_ui("Stop"))) + 44.0;
-        let quality = text_w(&cfg.top_bar_quality_label()) + 40.0;
+        let names = text_w("Clip 30m") + text_w(&format!("{} \u{b7} 00:00", tr("Stop"))) + 44.0;
+        let quality = text_w(&cfg.quality_in_top_bar()) + 40.0;
         let left = ui.available_width() - RIGHT_W - SEARCH_MIN - CHIP_H - space::XS * 6.0;
         if game + names + quality + keys <= left {
             Self::All
@@ -192,8 +192,8 @@ fn mic_button(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
         );
     }
     let tip = if on { "Microphone is recorded. Click to mute" } else { "Microphone is muted. Click to record it" };
-    if resp.on_hover_text(tr_ui(tip)).clicked() {
-        state.dispatch_ipc(Request::Microphone(!on), now_secs);
+    if resp.on_hover_text(tr(tip)).clicked() {
+        state.ask_recorder(Request::Microphone(!on), now_secs);
     }
 }
 
@@ -207,15 +207,15 @@ pub(super) const WINDOW_CONTROLS_W: f32 = space::SM + 36.0 * 3.0 + 2.0 * 2.0;
 pub(super) fn window_controls(ui: &mut Ui, ctx: &egui::Context, state: &mut RewarpUiState, is_maximized: bool) {
     ui.spacing_mut().item_spacing.x = 2.0;
     ui.add_space(space::SM);
-    if window_ctrl_button(ui, WindowButton::Close).clicked() {
+    if window_button(ui, WindowButton::Close).clicked() {
         // `ui::closing` decides what comes of it, as for Alt+F4 and the taskbar.
         ctx.send_viewport_cmd(ViewportCommand::Close);
     }
-    if window_ctrl_button(ui, if is_maximized { WindowButton::Restore } else { WindowButton::Maximize }).clicked() {
+    if window_button(ui, if is_maximized { WindowButton::Restore } else { WindowButton::Maximize }).clicked() {
         state.frame.want_maximized = Some(!is_maximized);
         ctx.request_repaint();
     }
-    if window_ctrl_button(ui, WindowButton::Minimize).clicked() {
+    if window_button(ui, WindowButton::Minimize).clicked() {
         ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
     }
 }
@@ -229,7 +229,7 @@ fn search_box(ui: &mut Ui, state: &mut RewarpUiState, width: f32) {
         ui.painter().rect_stroke(rect, Rounding::same(radius::MD), Stroke::new(1.0_f32, color::line()));
     }
     icons::paint(ui.painter(), Pos2::new(rect.left() + 16.0, rect.center().y), icons::SEARCH, 14.0, color::TEXT_DIM);
-    let pictures = state.browsing.page == NavTab::Screenshots;
+    let pictures = state.browsing.page == MainPage::Screenshots;
     let has_text = !state.browsing.search.is_empty();
     // One text row, centred on the box's middle line (same as the icon).
     let row_h = ui.fonts(|f| f.row_height(&text::body()));
@@ -243,13 +243,13 @@ fn search_box(ui: &mut Ui, state: &mut RewarpUiState, width: f32) {
             .id(id)
             .frame(false)
             .margin(egui::Margin::ZERO)
-            .hint_text(tr_ui(if pictures { "Search screenshots" } else { "Search clips" }))
+            .hint_text(tr(if pictures { "Search screenshots" } else { "Search clips" }))
             .font(text::body())
             .text_color(color::TEXT)
             .desired_width(edit.width()),
     );
-    if resp.changed() && !pictures && state.browsing.page != NavTab::AllClips {
-        state.navigate(NavTab::AllClips);
+    if resp.changed() && !pictures && state.browsing.page != MainPage::AllClips {
+        state.navigate(MainPage::AllClips);
     }
     if has_text {
         if rewarp::ui_kit::close_button_at(ui, Pos2::new(rect.right() - 16.0, rect.center().y), 22.0).clicked() {

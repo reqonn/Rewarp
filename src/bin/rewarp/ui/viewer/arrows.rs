@@ -15,7 +15,7 @@ pub(super) fn places(screen: Rect) -> [Rect; 2] {
 
 /// Draws both and returns the clip whose arrow was clicked.
 pub(super) fn show(ui: &mut Ui, f: &ViewerFrame, screen: Rect, alpha: f32) -> Option<i64> {
-    let to = [f.prev_clip_id, f.next_clip_id];
+    let to = [f.clip_before, f.clip_after];
     let on = pair(ui, to.map(|id| id.is_some()), ["Previous clip", "Next clip"], screen, alpha)?;
     to[usize::from(on)]
 }
@@ -40,7 +40,7 @@ fn arrow(ui: &mut Ui, rect: Rect, there: bool, name: &'static str, forward: bool
     let hot = there && resp.hovered();
     let outwards = if forward { 1.0 } else { -1.0 };
 
-    let push = 2.0 * ease_out_cubic(ctx.animate_bool_with_time(id, hot, 0.12)) + swap::arrow_nudge(&ctx, forward);
+    let push = 2.0 * ease_out(ctx.animate_bool_with_time(id, hot, 0.12)) + swap::arrow_nudge(&ctx, forward);
     let edge_x = if forward { rect.right() - FROM_EDGE } else { rect.left() + FROM_EDGE };
     let middle = Pos2::new(edge_x, rect.center().y);
     let tip = middle + Vec2::new(outwards * (6.0 + push), 0.0);
@@ -55,7 +55,7 @@ fn arrow(ui: &mut Ui, rect: Rect, there: bool, name: &'static str, forward: bool
 
     if hot {
         ctx.set_cursor_icon(CursorIcon::PointingHand);
-        paint_name(ui, tr_ui(name), middle, alpha);
+        paint_name(ui, tr(name), middle, alpha);
     }
     there && resp.clicked()
 }

@@ -13,7 +13,7 @@ pub const SIDE: u32 = 480;
 const MOST: usize = 1500;
 
 fn folder() -> PathBuf {
-    crate::config::AppConfig::app_data_dir().join("small")
+    crate::config::AppConfig::rewarp_folder().join("small")
 }
 
 /// The small version of this picture. `None` when it cannot be read.

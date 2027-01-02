@@ -9,7 +9,7 @@ use std::time::Duration;
 const FRESH: Duration = Duration::from_secs(20);
 
 fn file() -> PathBuf {
-    rewarp::config::AppConfig::app_data_dir().join("show_screenshots")
+    rewarp::config::AppConfig::rewarp_folder().join("show_screenshots")
 }
 
 /// Opens the app, or brings it to the front, with the screenshots.

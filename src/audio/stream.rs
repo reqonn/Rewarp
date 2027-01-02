@@ -17,7 +17,7 @@ use super::listener::{Batch, Listener, Opened};
 use super::pending::Pending;
 use super::program::activate_program;
 use super::sides::Sides;
-use crate::win_ffi::qpc_now_100ns;
+use crate::win32::now_100ns;
 
 /// Below this it is silence in 16 bit.
 const QUIETEST: f32 = 0.5 / 32_768.0;
@@ -84,7 +84,7 @@ impl SoundStream {
             Opened::start(activate_program(pid, only)?, 2, AUDCLNT_STREAMFLAGS_LOOPBACK, true)
         };
         let id = format!("program {pid} only={only}");
-        let name = crate::game_detector::resolve_pid_exe_name(pid).unwrap_or_else(|| "a program that is gone".to_owned());
+        let name = crate::game_finder::program_of_process(pid).unwrap_or_else(|| "a program that is gone".to_owned());
         let what = if only { name } else { format!("everything but {name}") };
         let stream = Self::listen(&what, &id, None, open)?;
         Some(Self { program: pid, only, ..stream })
@@ -119,7 +119,7 @@ impl SoundStream {
         if let Some(sides) = &mut self.sides {
             sides.even_out(&mut self.out);
         }
-        let ended = if self.out.is_empty() { qpc_now_100ns() } else { self.came.ended };
+        let ended = if self.out.is_empty() { now_100ns() } else { self.came.ended };
         (&self.out, ended)
     }
 
@@ -227,11 +227,11 @@ mod tests {
     #[test]
     #[ignore = "opens every microphone for a moment"]
     fn a_stream_is_on_the_device_it_is_for() {
-        use crate::audio::devices::{enumerate_input_devices, enumerate_output_devices};
+        use crate::audio::devices::{list_microphones, list_speakers};
         use windows::core::Interface;
         use windows::Win32::Media::Audio::{IAudioSessionControl, IAudioSessionControl2};
         let _com = crate::mf::Com::start();
-        for (way, names) in [(Way::Out, enumerate_output_devices()), (Way::In, enumerate_input_devices())] {
+        for (way, names) in [(Way::Out, list_speakers()), (Way::In, list_microphones())] {
             for name in names {
                 let id = wanted(way, &name).unwrap();
                 let stream = unsafe { if way == Way::Out { open_output(&id) } else { open_microphone(&id) } };
@@ -261,7 +261,7 @@ mod tests {
         for wait in [100, 10, 300, 1_000, 1_700, 0, 10, 2_500, 0, 0, 20] {
             std::thread::sleep(Duration::from_millis(wait));
             let (pcm, ended) = stream.read(1.0);
-            let (frames, late) = (pcm.len() / 4, (qpc_now_100ns() - ended) / 10_000);
+            let (frames, late) = (pcm.len() / 4, (now_100ns() - ended) / 10_000);
             println!("after {wait} ms: {} ms of sound that ended {late} ms ago", frames / 48);
             all += frames;
             // Every piece ends where its length says.

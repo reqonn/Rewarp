@@ -12,7 +12,7 @@ use rewarp::config::{AppConfig, Smoothness};
 use rewarp::ipc::TrimEdit;
 use rewarp::library::ExternalClipSource;
 
-use super::{NavTab, SettingsCategory, SortOrder, UpdateStatus};
+use super::{MainPage, SettingsTab, ClipSort, UpdateStep};
 
 /// How things stand between the window and the recorder.
 #[derive(Default)]
@@ -43,14 +43,14 @@ impl Link {
 
 /// The page that is open, and what is searched for there.
 pub struct Browsing {
-    pub page: NavTab,
+    pub page: MainPage,
     pub search: String,
-    pub sort: SortOrder,
+    pub sort: ClipSort,
 }
 
 impl Default for Browsing {
     fn default() -> Self {
-        Self { page: NavTab::Home, search: String::new(), sort: SortOrder::Newest }
+        Self { page: MainPage::Home, search: String::new(), sort: ClipSort::Newest }
     }
 }
 
@@ -265,7 +265,7 @@ pub struct Pictures {
 
 pub struct SettingsPage {
     pub startup: crate::ui::pages::settings::Startup,
-    pub category: SettingsCategory,
+    pub category: SettingsTab,
     pub tab: usize,
     pub search: String,
     /// The hotkey that waits for keys.
@@ -283,14 +283,14 @@ pub struct SettingsPage {
     /// The field for an accent color of one's own, and whether that is open.
     pub mixer: rewarp::ui_kit::colors::Mixer,
     pub mixing: bool,
-    pub update: UpdateStatus,
+    pub update: UpdateStep,
 }
 
 impl Default for SettingsPage {
     fn default() -> Self {
         Self {
             startup: Default::default(),
-            category: SettingsCategory::Capture,
+            category: SettingsTab::Capture,
             tab: 0,
             search: String::new(),
             rebind: None,
@@ -302,7 +302,7 @@ impl Default for SettingsPage {
             own_sound: None,
             mixer: Default::default(),
             mixing: false,
-            update: UpdateStatus::Idle,
+            update: UpdateStep::Idle,
         }
     }
 }

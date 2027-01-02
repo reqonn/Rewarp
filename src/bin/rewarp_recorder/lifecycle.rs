@@ -203,11 +203,11 @@ pub(super) fn go_on_in_background(
         // SAFETY: changes only this thread's own priority. The game goes first.
         let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
         if let Err(e) = catching(|| job(&shared)) {
-            hold(&shared).push_event(failed(&e));
+            hold(&shared).note_event(failed(&e));
         }
     });
     if let Err(e) = spawned {
-        hold(core).push_event(failed(&e.to_string()));
+        hold(core).note_event(failed(&e.to_string()));
     }
 }
 
@@ -291,7 +291,7 @@ pub(super) fn finish_saves(core: &Core, at_most: Duration) -> bool {
     let (background, recording) = {
         let mut c = hold(core);
         c.shutting_down = true;
-        let recording = hold(&c.packet_sink).recording_spooler.take();
+        let recording = hold(&c.intake).being_recorded.take();
         (c.background.clone(), recording.map(|recording| (recording, c.background.begin())))
     };
     if let Some((recording, work)) = recording {
@@ -309,7 +309,7 @@ pub(super) fn finish_saves(core: &Core, at_most: Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::super::core::TICKS_PER_SEC;
-    use super::super::recording::{save_interrupted, stop_recording_locked, toggle_recording};
+    use super::super::recording::{save_interrupted, end_recording, toggle_recording};
     use super::super::requests::finish_recording;
     use super::super::testing::{one_at_a_time, record_secs, TestCore};
     use super::*;
@@ -331,11 +331,11 @@ mod tests {
         in_background(&core.arc(), "test", str::to_owned, |core| {
             wait_for_more(core, Duration::from_secs(60));
             thread::sleep(Duration::from_millis(50));
-            hold(core).clip_flash_counter += 1;
+            hold(core).clip_flashes += 1;
             Ok(())
         });
         assert!(finish_saves(&core.arc(), Duration::from_secs(20)));
-        assert!(core.hold().clip_flash_counter == 1 && began.elapsed() < Duration::from_secs(10));
+        assert!(core.hold().clip_flashes == 1 && began.elapsed() < Duration::from_secs(10));
     }
 
     #[test]
@@ -365,7 +365,7 @@ mod tests {
         let core = TestCore::new();
         toggle_recording(&core.arc()).unwrap();
         record_secs(&core, 1080, 0, 3);
-        let recording = stop_recording_locked(&mut core.hold());
+        let recording = end_recording(&mut core.hold());
         assert!(!finish_saves(&core.arc(), Duration::from_millis(1)), "it is not written yet");
         finish_recording(&core.arc(), recording);
         assert!(finish_saves(&core.arc(), Duration::from_secs(20)));

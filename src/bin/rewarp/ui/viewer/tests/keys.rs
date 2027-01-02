@@ -173,14 +173,14 @@ fn delete_in_the_trash_asks() {
 #[test]
 fn comma_and_period_step_one_frame_inside_the_trim() {
     let mut v = Viewer::new();
-    v.state.player.pos_secs = 5.0;
+    v.state.player.at_secs = 5.0;
     v.key(Key::Period);
     assert!(!v.state.player.playing);
-    assert!((v.state.player.pos_secs - (5.0 + 1.0 / 60.0)).abs() < 1e-4);
+    assert!((v.state.player.at_secs - (5.0 + 1.0 / 60.0)).abs() < 1e-4);
     v.state.viewer.trim.from = 5.0;
     v.key(Key::Comma);
     v.key(Key::Comma);
-    assert_eq!(v.state.player.pos_secs, 5.0);
+    assert_eq!(v.state.player.at_secs, 5.0);
 }
 
 #[test]

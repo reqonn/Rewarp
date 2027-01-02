@@ -9,7 +9,7 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED};
 use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
 
-use super::{pipe, pipe_name, send_request, Request};
+use super::{pipe, pipe_name, ask_and_wait, Request};
 
 /// Why there is no recorder for this window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,7 +23,7 @@ pub enum NoRecorder {
     Blocked,
 }
 
-/// What `ensure_daemon_running` found the last time.
+/// What `keep_recorder_running` found the last time.
 static TROUBLE: Mutex<Option<NoRecorder>> = Mutex::new(None);
 
 /// Why there is no recorder, if that is known.
@@ -54,8 +54,8 @@ pub fn is_recorder_running() -> bool {
 
 /// Starts the recorder if there is none, and waits until it answers. Can take
 /// seconds.
-pub fn ensure_daemon_running() {
-    let answers = || send_request(&Request::State).is_ok_and(|reply| reply.state.is_some());
+pub fn keep_recorder_running() {
+    let answers = || ask_and_wait(&Request::State).is_ok_and(|reply| reply.state.is_some());
     let found = if answers() { Ok(()) } else { start_recorder() };
     *TROUBLE.lock().unwrap_or_else(|e| e.into_inner()) = found.err();
     if found.is_err() {

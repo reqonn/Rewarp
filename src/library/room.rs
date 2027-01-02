@@ -25,7 +25,7 @@ impl StorageWarning {
             return Some(Self::NoDrive);
         }
         // The folder may not be there yet; its drive is.
-        let free = folder.ancestors().find(|dir| dir.exists()).and_then(free_disk_space_bytes);
+        let free = folder.ancestors().find(|dir| dir.exists()).and_then(room_on_drive);
         Self::of(free, limit, delete_oldest, used)
     }
 

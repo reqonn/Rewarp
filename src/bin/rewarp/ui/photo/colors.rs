@@ -8,7 +8,7 @@ use rewarp::ui_kit::theme::{color, space};
 
 use super::side::label;
 use super::PhotoEditor;
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 pub(super) const YELLOW: Rgb = [255, 214, 10];
 pub(super) const READY: [Rgb; 10] = [
@@ -47,7 +47,7 @@ pub(super) fn section(ui: &mut Ui, e: &mut PhotoEditor) {
     dropper(ui, e, place(READY.len()));
     let own = e.mixing || !READY.contains(&now);
     let any = swatch(ui, id(READY.len()), place(READY.len() + 1), SWATCH, None, own);
-    if any.on_hover_text(tr_ui("Any color")).clicked() {
+    if any.on_hover_text(tr("Any color")).clicked() {
         // Stays open and lit until one of the ready ones is taken.
         e.mixing = true;
     }
@@ -71,7 +71,7 @@ fn dropper(ui: &mut Ui, e: &mut PhotoEditor, r: Rect) {
     if e.picking {
         ui.painter().circle_stroke(r.center(), 14.0, Stroke::new(1.5_f32, color::TEXT_BRIGHT));
     }
-    if resp.on_hover_text(tr_ui("Pick from picture")).clicked() {
+    if resp.on_hover_text(tr("Pick from picture")).clicked() {
         e.picking = !e.picking;
     }
 }

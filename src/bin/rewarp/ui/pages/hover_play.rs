@@ -12,8 +12,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{ColorImage, Context, TextureHandle, TextureOptions};
-use rewarp::library::ClipRecord;
-use rewarp::player::VideoDecoder;
+use rewarp::library::SavedClip;
+use rewarp::player::ClipPlayer;
 use rewarp::ui_kit::show_picture;
 
 use crate::state::RewarpUiState;
@@ -29,7 +29,7 @@ pub struct HoverPlay {
     /// Opened, or it was tried.
     begun: bool,
     duration: f32,
-    dec: Option<VideoDecoder>,
+    dec: Option<ClipPlayer>,
     seq: u64,
     texture: Option<TextureHandle>,
     /// What `texture` was made of. Its memory is used again.
@@ -54,15 +54,15 @@ impl Drop for HoverPlay {
     }
 }
 
-fn open_decoder(ctx: &Context, clip: &ClipRecord, want_w: u32, gain: f32) -> Option<VideoDecoder> {
+fn open_decoder(ctx: &Context, clip: &SavedClip, want_w: u32, gain: f32) -> Option<ClipPlayer> {
     let path = std::path::Path::new(&clip.file);
     let w = want_w.clamp(160, 1920);
-    let dec = VideoDecoder::open_preview(path, clip.secs, ctx.clone()).ok()?;
+    let dec = ClipPlayer::open_preview(path, clip.secs, ctx.clone()).ok()?;
     // The clip's own shape: a 16:9 box would letterbox a 16:10 clip, so the
     // picture would shrink and jump against the poster when it starts.
     let h = if clip.width > 0 && clip.height > 0 { (w as u64 * clip.height as u64 / clip.width as u64) as u32 } else { w * 9 / 16 };
-    dec.set_target_dims(w, h.max(64));
-    dec.set_audio_gain(gain);
+    dec.fit_into(w, h.max(64));
+    dec.set_volume(gain);
     dec.set_playing(true);
     Some(dec)
 }
@@ -74,7 +74,7 @@ fn open_decoder(ctx: &Context, clip: &ClipRecord, want_w: u32, gain: f32) -> Opt
 pub(super) fn frame_for(
     ctx: &Context,
     state: &mut RewarpUiState,
-    clip: &ClipRecord,
+    clip: &SavedClip,
     scrub: Option<f32>,
     // Width to decode at, in pixels: about the size the preview is shown at,
     // so big tiles stay sharp and small cards stay cheap.
@@ -119,7 +119,7 @@ pub(super) fn frame_for(
         return (None, 0.0);
     };
     // Sound on/off is just the volume: instant, same frame, no restart.
-    dec.set_audio_gain(gain);
+    dec.set_volume(gain);
     if let Some(f) = scrub {
         hp.pos = f.clamp(0.0, 1.0) * hp.duration;
         hp.scrubbing = true;
@@ -134,8 +134,8 @@ pub(super) fn frame_for(
     if hp.landing && dec.seek_landed() {
         hp.landing = false;
     }
-    if let Some(img) = dec.take_latest_frame(&mut hp.seq).map(Arc::new) {
-        let pts = dec.current_pos_secs();
+    if let Some(img) = dec.newest_picture(&mut hp.seq).map(Arc::new) {
+        let pts = dec.plays_at();
         if let Some(old) = hp.frame.replace(img.clone()) {
             rewarp::player::recycle(old);
         }

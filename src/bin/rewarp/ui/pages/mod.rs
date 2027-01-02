@@ -44,7 +44,7 @@ pub enum LibraryView {
     #[default]
     All,
     Favorites,
-    /// A user-created folder (matches `ClipRecord::collection`).
+    /// A user-created folder (matches `SavedClip::collection`).
     Folder(String),
     /// Deleted clips, kept for 30 days.
     Trash,

@@ -1,6 +1,6 @@
 //! User folders. A folder is a path in `config.library_folders`, nested with
 //! `/` up to [`MAX_DEPTH`] levels ("Valorant/Aces/Best"). A clip is in a
-//! folder when `ClipRecord::collection` holds that exact path. Folders never
+//! folder when `SavedClip::collection` holds that exact path. Folders never
 //! touch files on disk. Deleting one moves it (with its subfolders) to the
 //! Trash, in the config, and leaves its clips in the library.
 
@@ -12,7 +12,7 @@ use rewarp::ui_kit::{ConfirmDialog, DialogOutcome};
 
 use super::LibraryView;
 use crate::state::RewarpUiState;
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 pub(super) const SEP: char = '/';
 /// Folders can sit inside folders this many levels deep.
@@ -143,7 +143,7 @@ fn clean_name(name: &str) -> Option<String> {
 /// Folder names live in the config; skip the daemon's generic "Settings
 /// applied" reply and say what actually happened instead.
 fn announce(state: &mut RewarpUiState, msg: &str, now_secs: f64) {
-    state.banner = Some((tr_ui(msg).to_owned(), now_secs));
+    state.banner = Some((tr(msg).to_owned(), now_secs));
 }
 
 /// The id of the folder-name text field (shared by every rename).
@@ -164,10 +164,10 @@ pub(super) fn create_now(ctx: &egui::Context, state: &mut RewarpUiState, now_sec
     if !matches!(state.pages.view, LibraryView::Folder(_)) {
         state.pages.view = LibraryView::All;
     }
-    let path = free_path(state, parent_path.as_deref(), tr_ui("New folder"), None);
+    let path = free_path(state, parent_path.as_deref(), tr("New folder"), None);
     state.snapshot.config.library.folders.push(path.clone());
     disk_folders(state, vec![path.clone()], Vec::new());
-    state.push_config_update(now_secs);
+    state.send_settings(now_secs);
     let pending = std::mem::take(&mut state.pages.pending_move);
     if !pending.is_empty() {
         move_clips(state, &pending, Some(&path), now_secs);
@@ -195,7 +195,7 @@ pub(super) fn reorder(state: &mut RewarpUiState, name: &str, target: &str, after
         return;
     }
     state.snapshot.config.library.folders = folders;
-    state.push_config_update(now_secs);
+    state.send_settings(now_secs);
 }
 
 /// Renames the folder at `old` to `new_leaf` (its last part), moving its
@@ -220,7 +220,7 @@ pub(super) fn rename(state: &mut RewarpUiState, old: &str, new_leaf: &str, now_s
         *f = swap(f);
     }
     state.snapshot.config.library.folders = folders;
-    state.push_config_update(now_secs);
+    state.send_settings(now_secs);
     let mut moves: std::collections::BTreeMap<String, Vec<i64>> = Default::default();
     for c in &state.snapshot.library.clips {
         if let Some(p) = c.collection.as_deref().filter(|p| is_within(p, old)) {
@@ -256,7 +256,7 @@ pub(super) fn delete(state: &mut RewarpUiState, path: &str, with_clips: bool, no
     for s in &subfolders {
         all_ids.extend(&s.clip_ids);
     }
-    let now_unix = rewarp::win_ffi::unix_now_secs();
+    let now_unix = rewarp::win32::unix_time();
     let keep = state.snapshot.config.trash_retention_secs();
     let gone: Vec<String> = folder_list(state).into_iter().filter(|f| is_within(f, path)).collect();
     disk_folders(state, Vec::new(), gone);
@@ -269,7 +269,7 @@ pub(super) fn delete(state: &mut RewarpUiState, path: &str, with_clips: bool, no
         0,
         TrashedFolder { name: path.to_owned(), clip_ids: own, deleted_at_unix: now_unix, subfolders, with_clips },
     );
-    state.push_config_update(now_secs);
+    state.send_settings(now_secs);
     move_clips_quiet(state, &all_ids, None, now_secs);
     if with_clips {
         state.change_clips(all_ids.clone(), ClipChange::ToTrash, now_secs);
@@ -316,7 +316,7 @@ pub(super) fn restore(state: &mut RewarpUiState, name: &str, now_secs: f64) {
     }
     disk_folders(state, files.iter().map(|(p, _)| p.clone()).collect(), Vec::new());
     state.snapshot.config.library.folders = folders;
-    state.push_config_update(now_secs);
+    state.send_settings(now_secs);
     for (path, ids) in files {
         let ids: Vec<i64> = state
             .snapshot
@@ -337,7 +337,7 @@ pub(super) fn restore(state: &mut RewarpUiState, name: &str, now_secs: f64) {
 /// Removes a folder from the Trash for good. Its clips are untouched.
 pub(super) fn delete_forever(state: &mut RewarpUiState, name: &str, now_secs: f64) {
     state.snapshot.config.library.trashed.retain(|t| t.name != name);
-    state.push_config_update(now_secs);
+    state.send_settings(now_secs);
 }
 
 /// Like [`move_clips`] without the "Moved to" toast (renames, restores).
@@ -353,9 +353,9 @@ pub(super) fn move_clips(state: &mut RewarpUiState, ids: &[i64], folder: Option<
     if let Some(f) = folder {
         if !ids.is_empty() {
             let msg = if ids.len() == 1 {
-                format!("{} {}", tr_ui("Moved to"), display(f))
+                format!("{} {}", tr("Moved to"), display(f))
             } else {
-                format!("{} {} {}", ids.len(), tr_ui("clips moved to"), display(f))
+                format!("{} {} {}", ids.len(), tr("clips moved to"), display(f))
             };
             state.banner = Some((msg, now_secs));
         }
@@ -369,15 +369,15 @@ pub(super) fn render_dialogs(ctx: &egui::Context, state: &mut RewarpUiState, now
         return;
     };
     let n: usize = folder_list(state).iter().filter(|f| is_within(f, &name)).map(|f| clip_count_in(state, f)).sum();
-    let title = format!("{} \u{201c}{}\u{201d} {}", tr_ui("Move"), leaf(&name), tr_ui("to the Trash?"));
-    let inside = format!("{}: {n}. {}", tr_ui("Clips inside"), tr_ui("Keep them in your library, or move them to the Trash too?"));
+    let title = format!("{} \u{201c}{}\u{201d} {}", tr("Move"), leaf(&name), tr("to the Trash?"));
+    let inside = format!("{}: {n}. {}", tr("Clips inside"), tr("Keep them in your library, or move them to the Trash too?"));
     let mut ask = ConfirmDialog::new(
         ("page_delete_folder", &name),
         &title,
-        if n == 0 { tr_ui("It moves to the Trash, where you can restore it.") } else { &inside },
+        if n == 0 { tr("It moves to the Trash, where you can restore it.") } else { &inside },
     )
-    .cancel(tr_ui("Cancel"));
-    ask = if n == 0 { ask.confirm(tr_ui("Delete")).destructive() } else { ask.confirm(tr_ui("Keep the clips")).or_danger(tr_ui("Delete the clips too")) };
+    .cancel(tr("Cancel"));
+    ask = if n == 0 { ask.confirm(tr("Delete")).destructive() } else { ask.confirm(tr("Keep the clips")).or_danger(tr("Delete the clips too")) };
     let outcome = ask.show(ctx);
     if outcome == DialogOutcome::Open {
         return;
@@ -395,7 +395,7 @@ pub(super) fn render_dialogs(ctx: &egui::Context, state: &mut RewarpUiState, now
 
 /// The line under a folder's name: what is in it. Nothing for an empty one.
 pub(super) fn paint_inside(ui: &Ui, at: Pos2, clips: usize, folders: usize) {
-    let count = |n: usize, one: &'static str, more: &'static str| (n > 0).then(|| format!("{n} {}", tr_ui(if n == 1 { one } else { more })));
+    let count = |n: usize, one: &'static str, more: &'static str| (n > 0).then(|| format!("{n} {}", tr(if n == 1 { one } else { more })));
     let parts: Vec<_> = [count(folders, "folder", "folders"), count(clips, "clip", "clips")].into_iter().flatten().collect();
     ui.painter().text(at, Align2::LEFT_CENTER, parts.join("  \u{b7}  "), text::caption(), color::TEXT_DIM);
 }

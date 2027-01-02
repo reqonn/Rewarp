@@ -9,11 +9,11 @@ use rewarp::config::{AppConfig, FrameRate};
 use rewarp::ipc::Request;
 use rewarp::ui_kit::icons;
 use rewarp::ui_kit::theme::{color, radius, space, text};
-use rewarp::win_ffi::Monitor;
+use rewarp::win32::Monitor;
 
 use super::widgets::{self, popout_heading};
 use crate::state::RewarpUiState;
-use crate::ui::{paint_game_badge, tr_ui};
+use crate::ui::{paint_game, tr};
 
 const DESKTOP: &str = "Desktop";
 
@@ -30,7 +30,7 @@ fn screens(ctx: &Context, now: f64, fresh: f64) -> Arc<Vec<Monitor>> {
     match ctx.data(|d| d.get_temp::<(f64, Arc<Vec<Monitor>>)>(key)) {
         Some((at, list)) if now - at < fresh => list,
         _ => {
-            let list = Arc::new(rewarp::win_ffi::monitors());
+            let list = Arc::new(rewarp::win32::monitors());
             ctx.data_mut(|d| d.insert_temp(key, (now, list.clone())));
             list
         }
@@ -62,8 +62,8 @@ fn recorded(ctx: &Context, config: &AppConfig, now: f64, fresh: f64) -> Option<M
 fn name(screen: &Monitor, n: usize) -> String {
     match (&screen.model, screen.built_in) {
         (Some(model), _) => model.clone(),
-        (None, true) => tr_ui("Built-in screen").to_owned(),
-        (None, false) => format!("{} {}", tr_ui("Screen"), n + 1),
+        (None, true) => tr("Built-in screen").to_owned(),
+        (None, false) => format!("{} {}", tr("Screen"), n + 1),
     }
 }
 
@@ -89,7 +89,7 @@ pub(super) fn choose(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, 2.0);
     let mut pick = None;
     let salt = ui.id();
-    if row(ui, state, salt.with("auto"), None, icons::GAMES, tr_ui("Game"), tr_ui("the one you play"), !desktop && pinned.is_none()) {
+    if row(ui, state, salt.with("auto"), None, icons::GAMES, tr("Game"), tr("the one you play"), !desktop && pinned.is_none()) {
         pick = Some(Pick::Game(None));
     }
     for game in games {
@@ -102,12 +102,12 @@ pub(super) fn choose(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     // The main one is the first, and stands in for one that is gone.
     let chosen = list.iter().position(|m| m.name == state.snapshot.config.video.screen).unwrap_or(0);
     if list.len() < 2 {
-        if row(ui, state, salt.with("screen"), None, icons::DESKTOP, tr_ui("Whole screen"), "", desktop) {
+        if row(ui, state, salt.with("screen"), None, icons::DESKTOP, tr("Whole screen"), "", desktop) {
             pick = Some(Pick::Screen(state.snapshot.config.video.screen.clone()));
         }
     } else {
         for (n, m) in list.iter().enumerate() {
-            let about = if m.main { tr_ui("main screen") } else { "" };
+            let about = if m.main { tr("main screen") } else { "" };
             if row(ui, state, salt.with(("screen", n)), None, icons::DESKTOP, &name(m, n), about, desktop && n == chosen) {
                 pick = Some(Pick::Screen(if m.main { String::new() } else { m.name.clone() }));
             }
@@ -118,20 +118,20 @@ pub(super) fn choose(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     match pick {
         Some(Pick::Game(game)) => {
             if desktop {
-                state.dispatch_ipc(Request::Source(None), now);
+                state.ask_recorder(Request::Source(None), now);
             }
             if game != pinned {
                 state.snapshot.capture.preferred.clone_from(&game);
-                state.dispatch_ipc(Request::PinGame(game), now);
+                state.ask_recorder(Request::PinGame(game), now);
             }
         }
         Some(Pick::Screen(screen)) => {
             if state.snapshot.config.video.screen != screen {
                 state.snapshot.config.video.screen = screen;
-                state.push_config_update(now);
+                state.send_settings(now);
             }
             if !desktop {
-                state.dispatch_ipc(Request::Source(Some(DESKTOP.to_owned())), now);
+                state.ask_recorder(Request::Source(Some(DESKTOP.to_owned())), now);
             }
         }
         None => {}
@@ -149,7 +149,7 @@ fn row(ui: &mut Ui, state: &mut RewarpUiState, id: Id, game: Option<&str>, icon:
     let ink = if on { color::accent() } else { color::TEXT };
     let middle = Pos2::new(rect.left() + 20.0, rect.center().y);
     match game {
-        Some(game) => paint_game_badge(ui, state, Rect::from_center_size(middle, Vec2::splat(18.0)), game, color::TEXT_DIM),
+        Some(game) => paint_game(ui, state, Rect::from_center_size(middle, Vec2::splat(18.0)), game, color::TEXT_DIM),
         None => {
             icons::paint(ui.painter(), middle, icon, 15.0, color::TEXT_DIM);
         }

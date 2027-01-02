@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::labels::LabelCache;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ClipLength {
+pub enum ReplayLength {
     Sec15,
     Sec30,
     Min1,
@@ -16,9 +16,9 @@ pub enum ClipLength {
     Custom(u32),
 }
 
-const PLACES: usize = ClipLength::CUSTOM_MAX as usize + 1;
+const PLACES: usize = ReplayLength::CUSTOM_MAX as usize + 1;
 
-impl ClipLength {
+impl ReplayLength {
     pub const CUSTOM_MIN: u32 = 5;
     pub const CUSTOM_MAX: u32 = 1800;
 
@@ -106,7 +106,7 @@ impl ClipLength {
 }
 
 fn limit(secs: u32) -> u32 {
-    secs.clamp(ClipLength::CUSTOM_MIN, ClipLength::CUSTOM_MAX)
+    secs.clamp(ReplayLength::CUSTOM_MIN, ReplayLength::CUSTOM_MAX)
 }
 
 /// Distance between round lengths around `secs`.
@@ -208,7 +208,7 @@ mod tests {
             ("1:90", 150),
         ];
         for (input, secs) in cases {
-            assert_eq!(ClipLength::parse_custom(input), Some(secs), "{input:?}");
+            assert_eq!(ReplayLength::parse_custom(input), Some(secs), "{input:?}");
         }
     }
 
@@ -220,7 +220,7 @@ mod tests {
             "1,5:0", "inf", "inf:0", "nan:1", "1e2:0", "5m²", &endless,
         ];
         for input in cases {
-            assert_eq!(ClipLength::parse_custom(input), None, "{input:?}");
+            assert_eq!(ReplayLength::parse_custom(input), None, "{input:?}");
         }
     }
 
@@ -246,8 +246,8 @@ mod tests {
             (u32::MAX, 1740, 1800),
         ];
         for (from, down, up) in cases {
-            assert_eq!(ClipLength::custom_step(from, false), down, "{from} down");
-            assert_eq!(ClipLength::custom_step(from, true), up, "{from} up");
+            assert_eq!(ReplayLength::custom_step(from, false), down, "{from} down");
+            assert_eq!(ReplayLength::custom_step(from, true), up, "{from} up");
         }
     }
 
@@ -257,8 +257,8 @@ mod tests {
         for secs in 5..=1800 {
             let below = (5..secs).rev().find(on_grid).unwrap_or(5);
             let above = (secs + 1..=1800).find(on_grid).unwrap_or(1800);
-            assert_eq!(ClipLength::custom_step(secs, false), below);
-            assert_eq!(ClipLength::custom_step(secs, true), above);
+            assert_eq!(ReplayLength::custom_step(secs, false), below);
+            assert_eq!(ReplayLength::custom_step(secs, true), above);
         }
     }
 
@@ -273,22 +273,22 @@ mod tests {
             (99_999, "Clip 30m", "30 minutes"),
         ];
         for (secs, short, long) in cases {
-            assert_eq!(ClipLength::Custom(secs).short_label(), short);
-            assert_eq!(ClipLength::Custom(secs).settings_label(), long);
+            assert_eq!(ReplayLength::Custom(secs).short_label(), short);
+            assert_eq!(ReplayLength::Custom(secs).settings_label(), long);
         }
     }
 
     #[test]
     fn a_label_is_only_made_once() {
-        let first = ClipLength::Custom(77).short_label();
-        let again = ClipLength::Custom(77).short_label();
+        let first = ReplayLength::Custom(77).short_label();
+        let again = ReplayLength::Custom(77).short_label();
         assert!(std::ptr::eq(first, again));
     }
 
     #[test]
     fn presets_read_like_own_lengths_of_the_same_size() {
-        for preset in ClipLength::ALL {
-            let own = ClipLength::Custom(preset.seconds());
+        for preset in ReplayLength::ALL {
+            let own = ReplayLength::Custom(preset.seconds());
             assert_eq!(preset.short_label(), own.short_label());
             assert_eq!(preset.settings_label(), own.settings_label());
             assert_ne!(preset, own);

@@ -1,7 +1,7 @@
 //! Writes the edited clip to a temporary file and puts that on the clipboard.
 //! The clip itself is only read, never replaced.
 
-use rewarp::remuxer::{edit_mp4_lossless, ClipEditSpec};
+use rewarp::clip_file::{edit_clip_file, ClipEdit};
 use std::ffi::OsStr;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -27,8 +27,8 @@ impl CopyJob {
         let (tx, rx) = channel();
         let failed = tx.clone();
         let work = move || {
-            let write = |src: &Path, dst: &Path, spec: &ClipEditSpec| edit_mp4_lossless(src, dst, spec).map(drop);
-            let _ = tx.send(self.run(write, rewarp::win_ffi::copy_file_to_clipboard));
+            let write = |src: &Path, dst: &Path, spec: &ClipEdit| edit_clip_file(src, dst, spec).map(drop);
+            let _ = tx.send(self.run(write, rewarp::win32::copy_file_to_clipboard));
             done();
         };
         if let Err(e) = std::thread::Builder::new().name("copy edited clip".into()).spawn(work) {
@@ -39,17 +39,17 @@ impl CopyJob {
 
     pub(super) fn run(
         &self,
-        write: impl FnOnce(&Path, &Path, &ClipEditSpec) -> Result<(), String>,
+        write: impl FnOnce(&Path, &Path, &ClipEdit) -> Result<(), String>,
         to_clipboard: impl FnOnce(&str) -> bool,
     ) -> Result<(), String> {
         self.remove_old();
         let file = self.free_name();
         let part = file.with_extension(&PART[1..]);
-        let spec = ClipEditSpec {
-            start_secs: self.range.0,
-            end_secs: self.range.1,
-            muted_audio_tracks: &self.muted,
-            track_volumes: &self.volumes,
+        let spec = ClipEdit {
+            starts_at: self.range.0,
+            ends_at: self.range.1,
+            silent_tracks: &self.muted,
+            volumes: &self.volumes,
             ..Default::default()
         };
         // A panic becomes a message too, instead of a button that stays grey.
@@ -132,8 +132,8 @@ mod tests {
         let mut copied = String::new();
         let result = job.run(
             |src, dst, spec| {
-                assert_eq!((src, spec.start_secs, spec.end_secs), (job.src.as_path(), 1.0, 2.0));
-                assert_eq!(spec.muted_audio_tracks, [1]);
+                assert_eq!((src, spec.starts_at, spec.ends_at), (job.src.as_path(), 1.0, 2.0));
+                assert_eq!(spec.silent_tracks, [1]);
                 fs::write(dst, "edited").map_err(|e| e.to_string())
             },
             |path| {

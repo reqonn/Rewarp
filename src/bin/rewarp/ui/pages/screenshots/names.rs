@@ -22,7 +22,7 @@ pub(super) struct Notes {
 
 impl Notes {
     fn file() -> PathBuf {
-        AppConfig::app_data_dir().join("screenshots.json")
+        AppConfig::rewarp_folder().join("screenshots.json")
     }
 
     /// An error means that there are notes which cannot be read.
@@ -51,7 +51,7 @@ impl Notes {
         let mut notes = match Self::load_from(file) {
             Ok(notes) => notes,
             Err(e) if matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof) => {
-                let now = rewarp::win_ffi::unix_now_secs();
+                let now = rewarp::win32::unix_time();
                 std::fs::rename(file, file.with_extension(format!("json.bad.{now}")))?;
                 rewarp::log::warn("screenshots", &format!("the notes were damaged and begin anew: {e}"));
                 Self::default()

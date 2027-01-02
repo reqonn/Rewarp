@@ -10,13 +10,13 @@ use rewarp::ui_kit::icons;
 use super::widgets::{self, menu_heading, menu_item, ItemKind};
 use super::{folders, library};
 use crate::state::RewarpUiState;
-use crate::ui::tr_ui;
+use crate::ui::tr;
 use bar::{Chosen, Pressed, Tool};
 
 const FOLDER_MENU_AT: &str = "page_sel_menu_at";
 
 pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now_secs: f64, blocked: bool) {
-    let shown = state.should_show_bulk_action_bar(blocked);
+    let shown = state.shows_selection_bar(blocked);
     let all_starred = shown && library::all_starred(state);
     let chosen = shown.then(|| {
         let star = if all_starred { "Unfavorite" } else { "Favorite" };
@@ -82,7 +82,7 @@ fn folder_menu(ctx: &egui::Context, state: &mut RewarpUiState, bar: Rect, now_se
     if let Some(f) = &pick {
         folders::move_clips(state, &ids, f.as_deref(), now_secs);
         if f.is_none() {
-            state.banner = Some((tr_ui("Moved back to your library").to_owned(), now_secs));
+            state.banner = Some((tr("Moved back to your library").to_owned(), now_secs));
         }
         state.marked.clear();
     }
@@ -107,7 +107,7 @@ fn export_selected(state: &mut RewarpUiState) {
     if files.is_empty() || state.waiting.export.is_some() {
         return;
     }
-    let Some(dest) = rewarp::win_ffi::pick_export_folder_dialog() else {
+    let Some(dest) = rewarp::win32::ask_where_to_export() else {
         return;
     };
     let (tx, rx) = std::sync::mpsc::channel();
@@ -132,7 +132,7 @@ fn copy_into(file: &Path, folder: &Path) -> std::io::Result<()> {
     let half = free(&format!("{ending}.part"));
     let copied = std::fs::copy(file, &half).and_then(|_| {
         let to = free(&ending);
-        rewarp::library::rights::when_free(|| rewarp::win_ffi::rename_new(&half, &to))
+        rewarp::library::rights::when_free(|| rewarp::win32::rename_new(&half, &to))
     });
     copied.inspect_err(|_| drop(std::fs::remove_file(&half)))
 }

@@ -5,7 +5,7 @@ use std::cell::RefCell;
 
 use rewarp::ipc::CaptureTrouble;
 use rewarp::ui_kit::theme::color;
-use rewarp::win_ffi::hotkey_hint;
+use rewarp::win32::hotkey_hint;
 use windows::Win32::Foundation::{COLORREF, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreateSolidBrush, DeleteDC, DeleteObject,
@@ -69,7 +69,7 @@ pub(super) struct Status {
 }
 
 impl Status {
-    pub(super) fn of(g: &DaemonCore) -> Self {
+    pub(super) fn of(g: &RecorderCore) -> Self {
         let cfg = &g.config;
         let recording = g.recording_active.load(Ordering::Relaxed);
         let desktop = g.records_desktop();
@@ -77,7 +77,7 @@ impl Status {
             (CaptureTrouble::TITLE.to_owned(), color::WARNING)
         } else if recording {
             let start = g.recording_started_at_secs.load(Ordering::Relaxed) as i64;
-            let secs = (unix_now_secs() - start).max(0);
+            let secs = (unix_time() - start).max(0);
             (format!("Recording {:02}:{:02}", secs / 60, secs % 60), color::RECORD)
         } else if !cfg.replay.on {
             ("Capture is disabled".to_owned(), color::TEXT_DIM)
@@ -290,7 +290,7 @@ impl Look {
             signs: font("Segoe MDL2 Assets", 14.0, 400),
         };
         let logo_size = (30.0 * scale).round() as i32;
-        let logo = rewarp::app_icon::render_icon_rgba(logo_size as u32);
+        let logo = rewarp::app_icon::draw_app_icon(logo_size as u32);
         let mut look = Self { rows, scale, width: 0, fonts, logo, logo_size };
         let dc = CreateCompatibleDC(None);
         let widest = look.rows.iter().map(|r| look.needed(dc, r)).max().unwrap_or(0);

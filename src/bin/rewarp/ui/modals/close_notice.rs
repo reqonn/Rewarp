@@ -1,6 +1,6 @@
 use super::button_row;
 use crate::state::RewarpUiState;
-use crate::ui::{closing, tr_ui};
+use crate::ui::{closing, tr};
 use eframe::egui::{self, Id, RichText, Ui};
 use rewarp::ui_kit::theme::{color, space, text};
 use rewarp::ui_kit::{modal, Button, ConfirmDialog, DialogOutcome, Toggle};
@@ -36,7 +36,7 @@ pub fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
     if matches!(choice, Choice::Close) {
         if never_again {
             state.snapshot.config.app.close_without_notice = true;
-            state.push_config_update(now);
+            state.send_settings(now);
         }
         closing::close_window(ctx, state);
     }
@@ -62,10 +62,10 @@ fn about_work(ctx: &egui::Context, state: &mut RewarpUiState) {
         [(_, title, _)] => title,
         _ => "Close Rewarp while it is still working?",
     };
-    let body = work.iter().map(|(.., lost)| tr_ui(lost)).collect::<Vec<_>>().join("\n");
-    let answer = ConfirmDialog::new("close_unfinished", tr_ui(title), &body)
-        .confirm(tr_ui("Close window"))
-        .cancel(tr_ui("Cancel"))
+    let body = work.iter().map(|(.., lost)| tr(lost)).collect::<Vec<_>>().join("\n");
+    let answer = ConfirmDialog::new("close_unfinished", tr(title), &body)
+        .confirm(tr("Close window"))
+        .cancel(tr("Cancel"))
         .show(ctx);
     state.frame.close_notice = answer == DialogOutcome::Open;
     if answer == DialogOutcome::Confirmed {
@@ -76,13 +76,13 @@ fn about_work(ctx: &egui::Context, state: &mut RewarpUiState) {
 fn content(ui: &mut Ui, recording: bool, never_again: &mut bool) -> Choice {
     let (title, body) = if recording {
         (
-            tr_ui("Rewarp is still recording"),
-            tr_ui("Closing the window keeps the recording going in the tray. Stop it with your hotkey or from the tray icon."),
+            tr("Rewarp is still recording"),
+            tr("Closing the window keeps the recording going in the tray. Stop it with your hotkey or from the tray icon."),
         )
     } else {
         (
-            tr_ui("Rewarp keeps running"),
-            tr_ui("Closing the window keeps Rewarp in the tray, so your hotkeys still work. Open it again from the tray icon."),
+            tr("Rewarp keeps running"),
+            tr("Closing the window keeps Rewarp in the tray, so your hotkeys still work. Open it again from the tray icon."),
         )
     };
     ui.spacing_mut().item_spacing = egui::vec2(space::SM, 0.0);
@@ -92,13 +92,13 @@ fn content(ui: &mut Ui, recording: bool, never_again: &mut bool) -> Choice {
     ui.add_space(space::LG);
     ui.horizontal(|ui| {
         ui.add(Toggle::new(never_again));
-        let label = RichText::new(tr_ui("Don't show this again")).font(text::body());
+        let label = RichText::new(tr("Don't show this again")).font(text::body());
         ui.label(label.color(color::TEXT_MUTED));
     });
     ui.add_space(space::LG);
     button_row(ui, |ui| {
-        let close = ui.add(Button::primary(tr_ui("Close window"))).clicked();
-        let cancel = ui.add(Button::secondary(tr_ui("Cancel"))).clicked();
+        let close = ui.add(Button::primary(tr("Close window"))).clicked();
+        let cancel = ui.add(Button::secondary(tr("Cancel"))).clicked();
         if close {
             Choice::Close
         } else if cancel {

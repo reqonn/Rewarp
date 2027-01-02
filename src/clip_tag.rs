@@ -36,7 +36,7 @@ pub struct ClipTag {
     /// the times, so that older versions still read those.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub moments: Vec<(u32, String)>,
-    /// See [`crate::library::ClipRecord::smooth`].
+    /// See [`crate::library::SavedClip::smooth`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub smooth: bool,
 }
@@ -51,8 +51,8 @@ impl ClipTag {
     }
 }
 
-impl From<&crate::library::ClipRecord> for ClipTag {
-    fn from(clip: &crate::library::ClipRecord) -> Self {
+impl From<&crate::library::SavedClip> for ClipTag {
+    fn from(clip: &crate::library::SavedClip) -> Self {
         Self {
             game: clip.game.clone(),
             title: clip.title.clone(),

@@ -13,14 +13,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rewarp::audio::{play, Chime};
-use rewarp::game_detector::DetectedGame;
+use rewarp::game_finder::RunningGame;
 use rewarp::ipc::CaptureTrouble;
-use rewarp::library::duration_str;
+use rewarp::library::length_text;
 use rewarp::log;
 use rewarp::ui_kit::icons;
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
-use super::core::{hold, Core, DaemonCore};
+use super::core::{hold, Core, RecorderCore};
 use super::corner::By;
 use super::lifecycle::{catching, spawn, Claim};
 use super::saving::{Kind, Written};
@@ -48,7 +48,7 @@ pub(super) enum Switch {
 }
 
 impl Switch {
-    fn is_on(self, core: &DaemonCore) -> bool {
+    fn is_on(self, core: &RecorderCore) -> bool {
         match self {
             Self::Capture => core.config.replay.on,
             Self::Microphone => core.config.sound.mic.on,
@@ -56,7 +56,7 @@ impl Switch {
     }
 
     /// The user wants to hear about it.
-    fn is_told(self, core: &DaemonCore) -> bool {
+    fn is_told(self, core: &RecorderCore) -> bool {
         match self {
             Self::Capture => core.config.replay.say_switched,
             Self::Microphone => core.config.sound.mic.say_switched,
@@ -96,7 +96,7 @@ impl Trouble {
     }
 
     /// There is nothing to say any more.
-    fn is_over(&self, core: &DaemonCore) -> bool {
+    fn is_over(&self, core: &RecorderCore) -> bool {
         matches!(self, Self::Capture(_)) && core.trouble.is_none()
     }
 }
@@ -125,7 +125,7 @@ impl Saved {
             id: clip.id?,
             title,
             line: if copied { "Copied to the clipboard".to_owned() } else { clip.game.clone() },
-            length: duration_str(clip.secs),
+            length: length_text(clip.secs),
             picture: clip.picture.clone(),
         })
     }
@@ -171,7 +171,7 @@ impl About {
 
 /// Says a moment after the start that nothing is made of this game, if that is
 /// still so then.
-pub(super) fn game_started(core: &Core, game: &DetectedGame) {
+pub(super) fn game_started(core: &Core, game: &RunningGame) {
     // One is enough, whatever else starts meanwhile.
     static WAITING: AtomicBool = AtomicBool::new(false);
     if !is_wanted(&hold(core), &game.display_name) {
@@ -269,11 +269,11 @@ fn show(core: Core, about: About, by: By, claim: Claim) {
 }
 
 /// Nothing is made of this game, and the user wants to know.
-fn is_wanted(core: &DaemonCore, game: &str) -> bool {
-    may_remind(core) && core.active_game.as_deref() == Some(game)
+fn is_wanted(core: &RecorderCore, game: &str) -> bool {
+    may_remind(core) && core.game_now.as_deref() == Some(game)
 }
 
-fn may_remind(core: &DaemonCore) -> bool {
+fn may_remind(core: &RecorderCore) -> bool {
     let replay = &core.config.replay;
     replay.remind && !replay.on && !core.recording_wanted()
 }
@@ -290,7 +290,7 @@ fn window_of(core: &Core, game: &str, waits: Duration, looks_every: Duration) ->
             if !may_remind(&c) {
                 return None;
             }
-            c.active_hwnd.filter(|_| c.active_game.as_deref() == Some(game))
+            c.game_window.filter(|_| c.game_now.as_deref() == Some(game))
         };
         if now.is_some() {
             there = Instant::now();

@@ -10,7 +10,7 @@ use rewarp::ui_kit::theme::{color, radius, space, text};
 use super::canvas::Map;
 use super::side::{hint, label, slider, wide};
 use super::{layers, pixels, PhotoEditor};
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Eraser {
@@ -138,7 +138,7 @@ pub(super) fn settings(ui: &mut Ui, e: &mut PhotoEditor) {
     }
     let sheet = e.sheet();
     if !e.h.now().is_empty_sheet(sheet) {
-        let words = format!("{} {}", tr_ui("Clear"), layers::name(e.h.now(), sheet));
+        let words = format!("{} {}", tr("Clear"), layers::name(e.h.now(), sheet));
         let full = ui.available_width();
         if wide(ui, "clear_layer", Some(icons::TRASH), &words, full, false) {
             e.settle();
@@ -180,7 +180,7 @@ fn kind(ui: &mut Ui, whole: bool, name: &str, width: f32, on: bool) -> bool {
     if whole {
         icons::paint(p, at, icons::CLOSE, 9.0, ink);
     }
-    p.text(Pos2::new(r.center().x, r.bottom() - 17.0), Align2::CENTER_CENTER, tr_ui(name), text::label(), ink);
+    p.text(Pos2::new(r.center().x, r.bottom() - 17.0), Align2::CENTER_CENTER, tr(name), text::label(), ink);
     resp.clicked() && !on
 }
 

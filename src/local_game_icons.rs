@@ -22,7 +22,7 @@ use windows::Win32::System::Threading::{
 };
 
 use crate::config::AppConfig;
-use crate::game_detector::DetectedGame;
+use crate::game_finder::RunningGame;
 
 const ICON_SIZE: i32 = 128;
 const ASK_AGAIN: Duration = Duration::from_secs(10 * 60);
@@ -64,7 +64,7 @@ pub fn is_fetchable_game(game_name: &str) -> bool {
 
 /// Saves the game's icon in the background: that of its program, or what can be
 /// found without it.
-pub fn queue_exe_icon(game: &DetectedGame) {
+pub fn queue_exe_icon(game: &RunningGame) {
     static QUEUE: Mutex<Queue> = Mutex::new(Queue {
         recent: Vec::new(),
         jobs: None,
@@ -153,8 +153,8 @@ fn work(jobs: Receiver<Job>) {
     let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST) };
     let folder = icon_folder();
     for job in jobs {
-        let program = crate::game_detector::shown_pid(job.window)
-            .and_then(crate::game_detector::program_path);
+        let program = crate::game_finder::shown_pid(job.window)
+            .and_then(crate::game_finder::program_path);
         let file = icon_file(&folder, &job.name);
         if let Some(program) = &program {
             save_program_icon(&file, program);
@@ -269,7 +269,7 @@ fn extract_file_icon(file: &Path, index: i32, size: i32) -> Option<RgbaImage> {
 // ---- Files and names ----
 
 fn icon_folder() -> PathBuf {
-    AppConfig::app_data_dir().join("game_icons").join("local")
+    AppConfig::rewarp_folder().join("game_icons").join("local")
 }
 
 fn icon_file(folder: &Path, game_name: &str) -> PathBuf {

@@ -83,12 +83,12 @@ pub(super) fn infer_game(file: &Path, root: &Path, layout: Layout) -> String {
         return by_folder;
     }
     let stem = file.file_stem().unwrap_or_default().to_string_lossy();
-    crate::game_detector::known::by_file_name(&stem).unwrap_or(NO_GAME).to_owned()
+    crate::game_finder::known::by_file_name(&stem).unwrap_or(NO_GAME).to_owned()
 }
 
 /// Whether the name and the place of a clip's file say all that is known about
 /// it. Such a file needs no info of ours, and may be none of ours.
-pub fn is_told_by_file(clip: &ClipRecord, root: &Path, layout: Layout) -> bool {
+pub fn is_told_by_file(clip: &SavedClip, root: &Path, layout: Layout) -> bool {
     let file = Path::new(&clip.file);
     let folder = folder_of(file, root).filter(|_| layout == Layout::AsInApp);
     file.file_stem().is_some_and(|stem| stem.to_string_lossy() == clip.title)
@@ -183,11 +183,11 @@ pub fn ensure_thumbnail(clip: &Path, picture: &Path, duration_secs: f32) {
         if fs::create_dir_all(dir).is_err() {
             return;
         }
-        crate::win_ffi::hide_path(dir);
+        crate::win32::hide_path(dir);
     }
     // Slightly in, because the first frame is often black.
     let seek_secs = (duration_secs * 0.15).clamp(0.0, 0.5);
-    if let Err(e) = crate::player::extract_mp4_thumbnail_jpg(clip, picture, seek_secs) {
+    if let Err(e) = crate::player::save_clip_picture(clip, picture, seek_secs) {
         crate::log::warn_once("library", &format!("a clip has no preview picture: {e}"));
     }
 }
@@ -239,7 +239,7 @@ pub(super) fn real_file_stem(title: &str, created_unix: i64) -> String {
     let clean = sanitize_filename(title);
     let words: Vec<&str> = clean.split_whitespace().collect();
     let name: String = words.join("-").chars().take(MAX_TITLE_CHARS).collect();
-    match crate::win_ffi::local_datetime_parts(created_unix) {
+    match crate::win32::local_datetime_parts(created_unix) {
         Some((year, month, day, hour, minute, second)) => {
             format!("{name}_{year:04}-{month:02}-{day:02}_{hour:02}-{minute:02}-{second:02}")
         }

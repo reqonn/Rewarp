@@ -12,7 +12,7 @@ use egui::{
 use rewarp::ui_kit::icons;
 use rewarp::ui_kit::theme::{color, on_popover, radius, space, text};
 
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 /// Square icon button on the left rail. `active` gets the rounded-square fill.
 pub(super) fn rail_button(ui: &mut Ui, icon: &str, tooltip: &str, active: bool) -> Response {
@@ -30,7 +30,7 @@ pub(super) fn rail_button(ui: &mut Ui, icon: &str, tooltip: &str, active: bool) 
         color::TEXT_DIM
     };
     icons::paint(ui.painter(), rect.center(), icon, 20.0, fg);
-    resp.on_hover_text(tr_ui(tooltip)).on_hover_cursor(CursorIcon::PointingHand)
+    resp.on_hover_text(tr(tooltip)).on_hover_cursor(CursorIcon::PointingHand)
 }
 
 /// Storage on the left rail: a ring that fills up, the space used and the
@@ -63,7 +63,7 @@ pub(super) fn rail_storage(ui: &mut Ui, used: f32, cap: f32, active: bool) -> Re
     let small = FontId::new(10.5, rewarp::ui_kit::theme::semibold());
     p.text(Pos2::new(c.x, rect.top() + 41.0), Align2::CENTER_CENTER, gb(used), small.clone(), fg);
     p.text(Pos2::new(c.x, rect.top() + 54.0), Align2::CENTER_CENTER, gb(cap), small, color::TEXT_DIM);
-    resp.on_hover_text(tr_ui("Storage")).on_hover_cursor(CursorIcon::PointingHand)
+    resp.on_hover_text(tr("Storage")).on_hover_cursor(CursorIcon::PointingHand)
 }
 
 /// A click on this page, and not on a bar, a menu or a message above it.
@@ -74,7 +74,7 @@ pub(super) fn page_clicked(ui: &Ui) -> bool {
 
 /// Truncates `s` with an ellipsis so it fits in `max_w`.
 pub(in crate::ui) fn fit(ui: &Ui, s: &str, font: FontId, max_w: f32) -> String {
-    super::super::fit_text_width(ui.painter(), s, font, max_w)
+    super::super::cut_to_width(ui.painter(), s, font, max_w)
 }
 
 /// Facts in a row with dots between them, as many as fit. The first `least` of
@@ -289,7 +289,7 @@ pub(super) fn dropdown(ui: &mut Ui, id: Id, size: Vec2, current: &str, options: 
 /// Small uppercase heading at the top of a pop-out ("RECORD WITH REWARP").
 pub(super) fn popout_heading(ui: &mut Ui, label: &str) {
     ui.label(
-        RichText::new(tr_ui(label).to_uppercase())
+        RichText::new(tr(label).to_uppercase())
             .font(text::section())
             .color(color::TEXT),
     );
@@ -315,7 +315,7 @@ pub(super) fn popout_row(
     p.text(
         Pos2::new(rect.left() + 32.0, rect.center().y),
         Align2::LEFT_CENTER,
-        tr_ui(label),
+        tr(label),
         text::nav(),
         color::TEXT,
     );
@@ -352,9 +352,9 @@ pub(super) fn hotkey_box(ui: &mut Ui, id: Id, combo: &str, rebinding: bool, size
     ui.painter().rect_filled(rect, Rounding::same(radius::SM), lerp(color::inset(), color::surface(), hover_t));
     if rebinding {
         ui.painter().rect_stroke(rect, Rounding::same(radius::SM), Stroke::new(1.0_f32, color::TEXT_MUTED));
-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, tr_ui("Press your keys…"), text::label(), color::TEXT);
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, tr("Press your keys…"), text::label(), color::TEXT);
     } else if !has_hotkey(combo) {
-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, tr_ui("Not set"), text::body(), color::TEXT_DIM);
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, tr("Not set"), text::body(), color::TEXT_DIM);
     } else {
         let kw = keycap_width(ui, combo);
         keycap(ui, Pos2::new(rect.center().x - kw / 2.0, rect.center().y), combo);
@@ -365,7 +365,7 @@ pub(super) fn hotkey_box(ui: &mut Ui, id: Id, combo: &str, rebinding: bool, size
         icons::paint(ui.painter(), c, icons::EDIT, 14.0, Color32::from_rgba_premultiplied(a, a, a, a));
     }
     let tip = if rebinding { "Press Esc to cancel" } else { "Change hotkey" };
-    resp.on_hover_text(tr_ui(tip)).on_hover_cursor(CursorIcon::PointingHand)
+    resp.on_hover_text(tr(tip)).on_hover_cursor(CursorIcon::PointingHand)
 }
 
 /// `[ − ]  value  [ + ]` in `rect`. `can_down` / `can_up` grey out a button
@@ -425,7 +425,7 @@ pub(crate) fn typed_stepper(ui: &mut Ui, id: Id, rect: Rect, value: &str, hint: 
                     .frame(false)
                     .margin(Margin::ZERO)
                     .horizontal_align(egui::Align::Center)
-                    .hint_text(RichText::new(tr_ui(hint)).color(color::TEXT_DIM))
+                    .hint_text(RichText::new(tr(hint)).color(color::TEXT_DIM))
                     .font(text::label())
                     .text_color(color::TEXT)
                     .desired_width(at.width()),
@@ -457,12 +457,12 @@ pub(crate) fn typed_stepper(ui: &mut Ui, id: Id, rect: Rect, value: &str, hint: 
 /// Stepper for a custom clip length (5 s .. 30 min). Returns the new length.
 /// The value can be typed too ("90", "1:30", "2m").
 pub(super) fn length_stepper(ui: &mut Ui, id: Id, secs: u32, size: Vec2) -> Option<u32> {
-    use rewarp::config::ClipLength;
+    use rewarp::config::ReplayLength;
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let label = tr_ui(ClipLength::Custom(secs).settings_label());
-    match typed_stepper(ui, id, rect, label, "e.g. 1:30", secs > ClipLength::CUSTOM_MIN, secs < ClipLength::CUSTOM_MAX)? {
-        Typed::Step(up) => Some(ClipLength::custom_step(secs, up)),
-        Typed::Text(s) => ClipLength::parse_custom(&s),
+    let label = tr(ReplayLength::Custom(secs).settings_label());
+    match typed_stepper(ui, id, rect, label, "e.g. 1:30", secs > ReplayLength::CUSTOM_MIN, secs < ReplayLength::CUSTOM_MAX)? {
+        Typed::Step(up) => Some(ReplayLength::custom_step(secs, up)),
+        Typed::Text(s) => ReplayLength::parse_custom(&s),
     }
 }
 
@@ -495,7 +495,7 @@ pub(crate) fn segmented_in<T: Copy + PartialEq>(ui: &mut Ui, rect: Rect, id_salt
             ui.painter().rect_filled(r, Rounding::same(radius::SM), color::surface());
         }
         let fg = if on { color::TEXT } else { color::TEXT_MUTED };
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, tr_ui(label), text::label(), fg);
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, tr(label), text::label(), fg);
         if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && !on {
             picked = Some(*value);
         }

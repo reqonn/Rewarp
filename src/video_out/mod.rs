@@ -21,7 +21,7 @@ use std::path::Path;
 use windows::Win32::Graphics::Direct3D11::{ID3D11Texture2D, D3D11_TEXTURE2D_DESC};
 
 use crate::config::VideoCodec;
-use crate::remuxer::{AacEncoder, Mp4Writer, AAC_FRAME};
+use crate::clip_file::{AacEncoder, Mp4Writer, AAC_FRAME};
 
 #[cfg(test)]
 mod checks;
@@ -65,7 +65,7 @@ pub struct Settings {
     pub codec: VideoCodec,
     pub rate: Rate,
     /// 96000, 128000, 160000 or 192000; 0 = no sound.
-    pub audio_bps: u32,
+    pub sound_bps: u32,
     /// Length. Reserves space for the index and, with [`Rate::Bitrate`],
     /// steers the file to its planned size.
     pub secs: f64,
@@ -94,7 +94,7 @@ impl PictureIn {
 /// One encoded frame.
 pub struct Packet {
     data: Vec<u8>,
-    pts_100ns: i64,
+    at_100ns: i64,
     key: bool,
 }
 
@@ -236,10 +236,10 @@ impl VideoOut {
                 Rate::Quality(_) => None,
             };
             let frames = (s.secs * s.fps).ceil() as u64 + 8;
-            let packets = if s.audio_bps > 0 { (s.secs * 48_000.0) as u64 / AAC_FRAME + 4 } else { 0 };
+            let packets = if s.sound_bps > 0 { (s.secs * 48_000.0) as u64 / AAC_FRAME + 4 } else { 0 };
             let mut mp4 = Mp4Writer::create(path, s.codec, s.width, s.height, frames, packets)?;
             mp4.set_header(&enc.header()?);
-            let aac = match s.audio_bps {
+            let aac = match s.sound_bps {
                 0 => None,
                 bps => Some(AacEncoder::new(bps / 8).ok_or("no AAC encoder")?),
             };
@@ -274,10 +274,10 @@ impl VideoOut {
     }
 
     /// False for a frame that is not later than the one before.
-    fn next_time(&mut self, pts_100ns: i64) -> bool {
-        let ok = pts_100ns > self.last_pts;
+    fn next_time(&mut self, at_100ns: i64) -> bool {
+        let ok = at_100ns > self.last_pts;
         if ok {
-            self.last_pts = pts_100ns;
+            self.last_pts = at_100ns;
             self.frames += 1;
         }
         ok
@@ -286,8 +286,8 @@ impl VideoOut {
     /// Adds a frame from a D3D11 texture (BGRA, NV12 or P010) of the device
     /// this was opened with. The texture can be reused right after the call.
     /// Times are in 100 ns units, start near 0 and must rise.
-    pub fn push_texture(&mut self, tex: &ID3D11Texture2D, slice: u32, pic: PictureIn, pts_100ns: i64) -> Result<(), String> {
-        if !self.next_time(pts_100ns) {
+    pub fn push_texture(&mut self, tex: &ID3D11Texture2D, slice: u32, pic: PictureIn, at_100ns: i64) -> Result<(), String> {
+        if !self.next_time(at_100ns) {
             return Ok(());
         }
         let gpu = self.gpu.as_ref().ok_or("no GPU for textures")?;
@@ -297,38 +297,38 @@ impl VideoOut {
             Sink::Nvenc(n) => {
                 let dst = n.enc.next_texture(&mut n.packets)?;
                 self.converter.draw(gpu, tex, slice, pic, &dst, out)?;
-                n.enc.encode(pts_100ns)?;
+                n.enc.encode(at_100ns)?;
                 n.write_ready()
             }
             Sink::Mf(m) => {
                 if let Some((sample, dst)) = m.next_texture()? {
                     self.converter.draw(gpu, tex, slice, pic, &dst, out)?;
-                    return m.write(&sample, pts_100ns, frame);
+                    return m.write(&sample, at_100ns, frame);
                 }
                 let dst = gpu.nv12_texture(out.0, out.1)?;
                 self.converter.draw(gpu, tex, slice, pic, &dst, out)?;
-                m.write_nv12(&gpu.read_nv12(&dst, out.0, out.1)?, pts_100ns, frame)
+                m.write_nv12(&gpu.read_nv12(&dst, out.0, out.1)?, at_100ns, frame)
             }
         }
     }
 
     /// Adds a frame from system memory, BGRA rows from top to bottom.
-    pub fn push_bgra(&mut self, data: &[u8], stride: usize, width: u32, height: u32, pts_100ns: i64) -> Result<(), String> {
-        self.push_memory(data, stride, width, height, false, pts_100ns)
+    pub fn push_bgra(&mut self, data: &[u8], stride: usize, width: u32, height: u32, at_100ns: i64) -> Result<(), String> {
+        self.push_memory(data, stride, width, height, false, at_100ns)
     }
 
     /// Adds a BT.709 TV range NV12 frame from system memory; the colour plane
     /// follows directly after `height` rows.
-    pub fn push_nv12(&mut self, data: &[u8], stride: usize, width: u32, height: u32, pts_100ns: i64) -> Result<(), String> {
-        self.push_memory(data, stride, width, height, true, pts_100ns)
+    pub fn push_nv12(&mut self, data: &[u8], stride: usize, width: u32, height: u32, at_100ns: i64) -> Result<(), String> {
+        self.push_memory(data, stride, width, height, true, at_100ns)
     }
 
-    fn push_memory(&mut self, data: &[u8], stride: usize, w: u32, h: u32, nv12: bool, pts_100ns: i64) -> Result<(), String> {
+    fn push_memory(&mut self, data: &[u8], stride: usize, w: u32, h: u32, nv12: bool, at_100ns: i64) -> Result<(), String> {
         if let Some(gpu) = &self.gpu {
             let tex = gpu.upload(data, stride, w, h, nv12)?;
-            return self.push_texture(&tex, 0, PictureIn::whole(w, h), pts_100ns);
+            return self.push_texture(&tex, 0, PictureIn::whole(w, h), at_100ns);
         }
-        if !self.next_time(pts_100ns) {
+        if !self.next_time(at_100ns) {
             return Ok(());
         }
         let (w, h) = (w as usize, h as usize);
@@ -343,11 +343,11 @@ impl VideoOut {
         let frame = self.frame_100ns();
         let Sink::Mf(m) = &mut self.sink else { return Err("no GPU".to_owned()) };
         if (w, h, stride) == (ow, oh, ow) {
-            return m.write_nv12(&src[..(ow * oh * 3 / 2).min(src.len())], pts_100ns, frame);
+            return m.write_nv12(&src[..(ow * oh * 3 / 2).min(src.len())], at_100ns, frame);
         }
         let mut scaled = vec![0; ow * oh * 3 / 2];
         cpu::resize_nv12(&cpu::Picture { bytes: src, stride, rows: h, size: (w, h) }, (ow, oh), &mut scaled);
-        m.write_nv12(&scaled, pts_100ns, frame)
+        m.write_nv12(&scaled, at_100ns, frame)
     }
 
     /// Adds sound: 48 kHz stereo s16, following what was pushed before.
@@ -399,13 +399,13 @@ impl NvencSink {
         let mut inside = (self.enc.depth() + self.packets.len()) as f64;
         let mut rate = None;
         for p in self.packets.drain(..) {
-            while self.mp4.audio_secs() <= p.pts_100ns as f64 / 1e7 {
+            while self.mp4.audio_secs() <= p.at_100ns as f64 / 1e7 {
                 let Some(a) = self.sound.pop_front() else { break };
                 self.mp4.write_audio(&a)?;
             }
             inside -= 1.0;
             rate = self.budget.as_mut().and_then(|b| b.frame(p.data.len(), inside)).or(rate);
-            self.mp4.write_video(&p.data, p.pts_100ns, p.key)?;
+            self.mp4.write_video(&p.data, p.at_100ns, p.key)?;
         }
         if let Some(bps) = rate {
             self.enc.set_bitrate(bps)?;

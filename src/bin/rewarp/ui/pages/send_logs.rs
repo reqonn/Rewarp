@@ -8,7 +8,7 @@ use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{icons, Button};
 
 use crate::state::RewarpUiState;
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 /// The dialog as long as it is open.
 #[derive(Default)]
@@ -38,7 +38,7 @@ fn show_what_is_sent() {
     std::thread::spawn(|| {
         let file = std::env::temp_dir().join("rewarp-log-to-send.txt");
         if std::fs::write(&file, rewarp::report::prepare().log).is_ok() {
-            rewarp::win_ffi::open_text_file(&file);
+            rewarp::win32::open_text_file(&file);
         }
     });
 }
@@ -49,7 +49,7 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now:
         match rx.try_recv() {
             Ok(Ok(())) => {
                 state.pages.send_logs = None;
-                state.banner = Some((tr_ui("Sent. Thanks for helping!").to_owned(), now));
+                state.banner = Some((tr("Sent. Thanks for helping!").to_owned(), now));
                 return;
             }
             Ok(Err(why)) => {
@@ -68,17 +68,17 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now:
         } else {
             ("Report a problem", "Tell us what went wrong and we'll take a look.", icons::CHAT)
         };
-        head(ui, icon, tr_ui(title), tr_ui(under));
+        head(ui, icon, tr(title), tr(under));
         ui.add_space(space::LG);
 
-        ui.label(RichText::new(tr_ui("What happened?")).font(text::label()).color(color::TEXT));
+        ui.label(RichText::new(tr("What happened?")).font(text::label()).color(color::TEXT));
         ui.add_space(space::SM);
         egui::Frame::none().fill(color::inset()).rounding(Rounding::same(radius::MD)).inner_margin(10.0).show(ui, |ui| {
             let edit = egui::TextEdit::multiline(&mut dialog.note)
                 .frame(false)
                 .font(text::body())
                 .text_color(color::TEXT)
-                .hint_text(tr_ui("Optional. Like: my last clip had no sound."))
+                .hint_text(tr("Optional. Like: my last clip had no sound."))
                 .char_limit(rewarp::report::MOST_NOTE)
                 .desired_rows(3)
                 .desired_width(f32::INFINITY);
@@ -92,28 +92,28 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now:
             let (tick, _) = ui.allocate_exact_size(Vec2::new(16.0, 28.0), Sense::hover());
             icons::paint(ui.painter(), tick.center(), icons::CHECK, 14.0, color::TEXT_MUTED);
             let gone = "Your user name and clip names are left out.";
-            ui.label(RichText::new(tr_ui(gone)).font(text::caption()).color(color::TEXT_MUTED));
+            ui.label(RichText::new(tr(gone)).font(text::caption()).color(color::TEXT_MUTED));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add(Button::secondary(tr_ui("View log")).small()).clicked() {
+                if ui.add(Button::secondary(tr("View log")).small()).clicked() {
                     show_what_is_sent();
                 }
             });
         });
         let code = dialog.code.get_or_init(rewarp::report::sender_code);
-        let known_by = format!("{} {code}", tr_ui("Your report code:"));
+        let known_by = format!("{} {code}", tr("Your report code:"));
         ui.horizontal(|ui| {
             ui.add_space(16.0 + space::SM);
             ui.label(RichText::new(known_by).font(text::caption()).color(color::TEXT_MUTED))
-                .on_hover_text(tr_ui("A random code, so we know which report is yours if you ask about it."));
+                .on_hover_text(tr("A random code, so we know which report is yours if you ask about it."));
         });
         if let Some(why) = &dialog.failed {
             ui.add_space(space::SM);
-            ui.label(RichText::new(tr_ui(why)).font(text::body()).color(color::DANGER));
+            ui.label(RichText::new(tr(why)).font(text::body()).color(color::DANGER));
         }
         ui.add_space(space::LG);
 
         let send = if busy { "Sending…" } else { "Send" };
-        if ui.add(Button::accent(tr_ui(send)).full_width().enabled(!busy)).clicked() {
+        if ui.add(Button::accent(tr(send)).full_width().enabled(!busy)).clicked() {
             let (tx, rx) = channel();
             let (note, crash) = (dialog.note.clone(), dialog.crash);
             std::thread::spawn(move || {
@@ -124,7 +124,7 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now:
         }
         ui.add_space(space::SM);
         let cancel = if dialog.crash { "Not now" } else { "Cancel" };
-        ui.add(Button::secondary(tr_ui(cancel)).full_width()).clicked()
+        ui.add(Button::secondary(tr(cancel)).full_width()).clicked()
     });
     // A send already on its way finishes in the background.
     if close || (dismissed && !busy) {

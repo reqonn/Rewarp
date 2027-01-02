@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{AppConfig, TrashedFolder};
-use crate::library::ClipLibrary;
+use crate::library::ClipStore;
 
 /// Automatic backups that are kept: the newest, and one from each of these
 /// spans of days before.
@@ -134,15 +134,15 @@ impl LibraryBackup {
 }
 
 /// Writes a backup now. Returns its path.
-pub fn write_backup(lib: &ClipLibrary, cfg: &AppConfig, kind: Kind, now_unix: i64) -> Result<PathBuf, String> {
+pub fn write_backup(lib: &ClipStore, cfg: &AppConfig, kind: Kind, now_unix: i64) -> Result<PathBuf, String> {
     write(&contents(lib, cfg, now_unix)?, kind)
 }
 
 /// What a backup made now has in it.
-pub fn contents(lib: &ClipLibrary, cfg: &AppConfig, now_unix: i64) -> Result<LibraryBackup, String> {
+pub fn contents(lib: &ClipStore, cfg: &AppConfig, now_unix: i64) -> Result<LibraryBackup, String> {
     let root = PathBuf::from(&cfg.library.folder);
     let clips = lib
-        .list_active_clips()?
+        .listed_clips()?
         .into_iter()
         .map(|c| BackupClip {
             rel_path: rel(&root, &c.file),
@@ -171,7 +171,7 @@ pub fn write(b: &LibraryBackup, kind: Kind) -> Result<PathBuf, String> {
     let dir = backup_dir(Path::new(&b.clips_folder));
     fs::create_dir_all(&dir).map_err(|e| format!("create backup folder: {e}"))?;
     let start = kind.prefix();
-    let name = match crate::win_ffi::local_datetime_parts(now_unix) {
+    let name = match crate::win32::local_datetime_parts(now_unix) {
         Some((y, mo, d, h, mi, _)) => format!("{start}{y:04}-{mo:02}-{d:02}_{h:02}-{mi:02}.json"),
         None => format!("{start}{now_unix}.json"),
     };
@@ -214,7 +214,7 @@ fn backups_in(dir: &Path) -> Vec<BackupFile> {
 /// Removes the automatic backups that are not needed any more.
 fn prune(dir: &Path) {
     let automatic = backups_in(dir).into_iter().filter(|b| b.kind == Kind::Automatic).collect();
-    for old in not_needed(automatic, |b| crate::win_ffi::local_day(b.created_unix)) {
+    for old in not_needed(automatic, |b| crate::win32::local_day(b.created_unix)) {
         let _ = fs::remove_file(old.path);
     }
 }
@@ -256,9 +256,9 @@ pub fn clips_root_of(backup_file: &Path) -> Option<PathBuf> {
 
 /// Applies a backup to the library at `clips_root`: names, favourites and
 /// folders of the clips it can find. Returns (restored, not found).
-pub fn apply_backup(lib: &ClipLibrary, b: &LibraryBackup, clips_root: &Path) -> Result<(usize, usize), String> {
-    let clips = lib.list_active_clips()?;
-    let by_rel: std::collections::HashMap<String, &crate::library::ClipRecord> = clips
+pub fn apply_backup(lib: &ClipStore, b: &LibraryBackup, clips_root: &Path) -> Result<(usize, usize), String> {
+    let clips = lib.listed_clips()?;
+    let by_rel: std::collections::HashMap<String, &crate::library::SavedClip> = clips
         .iter()
         .map(|c| (rel(clips_root, &c.file).to_ascii_lowercase(), c))
         .collect();
@@ -275,13 +275,13 @@ pub fn apply_backup(lib: &ClipLibrary, b: &LibraryBackup, clips_root: &Path) -> 
             continue;
         };
         if c.title != bc.title && !bc.title.trim().is_empty() {
-            let _ = lib.rename_clip(c.id, &bc.title, false);
+            let _ = lib.give_title(c.id, &bc.title, false);
         }
         if c.favorite != bc.favorite {
             let _ = lib.toggle_favorite(c.id);
         }
         if c.collection != bc.collection {
-            let _ = lib.set_collection(c.id, bc.collection.as_deref());
+            let _ = lib.put_in_folder(c.id, bc.collection.as_deref());
         }
         restored += 1;
     }
@@ -302,10 +302,10 @@ pub struct Preview {
 
 /// Looks at the newest backup in `clips_root`. `None` when there is none, or
 /// when the library (`clips`) already has everything in it.
-pub fn preview_newest(clips_root: &Path, clips: &[crate::library::ClipRecord]) -> Option<Preview> {
+pub fn preview_newest(clips_root: &Path, clips: &[crate::library::SavedClip]) -> Option<Preview> {
     let path = list_backups(clips_root).into_iter().next()?.path;
     let b = read_backup(&path).ok()?;
-    let have: std::collections::HashMap<String, &crate::library::ClipRecord> =
+    let have: std::collections::HashMap<String, &crate::library::SavedClip> =
         clips.iter().map(|c| (rel(clips_root, &c.file).to_ascii_lowercase(), c)).collect();
     let changed: Vec<&BackupClip> = b
         .clips
@@ -397,7 +397,7 @@ mod tests {
 
     #[test]
     fn days_are_counted_one_by_one() {
-        use crate::win_ffi::local_day;
+        use crate::win32::local_day;
         // Noon to noon, over a leap day and a new year.
         for start in [1_709_035_200_i64, 1_798_545_600] {
             for n in 0..10 {

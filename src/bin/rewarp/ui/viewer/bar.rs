@@ -40,7 +40,7 @@ pub(super) fn frame(ui: &mut Ui, state: &mut RewarpUiState, at: Rect, favorite: 
         };
         let button = ui_kit::icon_button(&mut own, icon, BUTTON, 18.0, tint);
         to = button.rect.left();
-        star = button.on_hover_text(tr_ui(tip)).clicked();
+        star = button.on_hover_text(tr(tip)).clicked();
     }
     let to = (to - PAD).clamp(from, from + WORDS_W);
     let line = |top: f32, height: f32| Rect::from_min_max(Pos2::new(from, top), Pos2::new(to, top + height));
@@ -52,7 +52,7 @@ pub(super) fn frame(ui: &mut Ui, state: &mut RewarpUiState, at: Rect, favorite: 
 pub(super) fn of_clip(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, at: Rect, visible: f32) -> Option<Action> {
     let bar = frame(ui, state, at, (!f.trashed).then_some(f.clip.favorite));
     if bar.star {
-        state.dispatch_ipc(Request::Clip { id: f.clip.id, change: ClipChange::Star }, f.now_secs);
+        state.ask_recorder(Request::Clip { id: f.clip.id, change: ClipChange::Star }, f.now_secs);
     }
     let mut chosen = bar.back.then_some(Action::Close);
     if let Some(button) = &bar.more {
@@ -60,7 +60,7 @@ pub(super) fn of_clip(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, a
     }
     let words = &mut window::part(ui, "words", bar.name.union(bar.details), visible);
     title::render(words, state, f, bar.name);
-    let about = details_text(f.clip, rewarp::win_ffi::unix_now_secs());
+    let about = details_text(f.clip, rewarp::win32::unix_time());
     details(words, state, &f.clip.game, &about, bar.details);
     chosen
 }
@@ -79,7 +79,7 @@ fn more_menu(state: &mut RewarpUiState, f: &ViewerFrame, button: &Response) -> O
             return true;
         }
         if widgets::menu_item(ui, "Show in File Explorer", widgets::ItemKind::Normal, None) {
-            reveal_clip_with_toast(state, &f.clip.file, f.now_secs);
+            show_in_explorer(state, &f.clip.file, f.now_secs);
             return true;
         }
         false
@@ -92,22 +92,22 @@ pub(super) fn details(ui: &mut Ui, state: &mut RewarpUiState, game: &str, about:
     let mut left = line.left();
     if !pages::is_unknown_game(game) {
         let icon = Rect::from_min_size(Pos2::new(left, line.center().y - 8.0), Vec2::splat(16.0));
-        paint_game_badge(ui, state, icon, game, color::TEXT_MUTED);
+        paint_game(ui, state, icon, game, color::TEXT_MUTED);
         left = icon.right() + 7.0;
     }
-    let shown = fit_text_width(ui.painter(), about, text::body(), line.right() - left);
+    let shown = cut_to_width(ui.painter(), about, text::body(), line.right() - left);
     let at = Pos2::new(left, line.center().y);
     ui.painter().text(at, egui::Align2::LEFT_CENTER, shown, text::body(), color::TEXT_MUTED);
 }
 
 /// `Valorant  ·  19h ago  ·  1080p 60fps  ·  41.7 MB`
-pub(super) fn details_text(clip: &ClipRecord, unix_now: i64) -> String {
-    let age = clip.relative_time(unix_now);
-    let mut quality = clip.resolution_badge();
+pub(super) fn details_text(clip: &SavedClip, unix_now: i64) -> String {
+    let age = clip.time_ago(unix_now);
+    let mut quality = clip.size_badge();
     if clip.fps > 0 {
         quality.push_str(&format!(" {}fps", clip.fps));
     }
-    let size = format_file_size(clip.bytes);
-    let parts = [tr_ui(pages::game_label(&clip.game)), tr_ui(&age), quality.trim(), &size];
+    let size = file_size_text(clip.bytes);
+    let parts = [tr(pages::game_label(&clip.game)), tr(&age), quality.trim(), &size];
     parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("  ·  ")
 }

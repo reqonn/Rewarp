@@ -94,7 +94,7 @@ fn said(ctx: &egui::Context, state: &mut RewarpUiState, undo: Option<i64>, now: 
         log_problem(ctx, msg, *at);
     }
     let links = state.uploads.said(msg).map(<[i64]>::to_vec).unwrap_or_default();
-    Some(Toast { undo: undo.filter(|_| deleted), links, ..Toast::new(tr_ui(msg), kind) })
+    Some(Toast { undo: undo.filter(|_| deleted), links, ..Toast::new(tr(msg), kind) })
 }
 
 fn current(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -> Option<Toast> {
@@ -107,25 +107,25 @@ fn current(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -> Option<T
     }
     if let Some(making) = &state.waiting.making {
         ctx.request_repaint_after(std::time::Duration::from_millis(80));
-        return Some(Toast::new(tr_ui(making.word()), Kind::Working(making.what, making.percent())));
+        return Some(Toast::new(tr(making.word()), Kind::Working(making.what, making.percent())));
     }
     if let Some(job) = &state.editor_save {
         let pct = job.progress.load(std::sync::atomic::Ordering::Acquire).min(100);
         ctx.request_repaint_after(std::time::Duration::from_millis(80));
-        return Some(Toast::new(tr_ui("Saving your edit"), Kind::Saving(pct)));
+        return Some(Toast::new(tr("Saving your edit"), Kind::Saving(pct)));
     }
     let left = state.snapshot.recording.countdown;
     if left > 0 && !state.snapshot.recording.on {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
-        return Some(Toast::new(format!("{} {left}", tr_ui("Recording starts in")), Kind::Counting));
+        return Some(Toast::new(format!("{} {left}", tr("Recording starts in")), Kind::Counting));
     }
     if said.is_some() {
         return said;
     }
     if let Some(id) = undo {
-        return Some(Toast { undo: Some(id), ..Toast::new(tr_ui("Clip deleted"), Kind::Deleted) });
+        return Some(Toast { undo: Some(id), ..Toast::new(tr("Clip deleted"), Kind::Deleted) });
     }
-    state.waiting.export.as_ref().map(|_| Toast::new(tr_ui("Copying clips to folder"), Kind::Copying))
+    state.waiting.export.as_ref().map(|_| Toast::new(tr("Copying clips to folder"), Kind::Copying))
 }
 
 const HIDDEN_UNDO: &str = "toast_hidden_undo";
@@ -215,13 +215,13 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
     let ease = 1.0 - (1.0 - shown) * (1.0 - shown);
     let label = ctx.fonts(|f| f.layout_no_wrap(toast.text.clone(), text::label(), color::TEXT));
     let action = match toast.kind {
-        Kind::Working(..) | Kind::Saving(_) => Some(tr_ui("Stop")),
-        Kind::Counting => Some(tr_ui("Cancel")),
-        _ if toast.undo.is_some() => Some(tr_ui("Undo")),
+        Kind::Working(..) | Kind::Saving(_) => Some(tr("Stop")),
+        Kind::Counting => Some(tr("Cancel")),
+        _ if toast.undo.is_some() => Some(tr("Undo")),
         _ => match toast.links.len() {
             0 => None,
-            1 => Some(tr_ui("Copy link")),
-            _ => Some(tr_ui("Copy links")),
+            1 => Some(tr("Copy link")),
+            _ => Some(tr("Copy links")),
         },
     };
     let action_g = action.map(|a| ctx.fonts(|f| f.layout_no_wrap(a.to_owned(), text::label(), color::TEXT)));
@@ -294,13 +294,13 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
             p.galley(r.center() - g.size() / 2.0, g, color::TEXT);
             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && live.is_some() {
                 match toast.kind {
-                    Kind::Working(..) => state.cancel_export(now),
+                    Kind::Working(..) => state.stop_making(now),
                     Kind::Saving(_) => {
                         if let Some(job) = &state.editor_save {
                             job.stop();
                         }
                     }
-                    Kind::Counting => state.dispatch_ipc(Request::Record, now),
+                    Kind::Counting => state.ask_recorder(Request::Record, now),
                     _ if !toast.links.is_empty() => state.copy_cloud_links(&toast.links),
                     _ => undo(state, &toast, now),
                 }
@@ -311,7 +311,7 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
 
 fn undo(state: &mut RewarpUiState, toast: &Toast, now: f64) {
     if let Some(id) = toast.undo {
-        state.dispatch_ipc(Request::Clip { id, change: ClipChange::OutOfTrash }, now);
+        state.ask_recorder(Request::Clip { id, change: ClipChange::OutOfTrash }, now);
         state.banner = None;
     }
 }

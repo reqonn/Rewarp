@@ -8,8 +8,8 @@ mod state;
 #[cfg(test)]
 mod live;
 
-pub use pipe::run_pipe_server;
-pub use start::{ensure_daemon_running, is_recorder_running, recorder_mutex, why_no_recorder, NoRecorder};
+pub use pipe::answer_pipe;
+pub use start::{keep_recorder_running, is_recorder_running, recorder_mutex, why_no_recorder, NoRecorder};
 pub use state::*;
 
 use std::sync::OnceLock;
@@ -44,15 +44,15 @@ pub fn pipe_name() -> &'static str {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TrimEdit {
     pub id: i64,
-    pub start_secs: f32,
-    pub end_secs: f32,
+    pub starts_at: f32,
+    pub ends_at: f32,
     pub overwrite: bool,
-    pub muted_audio_tracks: Vec<usize>,
-    pub cut_ranges: Vec<(f32, f32)>,
+    pub silent_tracks: Vec<usize>,
+    pub cuts: Vec<(f32, f32)>,
     /// (track, from, to)
-    pub audio_mute_ranges: Vec<(usize, f32, f32)>,
+    pub silences: Vec<(usize, f32, f32)>,
     /// (track, volume)
-    pub track_volumes: Vec<(usize, f32)>,
+    pub volumes: Vec<(usize, f32)>,
     /// How much smoother it is to look, if that was chosen for this clip.
     #[serde(default)]
     pub smoothness: Option<Smoothness>,
@@ -105,7 +105,7 @@ pub enum Request {
     Clips { ids: Vec<i64>, change: ClipChange },
     SaveEdit(TrimEdit),
     /// A file of the editor. The clips in it are `used`, and `smooth` is what
-    /// becomes of [`crate::library::ClipRecord::smooth`].
+    /// becomes of [`crate::library::SavedClip::smooth`].
     AddEdited {
         path: String,
         source_id: i64,
@@ -206,7 +206,7 @@ impl Reply {
     }
 }
 
-pub fn send_request(request: &Request) -> Result<Reply, String> {
+pub fn ask_and_wait(request: &Request) -> Result<Reply, String> {
     pipe::ask(pipe_name(), request, request.patience())
 }
 

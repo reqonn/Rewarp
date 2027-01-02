@@ -12,7 +12,7 @@ use std::time::Duration;
 use rewarp::canvas::Canvas;
 use rewarp::config::{Hotkey, SnipBar};
 use rewarp::screenshot::app::{self, Wish};
-use rewarp::win_ffi::{hotkey_hint, window_pid};
+use rewarp::win32::{hotkey_hint, window_pid};
 use windows::core::{w, GUID, PCWSTR, PROPVARIANT};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmFlush, DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED};

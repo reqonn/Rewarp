@@ -18,7 +18,7 @@ pub(super) enum Picture {
 }
 
 pub(super) fn prepare(state: &mut RewarpUiState, f: &ViewerFrame) -> Picture {
-    if state.viewer.fullscreen || state.viewer.backdrop.is_some() || state.is_eco_active() {
+    if state.viewer.fullscreen || state.viewer.backdrop.is_some() || state.saves_power() {
         return Picture::Settled;
     }
     let Some(asked_at) = state.viewer.backdrop_asked_at else {
@@ -111,7 +111,7 @@ pub(super) fn paint(ui: &Ui, picture: Option<&egui::TextureHandle>, screen: Rect
     };
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     painter.rect_filled(screen.with_max_y(screen.top() + top), 0.0, color::side().gamma_multiply(opened));
-    paint_rounded_image(painter, tex.id(), screen, round, uv, white_a((255.0 * opened) as u8));
+    paint_rounded(painter, tex.id(), screen, round, uv, white_a((255.0 * opened) as u8));
     painter.rect_filled(screen, round, veil(150.0));
 }
 

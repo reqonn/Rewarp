@@ -3,7 +3,7 @@
 //! the best one as a texture.
 
 use egui::{Context, TextureFilter, TextureHandle, TextureOptions};
-use rewarp::library::ClipRecord;
+use rewarp::library::SavedClip;
 use rewarp::player::{frame_secs, Scrubber};
 use rewarp::ui_kit::show_picture;
 
@@ -22,7 +22,7 @@ pub(crate) struct ScrubPictures {
 
 impl ScrubPictures {
     /// `size`: the box in pixels the picture is shown in.
-    pub(crate) fn open(ctx: &Context, clip: &ClipRecord, size: (u32, u32)) -> Self {
+    pub(crate) fn open(ctx: &Context, clip: &SavedClip, size: (u32, u32)) -> Self {
         let path = std::path::Path::new(&clip.file);
         Self {
             engine: Scrubber::open(path, clip.fps, size, ctx.clone()),

@@ -8,7 +8,7 @@ use std::thread;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM};
 
-use crate::enhance::program;
+use crate::card_effects::program;
 use crate::gpu::texture_desc;
 
 /// Edge length of a thread group in the programs.
@@ -221,7 +221,7 @@ fn compile(quietly: bool) -> Result<Compiled, String> {
     let next = AtomicUsize::new(0);
     let work = || {
         if quietly {
-            crate::win_ffi::lower_thread_priority();
+            crate::win32::lower_thread_priority();
         }
         let mut made = Vec::new();
         loop {

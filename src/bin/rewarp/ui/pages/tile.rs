@@ -62,7 +62,7 @@ pub(super) fn picture(p: &Painter, place: Rect, texture: Option<&TextureHandle>,
     let (own, want) = (t.aspect_ratio(), place.width() / place.height());
     let cut = if own > want { Vec2::new((1.0 - want / own) / 2.0, 0.0) } else { Vec2::new(0.0, (1.0 - own / want) / 2.0) };
     let part = Rect::from_min_max(Pos2::ZERO + cut, Pos2::new(1.0, 1.0) - cut);
-    crate::art::paint_rounded_image(p, t.id(), place, TOP, part, tint(deleted));
+    crate::drawing::paint_rounded(p, t.id(), place, TOP, part, tint(deleted));
 }
 
 /// How long it is, in the corner of the picture. Says where that is.

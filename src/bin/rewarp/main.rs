@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
-mod art;
+mod drawing;
 #[cfg(any(debug_assertions, feature = "dev"))]
 mod dev;
 #[cfg(not(any(debug_assertions, feature = "dev")))]
@@ -13,7 +13,7 @@ mod state;
 mod ui;
 mod window_place;
 
-use rewarp::{store, win_ffi};
+use rewarp::{store, win32};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
@@ -32,11 +32,11 @@ fn main() {
     }
     let role = match photo_to_edit(&args) {
         Some(path) => Role::Photo(path),
-        None if scripted || win_ffi::become_the_window() => Role::Window,
+        None if scripted || win32::become_the_window() => Role::Window,
         // The one that is open has come to the front.
         None => return,
     };
-    rewarp::log::install_panic_hook("ui");
+    rewarp::log::log_panics("ui");
     rewarp::log::starting();
     rewarp::crash::log_crashes_of_the_window();
     std::thread::spawn(rewarp::health::watch_the_window);

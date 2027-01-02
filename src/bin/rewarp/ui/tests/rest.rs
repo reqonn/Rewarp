@@ -4,25 +4,25 @@
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::state::{NavTab, SettingsCategory};
+use crate::state::{MainPage, SettingsTab};
 use pages::LibraryView;
 
 pub(super) type Open = fn(&egui::Context, &mut RewarpUiState);
 
 pub(super) const PLACES: &[(&str, Open)] = &[
-    ("Home", |_, s| s.navigate(NavTab::Home)),
-    ("Clips", |_, s| s.navigate(NavTab::AllClips)),
-    ("Projects", |_, s| s.navigate(NavTab::Projects)),
-    ("Screenshots", |_, s| s.navigate(NavTab::Screenshots)),
-    ("Favorites", |_, s| s.navigate(NavTab::Favorites)),
+    ("Home", |_, s| s.navigate(MainPage::Home)),
+    ("Clips", |_, s| s.navigate(MainPage::AllClips)),
+    ("Projects", |_, s| s.navigate(MainPage::Projects)),
+    ("Screenshots", |_, s| s.navigate(MainPage::Screenshots)),
+    ("Favorites", |_, s| s.navigate(MainPage::Favorites)),
     ("Trash", |_, s| in_library(s, LibraryView::Trash)),
     ("folder", |_, s| in_library(s, LibraryView::Folder("Aces".into()))),
     ("marked clips", |_, s| {
-        s.navigate(NavTab::AllClips);
+        s.navigate(MainPage::AllClips);
         s.marked.ids = vec![1, 2];
     }),
     ("menu of a clip", |ctx, s| {
-        s.navigate(NavTab::AllClips);
+        s.navigate(MainPage::AllClips);
         pages::open_clip_menu(ctx, s, 1, Pos2::new(500.0, 300.0));
     }),
     ("details of a clip", |_, s| s.pages.details = Some(1)),
@@ -45,23 +45,23 @@ pub(super) const PLACES: &[(&str, Open)] = &[
     ("zoom", |ctx, _| hold_zoom_notice(ctx)),
     ("weak graphics card", |_, s| s.snapshot.hardware.pixels_per_sec = 1000),
     ("while recording", |_, s| s.snapshot.recording.on = true),
-    ("clip", |ctx, s| s.open_clip_modal_with_ctx(ctx, &clip(2), 0.0)),
+    ("clip", |ctx, s| s.open_clip(ctx, &clip(2), 0.0)),
     ("cut clip", |ctx, s| {
-        s.open_clip_modal_with_ctx(ctx, &clip(2), 0.0);
+        s.open_clip(ctx, &clip(2), 0.0);
         s.viewer.trim.from = 3.0;
     }),
     ("compressing a clip", |ctx, s| {
-        s.open_clip_modal_with_ctx(ctx, &clip(2), 0.0);
+        s.open_clip(ctx, &clip(2), 0.0);
         s.viewer.compress_open = true;
     }),
     ("editor", |ctx, s| editor::open(ctx, s, &clip(2))),
     ("clips in the cloud", |_, s| {
         connect(s);
-        s.navigate(NavTab::AllClips);
+        s.navigate(MainPage::AllClips);
     }),
     ("cloud storage", |_, s| {
         connect(s);
-        s.open_settings(SettingsCategory::Cloud, 0);
+        s.open_settings(SettingsTab::Cloud, 0);
     }),
     ("connecting a storage", |_, s| s.pages.cloud.connect(&s.snapshot.config.cloud)),
     ("changing the storage", |_, s| {
@@ -89,7 +89,7 @@ fn connect(state: &mut RewarpUiState) {
 }
 
 fn in_library(state: &mut RewarpUiState, view: LibraryView) {
-    state.navigate(NavTab::AllClips);
+    state.navigate(MainPage::AllClips);
     state.pages.view = view;
 }
 
@@ -149,7 +149,7 @@ fn every_page_and_dialog_comes_to_rest() {
 #[test]
 fn the_settings_come_to_rest() {
     let mut found = Vec::new();
-    for page in SettingsCategory::ALL {
+    for page in SettingsTab::ALL {
         for tab in 0..3 {
             found.extend(restless(&format!("{page:?} {tab}"), |_, s| s.open_settings(page, tab)));
         }
@@ -160,7 +160,7 @@ fn the_settings_come_to_rest() {
 #[test]
 fn a_hotkey_that_waits_for_its_key_comes_to_rest() {
     let found = restless("hotkey", |ctx, s| {
-        s.open_settings(SettingsCategory::Hotkeys, 0);
+        s.open_settings(SettingsTab::Hotkeys, 0);
         frame(ctx, s, vec![]);
         s.settings.rebind = Some(Hotkey::SaveClip);
     });

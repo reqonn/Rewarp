@@ -126,16 +126,16 @@ mod tests {
 
     #[test]
     fn another_page_or_window_is_noticed_but_not_another_clip() {
-        use crate::state::NavTab;
+        use crate::state::MainPage;
         use crate::ui::pages::LibraryView;
         let mut state = RewarpUiState::for_tests();
         let mut last = shown(&state);
         assert_eq!(shown(&state), last);
         let changes: [fn(&mut RewarpUiState); 6] = [
-            |s| s.navigate(NavTab::AllClips),
+            |s| s.navigate(MainPage::AllClips),
             |s| s.pages.view = LibraryView::Folder("Aces".into()),
             |s| s.pages.view = LibraryView::Folder("Aces/Best".into()),
-            |s| s.navigate(NavTab::Settings),
+            |s| s.navigate(MainPage::Settings),
             |s| s.settings.open_profile = Some("VALORANT".into()),
             |s| s.viewer.clip = Some(1),
         ];

@@ -46,9 +46,9 @@ impl Kept {
 static SHARED: Mutex<Kept> = Mutex::new(Kept::new());
 
 #[derive(Clone)]
-pub(super) struct FrameBufferPool(Option<Arc<Mutex<Kept>>>);
+pub(super) struct SpareFrames(Option<Arc<Mutex<Kept>>>);
 
-impl FrameBufferPool {
+impl SpareFrames {
     /// One of its own, gone with its last user: for a single picture.
     pub(super) fn new() -> Self {
         Self(Some(Arc::new(Mutex::new(Kept::new()))))
@@ -80,7 +80,7 @@ impl FrameBufferPool {
         let _gone = self.kept().lock().map(|mut kept| kept.keep(frame, MOST_BYTES));
     }
 
-    pub(super) fn recycle_image(&self, frame: ColorImage) {
+    pub(super) fn take_image_back(&self, frame: ColorImage) {
         self.recycle(frame.pixels);
     }
 }
@@ -88,7 +88,7 @@ impl FrameBufferPool {
 /// Gives a picture that was shown back, for the next one.
 pub fn recycle(frame: Arc<ColorImage>) {
     if let Ok(frame) = Arc::try_unwrap(frame) {
-        FrameBufferPool::shared().recycle_image(frame);
+        SpareFrames::shared().take_image_back(frame);
     }
 }
 
@@ -105,7 +105,7 @@ pub fn kept_frames_mb() -> usize {
 /// How many frames of this size may wait to be shown.
 /// Small ones are kept few: going to fullscreen, those that wait are still
 /// small and look blurry there.
-pub(super) fn buffer_capacity_for_dims(w: u32, h: u32) -> usize {
+pub(super) fn pixels_to_hold(w: u32, h: u32) -> usize {
     const BUDGET: u64 = 96 * 1024 * 1024;
     let frame = u64::from(w.max(1)) * u64::from(h.max(1)) * 4;
     let most = if frame < 1920 * 1080 * 4 { 6 } else { 12 };
@@ -118,7 +118,7 @@ mod tests {
 
     #[test]
     fn memory_goes_round() {
-        let pool = FrameBufferPool::new();
+        let pool = SpareFrames::new();
         let a = pool.take(10_000);
         let at = a.as_ptr();
         pool.recycle(a);
@@ -130,8 +130,8 @@ mod tests {
         assert_eq!(large.len(), 20_000);
         let c = pool.take(10_000);
         assert_eq!(c.as_ptr(), at);
-        assert_eq!(buffer_capacity_for_dims(1920, 1080), 12);
-        assert_eq!(buffer_capacity_for_dims(64, 64), 6);
+        assert_eq!(pixels_to_hold(1920, 1080), 12);
+        assert_eq!(pixels_to_hold(64, 64), 6);
     }
 
     #[test]

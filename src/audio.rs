@@ -23,7 +23,7 @@ mod sounds;
 mod stream;
 mod track;
 
-pub use devices::{enumerate_input_devices, enumerate_output_devices, full_name, is_default_output, DEFAULT_INPUT, DEFAULT_OUTPUT};
+pub use devices::{list_microphones, list_speakers, full_name, is_default_output, DEFAULT_INPUT, DEFAULT_OUTPUT};
 pub use sounds::{play, preview_sound, set_sounds, Chime};
 pub(crate) use stream::f32_48k;
 pub use stream::SoundStream;
@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use crate::config::{AppConfig, APP_TRACKS};
 use crate::audio::mic_fx::MicFx;
-use crate::ring_buffer::{EncodedPacket, PacketTrack};
+use crate::replay_buffer::{MediaPacket, MediaTrack};
 use device_watch::DeviceWatch;
 use devices::Way;
 use gate::{Gate, Talks};
@@ -54,11 +54,11 @@ const LISTEN_AT_LEAST: Duration = Duration::from_secs(1);
 const LAST_WORDS: Duration = Duration::from_millis(500);
 
 /// Names of the programs that make sound right now.
-pub fn enumerate_active_audio_apps() -> Vec<String> {
+pub fn apps_with_sound() -> Vec<String> {
     sessions::app_names(&sessions::scan_sessions(&[], None))
 }
 
-pub struct AudioCaptureManager {
+pub struct SoundCapture {
     /// Set once the whole system had to be recorded in place of single programs.
     pub fell_back: bool,
     apps: Vec<String>,
@@ -88,7 +88,7 @@ struct Game {
     program: u32,
 }
 
-impl AudioCaptureManager {
+impl SoundCapture {
     /// `talks`: for push to talk.
     pub fn new(talks: Talks) -> Self {
         Self {
@@ -100,10 +100,10 @@ impl AudioCaptureManager {
             last_scan: None,
             scan_now: false,
             one_by_one: false,
-            game: Mixed::new(PacketTrack::GameAudio),
-            other: Mixed::new(PacketTrack::OtherAudio),
+            game: Mixed::new(MediaTrack::GameAudio),
+            other: Mixed::new(MediaTrack::OtherAudio),
             silence: SilenceWatch::default(),
-            programs: std::array::from_fn(|slot| ProgramTrack::new(PacketTrack::AppAudio(slot as u8))),
+            programs: std::array::from_fn(|slot| ProgramTrack::new(MediaTrack::AppAudio(slot as u8))),
             microphone: Microphone::new(talks),
         }
     }
@@ -191,11 +191,11 @@ impl AudioCaptureManager {
 
     /// All sound since the last call, at most one packet for each track. The
     /// streams gather it by themselves, so it can wait.
-    pub fn read(&mut self, cfg: &AppConfig) -> Vec<EncodedPacket> {
+    pub fn read(&mut self, cfg: &AppConfig) -> Vec<MediaPacket> {
         let the_game = self.the_game();
         let volume = |stream: &SoundStream| volume_of(&cfg.sound, the_game, stream.program, stream.only);
         let mixed = [&mut self.game, &mut self.other];
-        let mut packets: Vec<EncodedPacket> = mixed.into_iter().filter_map(|mixed| mixed.track.read(volume)).collect();
+        let mut packets: Vec<MediaPacket> = mixed.into_iter().filter_map(|mixed| mixed.track.read(volume)).collect();
         for (program, app) in self.programs.iter_mut().zip(cfg.sound.apps()) {
             packets.extend(program.track.read(|_| app.volume));
         }
@@ -318,7 +318,7 @@ struct ProgramTrack {
 }
 
 impl ProgramTrack {
-    fn new(kind: PacketTrack) -> Self {
+    fn new(kind: MediaTrack) -> Self {
         Self {
             track: Track::new(kind),
             tries: Tries::default(),
@@ -341,7 +341,7 @@ impl ProgramTrack {
 /// is quiet right now and was used on both stays as it is.
 fn not_twice(everything_on: Option<&str>, scans: &[SessionScan], programs: &[u32], recorded: &[u32]) -> Vec<u32> {
     let heard = |pid: u32| {
-        let sounds = || scans.iter().filter(|scan| scan.root_pid == pid);
+        let sounds = || scans.iter().filter(|scan| scan.main_pid == pid);
         everything_on.is_some_and(|device| {
             let there = sounds().any(|scan| scan.device == device);
             let elsewhere = || sounds().filter(|scan| scan.device != device);
@@ -448,7 +448,7 @@ impl Microphone {
             off_since: None,
             talks,
             effects: MicFx::default(),
-            clock: Clock::new(PacketTrack::MicAudio),
+            clock: Clock::new(MediaTrack::MicAudio),
         }
     }
 
@@ -488,7 +488,7 @@ impl Microphone {
         self.clock.restart();
     }
 
-    fn read(&mut self, cfg: &AppConfig) -> Option<EncodedPacket> {
+    fn read(&mut self, cfg: &AppConfig) -> Option<MediaPacket> {
         let gain = cfg.sound.mic.volume.min(100) as f32 / 100.0;
         let (raw, ended) = self.stream.as_mut()?.read(gain);
         let pcm = self.effects.process(raw, cfg.sound.mic.noise_reduction);
@@ -594,7 +594,7 @@ mod tests {
     /// The game went on being heard for up to 15 minutes.
     #[test]
     fn another_choice_ends_the_recording_of_all_sound() {
-        let mut sounds = AudioCaptureManager::new(std::sync::Arc::new(|| true));
+        let mut sounds = SoundCapture::new(std::sync::Arc::new(|| true));
         let mut cfg = AppConfig::default();
         sounds.silence.use_whole_system();
         // The same choice, and the microphone, change nothing about it.
@@ -636,18 +636,18 @@ mod tests {
         println!("as the game: {} at {:.3}", game.exe_name, game.peak);
         let mut cfg = AppConfig::default();
         cfg.sound.voice.on = false;
-        let mut sounds = AudioCaptureManager::new(std::sync::Arc::new(|| true));
-        sounds.set_game(Some(game.root_pid));
+        let mut sounds = SoundCapture::new(std::sync::Arc::new(|| true));
+        sounds.set_game(Some(game.main_pid));
         for (loud, rest) in [(100, 100), (100, 40), (0, 40), (100, 0)] {
             (cfg.sound.output_volume, cfg.sound.rest_volume) = (loud, rest);
             let (start, mut bytes, mut heard) = (Instant::now(), 0, [false; 2]);
             while start.elapsed() < Duration::from_millis(2200) {
                 sounds.refresh(&cfg);
                 for packet in sounds.read(&cfg) {
-                    bytes += usize::from(packet.track == PacketTrack::GameAudio) * packet.data.len();
+                    bytes += usize::from(packet.track == MediaTrack::GameAudio) * packet.data.len();
                 }
                 for stream in &sounds.game.track.streams {
-                    heard[usize::from(!(stream.only && stream.program == game.root_pid))] |= stream.heard;
+                    heard[usize::from(!(stream.only && stream.program == game.main_pid))] |= stream.heard;
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }

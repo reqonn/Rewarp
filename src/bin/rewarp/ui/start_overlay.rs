@@ -1,7 +1,7 @@
 //! Covers the app until the recorder has answered for the first time.
 
-use super::tr_ui;
-use crate::art::paint_rounded_image;
+use super::tr;
+use crate::drawing::paint_rounded;
 use crate::state::RewarpUiState;
 use eframe::egui::{
     self, pos2, text::LayoutJob, vec2, Align, Align2, Area, Color32, Id, Order, Painter, Pos2,
@@ -48,10 +48,10 @@ fn paint_column(painter: &Painter, column: Rect, logo: Option<&TextureHandle>, w
         let place = Rect::from_center_size(pos2(middle, y + 15.0), vec2(30.0, 30.0));
         let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
         let tint = Color32::WHITE.gamma_multiply(0.6);
-        paint_rounded_image(painter, logo.id(), place, Rounding::same(6.6), whole, tint);
+        paint_rounded(painter, logo.id(), place, Rounding::same(6.6), whole, tint);
     }
     y += 30.0 + space::MD;
-    let title = tr_ui("Starting Rewarp");
+    let title = tr("Starting Rewarp");
     let drawn =
         painter.text(pos2(middle, y), Align2::CENTER_TOP, title, text::label(), color::TEXT);
     y = drawn.bottom() + space::XS;
@@ -73,7 +73,7 @@ fn paint_column(painter: &Painter, column: Rect, logo: Option<&TextureHandle>, w
 }
 
 fn status_line(waited: f64, trouble: Option<NoRecorder>) -> &'static str {
-    tr_ui(match trouble {
+    tr(match trouble {
         Some(NoRecorder::OfAnotherCopy) => "Another Rewarp is already running. Quit it from its tray icon.",
         Some(NoRecorder::Missing) => "The recorder is missing. Your antivirus may have removed it. Install Rewarp again.",
         Some(NoRecorder::Blocked) => "Windows does not let the recorder start. Your antivirus may be blocking it.",

@@ -45,7 +45,7 @@ fn steam_folder() -> Option<PathBuf> {
         (HKEY_LOCAL_MACHINE, r"SOFTWARE\Valve\Steam", "InstallPath"),
     ]
     .into_iter()
-    .filter_map(|(root, key, value)| crate::win_ffi::reg_string(root, key, value))
+    .filter_map(|(root, key, value)| crate::win32::reg_string(root, key, value))
     .filter(|path| !path.trim().is_empty())
     .map(|path| PathBuf::from(path.replace('/', "\\")))
     .find(|folder| folder.join("steamapps").is_dir() || folder.join("appcache").is_dir())

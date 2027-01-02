@@ -88,7 +88,7 @@ fn write_film(path: &Path, (w, h): (u32, u32), frames: u32, grey: impl Fn(u32, u
         fps: 30.0,
         codec: VideoCodec::H264,
         rate: Rate::Quality(12),
-        audio_bps: if tone { 128_000 } else { 0 },
+        sound_bps: if tone { 128_000 } else { 0 },
         secs: f64::from(frames) / 30.0,
         tune: None,
     };
@@ -135,7 +135,7 @@ pub fn film_with_gaps(path: &Path, times: &[f64]) -> Option<()> {
         fps: 30.0,
         codec: VideoCodec::H264,
         rate: Rate::Quality(12),
-        audio_bps: 0,
+        sound_bps: 0,
         secs: times.last()? + 0.1,
         tune: None,
     };

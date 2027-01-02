@@ -74,9 +74,9 @@ fn a_matching_picture_is_not_scaled_at_any_display_scale() {
 
 #[test]
 fn times_snap_to_the_playhead_within_seven_pixels() {
-    assert_eq!(snap_secs_to_playhead(5.0, 5.05, 100.0), 5.05);
-    assert_eq!(snap_secs_to_playhead(5.0, 5.1, 100.0), 5.0);
-    assert_eq!(snap_secs_to_playhead(5.0, 5.05, 0.0), 5.0);
+    assert_eq!(snap_to_playhead(5.0, 5.05, 100.0), 5.05);
+    assert_eq!(snap_to_playhead(5.0, 5.1, 100.0), 5.0);
+    assert_eq!(snap_to_playhead(5.0, 5.05, 0.0), 5.0);
 }
 
 #[test]
@@ -91,9 +91,9 @@ fn a_click_near_a_bookmark_lands_on_it() {
 
 #[test]
 fn sizes_and_speeds_read_well() {
-    assert_eq!(format_file_size(43_725_619), "41.7 MB");
-    assert_eq!(format_file_size(0), "0.0 MB");
-    assert_eq!(format_file_size(1536 * 1_048_576), "1.5 GB");
+    assert_eq!(file_size_text(43_725_619), "41.7 MB");
+    assert_eq!(file_size_text(0), "0.0 MB");
+    assert_eq!(file_size_text(1536 * 1_048_576), "1.5 GB");
     let rates = [16_000, 150_000, 5_000, 16_250, 1_005, 900].map(format_kbps);
     assert_eq!(rates, ["16,000 kbps", "150,000 kbps", "5,000 kbps", "16,250 kbps", "1,005 kbps", "900 kbps"]);
     let labels = [0.5, 0.25, 2.0, 1.0, 1.25].map(speed::speed_label);

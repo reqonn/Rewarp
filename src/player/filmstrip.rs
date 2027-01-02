@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use egui::ColorImage;
 
-use super::frame_pool::FrameBufferPool;
+use super::frame_pool::SpareFrames;
 use super::room::{call_off, wait_for_room, Guest};
 use super::video_reader::VideoReader;
 
@@ -34,14 +34,14 @@ impl Filmstrip {
         thread::spawn(move || {
             // Until the end of the thread, after the reader is gone.
             let _guest = guest_w;
-            crate::win_ffi::lower_thread_priority();
+            crate::win32::lower_thread_priority();
             thread::sleep(START_AFTER);
             if !wait_for_room(&stop_w) {
                 return;
             }
             let Ok(mut reader) = VideoReader::open(&path) else { return };
-            reader.set_target_dims(max_w, max_w);
-            let pool = FrameBufferPool::new();
+            reader.fit_into(max_w, max_w);
+            let pool = SpareFrames::new();
             for i in 0..count {
                 if stop_w.load(Ordering::Acquire) {
                     return;

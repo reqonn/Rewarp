@@ -3,8 +3,8 @@
 use super::files::{is_live, sound_path};
 use super::{SpoolMeta, HEADER_LEN, KINDS, KIND_ENCODED, KIND_END, KIND_FORMAT, KIND_PICTURE, LOG, MOST_DATA, SHORTEST};
 use crate::log;
-use crate::remuxer::live::head_len;
-use crate::ring_buffer::{useful_parts, EncodedPacket, Footage, FootagePart, PacketData, PacketTrack};
+use crate::clip_file::live::head_len;
+use crate::replay_buffer::{useful_parts, MediaPacket, Footage, FootagePart, PacketData, MediaTrack};
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
@@ -143,17 +143,17 @@ impl Header {
     }
 
     /// `None` for records that are not packets.
-    fn packet(&self, data: PacketData) -> Option<EncodedPacket> {
+    fn packet(&self, data: PacketData) -> Option<MediaPacket> {
         let track = match self.kind {
-            KIND_PICTURE => PacketTrack::Video,
+            KIND_PICTURE => MediaTrack::Video,
             kind => KINDS.iter().find(|(known, _)| *known == kind)?.1,
         };
-        Some(EncodedPacket {
+        Some(MediaPacket {
             track,
-            pts_100ns: self.pts,
-            dts_100ns: self.dts,
-            duration_100ns: self.duration,
-            is_idr_keyframe: self.is_key,
+            at_100ns: self.pts,
+            decode_at_100ns: self.dts,
+            lasts_100ns: self.duration,
+            is_key: self.is_key,
             data,
         })
     }

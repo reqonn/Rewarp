@@ -26,7 +26,7 @@ fn share_of(cores: usize, percent: u32) -> usize {
 /// more often; nothing is lost.
 pub fn editing_bytes() -> usize {
     match EDITING_MB.load(Ordering::Relaxed) {
-        0 => by_the_pc(crate::win_ffi::physical_memory_bytes()),
+        0 => by_the_pc(crate::win32::physical_memory_bytes()),
         mb => mb * MB,
     }
 }

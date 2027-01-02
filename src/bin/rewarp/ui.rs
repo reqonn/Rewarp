@@ -39,29 +39,29 @@ pub(crate) use viewer::swap::ClipSwap;
 
 // The viewer, `toast` and `window_edges` start with `use super::*` and take
 // these names from here.
-use crate::art::{paint_empty_thumb_surface, paint_rounded_image};
+use crate::drawing::{paint_missing_picture, paint_rounded};
 use crate::state::{Leaving, RewarpUiState};
 use eframe::egui::{
     self, Align, Color32, CursorIcon, FontId, Id, Key, Layout, Margin, Order, Pos2, Rect, Response,
     RichText, Rounding, Sense, Shadow, Stroke, TextureOptions, Ui, Vec2, ViewportCommand,
 };
-use game_badge::paint_game_badge;
+use game_badge::paint_game;
 use helpers::{
-    ease_out_cubic, fit_text_width, format_m_ss, friendly_clip_title, reveal_clip_with_toast,
+    ease_out, cut_to_width, minutes_text, shown_title, show_in_explorer,
     white_a,
 };
-pub(crate) use helpers::tr_ui;
+pub(crate) use helpers::tr;
 use rewarp::ipc::Request;
-use rewarp::library::ClipRecord;
+use rewarp::library::SavedClip;
 use rewarp::ui_kit::theme::color;
-use viewer::{format_file_size, format_kbps};
-use window_buttons::{window_ctrl_button, WindowButton};
+use viewer::{file_size_text, format_kbps};
+use window_buttons::{window_button, WindowButton};
 
 use layers::Layers;
 
-pub fn render_app(ctx: &egui::Context, state: &mut RewarpUiState) {
+pub fn draw_window(ctx: &egui::Context, state: &mut RewarpUiState) {
     let now = ctx.input(|i| i.time);
-    state.poll_background_ipc(ctx, now);
+    state.take_in_results(ctx, now);
     // Not in the window for a single picture, or both would upload.
     state.poll_uploads(now);
 
@@ -92,7 +92,7 @@ pub fn render_app(ctx: &egui::Context, state: &mut RewarpUiState) {
 /// The window that has nothing but the photo editor in it. It ends with it.
 pub fn render_photo_window(ctx: &egui::Context, state: &mut RewarpUiState) {
     let now = ctx.input(|i| i.time);
-    state.poll_background_ipc(ctx, now);
+    state.take_in_results(ctx, now);
     // That recording goes on is a matter of the app. Asked about here, where
     // nothing shows the question, this window could never close.
     state.frame.may_close = true;
@@ -117,7 +117,7 @@ fn draw_pages(ctx: &egui::Context, state: &mut RewarpUiState, now: f64, setup: b
         pages::render_shell(ctx, state, now, blocked);
     }
     if state.viewer.clip.is_some() {
-        viewer::render_clip_modal(ctx, state, now);
+        viewer::draw_viewer(ctx, state, now);
     }
 }
 

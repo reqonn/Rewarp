@@ -17,7 +17,7 @@ pub const MOST_SECS: usize = 5;
 const PEAK: f32 = 0.35;
 
 fn folder() -> PathBuf {
-    AppConfig::app_data_dir().join("sounds")
+    AppConfig::rewarp_folder().join("sounds")
 }
 
 /// Takes a file over for one sound. It reads the file, so not on the window's

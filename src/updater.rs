@@ -6,7 +6,7 @@
 
 use crate::config::AppConfig;
 use crate::https::{self, Patience};
-use crate::{log, win_ffi};
+use crate::{log, win32};
 use serde_json::Value;
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;
@@ -18,7 +18,7 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 /// The version of this program.
-pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const THIS_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The project's page.
 pub const HOME_PAGE_URL: &str = "https://github.com/reqonn/Rewarp";
 /// The page with all versions, for downloading by hand.
@@ -81,7 +81,7 @@ pub fn check_latest_release() -> Result<Option<ReleaseInfo>, String> {
         .inspect_err(|e| log::warn("updater", &format!("looking for updates failed: {e}")))
         .map_err(|_| "Unable to reach GitHub Releases")?;
     let release = parse_release(&json)?;
-    Ok(release.filter(|release| is_newer_version(&release.tag, CURRENT_VERSION)))
+    Ok(release.filter(|release| is_newer_version(&release.tag, THIS_VERSION)))
 }
 
 /// Deletes installers of earlier updates. One that still runs can't be deleted
@@ -148,7 +148,7 @@ pub fn open_url(url: &str) {
     }
     // A quote is not valid in an address and could end the argument in the
     // browser's command line. Encoded it means the same.
-    let wide = win_ffi::to_wide_null(&url.replace('"', "%22"));
+    let wide = win32::to_wide_null(&url.replace('"', "%22"));
     // SAFETY: `wide` ends with a zero and outlives the call; the other
     // pointers are constants or null, which the function allows.
     unsafe {
@@ -333,7 +333,7 @@ fn file_name_in(url: &str) -> &str {
 }
 
 fn updates_dir() -> PathBuf {
-    AppConfig::app_data_dir().join("updates")
+    AppConfig::rewarp_folder().join("updates")
 }
 
 fn remove_downloads_in(dir: &Path) {
@@ -478,7 +478,7 @@ fn expected_sha256(
 
 /// SHA-256 in small hexadecimal digits.
 fn sha256(data: &[u8]) -> Result<String, String> {
-    crate::win_ffi::sha256(data).map(|sum| crate::win_ffi::hex(&sum))
+    crate::win32::sha256(data).map(|sum| crate::win32::hex(&sum))
 }
 
 /// The folder this program runs from.

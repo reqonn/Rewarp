@@ -21,7 +21,7 @@ pub(super) const RETRY_PAUSE: Duration = Duration::from_millis(15);
 
 impl AppConfig {
     /// Writes both settings files into `dir`, creating it if needed.
-    pub fn save_to_dir(&self, dir: &Path) -> io::Result<()> {
+    pub fn write_to(&self, dir: &Path) -> io::Result<()> {
         fs::create_dir_all(dir)?;
         // The drive with the clips may be unplugged; that is no reason to lose
         // the settings.
@@ -33,7 +33,7 @@ impl AppConfig {
         replace_file(&dir.join(MAIN_FILE), &main)?;
         let spare_path = dir.join(SPARE_FILE);
         replace_file(&spare_path, &spare)?;
-        crate::win_ffi::hide_path(&spare_path);
+        crate::win32::hide_path(&spare_path);
         Ok(())
     }
 }
@@ -61,7 +61,7 @@ fn keep_unread_files(dir: &Path) -> io::Result<()> {
     if !unread().iter().any(|known| known == dir) {
         return Ok(());
     }
-    let now = crate::win_ffi::unix_now_secs();
+    let now = crate::win32::unix_time();
     for name in [MAIN_FILE, SPARE_FILE, FORMER_FILE, FORMER_SPARE] {
         match fs::copy(dir.join(name), dir.join(format!("{name}.kept.{now}"))) {
             Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
@@ -177,7 +177,7 @@ mod tests {
         let mut cfg = settings_in(&dir);
         for qp in [20, 21] {
             cfg.video.quality = qp;
-            cfg.save_to_dir(&home).unwrap();
+            cfg.write_to(&home).unwrap();
             let spare = home.join(SPARE_FILE);
             assert_ne!(fs::metadata(&spare).unwrap().file_attributes() & HIDDEN, 0);
             let text = fs::read_to_string(&spare).unwrap();
@@ -192,7 +192,7 @@ mod tests {
         let dir = TestDir::new("cfg-fail");
         fs::create_dir(dir.join(MAIN_FILE)).unwrap();
         fs::write(dir.join(SPARE_FILE), "old").unwrap();
-        assert!(settings_in(&dir).save_to_dir(&dir).is_err());
+        assert!(settings_in(&dir).write_to(&dir).is_err());
         assert_eq!(fs::read_to_string(dir.join(SPARE_FILE)).unwrap(), "old");
     }
 
@@ -201,6 +201,6 @@ mod tests {
         let dir = TestDir::new("cfg-nofolder");
         let file = dir.join("file");
         fs::write(&file, "").unwrap();
-        assert!(settings_in(&dir).save_to_dir(&file.join("x")).is_err());
+        assert!(settings_in(&dir).write_to(&file.join("x")).is_err());
     }
 }

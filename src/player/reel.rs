@@ -12,7 +12,7 @@ use std::time::Instant;
 use egui::ColorImage;
 
 use super::effort::{Effort, Pace};
-use super::frame_pool::FrameBufferPool;
+use super::frame_pool::SpareFrames;
 use super::room::{call_off, wait_for_room, Guest};
 use super::video_reader::{VideoReader, NO_BLUR};
 use crate::motion_blur::Exposure;
@@ -72,8 +72,8 @@ impl Reel {
     pub(crate) fn start(&self, job: Job) {
         let Ok(mut g) = self.s.inner.lock() else { return };
         g.job = Some(job);
-        let pool = FrameBufferPool::shared();
-        g.frames.drain(..).for_each(|f| pool.recycle_image(f.1));
+        let pool = SpareFrames::shared();
+        g.frames.drain(..).for_each(|f| pool.take_image_back(f.1));
         (g.asked, g.ended) = (None, false);
         call_off(&self.s.stop);
         self.s.wake.notify_all();
@@ -86,7 +86,7 @@ impl Reel {
         let mut out = None;
         while g.frames.front().is_some_and(|f| f.0 <= t) {
             if let Some((_, skipped)) = std::mem::replace(&mut out, g.frames.pop_front()) {
-                FrameBufferPool::shared().recycle_image(skipped);
+                SpareFrames::shared().take_image_back(skipped);
             }
         }
         if out.is_some() {
@@ -127,14 +127,14 @@ impl Drop for Reel {
 /// Sets the size and the shutter for a job. Gives the step the work for motion
 /// blur is on, or `None` when the pictures are sharp.
 fn adjust(r: &mut VideoReader, job: &Job, effort: &Effort) -> Option<u8> {
-    r.set_target_dims(job.size.0, job.size.1);
+    r.fit_into(job.size.0, job.size.1);
     let down = r.play_with_shutter(job.light, job.step.max(SHORTEST), effort.now());
     (!job.light.is_none() && down < NO_BLUR).then_some(down)
 }
 
 fn work(s: &Shared) {
     let mut open: Option<(PathBuf, VideoReader)> = None;
-    let pool = FrameBufferPool::shared();
+    let pool = SpareFrames::shared();
     let mut at = 0.0_f64;
     let (mut playing, mut blurred) = (None::<Job>, None);
     let mut pace = Pace::default();

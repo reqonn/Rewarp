@@ -8,10 +8,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use rewarp::editor::Project;
-use rewarp::library::ClipRecord;
+use rewarp::library::SavedClip;
 
 fn dir() -> PathBuf {
-    rewarp::config::AppConfig::app_data_dir().join("edits")
+    rewarp::config::AppConfig::rewarp_folder().join("edits")
 }
 
 fn file(id: &str) -> PathBuf {
@@ -82,7 +82,7 @@ struct Draft {
     name: String,
     /// The clip it began with. Older files do not say.
     #[serde(default)]
-    clip: Option<ClipRecord>,
+    clip: Option<SavedClip>,
 }
 
 /// The length of the video. It is another when the clip is trimmed in place, but
@@ -122,7 +122,7 @@ pub(crate) fn list() -> Vec<Listed> {
 
 /// Deleted ones, the last first. Those that were there for `secs` go for good.
 pub(crate) fn deleted(secs: i64) -> Vec<Listed> {
-    let now = rewarp::win_ffi::unix_now_secs();
+    let now = rewarp::win32::unix_time();
     let (old, here): (Vec<Listed>, Vec<Listed>) = list_in(&trash()).into_iter().partition(|p| now - p.changed_unix >= secs);
     old.iter().for_each(|p| remove(&p.id));
     here
@@ -192,7 +192,7 @@ fn is_used(folder: &std::path::Path, projects: &[PathBuf]) -> bool {
 pub(super) struct Found {
     pub edit: Project,
     pub name: String,
-    pub clip: Option<ClipRecord>,
+    pub clip: Option<SavedClip>,
     /// Some of it was left out, because files are missing.
     pub lost: bool,
     /// Something to say about it.
@@ -229,7 +229,7 @@ fn is_newest(written: &mut Option<HashMap<PathBuf, u64>>, to: &PathBuf, no: u64)
 }
 
 /// Writes the edit, or removes it when it still is as it was `begun`.
-pub(super) fn save(id: &str, clip: &ClipRecord, name: &str, p: &Project, begun: Option<Project>) -> Option<std::thread::JoinHandle<()>> {
+pub(super) fn save(id: &str, clip: &SavedClip, name: &str, p: &Project, begun: Option<Project>) -> Option<std::thread::JoinHandle<()>> {
     if scripted() {
         return None;
     }

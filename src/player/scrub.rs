@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use egui::ColorImage;
 
-use super::frame_pool::FrameBufferPool;
+use super::frame_pool::SpareFrames;
 use super::room::{call_off, wait_for_room, Guest};
 use super::video_reader::VideoReader;
 use crate::editor::memory::{self, Held};
@@ -72,7 +72,7 @@ impl Scrubber {
         let frame = frame_secs(fps);
         let (s1, path) = (s.clone(), path.to_path_buf());
         thread::spawn(move || {
-            crate::win_ffi::lower_thread_priority();
+            crate::win32::lower_thread_priority();
             // Clips go by quickly when someone looks through them.
             if !wait_for_room(&s1.stop) {
                 return;
@@ -240,7 +240,7 @@ struct Goal {
 struct Worker<'a> {
     s: &'a Shared,
     r: VideoReader,
-    pool: FrameBufferPool,
+    pool: SpareFrames,
     ctx: egui::Context,
     frame: f32,
     cache: Cache,
@@ -263,7 +263,7 @@ impl<'a> Worker<'a> {
         let mut w = Self {
             s,
             r,
-            pool: FrameBufferPool::shared(),
+            pool: SpareFrames::shared(),
             ctx,
             frame,
             cache: Cache::default(),
@@ -281,8 +281,8 @@ impl<'a> Worker<'a> {
     }
 
     fn set_size(&mut self, (w, h): (u32, u32)) {
-        self.r.set_target_dims(w, h);
-        let (ow, oh) = self.r.effective_out_dims();
+        self.r.fit_into(w, h);
+        let (ow, oh) = self.r.size_out();
         self.cache = Cache::of(ow as usize * oh as usize * 4);
         self.pos = None;
         self.goal = None;
@@ -442,7 +442,7 @@ impl<'a> Worker<'a> {
             self.cache.lasts(before, pts);
         }
         if let Some(old) = self.cache.put(pts, next.picture, self.at) {
-            self.pool.recycle_image(old);
+            self.pool.take_image_back(old);
         }
         if pts + self.frame * 0.9 >= goal.to {
             self.goal = None;
@@ -583,7 +583,7 @@ mod tests {
     fn scrub_bench() {
         let Ok(path) = std::env::var("REWARP_TEST_CLIP") else { return };
         let path = Path::new(&path);
-        let meta = crate::remuxer::probe_mp4_metadata(path).expect("probe");
+        let meta = crate::clip_file::read_video_facts(path).expect("probe");
         for size in [(984, 554), (1536, 864), (1920, 1080)] {
             let s = Scrubber::open(path, meta.fps, size, egui::Context::default());
             thread::sleep(Duration::from_millis(900));

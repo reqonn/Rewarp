@@ -70,13 +70,13 @@ fn keep_busy(card: &str, fill_mb: usize, stop: &AtomicBool) -> f64 {
 #[test]
 #[ignore = "keeps the graphics card busy for half a minute"]
 fn a_screenshot_costs_no_pictures() {
-    let _timer = crate::win_ffi::TimerPeriodGuard::acquire_1ms();
-    crate::win_ffi::boost_current_thread_priority();
-    let hw = detect_hardware("");
-    let mut pipe = GpuCapturePipeline::open(&AppConfig::default(), &hw, Source::default()).expect("a pipeline");
+    let _timer = crate::win32::FineClock::one_ms();
+    crate::win32::hurry_this_thread();
+    let hw = look_at_hardware("");
+    let mut pipe = CardCapture::open(&AppConfig::default(), &hw, Source::default()).expect("a pipeline");
     let picture = surface::black_picture(&pipe.stage.device, &pipe.stage.context, (1920, 1080)).unwrap();
     let (fps, stop) = (pipe.fps, AtomicBool::new(false));
-    println!("{}, {} fps, {:?}", hw.gpu.name, fps, pipe.active_codec);
+    println!("{}, {} fps, {:?}", hw.gpu.name, fps, pipe.codec_in_use);
     thread::scope(|s| {
         let game = s.spawn(|| keep_busy(&hw.gpu.name, fill(), &stop));
         let mut pace = Pacer::new(fps);
@@ -126,9 +126,9 @@ fn a_game_that_takes_all_of_the_card_costs_no_pictures() {
     use crate::config::{FrameRate, Resolution};
     const SECS: u32 = 6;
     const WARM_UP: u32 = 2;
-    let _timer = crate::win_ffi::TimerPeriodGuard::acquire_1ms();
-    crate::win_ffi::boost_current_thread_priority();
-    let hw = detect_hardware("");
+    let _timer = crate::win32::FineClock::one_ms();
+    crate::win32::hurry_this_thread();
+    let hw = look_at_hardware("");
     let mut all_late = Vec::new();
     for (resolution, fps) in [
         (Resolution::P1080, FrameRate::Fps60),
@@ -139,7 +139,7 @@ fn a_game_that_takes_all_of_the_card_costs_no_pictures() {
         let video = crate::config::VideoSettings { resolution, fps, codec: VideoCodec::Hevc, ..Default::default() };
         let cfg = AppConfig { video, ..AppConfig::default() };
         let source = Source { upscale: true, ..Source::default() };
-        let mut pipe = GpuCapturePipeline::open(&cfg, &hw, source).expect("a pipeline");
+        let mut pipe = CardCapture::open(&cfg, &hw, source).expect("a pipeline");
         let picture = surface::black_picture(&pipe.stage.device, &pipe.stage.context, (1920, 1080)).unwrap();
         let (stop, places) = (AtomicBool::new(false), pipe.stage.pool.as_ref().map_or(0, Pool::len));
         thread::scope(|s| {
@@ -182,9 +182,9 @@ fn a_game_that_takes_all_of_the_card_costs_no_pictures() {
 #[ignore = "keeps the graphics card busy for some seconds"]
 fn what_each_step_takes() {
     const STEPS: [&str; 7] = ["making the texture", "copying", "sending it off", "waiting", "reading", "giving it back", "dropping it"];
-    let _timer = crate::win_ffi::TimerPeriodGuard::acquire_1ms();
-    crate::win_ffi::boost_current_thread_priority();
-    let card = detect_hardware("").gpu.name;
+    let _timer = crate::win32::FineClock::one_ms();
+    crate::win32::hurry_this_thread();
+    let card = look_at_hardware("").gpu.name;
     let (device, context, _) = hardware::open_recording_device(&card).unwrap();
     let from = surface::black_picture(&device, &context, (1920, 1080)).unwrap();
     let desc = D3D11_TEXTURE2D_DESC {

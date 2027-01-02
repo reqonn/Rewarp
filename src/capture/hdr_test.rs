@@ -171,8 +171,8 @@ fn corner_on(screen: RECT) -> (i32, i32) {
 /// Window capture that leaves the colours to Windows, as it was before.
 unsafe fn left_to_windows(show: &mut Show) -> Vec<u8> {
     let (device, context) = gpu::create_device(None).unwrap();
-    let mut capture = WgcCapture::of_window(&device, show.window.0 as isize, false, 60, false).unwrap();
-    let white = light::Light::of(crate::game_detector::monitor_for_hwnd(show.window.0 as isize)).white.unwrap_or(1.0);
+    let mut capture = WindowCapture::of_window(&device, show.window.0 as isize, false, 60, false).unwrap();
+    let white = light::Light::of(crate::game_finder::screen_of_window(show.window.0 as isize)).white.unwrap_or(1.0);
     let mut stage = new_stage(&device, &context);
     let mut look = || {
         look(&mut stage, (0, 0), |stage| {

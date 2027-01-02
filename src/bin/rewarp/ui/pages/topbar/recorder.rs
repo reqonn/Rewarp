@@ -18,20 +18,20 @@ pub(super) fn recorder_status(state: &RewarpUiState) -> (String, RecState) {
     let snap = &state.snapshot;
     if !state.link.works() {
         let (words, looks) = without_recorder(why_no_recorder());
-        (tr_ui(words).to_owned(), looks)
+        (tr(words).to_owned(), looks)
     } else if snap.capture.trouble.is_some() {
-        (tr_ui(CaptureTrouble::TITLE).to_owned(), RecState::Trouble)
+        (tr(CaptureTrouble::TITLE).to_owned(), RecState::Trouble)
     } else if snap.recording.on {
         let s = state.recording_secs();
-        (format!("{} {:02}:{:02}", tr_ui("Recording"), s / 60, s % 60), RecState::Recording)
+        (format!("{} {:02}:{:02}", tr("Recording"), s / 60, s % 60), RecState::Recording)
     } else if !snap.capture.wanted {
-        (tr_ui("Capture is disabled").to_owned(), RecState::Off)
+        (tr("Capture is disabled").to_owned(), RecState::Off)
     } else if let Some(g) = &snap.capture.game {
         (g.clone(), RecState::Game)
     } else if snap.capture.source.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("Desktop")) {
-        (tr_ui("Capturing desktop").to_owned(), RecState::Game)
+        (tr("Capturing desktop").to_owned(), RecState::Game)
     } else {
-        (tr_ui("No game detected").to_owned(), RecState::Waiting)
+        (tr("No game detected").to_owned(), RecState::Waiting)
     }
 }
 
@@ -72,7 +72,7 @@ pub(super) fn recorder_button(ui: &mut Ui, state: &mut RewarpUiState, room: Room
         RecState::Game => {
             let name = state.snapshot.capture.game.clone().unwrap_or_else(|| "Desktop".to_owned());
             let r = Rect::from_center_size(mark, Vec2::splat(20.0));
-            paint_game_badge(ui, state, r, &name, color::TEXT_DIM);
+            paint_game(ui, state, r, &name, color::TEXT_DIM);
             ui.painter().circle_filled(r.right_bottom() - Vec2::splat(1.0), 3.5, color::accent());
         }
         RecState::Waiting => {
@@ -92,7 +92,7 @@ pub(super) fn recorder_button(ui: &mut Ui, state: &mut RewarpUiState, room: Room
 
 pub(super) fn recorder_popout(ctx: &egui::Context, state: &mut RewarpUiState, anchor: Rect, now_secs: f64) {
     let id = Id::new("page_recorder_popout");
-    let mut go_settings: Option<SettingsCategory> = None;
+    let mut go_settings: Option<SettingsTab> = None;
     let close = widgets::popout(ctx, id, anchor, 340.0, |ui| {
         // Header with the replay switch.
         ui.horizontal(|ui| {
@@ -100,10 +100,10 @@ pub(super) fn recorder_popout(ctx: &egui::Context, state: &mut RewarpUiState, an
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let mut on = state.snapshot.capture.wanted;
                 if ui.add(Toggle::new(&mut on)).changed() {
-                    state.dispatch_ipc(Request::Replay(on), now_secs);
+                    state.ask_recorder(Request::Replay(on), now_secs);
                 }
                 let lbl = if on { "On" } else { "Off" };
-                ui.label(RichText::new(tr_ui(lbl)).font(text::caption()).color(color::TEXT_DIM));
+                ui.label(RichText::new(tr(lbl)).font(text::caption()).color(color::TEXT_DIM));
             });
         });
 
@@ -118,13 +118,13 @@ pub(super) fn recorder_popout(ctx: &egui::Context, state: &mut RewarpUiState, an
         ui.painter().rect_filled(bx, Rounding::same(radius::SM), if leads_on && box_resp.hovered() { color::surface() } else { color::inset() });
         let trouble = state.snapshot.capture.trouble;
         let (title, sub) = match &game {
-            _ if trouble.is_some() => (tr_ui(CaptureTrouble::TITLE).to_owned(), tr_ui(trouble.map_or("", CaptureTrouble::why)).to_owned()),
-            _ if !on => (tr_ui("Capture is disabled").to_owned(), tr_ui("Turn on instant replay to make clips").to_owned()),
-            None if desktop => (tr_ui("Capturing desktop").to_owned(), tr_ui("Ready. Press your clip key any time.").to_owned()),
-            Some(g) => (g.clone(), tr_ui("Ready. Press your clip key any time.").to_owned()),
+            _ if trouble.is_some() => (tr(CaptureTrouble::TITLE).to_owned(), tr(trouble.map_or("", CaptureTrouble::why)).to_owned()),
+            _ if !on => (tr("Capture is disabled").to_owned(), tr("Turn on instant replay to make clips").to_owned()),
+            None if desktop => (tr("Capturing desktop").to_owned(), tr("Ready. Press your clip key any time.").to_owned()),
+            Some(g) => (g.clone(), tr("Ready. Press your clip key any time.").to_owned()),
             None => (
-                tr_ui("No game detected").to_owned(),
-                tr_ui("Not picked up? Add your game here").to_owned(),
+                tr("No game detected").to_owned(),
+                tr("Not picked up? Add your game here").to_owned(),
             ),
         };
         let icon_c = Pos2::new(bx.center().x, bx.top() + 20.0);
@@ -134,7 +134,7 @@ pub(super) fn recorder_popout(ctx: &egui::Context, state: &mut RewarpUiState, an
             icons::paint(ui.painter(), icon_c, icons::VIDEO_OFF, 18.0, color::TEXT_DIM);
         } else if let Some(g) = &game {
             let r = Rect::from_center_size(icon_c, Vec2::splat(20.0));
-            paint_game_badge(ui, state, r, g, color::TEXT_DIM);
+            paint_game(ui, state, r, g, color::TEXT_DIM);
         } else {
             icons::paint(ui.painter(), icon_c, if desktop { icons::DESKTOP } else { icons::GAMES }, 18.0, color::TEXT_DIM);
         }
@@ -142,31 +142,31 @@ pub(super) fn recorder_popout(ctx: &egui::Context, state: &mut RewarpUiState, an
         ui.painter().text(Pos2::new(bx.center().x, bx.top() + 59.0), Align2::CENTER_CENTER, sub, text::caption(), color::TEXT_DIM);
         if leads_on && box_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             if on {
-                go_settings = Some(SettingsCategory::Games);
+                go_settings = Some(SettingsTab::Games);
             } else {
-                state.dispatch_ipc(Request::Replay(true), now_secs);
+                state.ask_recorder(Request::Replay(true), now_secs);
             }
         }
         ui.add_space(space::XS);
 
         super::super::screens::choose(ui, state, now_secs);
-        let quality = state.snapshot.config.top_bar_quality_label();
+        let quality = state.snapshot.config.quality_in_top_bar();
         if popout_row(ui, icons::QUALITY, "Quality", &quality, Some(icons::SETTINGS)).clicked() {
-            go_settings = Some(SettingsCategory::Capture);
+            go_settings = Some(SettingsTab::Capture);
         }
         let mic_on = state.snapshot.config.sound.mic.on;
-        let mic_val = if mic_on { tr_ui("On") } else { tr_ui("Muted") };
+        let mic_val = if mic_on { tr("On") } else { tr("Muted") };
         if popout_row(ui, icons::MIC, "Microphone", mic_val, None)
-            .on_hover_text(tr_ui("Click to mute or unmute"))
+            .on_hover_text(tr("Click to mute or unmute"))
             .clicked()
         {
-            state.dispatch_ipc(Request::Microphone(!mic_on), now_secs);
+            state.ask_recorder(Request::Microphone(!mic_on), now_secs);
         }
         if popout_row(ui, icons::AUDIO, "Audio sources", "", Some(icons::GO)).clicked() {
-            go_settings = Some(SettingsCategory::Audio);
+            go_settings = Some(SettingsTab::Audio);
         }
         if popout_row(ui, icons::SETTINGS, "Recorder settings", "", Some(icons::GO)).clicked() {
-            go_settings = Some(SettingsCategory::Capture);
+            go_settings = Some(SettingsTab::Capture);
         }
     });
     if let Some(cat) = go_settings {
@@ -223,6 +223,6 @@ mod tests {
         frame(&ctx, &mut state, vec![]);
         click(&ctx, &mut state, "Not picked up? Add your game here");
         assert!(state.sent().is_empty() && !state.pages.recorder_open);
-        assert_eq!(state.browsing.page, NavTab::Settings);
+        assert_eq!(state.browsing.page, MainPage::Settings);
     }
 }

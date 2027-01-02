@@ -35,7 +35,7 @@ pub fn with_ui(test: impl FnMut(&mut Ui)) {
 }
 
 pub fn frame(ctx: &egui::Context, state: &mut RewarpUiState, events: Vec<Event>) -> FullOutput {
-    ctx.run(input(events), |ctx| render_app(ctx, state))
+    ctx.run(input(events), |ctx| draw_window(ctx, state))
 }
 
 fn text_places(output: &FullOutput) -> Vec<(String, Pos2)> {
@@ -99,7 +99,7 @@ fn frame_with_close(ctx: &egui::Context, state: &mut RewarpUiState) -> FullOutpu
     let mut input = input(vec![]);
     let window = input.viewports.entry(egui::ViewportId::ROOT).or_default();
     window.events.push(egui::ViewportEvent::Close);
-    ctx.run(input, |ctx| render_app(ctx, state))
+    ctx.run(input, |ctx| draw_window(ctx, state))
 }
 
 #[test]
@@ -179,7 +179,7 @@ fn hotkey_capture_takes_esc() {
 #[test]
 fn a_key_chosen_as_hotkey_does_nothing_else() {
     let (ctx, mut state) = (context(), rest::with_clips());
-    state.navigate(crate::state::NavTab::AllClips);
+    state.navigate(crate::state::MainPage::AllClips);
     frame(&ctx, &mut state, vec![]);
     state.marked.flip(3);
     state.pages.clips_open = true;
@@ -241,7 +241,7 @@ fn a_question_about_closing_comes_to_the_front() {
         let window = input.viewports.entry(egui::ViewportId::ROOT).or_default();
         window.events.push(egui::ViewportEvent::Close);
         (window.minimized, window.focused) = (Some(minimized), Some(focused));
-        let told = commands(&ctx.run(input, |ctx| render_app(ctx, &mut state)));
+        let told = commands(&ctx.run(input, |ctx| draw_window(ctx, &mut state)));
         (told, std::mem::take(&mut state.frame.want_front))
     };
     let (cancel, up) = (ViewportCommand::CancelClose, ViewportCommand::Minimized(false));
@@ -279,7 +279,7 @@ fn quit_waits_for_a_save() {
 #[test]
 fn rename_dialog() {
     let (ctx, mut state) = (context(), RewarpUiState::for_tests());
-    state.snapshot.library.clips = vec![rewarp::library::ClipRecord { game: "Rust".into(), ..clip(7) }];
+    state.snapshot.library.clips = vec![rewarp::library::SavedClip { game: "Rust".into(), ..clip(7) }];
     let open = |state: &mut RewarpUiState| {
         state.rename.clip = Some((7, "Rust Clip 17".into()));
         state.rename.just_opened = true;

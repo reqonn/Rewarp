@@ -35,7 +35,7 @@ pub(crate) use goal::{hidden_areas, Before, Drawing};
 pub(super) use side::SHAPES;
 
 use crate::state::RewarpUiState;
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 const TOP_H: f32 = super::pages::page_bar::H;
 
@@ -288,7 +288,7 @@ impl PhotoEditor {
     pub(crate) fn over(ctx: &egui::Context, video: rewarp::editor::Project, drawing: Drawing) -> Self {
         let old = if let Before::Picture { file, piece, .. } = &drawing.before { Some((file.clone(), *piece)) } else { None };
         let files = files::Files::looking_at(ctx, video, drawing.at, old);
-        let name = tr_ui("Drawing").to_owned();
+        let name = tr("Drawing").to_owned();
         Self { name, goal: goal::Goal::Drawing(drawing), ..Self::with(PathBuf::new(), files) }
     }
 
@@ -676,7 +676,7 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
             files::Done::Copied(true) => "Copied",
             files::Done::Copied(false) => "Couldn't copy the screenshot",
         };
-        state.banner = Some((tr_ui(words).to_owned(), now));
+        state.banner = Some((tr(words).to_owned(), now));
     }
     // While it is saved nothing can be changed: it closes right after that.
     if e.file.is_some() && !e.ask && !e.saving {
@@ -733,9 +733,9 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
         }
     }
     if e.ask {
-        let ask = ConfirmDialog::new("photo_discard", tr_ui("Discard your changes?"), tr_ui(e.goal.discarded()))
-            .confirm(tr_ui("Discard"))
-            .cancel(tr_ui("Keep editing"))
+        let ask = ConfirmDialog::new("photo_discard", tr("Discard your changes?"), tr(e.goal.discarded()))
+            .confirm(tr("Discard"))
+            .cancel(tr("Keep editing"))
             .destructive()
             .show(ctx);
         e.ask = ask == DialogOutcome::Open;

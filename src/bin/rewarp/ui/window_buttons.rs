@@ -1,7 +1,7 @@
 //! Minimize, maximize, restore and close, drawn on whole pixels so that they
 //! are sharp and equally heavy at every display scale.
 
-use super::tr_ui;
+use super::tr;
 use eframe::egui::{
     pos2, vec2, Color32, Pos2, Rect, Response, Rounding, Sense, Stroke, Ui, WidgetInfo, WidgetType,
 };
@@ -17,7 +17,7 @@ pub enum WindowButton {
     Close,
 }
 
-pub fn window_ctrl_button(ui: &mut Ui, kind: WindowButton) -> Response {
+pub fn window_button(ui: &mut Ui, kind: WindowButton) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(36.0, 32.0), Sense::click());
     response.widget_info(|| {
         let label = match kind {
@@ -26,7 +26,7 @@ pub fn window_ctrl_button(ui: &mut Ui, kind: WindowButton) -> Response {
             WindowButton::Restore => "Restore",
             WindowButton::Close => "Close",
         };
-        WidgetInfo::labeled(WidgetType::Button, true, tr_ui(label))
+        WidgetInfo::labeled(WidgetType::Button, true, tr(label))
     });
     if !ui.is_rect_visible(rect) {
         return response;

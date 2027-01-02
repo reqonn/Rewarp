@@ -17,7 +17,7 @@ pub(in crate::ui) struct DraggedFolder(pub(super) String);
 pub(in crate::ui) fn folder_strip(ui: &mut Ui, state: &mut RewarpUiState, parent: Option<&str>, now_secs: f64) {
     let names = folders::children(state, parent);
     let can_add = parent.is_none_or(|p| folders::depth(p) < folders::MAX_DEPTH);
-    ui.label(RichText::new(tr_ui("Folders")).font(text::title()).color(color::TEXT));
+    ui.label(RichText::new(tr("Folders")).font(text::title()).color(color::TEXT));
     ui.add_space(space::MD);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(space::MD, space::MD);
@@ -130,10 +130,10 @@ pub(in crate::ui) fn new_folder_tile(ui: &mut Ui, state: &mut RewarpUiState, now
     ui.painter().rect_stroke(rect.shrink(0.5), Rounding::same(radius::MD), Stroke::new(1.0_f32, color::line_soft()));
     let fg = widgets::lerp(color::TEXT_DIM, color::TEXT, hover_t);
     icons::paint(ui.painter(), Pos2::new(rect.left() + 24.0, rect.center().y), icons::ADD, 14.0, fg);
-    let label = tr_ui("New folder");
+    let label = tr("New folder");
     ui.painter().text(Pos2::new(rect.left() + 46.0, rect.center().y), Align2::LEFT_CENTER, label, text::label(), fg);
     if resp
-        .on_hover_text(tr_ui("Or right-click empty space"))
+        .on_hover_text(tr("Or right-click empty space"))
         .on_hover_cursor(CursorIcon::PointingHand)
         .clicked()
     {

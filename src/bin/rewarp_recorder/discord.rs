@@ -1,6 +1,6 @@
 //! Keeps the Discord status up to date.
 
-use rewarp::discord_rpc::Activity;
+use rewarp::discord_status::Activity;
 
 use super::*;
 
@@ -9,27 +9,27 @@ use super::*;
 const SEND_AGAIN: Duration = Duration::from_secs(15);
 
 /// What the status names: the game, also while the whole desktop is recorded.
-fn named(core: &DaemonCore) -> Option<&str> {
-    core.active_game.as_deref().or(core.source_name())
+fn named(core: &RecorderCore) -> Option<&str> {
+    core.game_now.as_deref().or(core.source_name())
 }
 
-pub(super) fn run_discord_rpc_loop(core: &Arc<Mutex<DaemonCore>>, stop: &AtomicBool) {
+pub(super) fn tell_discord(core: &Arc<Mutex<RecorderCore>>, stop: &AtomicBool) {
     let mut discord = DiscordRpcClient::default();
     let mut source: Option<String> = None;
-    let mut since = unix_now_secs();
+    let mut since = unix_time();
     let mut shown: Option<(String, Activity, Instant)> = None;
 
     while !stop.load(Ordering::Acquire) {
         let wanted = core.lock().ok().map(|g| {
             let own_id = g.config.app.discord_id.trim();
-            let app_id = if own_id.is_empty() { rewarp::config::DEFAULT_DISCORD_APP_ID } else { own_id };
+            let app_id = if own_id.is_empty() { rewarp::config::DISCORD_APP } else { own_id };
             let now = named(&g).map(str::to_owned);
             (g.config.app.discord, app_id.to_owned(), now, g.config.replay.on)
         });
         let on = matches!(wanted, Some((true, ..)));
         if let Some((true, app_id, now, replay_on)) = wanted {
             if now != source {
-                (source, since) = (now, unix_now_secs());
+                (source, since) = (now, unix_time());
             }
             let activity = Activity::of(source.as_deref(), replay_on, since);
             let up_to_date = discord.is_connected_to(&app_id)
@@ -61,7 +61,7 @@ mod tests {
         let core = TestCore::new();
         let mut c = core.hold();
         assert_eq!(named(&c), None);
-        c.manual_source = Some(DESKTOP.into());
+        c.chosen_source = Some(DESKTOP.into());
         assert_eq!(named(&c), Some(DESKTOP));
         c.track_game(&game(1, "Quake"));
         assert!(c.records_desktop());

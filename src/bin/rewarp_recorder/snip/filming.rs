@@ -321,7 +321,7 @@ mod tests {
     #[test]
     #[ignore = "records the screen"]
     fn a_marked_area_becomes_a_video() {
-        use super::super::super::{capture_loop::run_capture_loop, testing::TestCore};
+        use super::super::super::{capture_loop::capture_pictures, testing::TestCore};
         use rewarp::config::VideoCodec;
         use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
         for codec in [VideoCodec::H264, VideoCodec::Hevc] {
@@ -331,14 +331,14 @@ mod tests {
                 c.config.video.codec = codec;
                 c.config.replay.on = false;
                 c.config.replay.countdown_secs = 1;
-                c.hardware = rewarp::capture::detect_hardware("");
+                c.hardware = rewarp::capture::look_at_hardware("");
             }
             let stop = Arc::new(AtomicBool::new(false));
             let capture = thread::spawn({
                 let (core, stop) = (core.arc(), stop.clone());
-                move || run_capture_loop(&core, &stop)
+                move || capture_pictures(&core, &stop)
             });
-            let screen = rewarp::win_ffi::monitors().remove(0).name;
+            let screen = rewarp::win32::monitors().remove(0).name;
             let area = ScreenArea { screen, rect: [200, 100, 1000, 550] };
             let away = RECT { left: -9000, top: -9000, right: -8200, bottom: -8550 };
             let film = thread::spawn({
@@ -350,8 +350,8 @@ mod tests {
                 thread::sleep(Duration::from_millis(20));
             }
             thread::sleep(Duration::from_secs(3));
-            assert_eq!(core.hold().capture_dims, (800, 450));
-            assert_eq!(core.hold().capture_codec, Some(codec));
+            assert_eq!(core.hold().captured_size, (800, 450));
+            assert_eq!(core.hold().captured_codec, Some(codec));
             toggle_recording(&core.arc()).unwrap();
             film.join().unwrap().unwrap();
             assert!(core.hold().area.is_none());

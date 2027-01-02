@@ -8,7 +8,7 @@ use rewarp::ui_kit::{self, icons, Button};
 use super::{PhotoEditor, Tool};
 use crate::state::RewarpUiState;
 use crate::ui::pages::{page_bar, widgets};
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 pub(super) struct Entry {
     pub(super) tool: Tool,
@@ -91,11 +91,11 @@ pub(super) fn tools(ui: &mut Ui, e: &mut PhotoEditor, places: &Places) {
         ui.painter().rect_filled(r, Rounding::same(radius::MD), fill.gamma_multiply(lit));
         let ink = if on || resp.hovered() { color::TEXT_BRIGHT } else { color::TEXT_MUTED };
         icons::paint(ui.painter(), Pos2::new(r.center().x, r.center().y - 8.0), tool.icon, 19.0, ink);
-        ui.painter().text(Pos2::new(r.center().x, r.center().y + 14.0), Align2::CENTER_CENTER, widgets::fit(ui, tr_ui(tool.name), text::caption(), r.width() - 2.0), text::caption(), ink);
+        ui.painter().text(Pos2::new(r.center().x, r.center().y + 14.0), Align2::CENTER_CENTER, widgets::fit(ui, tr(tool.name), text::caption(), r.width() - 2.0), text::caption(), ink);
         let clicked = resp.clicked();
         // Emojis have no tool of their own.
         let says = if tool.tool == Tool::Draw(Kind::Text) { "Text and emoji" } else { tool.name };
-        resp.on_hover_text(format!("{} ({:?})", tr_ui(says), tool.key));
+        resp.on_hover_text(format!("{} ({:?})", tr(says), tool.key));
         if clicked {
             e.choose(tool.tool);
             if tool.tool == Tool::Draw(Kind::Image) {
@@ -110,13 +110,13 @@ pub(super) fn top(ui: &mut Ui, e: &mut PhotoEditor, state: &mut RewarpUiState, r
     let (mut left, back) = page_bar::left(ui, state, r, "Back");
     let tool = |ui: &mut Ui, icon: &str, tip: &str, on: bool| {
         let ink = if on { color::TEXT } else { color::TEXT_DIM };
-        ui_kit::icon_button(ui, icon, 34.0, 17.0, ink).on_hover_text(tr_ui(tip)).clicked() && on
+        ui_kit::icon_button(ui, icon, 34.0, 17.0, ink).on_hover_text(tr(tip)).clicked() && on
     };
     let name = widgets::fit(&left, &e.name, text::title(), (r.width() * 0.22).min(260.0));
     left.label(RichText::new(name).font(text::title()).color(color::TEXT));
     if let Some(note) = e.goal.note() {
         left.add_space(space::SM);
-        left.label(RichText::new(tr_ui(note)).font(text::body()).color(color::TEXT_MUTED));
+        left.label(RichText::new(tr(note)).font(text::body()).color(color::TEXT_MUTED));
     }
     left.add_space(space::MD);
     if tool(&mut left, icons::UNDO, "Undo", !e.saving && e.h.can_undo()) {
@@ -129,13 +129,13 @@ pub(super) fn top(ui: &mut Ui, e: &mut PhotoEditor, state: &mut RewarpUiState, r
 
     let mut s = page_bar::right(ui, state, r, left_end);
     let free = e.file.is_some() && !e.saving;
-    if s.add(Button::accent(tr_ui("Save")).enabled(free && e.is_changed())).clicked() {
+    if s.add(Button::accent(tr("Save")).enabled(free && e.is_changed())).clicked() {
         e.save(false);
     }
-    if e.goal.is_file() && s.add(Button::secondary(tr_ui("Save as copy")).enabled(free)).clicked() {
+    if e.goal.is_file() && s.add(Button::secondary(tr("Save as copy")).enabled(free)).clicked() {
         e.save(true);
     }
-    if s.add(Button::secondary(tr_ui("Copy")).icon(icons::COPY).enabled(free)).clicked() {
+    if s.add(Button::secondary(tr("Copy")).icon(icons::COPY).enabled(free)).clicked() {
         e.copy();
     }
     let rest = Rect::from_min_max(Pos2::new(left_end + space::SM, r.top() + 6.0), Pos2::new(s.cursor().right() - space::SM, r.bottom()));

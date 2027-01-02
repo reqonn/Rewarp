@@ -108,13 +108,13 @@ fn choose_pcm(reader: &IMFSourceReader, stream: u32) -> windows::core::Result<()
 }
 
 #[derive(Debug, Clone)]
-pub struct AudioTrackInfo {
-    pub track_idx: usize,
+pub struct TrackName {
+    pub track_no: usize,
     pub label: String,
 }
 
-pub(super) struct PreloadedAudioTrack {
-    pub(super) info: AudioTrackInfo,
+pub(super) struct TrackPcm {
+    pub(super) info: TrackName,
     /// Where in the clip `pcm` begins, in bytes.
     pub(super) from: usize,
     pub(super) pcm: Vec<u8>,
@@ -128,9 +128,9 @@ pub(super) struct TrackSpec {
 }
 
 /// Every track of a clip by name, decoded up to `secs`.
-pub fn decode_audio_tracks_for_export(path: &Path, secs: f32) -> Vec<(String, Vec<u8>)> {
+pub fn whole_sound(path: &Path, secs: f32) -> Vec<(String, Vec<u8>)> {
     let cancel = AtomicBool::new(false);
-    let specs = probe_audio_track_specs(path, &cancel);
+    let specs = find_sound_tracks(path, &cancel);
     let span = Span { from: 0.0, to: f64::from(secs) + 1.0 };
     let tracks = decode_audio_tracks(path, &specs, span, false, &cancel);
     tracks.into_iter().map(|t| (t.info.label, t.pcm)).collect()
@@ -159,7 +159,7 @@ pub struct TrackSound {
 impl TrackSound {
     /// The tracks of a clip without the mix. One that cannot be read is left out.
     pub fn open_all(path: &Path) -> Vec<Self> {
-        let specs = probe_audio_track_specs(path, &AtomicBool::new(false));
+        let specs = find_sound_tracks(path, &AtomicBool::new(false));
         specs.into_iter().filter_map(|spec| Self::open(path, spec)).collect()
     }
 
@@ -272,11 +272,11 @@ impl TrackSound {
 
 /// The tracks to play. A clip with several has their mix as the first one,
 /// for other players; that is left out.
-pub(super) fn probe_audio_track_specs(path: &Path, cancel: &AtomicBool) -> Vec<TrackSpec> {
+pub(super) fn find_sound_tracks(path: &Path, cancel: &AtomicBool) -> Vec<TrackSpec> {
     if cancel.load(Ordering::Acquire) {
         return Vec::new();
     }
-    let names = crate::remuxer::probe_mp4_audio_track_names(path);
+    let names = crate::clip_file::sound_track_names(path);
     let mut streams = {
         let Some(_mf) = noted("Media Foundation does not start", MediaFoundation::start()) else { return Vec::new() };
         let Some(reader) = noted(NOT_READ, open_reader(path, None)) else { return Vec::new() };
@@ -289,10 +289,10 @@ pub(super) fn probe_audio_track_specs(path: &Path, cancel: &AtomicBool) -> Vec<T
     };
     // Media Foundation lists the sound of an MP4 last to first, that of an
     // MKV in order.
-    if !crate::remuxer::is_mkv(path) {
+    if !crate::clip_file::is_mkv(path) {
         streams.reverse();
     }
-    let has_mix = names.len() >= 2 && streams.len() >= 2 && crate::remuxer::is_mix_track_name(&names[0]);
+    let has_mix = names.len() >= 2 && streams.len() >= 2 && crate::clip_file::is_mix_name(&names[0]);
     let skip = usize::from(has_mix);
     let only = streams.len() == skip + 1;
     let tracks = streams.into_iter().skip(skip).enumerate();
@@ -319,15 +319,15 @@ pub(super) fn decode_audio_tracks(
     span: Span,
     gently: bool,
     cancel: &AtomicBool,
-) -> Vec<PreloadedAudioTrack> {
+) -> Vec<TrackPcm> {
     let decode = |spec: &TrackSpec| {
         let _mf = MediaFoundation::start().ok()?;
         let pcm = decode_stream(path, spec.stream, span, gently, cancel)?;
         if cancel.load(Ordering::Acquire) {
             return None;
         }
-        let info = AudioTrackInfo { track_idx: spec.place, label: spec.label.clone() };
-        Some(PreloadedAudioTrack { info, from: byte_at(span.from), pcm })
+        let info = TrackName { track_no: spec.place, label: spec.label.clone() };
+        Some(TrackPcm { info, from: byte_at(span.from), pcm })
     };
     if gently {
         return specs.iter().filter_map(decode).collect();
@@ -337,7 +337,7 @@ pub(super) fn decode_audio_tracks(
             .iter()
             .map(|spec| {
                 scope.spawn(|| {
-                    crate::win_ffi::lower_thread_priority();
+                    crate::win32::lower_thread_priority();
                     decode(spec)
                 })
             })
@@ -381,7 +381,7 @@ mod tests {
     fn a_piece_is_where_it_belongs() {
         let Ok(path) = std::env::var("REWARP_TEST_CLIP") else { return };
         let (path, on) = (Path::new(&path), AtomicBool::new(false));
-        let specs = probe_audio_track_specs(path, &on);
+        let specs = find_sound_tracks(path, &on);
         let decode = |from, to| decode_audio_tracks(path, &specs, Span { from, to }, false, &on);
         let began = std::time::Instant::now();
         let whole = decode(0.0, 90.0);

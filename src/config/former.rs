@@ -120,7 +120,7 @@ impl AppConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{ClipLength, FrameRate, Resolution, UiSound};
+    use crate::config::{ReplayLength, FrameRate, Resolution, UiSound};
 
     #[track_caller]
     fn former(text: &str) -> AppConfig {
@@ -174,7 +174,7 @@ mod tests {
              [[trashed_folders]]\nname = \"a\"\nclip_ids = [1]\ndeleted_at_unix = 5\nsubfolders = []",
         );
         assert!(cfg.sound.separate_tracks && !cfg.sound.voice.on && !cfg.games.auto.cs2);
-        assert_eq!((cfg.video.fps, cfg.replay.length), (FrameRate::Fps120, ClipLength::Custom(90)));
+        assert_eq!((cfg.video.fps, cfg.replay.length), (FrameRate::Fps120, ReplayLength::Custom(90)));
         assert_eq!((cfg.library.folder.as_str(), cfg.keys.save_clip.as_str()), (r"D:\Clips", "Ctrl+B"));
         assert_eq!((cfg.sound.mic.volume, cfg.replay.countdown_secs), (0, 9));
         assert_eq!((cfg.sound.music.app.as_str(), cfg.window.x), ("foobar2000.exe", Some(-5)));

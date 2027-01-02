@@ -5,12 +5,12 @@ use std::sync::atomic::Ordering;
 
 use rewarp::ipc::{AboutRecorder, CaptureState, LibraryState, News, RecorderState, RecordingState, ShowClip, SoundState};
 use rewarp::log;
-use rewarp::win_ffi::{current_process_ram_mb, unix_now_secs};
+use rewarp::win32::{current_process_ram_mb, unix_time};
 
-use super::{DaemonCore, Phase};
+use super::{RecorderCore, Phase};
 use crate::hotkeys::taken_hotkeys;
 
-impl DaemonCore {
+impl RecorderCore {
     pub(crate) fn snapshot(&mut self) -> RecorderState {
         self.snapshot_since(0)
     }
@@ -20,7 +20,7 @@ impl DaemonCore {
     pub(crate) fn snapshot_since(&mut self, known: u64) -> RecorderState {
         self.refresh_clips();
         if let Some(e) = self.settings_file.take_error() {
-            self.push_event(format!("Settings failed to save: {e}"));
+            self.note_event(format!("Settings failed to save: {e}"));
         }
         let omit = known != 0 && known == self.clips_rev;
         let list = |clips: &Vec<_>| if omit { Vec::new() } else { clips.clone() };
@@ -34,12 +34,12 @@ impl DaemonCore {
             },
             capture: CaptureState {
                 wanted: self.config.replay.on,
-                running: self.capture_active,
+                running: self.captures,
                 game: self.recorded_game().map(str::to_owned),
-                source: self.manual_source.clone(),
+                source: self.chosen_source.clone(),
                 preferred: self.preferred_game.clone(),
                 games: self.running_games.clone(),
-                playing: self.active_game.is_some(),
+                playing: self.game_now.is_some(),
                 held_bytes: self.ring_buffer_bytes.load(Ordering::Relaxed) as usize,
                 trouble: self.trouble,
             },
@@ -49,20 +49,20 @@ impl DaemonCore {
                 omitted: omit,
                 clips: list(&self.clips),
                 trash: list(&self.trashed_clips),
-                used_bytes: self.disk_usage_bytes,
+                used_bytes: self.clips_bytes,
                 warning: self.storage_warning,
-                undo: self.pending_undo.map(|(id, _)| id),
+                undo: self.undo_for.map(|(id, _)| id),
                 backed_up_at: self.last_backup_unix,
                 backups_rev: self.backups_rev,
             },
             sound: SoundState {
-                outputs: self.audio_outputs.clone(),
-                inputs: self.audio_inputs.clone(),
+                outputs: self.speakers.clone(),
+                inputs: self.microphones.clone(),
                 playing: self.audio_apps.clone(),
             },
             news: News {
-                clips_saved: self.clip_flash_counter,
-                close_window: self.auto_close_ui_counter,
+                clips_saved: self.clip_flashes,
+                close_window: self.close_window_count,
                 screenshot: self.last_screenshot.as_ref().map(|file| file.display().to_string()),
                 show_clip: self.show_clip.filter(ShowClip::is_fresh),
             },
@@ -84,25 +84,25 @@ impl DaemonCore {
 
     pub(in super::super) fn recording_secs(&self) -> u64 {
         let started = self.recording_started_at_secs.load(Ordering::Relaxed);
-        (unix_now_secs().max(0) as u64).saturating_sub(started)
+        (unix_time().max(0) as u64).saturating_sub(started)
     }
 
     /// Reads the clip lists again if something changed them.
     fn refresh_clips(&mut self) {
-        if !self.clips_dirty {
+        if !self.clips_changed {
             return;
         }
-        let lists = self.library.list_active_clips().and_then(|active| {
-            self.library.list_deleted_clips().map(|deleted| (active, deleted))
+        let lists = self.library.listed_clips().and_then(|active| {
+            self.library.clips_in_trash().map(|deleted| (active, deleted))
         });
         match lists {
             Ok((active, deleted)) => {
                 let root = Path::new(&self.config.library.folder);
-                self.disk_usage_bytes = rewarp::library::counted_bytes(root, active.iter().chain(&deleted));
+                self.clips_bytes = rewarp::library::counted_bytes(root, active.iter().chain(&deleted));
                 self.clips = active;
                 self.trashed_clips = deleted;
                 self.clips_rev += 1;
-                self.clips_dirty = false;
+                self.clips_changed = false;
             }
             // Still marked as changed, so the next snapshot tries again.
             Err(e) => log::warn_once("library", &format!("the clip list cannot be read: {e}")),
@@ -129,7 +129,7 @@ mod tests {
         assert_eq!(same.library.used_bytes, 7);
         assert_eq!(c.snapshot_since(first.library.rev - 1).library.clips.len(), 1);
 
-        c.clips_dirty = true;
+        c.clips_changed = true;
         let changed = c.snapshot_since(first.library.rev);
         assert_eq!(changed.library.rev, first.library.rev + 1);
         assert!(!changed.library.omitted);
@@ -143,8 +143,8 @@ mod tests {
         core.add_clip("b", 5);
         let mut c = core.hold();
         assert_eq!(c.snapshot().library.used_bytes, 12);
-        c.library.soft_delete_clip(id, 1).unwrap();
-        c.clips_dirty = true;
+        c.library.throw_away(id, 1).unwrap();
+        c.clips_changed = true;
         let after = c.snapshot().library;
         assert_eq!((after.clips.len(), after.used_bytes), (1, 12));
     }
@@ -167,7 +167,7 @@ mod tests {
         let mut c = core.hold();
         c.track_game(&game(1, "Quake"));
         assert_eq!(c.snapshot().capture.game.as_deref(), Some("Quake"));
-        c.manual_source = Some("Desktop".into());
+        c.chosen_source = Some("Desktop".into());
         let capture = c.snapshot().capture;
         assert_eq!((capture.game, capture.playing), (None, true));
         c.forget_game();
@@ -180,7 +180,7 @@ mod tests {
     fn time_counts_only_while_recording() {
         let core = TestCore::new();
         let mut c = core.hold();
-        c.recording_started_at_secs.store(unix_now_secs() as u64 - 5, Ordering::Relaxed);
+        c.recording_started_at_secs.store(unix_time() as u64 - 5, Ordering::Relaxed);
         assert_eq!((c.snapshot().recording.secs, c.snapshot().recording.since), (0, 0));
         c.recording_active.store(true, Ordering::Relaxed);
         let recording = c.snapshot().recording;

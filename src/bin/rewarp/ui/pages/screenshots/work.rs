@@ -8,7 +8,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use egui::ColorImage;
 use rewarp::picture_file;
 use rewarp::screenshot::trash;
-use rewarp::win_ffi::{copy_files_to_clipboard, copy_picture_to_clipboard};
+use rewarp::win32::{copy_files_to_clipboard, copy_picture_to_clipboard};
 
 use super::{names, Shot, LARGE};
 

@@ -13,7 +13,7 @@ use windows::Win32::Media::MediaFoundation::*;
 use super::gpu::Gpu;
 use super::{Rate, Settings};
 use crate::config::VideoCodec;
-use crate::win_ffi::to_wide_null;
+use crate::win32::to_wide_null;
 
 const ENABLE_SPATIAL_AQ: GUID = GUID::from_u128(0x659cb943_15ca_448d_b99a_875619db4de4);
 /// Sound is handed over in pieces of 100 ms.
@@ -179,8 +179,8 @@ impl MfSink {
             .or_else(|_| writer.SetInputMediaType(video, &input, None))
             .map_err(err("no encoder"))?;
 
-        let audio = if s.audio_bps > 0 {
-            let t = mf::sound_type(&MFAudioFormat_AAC, s.audio_bps / 8).map_err(err("sound type"))?;
+        let audio = if s.sound_bps > 0 {
+            let t = mf::sound_type(&MFAudioFormat_AAC, s.sound_bps / 8).map_err(err("sound type"))?;
             let i = writer.AddStream(&t).map_err(err("sound stream"))?;
             let t = mf::sound_type(&MFAudioFormat_PCM, 192_000).map_err(err("sound type"))?;
             writer.SetInputMediaType(i, &t, None).map_err(err("AAC encoder"))?;

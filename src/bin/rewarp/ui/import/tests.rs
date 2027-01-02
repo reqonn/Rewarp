@@ -16,7 +16,7 @@ fn source(folder: &str, count: usize) -> ExternalClipSource {
         app_name: "Medal".into(),
         folder: folder.into(),
         clip_count: count,
-        total_bytes: count as u64 * 40 * MB,
+        held_bytes: count as u64 * 40 * MB,
         clips: (0..count).map(clip).collect(),
     }
 }

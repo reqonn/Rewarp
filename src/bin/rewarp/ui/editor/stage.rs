@@ -295,7 +295,7 @@ fn paint(ui: &mut Ui, e: &mut Editor, canvas: Rect, room: Vec2, shape: f32) {
         e.preview.set_size((size[0], size[1]));
     }
     if project.is_empty() {
-        let words = crate::ui::tr_ui("Drag a clip onto the timeline");
+        let words = crate::ui::tr("Drag a clip onto the timeline");
         p.text(canvas.center(), egui::Align2::CENTER_CENTER, words, rewarp::ui_kit::theme::text::title(), color::TEXT_DIM);
     }
     e.strips.look_ahead(ui.ctx(), &project, t);

@@ -1,6 +1,6 @@
 //! Mixes the sound tracks of a clip: 48 kHz, stereo, signed 16 bit.
 
-use super::audio_decode::PreloadedAudioTrack;
+use super::audio_decode::TrackPcm;
 use crate::audio::limiter::{to_i16, Limiter, AHEAD};
 
 const FRAME_BYTES: usize = 4;
@@ -87,7 +87,7 @@ impl Mixer {
     /// The bytes `from..to` of all tracks.
     pub(super) fn mix(
         &mut self,
-        tracks: &[PreloadedAudioTrack],
+        tracks: &[TrackPcm],
         muted: &[usize],
         volumes: &[(usize, f32)],
         from: usize,
@@ -103,7 +103,7 @@ impl Mixer {
         self.sum.clear();
         self.sum.resize((frames + AHEAD) * 2, 0.0);
         for track in tracks {
-            let id = track.info.track_idx;
+            let id = track.info.track_no;
             let fade = track_fade(&mut self.tracks, id, track_gain(id, muted, volumes), frames);
             if fade.is_silent() {
                 continue;
@@ -124,7 +124,7 @@ impl Mixer {
     /// A piece by itself, at the volumes of now: for pieces that overlap and
     /// are blended afterwards.
     pub(super) fn mix_apart(
-        tracks: &[PreloadedAudioTrack],
+        tracks: &[TrackPcm],
         muted: &[usize],
         volumes: &[(usize, f32)],
         from: usize,
@@ -142,32 +142,32 @@ impl Mixer {
 
 #[cfg(test)]
 mod tests {
-    use super::super::audio_decode::AudioTrackInfo;
+    use super::super::audio_decode::TrackName;
     use super::*;
 
     const PIECE: usize = 7_680;
 
-    fn track(track_idx: usize, samples: impl Iterator<Item = i16>) -> PreloadedAudioTrack {
-        PreloadedAudioTrack {
-            info: AudioTrackInfo { track_idx, label: String::new() },
+    fn track(track_no: usize, samples: impl Iterator<Item = i16>) -> TrackPcm {
+        TrackPcm {
+            info: TrackName { track_no, label: String::new() },
             from: 0,
             pcm: samples.flat_map(i16::to_le_bytes).collect(),
         }
     }
 
-    fn tone(track_idx: usize, level: f32, samples: usize) -> PreloadedAudioTrack {
-        track(track_idx, (0..samples).map(|i| ((i as f32 * 0.05).sin() * level) as i16))
+    fn tone(track_no: usize, level: f32, samples: usize) -> TrackPcm {
+        track(track_no, (0..samples).map(|i| ((i as f32 * 0.05).sin() * level) as i16))
     }
 
-    fn steady(track_idx: usize, level: i16, frames: usize) -> PreloadedAudioTrack {
-        track(track_idx, std::iter::repeat_n(level, frames * 2))
+    fn steady(track_no: usize, level: i16, frames: usize) -> TrackPcm {
+        track(track_no, std::iter::repeat_n(level, frames * 2))
     }
 
     fn playing() -> Mixer {
         Mixer::at_level(1.0)
     }
 
-    fn heard(mixer: &mut Mixer, tracks: &[PreloadedAudioTrack], volumes: &[(usize, f32)], bytes: std::ops::Range<usize>) -> Vec<i16> {
+    fn heard(mixer: &mut Mixer, tracks: &[TrackPcm], volumes: &[(usize, f32)], bytes: std::ops::Range<usize>) -> Vec<i16> {
         to_samples(&mixer.mix(tracks, &[], volumes, bytes.start, bytes.end))
     }
 

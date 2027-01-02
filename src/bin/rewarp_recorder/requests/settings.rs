@@ -5,15 +5,15 @@ use super::*;
 pub(super) fn set_source(core: &Core, source: Option<String>) -> Answer {
     let recording = {
         let mut g = lock(core)?;
-        if g.manual_source == source {
+        if g.chosen_source == source {
             return done(&mut g, None);
         }
         // Another picture would not fit into the running recording.
-        let recording = stop_recording_locked(&mut g);
-        g.manual_source = source;
+        let recording = end_recording(&mut g);
+        g.chosen_source = source;
         source_changed();
         g.forget_footage_names();
-        if let Ok(mut sink) = g.packet_sink.lock() {
+        if let Ok(mut sink) = g.intake.lock() {
             sink.start_fresh = true;
         }
         recording
@@ -24,12 +24,12 @@ pub(super) fn set_source(core: &Core, source: Option<String>) -> Answer {
 
 /// Fits new settings to the card. What was not changed stays: the usual card may
 /// be off right now, with one that can do less standing in for it.
-fn limit_what_changed(old: &AppConfig, new: &mut AppConfig, hardware: &HardwareInfo, same_card: bool) {
+fn limit_what_changed(old: &AppConfig, new: &mut AppConfig, hardware: &PcHardware, same_card: bool) {
     if same_card && same_stream(old, new) {
         return;
     }
     let codec = new.video.codec;
-    sanitize_config_for_hardware(new, hardware);
+    fit_to_hardware(new, hardware);
     if same_card && codec == old.video.codec {
         new.video.codec = codec;
     }
@@ -39,7 +39,7 @@ pub(super) fn update(core: &Core, mut new: AppConfig) -> Answer {
     // Another graphics card to record on. Looked at before the lock, as that
     // takes a moment.
     let gpu = lock(core)?.config.video.gpu.clone();
-    let other_card = (gpu != new.video.gpu).then(|| rewarp::capture::detect_hardware(&new.video.gpu));
+    let other_card = (gpu != new.video.gpu).then(|| rewarp::capture::look_at_hardware(&new.video.gpu));
     let mut g = lock(core)?;
     // These belong to the recorder; the window may know old ones.
     new.speed.pixels_per_sec = g.config.speed.pixels_per_sec;
@@ -64,23 +64,23 @@ pub(super) fn update(core: &Core, mut new: AppConfig) -> Answer {
         format!(
             "Using {} {} — your GPU encoder tops out at ~{:.0} Mpix/s",
             new.video.resolution.label(),
-            new.video.fps.compact_label(),
+            new.video.fps.tight_label(),
             budget as f64 / 1_000_000.0
         )
     });
 
-    let records_desktop = g.manual_source.as_deref() == Some("Desktop");
+    let records_desktop = g.chosen_source.as_deref() == Some("Desktop");
     let (was, is) = (&g.config.replay, &new.replay);
     let desktop_now = is.desktop && !was.desktop;
     let desktop_only = is.desktop && was.follow_games && !is.follow_games;
-    let games_first = is.follow_games && !was.follow_games && g.active_game.is_some();
+    let games_first = is.follow_games && !was.follow_games && g.game_now.is_some();
     let no_desktop = !is.desktop && was.desktop;
     g.desktop_after_recording &= !no_desktop;
     if records_desktop && (no_desktop || games_first) {
-        g.manual_source = None;
+        g.chosen_source = None;
         g.game_since = std::time::Instant::now();
-    } else if !records_desktop && (desktop_only || desktop_now && !(is.follow_games && g.active_game.is_some())) {
-        g.manual_source = Some("Desktop".to_owned());
+    } else if !records_desktop && (desktop_only || desktop_now && !(is.follow_games && g.game_now.is_some())) {
+        g.chosen_source = Some("Desktop".to_owned());
         new.replay.switch(true);
     }
 
@@ -88,11 +88,11 @@ pub(super) fn update(core: &Core, mut new: AppConfig) -> Answer {
     live.replay.length = g.length_to_keep(live.replay.length);
     // A running recording goes on: its file can change format on the way, and
     // each format becomes a clip of its own.
-    if let Ok(mut sink) = g.packet_sink.lock() {
-        sink.keep_replay = new.replay.on;
+    if let Ok(mut sink) = g.intake.lock() {
+        sink.holds_replay = new.replay.on;
         // What is recorded stays: a clip saved next still has it.
-        sink.ring_buffer.set_budget(live.total_replay_window_secs(), replay_budget(&live, g.capture_dims));
-        sink.sync_stats();
+        sink.replay_buffer.set_room(live.replay_secs(), replay_budget(&live, g.captured_size));
+        sink.show_numbers();
     }
     rewarp::audio::set_sounds(&new);
     rewarp::ui_kit::theme::color::follow(&new.app);
@@ -105,7 +105,7 @@ pub(super) fn update(core: &Core, mut new: AppConfig) -> Answer {
         rewarp::log::info("settings", &changed);
     }
 
-    g.clips_dirty = true;
+    g.clips_changed = true;
     drop(g);
     let layout = new.library.layout();
     if layout != old.library.layout() {
@@ -117,7 +117,7 @@ pub(super) fn update(core: &Core, mut new: AppConfig) -> Answer {
     }
 
     if hotkeys(&old) != hotkeys(&new) {
-        post_to_tray(WM_REBIND_HOTKEYS);
+        post_to_tray(WM_NEW_KEYS);
     }
     if old.screenshots.bar != new.screenshots.bar {
         snip::restyle(new.screenshots.bar);
@@ -145,10 +145,10 @@ pub(super) fn measure_encoder(core: &Core) -> Answer {
         let g = lock(core)?;
         (g.hardware.clone(), g.config.clone())
     };
-    let measured = pause_capture_and_probe(&mut hardware, &mut config);
+    let measured = measure_alone(&mut hardware, &mut config);
     let mut g = lock(core)?;
     let message = if measured {
-        apply_encode_budget(&mut g, hardware);
+        respect_encoder_speed(&mut g, hardware);
         let speed = g.hardware.pixels_per_sec as f64 / 1_000_000.0;
         format!("Encoder check: ~{speed:.0} Mpix/s ({})", g.hardware.gpu.name)
     } else {
@@ -167,7 +167,7 @@ mod tests {
     fn a_card_standing_in_changes_nothing_by_itself() {
         // AV1 was chosen on the main card, which is off for the moment.
         let codecs = Codecs { h264: true, hevc: true, av1: false };
-        let stand_in = HardwareInfo { codecs, pixels_per_sec: 130_000_000, ..HardwareInfo::default() };
+        let stand_in = PcHardware { codecs, pixels_per_sec: 130_000_000, ..PcHardware::default() };
         let mut old = AppConfig::default();
         (old.video.codec, old.video.resolution) = (VideoCodec::Av1, Resolution::P1440);
         let mut new = old.clone();

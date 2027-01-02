@@ -1,7 +1,7 @@
 //! The pill that tells the zoom after Ctrl and + or -.
 
 use crate::ui::style::float_shadow;
-use crate::ui::{pages, tr_ui};
+use crate::ui::{pages, tr};
 use eframe::egui::{
     self, pos2, vec2, Area, Color32, FontId, Galley, Id, Order, Painter, Rect, Rounding, Sense, Ui,
 };
@@ -91,10 +91,10 @@ impl Parts {
         let usual = layout("100%".to_owned(), text::label(), color::TEXT);
         let ink = if is_reset(zoom) { color::TEXT_DIM } else { color::TEXT };
         Self {
-            name: layout(tr_ui("Zoom").to_owned(), text::label(), color::TEXT_MUTED),
+            name: layout(tr("Zoom").to_owned(), text::label(), color::TEXT_MUTED),
             percent_width: usual.size().x.max(percent.size().x),
             percent,
-            reset: layout(tr_ui("Reset").to_owned(), text::label(), ink),
+            reset: layout(tr("Reset").to_owned(), text::label(), ink),
             keys: layout("Ctrl+0".to_owned(), text::caption(), color::TEXT_DIM),
         }
     }

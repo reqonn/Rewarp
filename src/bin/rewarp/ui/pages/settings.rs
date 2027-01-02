@@ -2,7 +2,7 @@
 //! the left with a search field, and the selected page on the right: a
 //! header, the page's tabs and cards of setting rows.
 //!
-//! Discrete changes are sent at once with `push_config_update`; sliders and
+//! Discrete changes are sent at once with `send_settings`; sliders and
 //! text fields are debounced through `pending_config_update`.
 
 mod about;
@@ -36,25 +36,25 @@ use egui::{
 use rewarp::ui_kit::icons::{self, glyph};
 use rewarp::ui_kit::theme::{color, radius, space, text};
 
-use crate::state::{RewarpUiState, SettingsCategory};
-use crate::ui::tr_ui;
+use crate::state::{RewarpUiState, SettingsTab};
+use crate::ui::tr;
 
 const NAV_W: f32 = 240.0;
 const NAV_ITEM_H: f32 = 36.0;
 const PAGE_MAX_W: f32 = 720.0;
 
 /// Navigation groups, in display order.
-const GROUPS: [(&str, &[SettingsCategory]); 3] = [
+const GROUPS: [(&str, &[SettingsTab]); 3] = [
     (
         "Recording",
         &[
-            SettingsCategory::Capture,
-            SettingsCategory::Audio,
-            SettingsCategory::Games,
+            SettingsTab::Capture,
+            SettingsTab::Audio,
+            SettingsTab::Games,
         ],
     ),
-    ("Clips and screenshots", &[SettingsCategory::Clipping, SettingsCategory::Screenshots, SettingsCategory::Hotkeys]),
-    ("App", &[SettingsCategory::General, SettingsCategory::Appearance, SettingsCategory::Storage, SettingsCategory::Cloud, SettingsCategory::About]),
+    ("Clips and screenshots", &[SettingsTab::Clipping, SettingsTab::Screenshots, SettingsTab::Hotkeys]),
+    ("App", &[SettingsTab::General, SettingsTab::Appearance, SettingsTab::Storage, SettingsTab::Cloud, SettingsTab::About]),
 ];
 
 /// Icon, title, one-line description, tabs and search keywords of a page.
@@ -67,8 +67,8 @@ struct PageMeta {
     keywords: &'static str,
 }
 
-fn meta(cat: SettingsCategory) -> PageMeta {
-    use SettingsCategory as C;
+fn meta(cat: SettingsTab) -> PageMeta {
+    use SettingsTab as C;
     let (icon, title, desc, tabs, keywords): (_, _, _, &'static [&'static str], _) = match cat {
         C::Capture => (
             glyph::VIDEO_CAMERA,
@@ -151,11 +151,11 @@ fn meta(cat: SettingsCategory) -> PageMeta {
     PageMeta { icon, title, desc, tabs, keywords }
 }
 
-fn matches(cat: SettingsCategory, query: &str) -> bool {
+fn matches(cat: SettingsTab, query: &str) -> bool {
     let m = meta(cat);
     query.is_empty()
         || m.title.to_lowercase().contains(query)
-        || tr_ui(m.title).to_lowercase().contains(query)
+        || tr(m.title).to_lowercase().contains(query)
         || m.keywords.contains(query)
 }
 
@@ -165,7 +165,7 @@ pub(super) fn render(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
     // microphone test.
     let prev_id = Id::new("page_settings_prev_cat");
     let place = (state.settings.category, state.settings.tab);
-    if ui.data(|d| d.get_temp::<(SettingsCategory, usize)>(prev_id)) != Some(place) {
+    if ui.data(|d| d.get_temp::<(SettingsTab, usize)>(prev_id)) != Some(place) {
         ui.data_mut(|d| d.insert_temp(prev_id, place));
         kit::close_dropdowns(ui.ctx());
         state.pages.mic_test = None;
@@ -208,7 +208,7 @@ fn render_nav(ui: &mut Ui, state: &mut RewarpUiState) {
                     TextEdit::singleline(&mut state.settings.search)
                         .frame(false)
                         .desired_width(ui.available_width() - 20.0)
-                        .hint_text(RichText::new(tr_ui("Search settings")).color(color::TEXT_DIM))
+                        .hint_text(RichText::new(tr("Search settings")).color(color::TEXT_DIM))
                         .font(text::body())
                         .text_color(color::TEXT),
                 );
@@ -227,7 +227,7 @@ fn render_nav(ui: &mut Ui, state: &mut RewarpUiState) {
     let bar = egui::scroll_area::ScrollBarVisibility::AlwaysHidden;
     egui::ScrollArea::vertical().id_salt("page_settings_groups").scroll_bar_visibility(bar).show(ui, |ui| {
         for (heading, cats) in GROUPS {
-            let shown: Vec<SettingsCategory> = cats.iter().copied().filter(|c| matches(*c, &query)).collect();
+            let shown: Vec<SettingsTab> = cats.iter().copied().filter(|c| matches(*c, &query)).collect();
             if shown.is_empty() {
                 continue;
             }
@@ -235,7 +235,7 @@ fn render_nav(ui: &mut Ui, state: &mut RewarpUiState) {
             ui.painter().text(
                 Pos2::new(hr.left() + space::MD, hr.center().y),
                 Align2::LEFT_CENTER,
-                tr_ui(heading).to_uppercase(),
+                tr(heading).to_uppercase(),
                 text::section(),
                 color::TEXT_DIM,
             );
@@ -262,7 +262,7 @@ fn render_nav(ui: &mut Ui, state: &mut RewarpUiState) {
                 ui.painter().text(
                     Pos2::new(r.left() + space::MD + 26.0, r.center().y),
                     Align2::LEFT_CENTER,
-                    tr_ui(m.title),
+                    tr(m.title),
                     item_font.clone(),
                     fg,
                 );
@@ -286,7 +286,7 @@ fn render_nav(ui: &mut Ui, state: &mut RewarpUiState) {
             ui.label(
                 RichText::new(format!(
                     "Rewarp v{}  ·  {:.0} MB",
-                    rewarp::updater::CURRENT_VERSION,
+                    rewarp::updater::THIS_VERSION,
                     state.snapshot.recorder.ram_mb
                 ))
                 .font(text::caption())
@@ -324,14 +324,14 @@ fn render_page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
                 }
                 page_body(&mut col, state, cat, state.settings.tab, now_secs);
             } else {
-                let hits: Vec<SettingsCategory> =
-                    SettingsCategory::ALL.into_iter().filter(|c| matches(*c, &query)).collect();
+                let hits: Vec<SettingsTab> =
+                    SettingsTab::ALL.into_iter().filter(|c| matches(*c, &query)).collect();
                 if hits.is_empty() {
                     col.add_space(space::XXL * 3.0);
                     col.vertical_centered(|ui| {
-                        ui.label(RichText::new(tr_ui("No settings match your search")).font(text::title()).color(color::TEXT));
+                        ui.label(RichText::new(tr("No settings match your search")).font(text::title()).color(color::TEXT));
                         ui.add_space(space::XS);
-                        ui.label(RichText::new(tr_ui("Try another word, like \"audio\" or \"hotkey\".")).font(kit::desc_font()).color(color::TEXT_MUTED));
+                        ui.label(RichText::new(tr("Try another word, like \"audio\" or \"hotkey\".")).font(kit::desc_font()).color(color::TEXT_MUTED));
                     });
                 }
                 for c in hits {
@@ -349,8 +349,8 @@ fn render_page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
         });
 }
 
-fn page_body(ui: &mut Ui, state: &mut RewarpUiState, cat: SettingsCategory, tab: usize, now: f64) {
-    use SettingsCategory as C;
+fn page_body(ui: &mut Ui, state: &mut RewarpUiState, cat: SettingsTab, tab: usize, now: f64) {
+    use SettingsTab as C;
     match (cat, tab) {
         (C::Capture, 0) => {
             recording::quality(ui, state, now);
@@ -399,7 +399,7 @@ pub(super) use screenshots::default_app_row as default_screenshot_app_row;
 
 /// Sends the config now (toggles, dropdowns, buttons).
 fn commit(state: &mut RewarpUiState, now_secs: f64) {
-    state.push_config_update(now_secs);
+    state.send_settings(now_secs);
 }
 
 /// A card like the ones here, for what else is shown on a page.

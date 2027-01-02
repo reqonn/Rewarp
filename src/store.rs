@@ -25,7 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::config::AppConfig;
-use crate::{ipc, log, updater, win_ffi};
+use crate::{ipc, log, updater, win32};
 
 const STORE_PAGE: PCWSTR = w!("ms-windows-store://pdp/?productid=9PHSC4N4824L");
 const INSTALLED_APPS: PCWSTR = w!("ms-settings:appsfeatures");
@@ -145,7 +145,7 @@ impl Website {
     }
 
     fn noted_in(key: &str) -> Option<Self> {
-        let read = |name| win_ffi::reg_string(HKEY_CURRENT_USER, key, name);
+        let read = |name| win32::reg_string(HKEY_CURRENT_USER, key, name);
         let dir = PathBuf::from(read("InstallLocation")?);
         let version = read("DisplayVersion").unwrap_or_default();
         let remover = read("UninstallString").map(|path| PathBuf::from(path.trim_matches('"')));
@@ -155,7 +155,7 @@ impl Website {
 
     /// Up to 2.5.1 it did that in another way, which counts as yes.
     fn starts_with_windows(&self) -> bool {
-        win_ffi::startup_entry_is_on(&self.dir.join(ipc::RECORDER_EXE)) || !updater::is_newer_version(&self.version, "2.5.1")
+        win32::startup_entry_is_on(&self.dir.join(ipc::RECORDER_EXE)) || !updater::is_newer_version(&self.version, "2.5.1")
     }
 }
 
@@ -380,7 +380,7 @@ pub fn come_back_after_update(argument: &str) {
     if !is_store_app() {
         return;
     }
-    let argument = win_ffi::to_wide_null(argument);
+    let argument = win32::to_wide_null(argument);
     // A crash is taken care of by the recorder itself, and after signing in
     // Windows starts it anyway.
     let only_updates = RESTART_NO_CRASH | RESTART_NO_HANG | RESTART_NO_REBOOT;
@@ -477,7 +477,7 @@ mod tests {
     use std::os::windows::fs::OpenOptionsExt;
 
     use super::*;
-    use crate::library::ClipLibrary;
+    use crate::library::ClipStore;
     use crate::test_dir::TestDir;
 
     #[test]
@@ -495,7 +495,7 @@ mod tests {
         let key = format!(r"Software\RewarpTestStore{}", std::process::id());
         assert!(Website::noted_in(&key).is_none());
         for (name, text) in [("InstallLocation", format!(r"{}\", dir.display())), ("DisplayVersion", "2.6.0".to_owned())] {
-            assert!(win_ffi::reg_set_string(HKEY_CURRENT_USER, &key, name, &text));
+            assert!(win32::reg_set_string(HKEY_CURRENT_USER, &key, name, &text));
         }
         let before = Website::noted_in(&key).is_some();
         for file in ["Rewarp.exe", "unins000.exe", "Rewarp-Uninstall.exe"] {
@@ -506,10 +506,10 @@ mod tests {
         let own = dir.join("unins000.exe");
         let removers = [own.clone(), dir.join("unins001.exe"), dir.join("Rewarp-Uninstall.exe"), PathBuf::from(r"C:\Windows\unins000.exe")];
         let found = removers.map(|path| {
-            assert!(win_ffi::reg_set_string(HKEY_CURRENT_USER, &key, "UninstallString", &format!("\"{}\"", path.display())));
+            assert!(win32::reg_set_string(HKEY_CURRENT_USER, &key, "UninstallString", &format!("\"{}\"", path.display())));
             Website::noted_in(&key).and_then(|found| found.remover)
         });
-        assert!(win_ffi::reg_delete_key(HKEY_CURRENT_USER, &key));
+        assert!(win32::reg_delete_key(HKEY_CURRENT_USER, &key));
         assert!(!before, "without its program it is gone");
         assert!(after.is_some_and(|found| found.dir == *dir && found.version == "2.6.0" && found.remover.is_none()));
         assert_eq!(found, [Some(own), None, None, None]);
@@ -529,7 +529,7 @@ mod tests {
         }
         let mut settings = AppConfig::default();
         settings.app.welcomed = true;
-        settings.save_to_dir(&from).unwrap();
+        settings.write_to(&from).unwrap();
         // Folders of these names are in the way.
         fs::create_dir_all(to.join("clips.db")).unwrap();
         fs::create_dir_all(to.join("edits").join("1")).unwrap();
@@ -591,15 +591,15 @@ mod tests {
         let (from, to) = (root.join("Rewarp"), root.join("LocalState"));
         for dir in [&from, &to] {
             fs::create_dir_all(dir).unwrap();
-            drop(ClipLibrary::open(&dir.join(LIST[0])).unwrap());
+            drop(ClipStore::open(&dir.join(LIST[0])).unwrap());
         }
-        let open = ClipLibrary::open(&to.join(LIST[0])).unwrap();
+        let open = ClipStore::open(&to.join(LIST[0])).unwrap();
         let clip = root.join("a.mp4");
-        let meta = crate::remuxer::Mp4Metadata { duration_secs: 1.0, width: 2, height: 2, fps: 1, codec: "HEVC".into(), track_count: 1 };
-        open.register_clip(&clip, &root, "a", "Quake", &meta, 1).unwrap();
+        let meta = crate::clip_file::VideoFacts { duration_secs: 1.0, width: 2, height: 2, fps: 1, codec: "HEVC".into(), track_count: 1 };
+        open.add_clip(&clip, &root, "a", "Quake", &meta, 1).unwrap();
         assert!(copy_list(&from, &to, true).is_err());
         drop(open);
-        let clips = || ClipLibrary::open(&to.join(LIST[0])).unwrap().list_active_clips().unwrap().len();
+        let clips = || ClipStore::open(&to.join(LIST[0])).unwrap().listed_clips().unwrap().len();
         assert_eq!(clips(), 1);
         copy_list(&from, &to, true).unwrap();
         assert_eq!(clips(), 0);
@@ -623,13 +623,13 @@ mod tests {
         }
         let mut settings = AppConfig::default();
         settings.library.folder = root.join("clips").to_string_lossy().into_owned();
-        settings.save_to_dir(&from).unwrap();
+        settings.write_to(&from).unwrap();
         assert_eq!(copy(Some(true)), Some(true));
         assert!(to.join(TAKING_OVER).exists() && to.join("edits/1.json").exists() && !to.join("logs").exists());
         // It was used once more, and closed properly. One of its two settings
         // files is hidden.
         settings.library.limit_gb = 70;
-        settings.save_to_dir(&from).unwrap();
+        settings.write_to(&from).unwrap();
         fs::remove_file(from.join("clips.db-wal")).unwrap();
         write_at(&from.join("clips.db"), "ab", 2);
         assert_eq!(copy(Some(false)), Some(false));

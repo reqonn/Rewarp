@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use super::super::effort::{Effort, Pace};
-use super::super::frame_pool::buffer_capacity_for_dims;
+use super::super::frame_pool::pixels_to_hold;
 use super::super::video_reader::NO_BLUR;
 use super::Worker;
 use crate::motion_blur::{ready, Exposure};
@@ -103,9 +103,9 @@ impl Worker {
     }
 
     fn obey(&mut self, order: Order, before: Option<Order>) {
-        let was = self.video.effective_out_dims();
+        let was = self.video.size_out();
         if let Some((w, h)) = order.size {
-            self.video.set_target_dims(w, h);
+            self.video.fit_into(w, h);
         }
         self.smooth.down = match order.step {
             Some(step) => self.video.play_with_shutter(order.light, f64::from(step), order.effort),
@@ -115,8 +115,8 @@ impl Worker {
             }
         };
         self.smooth.pace = Pace::default();
-        let (w, h) = self.video.effective_out_dims();
-        self.queue_max = buffer_capacity_for_dims(w, h);
+        let (w, h) = self.video.size_out();
+        self.queue_max = pixels_to_hold(w, h);
         // The picture that stands still is made again if it has to look different.
         let differs = (w, h) != was || before.is_some_and(|before| before.light != order.light);
         if !self.playing && self.seek.is_none() && differs {
@@ -149,7 +149,7 @@ mod tests {
     use egui::ColorImage;
 
     use super::*;
-    use crate::player::decoder::{How, VideoDecoder, LONGEST_JUMP};
+    use crate::player::decoder::{How, ClipPlayer, LONGEST_JUMP};
     use crate::test_card::{film, wall};
     use crate::test_dir::TestDir;
 
@@ -163,9 +163,9 @@ mod tests {
         Some(clip)
     }
 
-    fn open(clip: &std::path::Path, amount: f32) -> VideoDecoder {
+    fn open(clip: &std::path::Path, amount: f32) -> ClipPlayer {
         let how = How { most_fps: 60, sound: false, longest_jump: LONGEST_JUMP };
-        let player = VideoDecoder::open(clip, 1.5, Some(egui::Context::default()), how).unwrap();
+        let player = ClipPlayer::open(clip, 1.5, Some(egui::Context::default()), how).unwrap();
         player.set_smoothness(amount);
         player
     }
@@ -178,10 +178,10 @@ mod tests {
     }
 
     /// The next picture that comes out, with what it looks like.
-    fn next(player: &VideoDecoder, seen: &mut u64) -> Option<i32> {
+    fn next(player: &ClipPlayer, seen: &mut u64) -> Option<i32> {
         let began = Instant::now();
         while began.elapsed() < Duration::from_secs(30) {
-            if let Some(picture) = player.take_latest_frame(seen) {
+            if let Some(picture) = player.newest_picture(seen) {
                 return Some(contrast(&picture));
             }
             thread::sleep(Duration::from_millis(1));
@@ -242,7 +242,7 @@ mod tests {
         assert!(next(&player, &mut seen).unwrap() * 10 < sharp * 7);
         // And then nothing more comes.
         thread::sleep(Duration::from_millis(100));
-        assert!(player.take_latest_frame(&mut seen).is_none());
+        assert!(player.newest_picture(&mut seen).is_none());
     }
 
     /// On a PC that needs long for every jump there is no wrong picture on the
@@ -253,7 +253,7 @@ mod tests {
         let Some(clip) = clip(&dir) else { return };
         wait_until_ready();
         let how = How { most_fps: 60, sound: false, longest_jump: Duration::ZERO };
-        let player = VideoDecoder::open(&clip, 1.5, Some(egui::Context::default()), how).unwrap();
+        let player = ClipPlayer::open(&clip, 1.5, Some(egui::Context::default()), how).unwrap();
         player.set_smoothness(0.5);
         player.set_playing(false);
         let (mut seen, mut right) = (0, 0);

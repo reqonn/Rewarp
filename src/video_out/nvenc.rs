@@ -328,7 +328,7 @@ impl Nvenc {
         }
     }
 
-    pub fn encode(&mut self, pts_100ns: i64) -> Result<(), String> {
+    pub fn encode(&mut self, at_100ns: i64) -> Result<(), String> {
         let i = self.free.pop().ok_or("NVENC: no texture")?;
         let mut m = api::MapInput::new();
         m.registered = self.slots[i].registered;
@@ -343,7 +343,7 @@ impl Nvenc {
         p.format = api::FORMAT_NV12;
         p.structure = api::PIC_STRUCT_FRAME;
         p.frame_idx = self.frames;
-        p.time = pts_100ns as u64;
+        p.time = at_100ns as u64;
         self.frames += 1;
         self.busy.push_back(i);
         // SAFETY: all pointers belong to this session.
@@ -367,7 +367,7 @@ impl Nvenc {
             let data = std::slice::from_raw_parts(l.data, l.size as usize).to_vec();
             self.f.unlock_bitstream.ok_or(MISSING)?(self.enc, l.output);
             self.f.unmap_input.ok_or(MISSING)?(self.enc, self.slots[i].mapped);
-            Packet { data, pts_100ns: l.time as i64, key: l.pic_type == api::PIC_TYPE_IDR }
+            Packet { data, at_100ns: l.time as i64, key: l.pic_type == api::PIC_TYPE_IDR }
         };
         self.slots[i].mapped = std::ptr::null_mut();
         self.free.push(i);

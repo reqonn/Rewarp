@@ -7,7 +7,7 @@ use rewarp::ui_kit::theme::space;
 
 use super::topbar::{self, window_controls, WINDOW_CONTROLS_W};
 use crate::state::RewarpUiState;
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 pub(in crate::ui) const H: f32 = topbar::BAR_H;
 
@@ -40,7 +40,7 @@ pub(in crate::ui) fn left(ui: &mut Ui, state: &RewarpUiState, r: Rect, tip: &str
     let mut left = ui.new_child(UiBuilder::new().id_salt("page_bar_left").max_rect(r).layout(Layout::left_to_right(Align::Center)));
     left.spacing_mut().item_spacing.x = space::XS;
     let logo = topbar::logo(&mut left, state).clicked();
-    let back = topbar::back_arrow(&mut left, true).on_hover_text(tr_ui(tip)).clicked();
+    let back = topbar::back_arrow(&mut left, true).on_hover_text(tr(tip)).clicked();
     left.add_space(space::SM);
     (left, logo || back)
 }

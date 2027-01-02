@@ -11,15 +11,15 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use rewarp::clip_tag::{self, ClipTag};
 use rewarp::config::{
-    normalize_loaded_config, AppConfig, ContainerFormat, VideoCodec,
+    put_right, AppConfig, ContainerFormat, VideoCodec,
 };
-use rewarp::library::{import_external_clips, ClipLibrary, Import, Layout};
-use rewarp::remuxer::{
-    edit_mp4_lossless, is_mix_track_name, save_packets,
-    probe_mp4_audio_track_names, probe_mp4_metadata, ClipEditSpec, Mp4Metadata, MIX_TRACK_NAME,
+use rewarp::library::{bring_in_clips, ClipStore, Import, Layout};
+use rewarp::clip_file::{
+    edit_clip_file, is_mix_name, save_packets,
+    sound_track_names, read_video_facts, ClipEdit, VideoFacts, MIX_NAME,
 };
-use rewarp::ring_buffer::{CompressedRingBuffer, EncodedPacket, PacketTrack, StreamFormat};
-use rewarp::win_ffi::verbatim_path;
+use rewarp::replay_buffer::{ReplayBuffer, MediaPacket, MediaTrack, StreamFormat};
+use rewarp::win32::long_path;
 use test_dir::TestDir;
 
 // ---- How the tests talk to the crate ----
@@ -31,44 +31,44 @@ const SIZE: (u32, u32) = (640, 360);
 const FORMAT: StreamFormat =
     StreamFormat { width: SIZE.0, height: SIZE.1, fps: FPS, codec: VideoCodec::H264 };
 
-fn packet(track: PacketTrack, data: Vec<u8>, pts: i64, duration: i64, key: bool) -> EncodedPacket {
-    EncodedPacket {
+fn packet(track: MediaTrack, data: Vec<u8>, pts: i64, duration: i64, key: bool) -> MediaPacket {
+    MediaPacket {
         track,
         data: data.into(),
-        pts_100ns: pts,
-        dts_100ns: pts,
-        duration_100ns: duration,
-        is_idr_keyframe: key,
+        at_100ns: pts,
+        decode_at_100ns: pts,
+        lasts_100ns: duration,
+        is_key: key,
     }
 }
 
-fn save_mp4(packets: &[EncodedPacket], file: &Path) {
-    let separate = packets.iter().any(|packet| packet.track == PacketTrack::MicAudio);
+fn save_mp4(packets: &[MediaPacket], file: &Path) {
+    let separate = packets.iter().any(|packet| packet.track == MediaTrack::MicAudio);
     save_packets(file, packets, FORMAT, ContainerFormat::Mp4, separate.then_some(&Default::default())).unwrap();
 }
 
-fn save_mkv(packets: &[EncodedPacket], file: &Path) {
+fn save_mkv(packets: &[MediaPacket], file: &Path) {
     save_packets(file, packets, FORMAT, ContainerFormat::Mkv, None).unwrap();
 }
 
 fn try_trim(from: &Path, to: &Path, start: f32, end: f32, cancelled: bool) -> Result<(), String> {
     let cancel = AtomicBool::new(cancelled);
-    let spec = ClipEditSpec {
-        start_secs: start,
-        end_secs: end,
+    let spec = ClipEdit {
+        starts_at: start,
+        ends_at: end,
         cancel: Some(&cancel),
         ..Default::default()
     };
-    edit_mp4_lossless(from, to, &spec).map(|_| ())
+    edit_clip_file(from, to, &spec).map(|_| ())
 }
 
-fn trim(from: &Path, to: &Path, start: f32, end: f32) -> Mp4Metadata {
+fn trim(from: &Path, to: &Path, start: f32, end: f32) -> VideoFacts {
     try_trim(from, to, start, end, false).unwrap();
-    probe_mp4_metadata(to).unwrap()
+    read_video_facts(to).unwrap()
 }
 
-fn metadata(width: u32) -> Mp4Metadata {
-    Mp4Metadata {
+fn metadata(width: u32) -> VideoFacts {
+    VideoFacts {
         width,
         height: 360,
         duration_secs: 2.0,
@@ -78,8 +78,8 @@ fn metadata(width: u32) -> Mp4Metadata {
     }
 }
 
-fn titles(library: &ClipLibrary) -> Vec<String> {
-    let clips = library.list_active_clips().unwrap();
+fn titles(library: &ClipStore) -> Vec<String> {
+    let clips = library.listed_clips().unwrap();
     clips.into_iter().map(|clip| clip.title).collect()
 }
 
@@ -109,14 +109,14 @@ fn frame(number: u32, key: bool) -> Vec<u8> {
 }
 
 /// Two seconds with a key frame every half second.
-fn video() -> Vec<EncodedPacket> {
+fn video() -> Vec<MediaPacket> {
     let at = |number: u32| i64::from(number) * SECOND / i64::from(FPS);
     (0..2 * FPS)
         .map(|number| {
             let key = number % 15 == 0;
             let length = at(number + 1) - at(number);
             packet(
-                PacketTrack::Video,
+                MediaTrack::Video,
                 frame(number, key),
                 at(number),
                 length,
@@ -127,7 +127,7 @@ fn video() -> Vec<EncodedPacket> {
 }
 
 /// Two seconds of a quiet tone in pieces of 10 ms, 48 kHz, 16 bit, both sides.
-fn tone(track: PacketTrack, hertz: f32) -> Vec<EncodedPacket> {
+fn tone(track: MediaTrack, hertz: f32) -> Vec<MediaPacket> {
     const PIECE: u32 = 480;
     (0..200u32)
         .map(|piece| {
@@ -144,12 +144,12 @@ fn tone(track: PacketTrack, hertz: f32) -> Vec<EncodedPacket> {
         .collect()
 }
 
-fn with_sound(tracks: &[PacketTrack]) -> Vec<EncodedPacket> {
+fn with_sound(tracks: &[MediaTrack]) -> Vec<MediaPacket> {
     let mut packets = video();
     for (number, track) in tracks.iter().enumerate() {
         packets.extend(tone(*track, 220.0 * (number + 1) as f32));
     }
-    packets.sort_by_key(|packet| packet.pts_100ns);
+    packets.sort_by_key(|packet| packet.at_100ns);
     packets
 }
 
@@ -270,8 +270,8 @@ fn a_cancelled_trim_leaves_no_file() {
 // ---- Replay memory ----
 
 /// Ten seconds, ready for a picture.
-fn ring(budget: usize) -> CompressedRingBuffer {
-    let mut ring = CompressedRingBuffer::new(10, budget);
+fn ring(budget: usize) -> ReplayBuffer {
+    let mut ring = ReplayBuffer::new(10, budget);
     ring.begin_stream(StreamFormat {
         width: SIZE.0,
         height: SIZE.1,
@@ -288,7 +288,7 @@ fn a_replay_begins_at_a_key_frame() {
         let key = number % 2 == 0;
         let at = i64::from(number) * SECOND / 2;
         ring.push(packet(
-            PacketTrack::Video,
+            MediaTrack::Video,
             frame(number, key),
             at,
             SECOND / 2,
@@ -297,7 +297,7 @@ fn a_replay_begins_at_a_key_frame() {
     }
     let parts = ring.footage().parts(3);
     assert_eq!(parts.len(), 1);
-    assert!(parts[0].packets[0].is_idr_keyframe);
+    assert!(parts[0].packets[0].is_key);
     let secs = parts[0].secs();
     assert!((3.0..=4.0).contains(&secs), "{secs}");
 }
@@ -308,14 +308,14 @@ fn a_tiny_memory_limit_keeps_the_newest() {
     for number in 0..20u8 {
         let at = i64::from(number) * SECOND / 10;
         ring.push(packet(
-            PacketTrack::Video,
+            MediaTrack::Video,
             vec![number; 40],
             at,
             SECOND / 10,
             true,
         ));
     }
-    assert!(ring.total_bytes() <= 120);
+    assert!(ring.held_bytes() <= 120);
     let parts = ring.footage().parts(10);
     let last = parts.last().unwrap().packets.last().unwrap();
     assert!(last.data.read().unwrap().iter().all(|byte| *byte == 19));
@@ -343,7 +343,7 @@ fn impossible_settings_are_repaired() {
         },
         ..AppConfig::default()
     };
-    let settings = normalize_loaded_config(settings);
+    let settings = put_right(settings);
     assert_eq!(settings.library.limit_gb, 10);
     assert_eq!(settings.replay.after_secs, 0);
     assert_eq!(settings.sound.voice.volume, 100);
@@ -356,10 +356,10 @@ fn damaged_settings_become_defaults_with_a_warning() {
     let _lock = settings_lock();
     let folder = TestDir::new("damaged");
     std::fs::write(folder.join("settings.toml"), "volume = = [broken").unwrap();
-    let _ = AppConfig::take_last_load_warning();
-    let settings = AppConfig::load_from_dir(&folder);
+    let _ = AppConfig::take_load_warning();
+    let settings = AppConfig::read_from(&folder);
     assert_eq!(settings.library.limit_gb, 50);
-    assert!(AppConfig::take_last_load_warning().is_some());
+    assert!(AppConfig::take_load_warning().is_some());
     let names = file_names(&folder);
     let kept = names
         .iter()
@@ -375,8 +375,8 @@ fn compress_size_is_kept() {
         sharing: rewarp::config::SharingSettings { mb: 50, ..Default::default() },
         ..AppConfig::default()
     };
-    settings.save_to_dir(&folder).unwrap();
-    assert_eq!(AppConfig::load_from_dir(&folder).sharing.mb, 50);
+    settings.write_to(&folder).unwrap();
+    assert_eq!(AppConfig::read_from(&folder).sharing.mb, 50);
 }
 
 #[test]
@@ -388,9 +388,9 @@ fn damaged_settings_come_back_from_the_second_copy() {
         library: rewarp::config::LibrarySettings { limit_gb: 77, ..Default::default() },
         ..AppConfig::default()
     };
-    settings.save_to_dir(&folder).unwrap();
+    settings.write_to(&folder).unwrap();
     std::fs::write(folder.join("settings.toml"), [0u8; 200]).unwrap();
-    let loaded = AppConfig::load_from_dir(&folder);
+    let loaded = AppConfig::read_from(&folder);
     assert_eq!(loaded.sharing.mb, 50);
     assert_eq!(loaded.library.limit_gb, 77);
 }
@@ -405,7 +405,7 @@ fn the_second_copy_is_hidden_and_can_be_written_again() {
     let mut texts = Vec::new();
     for size in [50, 25] {
         settings.sharing.mb = size;
-        settings.save_to_dir(&folder).unwrap();
+        settings.write_to(&folder).unwrap();
         assert_ne!(copy.metadata().unwrap().file_attributes() & HIDDEN, 0);
         texts.push(std::fs::read(&copy).unwrap());
     }
@@ -415,10 +415,10 @@ fn the_second_copy_is_hidden_and_can_be_written_again() {
 // ---- Library ----
 
 /// A library beside an existing clips folder.
-fn library(folder: &TestDir) -> (ClipLibrary, PathBuf) {
+fn library(folder: &TestDir) -> (ClipStore, PathBuf) {
     let root = folder.join("clips");
     std::fs::create_dir(&root).unwrap();
-    let library = ClipLibrary::open(&folder.join("library.db")).unwrap();
+    let library = ClipStore::open(&folder.join("library.db")).unwrap();
     (library, root)
 }
 
@@ -430,7 +430,7 @@ fn an_unplugged_drive_loses_no_clips() {
         let file = root.join(format!("{number}.mp4"));
         std::fs::write(&file, b"clip").unwrap();
         library
-            .register_clip(&file, &root, "Clip", "Hades", &metadata(640), number)
+            .add_clip(&file, &root, "Clip", "Hades", &metadata(640), number)
             .unwrap();
         std::fs::remove_file(&file).unwrap();
     }
@@ -450,11 +450,11 @@ fn impossible_sizes_are_unknown() {
     let file = root.join("clip.mp4");
     std::fs::write(&file, b"clip").unwrap();
     library
-        .register_clip(&file, &root, "Clip", "Hades", &metadata(u32::MAX), 1)
+        .add_clip(&file, &root, "Clip", "Hades", &metadata(u32::MAX), 1)
         .unwrap();
-    let clips = library.list_active_clips().unwrap();
+    let clips = library.listed_clips().unwrap();
     assert_eq!(clips[0].width, 0);
-    assert_eq!(clips[0].resolution_badge(), "unknown");
+    assert_eq!(clips[0].size_badge(), "unknown");
 }
 
 #[test]
@@ -467,7 +467,7 @@ fn the_storage_limit_spares_the_clip_being_kept() {
         std::fs::write(&file, vec![1u8; 1000]).unwrap();
         // The kept one is the oldest, so it would be the first to go.
         let clip = library
-            .register_clip(&file, &root, title, "Hades", &metadata(640), number as i64)
+            .add_clip(&file, &root, title, "Hades", &metadata(640), number as i64)
             .unwrap();
         ids.push(clip.id);
     }
@@ -485,14 +485,14 @@ fn only_clips_count_for_the_storage_limit() {
     let file = root.join("clip.mp4");
     std::fs::write(&file, vec![1u8; 400]).unwrap();
     library
-        .register_clip(&file, &root, "clip", "Hades", &metadata(640), 1)
+        .add_clip(&file, &root, "clip", "Hades", &metadata(640), 1)
         .unwrap();
     std::fs::write(root.join("holiday.iso"), vec![1u8; 5000]).unwrap();
     // From before another clips folder was chosen.
     let elsewhere = folder.join("elsewhere.mp4");
     std::fs::write(&elsewhere, vec![1u8; 5000]).unwrap();
     library
-        .register_clip(&elsewhere, &root, "elsewhere", "Hades", &metadata(640), 1)
+        .add_clip(&elsewhere, &root, "elsewhere", "Hades", &metadata(640), 1)
         .unwrap();
     assert_eq!(library.used_bytes(&root), 400);
     let (used, deletable) = library.look_for_room(&root, &[]).unwrap();
@@ -508,7 +508,7 @@ fn a_file_missing_once_is_not_forgotten() {
         let file = root.join(format!("{name}.mp4"));
         std::fs::write(&file, b"clip").unwrap();
         library
-            .register_clip(&file, &root, name, "Hades", &metadata(640), 1)
+            .add_clip(&file, &root, name, "Hades", &metadata(640), 1)
             .unwrap();
     }
     std::fs::remove_file(root.join("gone.mp4")).unwrap();
@@ -536,7 +536,7 @@ fn import_compares_contents() {
     }
     let size = |file: &PathBuf| file.metadata().unwrap().len();
     assert_eq!(size(&files[0]), size(&files[1]));
-    let import = || import_external_clips(&folders, &root, false).unwrap();
+    let import = || bring_in_clips(&folders, &root, false).unwrap();
     assert_eq!(import(), Import { imported: 2, known: 0, failed: 0 });
     assert_eq!(import(), Import { imported: 0, known: 2, failed: 0 });
 }
@@ -550,7 +550,7 @@ fn import_knows_tagged_clips() {
     let source = folder.join("other recorder");
     std::fs::create_dir(&source).unwrap();
     std::fs::rename(test_clip(&folder), source.join("clip.mp4")).unwrap();
-    let import = || import_external_clips(std::slice::from_ref(&source), &root, false).unwrap();
+    let import = || bring_in_clips(std::slice::from_ref(&source), &root, false).unwrap();
     assert_eq!(import(), Import { imported: 1, known: 0, failed: 0 });
     let ours = root.join("other recorder").join("clip.mp4");
     let tag = ClipTag {
@@ -577,10 +577,10 @@ fn long_folders_work() {
     while deep.as_os_str().len() <= 280 {
         deep.push("a folder with a rather long name");
     }
-    std::fs::create_dir_all(verbatim_path(&deep)).unwrap();
+    std::fs::create_dir_all(long_path(&deep)).unwrap();
     let file = deep.join("clip.mp4");
     save_mp4(&video(), &file);
-    assert!(verbatim_path(&file).metadata().unwrap().len() > 0);
+    assert!(long_path(&file).metadata().unwrap().len() > 0);
 }
 
 #[test]
@@ -594,26 +594,26 @@ fn panics_can_be_caught() {
 #[test]
 fn mix_tracks_are_known_by_name() {
     for name in ["Master Mix", "Rewarp Mix", "rewarp mix"] {
-        assert!(is_mix_track_name(name), "{name}");
+        assert!(is_mix_name(name), "{name}");
     }
-    assert!(!is_mix_track_name("Game Audio"));
+    assert!(!is_mix_name("Game Audio"));
 }
 
 #[test]
 fn a_single_track_is_the_mix_and_stays_on() {
     let folder = TestDir::new("single");
     let clip = folder.join("clip.mp4");
-    save_mp4(&with_sound(&[PacketTrack::GameAudio]), &clip);
+    save_mp4(&with_sound(&[MediaTrack::GameAudio]), &clip);
     let out = folder.join("out.mp4");
     trim(&clip, &out, 0.5, 1.5);
     for file in [&clip, &out] {
         let tracks = sound_tracks(file);
         assert_eq!(tracks.len(), 1);
         assert_eq!(tracks[0].name, "Rewarp Mix");
-        assert_eq!(tracks[0].name, MIX_TRACK_NAME);
+        assert_eq!(tracks[0].name, MIX_NAME);
         assert!(tracks[0].on);
     }
-    assert_eq!(probe_mp4_audio_track_names(&out), [MIX_TRACK_NAME]);
+    assert_eq!(sound_track_names(&out), [MIX_NAME]);
 }
 
 /// One group of alternatives with one of them on, as Apple asks for: with the mix
@@ -623,9 +623,9 @@ fn separate_tracks_stay_off_behind_the_mix() {
     let folder = TestDir::new("separate");
     let clip = folder.join("clip.mp4");
     let kinds = [
-        PacketTrack::GameAudio,
-        PacketTrack::AppAudio(0),
-        PacketTrack::MicAudio,
+        MediaTrack::GameAudio,
+        MediaTrack::AppAudio(0),
+        MediaTrack::MicAudio,
     ];
     save_mp4(&with_sound(&kinds), &clip);
     let out = folder.join("out.mp4");
@@ -633,7 +633,7 @@ fn separate_tracks_stay_off_behind_the_mix() {
     for file in [&clip, &out] {
         let tracks = sound_tracks(file);
         assert_eq!(tracks.len(), 4, "{tracks:?}");
-        assert!(is_mix_track_name(&tracks[0].name));
+        assert!(is_mix_name(&tracks[0].name));
         assert!(tracks[0].on);
         assert!(tracks[1..].iter().all(|track| !track.on), "{tracks:?}");
         assert!(tracks.iter().all(|track| track.group == 1), "{tracks:?}");

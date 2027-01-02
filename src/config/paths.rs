@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 impl AppConfig {
     /// Folder for settings and other data. Only answers the question; nothing
     /// is created.
-    pub fn app_data_dir() -> PathBuf {
+    pub fn rewarp_folder() -> PathBuf {
         if runs_tests() {
             return std::env::temp_dir().join("rewarp-tests");
         }
@@ -42,7 +42,7 @@ fn data_dir(program_dir: Option<&Path>, app_data: Option<OsString>) -> PathBuf {
     }
 }
 
-pub(super) fn default_clips_folder() -> String {
+pub(super) fn usual_clips_folder() -> String {
     clips_folder_in(std::env::var_os("USERPROFILE"))
 }
 
@@ -64,7 +64,7 @@ mod tests {
 
     #[test]
     fn tests_have_a_folder_of_their_own() {
-        assert!(AppConfig::app_data_dir().starts_with(std::env::temp_dir()));
+        assert!(AppConfig::rewarp_folder().starts_with(std::env::temp_dir()));
         assert!(is_of_tests(&std::env::current_exe().unwrap()));
         assert!(!is_of_tests(Path::new(r"C:\Programs\Rewarp\rewarp-recorder.exe")));
     }

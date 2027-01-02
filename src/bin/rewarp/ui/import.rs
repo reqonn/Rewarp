@@ -5,7 +5,7 @@ mod list;
 #[cfg(test)]
 mod tests;
 
-use super::tr_ui;
+use super::tr;
 use crate::state::RewarpUiState;
 use add_folder::{AddFolder, Added};
 use eframe::egui::{self, pos2, vec2, Align, Align2, Id, Layout, RichText, Sense, Ui};
@@ -44,7 +44,7 @@ pub fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
         Action::Import => {
             let folders = ticked(state).map(|s| s.folder.to_string_lossy().into_owned()).collect();
             let move_files = state.import.move_files;
-            state.send_async(Request::Import { folders, move_files });
+            state.send_aside(Request::Import { folders, move_files });
             state.import.open = false;
         }
         Action::Cancel => state.import.open = false,
@@ -75,16 +75,16 @@ fn add_source(state: &mut RewarpUiState, source: ExternalClipSource) {
 
 fn content(ui: &mut Ui, state: &mut RewarpUiState, adding: bool) -> Action {
     ui.spacing_mut().item_spacing = vec2(space::SM, 0.0);
-    ui.label(RichText::new(tr_ui("Import clips")).font(text::heading()).color(color::TEXT));
+    ui.label(RichText::new(tr("Import clips")).font(text::heading()).color(color::TEXT));
     ui.add_space(6.0);
-    let hint = RichText::new(tr_ui("Pick the folders to bring into your library."));
+    let hint = RichText::new(tr("Pick the folders to bring into your library."));
     ui.label(hint.font(text::body()).color(color::TEXT_MUTED));
     ui.add_space(space::LG);
     if !state.import.looked {
-        message_box(ui, tr_ui("Looking for clips…"), None);
+        message_box(ui, tr("Looking for clips…"), None);
     } else if state.import.found.is_empty() {
-        let checked = tr_ui("Checked Medal, ShadowPlay, OBS, SteelSeries, Outplayed and Game Bar.");
-        message_box(ui, tr_ui("No clips from other apps found"), Some(checked));
+        let checked = tr("Checked Medal, ShadowPlay, OBS, SteelSeries, Outplayed and Game Bar.");
+        message_box(ui, tr("No clips from other apps found"), Some(checked));
     } else {
         list::show(ui, state);
     }
@@ -111,7 +111,7 @@ fn bottom_row(ui: &mut Ui, state: &mut RewarpUiState, adding: bool) -> Action {
     let count: usize = ticked(state).map(|s| s.clip_count).sum();
     ui.horizontal(|ui| {
         ui.add(Toggle::new(&mut state.import.move_files));
-        let label = RichText::new(tr_ui("Move instead of copy")).font(text::body());
+        let label = RichText::new(tr("Move instead of copy")).font(text::body());
         ui.label(label.color(color::TEXT_MUTED));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let mut action = Action::None;
@@ -119,11 +119,11 @@ fn bottom_row(ui: &mut Ui, state: &mut RewarpUiState, adding: bool) -> Action {
             if ui.add(Button::primary(&label).enabled(count > 0)).clicked() {
                 action = Action::Import;
             }
-            let label = if adding { tr_ui("Adding…") } else { tr_ui("Add folder…") };
+            let label = if adding { tr("Adding…") } else { tr("Add folder…") };
             if ui.add(Button::secondary(label).enabled(!adding)).clicked() {
                 action = Action::AddFolder;
             }
-            if ui.add(Button::ghost(tr_ui("Cancel"))).clicked() {
+            if ui.add(Button::ghost(tr("Cancel"))).clicked() {
                 action = Action::Cancel;
             }
             action
@@ -135,7 +135,7 @@ fn bottom_row(ui: &mut Ui, state: &mut RewarpUiState, adding: bool) -> Action {
 
 fn import_label(count: usize) -> String {
     match count {
-        0 => tr_ui("Import").to_owned(),
-        n => format!("{} ({n})", tr_ui("Import")),
+        0 => tr("Import").to_owned(),
+        n => format!("{} ({n})", tr("Import")),
     }
 }

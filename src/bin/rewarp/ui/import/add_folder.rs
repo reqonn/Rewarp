@@ -33,10 +33,10 @@ impl AddFolder {
 
     pub fn start(&self, ctx: &Context) {
         self.start_with(ctx, || {
-            let Some(folder) = rewarp::win_ffi::pick_folder_dialog("") else {
+            let Some(folder) = rewarp::win32::ask_for_folder("") else {
                 return Added::Cancelled;
             };
-            rewarp::library::inspect_clip_folder("Custom Folder", Path::new(&folder))
+            rewarp::library::look_into_folder("Custom Folder", Path::new(&folder))
                 .map_or(Added::NoClips, Added::Source)
         });
     }

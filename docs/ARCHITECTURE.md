@@ -17,10 +17,10 @@ keeps running if the daemon restarts.
 | File | What it does |
 |---|---|
 | `main` | Start-up, the message loop and shutdown. |
-| `core` | `DaemonCore`, the state behind the lock, and the snapshot sent to the UI. Settings are written in the background, always through `save_settings`. |
-| `capture_loop`, `audio_loop` | Feed picture and sound into the replay buffer. Both take what to record from `Live`, which looks at the core now and then without waiting for it. When nothing comes for a while although it should, `capture_loop::silence` notices (`DaemonCore::trouble`), and the card, the tray icon and the window say so. |
+| `core` | `RecorderCore`, the state behind the lock, and the snapshot sent to the UI. Settings are written in the background, always through `save_settings`. |
+| `capture_loop`, `audio_loop` | Feed picture and sound into the replay buffer. Both take what to record from `Live`, which looks at the core now and then without waiting for it. When nothing comes for a while although it should, `capture_loop::silence` notices (`RecorderCore::trouble`), and the card, the tray icon and the window say so. |
 | `saving`, `recording`, `screenshot` | Write a clip, a full recording or a still. |
-| `snip` + `snip/` | The screenshot key: `overlay` freezes the screen to mark an area or window (`choice`), with the `bar`, which starts at the top and can be moved, then it is copied, saved and shown in a `card`, or recorded by `filming` (`DaemonCore::begin_area`: the capture cuts that part out). The quick key takes everything at once (`screenshot`). Win+Shift+S and Print Screen open it when Rewarp is the default app for `ms-screenclip` (`screenshot::app` in the library). The Start menu entry (`--snipping-tool`) opens the same bar with New first (`tool`). Both have a second style with menus, Minimal (`SnipBar`). Without a running recorder the program is only this tool (`snip::alone`) and ends with it; recording a part of the screen turns it into the recorder. |
+| `snip` + `snip/` | The screenshot key: `overlay` freezes the screen to mark an area or window (`choice`), with the `bar`, which starts at the top and can be moved, then it is copied, saved and shown in a `card`, or recorded by `filming` (`RecorderCore::begin_area`: the capture cuts that part out). The quick key takes everything at once (`screenshot`). Win+Shift+S and Print Screen open it when Rewarp is the default app for `ms-screenclip` (`screenshot::app` in the library). The Start menu entry (`--snipping-tool`) opens the same bar with New first (`tool`). Both have a second style with menus, Minimal (`SnipBar`). Without a running recorder the program is only this tool (`snip::alone`) and ends with it; recording a part of the screen turns it into the recorder. |
 | `screen_words` | Only with `auto-clips`. Reads the middle of the picture now and then for words like "ELIMINATED" (`auto_clip::words`, `read_text::built_in`). |
 | `requests` + `requests/` | Answers each `Request` from the UI: `clips`, `edits`, `settings`. |
 | `upkeep` | Every few seconds, whether a window is open or not: missing files, details in clip files, the backup shortly after every change, the Trash. Uses its own database connection; slow library work belongs here, never under the core lock. |
@@ -49,46 +49,46 @@ Shared by all three binaries.
 | `screenshot` + `screenshot/` | Still pictures as PNG. `copy` gets a recorded picture from the graphics card: the capture thread only starts it, whoever asked reads it. `original` keeps what an edited one looked like (hidden, in `.originals` beside it), `small` its small version, `trash` the deleted ones (in `Trash\Screenshots` of the clips folder; deleted clips stay where they are and are only marked in the database); `app` offers Rewarp to Windows for Win+Shift+S. |
 | `read_text` + `read_text/` | Reads text in a picture: `built_in` with what Windows has, `models` the optional download for more languages. `by_app`: the recorder has the app do it (`rewarp.exe --read-text`), so the recognition is not part of the recorder. |
 | `canvas` | A picture in memory that GDI can draw into. |
-| `ring_buffer` | The replay buffer. Footage survives a new window, size or encoder: each encoder start is marked as a stream (`begin_stream`), and `ring_buffer::parts` joins streams with the same format and headers into one clip, or makes one clip each. Never `clear` it because settings changed. What does not fit into the memory limit waits in files (`ring_buffer::overflow`); its thread is `run_overflow` in `capture_loop`. |
+| `replay_buffer` | The replay buffer. Footage survives a new window, size or encoder: each encoder start is marked as a stream (`begin_stream`), and `replay_buffer::parts` joins streams with the same format and headers into one clip, or makes one clip each. Never `clear` it because settings changed. What does not fit into the memory limit waits in files (`replay_buffer::overflow`); its thread is `run_overflow` in `capture_loop`. |
 | `limits` | How much of the PC may be used: cores for the window (`cores`, and CPU sets for the whole process) and memory for the editors' pictures (`editing_bytes`). Ask here instead of `available_parallelism` or a constant of your own. |
-| `recorder` | Manual recordings: packets go to a spool file that stays until the clips are saved, so a crash or full disk loses nothing. For MP4 the spool (`.rec`) is a finished MP4 once the recording stops (`remuxer::live`) and is only moved; the sound as it came lies beside it (`.sound`) in case it has to be saved from its packets. Packets read from it (`PacketData::File`) load their bytes when written, never all at once. |
+| `recorder` | Manual recordings: packets go to a spool file that stays until the clips are saved, so a crash or full disk loses nothing. For MP4 the spool (`.rec`) is a finished MP4 once the recording stops (`clip_file::live`) and is only moved; the sound as it came lies beside it (`.sound`) in case it has to be saved from its packets. Packets read from it (`PacketData::File`) load their bytes when written, never all at once. |
 | `audio::sessions` | Which programs play on which device, which process to record for each, and the check that the game track really hears them (reopens, or falls back to the whole system). Windows records a program together with those it has started itself, one level down: a game started from a web page would be on the browser's recording too. It lists programs that record, such as OBS, as if they played all they hear. |
 | `audio` | Audio capture: the game, chosen programs, everything else and the microphone. With "Separate tracks" each has its own, otherwise the game and everything else share one. |
 | `audio::routing`, `mixed` | Which programs belong on which track; a track that records the game, a device, all but one program, or several programs. Nothing but the game may be on the game's track while there are separate ones. |
 | `audio::devices`, `device_watch` | The sound devices; Windows tells `device_watch` at once when one comes, goes or becomes the default one. |
-| `remuxer`, `transcoder` | Writing clips to disk, lossless trims, compressing to a size limit. `transcoder::film` gives the pictures of a clip one after another, at the size and rate they are needed in and made smoother if that is wanted; compressing and the editor's finished file both use it. |
-| `enhance` | Programs for the graphics card: sharpening, and HDR to ordinary colours (`set_light` says how bright white is). |
+| `clip_file`, `recode` | Writing clips to disk, lossless trims, compressing to a size limit. `recode::film` gives the pictures of a clip one after another, at the size and rate they are needed in and made smoother if that is wanted; compressing and the editor's finished file both use it. |
+| `card_effects` | Programs for the graphics card: sharpening, and HDR to ordinary colours (`set_light` says how bright white is). |
 | `motion_blur` + `motion_blur/` | "Smoothness" in the app: motion blur as a camera makes it, for clips that have none, so that they look like more frames a second. `config::Smoothness` has the looks; the stronger, the longer the shutter is open (up to two pictures each way), and it opens and closes softly. `ways` finds out where everything goes from one picture to the next, also where too little can be seen to tell: there it goes the way of the camera (`Step::Camera`). `shaders/expose.hlsl` collects the light along the way; `shaders/even.hlsl` finds the places where nothing else has to be looked at, which is what makes it fast. A picture depends on nothing but those right before and after it, so the preview, a paused picture and the finished file look the same. Nothing is mixed across a cut, and what stands still stays sharp. The editor says how long the shutter is open and from where to where the file plays without a cut (`Project::shutter`, an `Exposure`): what was cut away gives no light. How thorough it is (`Care`) depends on what it is for: a file, or something that plays. The programs are compiled once, the first time they are needed (`card::ready` does it ahead). `scenes` has made-up movement whose right picture is known: look at its numbers and pictures (`REWARP_DUMP_DIR`) when changing a shader. |
 | `gpu` | Makes graphics devices; capture, playback and encoding have one each. |
-| `video_out` | Encodes D3D11 textures or BGRA pictures plus sound into an MP4: NVENC, then Media Foundation, then the CPU. Used by `transcoder`. |
-| `remuxer::mp4_mux`, `mkv` | Writing captured packets to a new MP4 or MKV; `remuxer/mod.rs` picks between them. |
-| `remuxer::mp4_boxes`, `mp4_parse` | Building MP4 boxes; reading an existing MP4's tracks, metadata and keyframes. |
-| `remuxer::edit` | Trims, cuts and mutes of an existing MP4 without encoding it again. When a piece begins between two key frames (`pieces`), only the pictures up to the next one are made again, by the recorder's encoder (`capture::remake`); `decoder_setup` checks that both fit together. Before changing how files are written, run the `fingerprint` test and compare its output afterwards. The pictures can come from another video (`NewPictures`): so a clip that the window has made smoother keeps its separate sounds. |
-| `remuxer::mkv_read` | Reads an MKV into the same track table as an MP4, so probes and lossless edits take both. |
-| `remuxer::pcm`, `aac`, `sound` | Lining up captured audio; AAC encoding; mixing and writing the tracks piece by piece. |
-| `remuxer::sound_group` | The mix and the separate tracks are one group of alternatives in the file, with only the mix switched on; without it iPhones play two of them at once. Mends clips from before 2.6, called by `upkeep`. |
+| `video_out` | Encodes D3D11 textures or BGRA pictures plus sound into an MP4: NVENC, then Media Foundation, then the CPU. Used by `recode`. |
+| `clip_file::mp4_mux`, `mkv` | Writing captured packets to a new MP4 or MKV; `clip_file/mod.rs` picks between them. |
+| `clip_file::mp4_boxes`, `mp4_parse` | Building MP4 boxes; reading an existing MP4's tracks, metadata and keyframes. |
+| `clip_file::edit` | Trims, cuts and mutes of an existing MP4 without encoding it again. When a piece begins between two key frames (`pieces`), only the pictures up to the next one are made again, by the recorder's encoder (`capture::remake`); `decoder_setup` checks that both fit together. Before changing how files are written, run the `fingerprint` test and compare its output afterwards. The pictures can come from another video (`NewPictures`): so a clip that the window has made smoother keeps its separate sounds. |
+| `clip_file::mkv_read` | Reads an MKV into the same track table as an MP4, so probes and lossless edits take both. |
+| `clip_file::pcm`, `aac`, `sound` | Lining up captured audio; AAC encoding; mixing and writing the tracks piece by piece. |
+| `clip_file::sound_group` | The mix and the separate tracks are one group of alternatives in the file, with only the mix switched on; without it iPhones play two of them at once. Mends clips from before 2.6, called by `upkeep`. |
 | `player` | Video playback for the clip viewer, editor and previews. Public API re-exported from `player/mod.rs`. |
-| `player::decoder`, `worker` | `VideoDecoder`, the UI's handle, and the playback thread behind it (clock, A/V sync, seeking; its sound in `worker/sound`, smoother pictures in `worker/smooth`). |
+| `player::decoder`, `worker` | `ClipPlayer`, the UI's handle, and the playback thread behind it (clock, A/V sync, seeking; its sound in `worker/sound`, smoother pictures in `worker/smooth`). |
 | `player::video_reader`, `blitter` | Reads a clip's pictures, on the GPU or (`open_cpu`, for thumbnails) on the CPU; scaling on the GPU and zero-copy frames. `video_reader/blurred` reads a little ahead for motion blur; while it plays, the card begins with the next picture before the last one is fetched. Where that takes too long the pictures get smaller (`effort`, shared by all clips), and only then sharp; a card without memory of its own begins with 1280x720. |
 | `player::card`, `processor` | The graphics device that all open clips share, and the part of it that scales pictures and converts colours. |
 | `player::audio_decode`, `audio_mix` | Decoding audio tracks to PCM, each piece at the time the file gives for it (`mf::sound_begins`); mixing them with ramped gains. |
 | `player::stills`, `filmstrip` | Thumbnails, posters and warm-up; the pictures of the trim strip. |
 | `player::pixels`, `frame_pool` | Pixel format conversion on the CPU; picture memory that goes round (`recycle` gives it back). |
 | `player::room` | How many videos are open at once: new ones wait while earlier ones are still closing, but never for ever. Whatever opens videos waits there and ends them with `call_off`. |
-| `editor` | The video editor's engine, without any UI: the edit as plain data with undo (`model`, its operations in `model/change`: a main track whose `parts` follow each other, `layers` anywhere on tracks above it), its sound (`mix`), titles (`titles`), colours (`look`), live preview (`preview`, pictures from `player::Reel`) and the finished file (`render`, pictures from `transcoder::film`, frames put together in `canvas`). A clip may change the size of its pictures on the way: `film` takes what follows as another clip. Preview and file share layout, sound, titles and motion blur; keep it that way. Motion blur must never slow down playing: where the PC can't keep up, the preview leaves it out until it is paused. |
+| `editor` | The video editor's engine, without any UI: the edit as plain data with undo (`model`, its operations in `model/change`: a main track whose `parts` follow each other, `layers` anywhere on tracks above it), its sound (`mix`), titles (`titles`), colours (`look`), live preview (`preview`, pictures from `player::Reel`) and the finished file (`render`, pictures from `recode::film`, frames put together in `canvas`). A clip may change the size of its pictures on the way: `film` takes what follows as another clip. Preview and file share layout, sound, titles and motion blur; keep it that way. Motion blur must never slow down playing: where the PC can't keep up, the preview leaves it out until it is paused. |
 | `editor::memory` | Counts the pictures the editor keeps in memory (stage and scrubbing) against `limits::editing_bytes`. The timeline has small pictures of its own, loaded by a few threads (`ui/editor/strips/queue`). |
 | `library` + `library/` | SQLite clip database: metadata, favourites, folders (`collection` column). `sync` finds new and missing files, `names` makes file names, `rights` says what to do when Windows does not let a clip be changed, `import` copies from other recorders, `trash` also finds what can go for the storage limit (whether it goes is decided in the recorder's `requests/limit`), `disk` counts sizes. |
 | `config` + `config/` | User settings, saved as TOML and JSON (`file`); the choices in them (`options`); bitrates and memory (`budget`). |
-| `game_detector`, `local_game_icons` | Detecting the running game (`names` decides what is a game, `apps` lists open programs, `processes` running ones, `known` holds names for programs); its icon comes from the exe, Steam's cache, Epic's list, the installed-programs list, or from the game's window when an anti-cheat program guards the exe (`window_icon`; no network). |
+| `game_finder`, `local_game_icons` | Detecting the running game (`names` decides what is a game, `apps` lists open programs, `processes` running ones, `known` holds names for programs); its icon comes from the exe, Steam's cache, Epic's list, the installed-programs list, or from the game's window when an anti-cheat program guards the exe (`window_icon`; no network). |
 | `ipc` + `ipc/` | UI ⇄ daemon message types, the pipe (`pipe`), and starting the recorder (`start`). Both ends only talk to a program of their own folder; the window says so when the recorder belongs to another copy of Rewarp. |
-| `win_ffi` + `win_ffi/` | Win32 helpers, one file per topic: pickers, window state, monitors, keys, registry, timers. Look here before calling Windows directly. |
+| `win32` + `win32/` | Win32 helpers, one file per topic: pickers, window state, monitors, keys, registry, timers. Look here before calling Windows directly. |
 | `mf` | Media Foundation helpers for everybody: keeping it running, opening and seeking clips, finding encoders. |
 | `turn` | Videos that are stored lying on their side, as phones do it: pictures and sizes as they are meant to be seen. |
 | `pace` | Keeps a loop at a steady number of frames per second. |
 | `redraw` | Has the window drawn once for a new picture of a video. |
 | `screen` | Whether the screen slows down with our window (G-SYNC for windows), found out by a short trial. The window then draws steadily while it is in front. |
 | `health` | A line in the log now and then: memory, graphics memory, open videos, slow pictures. A graphics driver that does not answer holds nothing up. |
-| `win_ffi::startup` | The entry behind "Start with Windows". Setup and the window manage the Run entry. The window reads Windows’ approval and opens Startup Apps if it is disabled there. The recorder has no startup task. Setup also removes the task that versions up to 2.5.1 used. |
+| `win32::startup` | The entry behind "Start with Windows". Setup and the window manage the Run entry. The window reads Windows’ approval and opens Startup Apps if it is disabled there. The recorder has no startup task. Setup also removes the task that versions up to 2.5.1 used. |
 | `ui_kit` | Shared UI: theme tokens, fonts, icons, button, dialog, toggle, tick box, `colors` (samples and a field to choose a colour), and `media` (progress line, icon button, level slider). `theme::color` holds the chosen theme and accent: the window calls `follow` in every frame, the recorder when it starts and with new settings. |
 | `audio::mic_meter` | Live level for "Test microphone"; closes itself when nobody reads it. |
 | `player::scrub` | Frame-exact pictures for dragging and hovering (viewer, strip, library cards). The player only seeks when the pointer rests. |
@@ -104,7 +104,7 @@ Shared by all three binaries.
 | `store` | What is different in the version from the Microsoft Store. Packed by `tools/store.ps1`. |
 | `report` + `report/` | "Report a problem": the log with a few facts about the PC in front (`pc`), and without names, paths, devices and addresses (`private`). |
 | `crash` | Writes into the log what a program died of, with the file it happened in: mostly the graphics driver. |
-| `updater`, `discord_rpc`, `log`, `app_icon` | Update checks, Discord status, logging, icons. |
+| `updater`, `discord_status`, `log`, `app_icon` | Update checks, Discord status, logging, icons. |
 
 ## The window (`src/bin/rewarp/`)
 
@@ -117,7 +117,7 @@ Shared by all three binaries.
   setting only says how clips are shown and copied; a look chosen in the viewer is
   an edit like a trim, and for saving it the window makes the pictures and the
   recorder puts the clip together (`TrimEdit::pictures`).
-- `ui.rs`: `render_app` plus shared theme/text helpers. The screens live in
+- `ui.rs`: `draw_window` plus shared theme/text helpers. The screens live in
   `ui/`: `pages/` (rail, top bar, library, folders, home, settings,
   setup), `viewer.rs` + `viewer/` (clip viewer, player controls, export
   menu, action pills), `editor/` (the video editor: `timeline` with `lanes`
@@ -137,7 +137,7 @@ Shared by all three binaries.
 ### Frame flow
 
 1. `state` polls the daemon for a new snapshot (non-blocking).
-2. `ui::render_app` draws the rail, top bar and the active screen from the
+2. `ui::draw_window` draws the rail, top bar and the active screen from the
    snapshot plus local state.
 3. User actions either change local state or send an `Request`; the daemon
    replies with an updated snapshot.
@@ -153,11 +153,11 @@ Use these instead of writing the same again.
 | Menus, pop-outs, dropdowns, scrolling pages | `ui/pages/widgets.rs` |
 | A row or card in the settings | `ui/pages/settings/kit.rs` |
 | Rows of tiles | `ui/pages/tile.rs` |
-| A text in the window | `tr_ui` (English only for now) |
+| A text in the window | `tr` (English only for now) |
 | A graphics device or texture | `gpu::create_device`, `gpu::texture_desc` |
 | Media Foundation: starting it, media types, finding encoders | `mf` |
 | A bitmap for GDI | `canvas` |
-| Registry, monitors, clipboard, file pickers, opening files and folders, start-up entry | `win_ffi` |
+| Registry, monitors, clipboard, file pickers, opening files and folders, start-up entry | `win32` |
 | Web requests | `https`; one connection for many of them: `https::line` |
 | Processor cores and memory limits | `limits`, `threads` |
 | A folder for a test | `test_dir::TestDir` |

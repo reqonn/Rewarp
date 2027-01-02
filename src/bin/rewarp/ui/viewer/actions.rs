@@ -46,7 +46,7 @@ pub(super) fn request_close(state: &mut RewarpUiState, f: &ViewerFrame) -> bool 
         state.viewer.ask_discard = Some(Leaving::Clip);
         return false;
     }
-    state.close_clip_modal();
+    state.close_viewer();
     true
 }
 
@@ -81,13 +81,13 @@ pub(in crate::ui) fn open_clicked(ctx: &egui::Context, state: &mut RewarpUiState
         state.viewer.ask_discard = Some(Leaving::ForClip(id));
     } else if let Some(clip) = state.any_clip(id).cloned() {
         state.viewer.list = None;
-        state.open_clip_modal_with_ctx(ctx, &clip, now_secs);
+        state.open_clip(ctx, &clip, now_secs);
     }
 }
 
-fn open_keeping_fullscreen(ctx: &egui::Context, state: &mut RewarpUiState, clip: &ClipRecord, now_secs: f64) {
+fn open_keeping_fullscreen(ctx: &egui::Context, state: &mut RewarpUiState, clip: &SavedClip, now_secs: f64) {
     let fullscreen = state.viewer.fullscreen;
-    state.open_clip_modal_with_ctx(ctx, clip, now_secs);
+    state.open_clip(ctx, clip, now_secs);
     state.viewer.fullscreen = fullscreen;
     ctx.request_repaint();
 }
@@ -95,7 +95,7 @@ fn open_keeping_fullscreen(ctx: &egui::Context, state: &mut RewarpUiState, clip:
 /// Deletes at once (the message offers Undo) and goes on with a neighbour. A
 /// favorite only after a question.
 pub(super) fn delete_clip(state: &mut RewarpUiState, f: &ViewerFrame) {
-    let after: Vec<i64> = [f.next_clip_id, f.prev_clip_id].into_iter().flatten().collect();
+    let after: Vec<i64> = [f.clip_after, f.clip_before].into_iter().flatten().collect();
     if crate::ui::pages::deleting::viewed(state, f.clip.id, after.clone(), f.now_secs) {
         go_on_after(f.ctx, state, after, f.now_secs);
     }
@@ -108,7 +108,7 @@ pub(in crate::ui) fn go_on_after(ctx: &egui::Context, state: &mut RewarpUiState,
     state.viewer.swap = None;
     match after {
         Some(clip) => open_keeping_fullscreen(ctx, state, &clip, now_secs),
-        None => state.close_clip_modal(),
+        None => state.close_viewer(),
     }
 }
 

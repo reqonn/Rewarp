@@ -4,7 +4,7 @@ use std::sync::{Arc, OnceLock};
 
 use egui::{ColorImage, TextureHandle, TextureOptions, Ui};
 use rewarp::config::same_app;
-use rewarp::game_detector::{enumerate_running_window_apps, running_app, RunningWindowApp};
+use rewarp::game_finder::{apps_with_windows, running_app, WindowApp};
 use rewarp::ui_kit::icons;
 use rewarp::ui_kit::theme::color;
 
@@ -37,13 +37,13 @@ impl OpenApps {
         let (out, ctx) = (Arc::clone(&me.found), ctx.clone());
         let side = (ICON * ctx.pixels_per_point() * 2.0).round() as i32;
         std::thread::spawn(move || {
-            let mut apps = enumerate_running_window_apps();
+            let mut apps = apps_with_windows();
             for exe in &playing {
                 if !apps.iter().any(|app| same_app(&app.exe_name, exe)) {
                     apps.extend(running_app(exe));
                 }
             }
-            let one = |app: RunningWindowApp| OpenApp {
+            let one = |app: WindowApp| OpenApp {
                 name: app.name(),
                 plays: playing.iter().any(|exe| same_app(exe, &app.exe_name)),
                 icon: app.file.as_deref().and_then(|f| rewarp::local_game_icons::program_icon(f, side)).map(|p| {

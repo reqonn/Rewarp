@@ -17,7 +17,7 @@ use std::time::SystemTime;
 use egui::{ColorImage, CursorIcon, Id, Pos2, Rect, Rounding, Sense, TextureHandle, TextureOptions, Ui, Vec2};
 use rewarp::ui_kit::theme::{color, radius, space};
 use rewarp::ui_kit::icons;
-use rewarp::win_ffi::reveal_in_explorer;
+use rewarp::win32::reveal_in_explorer;
 
 use work::{Done, Job, Work};
 
@@ -26,7 +26,7 @@ use super::widgets::{self, forget_menu, popup_menu};
 use crate::state::RewarpUiState;
 use crate::ui::small_pictures::SmallPictures;
 use crate::ui::viewer::still::{self, Still, Wish};
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 const MENU: &str = "screenshot_menu";
 /// The largest side the graphics card is given.
@@ -142,7 +142,7 @@ impl Shot {
     }
 
     fn date(&self) -> String {
-        rewarp::win_ffi::format_local_datetime(self.unix())
+        rewarp::win32::format_local_datetime(self.unix())
     }
 
     fn title(&self) -> String {
@@ -174,7 +174,7 @@ pub(crate) fn listed(clips_folder: &str) -> Vec<Listed> {
 pub(crate) fn title_of(path: &Path) -> String {
     let made = std::fs::metadata(path).and_then(|m| m.modified()).ok();
     let secs = made.and_then(|m| m.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
-    names::read(path, &names::Notes::default()).0.unwrap_or_else(|| rewarp::win_ffi::format_local_datetime(secs))
+    names::read(path, &names::Notes::default()).0.unwrap_or_else(|| rewarp::win32::format_local_datetime(secs))
 }
 
 impl Screenshots {
@@ -369,14 +369,14 @@ impl Screenshots {
 /// Name, game and age, below the picture.
 fn caption(ui: &mut Ui, state: &mut RewarpUiState, shot: &Shot, r: Rect, deleted: bool) {
     let left = r.left() + tile::PAD;
-    let ago = RewarpUiState::format_relative_unix(shot.unix());
-    let ago = tr_ui(&ago);
+    let ago = RewarpUiState::ago_text(shot.unix());
+    let ago = tr(&ago);
     let (line, at) = if shot.game.is_empty() {
         (ago.to_owned(), left)
     } else {
         let icon = Rect::from_center_size(Pos2::new(left + 8.0, r.bottom() - INFO_H + tile::LINE_Y), Vec2::splat(16.0));
-        crate::ui::paint_game_badge(ui, state, icon, &shot.game, color::TEXT_DIM);
-        (format!("{}  ·  {ago}", tr_ui(super::game_label(&shot.game))), icon.right() + 7.0)
+        crate::ui::paint_game(ui, state, icon, &shot.game, color::TEXT_DIM);
+        (format!("{}  ·  {ago}", tr(super::game_label(&shot.game))), icon.right() + 7.0)
     };
     tile::words(ui, r, &shot.title(), at, &line, deleted);
 }
@@ -401,7 +401,7 @@ fn tend(ctx: &egui::Context, state: &mut RewarpUiState, place: Place, now_secs: 
         page.ask(Job::List(folder));
     }
     if let Some(words) = page.take(ctx) {
-        state.banner = Some((tr_ui(words).to_owned(), now_secs));
+        state.banner = Some((tr(words).to_owned(), now_secs));
     }
 }
 
@@ -540,7 +540,7 @@ fn preview(ui: &Ui, place: Rect, picture: Option<&TextureHandle>, size: (u32, u3
     let scale = (room.width() / w).min(room.height() / h).min(1.0 / ui.ctx().pixels_per_point());
     let r = Rect::from_center_size(place.center(), Vec2::new(w, h) * scale);
     let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-    crate::art::paint_rounded_image(ui.painter(), texture.id(), r, Rounding::same(4.0), whole, tile::tint(deleted));
+    crate::drawing::paint_rounded(ui.painter(), texture.id(), r, Rounding::same(4.0), whole, tile::tint(deleted));
 }
 
 fn menu(ctx: &egui::Context, state: &mut RewarpUiState) {
@@ -617,10 +617,10 @@ fn large(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
     // The small one is shown until the large one is there.
     let picture = open.picture.clone().or_else(|| page.small.known(&shot.path));
     let details = [
-        tr_ui(super::game_label(&shot.game)).to_owned(),
+        tr(super::game_label(&shot.game)).to_owned(),
         shot.date(),
         format!("{} × {}", shot.size.0, shot.size.1),
-        crate::ui::viewer::format_file_size(shot.bytes),
+        crate::ui::viewer::file_size_text(shot.bytes),
     ];
     let about = still::About {
         name: shot.name.clone(),
@@ -715,7 +715,7 @@ mod tests {
         image::RgbaImage::new(16, 9).save(&file).unwrap();
         let (ctx, mut state) = (context(), RewarpUiState::for_tests());
         state.snapshot.config.library.folder = clips.to_string_lossy().into_owned();
-        state.browsing.page = crate::state::NavTab::Screenshots;
+        state.browsing.page = crate::state::MainPage::Screenshots;
         for _ in 0..500 {
             frame(&ctx, &mut state, vec![]);
             if state.pages.screenshots.list.is_some() {

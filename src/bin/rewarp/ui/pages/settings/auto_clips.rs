@@ -8,7 +8,7 @@ use super::commit;
 use super::kit::{self, card, divider, row};
 use super::recording::DD_W;
 use crate::state::RewarpUiState;
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 /// A switch: its name, what it does, and the setting behind it.
 type Switch = (&'static str, &'static str, fn(&mut AutoClipSettings) -> &mut bool);
@@ -62,7 +62,7 @@ fn switches(ui: &mut Ui, state: &mut RewarpUiState, now: f64, title: &str, all: 
 }
 
 fn switch(ui: &mut Ui, state: &mut RewarpUiState, now: f64, (name, about, of): Switch) {
-    row(ui, name, tr_ui(about), |ui| {
+    row(ui, name, tr(about), |ui| {
         let on = of(&mut state.snapshot.config.games.auto);
         if ui.add(Toggle::new(on)).changed() {
             commit(state, now);
@@ -77,7 +77,7 @@ fn what_to_save(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         AutoKeep::Matches => "Records from start to end and marks the moments. Takes a lot of space.",
         AutoKeep::Both => "A clip of every moment, and the whole match with marks. Takes a lot of space.",
     };
-    row(ui, "What to save", tr_ui(about), |ui| {
+    row(ui, "What to save", tr(about), |ui| {
         let options = AutoKeep::ALL.map(|keep| (keep, keep.label()));
         if let Some(keep) = kit::choice(ui, "auto_keep", current, &options, DD_W) {
             state.snapshot.config.games.auto.keep = keep;

@@ -14,7 +14,7 @@ type Chosen = (Take, Shape);
 static LAST: Mutex<Option<Chosen>> = Mutex::new(None);
 
 fn file() -> PathBuf {
-    AppConfig::app_data_dir().join("snip.json")
+    AppConfig::rewarp_folder().join("snip.json")
 }
 
 pub(super) fn chosen() -> Chosen {

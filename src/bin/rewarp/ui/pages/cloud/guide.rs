@@ -10,7 +10,7 @@ use super::providers::{Does, Field, Provider, Step};
 use super::Form;
 use crate::ui::pages::settings::settings_field;
 use crate::ui::pages::widgets;
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 /// What the guide lies on.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,7 +80,7 @@ fn tile(ui: &mut Ui, on: Ground, r: Rect, provider: Provider, chosen: bool) -> b
     }
     let room = r.width() - space::MD * 2.0;
     let line = |words: &str, y: f32, font: egui::FontId, ink| {
-        let words = widgets::fit(ui, tr_ui(words), font.clone(), room);
+        let words = widgets::fit(ui, tr(words), font.clone(), room);
         p.text(Pos2::new(r.left() + space::MD, r.center().y + y), Align2::LEFT_CENTER, words, font, ink);
     };
     line(provider.name(), -9.0, text::label(), if chosen { color::accent() } else { color::TEXT });
@@ -126,7 +126,7 @@ fn one_step(ui: &mut Ui, on: Ground, form: &mut Form, number: usize, step: &Step
     if let Some(button) = step.button.filter(|_| beside) {
         let line = Rect::from_min_size(start, Vec2::new(wide, WORDS_H));
         let mut place = ui.new_child(UiBuilder::new().id_salt((number, "button")).max_rect(line).layout(Layout::right_to_left(Align::Center)));
-        pressed = place.add(Button::secondary(tr_ui(button.0))).clicked();
+        pressed = place.add(Button::secondary(tr(button.0))).clicked();
         words_w -= place.min_rect().width() + space::XXL;
     }
     words(ui, on, words_w, number, step, done);
@@ -134,7 +134,7 @@ fn one_step(ui: &mut Ui, on: Ground, form: &mut Form, number: usize, step: &Step
         ui.add_space(space::SM);
         ui.horizontal(|ui| {
             ui.add_space(INDENT);
-            pressed = ui.add(Button::secondary(tr_ui(button.0))).clicked();
+            pressed = ui.add(Button::secondary(tr(button.0))).clicked();
         });
     }
     let mut enter = false;
@@ -151,7 +151,7 @@ fn one_step(ui: &mut Ui, on: Ground, form: &mut Form, number: usize, step: &Step
 
 /// Its number, or a tick once it is done, and what to do.
 fn words(ui: &mut Ui, on: Ground, width: f32, number: usize, step: &Step, done: bool) {
-    let what = ui.fonts(|fonts| fonts.layout_job(marked(tr_ui(step.text), width)));
+    let what = ui.fonts(|fonts| fonts.layout_job(marked(tr(step.text), width)));
     let (all, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), NUMBER + BETWEEN + what.size().y), Sense::hover());
     let p = ui.painter();
     let middle = all.min + Vec2::splat(NUMBER / 2.0);
@@ -163,7 +163,7 @@ fn words(ui: &mut Ui, on: Ground, width: f32, number: usize, step: &Step, done: 
         p.text(middle, Align2::CENTER_CENTER, number, text::label(), color::TEXT);
     }
     let left = all.left() + INDENT;
-    p.text(Pos2::new(left, middle.y), Align2::LEFT_CENTER, widgets::fit(ui, tr_ui(step.title), text::title(), width), text::title(), color::TEXT);
+    p.text(Pos2::new(left, middle.y), Align2::LEFT_CENTER, widgets::fit(ui, tr(step.title), text::title(), width), text::title(), color::TEXT);
     p.galley(Pos2::new(left, all.top() + NUMBER + BETWEEN), what, color::TEXT_MUTED);
 }
 
@@ -206,16 +206,16 @@ pub fn foot(ui: &mut Ui, on: Ground, form: &Form) -> Pressed {
     let mut pressed = Pressed::Nothing;
     ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 34.0), Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing = Vec2::new(space::SM, 0.0);
-        let go = Button::accent(tr_ui(form.guide.go(busy)));
+        let go = Button::accent(tr(form.guide.go(busy)));
         if ui.add(go.enabled(!busy && form.is_enough())).clicked() {
             pressed = Pressed::Go;
         }
-        if on == Ground::Window && ui.add(Button::secondary(tr_ui("Cancel"))).clicked() {
+        if on == Ground::Window && ui.add(Button::secondary(tr("Cancel"))).clicked() {
             pressed = Pressed::Cancel;
         }
         if let Some(why) = &form.problem {
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.add(Label::new(RichText::new(tr_ui(why.words())).font(text::body()).color(color::DANGER)).wrap());
+                ui.add(Label::new(RichText::new(tr(why.words())).font(text::body()).color(color::DANGER)).wrap());
             });
         }
     });

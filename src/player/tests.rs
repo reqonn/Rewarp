@@ -6,10 +6,10 @@ use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::VideoDecoder;
-use crate::capture::{detect_hardware, GpuCapturePipeline};
+use super::ClipPlayer;
+use crate::capture::{look_at_hardware, CardCapture};
 use crate::config::{AppConfig, FrameRate, RateControl, Resolution, SharpenLevel, VideoCodec};
-use crate::win_ffi::{boost_current_thread_priority, HighResTimer, TimerPeriodGuard};
+use crate::win32::{hurry_this_thread, FineTimer, FineClock};
 
 const MIN_CLIP_BYTES: u64 = 10 * 1024 * 1024;
 const WARM_UP_FRAMES: u32 = 12;
@@ -66,19 +66,19 @@ fn find_clip() -> Option<PathBuf> {
         .find(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("mp4")))
 }
 
-fn sleep_until(due: Instant, timer: Option<&HighResTimer>) {
+fn sleep_until(due: Instant, timer: Option<&FineTimer>) {
     let left = due.saturating_duration_since(Instant::now());
     match timer {
-        Some(timer) if !left.is_zero() => timer.wait_100ns((left.as_nanos() / 100) as i64),
+        Some(timer) if !left.is_zero() => timer.wait_for((left.as_nanos() / 100) as i64),
         _ => std::thread::sleep(left),
     }
 }
 
 /// Records until `stop`, and measures while `measure` is set.
 fn record(ready: Sender<()>, measure: &AtomicBool, stop: &AtomicBool) -> Pace {
-    let _period = TimerPeriodGuard::acquire_1ms();
-    boost_current_thread_priority();
-    let hw = detect_hardware("");
+    let _period = FineClock::one_ms();
+    hurry_this_thread();
+    let hw = look_at_hardware("");
     let cfg = AppConfig {
         video: crate::config::VideoSettings {
             codec: if hw.codecs.hevc { VideoCodec::Hevc } else { VideoCodec::H264 },
@@ -92,10 +92,10 @@ fn record(ready: Sender<()>, measure: &AtomicBool, stop: &AtomicBool) -> Pace {
         ..Default::default()
     };
     let mut pipeline =
-        GpuCapturePipeline::open(&cfg, &hw, Default::default()).expect("recording starts");
-    let timer = HighResTimer::new();
+        CardCapture::open(&cfg, &hw, Default::default()).expect("recording starts");
+    let timer = FineTimer::new();
     for _ in 0..WARM_UP_FRAMES {
-        pipeline.capture_and_encode_frame();
+        pipeline.next_packets();
         sleep_until(Instant::now() + FRAME_TIME, timer.as_ref());
     }
     let _ = ready.send(());
@@ -109,7 +109,7 @@ fn record(ready: Sender<()>, measure: &AtomicBool, stop: &AtomicBool) -> Pace {
         if due + FRAME_TIME * 3 < Instant::now() {
             due = Instant::now();
         }
-        let packets = pipeline.capture_and_encode_frame();
+        let packets = pipeline.next_packets();
         if measure.load(Ordering::Acquire) {
             let pace = pace.get_or_insert_with(Pace::new);
             if !packets.is_empty() {
@@ -122,18 +122,18 @@ fn record(ready: Sender<()>, measure: &AtomicBool, stop: &AtomicBool) -> Pace {
     pace
 }
 
-fn wait_until_ready(player: &VideoDecoder) {
+fn wait_until_ready(player: &ClipPlayer) {
     let limit = Instant::now() + Duration::from_secs(5);
-    while !player.preload_progress().0 && Instant::now() < limit {
+    while !player.sound_progress().0 && Instant::now() < limit {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
 
-fn play(player: &VideoDecoder) -> Pace {
+fn play(player: &ClipPlayer) -> Pace {
     let mut seen = 0;
     let mut pace = Pace::new();
     while pace.start.elapsed() < PLAY_TIME {
-        if let Some(picture) = player.take_latest_frame(&mut seen) {
+        if let Some(picture) = player.newest_picture(&mut seen) {
             pace.tick();
             super::recycle(Arc::new(picture));
         }
@@ -157,13 +157,13 @@ fn playing_does_not_disturb_recording() {
     };
     ready.recv_timeout(Duration::from_secs(20)).expect("recording runs");
 
-    let player = VideoDecoder::open_with_ctx(&clip, 0.0, None).expect("clip opens");
-    player.set_audio_gain(0.0);
-    player.set_target_dims(1280, 720);
+    let player = ClipPlayer::open_clip(&clip, 0.0, None).expect("clip opens");
+    player.set_volume(0.0);
+    player.fit_into(1280, 720);
     wait_until_ready(&player);
     measure.store(true, Ordering::Release);
     let played = play(&player);
-    let position = player.current_pos_secs();
+    let position = player.plays_at();
     drop(stopper);
     let recorded = recorder.join().expect("recording thread");
 

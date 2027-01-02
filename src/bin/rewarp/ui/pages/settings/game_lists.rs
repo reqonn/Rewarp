@@ -4,7 +4,7 @@
 use std::sync::{Arc, OnceLock};
 
 use egui::{Align, Id, Key, Layout, Rect, Ui, Vec2};
-use rewarp::game_detector::normalize_game_entry;
+use rewarp::game_finder::normalize_game_entry;
 use rewarp::local_game_icons::{installed_names, suggest, InstalledName};
 use rewarp::ui_kit::theme::{color, space};
 use rewarp::ui_kit::Button;
@@ -14,8 +14,8 @@ use super::kit::{self, card, row};
 use super::open_apps::{OpenApp, OpenApps, ICON};
 use crate::state::RewarpUiState;
 use crate::ui::pages::widgets::{forget_menu, menu_divider, menu_heading, menu_item, popup_menu, ItemKind};
-use crate::ui::game_badge::paint_game_badge;
-use crate::ui::tr_ui;
+use crate::ui::game_badge::paint_game;
+use crate::ui::tr;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum GameList {
@@ -90,11 +90,11 @@ impl TypedGame {
 pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "", |ui| list(ui, state, now, GameList::Added, "Added games", "For games Rewarp doesn't find by itself."));
     card(ui, "", |ui| list(ui, state, now, GameList::Ignored, "Ignored apps", "These are never recorded as a game."));
-    kit::caption(ui, tr_ui("Rewarp only looks at window names. It never touches the game itself."));
+    kit::caption(ui, tr("Rewarp only looks at window names. It never touches the game itself."));
 }
 
 fn list(ui: &mut Ui, state: &mut RewarpUiState, now: f64, which: GameList, title: &str, desc: &str) {
-    row(ui, title, tr_ui(desc), |ui| add_menu(ui, state, now, which));
+    row(ui, title, tr(desc), |ui| add_menu(ui, state, now, which));
     if state.settings.typing.as_ref().is_some_and(|typing| typing.list == which) {
         by_name(ui, state, now, which);
     }
@@ -120,7 +120,7 @@ fn list(ui: &mut Ui, state: &mut RewarpUiState, now: f64, which: GameList, title
 
 fn add_menu(ui: &mut Ui, state: &mut RewarpUiState, now: f64, which: GameList) {
     let id = Id::new(("page_settings_dd", "open_apps", which == GameList::Added));
-    let (resp, open) = kit::dropdown_button(ui, id, tr_ui("Add"), 96.0);
+    let (resp, open) = kit::dropdown_button(ui, id, tr("Add"), 96.0);
     if resp.clicked() && open {
         state.settings.open_apps = OpenApps::look(ui.ctx(), Vec::new());
     }
@@ -132,7 +132,7 @@ fn add_menu(ui: &mut Ui, state: &mut RewarpUiState, now: f64, which: GameList) {
         let mut done = open_apps(ui, state, now, which);
         menu_divider(ui);
         if menu_item(ui, "Choose a file…", ItemKind::Normal, None) {
-            if let Some(chosen) = rewarp::win_ffi::pick_exe_file_dialog() {
+            if let Some(chosen) = rewarp::win32::ask_for_program() {
                 add(state, which, &chosen, now);
             }
             done = true;
@@ -199,11 +199,11 @@ fn by_name(ui: &mut Ui, state: &mut RewarpUiState, now: f64, which: GameList) {
         if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
             take = Some(typing.marked().unwrap_or_else(|| typing.text.clone()));
         }
-        if ui.add(Button::secondary(tr_ui("Add"))).clicked() {
+        if ui.add(Button::secondary(tr("Add"))).clicked() {
             take = Some(typing.text.clone());
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            close = ui.add(Button::ghost(tr_ui("Cancel"))).clicked() || ui.input(|i| i.key_pressed(Key::Escape));
+            close = ui.add(Button::ghost(tr("Cancel"))).clicked() || ui.input(|i| i.key_pressed(Key::Escape));
         });
     });
     ui.add_space(space::LG);
@@ -228,7 +228,7 @@ fn suggestions(ui: &Ui, state: &mut RewarpUiState, typing: &mut TypedGame, field
     let below = field.left_bottom() + Vec2::new(0.0, space::XS);
     let left = popup_menu(ui.ctx(), Id::new(SUGGESTIONS), below, MENU_W, |ui| {
         for (i, found) in typing.shown.iter().enumerate() {
-            let badge = |ui: &mut Ui, r: Rect| paint_game_badge(ui, state, r, &found.name, color::TEXT_DIM);
+            let badge = |ui: &mut Ui, r: Rect| paint_game(ui, state, r, &found.name, color::TEXT_DIM);
             if kit::app_option(ui, ICON, &found.name, "", false, typing.mark == Some(i), badge) {
                 picked = Some(found.name.clone());
             }

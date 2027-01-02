@@ -1,6 +1,6 @@
 use super::button_row;
 use crate::state::RewarpUiState;
-use crate::ui::tr_ui;
+use crate::ui::tr;
 use eframe::egui::{self, Frame, Id, Key, Margin, RichText, Rounding, TextEdit, Ui};
 use rewarp::ipc::{ClipChange, Request};
 use rewarp::ui_kit::theme::{color, radius, space, text};
@@ -30,7 +30,7 @@ pub fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
             let title = title.trim();
             if !title.is_empty() {
                 let title = title.to_owned();
-                state.dispatch_ipc(Request::Clip { id, change: ClipChange::Title(title) }, now);
+                state.ask_recorder(Request::Clip { id, change: ClipChange::Title(title) }, now);
             }
         }
         Choice::KeepOpen if !dismissed => state.rename.clip = Some((id, title)),
@@ -40,14 +40,14 @@ pub fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
 
 fn content(ui: &mut Ui, title: &mut String, just_opened: bool) -> Choice {
     ui.spacing_mut().item_spacing.y = 0.0;
-    ui.label(RichText::new(tr_ui("Rename clip")).font(text::heading()).color(color::TEXT));
+    ui.label(RichText::new(tr("Rename clip")).font(text::heading()).color(color::TEXT));
     ui.add_space(space::LG);
     let field = Frame::none()
         .fill(color::inset())
         .rounding(Rounding::same(radius::MD))
         .inner_margin(Margin::symmetric(space::MD, 9.0))
         .show(ui, |ui| {
-            let hint = RichText::new(tr_ui("Untitled")).color(color::TEXT_DIM);
+            let hint = RichText::new(tr("Untitled")).color(color::TEXT_DIM);
             ui.add(
                 TextEdit::singleline(title)
                     .id(Id::new("rename_clip_field"))
@@ -67,8 +67,8 @@ fn content(ui: &mut Ui, title: &mut String, just_opened: bool) -> Choice {
     ui.add_space(space::LG);
     let (save, cancel) = button_row(ui, |ui| {
         ui.spacing_mut().item_spacing.x = space::SM;
-        let save = ui.add(Button::primary(tr_ui("Save"))).clicked();
-        (save, ui.add(Button::secondary(tr_ui("Cancel"))).clicked())
+        let save = ui.add(Button::primary(tr("Save"))).clicked();
+        (save, ui.add(Button::secondary(tr("Cancel"))).clicked())
     });
     if save || entered {
         Choice::Save

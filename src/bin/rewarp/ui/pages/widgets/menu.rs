@@ -257,7 +257,7 @@ fn menu_row(ui: &mut Ui, label: &str, kind: ItemKind, trailing: Option<&str>, ch
     }
     /// Wider than this no menu gets; a longer name is cut.
     const MOST: f32 = 360.0;
-    let label = fit(ui, tr_ui(label), text::menu(), rect.width().max(MOST) - end - edge * 2.0);
+    let label = fit(ui, tr(label), text::menu(), rect.width().max(MOST) - end - edge * 2.0);
     let words = ui.painter().text(Pos2::new(rect.left() + edge, rect.center().y), Align2::LEFT_CENTER, label, text::menu(), fg);
     let needs = (words.width() + end + edge * 2.0).ceil();
     ui.data_mut(|d| {
@@ -283,7 +283,7 @@ pub(crate) fn menu_divider(ui: &mut Ui) {
 const NOTE: Vec2 = Vec2::new(space::MD - 2.0, space::SM);
 
 fn note_words(ui: &Ui, words: &str, width: f32) -> std::sync::Arc<egui::Galley> {
-    ui.painter().layout(tr_ui(words).to_owned(), text::caption(), color::TEXT_DIM, width - NOTE.x * 2.0)
+    ui.painter().layout(tr(words).to_owned(), text::caption(), color::TEXT_DIM, width - NOTE.x * 2.0)
 }
 
 /// How high [`menu_note`] is in a menu that is `width` wide.
@@ -305,7 +305,7 @@ pub(crate) fn menu_heading(ui: &mut Ui, label: &str) {
     ui.painter().text(
         Pos2::new(rect.left() + space::MD - 2.0, rect.center().y + 1.0),
         Align2::LEFT_CENTER,
-        tr_ui(label),
+        tr(label),
         text::caption(),
         color::TEXT_DIM,
     );

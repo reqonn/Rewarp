@@ -133,13 +133,13 @@ mod tests {
 
     #[test]
     fn a_recording_that_runs_was_not_cut_off() {
-        use rewarp::recorder::{keep_spool, read_spool_meta, spool_dir, RecordingSpooler};
+        use rewarp::recorder::{keep_spool, read_spool_meta, spool_dir, RunningRecording};
         let dir = TestDir::new();
         let [old, new] = ["old", "new"].map(|name| dir.path().join(name));
         fs::create_dir_all(&new).unwrap();
         let spool = spool_dir(&old).join(".recording_1_1.rec");
         fs::write(spool.with_extension("json"), DETAILS).unwrap();
-        let running = RecordingSpooler::start(spool.clone(), &read_spool_meta(&spool).unwrap()).unwrap();
+        let running = RunningRecording::start(spool.clone(), &read_spool_meta(&spool).unwrap()).unwrap();
         left_folder(dir.path(), &old);
         assert!(unfinished(dir.path(), &new).is_empty());
         running.finish();

@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use rewarp::config::Smoothness;
 use rewarp::ipc::TrimEdit;
-use rewarp::library::{ClipRecord, Mark};
-use rewarp::player::{AudioTrackInfo, Smoothing};
+use rewarp::library::{SavedClip, Mark};
+use rewarp::player::{TrackName, Smoothing};
 
 use super::{RewarpUiState, Trim};
 
@@ -14,15 +14,15 @@ use super::{RewarpUiState, Trim};
 pub(super) struct AudioTracks {
     clip_id: i64,
     generation: u64,
-    list: Arc<Vec<AudioTrackInfo>>,
+    list: Arc<Vec<TrackName>>,
 }
 
 impl RewarpUiState {
     /// Opens a clip, or goes to another one while the viewer is open.
-    pub fn open_clip_modal_with_ctx(
+    pub fn open_clip(
         &mut self,
         ctx: &egui::Context,
-        clip: &ClipRecord,
+        clip: &SavedClip,
         now_secs: f64,
     ) {
         self.reset_viewer_for(clip, now_secs);
@@ -33,18 +33,18 @@ impl RewarpUiState {
     /// How much smoother a clip is shown and copied: as in the settings, unless
     /// another look was chosen for it in the viewer. One that was made smooth already
     /// stays as it is.
-    pub fn smoothness_of(&self, clip: &ClipRecord) -> Smoothness {
+    pub fn smoothness_of(&self, clip: &SavedClip) -> Smoothness {
         let chosen = self.viewer.smoothness.filter(|_| self.viewer.clip == Some(clip.id));
         if clip.smooth { Smoothness::Off } else { chosen.unwrap_or(self.snapshot.config.app.smoothness) }
     }
 
     /// Whether the open clip was made smoother by hand, which can be saved.
-    pub fn was_made_smoother(&self, clip: &ClipRecord) -> bool {
+    pub fn was_made_smoother(&self, clip: &SavedClip) -> bool {
         let chosen = self.viewer.smoothness.is_some() && self.smoothness_of(clip) != Smoothness::Off;
         chosen && self.player.smoothing() != Smoothing::Missing
     }
 
-    pub(super) fn reset_viewer_for(&mut self, clip: &ClipRecord, now_secs: f64) {
+    pub(super) fn reset_viewer_for(&mut self, clip: &SavedClip, now_secs: f64) {
         // Between two clips the backdrop stays, or it would flash.
         if self.viewer.clip.is_none() {
             self.forget_backdrop();
@@ -59,7 +59,7 @@ impl RewarpUiState {
         self.viewer.trim = Trim { to: clip.secs.max(0.5), ..Default::default() };
         self.viewer.muted_tracks.clear();
         self.viewer.smoothness = None;
-        self.audio_tracks = None;
+        self.sound_tracks = None;
         self.viewer.scrub.clear();
 
         self.viewer.title.text.clone_from(&clip.title);
@@ -69,13 +69,13 @@ impl RewarpUiState {
         self.viewer.ask_discard = None;
     }
 
-    pub fn close_clip_modal(&mut self) {
+    pub fn close_viewer(&mut self) {
         self.player.close();
         self.viewer.scrub.clear();
         self.viewer.film.clear();
         self.viewer.clip = None;
         self.viewer.list = None;
-        self.audio_tracks = None;
+        self.sound_tracks = None;
         self.pages.clip_menu = None;
         self.viewer.compress_open = false;
         self.viewer.fullscreen = false;
@@ -90,17 +90,17 @@ impl RewarpUiState {
 
     /// Goes back to a trim, and to the sounds and the look that were chosen with it.
     pub(super) fn show_edit(&mut self, edit: TrimEdit) {
-        (self.viewer.trim.from, self.viewer.trim.to) = (edit.start_secs, edit.end_secs);
-        self.viewer.muted_tracks = edit.muted_audio_tracks;
+        (self.viewer.trim.from, self.viewer.trim.to) = (edit.starts_at, edit.ends_at);
+        self.viewer.muted_tracks = edit.silent_tracks;
         self.viewer.smoothness = edit.smoothness;
         if let Some(decoder) = &self.player.decoder {
             decoder.set_muted_tracks(self.viewer.muted_tracks.clone());
-            decoder.set_track_volumes(self.active_stem_gains_vec(usize::MAX));
+            decoder.set_volumes(self.muted_as_volumes(usize::MAX));
         }
     }
 
     /// The muted tracks this clip really has.
-    pub fn effective_muted_tracks(&self, track_count: usize) -> Vec<usize> {
+    pub fn tracks_muted_now(&self, track_count: usize) -> Vec<usize> {
         self.viewer.muted_tracks
             .iter()
             .copied()
@@ -109,23 +109,23 @@ impl RewarpUiState {
     }
 
     /// The same tracks as volumes: a muted one plays at 0.
-    pub fn active_stem_gains_vec(&self, track_count: usize) -> Vec<(usize, f32)> {
-        let muted = self.effective_muted_tracks(track_count);
+    pub fn muted_as_volumes(&self, track_count: usize) -> Vec<(usize, f32)> {
+        let muted = self.tracks_muted_now(track_count);
         muted.into_iter().map(|track| (track, 0.0)).collect()
     }
 
-    pub fn audio_tracks_cached(&mut self, clip_id: i64) -> Arc<Vec<AudioTrackInfo>> {
+    pub fn sound_tracks_of(&mut self, clip_id: i64) -> Arc<Vec<TrackName>> {
         let Some(decoder) = &self.player.decoder else {
             return Arc::default();
         };
-        let generation = decoder.audio_tracks_gen();
-        match &self.audio_tracks {
+        let generation = decoder.sound_tracks_rev();
+        match &self.sound_tracks {
             Some(held) if held.clip_id == clip_id && held.generation == generation => {
                 held.list.clone()
             }
             _ => {
-                let list = Arc::new(decoder.audio_tracks());
-                self.audio_tracks = Some(AudioTracks {
+                let list = Arc::new(decoder.sound_tracks());
+                self.sound_tracks = Some(AudioTracks {
                     clip_id,
                     generation,
                     list: list.clone(),
@@ -137,7 +137,7 @@ impl RewarpUiState {
 
     /// The clip that is open has no sound. False as long as that is not known.
     pub fn open_clip_is_silent(&self) -> bool {
-        self.player.decoder.as_ref().is_some_and(|d| d.audio_tracks_gen() > 0 && d.audio_tracks().is_empty())
+        self.player.decoder.as_ref().is_some_and(|d| d.sound_tracks_rev() > 0 && d.sound_tracks().is_empty())
     }
 
     /// The marked places of the clip that is open.

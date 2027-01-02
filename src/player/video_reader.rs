@@ -11,7 +11,7 @@ use windows::core::GUID;
 use windows::Win32::Media::MediaFoundation::*;
 
 use super::blitter::Blitter;
-use super::frame_pool::FrameBufferPool;
+use super::frame_pool::SpareFrames;
 use super::pixels::{bgra_image, Crop, Nv12};
 use super::processor::Blit;
 use super::room::Place;
@@ -82,7 +82,7 @@ fn tell_slow(why: &str) {
 /// The format of a clip, if Windows cannot decode it. For some it needs an
 /// extension from the Microsoft Store.
 pub(super) fn missing_decoder(path: &Path) -> Option<&'static str> {
-    let codec = crate::remuxer::probe_mp4_metadata(path).ok()?.codec.to_ascii_uppercase();
+    let codec = crate::clip_file::read_video_facts(path).ok()?.codec.to_ascii_uppercase();
     let (name, format) = match codec.as_str() {
         "HEVC" => ("HEVC", MFVideoFormat_HEVC),
         "AV1" => ("AV1", MFVideoFormat_AV1),
@@ -147,14 +147,14 @@ impl VideoReader {
     }
 
     /// Frames are wanted to fit into this size.
-    pub(super) fn set_target_dims(&mut self, w: u32, h: u32) {
+    pub(super) fn fit_into(&mut self, w: u32, h: u32) {
         if w >= 64 && h >= 64 {
             self.target = Some((w, h));
         }
     }
 
     /// The size frames come in. The CPU can only halve them.
-    pub(super) fn effective_out_dims(&self) -> (u32, u32) {
+    pub(super) fn size_out(&self) -> (u32, u32) {
         let (w, h) = self.size();
         let Some((tw, th)) = self.target else { return (w, h) };
         let scale = (f64::from(tw) / f64::from(w)).min(f64::from(th) / f64::from(h)).min(1.0);
@@ -198,7 +198,7 @@ impl VideoReader {
 
     /// `exact`: this very frame, and not the one before it, which is quicker
     /// to get.
-    fn picture(&mut self, frame: &IMFSample, pool: &FrameBufferPool, exact: bool) -> Option<ColorImage> {
+    fn picture(&mut self, frame: &IMFSample, pool: &SpareFrames, exact: bool) -> Option<ColorImage> {
         let stored = self.as_stored(frame, pool, exact)?;
         Some(self.upright(stored, pool))
     }
@@ -206,13 +206,13 @@ impl VideoReader {
     /// For playing: the one before this frame where that began just before it.
     /// Otherwise it would show what was passed over, or what is from before the
     /// stretch that plays.
-    fn quick_picture(&mut self, pts: f32, frame: &IMFSample, pool: &FrameBufferPool) -> Option<ColorImage> {
+    fn quick_picture(&mut self, pts: f32, frame: &IMFSample, pool: &SpareFrames) -> Option<ColorImage> {
         let passed = is_long(self.before, f64::from(pts));
         self.before = pts;
         self.picture(frame, pool, passed || is_long(pts, self.end_of(frame)))
     }
 
-    fn upright(&self, stored: ColorImage, pool: &FrameBufferPool) -> ColorImage {
+    fn upright(&self, stored: ColorImage, pool: &SpareFrames) -> ColorImage {
         let turn = self.format.turn;
         if turn.is_none() {
             return stored;
@@ -220,18 +220,18 @@ impl VideoReader {
         let [w, h] = stored.size;
         let mut pixels = pool.take(w * h);
         turn.pixels(&stored.pixels, w, &mut pixels);
-        pool.recycle_image(stored);
+        pool.take_image_back(stored);
         ColorImage { size: turn.size((w, h)).into(), pixels }
     }
 
     /// How the graphics card has to convert the pictures.
     fn blit(&self) -> Blit {
         let Format { see, turn, fps, bt601, full_range, .. } = self.format;
-        let (out_w, out_h) = turn.size(self.effective_out_dims());
+        let (out_w, out_h) = turn.size(self.size_out());
         Blit { see, out_w, out_h, fps, bt601, full_range, quick: self.shutter.is_quick() }
     }
 
-    fn as_stored(&mut self, frame: &IMFSample, pool: &FrameBufferPool, exact: bool) -> Option<ColorImage> {
+    fn as_stored(&mut self, frame: &IMFSample, pool: &SpareFrames, exact: bool) -> Option<ColorImage> {
         let Format { see, stride, full_range, nv12, .. } = self.format;
         let blit = self.blit();
         if let Some(blitter) = &mut self.blitter {
@@ -267,9 +267,9 @@ impl VideoReader {
     /// The next frame at or after `min_pts`, or an earlier one when finding it
     /// takes longer than `at_most`. One that began before and still stays for a
     /// while counts as beginning there. `Ok(None)`: the end, or cancelled.
-    pub(super) fn read_next_frame_paced(
+    pub(super) fn next_picture_in_time(
         &mut self,
-        pool: &FrameBufferPool,
+        pool: &SpareFrames,
         min_pts: f32,
         at_most: Duration,
         cancel: &AtomicBool,
@@ -310,13 +310,13 @@ impl VideoReader {
     /// a while and is on the screen then; the ones before it are decoded but not
     /// converted, which is cheap. Unlike the paced reader it always returns that
     /// frame's own picture and time. `None` at the end or on errors.
-    pub(super) fn next_frame_at(&mut self, min_pts: f32, pool: &FrameBufferPool, stop: &AtomicBool) -> Option<(f32, ColorImage)> {
+    pub(super) fn next_frame_at(&mut self, min_pts: f32, pool: &SpareFrames, stop: &AtomicBool) -> Option<(f32, ColorImage)> {
         self.next_frame_for(min_pts, f32::INFINITY, pool, stop).map(|next| (next.pts, next.picture))
     }
 
     /// The same, but does not pass the frame that is on the screen at `wanted`:
     /// where pictures are missing it began long before.
-    pub(super) fn next_frame_for(&mut self, min_pts: f32, wanted: f32, pool: &FrameBufferPool, stop: &AtomicBool) -> Option<Next> {
+    pub(super) fn next_frame_for(&mut self, min_pts: f32, wanted: f32, pool: &SpareFrames, stop: &AtomicBool) -> Option<Next> {
         if self.shutter.opens() || self.shutter.holds(min_pts) {
             return self.next_blurred_for(min_pts, wanted, pool, stop);
         }
@@ -344,7 +344,7 @@ impl VideoReader {
     }
 
     /// The key frame before `secs`: the quickest way to a picture from there.
-    pub(super) fn key_frame(&mut self, secs: f32, pool: &FrameBufferPool) -> Option<(f32, ColorImage)> {
+    pub(super) fn key_frame(&mut self, secs: f32, pool: &SpareFrames) -> Option<(f32, ColorImage)> {
         self.seek(secs);
         self.next_frame_at(0.0, pool, &AtomicBool::new(false))
     }
@@ -373,11 +373,11 @@ impl VideoReader {
     /// Jumps to the frame that is on the screen at `secs`, which is also the one
     /// a trim from there begins with. For `at_most` that long, see `land`.
     /// `newest`: gives up when this is no longer the newest seek.
-    pub(super) fn seek_and_land(
+    pub(super) fn jump_to(
         &mut self,
         secs: f32,
         at_most: Duration,
-        pool: &FrameBufferPool,
+        pool: &SpareFrames,
         cancel: &AtomicBool,
         newest: Option<(&AtomicU64, u64)>,
     ) -> Option<Landed> {
@@ -389,7 +389,7 @@ impl VideoReader {
 
     /// Reads on to the frame that is on the screen at `secs`. When time is up it
     /// is the one it got to, and the next call goes on from there.
-    pub(super) fn land(&mut self, secs: f32, at_most: Duration, pool: &FrameBufferPool, stop: impl Fn() -> bool) -> Option<Landed> {
+    pub(super) fn land(&mut self, secs: f32, at_most: Duration, pool: &SpareFrames, stop: impl Fn() -> bool) -> Option<Landed> {
         let deadline = Instant::now() + at_most;
         if self.shutter.opens() {
             let landed = self.land_blurred(secs, deadline, pool, &stop);
@@ -542,11 +542,11 @@ mod tests {
             None => &[VideoReader::open_cpu, VideoReader::open],
         };
         for path in clips.split(';').map(Path::new) {
-            let times = crate::remuxer::probe_mp4_frame_times(path);
+            let times = crate::clip_file::probe_mp4_frame_times(path);
             for open in readers {
                 let mut reader = open(path).unwrap();
-                reader.set_target_dims(320, 180);
-                let pool = FrameBufferPool::new();
+                reader.fit_into(320, 180);
+                let pool = SpareFrames::new();
                 let mut took = Vec::new();
                 for i in 0..24 {
                     // Within a frame, on one, and just before one.
@@ -554,7 +554,7 @@ mod tests {
                     let next = times.get(n + 1).copied().unwrap_or(times[n] + 0.01);
                     let at = [times[n], times[n] * 0.4 + next * 0.6, next - 0.004][i % 3].max(times[n]);
                     let began = Instant::now();
-                    let found = reader.seek_and_land(at as f32, Duration::from_secs(9), &pool, &AtomicBool::new(false), None).unwrap().pts;
+                    let found = reader.jump_to(at as f32, Duration::from_secs(9), &pool, &AtomicBool::new(false), None).unwrap().pts;
                     took.push(began.elapsed().as_millis());
                     assert!((f64::from(found) - times[n]).abs() < 0.001, "{at} s shows {found} s, not {} s", times[n]);
                 }
@@ -572,12 +572,12 @@ mod tests {
         if super::super::turned_test::film(&clip).is_none() {
             return;
         }
-        let times = crate::remuxer::probe_mp4_frame_times(&clip);
-        let (pool, go_on) = (FrameBufferPool::new(), AtomicBool::new(false));
+        let times = crate::clip_file::probe_mp4_frame_times(&clip);
+        let (pool, go_on) = (SpareFrames::new(), AtomicBool::new(false));
         let mut reader = VideoReader::open_cpu(&clip).unwrap();
         let end = times[times.len() - 1] + 1.0;
         for (at, right) in [(times[12] + 0.01, 12), (times[5], 5), (end, times.len() - 1)] {
-            let mut landed = reader.seek_and_land(at as f32, Duration::ZERO, &pool, &go_on, None).unwrap();
+            let mut landed = reader.jump_to(at as f32, Duration::ZERO, &pool, &go_on, None).unwrap();
             let mut steps = 1;
             while !landed.there {
                 assert!(f64::from(landed.pts) < at && steps < 60, "{} after {steps} steps to {at}", landed.pts);
@@ -598,21 +598,21 @@ mod tests {
         if crate::test_card::film_with_gaps(&clip, &times).is_none() {
             return;
         }
-        let (pool, go_on, long) = (FrameBufferPool::new(), AtomicBool::new(false), Duration::from_secs(9));
+        let (pool, go_on, long) = (SpareFrames::new(), AtomicBool::new(false), Duration::from_secs(9));
         let is = |(at, picture): &(f32, ColorImage), n: usize, begins: f64| {
             picture[(32, 32)].g().abs_diff(20 + n as u8 * 10) < 5 && (f64::from(*at) - begins).abs() < 0.001
         };
         for open in [VideoReader::open_cpu, VideoReader::open] {
             let mut reader = open(&clip).unwrap();
             let (mut at, mut played) = (0.0, Vec::new());
-            while let Ok(Some(next)) = reader.read_next_frame_paced(&pool, at, long, &go_on) {
+            while let Ok(Some(next)) = reader.next_picture_in_time(&pool, at, long, &go_on) {
                 at = next.0 + 0.015;
                 played.push(next);
             }
             assert!(played.len() == times.len() && [3, 6].iter().all(|n| is(&played[*n], *n, times[*n])));
             // Begun in the middle of it.
             reader.seek(0.5);
-            assert!(is(&reader.read_next_frame_paced(&pool, 0.5, long, &go_on).unwrap().unwrap(), 3, 0.5));
+            assert!(is(&reader.next_picture_in_time(&pool, 0.5, long, &go_on).unwrap().unwrap(), 3, 0.5));
             reader.seek(0.5);
             assert!(is(&reader.next_frame_at(0.5, &pool, &go_on).unwrap(), 3, times[3]));
             assert!(is(&reader.next_frame_at(0.51, &pool, &go_on).unwrap(), 4, times[4]));
@@ -628,11 +628,11 @@ mod tests {
         if crate::test_card::film_with_gaps(&clip, &times).is_none() {
             return;
         }
-        let (pool, go_on, long) = (FrameBufferPool::new(), AtomicBool::new(false), Duration::from_secs(9));
+        let (pool, go_on, long) = (SpareFrames::new(), AtomicBool::new(false), Duration::from_secs(9));
         for open in [VideoReader::open_cpu, VideoReader::open] {
             let mut reader = open(&clip).unwrap();
             let mut next = |from: f32, at_most: Duration, n: usize| {
-                let (at, picture) = reader.read_next_frame_paced(&pool, from, at_most, &go_on).unwrap().unwrap();
+                let (at, picture) = reader.next_picture_in_time(&pool, from, at_most, &go_on).unwrap().unwrap();
                 let grey = picture[(32, 32)].g();
                 assert!((f64::from(at) - times[n]).abs() < 0.001 && grey.abs_diff(20 + (n % 20) as u8 * 10) < 5, "{at} s: {grey}, not picture {n}");
             };

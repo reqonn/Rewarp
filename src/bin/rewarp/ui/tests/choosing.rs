@@ -2,12 +2,12 @@
 
 use super::rest::with_clips;
 use super::*;
-use crate::state::NavTab;
+use crate::state::MainPage;
 use pages::LibraryView;
 
 fn library() -> (egui::Context, RewarpUiState) {
     let (ctx, mut state) = (context(), with_clips());
-    state.navigate(NavTab::AllClips);
+    state.navigate(MainPage::AllClips);
     frame(&ctx, &mut state, vec![]);
     (ctx, state)
 }
@@ -48,7 +48,7 @@ fn home_has_nothing_to_select_but_what_it_shows() {
     let (ctx, mut state) = library();
     state.pages.view = LibraryView::Trash;
     frame(&ctx, &mut state, vec![]);
-    state.navigate(NavTab::Home);
+    state.navigate(MainPage::Home);
     frame(&ctx, &mut state, vec![]);
     state.marked.flip(5);
     click(&ctx, &mut state, "Select all");
@@ -70,7 +70,7 @@ fn what_leaves_the_page_is_not_chosen_any_more() {
     let (ctx, mut state) = library();
     state.snapshot.library.clips.iter_mut().for_each(|c| c.favorite = c.id <= 3);
     state.clips_rev += 1;
-    state.navigate(NavTab::Favorites);
+    state.navigate(MainPage::Favorites);
     frame(&ctx, &mut state, with_ctrl(Key::A));
     assert_eq!(state.marked.ids.len(), 3);
     // Now they are no favorites any more, and Delete is not about them.
@@ -167,9 +167,9 @@ fn a_click_beside_the_clips_lets_go_of_them() {
 fn another_page_has_none_of_them() {
     let (ctx, mut state) = library();
     state.marked.flip(3);
-    state.navigate(NavTab::Settings);
+    state.navigate(MainPage::Settings);
     assert_eq!(place_of(&ctx, &mut state, "clip selected"), None);
-    state.navigate(NavTab::AllClips);
+    state.navigate(MainPage::AllClips);
     frame(&ctx, &mut state, with_ctrl(Key::A));
     state.pages.view = LibraryView::Trash;
     assert_eq!(place_of(&ctx, &mut state, "clips selected"), None);

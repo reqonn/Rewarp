@@ -47,7 +47,7 @@ const OPEN_PAUSE: Duration = Duration::from_millis(30);
 
 /// Answers requests on the pipe `name` until `stop`, then waits for the open
 /// connections to finish.
-pub fn run_pipe_server(
+pub fn answer_pipe(
     name: &str,
     stop: &AtomicBool,
     answer: impl Fn(Request) -> Reply + Sync,
@@ -265,7 +265,7 @@ impl Pipe {
     /// answer arrives. FlushFileBuffers would wait without limit for a client
     /// that hangs, and only DisconnectNamedPipe throws unread data away.
     fn create(name: &str, access: &Access, first: bool) -> WinResult<Self> {
-        let name = crate::win_ffi::to_wide_null(name);
+        let name = crate::win32::to_wide_null(name);
         let security = SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: access.descriptor(),
@@ -296,7 +296,7 @@ impl Pipe {
 
     /// Opens the client end. A busy pipe is tried a few times.
     fn open(name: &str) -> Option<Self> {
-        let wide = crate::win_ffi::to_wide_null(name);
+        let wide = crate::win32::to_wide_null(name);
         let name = PCWSTR(wide.as_ptr());
         for attempt in 0..OPEN_TRIES {
             if attempt > 0 {
@@ -342,7 +342,7 @@ impl Pipe {
         let mut pid = 0u32;
         // SAFETY: valid handle and out-pointer.
         unsafe { GetNamedPipeClientProcessId(self.handle.0, &mut pid) }.ok()?;
-        crate::game_detector::program_path(pid)
+        crate::game_finder::program_path(pid)
     }
 
     /// The program at the other end, asked by the client.
@@ -350,7 +350,7 @@ impl Pipe {
         let mut pid = 0u32;
         // SAFETY: as above.
         unsafe { GetNamedPipeServerProcessId(self.handle.0, &mut pid) }.ok()?;
-        crate::game_detector::program_path(pid)
+        crate::game_finder::program_path(pid)
     }
 
     /// True once a client is there; false after `stop` or a failure.
@@ -609,7 +609,7 @@ mod tests {
         let answered = AtomicBool::new(false);
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                run_pipe_server(&name, &stop, |_| {
+                answer_pipe(&name, &stop, |_| {
                     answered.store(true, Ordering::Relaxed);
                     Reply::err("answered".to_owned())
                 })

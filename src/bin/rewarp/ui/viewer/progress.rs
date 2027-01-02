@@ -49,14 +49,14 @@ pub(super) fn line(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, bar:
     if let Some(p) = pointer {
         let snaps = !resp.dragged();
         let t = seek_target(p.x, line, start, len, if snaps { &marks } else { &[] });
-        state.player.pos_secs = t;
+        state.player.at_secs = t;
         scrub::drag(state, f, t);
         hud::touch(f);
     }
 
     let hot = resp.hovered() || held;
     let active = f.ctx.animate_bool_with_time(id.with("active"), hot, 0.10);
-    let frac = ((state.player.pos_secs - start) / len).clamp(0.0, 1.0);
+    let frac = ((state.player.at_secs - start) / len).clamp(0.0, 1.0);
     ui_kit::progress_line(ui.painter(), line.left(), line.right(), line.top(), frac, active);
     for &t in &marks {
         let x = egui::lerp(line.x_range(), (t - start) / len);

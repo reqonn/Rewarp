@@ -5,7 +5,7 @@ use rewarp::ui_kit::theme::{color, text};
 use rewarp::ui_kit::{self, icons};
 
 use super::PhotoEditor;
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 const TALL: f32 = 34.0;
 const WIDE: f32 = 148.0;
@@ -25,7 +25,7 @@ pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor, stage: Rect) {
     let mut button = |icon: &str, x: f32, by: f32, tip: &str| {
         let at = Rect::from_center_size(Pos2::new(x, r.center().y), Vec2::splat(28.0));
         let mut place = ui.new_child(egui::UiBuilder::new().id_salt(icon).max_rect(at));
-        if ui_kit::icon_button(&mut place, icon, 28.0, 13.0, color::TEXT_MUTED).on_hover_text(tr_ui(tip)).clicked() {
+        if ui_kit::icon_button(&mut place, icon, 28.0, 13.0, color::TEXT_MUTED).on_hover_text(tr(tip)).clicked() {
             e.view.zoom_by(by);
         }
     };
@@ -36,7 +36,7 @@ pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor, stage: Rect) {
     let ink = if resp.hovered() { color::TEXT_BRIGHT } else { color::TEXT };
     ui.painter().text(middle.center(), Align2::CENTER_CENTER, format!("{:.0}%", e.view.percent() * 100.0), text::body(), ink);
     let tip = if e.view.is_all() { "Actual size" } else { "Show all of it" };
-    if resp.on_hover_text(tr_ui(tip)).clicked() {
+    if resp.on_hover_text(tr(tip)).clicked() {
         if e.view.is_all() { e.view.show_pixels() } else { e.view = Default::default() }
     }
 }

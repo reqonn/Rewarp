@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::mf;
-use crate::ring_buffer::PacketTrack;
+use crate::replay_buffer::MediaTrack;
 use std::borrow::Cow;
 use std::ops::ControlFlow;
 use windows::core::Result;
@@ -25,11 +25,11 @@ const SHORTEST_100NS: i64 = 10_000;
 /// Safety: must run on the thread that feeds the encoder.
 pub(super) unsafe fn drain_encoder(
     encoder: &mut HardwareEncoder,
-    start_qpc: i64,
+    began_100ns: i64,
     duration: i64,
     times: &mut VecDeque<i64>,
     mut ready: Option<&mut usize>,
-) -> Vec<EncodedPacket> {
+) -> Vec<MediaPacket> {
     let mut packets = Vec::new();
     let mut output = Output::default();
     let mut format_changes = 0;
@@ -40,7 +40,7 @@ pub(super) unsafe fn drain_encoder(
                 count_down(&mut ready);
                 let captured = times.pop_front();
                 let got_one = sample.is_some();
-                let clock = Clock { start_qpc, duration, captured };
+                let clock = Clock { began_100ns, duration, captured };
                 packets.extend(sample.and_then(|s| to_packet(&s, encoder, &clock)));
                 // A synchronous encoder that "finishes" nothing could do so forever.
                 keep_going(got_one || ready.is_some())
@@ -167,7 +167,7 @@ impl Output {
 // ---- Making a packet ----
 
 struct Clock {
-    start_qpc: i64,
+    began_100ns: i64,
     duration: i64,
     /// When the picture was captured, if known.
     captured: Option<i64>,
@@ -180,7 +180,7 @@ unsafe fn to_packet(
     sample: &IMFSample,
     encoder: &mut HardwareEncoder,
     clock: &Clock,
-) -> Option<EncodedPacket> {
+) -> Option<MediaPacket> {
     let clean_point = sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0;
     let (data, is_key) = with_bytes(sample, |bytes| {
         let (data, is_key) = finish_data(encoder.codec, bytes, clean_point, &mut encoder.setup);
@@ -188,16 +188,16 @@ unsafe fn to_packet(
         (data.into_owned(), is_key)
     })?;
     let time = match sample.GetSampleTime() {
-        Ok(time) if time >= 0 => clock.start_qpc + time,
-        _ => clock.captured.unwrap_or_else(qpc_now_100ns),
+        Ok(time) if time >= 0 => clock.began_100ns + time,
+        _ => clock.captured.unwrap_or_else(now_100ns),
     };
     let duration = sample.GetSampleDuration().unwrap_or(clock.duration);
-    Some(EncodedPacket {
-        track: PacketTrack::Video,
-        pts_100ns: time,
-        dts_100ns: time,
-        duration_100ns: duration.max(SHORTEST_100NS),
-        is_idr_keyframe: is_key,
+    Some(MediaPacket {
+        track: MediaTrack::Video,
+        at_100ns: time,
+        decode_at_100ns: time,
+        lasts_100ns: duration.max(SHORTEST_100NS),
+        is_key,
         data: data.into(),
     })
 }
@@ -565,11 +565,11 @@ mod tests {
 
             assert_eq!(packets.len(), 60);
             assert!(times.is_empty());
-            assert!(packets[0].is_idr_keyframe);
+            assert!(packets[0].is_key);
             assert!(!encoder.setup.units.is_empty());
             for (i, packet) in packets.iter().enumerate() {
-                assert_eq!(packet.pts_100ns, 1000 + i as i64 * FRAME);
-                if packet.is_idr_keyframe {
+                assert_eq!(packet.at_100ns, 1000 + i as i64 * FRAME);
+                if packet.is_key {
                     assert!(!read_stream(VideoCodec::H264, &packet.data.read().unwrap()).setup.is_empty());
                 }
             }
@@ -594,7 +594,7 @@ mod tests {
                 (VideoCodec::Av1, MFVideoFormat_AV1),
             ] {
                 if let Some(found) = encoders(format, gpu::card_of(&device)).first() {
-                    println!("{} {codec:?}", GpuVendor::label(classify_vendor(vendor)));
+                    println!("{} {codec:?}", CardMaker::label(maker_of(vendor)));
                     // SAFETY: test only; everything is on `device`.
                     unsafe { encode_60(&device, &context, found, codec, format) };
                 }
@@ -667,9 +667,9 @@ mod tests {
             }
         }
         assert_eq!(packets.len(), 60);
-        assert!(packets[0].is_idr_keyframe);
+        assert!(packets[0].is_key);
         assert!(times.is_empty() && ready == 0);
-        assert!(packets.windows(2).all(|p| p[0].pts_100ns < p[1].pts_100ns));
+        assert!(packets.windows(2).all(|p| p[0].at_100ns < p[1].at_100ns));
         let first = packets[0].data.read().unwrap();
         let has_setup = match codec {
             VideoCodec::Av1 => av1_has_setup(&first),

@@ -13,9 +13,9 @@ pub(super) fn paint_player_status(p: &egui::Painter, state: &RewarpUiState, rect
     if state.player.decoder.as_ref().is_none_or(|d| d.open_failed()) {
         p.rect_filled(rect, rounding, color::SCRIM);
         let words = match state.player.decoder.as_ref().and_then(|d| d.missing_format()) {
-            Some("HEVC") => tr_ui("Install \"HEVC Video Extensions\" from the Microsoft Store to play this clip"),
-            Some(_) => tr_ui("Install \"AV1 Video Extension\" from the Microsoft Store to play this clip"),
-            None => tr_ui("This clip could not be opened"),
+            Some("HEVC") => tr("Install \"HEVC Video Extensions\" from the Microsoft Store to play this clip"),
+            Some(_) => tr("Install \"AV1 Video Extension\" from the Microsoft Store to play this clip"),
+            None => tr("This clip could not be opened"),
         };
         p.text(rect.center(), egui::Align2::CENTER_CENTER, words, text::title(), color::TEXT);
         return;
@@ -34,7 +34,7 @@ pub(super) fn paint_player_status(p: &egui::Painter, state: &RewarpUiState, rect
     let (from, sweep) = arc_at(now);
     paint_arc(p, center, from, sweep);
     let below = center + Vec2::new(0.0, 36.0);
-    p.text(below, egui::Align2::CENTER_CENTER, tr_ui("Loading"), FontId::proportional(13.0), color::TEXT_MUTED);
+    p.text(below, egui::Align2::CENTER_CENTER, tr("Loading"), FontId::proportional(13.0), color::TEXT_MUTED);
     p.ctx().request_repaint_after(Duration::from_millis(16));
 }
 

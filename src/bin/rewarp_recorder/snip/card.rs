@@ -13,7 +13,7 @@ use rewarp::screenshot::RawFrame;
 use rewarp::ui_kit::icons;
 use rewarp::ui_kit::theme::color;
 use rewarp::screenshot::trash;
-use rewarp::win_ffi::reveal_in_explorer;
+use rewarp::win32::reveal_in_explorer;
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER};
@@ -539,7 +539,7 @@ pub(super) fn edit(file: &std::path::Path) {
     let exe = std::env::current_exe().ok().map(|exe| exe.with_file_name("rewarp.exe"));
     let started = exe.map(|exe| std::process::Command::new(exe).arg(rewarp::photo::PHOTO_ARG).arg(file).spawn());
     if let Some(Ok(child)) = started {
-        rewarp::win_ffi::allow_foreground(child.id());
+        rewarp::win32::allow_foreground(child.id());
     } else {
         rewarp::log::warn("screenshot", "the photo editor did not open");
     }

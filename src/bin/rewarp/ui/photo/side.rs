@@ -7,7 +7,7 @@ use rewarp::ui_kit::{self, icons};
 
 use super::bars::{Places, TOOLS};
 use super::{colors, erase, faces, level_of, sample, width_of, PhotoEditor, Tool};
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 /// What the cut can be held to; 0 is free.
 pub(in crate::ui) const SHAPES: [(&str, f32); 9] = [
@@ -66,17 +66,17 @@ fn purpose(kind: Kind) -> Option<&'static str> {
 
 /// A short line that says what something is for.
 pub(super) fn hint(ui: &mut Ui, words: &str) {
-    ui.label(RichText::new(tr_ui(words)).font(text::body()).color(color::TEXT_MUTED));
+    ui.label(RichText::new(tr(words)).font(text::body()).color(color::TEXT_MUTED));
 }
 
 fn heading(ui: &mut Ui, words: &str) {
-    ui.label(RichText::new(tr_ui(words)).font(text::title()).color(color::TEXT));
+    ui.label(RichText::new(tr(words)).font(text::title()).color(color::TEXT));
     ui.add_space(space::LG);
 }
 
 pub(super) fn label(ui: &mut Ui, words: &str, value: &str) {
     let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::hover());
-    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, tr_ui(words), text::body(), color::TEXT_MUTED);
+    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, tr(words), text::body(), color::TEXT_MUTED);
     ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, value, text::body(), color::TEXT_DIM);
     ui.add_space(space::XS);
 }
@@ -145,10 +145,10 @@ fn mark(ui: &mut Ui, e: &mut PhotoEditor, kind: Kind) {
         ui.add_space(space::SM);
         let half = (ui.available_width() - space::SM) / 2.0;
         ui.horizontal(|ui| {
-            if wide(ui, "again", Some(icons::COPY), tr_ui("Duplicate"), half, false) {
+            if wide(ui, "again", Some(icons::COPY), tr("Duplicate"), half, false) {
                 e.duplicate();
             }
-            if wide(ui, "remove", Some(icons::TRASH), tr_ui("Remove"), half, false) {
+            if wide(ui, "remove", Some(icons::TRASH), tr("Remove"), half, false) {
                 e.remove_selected();
             }
         });
@@ -210,15 +210,15 @@ fn styles(ui: &mut Ui, e: &mut PhotoEditor, now: &Mark) {
 fn images(ui: &mut Ui, e: &mut PhotoEditor) {
     let half = (ui.available_width() - space::SM) / 2.0;
     ui.horizontal(|ui| {
-        if wide(ui, "choose_image", Some(icons::IMAGE), tr_ui("Choose"), half, false) {
+        if wide(ui, "choose_image", Some(icons::IMAGE), tr("Choose"), half, false) {
             e.choose_image(None);
         }
-        if wide(ui, "paste_image", Some(icons::PASTE), tr_ui("Paste"), half, false) {
+        if wide(ui, "paste_image", Some(icons::PASTE), tr("Paste"), half, false) {
             e.files.paste(None);
         }
     });
     ui.add_space(space::MD);
-    ui.label(RichText::new(tr_ui("Or drop a picture on the window.")).font(text::body()).color(color::TEXT_DIM));
+    ui.label(RichText::new(tr("Or drop a picture on the window.")).font(text::body()).color(color::TEXT_DIM));
     ui.add_space(space::LG);
 }
 
@@ -240,7 +240,7 @@ fn choice<T: Copy + PartialEq>(ui: &mut Ui, id: &str, all: &[(T, &str)], now: T,
     for row in all.chunks(columns) {
         ui.horizontal(|ui| {
             for (value, words) in row {
-                if wide(ui, &format!("{id}{words}"), None, tr_ui(words), each, *value == now) && *value != now {
+                if wide(ui, &format!("{id}{words}"), None, tr(words), each, *value == now) && *value != now {
                     chosen = Some(*value);
                 }
             }
@@ -289,7 +289,7 @@ fn words(ui: &mut Ui, e: &mut PhotoEditor) {
     ui.painter().rect_filled(r, Rounding::same(radius::MD), color::inset());
     ui.add_space(space::LG);
     let Some(mark) = e.selected().filter(|m| m.kind == Kind::Text) else {
-        let hint = tr_ui("Click on the picture");
+        let hint = tr("Click on the picture");
         ui.painter().text(r.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, hint, text::body(), color::TEXT_DIM);
         return;
     };
@@ -303,7 +303,7 @@ fn words(ui: &mut Ui, e: &mut PhotoEditor) {
             .margin(egui::Margin::ZERO)
             .font(text::body())
             .text_color(color::TEXT)
-            .hint_text(tr_ui("Type here"))
+            .hint_text(tr("Type here"))
             .desired_width(place.width()),
     );
     let elsewhere = ui.memory(|m| m.has_focus(Id::new(colors::CODE)));
@@ -356,21 +356,21 @@ fn picture(ui: &mut Ui, e: &mut PhotoEditor) {
     heading(ui, "Picture");
     let half = (ui.available_width() - space::SM) / 2.0;
     if !e.goal.is_drawing() { ui.horizontal(|ui| {
-        if wide(ui, "turn", Some(icons::TURN), tr_ui("Rotate"), half, false) {
+        if wide(ui, "turn", Some(icons::TURN), tr("Rotate"), half, false) {
             e.turn();
         }
-        if wide(ui, "flip", Some(icons::FLIP), tr_ui("Flip"), half, false) {
+        if wide(ui, "flip", Some(icons::FLIP), tr("Flip"), half, false) {
             e.flip();
         }
     });
     ui.add_space(space::SM); }
     let full = ui.available_width();
-    if wide(ui, "words", Some(icons::TEXT), tr_ui("Copy text from picture"), full, false) {
+    if wide(ui, "words", Some(icons::TEXT), tr("Copy text from picture"), full, false) {
         e.copy_words();
     }
     if e.has_original {
         ui.add_space(space::SM);
-        if wide(ui, "original", Some(icons::RESTORE), tr_ui("Restore original"), full, false) {
+        if wide(ui, "original", Some(icons::RESTORE), tr("Restore original"), full, false) {
             e.settle();
             e.files.read_original(&e.path);
         }
@@ -406,7 +406,7 @@ fn adjust(ui: &mut Ui, e: &mut PhotoEditor) {
         e.tune(|p| p.look = look);
     }
     let full = ui.available_width();
-    if !e.h.now().look.is_plain() && wide(ui, "plain", Some(icons::RESTORE), tr_ui("Reset"), full, false) {
+    if !e.h.now().look.is_plain() && wide(ui, "plain", Some(icons::RESTORE), tr("Reset"), full, false) {
         e.settle();
         e.h.change(|p| p.look = Default::default());
     }
@@ -423,7 +423,7 @@ fn cutting(ui: &mut Ui, e: &mut PhotoEditor) {
     for row in SHAPES.chunks(3) {
         ui.horizontal(|ui| {
             for (name, shape) in row {
-                if wide(ui, name, None, tr_ui(name), third, e.cut.shape == *shape) {
+                if wide(ui, name, None, tr(name), third, e.cut.shape == *shape) {
                     let size = e.h.now().size;
                     e.cut.hold(*shape, [size.0 as f32, size.1 as f32]);
                 }
@@ -437,11 +437,11 @@ fn cutting(ui: &mut Ui, e: &mut PhotoEditor) {
     ui.add_space(space::MD);
     let half = (ui.available_width() - space::SM) / 2.0;
     ui.horizontal(|ui| {
-        if wide(ui, "cancel", None, tr_ui("Cancel"), half, false) {
+        if wide(ui, "cancel", None, tr("Cancel"), half, false) {
             e.choose(Tool::Move);
         }
         let fills = [color::accent(), color::accent().gamma_multiply(0.88)];
-        if painted(ui, "crop", None, tr_ui("Crop"), half, fills, color::on_accent()) {
+        if painted(ui, "crop", None, tr("Crop"), half, fills, color::on_accent()) {
             e.apply_cut();
         }
     });

@@ -9,7 +9,7 @@ use super::surface::output_on;
 use super::*;
 use crate::config::EcoMode;
 use crate::mf;
-use crate::win_ffi::{from_wide_slice, is_on_battery_or_power_saver, logical_cpu_count};
+use crate::win32::{text_of_wide, is_on_battery_or_power_saver, logical_cpu_count};
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use windows::Win32::Foundation::LUID;
@@ -31,12 +31,12 @@ pub struct Gpu {
     pub name: String,
     /// The maker's number, the same in every PC.
     pub vendor: u32,
-    pub vram_mb: u32,
+    pub card_memory_mb: u32,
 }
 
 impl Default for Gpu {
     fn default() -> Self {
-        Self { name: "Unknown GPU".to_owned(), vendor: 0, vram_mb: 0 }
+        Self { name: "Unknown GPU".to_owned(), vendor: 0, card_memory_mb: 0 }
     }
 }
 
@@ -58,7 +58,7 @@ impl Default for Codecs {
 /// What this PC records with.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
-pub struct HardwareInfo {
+pub struct PcHardware {
     pub gpu: Gpu,
     pub codecs: Codecs,
     /// Formats left out only because Windows lacks Microsoft's extension for them.
@@ -71,7 +71,7 @@ pub struct HardwareInfo {
     pub choices: Vec<String>,
 }
 
-impl HardwareInfo {
+impl PcHardware {
     /// Whether this is the card that was chosen, and not one standing in for
     /// it while it is switched off.
     pub fn is_the_chosen(&self, name: &str) -> bool {
@@ -79,21 +79,21 @@ impl HardwareInfo {
     }
 
     /// Whether the card records by itself. If not, the processor does.
-    pub fn has_encoder(&self) -> bool {
+    pub fn card_encodes(&self) -> bool {
         self.codecs.h264 || self.codecs.hevc || self.codecs.av1
     }
 
     /// What a speed measurement belongs to: the card, or the processor next
     /// to it. One says nothing about the other.
     pub fn measured_as(&self) -> String {
-        named(&self.gpu.name, self.has_encoder())
+        named(&self.gpu.name, self.card_encodes())
     }
 
     pub fn can_choose(&self, name: &str) -> bool {
         name.is_empty() || self.choices.iter().any(|c| c == name)
     }
 
-    pub fn is_codec_supported(&self, codec: VideoCodec) -> bool {
+    pub fn encodes(&self, codec: VideoCodec) -> bool {
         match codec {
             // Without the card's help, Windows' own encoder does it.
             VideoCodec::H264 => true,
@@ -107,21 +107,21 @@ impl HardwareInfo {
         self.need_extension.contains(&codec)
     }
 
-    /// Whether only `detect_hardware` can tell if AV1 is of any use on this card.
+    /// Whether only `look_at_hardware` can tell if AV1 is of any use on this card.
     pub fn needs_a_closer_look(&self) -> bool {
         self.gpu.vendor == gpu::INTEL && self.codecs.av1
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum GpuVendor {
+pub(super) enum CardMaker {
     Nvidia,
     Amd,
     Intel,
     Unknown,
 }
 
-impl GpuVendor {
+impl CardMaker {
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Nvidia => "NVIDIA",
@@ -132,28 +132,28 @@ impl GpuVendor {
     }
 }
 
-pub(super) fn classify_vendor(vendor_id: u32) -> GpuVendor {
-    match vendor_id {
-        gpu::NVIDIA => GpuVendor::Nvidia,
-        gpu::AMD => GpuVendor::Amd,
-        gpu::INTEL => GpuVendor::Intel,
-        _ => GpuVendor::Unknown,
+pub(super) fn maker_of(maker_id: u32) -> CardMaker {
+    match maker_id {
+        gpu::NVIDIA => CardMaker::Nvidia,
+        gpu::AMD => CardMaker::Amd,
+        gpu::INTEL => CardMaker::Intel,
+        _ => CardMaker::Unknown,
     }
 }
 
 /// Looks at the card that will record when the one named `wanted` is chosen.
 /// Safe to call again later. Takes a moment, so never call it under a lock.
-pub fn detect_hardware(wanted: &str) -> HardwareInfo {
+pub fn look_at_hardware(wanted: &str) -> PcHardware {
     look_at_cards(wanted, true)
 }
 
 /// The same without trying any encoder, which can take a second. AV1 may turn out to be of
 /// no use then (`needs_a_closer_look`).
-pub fn detect_hardware_quickly(wanted: &str) -> HardwareInfo {
+pub fn look_at_hardware_quickly(wanted: &str) -> PcHardware {
     look_at_cards(wanted, false)
 }
 
-fn look_at_cards(wanted: &str, closely: bool) -> HardwareInfo {
+fn look_at_cards(wanted: &str, closely: bool) -> PcHardware {
     let _com = mf::Com::start();
     mf::keep_running();
 
@@ -177,17 +177,17 @@ fn look_at_cards(wanted: &str, closely: bool) -> HardwareInfo {
     };
     let hevc = can_use(VideoCodec::Hevc, MFVideoFormat_HEVC);
     let av1 = can_use(VideoCodec::Av1, MFVideoFormat_AV1);
-    let mut info = HardwareInfo {
+    let mut info = PcHardware {
         codecs: Codecs { h264: can_encode(MFVideoFormat_H264), hevc, av1 },
         need_extension,
         cards: cards.iter().map(Card::shown).collect(),
         choices: choices(&cards),
-        ..HardwareInfo::default()
+        ..PcHardware::default()
     };
     if let Some(card) = card {
         info.gpu = card.shown();
     }
-    if info.has_encoder() && !info.can_choose(&info.gpu.name) {
+    if info.card_encodes() && !info.can_choose(&info.gpu.name) {
         info.choices.push(info.gpu.name.clone());
     }
     info
@@ -195,13 +195,13 @@ fn look_at_cards(wanted: &str, closely: bool) -> HardwareInfo {
 
 /// The same after the cards have changed: forgets what was found before. A card
 /// that was just switched on may have had no encoder yet.
-pub fn detect_hardware_anew(wanted: &str) -> HardwareInfo {
+pub fn look_at_hardware_anew(wanted: &str) -> PcHardware {
     *CHOSEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    detect_hardware(wanted)
+    look_at_hardware(wanted)
 }
 
 /// Whether to go easy on this PC: lighter encoder settings, no sharpening.
-pub fn is_eco_active(cfg: &AppConfig, hw: &HardwareInfo) -> bool {
+pub fn saves_power(cfg: &AppConfig, hw: &PcHardware) -> bool {
     match cfg.video.eco {
         EcoMode::On => true,
         EcoMode::Off => false,
@@ -210,9 +210,9 @@ pub fn is_eco_active(cfg: &AppConfig, hw: &HardwareInfo) -> bool {
 }
 
 /// Unknown values (0) never count as weak.
-fn is_weak_pc(processors: usize, hw: &HardwareInfo) -> bool {
+fn is_weak_pc(processors: usize, hw: &PcHardware) -> bool {
     processors <= 4
-        || (1..=SMALL_VRAM_MB).contains(&hw.gpu.vram_mb)
+        || (1..=SMALL_VRAM_MB).contains(&hw.gpu.card_memory_mb)
         || (1..SLOW_ENCODER_PIXELS_PER_SEC).contains(&hw.pixels_per_sec)
 }
 
@@ -234,14 +234,14 @@ struct Card {
     vendor: u32,
     /// The maker's number for this kind of chip.
     chip: u32,
-    vram_mb: u32,
+    card_memory_mb: u32,
     /// Windows' number for this very card; a new one after a driver restart.
     luid: LUID,
 }
 
 impl Card {
     fn shown(&self) -> Gpu {
-        Gpu { name: self.name.clone(), vendor: self.vendor, vram_mb: self.vram_mb }
+        Gpu { name: self.name.clone(), vendor: self.vendor, card_memory_mb: self.card_memory_mb }
     }
 }
 
@@ -277,10 +277,10 @@ fn describe_card(adapter: IDXGIAdapter1) -> Option<Card> {
         return None;
     }
     Some(Card {
-        name: from_wide_slice(&desc.Description).trim().to_owned(),
+        name: text_of_wide(&desc.Description).trim().to_owned(),
         vendor: desc.VendorId,
         chip: desc.DeviceId,
-        vram_mb: u32::try_from(desc.DedicatedVideoMemory >> 20).unwrap_or(u32::MAX),
+        card_memory_mb: u32::try_from(desc.DedicatedVideoMemory >> 20).unwrap_or(u32::MAX),
         luid: desc.AdapterLuid,
         adapter,
     })
@@ -314,15 +314,15 @@ thread_local! {
 }
 
 /// The device everything runs on, made on the card called `name`: the one found
-/// by `detect_hardware`, which has decided. If that is gone, on another one that
+/// by `look_at_hardware`, which has decided. If that is gone, on another one that
 /// can record. Also gives the name of the card it is on.
 pub(super) fn open_recording_device(
     name: &str,
 ) -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext, String)> {
     let cards = real_cards();
     let names: Vec<&str> = cards.iter().map(|c| c.name.as_str()).collect();
-    let has_encoder = |i: usize| !encoders_of_card(MFVideoFormat_H264, &cards[i]).is_empty();
-    let index = position_of(&names, name, has_encoder).or_else(|| recording_index(&cards, ""));
+    let card_encodes = |i: usize| !encoders_of_card(MFVideoFormat_H264, &cards[i]).is_empty();
+    let index = position_of(&names, name, card_encodes).or_else(|| recording_index(&cards, ""));
     let (device, context) = match index {
         // `None` lets Windows open its main card in its own way.
         None | Some(0) => gpu::create_device(None),
@@ -334,13 +334,13 @@ pub(super) fn open_recording_device(
 
 /// Where the card called `name` is. Drivers of virtual screens can list the same
 /// card twice, and only one of the two has the encoder.
-fn position_of(names: &[&str], name: &str, has_encoder: impl Fn(usize) -> bool) -> Option<usize> {
+fn position_of(names: &[&str], name: &str, card_encodes: impl Fn(usize) -> bool) -> Option<usize> {
     let mut those = (0..names.len()).filter(|i| names[*i] == name);
     let (first, second) = (those.next()?, those.next());
-    if second.is_none() || has_encoder(first) {
+    if second.is_none() || card_encodes(first) {
         return Some(first);
     }
-    second.into_iter().chain(those).find(|i| has_encoder(*i)).or(Some(first))
+    second.into_iter().chain(those).find(|i| card_encodes(*i)).or(Some(first))
 }
 
 fn card_showing(cards: &[Card], screen: HMONITOR) -> Option<usize> {
@@ -399,7 +399,7 @@ fn facts_about(cards: &[Card]) -> (Vec<CardFacts>, Vec<u32>) {
         .iter()
         .map(|card| CardFacts {
             vendor: card.vendor,
-            has_encoder: !encoders_of_card(MFVideoFormat_H264, card).is_empty(),
+            card_encodes: !encoders_of_card(MFVideoFormat_H264, card).is_empty(),
         })
         .collect();
     let makers = all_encoders(MFVideoFormat_H264).iter().map(encoder_vendor).collect();
@@ -434,7 +434,7 @@ fn choices(cards: &[Card]) -> Vec<String> {
 struct CardFacts {
     vendor: u32,
     /// Windows lists an H.264 encoder for exactly this card.
-    has_encoder: bool,
+    card_encodes: bool,
 }
 
 /// Which card records, and whether an encoder was found for it.
@@ -446,7 +446,7 @@ fn pick_card(cards: &[CardFacts], makers: &[u32]) -> (usize, bool) {
     let Some(main) = cards.first() else {
         return (MAIN, false);
     };
-    if main.has_encoder {
+    if main.card_encodes {
         return (MAIN, true);
     }
     // An encoder of the main card's maker belongs to the main card, unless
@@ -454,7 +454,7 @@ fn pick_card(cards: &[CardFacts], makers: &[u32]) -> (usize, bool) {
     if makers.contains(&main.vendor) && !maker_has_known_encoder(cards, main.vendor) {
         return (MAIN, true);
     }
-    if let Some(i) = cards.iter().position(|c| c.has_encoder) {
+    if let Some(i) = cards.iter().position(|c| c.card_encodes) {
         return (i, true);
     }
     // It could be the main card's, and the main card is the better guess.
@@ -469,12 +469,12 @@ fn pick_card(cards: &[CardFacts], makers: &[u32]) -> (usize, bool) {
 
 /// Whether a card has an encoder, also when only its maker is known to have one.
 fn can_record(cards: &[CardFacts], makers: &[u32], index: usize) -> bool {
-    let CardFacts { vendor, has_encoder } = cards[index];
-    has_encoder || makers.contains(&vendor) && !maker_has_known_encoder(cards, vendor)
+    let CardFacts { vendor, card_encodes } = cards[index];
+    card_encodes || makers.contains(&vendor) && !maker_has_known_encoder(cards, vendor)
 }
 
 fn maker_has_known_encoder(cards: &[CardFacts], vendor: u32) -> bool {
-    cards.iter().any(|c| c.vendor == vendor && c.has_encoder)
+    cards.iter().any(|c| c.vendor == vendor && c.card_encodes)
 }
 
 // ---- Encoders ----
@@ -631,17 +631,17 @@ mod tests {
     const AMD: u32 = gpu::AMD;
     const INTEL: u32 = gpu::INTEL;
 
-    fn card(vendor: u32, has_encoder: bool) -> CardFacts {
-        CardFacts { vendor, has_encoder }
+    fn card(vendor: u32, card_encodes: bool) -> CardFacts {
+        CardFacts { vendor, card_encodes }
     }
 
     #[test]
     fn vendors_are_told_apart() {
-        assert_eq!(classify_vendor(0x10DE), GpuVendor::Nvidia);
-        assert_eq!(classify_vendor(0x1002), GpuVendor::Amd);
-        assert_eq!(classify_vendor(0x8086), GpuVendor::Intel);
-        assert_eq!(classify_vendor(0x1414), GpuVendor::Unknown);
-        assert_eq!(GpuVendor::Amd.label(), "AMD");
+        assert_eq!(maker_of(0x10DE), CardMaker::Nvidia);
+        assert_eq!(maker_of(0x1002), CardMaker::Amd);
+        assert_eq!(maker_of(0x8086), CardMaker::Intel);
+        assert_eq!(maker_of(0x1414), CardMaker::Unknown);
+        assert_eq!(CardMaker::Amd.label(), "AMD");
     }
 
     #[test]
@@ -684,7 +684,7 @@ mod tests {
 
     #[test]
     fn only_cards_that_record_can_be_chosen() {
-        let hw = HardwareInfo {
+        let hw = PcHardware {
             gpu: Gpu { name: "Radeon".into(), ..Default::default() },
             choices: vec!["Radeon".into(), "GeForce".into()],
             ..Default::default()
@@ -692,8 +692,8 @@ mod tests {
         assert!(hw.can_choose("") && hw.can_choose("Radeon") && hw.can_choose("GeForce"));
         assert!(!hw.can_choose("Arc"));
         assert!(hw.is_the_chosen("") && hw.is_the_chosen("Radeon") && !hw.is_the_chosen("GeForce"));
-        assert!(hw.is_codec_supported(VideoCodec::H264));
-        assert!(!hw.is_codec_supported(VideoCodec::Av1));
+        assert!(hw.encodes(VideoCodec::H264));
+        assert!(!hw.encodes(VideoCodec::Av1));
     }
 
     #[test]
@@ -756,22 +756,22 @@ mod tests {
 
     #[test]
     fn eco_rules() {
-        let mut hw = HardwareInfo { gpu: Gpu { vram_mb: 8192, ..Default::default() }, ..Default::default() };
+        let mut hw = PcHardware { gpu: Gpu { card_memory_mb: 8192, ..Default::default() }, ..Default::default() };
         let mut cfg = AppConfig {
             video: crate::config::VideoSettings { eco: EcoMode::On, ..Default::default() },
             ..Default::default()
         };
-        assert!(is_eco_active(&cfg, &hw));
+        assert!(saves_power(&cfg, &hw));
         assert!(!is_weak_pc(8, &hw));
         assert!(is_weak_pc(4, &hw));
-        hw.gpu.vram_mb = 2048;
+        hw.gpu.card_memory_mb = 2048;
         assert!(is_weak_pc(8, &hw));
-        hw.gpu.vram_mb = 0;
+        hw.gpu.card_memory_mb = 0;
         assert!(!is_weak_pc(8, &hw));
         hw.pixels_per_sec = 139_999_999;
         assert!(is_weak_pc(8, &hw));
         cfg.video.eco = EcoMode::Off;
-        assert!(!is_eco_active(&cfg, &hw));
+        assert!(!saves_power(&cfg, &hw));
         hw.pixels_per_sec = 140_000_000;
         assert!(!is_weak_pc(8, &hw));
     }
@@ -782,7 +782,7 @@ mod tests {
         let _com = mf::Com::start();
         mf::keep_running();
         for card in real_cards() {
-            println!("{} {} {:?}", card.name, classify_vendor(card.vendor).label(), card.luid);
+            println!("{} {} {:?}", card.name, maker_of(card.vendor).label(), card.luid);
             for (name, format) in
                 [("h264", MFVideoFormat_H264), ("hevc", MFVideoFormat_HEVC), ("av1", MFVideoFormat_AV1)]
             {
@@ -797,16 +797,16 @@ mod tests {
                 println!("all: {:?} {:04x}", mf::text(&e, &MFT_FRIENDLY_NAME_Attribute), encoder_vendor(&e));
             }
         }
-        let names = detect_hardware("").choices;
+        let names = look_at_hardware("").choices;
         for wanted in ["", "not in this PC"].into_iter().chain(names.iter().map(String::as_str)) {
             let start = std::time::Instant::now();
-            let hw = detect_hardware(wanted);
+            let hw = look_at_hardware(wanted);
             println!("{wanted:?} in {:?}: {hw:#?}", start.elapsed());
             let (device, _, opened) = open_recording_device(&hw.gpu.name).unwrap();
             assert_eq!((gpu::vendor_of(&device), &opened), (hw.gpu.vendor, &hw.gpu.name));
             assert!(!hw.can_choose(wanted) || hw.is_the_chosen(wanted));
         }
-        for m in crate::win_ffi::monitors() {
+        for m in crate::win32::monitors() {
             let screen = HMONITOR(m.handle as *mut _);
             for name in &names {
                 let (device, _, _) = open_recording_device(name).unwrap();

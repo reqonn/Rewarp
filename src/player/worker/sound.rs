@@ -14,7 +14,7 @@ use windows::Win32::System::Threading::{
 };
 
 use super::super::audio_decode::{
-    byte_at as byte_at_f64, decode_audio_tracks, probe_audio_track_specs, AudioTrackInfo, PreloadedAudioTrack, Span,
+    byte_at as byte_at_f64, decode_audio_tracks, find_sound_tracks, TrackName, TrackPcm, Span,
 };
 use super::super::audio_mix::Mixer;
 use super::super::stretch::Stretch;
@@ -41,7 +41,7 @@ fn byte_at(secs: f32) -> usize {
 }
 
 struct Loaded {
-    tracks: Vec<PreloadedAudioTrack>,
+    tracks: Vec<TrackPcm>,
     out: Option<PcmOut>,
     /// More from around the same place follows.
     more: bool,
@@ -79,7 +79,7 @@ pub(super) struct Sound {
     /// The place asked for last, until all of it is there.
     asked: Option<f32>,
     thread: Option<JoinHandle<()>>,
-    tracks: Vec<PreloadedAudioTrack>,
+    tracks: Vec<TrackPcm>,
     out: Option<PcmOut>,
     /// The loaded sound, in bytes of the clip.
     from: usize,
@@ -95,11 +95,11 @@ pub(super) struct Sound {
 
 impl Sound {
     /// The sound around `at` comes first.
-    pub(super) fn load(path: PathBuf, dur_hint: f32, at: f32, gain: Arc<AtomicU32>, cancel: Arc<AtomicBool>) -> Self {
+    pub(super) fn load(path: PathBuf, secs_hint: f32, at: f32, gain: Arc<AtomicU32>, cancel: Arc<AtomicBool>) -> Self {
         let (tx, rx) = mpsc::channel();
         let (asks, wanted) = mpsc::channel();
         let _ = asks.send(Ask { at, now: true });
-        let thread = thread::spawn(move || load(&path, f64::from(dur_hint), gain, &cancel, &wanted, &tx));
+        let thread = thread::spawn(move || load(&path, f64::from(secs_hint), gain, &cancel, &wanted, &tx));
         let mut sound = Self::none();
         (sound.loader, sound.asked, sound.thread) = (Some((asks, rx)), Some(at), Some(thread));
         sound
@@ -161,7 +161,7 @@ impl Sound {
     }
 
     /// Takes over newly loaded sound, with the picture at `now`.
-    pub(super) fn poll(&mut self, now: f32) -> Option<Vec<AudioTrackInfo>> {
+    pub(super) fn poll(&mut self, now: f32) -> Option<Vec<TrackName>> {
         let loaded = match self.loader.as_ref()?.1.try_recv() {
             Ok(l) => l,
             Err(TryRecvError::Empty) => return None,
@@ -212,7 +212,7 @@ impl Sound {
 
     /// The moment of the clip that is being heard.
     pub(super) fn heard(&self, rate: f32) -> Option<f32> {
-        let played = self.out.as_ref().filter(|_| self.end > 0)?.played_bytes();
+        let played = self.out.as_ref().filter(|_| self.end > 0)?.bytes_heard();
         (played > 0).then(|| ((self.anchor as f64 + played as f64 * f64::from(rate)) / BYTES_PER_SEC) as f32)
     }
 
@@ -231,7 +231,7 @@ impl Sound {
                     _ if want == end => end,
                     _ => break,
                 };
-                out.push_pcm(&mixer.mix(tracks, muted, volumes, *cursor, to));
+                out.play_pcm(&mixer.mix(tracks, muted, volumes, *cursor, to));
                 *cursor = to;
             }
             return;
@@ -243,7 +243,7 @@ impl Sound {
             // The crossfade between the pieces smooths changes of the volumes.
             let mut pcm = stretch.step(rate, |from, to| Mixer::mix_apart(tracks, muted, volumes, from, to));
             mixer.fade_in(&mut pcm);
-            out.push_pcm(&pcm);
+            out.play_pcm(&pcm);
             *cursor = stretch.cursor();
         }
     }
@@ -272,7 +272,7 @@ fn load(
     };
     let cancelled = || cancel.load(Ordering::Acquire);
     priority(THREAD_PRIORITY_BELOW_NORMAL);
-    let specs = probe_audio_track_specs(path, cancel);
+    let specs = find_sound_tracks(path, cancel);
     if specs.is_empty() {
         return;
     }
@@ -340,8 +340,8 @@ mod tests {
     }
 
     fn loaded(from: f32, secs: f32, more: bool, last: bool) -> Loaded {
-        let info = AudioTrackInfo { track_idx: 0, label: String::new() };
-        let track = PreloadedAudioTrack { info, from: byte_at(from), pcm: vec![0; byte_at(secs)] };
+        let info = TrackName { track_no: 0, label: String::new() };
+        let track = TrackPcm { info, from: byte_at(from), pcm: vec![0; byte_at(secs)] };
         Loaded { tracks: vec![track], out: None, more, last }
     }
 

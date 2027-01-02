@@ -11,16 +11,16 @@ pub(in crate::ui) fn header(ui: &mut Ui, state: &mut RewarpUiState, view: &Libra
                     breadcrumbs(ui, state, name);
                 }
                 LibraryView::Favorites => {
-                    ui.label(RichText::new(tr_ui("Favorites")).font(text::heading()).color(color::TEXT));
+                    ui.label(RichText::new(tr("Favorites")).font(text::heading()).color(color::TEXT));
                 }
                 _ => {
-                    ui.label(RichText::new(tr_ui("Library")).font(text::heading()).color(color::TEXT));
+                    ui.label(RichText::new(tr("Library")).font(text::heading()).color(color::TEXT));
                 }
             }
-            let mut sub = format!("{count} {}", tr_ui(if count == 1 { "clip" } else { "clips" }));
+            let mut sub = format!("{count} {}", tr(if count == 1 { "clip" } else { "clips" }));
             let pictures = state.pages.screenshots.starred();
             if pictures > 0 && *view == LibraryView::Favorites {
-                sub += &format!("  ·  {pictures} {}", tr_ui(if pictures == 1 { "screenshot" } else { "screenshots" }));
+                sub += &format!("  ·  {pictures} {}", tr(if pictures == 1 { "screenshot" } else { "screenshots" }));
             }
             ui.label(RichText::new(sub).font(text::body()).color(color::TEXT_MUTED));
         });
@@ -90,12 +90,12 @@ pub(in crate::ui) fn open_dropdown(ui: &Ui, id: &str) {
 }
 
 pub(in crate::ui) fn game_filter_button(ui: &mut Ui, state: &mut RewarpUiState) {
-    let label = state.pages.game_filter.clone().unwrap_or_else(|| tr_ui("All games").to_owned());
+    let label = state.pages.game_filter.clone().unwrap_or_else(|| tr("All games").to_owned());
     let resp = filter_button(ui, &label, state.pages.game_filter.is_some());
     if resp.clicked() {
         open_dropdown(ui, "page_game_menu");
     }
-    let mut items = vec![(None, tr_ui("All games").to_owned(), state.pages.game_filter.is_none())];
+    let mut items = vec![(None, tr("All games").to_owned(), state.pages.game_filter.is_none())];
     for (g, _) in game_list(state) {
         let on = state.pages.game_filter.as_deref() == Some(g.as_str());
         items.push((Some(g.clone()), g, on));
@@ -106,13 +106,13 @@ pub(in crate::ui) fn game_filter_button(ui: &mut Ui, state: &mut RewarpUiState) 
 }
 
 pub(in crate::ui) fn sort_button(ui: &mut Ui, state: &mut RewarpUiState) {
-    let resp = filter_button(ui, tr_ui(state.browsing.sort.label()), false);
+    let resp = filter_button(ui, tr(state.browsing.sort.label()), false);
     if resp.clicked() {
         open_dropdown(ui, "page_sort_menu");
     }
-    let items: Vec<(SortOrder, String, bool)> = SortOrder::ALL
+    let items: Vec<(ClipSort, String, bool)> = ClipSort::ALL
         .into_iter()
-        .map(|s| (s, tr_ui(s.label()).to_owned(), s == state.browsing.sort))
+        .map(|s| (s, tr(s.label()).to_owned(), s == state.browsing.sort))
         .collect();
     if let Some(s) = dropdown(ui, "page_sort_menu", resp.rect, 160.0, &items) {
         state.browsing.sort = s;
@@ -135,7 +135,7 @@ pub(in crate::ui) fn style_toggle(ui: &mut Ui, state: &mut RewarpUiState) {
         }
         let fg = if on || resp.hovered() { color::TEXT } else { color::TEXT_DIM };
         icons::paint(ui.painter(), r.center(), icon, 15.0, fg);
-        if resp.on_hover_text(tr_ui(tip)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+        if resp.on_hover_text(tr(tip)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
             state.pages.compact = compact;
         }
     }
@@ -161,7 +161,7 @@ pub(in crate::ui) fn sound_toggle(ui: &Ui, state: &mut RewarpUiState, r: Rect, i
 /// folders).
 pub(in crate::ui) fn breadcrumbs(ui: &mut Ui, state: &mut RewarpUiState, path: &str) {
     let now_secs = ui.input(|i| i.time);
-    let mut targets: Vec<(String, Option<String>)> = vec![(tr_ui("Library").to_owned(), None)];
+    let mut targets: Vec<(String, Option<String>)> = vec![(tr("Library").to_owned(), None)];
     let mut acc = String::new();
     for part in path.split(folders::SEP) {
         if !acc.is_empty() {
@@ -192,12 +192,12 @@ pub(in crate::ui) fn breadcrumbs(ui: &mut Ui, state: &mut RewarpUiState, path: &
             if let Some(payload) = resp.dnd_release_payload::<DraggedClips>() {
                 folders::move_clips(state, &payload.0, target.as_deref(), now_secs);
                 if target.is_none() {
-                    state.banner = Some((tr_ui("Moved back to your library").to_owned(), now_secs));
+                    state.banner = Some((tr("Moved back to your library").to_owned(), now_secs));
                 }
                 state.marked.clear();
             }
             let tip = if target.is_none() { "Open, or drop clips here to take them out of folders" } else { "Open, or drop clips here" };
-            if resp.on_hover_text(tr_ui(tip)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            if resp.on_hover_text(tr(tip)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 state.pages.view = match target {
                     Some(p) => LibraryView::Folder(p),
                     None => LibraryView::All,
@@ -223,8 +223,8 @@ pub(in crate::ui) fn sections(ui: &mut Ui, state: &mut RewarpUiState, counts: &[
         Section::Screenshots => "Screenshots",
         Section::Projects => "Projects",
     };
-    let mut words = vec![(Section::All, tr_ui("All").to_owned())];
-    words.extend(there.iter().map(|(section, n)| (*section, format!("{}  {n}", tr_ui(name(*section))))));
+    let mut words = vec![(Section::All, tr("All").to_owned())];
+    words.extend(there.iter().map(|(section, n)| (*section, format!("{}  {n}", tr(name(*section))))));
     let shown = if words.iter().any(|w| w.0 == state.pages.section) { state.pages.section } else { Section::All };
     let wide = words.iter().map(|w| ui.painter().layout_no_wrap(w.1.clone(), text::label(), color::TEXT).size().x + space::LG * 2.0).fold(72.0_f32, f32::max);
     let options: Vec<(Section, &str)> = words.iter().map(|w| (w.0, w.1.as_str())).collect();

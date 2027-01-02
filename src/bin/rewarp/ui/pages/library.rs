@@ -10,14 +10,14 @@ use egui::{
 };
 use rewarp::config::Smoothness;
 use rewarp::ipc::Request;
-use rewarp::library::ClipRecord;
+use rewarp::library::SavedClip;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{icons, Button};
 
 use super::widgets::{self, menu_divider, menu_heading, menu_item, menu_submenu, ItemKind};
 use super::{folders, screenshots, LibraryView, Section};
-use crate::state::{CloudMark, RewarpUiState, SortOrder};
-use crate::ui::tr_ui;
+use crate::state::{CloudMark, RewarpUiState, ClipSort};
+use crate::ui::tr;
 
 mod card;
 mod details;
@@ -73,7 +73,7 @@ pub(super) fn render_page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64)
                 folder_strip(ui, state, strip_parent.as_deref(), now_secs);
                 ui.add_space(space::XL);
                 if !list.is_empty() {
-                    ui.label(RichText::new(tr_ui("Clips")).font(text::title()).color(color::TEXT));
+                    ui.label(RichText::new(tr("Clips")).font(text::title()).color(color::TEXT));
                     ui.add_space(space::MD);
                 }
             }
@@ -81,7 +81,7 @@ pub(super) fn render_page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64)
                 empty_state(ui, state, &view);
             } else if some_clips {
                 if pictures > 0 {
-                    ui.label(RichText::new(tr_ui("Clips")).font(text::title()).color(color::TEXT));
+                    ui.label(RichText::new(tr("Clips")).font(text::title()).color(color::TEXT));
                     ui.add_space(space::MD);
                 }
                 clip_grid(ui, state, &list, Source::Library, None, now_secs);
@@ -125,10 +125,10 @@ fn empty_state(ui: &mut Ui, state: &RewarpUiState, view: &LibraryView) {
     ui.vertical_centered(|ui| {
         icons::paint(ui.painter(), ui.cursor().center_top() + Vec2::new(0.0, 20.0), icons::CLIPS, 36.0, color::TEXT_DIM);
         ui.add_space(50.0);
-        ui.label(RichText::new(tr_ui(title)).font(text::title()).color(color::TEXT));
+        ui.label(RichText::new(tr(title)).font(text::title()).color(color::TEXT));
         ui.add_space(space::XS);
-        ui.label(RichText::new(tr_ui(body)).font(text::body()).color(color::TEXT_MUTED));
-        let key = rewarp::win_ffi::hotkey_hint(&state.snapshot.config.keys.save_clip);
+        ui.label(RichText::new(tr(body)).font(text::body()).color(color::TEXT_MUTED));
+        let key = rewarp::win32::hotkey_hint(&state.snapshot.config.keys.save_clip);
         let nothing_at_all = matches!(view, LibraryView::All) && state.browsing.search.trim().is_empty() && state.pages.game_filter.is_none();
         if nothing_at_all && !key.is_empty() {
             ui.add_space(space::MD);
@@ -228,7 +228,7 @@ pub(super) fn clip_grid(
 /// The name shown for a clip's game: "Unknown" when it is not known.
 pub(crate) fn game_label(game: &str) -> &str {
     if is_unknown_game(game) {
-        tr_ui("Unknown")
+        tr("Unknown")
     } else {
         game
     }

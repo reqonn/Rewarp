@@ -188,7 +188,7 @@ fn dragging_the_line_seeks_and_holds_the_controls() {
     v.frame(vec![button(at(0.2), true)]);
     v.frame(vec![Event::PointerMoved(at(0.5))]);
     assert!(dragged(&v));
-    assert!((v.state.player.pos_secs - 7.5).abs() < 0.05, "{}", v.state.player.pos_secs);
+    assert!((v.state.player.at_secs - 7.5).abs() < 0.05, "{}", v.state.player.at_secs);
     v.frame(vec![button(at(0.5), false)]);
     v.frame(vec![]);
     assert!(!dragged(&v));
@@ -207,8 +207,8 @@ fn saving_sends_the_edit_and_closes() {
     assert_eq!(v.open_id(), None);
     let sent = v.state.sent();
     let [Request::SaveEdit(edit)] = sent.as_slice() else { panic!("{sent:?}") };
-    assert_eq!((edit.id, edit.start_secs, edit.end_secs, edit.overwrite), (2, 3.0, 15.0, false));
-    assert_eq!((&edit.muted_audio_tracks, &edit.track_volumes), (&vec![1, 5], &vec![(1, 0.0), (5, 0.0)]));
+    assert_eq!((edit.id, edit.starts_at, edit.ends_at, edit.overwrite), (2, 3.0, 15.0, false));
+    assert_eq!((&edit.silent_tracks, &edit.volumes), (&vec![1, 5], &vec![(1, 0.0), (5, 0.0)]));
 }
 
 #[test]
@@ -267,9 +267,9 @@ fn a_montage_keeps_to_the_trim() {
     let kill = |secs: u32| rewarp::library::Mark { ms: secs * 1000, what: Some(rewarp::auto_clip::Highlight::Kill) };
     let parts = |from: f32, to: f32| {
         let mut v = Viewer::new();
-        let long = ClipRecord { file: file.to_string_lossy().into_owned(), secs: 100.0, marks: vec![kill(10), kill(50), kill(90)], ..clip(2) };
+        let long = SavedClip { file: file.to_string_lossy().into_owned(), secs: 100.0, marks: vec![kill(10), kill(50), kill(90)], ..clip(2) };
         v.state.snapshot.library.clips[1] = long.clone();
-        v.state.open_clip_modal_with_ctx(&v.ctx, &long, v.now);
+        v.state.open_clip(&v.ctx, &long, v.now);
         (v.state.viewer.trim.from, v.state.viewer.trim.to, v.state.viewer.muted_tracks) = (from, to, vec![1]);
         crate::ui::editor::start_montage(&v.ctx, &mut v.state, vec![long]);
         let parts = crate::ui::editor::parts_of(&v.state);
@@ -336,9 +336,9 @@ fn the_controls_hide_with_the_cursor_and_the_viewer_rests() {
 #[test]
 fn the_backdrop_is_asked_for_once_and_waits_shortly() {
     let mut v = Viewer::new();
-    v.state.close_clip_modal();
+    v.state.close_viewer();
     v.state.snapshot.config.video.eco = rewarp::config::EcoMode::Off;
-    v.state.open_clip_modal_with_ctx(&v.ctx, &clip(1), v.now);
+    v.state.open_clip(&v.ctx, &clip(1), v.now);
     v.frame(vec![]);
     let commands = |v: &Viewer| v.out.viewport_output.values().next().unwrap().commands.clone();
     assert!(commands(&v).contains(&ViewportCommand::Screenshot));
@@ -378,11 +378,11 @@ fn from_home_the_arrows_keep_to_the_newest_first() {
     let mut v = Viewer::new();
     let state = &mut v.state;
     state.snapshot.library.clips[2].secs = 99.0;
-    state.browsing.sort = crate::state::SortOrder::Longest;
+    state.browsing.sort = crate::state::ClipSort::Longest;
     state.clips_rev += 1;
     assert_eq!(neighbours::neighbours(state, 2, false), (Some(1), Some(3)));
     // In the library they follow what is chosen there.
-    state.browsing.page = crate::state::NavTab::AllClips;
+    state.browsing.page = crate::state::MainPage::AllClips;
     assert_eq!(neighbours::neighbours(state, 1, false), (Some(3), Some(2)));
 }
 
@@ -410,7 +410,7 @@ fn fullscreen_arrows_take_their_own_clicks() {
 #[test]
 fn an_upright_clip_keeps_its_controls_inside_the_picture() {
     let mut v = Viewer::new();
-    let tall = ClipRecord { width: 1080, height: 1920, ..clip(3) };
+    let tall = SavedClip { width: 1080, height: 1920, ..clip(3) };
     v.state.snapshot.library.clips[2] = tall;
     v.state.clips_rev += 1;
     v.key(Key::ArrowRight);

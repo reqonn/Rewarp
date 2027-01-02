@@ -13,10 +13,10 @@ use windows::Win32::Media::MediaFoundation::{IMFDXGIBuffer, IMFDXGIDeviceManager
 use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
 
 use super::card::Card;
-use super::frame_pool::FrameBufferPool;
+use super::frame_pool::SpareFrames;
 use super::pixels::from_bgra;
 use super::processor::{fits, make_target, processor_kinds, set_up, size_before_shrinking, Blit};
-use crate::enhance::{GpuEffect, Input};
+use crate::card_effects::{GpuEffect, Input};
 use crate::gpu::has_own_memory;
 use crate::motion_blur::{Care, Exposure, MotionBlur};
 
@@ -92,7 +92,7 @@ impl Slot {
         card: &Card,
         size: (u32, u32),
         swap: bool,
-        pool: &FrameBufferPool,
+        pool: &SpareFrames,
     ) -> Option<ColorImage> {
         if std::mem::take(&mut self.copying) {
             // After a timeout `Map` waits, or tells that the card is gone.
@@ -302,7 +302,7 @@ impl Chain {
         &mut self,
         card: &Card,
         from: &Decoded,
-        pool: &FrameBufferPool,
+        pool: &SpareFrames,
         exact: bool,
     ) -> Option<ColorImage> {
         let now = self.next;
@@ -351,7 +351,7 @@ impl Blitter {
         &mut self,
         frame: &IMFSample,
         blit: &Blit,
-        pool: &FrameBufferPool,
+        pool: &SpareFrames,
         exact: bool,
     ) -> Option<ColorImage> {
         let (from, card) = (Decoded::from_sample(frame)?, self.card.clone());
@@ -391,7 +391,7 @@ impl Blitter {
     }
 
     /// Waits for a picture that was begun.
-    pub(super) fn finish(&mut self, begun: Begun, pool: &FrameBufferPool) -> Option<ColorImage> {
+    pub(super) fn finish(&mut self, begun: Begun, pool: &SpareFrames) -> Option<ColorImage> {
         let chain = self.chain.as_mut()?;
         let size = (chain.blit.out_w, chain.blit.out_h);
         chain.slots.get_mut(begun.0)?.read(&self.card, size, chain.swap, pool)
@@ -507,7 +507,7 @@ mod tests {
     #[test]
     fn pictures_lag_by_one_unless_exact() {
         let Some(mut blitter) = Blitter::new() else { return };
-        let pool = FrameBufferPool::new();
+        let pool = SpareFrames::new();
         let greys = [[16, 128, 128], [235, 128, 128], RED_709];
         let frames = samples(&blitter.card, (128, 128), &greys);
         let shown = [[0; 3], [255; 3], [255, 0, 0]];
@@ -532,7 +532,7 @@ mod tests {
     #[test]
     fn colours_and_sizes() {
         let Some(mut blitter) = Blitter::new() else { return };
-        let pool = FrameBufferPool::new();
+        let pool = SpareFrames::new();
         let frames = samples(&blitter.card, (128, 128), &[RED_709, [81, 90, 240], [128; 3]]);
         let same = blit((128, 128), (128, 128));
         assert_colour(blitter.picture(&frames[0], &same, &pool, true), [128, 128], [255, 0, 0]);
@@ -549,7 +549,7 @@ mod tests {
     fn clips_share_the_card_from_several_threads() {
         let play = |colour: [u8; 3], want: [u8; 3]| {
             let Some(mut blitter) = Blitter::new() else { return };
-            let pool = FrameBufferPool::new();
+            let pool = SpareFrames::new();
             let frames = samples(&blitter.card, (128, 128), &[colour; 2]);
             for i in 0..40 {
                 let image = blitter.picture(&frames[i % 2], &blit((128, 128), (50, 50)), &pool, i % 5 == 0);

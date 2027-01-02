@@ -27,7 +27,7 @@ use windows::Win32::System::Registry::{
 };
 
 use super::{extract_file_icon, normalize_game_name};
-use crate::win_ffi::{reg_number, reg_string};
+use crate::win32::{reg_number, reg_string};
 
 /// How long the parsed registry list is reused.
 const INDEX_TTL: Duration = Duration::from_secs(5 * 60);

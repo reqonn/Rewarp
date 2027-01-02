@@ -8,7 +8,7 @@ use rewarp::ui_kit::{self, icons};
 
 use super::{held, pixels, PhotoEditor, Tool};
 use crate::ui::pages::widgets::{self, menu_divider, menu_item, ItemKind};
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 const ROW: f32 = 46.0;
 /// Stands for the picture itself where layers are counted, they begin at 1.
@@ -21,7 +21,7 @@ const NAME: f32 = LEFT + SMALL.x + 12.0;
 const MENU: &str = "photo_layer_menu";
 
 fn numbered(sheet: u32) -> String {
-    format!("{} {sheet}", tr_ui("Layer"))
+    format!("{} {sheet}", tr("Layer"))
 }
 
 fn called(sheet: &Sheet) -> String {
@@ -181,11 +181,11 @@ pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor, r: Rect) {
     let mut child = ui.new_child(egui::UiBuilder::new().id_salt("photo_layers").max_rect(inner));
     let head = child.horizontal(|ui| {
         ui.add_space(space::SM);
-        ui.label(RichText::new(tr_ui("Layers")).font(text::title()).color(color::TEXT));
+        ui.label(RichText::new(tr("Layers")).font(text::title()).color(color::TEXT));
     });
     let at = Rect::from_center_size(Pos2::new(inner.right() - 17.0, head.response.rect.center().y), Vec2::splat(28.0));
     let mut corner = child.new_child(egui::UiBuilder::new().id_salt("photo_layer_new").max_rect(at));
-    if ui_kit::icon_button(&mut corner, icons::ADD, 28.0, 14.0, color::TEXT_MUTED).on_hover_text(tr_ui("New layer")).clicked() {
+    if ui_kit::icon_button(&mut corner, icons::ADD, 28.0, 14.0, color::TEXT_MUTED).on_hover_text(tr("New layer")).clicked() {
         e.add_sheet();
     }
     child.add_space(space::SM);
@@ -229,7 +229,7 @@ fn rows(ui: &mut Ui, e: &mut PhotoEditor) {
     }
     let small = e.small_ground(ui.ctx());
     in_small(ui, r, small.as_ref(), 1.0);
-    ui.painter().text(Pos2::new(r.left() + NAME, r.center().y), Align2::LEFT_CENTER, tr_ui(e.goal.ground()), text::body(), color::TEXT_MUTED);
+    ui.painter().text(Pos2::new(r.left() + NAME, r.center().y), Align2::LEFT_CENTER, tr(e.goal.ground()), text::body(), color::TEXT_MUTED);
     if ground.clicked() {
         e.choose(Tool::Move);
     }
@@ -286,7 +286,7 @@ fn in_small(ui: &Ui, r: Rect, picture: Option<&TextureHandle>, level: f32) {
     let size = picture.size_vec2();
     let size = size * (SMALL.x / size.x).min(SMALL.y / size.y);
     let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-    crate::art::paint_rounded_image(ui.painter(), picture.id(), Rect::from_center_size(place.center(), size), Rounding::same(3.0), whole, Color32::WHITE.gamma_multiply(level));
+    crate::drawing::paint_rounded(ui.painter(), picture.id(), Rect::from_center_size(place.center(), size), Rounding::same(3.0), whole, Color32::WHITE.gamma_multiply(level));
 }
 
 /// Where a layer is in the list.
@@ -319,7 +319,7 @@ fn row(ui: &mut Ui, e: &mut PhotoEditor, line: Line, sheet: &Sheet) -> Option<Wi
         let at = Rect::from_center_size(Pos2::new(x, r.center().y), Vec2::splat(28.0));
         let resp = ui.interact(at, Id::new(("photo_layer", what, sheet.id)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         icons::paint(ui.painter(), at.center(), icon, 15.0, if resp.hovered() { color::TEXT_BRIGHT } else { resting });
-        resp.on_hover_text(tr_ui(tip)).clicked()
+        resp.on_hover_text(tr(tip)).clicked()
     };
     let (eye, tip) = if sheet.hidden { (icons::HIDDEN, "Show") } else { (icons::SHOWN, "Hide") };
     let eye = button(ui, "eye", r.left() + 18.0, eye, if sheet.hidden { color::TEXT_DIM } else { color::TEXT_MUTED }, tip);
@@ -336,8 +336,8 @@ fn row(ui: &mut Ui, e: &mut PhotoEditor, line: Line, sheet: &Sheet) -> Option<Wi
     };
     let shown = widgets::fit(ui, &called(sheet), text::body(), words.width());
     let end = ui.painter().text(words.left_center(), Align2::LEFT_CENTER, shown, text::body(), ink).right();
-    let note = widgets::fit(ui, tr_ui("empty"), text::caption(), words.right() - end - space::SM);
-    if empty && note == tr_ui("empty") {
+    let note = widgets::fit(ui, tr("empty"), text::caption(), words.right() - end - space::SM);
+    if empty && note == tr("empty") {
         ui.painter().text(Pos2::new(end + space::SM, r.center().y), Align2::LEFT_CENTER, note, text::caption(), color::TEXT_DIM);
     }
     let bin = over && lift == 0.0 && !(only && empty) && button(ui, "bin", r.right() - 18.0, icons::TRASH, color::TEXT_DIM, "Remove");

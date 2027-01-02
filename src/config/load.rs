@@ -18,7 +18,7 @@ static WARNING: WarningSlot = WarningSlot::new();
 
 impl AppConfig {
     /// Loads the settings from `dir`. Always gives something to work with.
-    pub fn load_from_dir(dir: &Path) -> Self {
+    pub fn read_from(dir: &Path) -> Self {
         load(dir, &WARNING)
     }
 
@@ -46,7 +46,7 @@ impl AppConfig {
     }
 
     /// Hands out the waiting warning, once.
-    pub fn take_last_load_warning() -> Option<String> {
+    pub fn take_load_warning() -> Option<String> {
         WARNING.get().take()
     }
 }
@@ -104,7 +104,7 @@ fn load(dir: &Path, warning: &WarningSlot) -> AppConfig {
             mark_unread(dir, false);
             set_damaged_aside(dir, &problems, warning);
             // If this fails, the next start simply does it all again.
-            let _ = cfg.save_to_dir(dir);
+            let _ = cfg.write_to(dir);
             return cfg;
         }
     }
@@ -158,7 +158,7 @@ fn start_over(dir: &Path, problems: &[(&str, Problem)], warning: &WarningSlot) -
     if !locked {
         set_damaged_aside(dir, problems, warning);
         // Without a file the next start simply tries again.
-        let _ = defaults.save_to_dir(dir);
+        let _ = defaults.write_to(dir);
     }
     defaults
 }
@@ -174,7 +174,7 @@ fn set_damaged_aside(dir: &Path, problems: &[(&str, Problem)], warning: &Warning
 /// Renames a damaged file so its content can still be rescued by hand.
 /// Returns what to tell the user.
 fn set_aside(dir: &Path, name: &str, reason: &str) -> String {
-    let now = crate::win_ffi::unix_now_secs();
+    let now = crate::win32::unix_time();
     let backup = dir.join(format!("{name}.bad.{now}"));
     match fs::rename(dir.join(name), &backup) {
         Ok(()) => format!(

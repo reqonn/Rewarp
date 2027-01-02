@@ -80,7 +80,7 @@ fn entries_keep_their_format_and_the_day_may_change() {
 #[test]
 fn a_full_log_is_put_away_or_kept_if_no_name_is_free() {
     let dir = TempFolder::new("full");
-    let text = format!("2026-12-21 {}", "x".repeat(MAX_LOG_BYTES as usize));
+    let text = format!("2026-12-21 {}", "x".repeat(BIGGEST_LOG as usize));
     let path = dir.put(LOG_NAME, &text);
     assert_eq!(opened(&path, "2026-12-21").size, 0);
     assert!(dir.has("rewarp-2026-12-21.log"));

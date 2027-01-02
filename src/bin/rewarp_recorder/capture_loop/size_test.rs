@@ -5,7 +5,7 @@ use super::*;
 use crate::testing::{game, one_at_a_time, TestCore};
 use rewarp::config::{FrameRate, Resolution};
 use rewarp::recorder::{read_spool_meta, read_spool_parts, remove_spool};
-use rewarp::ring_buffer::PacketTrack;
+use rewarp::replay_buffer::MediaTrack;
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, RECT};
 use windows::Win32::Graphics::Dwm::DwmFlush;
@@ -59,9 +59,9 @@ impl Stand {
             let mut c = core.hold();
             c.config.video.resolution = resolution;
             c.config.video.fps = fps;
-            c.hardware = rewarp::capture::detect_hardware("");
+            c.hardware = rewarp::capture::look_at_hardware("");
             c.track_game(&game(window.0 as isize, "Quake"));
-            c.packet_sink.clone()
+            c.intake.clone()
         };
         let (packets, received) = sync_channel(256);
         let writer = thread::spawn({
@@ -119,7 +119,7 @@ impl Stand {
     }
 
     fn end(&mut self) -> Vec<Made> {
-        let spool = stop_recording_locked(&mut self.core.hold()).unwrap().spooler.finish();
+        let spool = end_recording(&mut self.core.hold()).unwrap().spooler.finish();
         let details = read_spool_meta(&spool).unwrap();
         let parts = read_spool_parts(&spool, &details).unwrap();
         let made = parts
@@ -127,7 +127,7 @@ impl Stand {
             .map(|p| Made {
                 size: (p.format.width, p.format.height),
                 secs: p.secs(),
-                times: p.packets.iter().filter(|packet| packet.track == PacketTrack::Video).map(|packet| packet.pts_100ns).collect(),
+                times: p.packets.iter().filter(|packet| packet.track == MediaTrack::Video).map(|packet| packet.at_100ns).collect(),
             })
             .collect();
         drop(parts);

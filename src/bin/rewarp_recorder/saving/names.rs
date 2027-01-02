@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rewarp::library::sanitize_filename;
-use rewarp::win_ffi::local_datetime_parts;
+use rewarp::win32::local_datetime_parts;
 
 use super::write::Kind;
 use crate::core::hold;

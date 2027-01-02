@@ -23,11 +23,11 @@ pub(super) fn open() {
     let Some(opening) = Claim::take(&OPENING).filter(|_| !cfg!(test)) else { return };
     let _ = spawn("open window", move || {
         let _opening = opening;
-        if !rewarp::win_ffi::show_existing_window() {
+        if !rewarp::win32::show_existing_window() {
             let started = std::env::current_exe()
                 .and_then(|me| Command::new(me.with_file_name("rewarp.exe")).spawn());
             match started {
-                Ok(child) => rewarp::win_ffi::allow_foreground(child.id()),
+                Ok(child) => rewarp::win32::allow_foreground(child.id()),
                 Err(e) => rewarp::log::error("daemon", &format!("the window could not be started: {e}")),
             }
         }
@@ -36,7 +36,7 @@ pub(super) fn open() {
 
 /// The whole app ends: the window closes too.
 pub(super) fn quit() {
-    if rewarp::win_ffi::is_rewarp_ui_open() {
-        rewarp::win_ffi::quit_window();
+    if rewarp::win32::is_rewarp_ui_open() {
+        rewarp::win32::quit_window();
     }
 }
