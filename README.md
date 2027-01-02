@@ -60,7 +60,7 @@ Watch, trim and share.
 
 <p align="center">
 <a href="https://apps.microsoft.com/detail/9PHSC4N4824L"><img src="docs/images/install-store.png" alt="Get Rewarp from the Microsoft Store" width="32%" /></a>
-<a href="https://github.com/reqonn/Rewarp/releases/latest/download/Rewarp-Store-x64.msix"><img src="docs/images/install-msix.png" alt="Download the Store version as a file: .msix, signed" width="32%" /></a>
+<a href="https://github.com/reqonn/Rewarp/releases/download/v2.6.0/Rewarp-Store-x64.msix"><img src="docs/images/install-msix.png" alt="Download the Store version as a file: .msix, signed" width="32%" /></a>
 <a href="https://github.com/reqonn/Rewarp/releases/latest/download/Rewarp-Setup-x64.exe"><img src="docs/images/install-setup.png" alt="Download the Setup file: .exe, not signed" width="32%" /></a>
 </p>
 

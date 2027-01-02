@@ -40,6 +40,6 @@ Motion blur, themes and more reliable recordings.
 ### Removed
 - Extra recording time in Clips settings
 
-**To install:** get Rewarp from the [Microsoft Store](https://apps.microsoft.com/detail/9PHSC4N4824L). Without the Store: `Rewarp-Store-x64.msix` (signed by Microsoft) or `Rewarp-Setup-x64.exe` below. To update, click the bell in the app. Your clips and settings stay.
+**To install:** download `Rewarp-Setup-x64.exe` below, or get Rewarp from the [Microsoft Store](https://apps.microsoft.com/detail/9PHSC4N4824L), which has this version a few days later. To update, click the bell in the app. Your clips and settings stay.
 
 [Switch to the Store version](https://github.com/reqonn/Rewarp#switch-to-the-store-version) · [Report a problem](https://github.com/reqonn/Rewarp/issues) · [Privacy](https://github.com/reqonn/Rewarp/blob/main/docs/PRIVACY.md) · [Code signing](https://github.com/reqonn/Rewarp/blob/main/docs/CODE_SIGNING.md)
