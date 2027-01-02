@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::super::effort::{Effort, Pace};
+use super::super::effort::{work_of, Effort, Pace};
 use super::super::frame_pool::pixels_to_hold;
 use super::super::video_reader::NO_BLUR;
 use super::Worker;
@@ -147,9 +147,9 @@ impl Worker {
         if !working {
             return;
         }
-        let shown = self.frame_gap().max(1.0 / self.video.fps() as f32) / self.clock.rate;
+        let shown = f64::from(self.frame_gap().max(1.0 / self.video.fps() as f32) / self.clock.rate);
         let after = (pts - self.decoded) / self.clock.rate;
-        self.smooth.pace.add(took, f64::from(shown), f64::from(after));
+        self.smooth.pace.add(work_of(took, shown), shown, f64::from(after));
         let late = self.now() - pts > LATE * self.clock.rate;
         if let Some(times) = self.smooth.pace.too_slow(late) {
             EFFORTS[self.kind()].is_too_slow(self.smooth.down, self.video.less_work(times));

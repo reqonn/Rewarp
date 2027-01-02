@@ -7,6 +7,7 @@ pub mod auto_clip;
 pub mod capture;
 pub mod card_effects;
 pub mod recorder;
+pub(crate) mod recording_first;
 pub mod replay_buffer;
 
 // Clip files: writing, playing, changing.

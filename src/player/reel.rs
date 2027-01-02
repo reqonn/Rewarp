@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use egui::ColorImage;
 
-use super::effort::{Effort, Pace};
+use super::effort::{work_of, Effort, Pace};
 use super::frame_pool::SpareFrames;
 use super::room::{call_off, wait_for_room, Guest};
 use super::video_reader::{VideoReader, NO_BLUR};
@@ -192,7 +192,8 @@ fn work(s: &Shared) {
         };
         let pts = f64::from(pts);
         at = pts + step;
-        pace.add(made, (at - before) / speed, (pts - last) / speed);
+        let shown = (at - before) / speed;
+        pace.add(work_of(made, shown), shown, (pts - last) / speed);
         last = pts;
         let late = g.asked.filter(|asked| Pace::is_late((asked - pts) / speed));
         // What is over by now is not worth making any more.

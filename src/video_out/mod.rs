@@ -22,6 +22,7 @@ use windows::Win32::Graphics::Direct3D11::{ID3D11Texture2D, D3D11_TEXTURE2D_DESC
 
 use crate::clip_file::{AacEncoder, Mp4Writer, AAC_FRAME};
 use crate::config::VideoCodec;
+use crate::recording_first::Patience;
 
 #[cfg(test)]
 mod checks;
@@ -180,6 +181,7 @@ pub struct VideoOut {
     backend: Backend,
     frames: u64,
     last_pts: i64,
+    patience: Patience,
 }
 
 /// Encoder and codec pairs worth trying for a codec, best first.
@@ -257,7 +259,8 @@ impl VideoOut {
         } else {
             Sink::Mf(mf::MfSink::open(path, &s, backend == Backend::Hardware, gpu.as_ref())?)
         };
-        Ok(Self { sink, gpu, converter: gpu::Converter::default(), settings, backend, frames: 0, last_pts: -1 })
+        let (converter, patience) = (gpu::Converter::default(), Patience::default());
+        Ok(Self { sink, gpu, converter, settings, backend, frames: 0, last_pts: -1, patience })
     }
 
     pub fn backend(&self) -> Backend {
@@ -272,12 +275,14 @@ impl VideoOut {
         (10_000_000.0 / self.settings.fps) as i64
     }
 
-    /// False for a frame that is not later than the one before.
+    /// Comes before each frame, and may take a moment. False for one that is not
+    /// later than the one before.
     fn next_time(&mut self, at_100ns: i64) -> bool {
         let ok = at_100ns > self.last_pts;
         if ok {
             self.last_pts = at_100ns;
             self.frames += 1;
+            self.patience.let_recording_pass();
         }
         ok
     }
@@ -367,6 +372,10 @@ impl VideoOut {
     pub fn finish(mut self) -> Result<Done, String> {
         if self.frames == 0 {
             return Err("no video frames".to_owned());
+        }
+        let waited = self.patience.waited().as_secs_f32();
+        if waited >= 1.0 {
+            crate::log::info("video_out", &format!("a saved video waited {waited:.1} s for the recording"));
         }
         let end = (self.settings.secs * 1e7).round() as i64;
         let last = self.frame_100ns().max(end - self.last_pts);

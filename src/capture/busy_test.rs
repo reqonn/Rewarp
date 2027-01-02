@@ -118,7 +118,8 @@ fn a_screenshot_costs_no_pictures() {
 }
 
 /// Records while a game takes all the card has. `REWARP_TEST_ALONE=1` leaves
-/// the game out, for when another program is to play it.
+/// the game out, for when another program is to play it, or saves a clip
+/// meanwhile (`editor::saved_tests::save_bench`).
 #[test]
 #[ignore = "keeps the graphics card busy for some seconds"]
 fn a_game_that_takes_all_of_the_card_costs_no_pictures() {
@@ -135,7 +136,7 @@ fn a_game_that_takes_all_of_the_card_costs_no_pictures() {
         let source = Source { upscale: true, ..Source::default() };
         let mut pipe = CardCapture::open(&cfg, &hw, source).expect("a pipeline");
         let picture = surface::black_picture(&pipe.stage.device, &pipe.stage.context, (1920, 1080)).unwrap();
-        let (stop, places) = (AtomicBool::new(false), pipe.stage.pool.as_ref().map_or(0, Pool::len));
+        let (stop, places) = (AtomicBool::new(false), pipe.stage.on_their_way().1);
         thread::scope(|s| {
             let game = (number("REWARP_TEST_ALONE").is_none()).then(|| s.spawn(|| keep_busy(&hw.gpu.name, fill(), &stop)));
             let mut pace = Pacer::new(pipe.fps);
@@ -149,7 +150,7 @@ fn a_game_that_takes_all_of_the_card_costs_no_pictures() {
                 if n >= WARM_UP * pipe.fps {
                     let missing = (pipe.grid.slot - before - 1).max(0);
                     (late, worst) = (late + missing, worst.max(missing));
-                    used.push(places - pipe.stage.slots.free());
+                    used.push(pipe.stage.on_their_way().0);
                 }
                 pace.wait();
             }

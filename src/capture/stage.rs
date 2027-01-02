@@ -92,6 +92,12 @@ impl Stage {
         }
     }
 
+    /// How many pictures are on their way to the encoder, and how many can be.
+    pub(super) fn on_their_way(&self) -> (usize, usize) {
+        let room = self.pool.as_ref().map_or(0, Pool::len);
+        (room.saturating_sub(self.slots.free()), room)
+    }
+
     /// (Re)builds the pool for the current sizes. On failure the old one stays.
     pub(super) fn open_pool(&mut self) -> bool {
         match Pool::new(&self.device, &self.context, self.scaling) {

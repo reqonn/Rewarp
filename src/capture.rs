@@ -97,6 +97,7 @@ use time_grid::TimeGrid;
 use crate::card_effects::GpuEffect;
 use crate::game_finder::{has_title_bar, monitor_size_of, screen_of_window, window_exists};
 use crate::read_text::built_in::Area;
+use crate::recording_first::InTime;
 use crate::screenshot::copy::{start_copy, FrameSender};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16G16B16A16_FLOAT;
 
@@ -143,6 +144,7 @@ pub struct CardCapture {
     keeps_recorded: bool,
     grid: TimeGrid,
     losses: Losses,
+    in_time: Option<InTime>,
     pub codec_in_use: VideoCodec,
     pub width: u32,
     pub height: u32,
@@ -268,6 +270,7 @@ impl CardCapture {
             keeps_recorded: kept.is_some(),
             grid: TimeGrid::new(fps),
             losses: Losses::default(),
+            in_time: InTime::open(),
             codec_in_use,
             width,
             height,
@@ -400,6 +403,10 @@ impl CardCapture {
             duration: self.grid.duration(),
         };
         self.encoding.send(job, &self.stage, start);
+        if let Some(in_time) = &mut self.in_time {
+            let (waiting, room) = self.stage.on_their_way();
+            in_time.look(waiting, room);
+        }
     }
 }
 

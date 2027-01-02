@@ -7,6 +7,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::video_reader::NO_BLUR;
+use crate::recording_first::recording_is_behind;
 
 /// A PC that was only busy gets another try after this long, and each time it
 /// fails again the next one comes so many times later.
@@ -116,6 +117,12 @@ impl Times {
     fn lost(&self) -> f64 {
         self.made - self.shown
     }
+}
+
+/// How long a picture took to make, which is shown for so many seconds. While the
+/// recording waits for the card, every one of them is too much.
+pub(super) fn work_of(made: Duration, shown: f64) -> Duration {
+    if recording_is_behind() { made.max(Duration::from_secs_f64(shown.max(0.0) * 2.0)) } else { made }
 }
 
 impl Pace {
