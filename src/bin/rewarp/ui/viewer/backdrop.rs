@@ -105,14 +105,14 @@ pub(super) fn paint(ui: &Ui, picture: Option<&egui::TextureHandle>, screen: Rect
     let bar = screen.top() > ui.ctx().screen_rect().top();
     let top = if bar { radius::LG } else { 0.0 };
     let round = Rounding { nw: top, ne: top, sw: 0.0, se: 0.0 };
-    let veil = |alpha: f32| Color32::from_rgba_unmultiplied(6, 8, 13, (alpha * opened) as u8);
+    let veil = |solid: f32| color::veil().gamma_multiply(solid * opened);
     let Some(tex) = picture else {
-        painter.rect_filled(screen, 0.0, veil(218.0));
+        painter.rect_filled(screen, 0.0, veil(0.85));
         return;
     };
     painter.rect_filled(screen.with_max_y(screen.top() + top), 0.0, color::side().gamma_multiply(opened));
     paint_rounded(painter, tex.id(), screen, round, place::WHOLE, white_a((255.0 * opened) as u8));
-    painter.rect_filled(screen, round, veil(150.0));
+    painter.rect_filled(screen, round, veil(0.59));
 }
 
 #[cfg(test)]

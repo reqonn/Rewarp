@@ -145,7 +145,7 @@ impl Theme {
             Self::Green => [66, 220, 143],
             Self::Purple => [160, 100, 250],
             Self::Pink => [245, 100, 180],
-            Self::Red => [245, 80, 80],
+            Self::Red => [250, 60, 95],
             Self::Custom => return None,
         })
     }

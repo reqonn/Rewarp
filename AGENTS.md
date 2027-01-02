@@ -52,9 +52,9 @@ and a whole-file format buries the real change. Format only what you touch.
    `menu_item` / `submenu`; pop-outs use `widgets::popout`; dropdowns use
    `widgets::dropdown`; every "x" is `ui_kit::close_button`. Hover must be visibly lighter (`color::hover()` or
    `menu_hover()` on dark fills). No white outlines; tone-on-tone panels.
-6. **The accent means "chosen" or "go".** It (`color::accent()`, lime until the
-   user takes another, with `accent_soft()` behind it and `on_accent()` for words
-   on it) is for switches that are on, ticks, the chosen tile or filter,
+6. **The accent means "chosen" or "go".** It (`color::accent()`, which comes with
+   the theme until the user takes another, with `accent_soft()` behind it and
+   `on_accent()` for words on it) is for switches that are on, ticks, the chosen tile or filter,
    the icon of the open tool, the first entry of a menu and the main action of
    a screen (`Button::accent`, one at a time). Sliders, handles and frames are
    white. Timeline tracks have their own colours (`theme::track`); red (`DANGER`) only for destructive actions
