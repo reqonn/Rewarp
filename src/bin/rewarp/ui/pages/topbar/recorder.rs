@@ -16,7 +16,7 @@ pub(super) fn recorder_status(state: &RewarpUiState) -> (String, RecState) {
     if !state.link.works() {
         (tr_ui("Recorder starting…").to_owned(), RecState::Connecting)
     } else if snap.recording.on {
-        let s = snap.recording.secs;
+        let s = state.recording_secs();
         (format!("{} {:02}:{:02}", tr_ui("Recording"), s / 60, s % 60), RecState::Recording)
     } else if !snap.capture.wanted {
         (tr_ui("Capture is disabled").to_owned(), RecState::Off)

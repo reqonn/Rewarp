@@ -63,9 +63,21 @@ pub struct CaptureState {
 pub struct RecordingState {
     pub on: bool,
     pub secs: u64,
+    /// When it began, in Unix seconds. 0 if that is not known, as of an older
+    /// recorder.
+    #[serde(default)]
+    pub since: i64,
     /// Seconds left until it starts.
     pub countdown: u32,
     pub target: Option<String>,
+}
+
+impl RecordingState {
+    /// How long it goes on at `now`, in seconds. Newer than `secs`, which is as
+    /// old as the last answer of the recorder.
+    pub fn secs_at(&self, now: i64) -> u64 {
+        if self.on && self.since > 0 { now.saturating_sub(self.since).max(0) as u64 } else { self.secs }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use rewarp::ipc::{ClipChange, Reply, TrimEdit};
 
 use super::jobs::{Compressed, Muting, RunningExport, Starter};
-use super::recorder::{empty_snapshot, Answer, Outgoing, Pace, RecorderLink};
+use super::recorder::{empty_snapshot, Answer, Outgoing, Pace, RecorderLink, Sight};
 use super::*;
 
 pub(super) struct FakeRecorder {
@@ -258,7 +258,24 @@ fn recording_toggle_with_and_without_countdown() {
     assert_eq!(press(&mut state), (0, false, 0));
     state.snapshot.config.replay.countdown_secs = 0;
     assert_eq!(press(&mut state), (0, true, 9));
+    assert!(state.recording_secs() < 3, "it began just now");
     assert_eq!(press(&mut state), (0, false, 0));
+    assert_eq!(state.recording_secs(), 0);
+}
+
+/// Next to a game the window asks every second or two, and its clock may not
+/// jump because of that.
+#[test]
+fn the_window_counts_the_seconds_by_itself() {
+    let (mut state, _recorder) = test_state();
+    let recording = &mut state.snapshot.recording;
+    (recording.on, recording.secs, recording.since) = (true, 4, 1_000);
+    assert_eq!([1_004, 1_005, 1_006, 1_007].map(|now| recording.secs_at(now)), [4, 5, 6, 7]);
+    // The clock was set back.
+    assert_eq!(recording.secs_at(900), 0);
+    // A recorder from before says nothing but this.
+    recording.since = 0;
+    assert_eq!(recording.secs_at(1_009), 4);
 }
 
 #[test]
@@ -730,14 +747,20 @@ fn the_pace_follows_the_table() {
         ask_every_secs,
         repaint_ms,
     };
-    assert_eq!(state.pace(false), pace(1.0, 1000));
+    assert_eq!(state.pace(Sight::Front), pace(1.0, 1000));
+    assert_eq!(state.pace(Sight::Behind), pace(1.5, 1500));
     state.waiting.compress = Some(Arc::default());
-    assert_eq!(state.pace(false), pace(0.25, 1000));
-    state.snapshot.recording.on = true;
-    assert_eq!(state.pace(false), pace(0.25, 150));
-    assert_eq!(state.pace(true), pace(1.5, 1500));
+    assert_eq!(state.pace(Sight::Front), pace(0.25, 1000));
+    // Both are to be seen beside a game as well.
+    state.snapshot.recording.countdown = 3;
+    assert_eq!([Sight::Front, Sight::Behind].map(|sight| state.pace(sight)), [pace(0.25, 250), pace(0.25, 250)]);
+    assert_eq!(state.pace(Sight::Minimized), pace(1.5, 1500));
+    (state.snapshot.recording.on, state.snapshot.recording.countdown) = (true, 0);
+    assert_eq!(state.pace(Sight::Front), pace(0.25, 150));
+    assert_eq!(state.pace(Sight::Behind), pace(0.9, 1000));
+    assert_eq!(state.pace(Sight::Minimized), pace(1.5, 1500));
     state.link.up = false;
-    assert_eq!(state.pace(true), pace(0.25, 120));
+    assert_eq!(state.pace(Sight::Minimized), pace(0.25, 120));
 }
 
 #[test]
@@ -1005,7 +1028,7 @@ fn the_window_of_a_screenshot_starts_nothing() {
     state.trigger_update_check(false);
     assert!(state.updates.check.is_none() && !state.update_check_due());
     let calm = Pace { ask_every_secs: 1.5, repaint_ms: 1500 };
-    assert_eq!(state.pace(false), calm, "without the recorder it does not hurry either");
+    assert_eq!(state.pace(Sight::Front), calm, "without the recorder it does not hurry either");
 }
 
 #[test]
