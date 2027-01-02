@@ -13,6 +13,12 @@ fn last_word() -> MutexGuard<'static, ()> {
     LAST_WORD.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The clips that the limit counts and that may go for it: all the user sees. A
+/// file that could never be read is not ours to delete, and costs no clip either.
+fn counted(in_order: &str) -> String {
+    format!("WHERE (deleted_at_unix IS NOT NULL OR {READABLE}) {in_order}")
+}
+
 /// A clip that may be deleted to make room.
 pub struct Deletable {
     pub id: i64,
@@ -108,7 +114,7 @@ impl ClipStore {
 
     /// See [`counted_bytes`].
     pub fn used_bytes(&self, root: &Path) -> u64 {
-        self.clips("", []).map_or(0, |clips| counted_bytes(root, clips.iter()))
+        self.clips(&counted(""), []).map_or(0, |clips| counted_bytes(root, clips.iter()))
     }
 
     /// Counts like [`counted_bytes`], but by the files as they are now. Also
@@ -117,7 +123,7 @@ impl ClipStore {
     pub fn look_for_room(&self, root: &Path, keep: &[i64]) -> Result<(u64, Vec<Deletable>), String> {
         let trashed: HashSet<i64> = self.clips_in_trash()?.iter().map(|clip| clip.id).collect();
         let (mut used, mut deletable) = (0, Vec::new());
-        for clip in self.clips("ORDER BY deleted_at_unix IS NULL, deleted_at_unix, created_at_unix, id", [])? {
+        for clip in self.clips(&counted("ORDER BY deleted_at_unix IS NULL, deleted_at_unix, created_at_unix, id"), [])? {
             let file = PathBuf::from(clip.file);
             let bytes = if is_inside(root, &file) { fs::metadata(&file).map_or(0, |m| m.len()) } else { 0 };
             used += bytes;

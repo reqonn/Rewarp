@@ -97,8 +97,9 @@ code wins; update this file in the same change.
   colours.
 - **Dragging clips**: when their folders are out of sight, they come down from the
   top of the page for as long as a clip is held.
-- **A clip that can't be opened** says why in the place of the picture, with what
-  helps and one button for it. Its tile has a word for it in the place of the length.
+- **A clip that can't be opened** says why in the place of the picture, in a few
+  plain words, with one button that helps. A file that could never be read is no
+  clip: it is not shown until it can be read, and nothing ever deletes it.
 - **Settings**: eleven pages in three groups, some with tabs, each a card or two of rows
   separated by `line-soft`. Descriptions are one short sentence.
 - **First-run setup**: steps listed on the left, one step's content on the

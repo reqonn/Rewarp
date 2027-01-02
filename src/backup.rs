@@ -256,7 +256,8 @@ pub fn clips_root_of(backup_file: &Path) -> Option<PathBuf> {
 /// Applies a backup to the library at `clips_root`: names, favourites and
 /// folders of the clips it can find. Returns (restored, not found).
 pub fn apply_backup(lib: &ClipStore, b: &LibraryBackup, clips_root: &Path) -> Result<(usize, usize), String> {
-    let clips = lib.listed_clips()?;
+    // Also those that cannot be read right now, as in a cloud without internet.
+    let clips = lib.found_files()?;
     let mut restored = 0;
     let mut missing = 0;
     for (bc, hit) in b.clips.iter().zip(found_again(&b.clips, &clips, clips_root)) {

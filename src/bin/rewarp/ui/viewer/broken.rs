@@ -14,7 +14,6 @@ pub(in crate::ui) enum Helps {
     ShowFile,
     /// The page with what Windows needs for this format.
     Store(&'static str),
-    Delete,
 }
 
 impl Helps {
@@ -23,7 +22,6 @@ impl Helps {
             Self::TryAgain => "Try again",
             Self::ShowFile => "Show in File Explorer",
             Self::Store(_) => "Open Microsoft Store",
-            Self::Delete => "Delete",
         }
     }
 }
@@ -42,20 +40,20 @@ impl Advice {
     pub fn on(fault: Fault) -> Self {
         let say = |short, title, advice, helps| Self { short, title, advice, helps };
         match fault {
-            Fault::Gone => say("File not found", "File not found", "It was moved, renamed or deleted outside Rewarp.", Helps::TryAgain),
-            Fault::NoDrive => say("Drive not connected", "Drive not connected", "Connect the drive with this clip, then try again.", Helps::TryAgain),
-            Fault::InCloud => say("Not downloaded", "Not downloaded", "This clip is only in your cloud storage. Check your internet connection, then try again.", Helps::TryAgain),
-            Fault::Forbidden => say("No access", "No access", "Windows doesn't let Rewarp open this file.", Helps::ShowFile),
-            Fault::InUse => say("In use", "In use by another app", "Close the app that uses this clip, then try again.", Helps::TryAgain),
-            Fault::Growing => say("Still saving", "Still saving", "Another app is still saving this clip. Try again when it's done.", Helps::TryAgain),
-            Fault::BadDrive => say("Drive error", "Drive error", "Your drive can't read this clip anymore. Back up your other clips.", Helps::ShowFile),
-            Fault::Empty => say("Empty file", "Empty file", "Nothing was saved in this file, so it can't be fixed.", Helps::Delete),
-            Fault::Unfinished => say("Unfinished", "Unfinished clip", "Only part of this file was saved. If you have the original, copy it again.", Helps::ShowFile),
-            Fault::OtherKind => say("Not a video", "Not a video", "Windows can't play this file.", Helps::ShowFile),
-            Fault::OnlySound => say("Only sound", "No video", "This file only has sound.", Helps::ShowFile),
-            Fault::NoDecoder("AV1") => say("Needs AV1", "AV1 extension needed", "Windows needs \"AV1 Video Extension\" to play this clip.", Helps::Store("AV1")),
-            Fault::NoDecoder(_) => say("Needs HEVC", "HEVC extension needed", "Windows needs \"HEVC Video Extensions\" to play this clip.", Helps::Store("HEVC")),
-            Fault::Damaged => say("Damaged", "Damaged clip", "The video in this file can't be read.", Helps::ShowFile),
+            Fault::Gone => say("Not found", "Clip not found", "The file was moved or deleted.", Helps::TryAgain),
+            Fault::NoDrive => say("Drive not connected", "Drive not connected", "Connect the drive this clip is on.", Helps::TryAgain),
+            Fault::InCloud => say("Not downloaded", "Clip not downloaded", "It's in your cloud storage. Check your internet connection.", Helps::TryAgain),
+            Fault::Forbidden => say("No access", "No access", "Windows doesn't let Rewarp open this clip.", Helps::ShowFile),
+            Fault::InUse => say("In use", "In use by another app", "Close the app that uses this clip.", Helps::TryAgain),
+            Fault::Growing => say("Still saving", "Still saving", "Another app is still saving this clip.", Helps::TryAgain),
+            Fault::BadDrive => say("Drive error", "Drive error", "Your drive can't read this clip. Back up your other clips.", Helps::ShowFile),
+            Fault::NoDecoder("AV1") => say("Needs AV1", "AV1 extension needed", "Get \"AV1 Video Extension\" to play this clip.", Helps::Store("AV1")),
+            Fault::NoDecoder(_) => say("Needs HEVC", "HEVC extension needed", "Get \"HEVC Video Extensions\" to play this clip.", Helps::Store("HEVC")),
+            // What exactly is broken in it helps nobody.
+            Fault::Empty | Fault::Unfinished | Fault::OtherKind | Fault::OnlySound => {
+                say("Damaged", "Damaged clip", "This clip can't be played.", Helps::ShowFile)
+            }
+            Fault::Damaged => say("Damaged", "Can't open this clip", "The file may be damaged.", Helps::TryAgain),
         }
     }
 }
@@ -91,6 +89,5 @@ pub(super) fn render(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, fa
         Helps::TryAgain => state.open_clip(f.ctx, f.clip, f.now_secs),
         Helps::ShowFile => crate::ui::show_in_explorer(state, &f.clip.file),
         Helps::Store(format) => rewarp::store::open_decoder_page(format),
-        Helps::Delete => actions::delete_clip(state, f),
     }
 }
