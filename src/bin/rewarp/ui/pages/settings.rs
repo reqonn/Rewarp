@@ -45,7 +45,7 @@ const NAV_ITEM_H: f32 = 36.0;
 const PAGE_MAX_W: f32 = 720.0;
 
 /// Navigation groups, in display order.
-const GROUPS: [(&str, &[SettingsTab]); 3] = [
+const GROUPS: [(&str, &[SettingsTab]); 4] = [
     (
         "Recording",
         &[
@@ -55,7 +55,8 @@ const GROUPS: [(&str, &[SettingsTab]); 3] = [
         ],
     ),
     ("Clips and screenshots", &[SettingsTab::Clipping, SettingsTab::Screenshots, SettingsTab::Hotkeys]),
-    ("App", &[SettingsTab::General, SettingsTab::Appearance, SettingsTab::Storage, SettingsTab::Cloud, SettingsTab::About]),
+    ("Storage", &[SettingsTab::Storage, SettingsTab::Cloud]),
+    ("App", &[SettingsTab::General, SettingsTab::Appearance, SettingsTab::About]),
 ];
 
 /// Icon, title, one-line description, tabs and search keywords of a page.
@@ -115,7 +116,7 @@ fn meta(cat: SettingsTab) -> PageMeta {
         ),
         C::Storage => (
             icons::STORAGE,
-            "Storage",
+            "Local storage",
             "Clips folder, storage limit and backups.",
             &["Files", "Backups"],
             "storage clips folder disk quota limit delete import space trash backup restore",
