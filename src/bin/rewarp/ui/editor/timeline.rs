@@ -348,7 +348,7 @@ fn bars(ui: &Ui, e: &mut Editor, a: &Axis, room: Rect, body: Rect, end: f32) {
             Rect::from_min_size(track.min + Vec2::new(2.0, a), Vec2::new(4.0, size * len))
         };
         let resp = ui.interact(r.expand(6.0), Id::new(id), Sense::drag());
-        let c = if resp.dragged() || resp.hovered() { color::TEXT_DIM } else { color::LINE };
+        let c = if resp.dragged() || resp.hovered() { color::TEXT_DIM } else { color::line() };
         ui.painter().rect_filled(r, Rounding::same(2.0), c);
         let d = resp.drag_delta();
         if resp.dragged() { (if across { d.x } else { d.y }) / len } else { 0.0 }
@@ -396,7 +396,7 @@ fn ruler(ui: &Ui, a: &Axis, r: Rect, total: f64) {
 fn head(ui: &Ui, e: &Editor, a: &Axis, r: Rect) {
     let p = ui.painter();
     if let Some(t) = e.line.line {
-        p.vline(a.x(t), r.top() + RULER_H..=r.bottom(), Stroke::new(1.0_f32, color::ACCENT_DEFAULT));
+        p.vline(a.x(t), r.top() + RULER_H..=r.bottom(), Stroke::new(1.0_f32, color::accent()));
     }
     let x = a.x(e.preview.pos());
     if x < r.left() || x > r.right() {

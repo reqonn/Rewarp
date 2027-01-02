@@ -120,7 +120,7 @@ impl Parts {
         let (pill, _) = ui.allocate_exact_size(vec2(self.width(), HEIGHT), Sense::click());
         let rounding = Rounding::same(radius::MD);
         ui.painter().add(float_shadow(20.0).as_shape(pill, rounding));
-        ui.painter().rect_filled(pill, rounding, color::POPOVER);
+        ui.painter().rect_filled(pill, rounding, color::popover());
 
         let mut x = pill.left() + space::LG;
         let name_width = self.name.size().x;
@@ -134,7 +134,7 @@ impl Parts {
         let sense = if is_reset(zoom) { Sense::hover() } else { Sense::click() };
         let response = ui.interact(button, ui.id().with("reset"), sense);
         let lit = response.hovered() && !is_reset(zoom);
-        let back = if lit { color::GREY_BUTTON_HOVER } else { color::GREY_BUTTON };
+        let back = if lit { color::grey_button_hover() } else { color::grey_button() };
         ui.painter().rect_filled(button, radius::SM, back);
         put_text(ui.painter(), x + space::MD, pill, self.reset);
         x += button_width + space::MD;

@@ -39,14 +39,14 @@ pub(in crate::ui) fn filter_button(ui: &mut Ui, label: &str, active: bool) -> eg
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(g.size().x + space::MD * 2.0 + 18.0, 32.0), Sense::click());
     // An active filter is green, so nobody wonders where the clips went.
     let fill = match (active, resp.hovered()) {
-        (true, _) => color::ACCENT_SOFT,
-        (false, true) => color::HOVER,
-        (false, false) => color::SURFACE,
+        (true, _) => color::accent_soft(),
+        (false, true) => color::hover(),
+        (false, false) => color::surface(),
     };
     ui.painter().rect_filled(rect, Rounding::same(radius::MD), fill);
-    let fg = if active { color::ACCENT_DEFAULT } else { color::TEXT_MUTED };
+    let fg = if active { color::accent() } else { color::TEXT_MUTED };
     ui.painter().galley(Pos2::new(rect.left() + space::MD, rect.center().y - g.size().y / 2.0), g, fg);
-    let chev = if active { color::ACCENT_DEFAULT } else { color::TEXT_DIM };
+    let chev = if active { color::accent() } else { color::TEXT_DIM };
     icons::paint(ui.painter(), Pos2::new(rect.right() - space::MD - 5.0, rect.center().y), icons::CHEVRON_DOWN, 11.0, chev);
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -122,7 +122,7 @@ pub(in crate::ui) fn sort_button(ui: &mut Ui, state: &mut RewarpUiState) {
 /// Large / compact card size.
 pub(in crate::ui) fn style_toggle(ui: &mut Ui, state: &mut RewarpUiState) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(72.0, 32.0), Sense::hover());
-    ui.painter().rect_filled(rect, Rounding::same(radius::MD), color::SURFACE);
+    ui.painter().rect_filled(rect, Rounding::same(radius::MD), color::surface());
     for (i, (icon, compact, tip)) in [(icons::GRID_LARGE, false, "Large cards"), (icons::GRID_SMALL, true, "Compact cards")]
         .into_iter()
         .enumerate()
@@ -131,7 +131,7 @@ pub(in crate::ui) fn style_toggle(ui: &mut Ui, state: &mut RewarpUiState) {
         let resp = ui.interact(r, Id::new(("page_style", i)), Sense::click());
         let on = state.pages.compact == compact;
         if on {
-            ui.painter().rect_filled(r, Rounding::same(radius::SM), color::HOVER);
+            ui.painter().rect_filled(r, Rounding::same(radius::SM), color::hover());
         }
         let fg = if on || resp.hovered() { color::TEXT } else { color::TEXT_DIM };
         icons::paint(ui.painter(), r.center(), icon, 15.0, fg);
@@ -185,7 +185,7 @@ pub(in crate::ui) fn breadcrumbs(ui: &mut Ui, state: &mut RewarpUiState, path: &
             let (r, resp) = ui.allocate_exact_size(g.size(), Sense::click());
             let dropping = resp.dnd_hover_payload::<DraggedClips>().is_some();
             if dropping {
-                ui.painter().rect_filled(r.expand2(Vec2::new(6.0, 3.0)), Rounding::same(radius::SM), color::HOVER);
+                ui.painter().rect_filled(r.expand2(Vec2::new(6.0, 3.0)), Rounding::same(radius::SM), color::hover());
             }
             let fg = if dropping || resp.hovered() { color::TEXT } else { color::TEXT_DIM };
             ui.painter().galley(r.min, g, fg);

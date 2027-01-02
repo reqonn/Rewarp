@@ -425,7 +425,7 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState) {
                 ui.label(RichText::new(tr_ui(page.text)).font(text::body()).color(color::TEXT_MUTED));
                 if page.takes_over {
                     ui.add_space(space::MD);
-                    egui::Frame::none().fill(color::INSET).rounding(Rounding::same(radius::MD)).inner_margin(egui::Margin::symmetric(space::MD, 0.0)).show(ui, |ui| {
+                    egui::Frame::none().fill(color::inset()).rounding(Rounding::same(radius::MD)).inner_margin(egui::Margin::symmetric(space::MD, 0.0)).show(ui, |ui| {
                         let time = ui.input(|i| i.time);
                         super::settings::default_screenshot_app_row(ui, time);
                     });
@@ -500,7 +500,7 @@ fn rest(ui: &mut Ui, state: &RewarpUiState, since: &str) -> Option<Place> {
     p.text(Pos2::new(x, head.bottom() - 2.0), Align2::LEFT_BOTTOM, format!("Rewarp {CURRENT_VERSION}"), text::body(), color::TEXT_MUTED);
     ui.add_space(space::LG);
     let mut go = None;
-    egui::Frame::none().fill(color::INSET).rounding(Rounding::same(radius::MD)).show(ui, |ui| {
+    egui::Frame::none().fill(color::inset()).rounding(Rounding::same(radius::MD)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         for news in news_since(since) {
             if row(ui, news) {
@@ -526,7 +526,7 @@ fn foot(ui: &mut Ui, now: usize, count: usize, can_try: bool) -> Turn {
     let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::hover());
     if count > 1 {
         for n in 0..count {
-            let ink = if n == now { color::TEXT } else { color::LINE };
+            let ink = if n == now { color::TEXT } else { color::line() };
             ui.painter().circle_filled(Pos2::new(line.left() + 5.0 + n as f32 * 14.0, line.center().y), 3.5, ink);
         }
     }
@@ -550,12 +550,12 @@ fn row(ui: &mut Ui, news: &News) -> bool {
     let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), if leads { Sense::click() } else { Sense::hover() });
     if leads {
         if resp.hovered() {
-            ui.painter().rect_filled(r, Rounding::same(radius::MD), color::HOVER);
+            ui.painter().rect_filled(r, Rounding::same(radius::MD), color::hover());
         }
         icons::paint(ui.painter(), Pos2::new(r.right() - space::LG, r.center().y), icons::FORWARD, 12.0, color::TEXT_MUTED);
     }
     let tile = Rect::from_center_size(Pos2::new(r.left() + space::MD + 17.0, r.center().y), Vec2::splat(34.0));
-    ui.painter().rect_filled(tile, Rounding::same(radius::MD), color::RAISED);
+    ui.painter().rect_filled(tile, Rounding::same(radius::MD), color::raised());
     icons::paint(ui.painter(), tile.center(), news.icon, 17.0, color::TEXT);
     let left = tile.right() + space::MD;
     let words = Rect::from_min_max(Pos2::new(left, r.center().y - 18.0), Pos2::new(r.right() - space::XXL, r.bottom()));

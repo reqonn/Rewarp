@@ -22,19 +22,19 @@ pub enum Ground {
 
 impl Ground {
     fn tile(self) -> Color32 {
-        if self == Self::Page { color::SURFACE } else { color::HOVER }
+        if self == Self::Page { color::surface() } else { color::hover() }
     }
 
     fn tile_hovered(self) -> Color32 {
-        if self == Self::Page { color::HOVER } else { color::GREY_BUTTON }
+        if self == Self::Page { color::hover() } else { color::grey_button() }
     }
 
     fn number(self) -> Color32 {
-        if self == Self::Page { color::HOVER } else { color::GREY_BUTTON }
+        if self == Self::Page { color::hover() } else { color::grey_button() }
     }
 
     fn line(self) -> Color32 {
-        if self == Self::Page { color::LINE_SOFT } else { color::GREY_BUTTON }
+        if self == Self::Page { color::line_soft() } else { color::grey_button() }
     }
 
     /// Above and below a step. Less in a window, for low screens.
@@ -76,14 +76,14 @@ fn tile(ui: &mut Ui, on: Ground, r: Rect, provider: Provider, chosen: bool) -> b
     let (p, round) = (ui.painter(), Rounding::same(radius::MD));
     p.rect_filled(r, round, if resp.hovered() && !chosen { on.tile_hovered() } else { on.tile() });
     if chosen {
-        p.rect_filled(r, round, color::ACCENT_SOFT);
+        p.rect_filled(r, round, color::accent_soft());
     }
     let room = r.width() - space::MD * 2.0;
     let line = |words: &str, y: f32, font: egui::FontId, ink| {
         let words = widgets::fit(ui, tr_ui(words), font.clone(), room);
         p.text(Pos2::new(r.left() + space::MD, r.center().y + y), Align2::LEFT_CENTER, words, font, ink);
     };
-    line(provider.name(), -9.0, text::label(), if chosen { color::ACCENT_DEFAULT } else { color::TEXT });
+    line(provider.name(), -9.0, text::label(), if chosen { color::accent() } else { color::TEXT });
     line(provider.detail(), 10.0, text::caption(), color::TEXT_MUTED);
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
@@ -156,8 +156,8 @@ fn words(ui: &mut Ui, on: Ground, width: f32, number: usize, step: &Step, done: 
     let p = ui.painter();
     let middle = all.min + Vec2::splat(NUMBER / 2.0);
     if done {
-        p.circle_filled(middle, NUMBER / 2.0, color::ACCENT_DEFAULT);
-        icons::paint(p, middle, icons::CHECK, 13.0, color::ON_PRIMARY);
+        p.circle_filled(middle, NUMBER / 2.0, color::accent());
+        icons::paint(p, middle, icons::CHECK, 13.0, color::on_accent());
     } else {
         p.circle_filled(middle, NUMBER / 2.0, on.number());
         p.text(middle, Align2::CENTER_CENTER, number, text::label(), color::TEXT);

@@ -63,10 +63,10 @@ pub(super) fn tabs(ui: &mut Ui, e: &mut Editor, r: Rect) {
         let chosen = list.len() == 1 || e.side == *side || (i == 0 && !list.iter().any(|t| t.0 == e.side));
         let on = chosen && e.side_open;
         if on || resp.hovered() {
-            ui.painter().rect_filled(at, Rounding::same(radius::MD), if on { color::RAISED } else { color::HOVER });
+            ui.painter().rect_filled(at, Rounding::same(radius::MD), if on { color::raised() } else { color::hover() });
         }
         let fg = if on || resp.hovered() { color::TEXT } else { color::TEXT_MUTED };
-        icons::paint(ui.painter(), egui::Pos2::new(at.center().x, at.top() + 24.0), icon, 21.0, if on { color::ACCENT_DEFAULT } else { fg });
+        icons::paint(ui.painter(), egui::Pos2::new(at.center().x, at.top() + 24.0), icon, 21.0, if on { color::accent() } else { fg });
         ui.painter().text(egui::Pos2::new(at.center().x, at.bottom() - 15.0), egui::Align2::CENTER_CENTER, tr_ui(label), text::body(), fg);
         if resp.clicked() {
             // Like on the left: a click on the open one closes it.
@@ -424,7 +424,7 @@ fn of_title(ui: &mut Ui, e: &mut Editor, mut t: Title) {
     let id = t.id;
     let before = t.clone();
     name_row(ui, tr_ui("Text"), t.secs);
-    egui::Frame::none().fill(color::INSET).rounding(Rounding::same(radius::MD)).inner_margin(Margin::same(10.0)).show(ui, |ui| {
+    egui::Frame::none().fill(color::inset()).rounding(Rounding::same(radius::MD)).inner_margin(Margin::same(10.0)).show(ui, |ui| {
         let edit = ui.add(
             TextEdit::multiline(&mut t.text)
                 .id(Id::new(("editor_title_text", id)))

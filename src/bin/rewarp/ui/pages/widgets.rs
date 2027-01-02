@@ -19,7 +19,7 @@ pub(super) fn rail_button(ui: &mut Ui, icon: &str, tooltip: &str, active: bool) 
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::click());
     let hovered = resp.hovered();
     if active || hovered {
-        let fill = if active { color::RAISED } else { color::SURFACE };
+        let fill = if active { color::raised() } else { color::surface() };
         ui.painter().rect_filled(rect, Rounding::same(radius::MD + 2.0), fill);
     }
     let fg = if active {
@@ -40,14 +40,14 @@ pub(super) fn rail_storage(ui: &mut Ui, used: f32, cap: f32, active: bool) -> Re
     let hovered = resp.hovered();
     let p = ui.painter();
     if active || hovered {
-        p.rect_filled(rect, Rounding::same(radius::MD + 2.0), if active { color::RAISED } else { color::SURFACE });
+        p.rect_filled(rect, Rounding::same(radius::MD + 2.0), if active { color::raised() } else { color::surface() });
     }
     let c = Pos2::new(rect.center().x, rect.top() + 18.0);
     const R: f32 = 9.5;
-    p.circle_stroke(c, R, Stroke::new(3.0_f32, color::LINE));
+    p.circle_stroke(c, R, Stroke::new(3.0_f32, color::line()));
     let frac = (used / cap).clamp(0.0, 1.0);
     if frac > 0.0 {
-        let fg = if frac > 0.95 { color::WARNING } else { color::ACCENT_DEFAULT };
+        let fg = if frac > 0.95 { color::WARNING } else { color::accent() };
         // Always long enough to see.
         let sweep = frac.max(0.04) * std::f32::consts::TAU;
         let n = (sweep * 8.0).ceil().max(3.0) as usize;
@@ -122,7 +122,7 @@ pub(super) fn keycap(ui: &Ui, left_center: Pos2, combo: &str) -> Rect {
     for k in keys(combo) {
         let w = cap_width(ui, &k);
         let r = Rect::from_min_size(Pos2::new(x, top), Vec2::new(w, CAP_H));
-        ui.painter().rect_filled(r, Rounding::same(radius::SM), color::KEYCAP);
+        ui.painter().rect_filled(r, Rounding::same(radius::SM), color::keycap());
         ui.painter().text(r.center(), Align2::CENTER_CENTER, k, keycap_font(), color::TEXT);
         x += w + CAP_GAP;
     }
@@ -162,8 +162,8 @@ pub(super) fn popout(
         .show(ctx, |ui| {
             ui.set_opacity(ease);
             egui::Frame::none()
-                .fill(color::POPOVER)
-                .stroke(Stroke::new(1.0_f32, color::LINE))
+                .fill(color::popover())
+                .stroke(Stroke::new(1.0_f32, color::line()))
                 .rounding(Rounding::same(radius::MD))
                 .inner_margin(Margin::same(space::LG))
                 .shadow(egui::epaint::Shadow {
@@ -212,7 +212,7 @@ pub(super) fn dropdown(ui: &mut Ui, id: Id, size: Vec2, current: &str, options: 
     let mut open = ctx.data(|d| d.get_temp::<bool>(open_key).unwrap_or(false));
     let (field, resp) = ui.allocate_exact_size(size, Sense::click());
     let hov = ctx.animate_bool_with_time(resp.id, resp.hovered() || open, 0.10);
-    ui.painter().rect_filled(field, Rounding::same(radius::SM), lerp(color::INSET, color::SURFACE, hov));
+    ui.painter().rect_filled(field, Rounding::same(radius::SM), lerp(color::inset(), color::surface(), hov));
     ui.painter().text(Pos2::new(field.left() + space::MD, field.center().y), Align2::LEFT_CENTER, current, text::body(), color::TEXT);
     let chev = if open { icons::CHEVRON_UP } else { icons::CHEVRON_DOWN };
     icons::paint(ui.painter(), Pos2::new(field.right() - 16.0, field.center().y), chev, 11.0, color::TEXT_MUTED);
@@ -243,8 +243,8 @@ pub(super) fn dropdown(ui: &mut Ui, id: Id, size: Vec2, current: &str, options: 
                     color: Color32::from_black_alpha(120),
                 }
                 .as_shape(list, Rounding::same(radius::MD)));
-                p.rect_filled(list, Rounding::same(radius::MD), color::MENU);
-                p.rect_stroke(list, Rounding::same(radius::MD), Stroke::new(1.0_f32, color::MENU_EDGE));
+                p.rect_filled(list, Rounding::same(radius::MD), color::menu());
+                p.rect_stroke(list, Rounding::same(radius::MD), Stroke::new(1.0_f32, color::menu_edge()));
                 for (i, (label, sel)) in options.iter().enumerate() {
                     let r = Rect::from_min_size(
                         Pos2::new(list.left() + pad, list.top() + pad + i as f32 * ROW_H),
@@ -252,7 +252,7 @@ pub(super) fn dropdown(ui: &mut Ui, id: Id, size: Vec2, current: &str, options: 
                     );
                     let row = ui.interact(r, id.with(("row", i)), Sense::click());
                     if row.hovered() {
-                        ui.painter().rect_filled(r, Rounding::same(radius::SM), color::MENU_HOVER);
+                        ui.painter().rect_filled(r, Rounding::same(radius::SM), color::menu_hover());
                     }
                     ui.painter().text(
                         Pos2::new(r.left() + space::SM + 2.0, r.center().y),
@@ -262,7 +262,7 @@ pub(super) fn dropdown(ui: &mut Ui, id: Id, size: Vec2, current: &str, options: 
                         if *sel { color::TEXT_BRIGHT } else { color::TEXT },
                     );
                     if *sel {
-                        icons::paint(ui.painter(), Pos2::new(r.right() - space::SM - 4.0, r.center().y), icons::CHECK, 12.0, color::ACCENT_DEFAULT);
+                        icons::paint(ui.painter(), Pos2::new(r.right() - space::SM - 4.0, r.center().y), icons::CHECK, 12.0, color::accent());
                     }
                     if row.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                         picked = Some(i);
@@ -309,7 +309,7 @@ pub(super) fn popout_row(
     let p = ui.painter();
     if resp.hovered() {
         // Clearly lighter than the pop-out behind it.
-        p.rect_filled(rect.expand2(Vec2::new(6.0, 0.0)), Rounding::same(radius::SM), color::MENU_EDGE);
+        p.rect_filled(rect.expand2(Vec2::new(6.0, 0.0)), Rounding::same(radius::SM), color::menu_edge());
     }
     icons::paint(p, Pos2::new(rect.left() + 10.0, rect.center().y), icon, 19.0, color::TEXT_MUTED);
     p.text(
@@ -349,7 +349,7 @@ pub(super) fn hotkey_box(ui: &mut Ui, id: Id, combo: &str, rebinding: bool, size
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let resp = ui.interact(rect, id, Sense::click());
     let hover_t = ui.ctx().animate_bool_with_time(id, resp.hovered() || rebinding, 0.10);
-    ui.painter().rect_filled(rect, Rounding::same(radius::SM), lerp(color::INSET, color::SURFACE, hover_t));
+    ui.painter().rect_filled(rect, Rounding::same(radius::SM), lerp(color::inset(), color::surface(), hover_t));
     if rebinding {
         ui.painter().rect_stroke(rect, Rounding::same(radius::SM), Stroke::new(1.0_f32, color::TEXT_MUTED));
         ui.painter().text(rect.center(), Align2::CENTER_CENTER, tr_ui("Press your keys…"), text::label(), color::TEXT);
@@ -372,14 +372,14 @@ pub(super) fn hotkey_box(ui: &mut Ui, id: Id, combo: &str, rebinding: bool, size
 /// at the end of the range. Returns `Some(true)` when + was pressed and
 /// `Some(false)` for −. Used for the custom clip length and Trash days.
 pub(crate) fn stepper(ui: &mut Ui, id: Id, rect: Rect, value: &str, can_down: bool, can_up: bool) -> Option<bool> {
-    ui.painter().rect_filled(rect, Rounding::same(radius::SM), color::INSET);
+    ui.painter().rect_filled(rect, Rounding::same(radius::SM), color::inset());
     let side = rect.height();
     let mut out = None;
     for (up, x, enabled) in [(false, rect.left(), can_down), (true, rect.right() - side, can_up)] {
         let r = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::splat(side)).shrink(3.0);
         let resp = ui.interact(r, id.with(up), if enabled { Sense::click() } else { Sense::hover() });
         if enabled && resp.hovered() {
-            ui.painter().rect_filled(r, Rounding::same(radius::SM), color::HOVER);
+            ui.painter().rect_filled(r, Rounding::same(radius::SM), color::hover());
         }
         let fg = if enabled { color::TEXT } else { color::TEXT_DIM };
         icons::paint(ui.painter(), r.center(), if up { icons::ADD } else { icons::MINUS }, 12.0, fg);
@@ -481,7 +481,7 @@ pub(super) fn fps_stepper(ui: &mut Ui, id: Id, fps: u32, smooth: &[u32], size: V
 /// Segmented choice filling `rect`: equal parts on a dark track, the current
 /// one on `RAISED`. Returns the option clicked, if it differs from `current`.
 pub(crate) fn segmented_in<T: Copy + PartialEq>(ui: &mut Ui, rect: Rect, id_salt: &str, options: &[(T, &str)], current: T) -> Option<T> {
-    ui.painter().rect_filled(rect, Rounding::same(radius::MD), color::INSET);
+    ui.painter().rect_filled(rect, Rounding::same(radius::MD), color::inset());
     let inner = rect.shrink(2.0);
     let w = inner.width() / options.len().max(1) as f32;
     let mut picked = None;
@@ -490,9 +490,9 @@ pub(crate) fn segmented_in<T: Copy + PartialEq>(ui: &mut Ui, rect: Rect, id_salt
         let resp = ui.interact(r, Id::new(("segmented", id_salt, i)), Sense::click());
         let on = *value == current;
         if on {
-            ui.painter().rect_filled(r, Rounding::same(radius::SM), color::RAISED);
+            ui.painter().rect_filled(r, Rounding::same(radius::SM), color::raised());
         } else if resp.hovered() {
-            ui.painter().rect_filled(r, Rounding::same(radius::SM), color::SURFACE);
+            ui.painter().rect_filled(r, Rounding::same(radius::SM), color::surface());
         }
         let fg = if on { color::TEXT } else { color::TEXT_MUTED };
         ui.painter().text(r.center(), Align2::CENTER_CENTER, tr_ui(label), text::label(), fg);
@@ -541,7 +541,7 @@ pub(in crate::ui) fn unchosen_dim(ui: &Ui, card: Id, hovered: bool) -> u8 {
 
 /// Around a card that is chosen, or whose menu is open.
 pub(in crate::ui) fn chosen_edge(p: &egui::Painter, card: Rect) {
-    p.rect_stroke(card.shrink(1.0), Rounding::same(radius::MD), Stroke::new(2.0_f32, color::ACCENT_DEFAULT));
+    p.rect_stroke(card.shrink(1.0), Rounding::same(radius::MD), Stroke::new(2.0_f32, color::accent()));
 }
 
 /// The box for choosing a card: no background, just a clean outline, filled
@@ -549,8 +549,8 @@ pub(in crate::ui) fn chosen_edge(p: &egui::Painter, card: Rect) {
 pub(in crate::ui) fn tick_box(p: &egui::Painter, center: Pos2, on: bool, hot: bool) {
     let (r, round) = (Rect::from_center_size(center, Vec2::splat(22.0)), Rounding::same(6.0));
     if on {
-        p.rect_filled(r, round, color::ACCENT_DEFAULT);
-        icons::paint(p, center, icons::CHECK, 15.0, color::ON_PRIMARY);
+        p.rect_filled(r, round, color::accent());
+        icons::paint(p, center, icons::CHECK, 15.0, color::on_accent());
     } else {
         p.rect_stroke(r.translate(Vec2::new(0.0, 1.0)), round, Stroke::new(2.0_f32, Color32::from_black_alpha(110)));
         p.rect_stroke(r, round, Stroke::new(2.0_f32, Color32::from_white_alpha(if hot { 255 } else { 215 })));

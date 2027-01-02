@@ -221,7 +221,7 @@ mod tests {
     fn corners_are_round_and_the_shadow_fades() {
         let mut canvas = Canvas::new(60, 40).unwrap();
         let whole = canvas.whole();
-        canvas.fill(whole, 0.0, [255, 255, 255], 1.0);
+        canvas.fill(whole, 0.0, egui::Color32::WHITE, 1.0);
         let mut sheet = Sheet::new(60, 40, 10.0, 1.0).unwrap();
         sheet.take(&mut canvas);
         let m = sheet.margin;

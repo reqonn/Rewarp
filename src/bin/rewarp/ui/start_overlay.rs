@@ -34,7 +34,7 @@ pub fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
     Area::new(id).order(Order::Foreground).fixed_pos(screen.min).fade_in(false).show(ctx, |ui| {
         ui.allocate_rect(screen, Sense::click_and_drag());
         ui.set_opacity(alpha);
-        ui.painter().rect_filled(screen, 0.0, color::BG);
+        ui.painter().rect_filled(screen, 0.0, color::bg());
         let column = Rect::from_center_size(screen.center(), COLUMN);
         paint_column(ui.painter(), column, state.pictures.app_icon.as_ref(), waited);
     });
@@ -68,7 +68,7 @@ fn paint_column(painter: &Painter, column: Rect, logo: Option<&TextureHandle>, w
     y += 32.0 + space::MD;
 
     let track = Rect::from_min_size(pos2(middle - TRACK.x / 2.0, y), TRACK);
-    painter.rect_filled(track, 2.0, color::GREY_BUTTON);
+    painter.rect_filled(track, 2.0, color::grey_button());
     painter.with_clip_rect(track).rect_filled(band(track, waited), 2.0, color::TEXT_MUTED);
 }
 

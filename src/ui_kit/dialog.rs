@@ -47,7 +47,7 @@ pub fn modal<R>(ctx: &Context, id: Id, width: f32, add: impl FnOnce(&mut Ui) -> 
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             Frame::none()
-                .fill(color::POPOVER)
+                .fill(color::popover())
                 .rounding(Rounding::same(radius::LG))
                 .inner_margin(Margin::same(space::XL))
                 .shadow(egui::epaint::Shadow {

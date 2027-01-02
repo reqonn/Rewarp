@@ -68,7 +68,7 @@ pub fn render(ctx: &egui::Context, snapshot: &RecorderState, now: f64) {
         .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -66.0))
         .show(ctx, |ui| {
             Frame::none()
-                .fill(color::POPOVER)
+                .fill(color::popover())
                 .rounding(Rounding::same(radius::MD))
                 .shadow(float_shadow(16.0))
                 .inner_margin(Margin::symmetric(14.0, 9.0))
@@ -89,7 +89,7 @@ pub fn render(ctx: &egui::Context, snapshot: &RecorderState, now: f64) {
 
 fn paint_bar(ui: &mut egui::Ui, part_left: f32) {
     let (track, _) = ui.allocate_exact_size(BAR, Sense::hover());
-    ui.painter().rect_filled(track, 1.5, color::GREY_BUTTON);
+    ui.painter().rect_filled(track, 1.5, color::grey_button());
     let left = Rect::from_min_size(track.min, vec2(BAR.x * part_left, BAR.y));
     ui.painter().rect_filled(left, 1.5, color::WARNING);
 }

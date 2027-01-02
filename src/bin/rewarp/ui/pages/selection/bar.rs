@@ -141,8 +141,8 @@ impl Parts {
 
         let mut x = card.left() + space::LG;
         let badge = Rect::from_min_size(Pos2::new(x, mid - BADGE_H / 2.0), Vec2::new(self.widths[0], BADGE_H));
-        p.rect_filled(badge, Rounding::same(BADGE_H / 2.0), color::ACCENT_DEFAULT);
-        p.galley(Align2::CENTER_CENTER.align_size_within_rect(self.number.size(), badge).min, self.number.clone(), color::ON_PRIMARY);
+        p.rect_filled(badge, Rounding::same(BADGE_H / 2.0), color::accent());
+        p.galley(Align2::CENTER_CENTER.align_size_within_rect(self.number.size(), badge).min, self.number.clone(), color::on_accent());
         x = badge.right() + space::SM;
         words(x, &self.words, color::TEXT);
         x += self.widths[1] + space::MD;
@@ -150,7 +150,7 @@ impl Parts {
         let all = button(x, self.all_wide());
         let resp = ui.interact(all, id.with("all"), if chosen.all { Sense::hover() } else { Sense::click() });
         let over = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() && !chosen.all, 0.10);
-        p.rect_filled(all, Rounding::same(radius::SM), lerp(color::RAISED, color::HOVER, over));
+        p.rect_filled(all, Rounding::same(radius::SM), lerp(color::raised(), color::hover(), over));
         words(all.left() + space::MD, &self.all, if chosen.all { color::TEXT_DIM } else { color::TEXT });
         if !chosen.all && resp.on_hover_text(tr_ui("Ctrl+A")).on_hover_cursor(CursorIcon::PointingHand).clicked() {
             pressed = Some(Pressed::All);
@@ -161,7 +161,7 @@ impl Parts {
             let place = button(x, self.widths[n + 2]);
             let resp = ui.interact(place, id.with(("tool", n)), Sense::click());
             let over = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.10);
-            let (veil, ink) = if tool.danger { (color::DANGER_BG_HOVER, color::DANGER) } else { (color::HOVER, color::TEXT) };
+            let (veil, ink) = if tool.danger { (color::DANGER_BG_HOVER, color::DANGER) } else { (color::hover(), color::TEXT) };
             p.rect_filled(place, Rounding::same(radius::SM), lerp(Color32::TRANSPARENT, veil, over));
             // The words may still be on their way to their full width.
             let p = p.with_clip_rect(place);
@@ -194,7 +194,7 @@ const DIVIDER: f32 = space::SM * 2.0 + 1.0;
 
 /// Draws it after what ends at `x` and returns where the next group begins.
 fn divider(p: &egui::Painter, x: f32, mid: f32) -> f32 {
-    p.vline(x + space::SM + 0.5, (mid - 10.0)..=(mid + 10.0), Stroke::new(1.0_f32, color::MENU_DIVIDER));
+    p.vline(x + space::SM + 0.5, (mid - 10.0)..=(mid + 10.0), Stroke::new(1.0_f32, color::menu_divider()));
     x + DIVIDER
 }
 

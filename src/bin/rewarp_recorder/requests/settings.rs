@@ -95,6 +95,7 @@ pub(super) fn update(core: &Core, mut new: AppConfig) -> Answer {
         sink.sync_stats();
     }
     rewarp::audio::set_sounds(&new);
+    rewarp::ui_kit::theme::color::follow(&new.app);
     let old = std::mem::replace(&mut g.config, new.clone());
     // Before the slow work below: by its end a hotkey may have changed them.
     g.save_settings();

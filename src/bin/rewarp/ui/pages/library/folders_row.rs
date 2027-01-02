@@ -44,10 +44,10 @@ pub(in crate::ui) fn folder_tile(ui: &mut Ui, state: &mut RewarpUiState, name: &
     let moving = held.as_ref().is_some_and(|h| h.0 == name);
     let dropping = resp.dnd_hover_payload::<DraggedClips>().is_some();
     let hover_t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() || dropping, 0.12);
-    let fill = widgets::lerp(color::SURFACE, color::HOVER, hover_t);
+    let fill = widgets::lerp(color::surface(), color::hover(), hover_t);
     ui.painter().rect_filled(rect, Rounding::same(radius::MD), fill);
     if dropping {
-        ui.painter().rect_filled(rect, Rounding::same(radius::MD), color::HOVER);
+        ui.painter().rect_filled(rect, Rounding::same(radius::MD), color::hover());
     }
     icons::paint(ui.painter(), Pos2::new(rect.left() + 24.0, rect.center().y), icons::FOLDER, 20.0, color::TEXT_MUTED);
     let x = rect.left() + 46.0;
@@ -104,7 +104,7 @@ pub(in crate::ui) fn place_folder(ui: &Ui, state: &mut RewarpUiState, held: &str
     let Some(p) = ui.ctx().pointer_interact_pos().filter(|p| held != name && around.contains(*p)) else { return };
     let after = p.x > tile.center().x;
     let x = if after { around.right() } else { around.left() };
-    ui.painter().rect_filled(Rect::from_x_y_ranges(x - 1.5..=x + 1.5, tile.y_range()), Rounding::same(1.5), color::ACCENT_DEFAULT);
+    ui.painter().rect_filled(Rect::from_x_y_ranges(x - 1.5..=x + 1.5, tile.y_range()), Rounding::same(1.5), color::accent());
     if ui.input(|i| i.pointer.any_released()) {
         egui::DragAndDrop::clear_payload(ui.ctx());
         folders::reorder(state, held, name, after, now_secs);
@@ -117,7 +117,7 @@ pub(in crate::ui) fn carried_folder(ui: &Ui, label: &str) {
     ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
     let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::new("page_folder_ghost")));
     let r = Rect::from_min_size(p - Vec2::new(24.0, TILE_H / 2.0), Vec2::new(TILE_W, TILE_H));
-    painter.rect_filled(r, Rounding::same(radius::MD), color::HOVER);
+    painter.rect_filled(r, Rounding::same(radius::MD), color::hover());
     icons::paint(&painter, Pos2::new(r.left() + 24.0, r.center().y), icons::FOLDER, 20.0, color::TEXT_MUTED);
     painter.text(Pos2::new(r.left() + 46.0, r.center().y), Align2::LEFT_CENTER, label, text::label(), color::TEXT);
 }
@@ -126,8 +126,8 @@ pub(in crate::ui) fn new_folder_tile(ui: &mut Ui, state: &mut RewarpUiState, now
     let (rect, _) = ui.allocate_exact_size(Vec2::new(TILE_W, TILE_H), Sense::hover());
     let resp = ui.interact(rect, Id::new("page_new_folder_tile"), Sense::click());
     let hover_t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.12);
-    ui.painter().rect_filled(rect, Rounding::same(radius::MD), widgets::lerp(color::BG, color::SURFACE, hover_t));
-    ui.painter().rect_stroke(rect.shrink(0.5), Rounding::same(radius::MD), Stroke::new(1.0_f32, color::LINE_SOFT));
+    ui.painter().rect_filled(rect, Rounding::same(radius::MD), widgets::lerp(color::bg(), color::surface(), hover_t));
+    ui.painter().rect_stroke(rect.shrink(0.5), Rounding::same(radius::MD), Stroke::new(1.0_f32, color::line_soft()));
     let fg = widgets::lerp(color::TEXT_DIM, color::TEXT, hover_t);
     icons::paint(ui.painter(), Pos2::new(rect.left() + 24.0, rect.center().y), icons::ADD, 14.0, fg);
     let label = tr_ui("New folder");
@@ -145,7 +145,7 @@ pub(in crate::ui) fn new_folder_tile(ui: &mut Ui, state: &mut RewarpUiState, now
 pub(in crate::ui) fn name_tile(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
     let id = Id::new(folders::NAME_EDIT);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(TILE_W, TILE_H), Sense::hover());
-    ui.painter().rect_filled(rect, Rounding::same(radius::MD), color::RAISED);
+    ui.painter().rect_filled(rect, Rounding::same(radius::MD), color::raised());
     icons::paint(ui.painter(), Pos2::new(rect.left() + 24.0, rect.center().y), icons::FOLDER, 20.0, color::TEXT_MUTED);
     let Some((old, _)) = &state.pages.rename_folder else { return };
     // Right where the name was.

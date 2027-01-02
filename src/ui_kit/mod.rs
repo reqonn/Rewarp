@@ -5,6 +5,7 @@
 //! [`theme`], so a design change is a single edit. See `AGENTS.md`.
 
 pub mod button;
+pub mod colors;
 pub mod dialog;
 pub mod fonts;
 pub mod icons;

@@ -119,7 +119,7 @@ pub(super) fn clips_popout(ctx: &egui::Context, state: &mut RewarpUiState, ancho
         }
         ui.add_space(space::XS);
         let fg = if ready { color::TEXT } else { color::TEXT_DIM };
-        let fills = if ready { GREY } else { [color::GREY_BUTTON; 2] };
+        let fills = if ready { grey() } else { [color::grey_button(); 2] };
         let save = solid_button(ui, tr_ui("Save clip"), fg, fills, |p, at| {
             icons::paint(p, at, icons::TRIM, 13.0, fg);
         });
@@ -232,9 +232,9 @@ pub(super) fn quality_popout(ctx: &egui::Context, state: &mut RewarpUiState, anc
                 };
                 let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 36.0), Sense::click());
                 let hov = resp.hovered();
-                let fill = if sel { color::ACCENT_SOFT } else if hov { color::HOVER } else { color::INSET };
+                let fill = if sel { color::accent_soft() } else if hov { color::hover() } else { color::inset() };
                 ui.painter().rect_filled(r, Rounding::same(radius::SM), fill);
-                let fg = if sel { color::ACCENT_DEFAULT } else if hov { color::TEXT } else { color::TEXT_MUTED };
+                let fg = if sel { color::accent() } else if hov { color::TEXT } else { color::TEXT_MUTED };
                 ui.painter().text(r.center(), Align2::CENTER_CENTER, label, text::label(), fg);
                 if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && !sel {
                     state.snapshot.config.video.choose_size(res_now, fps);
@@ -275,7 +275,7 @@ pub(super) fn record_button(ui: &mut Ui, state: &mut RewarpUiState, active: bool
     } else {
         (tr_ui("Start recording").to_owned(), color::TEXT)
     };
-    let fills = if active { [color::RECORD, color::RECORD_HOVER] } else { GREY };
+    let fills = if active { [color::RECORD, color::RECORD_HOVER] } else { grey() };
     let button = solid_button(ui, &label, fg, fills, |p, at| {
         if active {
             p.rect_filled(Rect::from_center_size(at, Vec2::splat(MARK)), Rounding::same(2.0), Color32::WHITE);
@@ -288,7 +288,11 @@ pub(super) fn record_button(ui: &mut Ui, state: &mut RewarpUiState, active: bool
     }
 }
 
-const GREY: [Color32; 2] = [color::GREY_BUTTON, color::GREY_BUTTON_HOVER];
+/// At rest and hovered.
+fn grey() -> [Color32; 2] {
+    [color::grey_button(), color::grey_button_hover()]
+}
+
 /// The sign in front of the words of a [`solid_button`].
 const MARK: f32 = 10.0;
 

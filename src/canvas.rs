@@ -1,5 +1,6 @@
 //! A picture in our memory that GDI can draw into and copy from.
 
+use egui::Color32;
 use windows::Win32::Foundation::{COLORREF, HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
     AddFontMemResourceEx, BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW,
@@ -49,9 +50,6 @@ impl Drop for ScreenDc {
 /// Letters are drawn this many times as large and made smaller, so they keep
 /// their shape and distances. At their own size GDI moves them to whole pixels.
 const FINE: i32 = 4;
-
-/// Colours are red, green, blue.
-pub type Rgb = [u8; 3];
 
 pub struct Canvas {
     dc: HDC,
@@ -115,7 +113,22 @@ impl Canvas {
     }
 
     /// Fills `area` with soft round corners.
-    pub fn fill(&mut self, area: RECT, radius: f32, [r, g, b]: Rgb, opacity: f32) {
+    pub fn fill(&mut self, area: RECT, radius: f32, color: Color32, opacity: f32) {
+        self.paint(area, radius, |_, _| ([color.b(), color.g(), color.r()], opacity));
+    }
+
+    /// Draws a picture of just the size of `area`, with soft round corners. It has four bytes for
+    /// each pixel, blue first.
+    pub fn picture(&mut self, area: RECT, radius: f32, bgra: &[u8]) {
+        let width = (area.right - area.left) as usize;
+        self.paint(area, radius, |x, y| {
+            let at = (y * width + x) * 4;
+            ([bgra[at], bgra[at + 1], bgra[at + 2]], 1.0)
+        });
+    }
+
+    /// `what` tells the color of a place in `area`, blue first, and how much of it there is.
+    fn paint(&mut self, area: RECT, radius: f32, what: impl Fn(usize, usize) -> ([u8; 3], f32)) {
         let (width, height) = (self.width, self.height);
         let half = ((area.right - area.left) as f32 / 2.0, (area.bottom - area.top) as f32 / 2.0);
         let middle = (area.left as f32 + half.0, area.top as f32 + half.1);
@@ -126,9 +139,10 @@ impl Canvas {
                 let dx = ((x as f32 + 0.5 - middle.0).abs() - half.0 + radius).max(0.0);
                 let dy = ((y as f32 + 0.5 - middle.1).abs() - half.1 + radius).max(0.0);
                 let covered = if radius > 0.0 { (radius + 0.5 - dx.hypot(dy)).clamp(0.0, 1.0) } else { 1.0 };
+                let (color, opacity) = what((x - area.left) as usize, (y - area.top) as usize);
                 let much = covered * opacity;
                 let at = (y as usize * width as usize + x as usize) * 4;
-                for (old, new) in pixels[at..at + 3].iter_mut().zip([b, g, r]) {
+                for (old, new) in pixels[at..at + 3].iter_mut().zip(color) {
                     *old = (f32::from(*old) * (1.0 - much) + f32::from(new) * much).round() as u8;
                 }
             }
@@ -136,7 +150,7 @@ impl Canvas {
     }
 
     /// Writes `words` into `area`.
-    pub fn write(&mut self, words: &str, font: &Font, area: RECT, how: DRAW_TEXT_FORMAT, [r, g, b]: Rgb) {
+    pub fn write(&mut self, words: &str, font: &Font, area: RECT, how: DRAW_TEXT_FORMAT, color: Color32) {
         let (wide, high) = (area.right - area.left, area.bottom - area.top);
         // Room for what may reach over the edges.
         let over = if how.0 & DT_NOCLIP.0 == 0 {
@@ -164,7 +178,7 @@ impl Canvas {
                 }
                 let much = ink as f32 / (FINE * FINE * 255) as f32;
                 let at = ((py * width + px) * 4) as usize;
-                for (old, new) in to[at..at + 3].iter_mut().zip([b, g, r]) {
+                for (old, new) in to[at..at + 3].iter_mut().zip([color.b(), color.g(), color.r()]) {
                     *old = (f32::from(*old) + (f32::from(new) - f32::from(*old)) * much).round() as u8;
                 }
             }
@@ -283,12 +297,12 @@ mod tests {
     fn round_corners_stay_free() {
         let mut canvas = Canvas::new(20, 10).unwrap();
         let whole = canvas.whole();
-        canvas.fill(whole, 5.0, [10, 20, 30], 1.0);
+        canvas.fill(whole, 5.0, Color32::from_rgb(10, 20, 30), 1.0);
         let pixel = |c: &mut Canvas, x: usize, y: usize| c.pixels()[(y * 20 + x) * 4..][..3].to_vec();
         assert_eq!(pixel(&mut canvas, 0, 0), [0, 0, 0]);
         assert_eq!(pixel(&mut canvas, 10, 5), [30, 20, 10]);
         // Over the edge is fine.
-        canvas.fill(RECT { left: -5, top: -5, right: 50, bottom: 50 }, 0.0, [255; 3], 0.5);
+        canvas.fill(RECT { left: -5, top: -5, right: 50, bottom: 50 }, 0.0, Color32::WHITE, 0.5);
         assert_eq!(pixel(&mut canvas, 0, 0), [128; 3]);
         assert!(Canvas::new(0, 5).is_err());
     }
@@ -297,7 +311,7 @@ mod tests {
     fn copies_and_words_arrive() {
         let mut from = Canvas::new(60, 30).unwrap();
         let whole = from.whole();
-        from.fill(whole, 0.0, [1, 2, 3], 1.0);
+        from.fill(whole, 0.0, Color32::from_rgb(1, 2, 3), 1.0);
         let mut to = Canvas::new(60, 30).unwrap();
         to.copy(&from, RECT { left: 0, top: 0, right: 30, bottom: 30 });
         assert_eq!(to.pixels()[..3], [3, 2, 1]);
@@ -310,7 +324,7 @@ mod tests {
         let font = Font::new(16);
         let (w, h) = to.measure("Hello", &font);
         assert!(w > 20 && h >= 16);
-        to.write("Hello", &font, whole, DRAW_TEXT_FORMAT(0), [255; 3]);
+        to.write("Hello", &font, whole, DRAW_TEXT_FORMAT(0), Color32::WHITE);
         assert!(to.pixels().iter().any(|b| *b > 200));
     }
 
@@ -320,7 +334,7 @@ mod tests {
         let (whole, font) = (canvas.whole(), Font::new(16));
         assert_eq!(canvas.measure("", &font), (0, 0));
         for how in [DRAW_TEXT_FORMAT(0), DT_NOCLIP, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS] {
-            canvas.write("", &font, whole, how, [255; 3]);
+            canvas.write("", &font, whole, how, Color32::WHITE);
         }
         assert!(canvas.pixels().iter().all(|b| *b == 0));
     }

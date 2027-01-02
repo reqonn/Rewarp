@@ -18,7 +18,7 @@ fn is_same(a: f32, b: f32) -> bool {
 }
 
 fn galley(ui: &Ui, speed: f32) -> Arc<egui::Galley> {
-    let tint = if is_same(speed, 1.0) { Color32::WHITE } else { color::ACCENT_DEFAULT };
+    let tint = if is_same(speed, 1.0) { Color32::WHITE } else { color::accent() };
     ui.painter().layout_no_wrap(speed_label(speed), text::title(), tint)
 }
 

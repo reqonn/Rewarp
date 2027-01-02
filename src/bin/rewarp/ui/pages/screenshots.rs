@@ -535,7 +535,7 @@ fn preview(ui: &Ui, place: Rect, picture: Option<&TextureHandle>, size: (u32, u3
     let Some(texture) = picture.filter(|_| !fills) else {
         return tile::picture(ui.painter(), place, picture, icons::IMAGE, deleted);
     };
-    ui.painter().rect_filled(place, tile::TOP, color::INSET);
+    ui.painter().rect_filled(place, tile::TOP, color::inset());
     let room = place.shrink(10.0);
     let scale = (room.width() / w).min(room.height() / h).min(1.0 / ui.ctx().pixels_per_point());
     let r = Rect::from_center_size(place.center(), Vec2::new(w, h) * scale);

@@ -271,7 +271,7 @@ pub(in crate::ui) fn clip_card(
                         Color32::from_gray(170 - 30 * k as u8),
                     ),
                     None => {
-                        gp.rect_filled(back, rr, color::RAISED);
+                        gp.rect_filled(back, rr, color::raised());
                     }
                 }
             }
@@ -294,14 +294,14 @@ pub(in crate::ui) fn clip_card(
                     Color32::from_gray(235),
                 ),
                 None => {
-                    gp.rect_filled(r, rr, color::SURFACE);
+                    gp.rect_filled(r, rr, color::surface());
                 }
             }
-            gp.rect_stroke(r, rr, Stroke::new(1.0_f32, color::LINE));
+            gp.rect_stroke(r, rr, Stroke::new(1.0_f32, color::line()));
             if n > 1 {
                 let c = r.right_top() + Vec2::new(-2.0, 2.0);
-                gp.circle_filled(c, 13.0, color::ACCENT_DEFAULT);
-                gp.text(c, Align2::CENTER_CENTER, n.to_string(), text::label(), color::ON_PRIMARY);
+                gp.circle_filled(c, 13.0, color::accent());
+                gp.text(c, Align2::CENTER_CENTER, n.to_string(), text::label(), color::on_accent());
             }
         }
     } else if resp.drag_stopped() {

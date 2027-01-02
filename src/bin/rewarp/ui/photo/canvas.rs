@@ -2,9 +2,10 @@
 
 use egui::{Align2, Color32, CursorIcon, Id, PointerButton, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use rewarp::photo::{Area, Ink, Kind, Mark, Point};
+use rewarp::ui_kit::colors::solid;
 use rewarp::ui_kit::theme::{color, text};
 
-use super::{erase, held, rgb, width_of, zoom, PhotoEditor, Tool};
+use super::{erase, held, width_of, zoom, PhotoEditor, Tool};
 use crate::ui::tr_ui;
 
 /// Around the picture.
@@ -186,9 +187,9 @@ fn paint_picture(p: &egui::Painter, e: &PhotoEditor, texture: egui::TextureId, m
     p.add(shadow.as_shape(map.rect, 0.0));
     let [l, t, r, b] = if e.tool == Tool::Crop { [0.0, 0.0, size[0], size[1]] } else { photo.visible() };
     let uv = Rect::from_min_max(Pos2::new(l / size[0], t / size[1]), Pos2::new(r / size[0], b / size[1]));
-    p.rect_filled(map.rect, 0.0, color::SURFACE);
+    p.rect_filled(map.rect, 0.0, color::surface());
     p.image(texture, map.rect, uv, Color32::WHITE);
-    p.rect_stroke(map.rect.expand(0.5), 0.0, Stroke::new(1.0_f32, color::GREY_BUTTON_HOVER));
+    p.rect_stroke(map.rect.expand(0.5), 0.0, Stroke::new(1.0_f32, color::grey_button_hover()));
     map.rect
 }
 
@@ -200,7 +201,7 @@ fn paint_tail(p: &egui::Painter, map: Map, live: &Mark, tail: &[Point], pointer:
     }
     let mut line: Vec<Pos2> = tail.iter().chain(&pointer).map(|t| map.to_screen(*t)).collect();
     line.dedup_by(|a, b| a.distance(*b) < 0.3);
-    let (wide, tint) = ((live.width * map.scale).max(1.0), rgb(live.color).gamma_multiply(live.solid));
+    let (wide, tint) = ((live.width * map.scale).max(1.0), solid(live.color).gamma_multiply(live.solid));
     if live.solid >= 1.0 {
         // Round joints, where one line meets the next.
         for at in &line {
@@ -362,14 +363,14 @@ fn pick(ui: &Ui, e: &mut PhotoEditor, painter: &egui::Painter, pointer: Option<P
     const AROUND: i64 = 5;
     let c = pointer + Vec2::new(70.0, -70.0);
     let glass = Rect::from_center_size(c, Vec2::splat(EACH * (AROUND * 2 + 1) as f32));
-    painter.rect_filled(glass.expand(4.0), 8.0, color::POPOVER);
+    painter.rect_filled(glass.expand(4.0), 8.0, color::popover());
     for dy in -AROUND..=AROUND {
         for dx in -AROUND..=AROUND {
             let (px, py) = (x as i64 + dx, y as i64 + dy);
             let inside = px >= 0 && py >= 0 && px < i64::from(e.shown.width()) && py < i64::from(e.shown.height());
             if inside {
                 let [r, g, b, _] = e.shown.get_pixel(px as u32, py as u32).0;
-                painter.rect_filled(Rect::from_center_size(c + Vec2::new(dx as f32, dy as f32) * EACH, Vec2::splat(EACH)), 0.0, rgb([r, g, b]));
+                painter.rect_filled(Rect::from_center_size(c + Vec2::new(dx as f32, dy as f32) * EACH, Vec2::splat(EACH)), 0.0, solid([r, g, b]));
             }
         }
     }

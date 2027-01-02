@@ -53,10 +53,10 @@ pub(super) fn rail(ui: &mut Ui, e: &mut Editor, r: Rect) {
         let resp = ui.interact(at, Id::new(("editor_rail", i)), Sense::click());
         let on = e.panel == Some(panel);
         if on || resp.hovered() {
-            ui.painter().rect_filled(at, Rounding::same(radius::MD), if on { color::RAISED } else { color::HOVER });
+            ui.painter().rect_filled(at, Rounding::same(radius::MD), if on { color::raised() } else { color::hover() });
         }
         let fg = if on || resp.hovered() { color::TEXT } else { color::TEXT_MUTED };
-        entry(ui, at, icon, if on { color::ACCENT_DEFAULT } else { fg }, label, fg);
+        entry(ui, at, icon, if on { color::accent() } else { fg }, label, fg);
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             e.panel = (!on).then_some(panel);
         }
@@ -78,7 +78,7 @@ fn draw_button(ui: &mut Ui, e: &mut Editor, at: Rect) {
     let resp = ui.interact(at, Id::new("editor_rail_draw"), if can { Sense::click() } else { Sense::hover() });
     let lit = can && resp.hovered();
     if lit {
-        ui.painter().rect_filled(at, Rounding::same(radius::MD), color::HOVER);
+        ui.painter().rect_filled(at, Rounding::same(radius::MD), color::hover());
     }
     let fg = if lit { color::TEXT } else if can { color::TEXT_MUTED } else { color::TEXT_DIM };
     entry(ui, at, icons::PEN, fg, "Draw", fg);
@@ -187,7 +187,7 @@ fn frame(ui: &mut Ui, e: &mut Editor) {
         let resp = parts::card(ui, Id::new(("editor_shape", i)), r, on);
         let size = if ratio > 1.0 { Vec2::new(24.0, 24.0 / ratio) } else { Vec2::new(24.0 * ratio, 24.0) };
         let mark = Rect::from_center_size(Pos2::new(r.left() + 26.0, r.center().y), size);
-        ui.painter().rect_stroke(mark, Rounding::same(2.5), Stroke::new(1.6_f32, if on { color::ACCENT_DEFAULT } else { color::TEXT_MUTED }));
+        ui.painter().rect_stroke(mark, Rounding::same(2.5), Stroke::new(1.6_f32, if on { color::accent() } else { color::TEXT_MUTED }));
         let x = r.left() + 50.0;
         ui.painter().text(Pos2::new(x, r.center().y - 8.0), Align2::LEFT_CENTER, tr_ui(name), text::label(), color::TEXT);
         ui.painter().text(Pos2::new(x, r.center().y + 9.0), Align2::LEFT_CENTER, tr_ui(what), text::caption(), color::TEXT_MUTED);

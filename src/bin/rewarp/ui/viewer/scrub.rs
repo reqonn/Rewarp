@@ -181,7 +181,7 @@ pub(super) fn hover_card(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame
         color: Color32::from_black_alpha(140),
     };
     p.add(shadow.as_shape(card, round));
-    p.rect_filled(card, round, color::INSET);
+    p.rect_filled(card, round, color::inset());
     if let Some(tex) = state.viewer.scrub.near(f32::INFINITY) {
         paint_rounded_image(&p, tex.id(), card, round, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
     }

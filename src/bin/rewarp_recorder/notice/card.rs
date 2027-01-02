@@ -4,12 +4,14 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use egui::Color32;
 use image::imageops::{resize, FilterType};
 use rewarp::audio::{play, Chime};
-use rewarp::canvas::{Canvas, Font, Rgb};
+use rewarp::canvas::{Canvas, Font};
 use rewarp::log;
 use rewarp::screenshot::RawFrame;
 use rewarp::ui_kit::icons;
+use rewarp::ui_kit::theme::{color, radius};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER};
@@ -29,18 +31,6 @@ use super::{is_wanted, newest_clip, About, Trouble};
 /// After a change, or while the pointer is on it.
 const STAYS_AFTER: Duration = Duration::from_secs(2);
 const TICK_MS: u32 = 100;
-
-const BACK: Rgb = [30, 30, 33];
-/// Under the pointer, when a click anywhere does something.
-const BACK_LIT: Rgb = [42, 42, 46];
-const HOVER: Rgb = [60, 60, 66];
-const INSET: Rgb = [10, 10, 11];
-const TEXT: Rgb = [236, 236, 239];
-const MUTED: Rgb = [160, 160, 168];
-const LIME: Rgb = [182, 240, 60];
-const LIME_LIT: Rgb = [199, 250, 94];
-const ON_LIME: Rgb = [12, 12, 13];
-const AMBER: Rgb = [245, 166, 35];
 
 /// Where everything is, in points: left, top, right, bottom.
 pub(super) struct Layout {
@@ -152,27 +142,23 @@ impl Paint {
 
     /// The picture of the clip and how long it is, as in the library. `lit`: a click plays it.
     fn clip(&mut self, place: RECT, length: &str, lit: bool) {
-        self.canvas.fill(place, 0.0, INSET, 1.0);
-        let wide = self.canvas.whole().right as usize;
-        if let Some(picture) = &self.picture {
-            let pixels = self.canvas.pixels();
-            for (y, row) in picture.bgra.chunks_exact(picture.width as usize * 4).enumerate() {
-                let to = ((place.top as usize + y) * wide + place.left as usize) * 4;
-                pixels[to..to + row.len()].copy_from_slice(row);
-            }
+        let round = radius::SM * self.scale;
+        match &self.picture {
+            Some(picture) => self.canvas.picture(place, round, &picture.bgra),
+            None => self.canvas.fill(place, round, color::inset(), 1.0),
         }
         let middle = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
         let px = |points: f32| (points * self.scale).round() as i32;
         if lit {
             let (x, y, half) = ((place.left + place.right) / 2, (place.top + place.bottom) / 2, px(14.0));
             let round = RECT { left: x - half, top: y - half, right: x + half, bottom: y + half };
-            self.canvas.fill(round, half as f32, [0; 3], 0.7);
-            self.canvas.write(icons::PLAY, &self.small_signs, round, middle, TEXT);
+            self.canvas.fill(round, half as f32, Color32::BLACK, 0.7);
+            self.canvas.write(icons::PLAY, &self.small_signs, round, middle, color::TEXT);
         }
         let width = self.canvas.measure(length, &self.small).0 + px(8.0);
         let chip = RECT { left: place.right - px(4.0) - width, top: place.bottom - px(19.0), right: place.right - px(4.0), bottom: place.bottom - px(4.0) };
-        self.canvas.fill(chip, 3.0 * self.scale, [0; 3], 0.7);
-        self.canvas.write(length, &self.small, chip, middle, TEXT);
+        self.canvas.fill(chip, 3.0 * self.scale, Color32::BLACK, 0.7);
+        self.canvas.write(length, &self.small, chip, middle, color::TEXT);
     }
 }
 
@@ -236,38 +222,38 @@ impl Notice {
         let (layout, scale, clip_lit) = (self.about.layout(), self.paint.scale, self.under == Some(Part::Clip));
         let [sign, title, line, turn_on, close] = [layout.sign, layout.title, layout.line, TURN_ON, layout.close].map(|points| self.paint.area(points));
         let paint = &mut self.paint;
-        paint.canvas.fill(paint.canvas.whole(), 0.0, if clip_lit { BACK_LIT } else { BACK }, 1.0);
+        paint.canvas.fill(paint.canvas.whole(), 0.0, if clip_lit { color::hover() } else { color::popover() }, 1.0);
         let (words, below) = match &self.about {
             About::Saved(clip) => {
                 paint.clip(sign, &clip.length, clip_lit);
                 (clip.title.as_str(), clip.line.as_str())
             }
             About::Trouble(trouble) => {
-                paint.canvas.write(icons::WARNING, &paint.signs, sign, middle, AMBER);
+                paint.canvas.write(icons::WARNING, &paint.signs, sign, middle, color::WARNING);
                 trouble.words()
             }
             about @ (About::Game(_) | About::Switched(_)) => {
                 let (icon, words) = about.switch().map_or_else(Default::default, |switch| switch.says(self.on));
-                paint.canvas.write(icon, &paint.signs, sign, middle, if self.on { LIME } else { MUTED });
+                paint.canvas.write(icon, &paint.signs, sign, middle, if self.on { color::accent() } else { color::TEXT_MUTED });
                 (words, if let About::Game(game) = about { game.as_str() } else { "" })
             }
         };
         let Paint { canvas, font, thin, small_signs, .. } = paint;
-        canvas.write(words, font, title, left, TEXT);
-        canvas.write(below, thin, line, left, MUTED);
+        canvas.write(words, font, title, left, color::TEXT);
+        canvas.write(below, thin, line, left, color::TEXT_MUTED);
         if !self.on && matches!(self.about, About::Game(_)) {
-            let back = if self.under == Some(Part::TurnOn) { LIME_LIT } else { LIME };
+            let back = if self.under == Some(Part::TurnOn) { color::accent_hover() } else { color::accent() };
             canvas.fill(turn_on, 9.0 * scale, back, 1.0);
-            canvas.write("Turn on", font, turn_on, middle, ON_LIME);
+            canvas.write("Turn on", font, turn_on, middle, color::on_accent());
         }
         if matches!(self.about, About::Switched(_)) {
             return;
         }
         let lit = self.under == Some(Part::Close);
         if lit {
-            canvas.fill(close, 8.0 * scale, HOVER, 1.0);
+            canvas.fill(close, 8.0 * scale, color::grey_button_hover(), 1.0);
         }
-        canvas.write(icons::CLOSE, small_signs, close, middle, if lit { TEXT } else { MUTED });
+        canvas.write(icons::CLOSE, small_signs, close, middle, if lit { color::TEXT } else { color::TEXT_MUTED });
     }
 
     fn redraw(&mut self) {
@@ -609,11 +595,11 @@ mod tests {
         let (core, dir) = (TestCore::new(), TestDir::new());
         let picture = dir.path().join("a.png");
         image::RgbaImage::from_pixel(64, 36, image::Rgba([200, 100, 50, 255])).save(&picture).unwrap();
-        for (picture, colour) in [(picture, [50, 100, 200]), (dir.path().join("none"), [INSET[2], INSET[1], INSET[0]])] {
+        for (picture, colour) in [(picture, Color32::from_rgb(200, 100, 50)), (dir.path().join("none"), color::inset())] {
             let mut n = notice(&core, About::Saved(Saved { picture, ..clip(1) }));
             n.compose();
             let at = (30 * n.paint.canvas.whole().right as usize + 20) * 4;
-            assert_eq!(n.paint.canvas.pixels()[at..at + 3], colour);
+            assert_eq!(n.paint.canvas.pixels()[at..at + 3], [colour.b(), colour.g(), colour.r()]);
         }
     }
 

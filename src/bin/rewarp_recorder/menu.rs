@@ -82,9 +82,9 @@ impl Status {
         } else if !cfg.replay.on {
             ("Capture is disabled".to_owned(), color::TEXT_DIM)
         } else if let Some(game) = g.recorded_game() {
-            (game.to_owned(), color::ACCENT_DEFAULT)
+            (game.to_owned(), color::accent())
         } else if desktop {
-            ("Capturing desktop".to_owned(), color::ACCENT_DEFAULT)
+            ("Capturing desktop".to_owned(), color::accent())
         } else {
             ("No game detected".to_owned(), color::TEXT_DIM)
         };
@@ -144,7 +144,7 @@ unsafe fn pop_up(owner: HWND, rows: Vec<Row>, at: POINT) -> Option<Action> {
     let look = Look::new(rows, dpi as f32 / 96.0);
 
     let menu = CreatePopupMenu().ok()?;
-    let back = CreateSolidBrush(gdi(color::MENU));
+    let back = CreateSolidBrush(gdi(color::menu()));
     let info = MENUINFO {
         cbSize: std::mem::size_of::<MENUINFO>() as u32,
         fMask: MIM_BACKGROUND,
@@ -332,13 +332,13 @@ impl Look {
     }
 
     unsafe fn paint(&self, row: usize, w: i32, h: i32, hover: bool) -> Option<Picture> {
-        let mut p = Picture::new(w, h, color::MENU)?;
+        let mut p = Picture::new(w, h, color::menu())?;
         let (fw, fh) = (w as f32, h as f32);
         let s = self.scale;
         match self.rows.get(row)? {
             Row::Line => {
                 let y = (fh / 2.0).floor();
-                p.fill([10.0 * s, y, fw - 10.0 * s, y + s.round().max(1.0)], 0.0, color::MENU_DIVIDER);
+                p.fill([10.0 * s, y, fw - 10.0 * s, y + s.round().max(1.0)], 0.0, color::menu_divider());
             }
             Row::Header { status, light } => {
                 let top = (h - self.logo_size) / 2;
@@ -354,7 +354,7 @@ impl Look {
             }
             Row::Item { sign, text, key, enabled, switch, .. } => {
                 if hover && *enabled {
-                    p.fill([4.0 * s, 1.0 * s, fw - 4.0 * s, fh - 1.0 * s], 6.0 * s, color::MENU_HOVER);
+                    p.fill([4.0 * s, 1.0 * s, fw - 4.0 * s, fh - 1.0 * s], 6.0 * s, color::menu_hover());
                 }
                 let ink = if *enabled { color::TEXT } else { color::TEXT_DIM };
                 match sign {
@@ -372,10 +372,10 @@ impl Look {
                 if let Some(on) = switch {
                     let (right, cy) = (fw - 14.0 * s, fh / 2.0);
                     let left = right - 28.0 * s;
-                    let track = if *on { color::ACCENT_DEFAULT } else { color::GREY_BUTTON };
+                    let track = if *on { color::accent() } else { color::grey_button() };
                     p.fill([left, cy - 8.0 * s, right, cy + 8.0 * s], 8.0 * s, track);
                     let cx = if *on { right - 8.0 * s } else { left + 8.0 * s };
-                    let knob = if *on { color::ON_PRIMARY } else { color::TEXT };
+                    let knob = if *on { color::on_accent() } else { color::TEXT };
                     let r = 5.5 * s;
                     p.fill([cx - r, cy - r, cx + r, cy + r], r, knob);
                 }
@@ -505,7 +505,7 @@ mod tests {
             record_key: "Alt+F9".into(),
         };
         let menus = [
-            status("Valorant", color::ACCENT_DEFAULT, false, true),
+            status("Valorant", color::accent(), false, true),
             status("Recording 01:24", color::RECORD, true, true),
             status("Capture is disabled", color::TEXT_DIM, false, false),
         ];

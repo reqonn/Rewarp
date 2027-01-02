@@ -117,7 +117,7 @@ fn status_cards(ui: &mut Ui, state: &mut RewarpUiState, area: Rect, now_secs: f6
     let w = (area.width() - GAP * (cols - 1) as f32) / cols as f32;
     let cell = |i: usize| Rect::from_min_size(area.min + Vec2::new((w + GAP) * (i % cols) as f32, (CARD_H + GAP) * (i / cols) as f32), Vec2::new(w, CARD_H));
     for i in 0..4 {
-        ui.painter().rect_filled(cell(i), Rounding::same(radius::MD), color::SURFACE);
+        ui.painter().rect_filled(cell(i), Rounding::same(radius::MD), color::surface());
     }
     replay_card(ui, state, cell(0), now_secs);
     most_played_card(ui, state, cell(1));
@@ -127,8 +127,8 @@ fn status_cards(ui: &mut Ui, state: &mut RewarpUiState, area: Rect, now_secs: f6
 
 fn icon_tile(ui: &Ui, cell: Rect, icon: &str, on: bool) -> f32 {
     let tile = Rect::from_center_size(Pos2::new(cell.left() + space::LG + 18.0, cell.center().y), Vec2::splat(36.0));
-    ui.painter().rect_filled(tile, Rounding::same(radius::SM), color::RAISED);
-    icons::paint(ui.painter(), tile.center(), icon, 17.0, if on { color::ACCENT_DEFAULT } else { color::TEXT_MUTED });
+    ui.painter().rect_filled(tile, Rounding::same(radius::SM), color::raised());
+    icons::paint(ui.painter(), tile.center(), icon, 17.0, if on { color::accent() } else { color::TEXT_MUTED });
     tile.right() + space::MD
 }
 
@@ -156,7 +156,7 @@ fn replay_card(ui: &mut Ui, state: &mut RewarpUiState, cell: Rect, now_secs: f64
     card_text(ui, cell, icons::REPLAY, on, "Instant replay", &line, cell.width() - 122.0);
     let mut c = card_control(ui, cell, 48.0);
     let mut v = on;
-    if c.add(Toggle::new(&mut v, color::ACCENT_DEFAULT)).changed() {
+    if c.add(Toggle::new(&mut v)).changed() {
         state.dispatch_ipc(Request::Replay(v), now_secs);
     }
 }
@@ -174,7 +174,7 @@ fn most_played_card(ui: &mut Ui, state: &mut RewarpUiState, cell: Rect) {
     };
     let resp = ui.interact(cell, Id::new("page_home_most_played"), Sense::click());
     if resp.hovered() {
-        ui.painter().rect_filled(cell, Rounding::same(radius::MD), color::RAISED);
+        ui.painter().rect_filled(cell, Rounding::same(radius::MD), color::raised());
     }
     let tile = Rect::from_center_size(Pos2::new(cell.left() + space::LG + 18.0, cell.center().y), Vec2::splat(36.0));
     paint_game_badge(ui, state, tile, &game, color::TEXT_DIM);
@@ -211,7 +211,7 @@ fn storage_card(ui: &mut Ui, state: &mut RewarpUiState, cell: Rect) {
     if cap > 0.0 {
         let frac = (used / cap).clamp(0.0, 1.0);
         let bar = Rect::from_min_size(Pos2::new(cell.left() + space::LG, cell.bottom() - 9.0), Vec2::new(cell.width() - space::LG * 2.0, 3.0));
-        ui.painter().rect_filled(bar, Rounding::same(1.5), color::HOVER);
+        ui.painter().rect_filled(bar, Rounding::same(1.5), color::hover());
         if frac > 0.0 {
             let fill = Rect::from_min_size(bar.min, Vec2::new(bar.width() * frac, bar.height()));
             ui.painter().rect_filled(fill, Rounding::same(1.5), if frac > 0.9 { color::WARNING } else { color::TEXT_MUTED });
@@ -268,7 +268,7 @@ fn clip_picture(ui: &Ui, state: &mut RewarpUiState, rect: Rect, round: Rounding,
         let (frame, pos) = super::hover_play::frame_for(ctx, state, clip, None, want_w);
         (tex, at) = (frame.or(tex), pos);
     }
-    ui.painter().rect_filled(rect, round, color::RAISED);
+    ui.painter().rect_filled(rect, round, color::raised());
     if let Some(t) = tex {
         crate::art::paint_rounded_image(ui.painter(), t.id(), rect, round, stills::fill_uv(t.size_vec2(), rect), Color32::WHITE);
     }
@@ -351,7 +351,7 @@ fn shade(ctx: &egui::Context) -> egui::TextureHandle {
         let (x, y) = ((i % N) as f32 / (N - 1) as f32, (i / N) as f32 / (N - 1) as f32);
         let side = 0.8 * (1.0 - smooth(x / 0.65));
         let foot = smooth((y - 0.3) / 0.68);
-        *dot = color::BG.gamma_multiply(1.0 - (1.0 - side) * (1.0 - foot));
+        *dot = color::bg().gamma_multiply(1.0 - (1.0 - side) * (1.0 - foot));
     }
     let t = ctx.load_texture("home_shade", img, egui::TextureOptions::LINEAR);
     ctx.data_mut(|d| d.insert_temp(id, t.clone()));

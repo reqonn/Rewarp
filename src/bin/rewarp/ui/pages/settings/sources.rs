@@ -108,13 +108,13 @@ pub(super) fn sources(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         row(ui, "Audio sources", tr_ui("Choose what gets recorded."), |_| ());
         ui.add_space(space::XS);
         egui::Frame::none()
-            .fill(color::INSET)
+            .fill(color::inset())
             .rounding(Rounding::same(radius::MD))
             .inner_margin(egui::Margin::symmetric(space::LG, space::XS))
             .show(ui, |ui| source_list(ui, state, now));
         ui.add_space(space::XS);
         row(ui, "Separate tracks", tr_ui("Adjust or mute each app after recording."), |ui| {
-            if ui.add(Toggle::new(&mut state.snapshot.config.sound.separate_tracks, color::ACCENT_DEFAULT)).changed() {
+            if ui.add(Toggle::new(&mut state.snapshot.config.sound.separate_tracks)).changed() {
                 commit(state, now);
             }
         });

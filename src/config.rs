@@ -21,7 +21,7 @@ mod video;
 mod views;
 
 pub use app_tracks::{app_name, same_app, AppNames, APP_TRACKS, SOUND_TRACKS};
-pub use choices::{AutoKeep, EcoMode, Hotkey, ScreenshotCard, Smoothness, SnipBar, UiSound};
+pub use choices::{AutoKeep, EcoMode, Hotkey, ScreenshotCard, Smoothness, SnipBar, Theme, UiSound, LIME};
 pub use clip_length::ClipLength;
 pub use encoder_load::fits_encode_budget;
 pub use frame_rate::FrameRate;

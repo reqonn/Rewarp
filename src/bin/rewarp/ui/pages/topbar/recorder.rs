@@ -73,7 +73,7 @@ pub(super) fn recorder_button(ui: &mut Ui, state: &mut RewarpUiState, room: Room
             let name = state.snapshot.capture.game.clone().unwrap_or_else(|| "Desktop".to_owned());
             let r = Rect::from_center_size(mark, Vec2::splat(20.0));
             paint_game_badge(ui, state, r, &name, color::TEXT_DIM);
-            ui.painter().circle_filled(r.right_bottom() - Vec2::splat(1.0), 3.5, color::ACCENT_DEFAULT);
+            ui.painter().circle_filled(r.right_bottom() - Vec2::splat(1.0), 3.5, color::accent());
         }
         RecState::Waiting => {
             icons::paint(ui.painter(), mark, icons::GAMES, 18.0, fg);
@@ -99,7 +99,7 @@ pub(super) fn recorder_popout(ctx: &egui::Context, state: &mut RewarpUiState, an
             popout_heading(ui, "Instant replay");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let mut on = state.snapshot.capture.wanted;
-                if ui.add(Toggle::new(&mut on, color::ACCENT_DEFAULT)).changed() {
+                if ui.add(Toggle::new(&mut on)).changed() {
                     state.dispatch_ipc(Request::Replay(on), now_secs);
                 }
                 let lbl = if on { "On" } else { "Off" };
@@ -115,7 +115,7 @@ pub(super) fn recorder_popout(ctx: &egui::Context, state: &mut RewarpUiState, an
         let leads_on = !on || (game.is_none() && !desktop);
         let (bx, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 72.0), Sense::hover());
         let box_resp = ui.interact(bx, id.with("status"), Sense::click());
-        ui.painter().rect_filled(bx, Rounding::same(radius::SM), if leads_on && box_resp.hovered() { color::SURFACE } else { color::INSET });
+        ui.painter().rect_filled(bx, Rounding::same(radius::SM), if leads_on && box_resp.hovered() { color::surface() } else { color::inset() });
         let trouble = state.snapshot.capture.trouble;
         let (title, sub) = match &game {
             _ if trouble.is_some() => (tr_ui(CaptureTrouble::TITLE).to_owned(), tr_ui(trouble.map_or("", CaptureTrouble::why)).to_owned()),

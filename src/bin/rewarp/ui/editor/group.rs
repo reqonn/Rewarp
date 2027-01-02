@@ -130,7 +130,7 @@ impl Editor {
         if ids != self.all_picked() {
             self.pick_these(ids);
         }
-        ui.painter().rect(area, Rounding::same(3.0), color::ACCENT_SOFT.gamma_multiply(0.6), Stroke::new(1.0_f32, color::ACCENT_DEFAULT));
+        ui.painter().rect(area, Rounding::same(3.0), color::accent_soft().gamma_multiply(0.6), Stroke::new(1.0_f32, color::accent()));
     }
 }
 

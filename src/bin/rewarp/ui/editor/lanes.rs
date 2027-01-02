@@ -185,7 +185,7 @@ fn selected(ui: &Ui, r: Rect) {
             let grip = Rect::from_min_size(Pos2::new(x, r.top()), Vec2::new(8.0, r.height()));
             p.rect_filled(grip, round, color::TEXT_BRIGHT);
             let h = (r.height() * 0.3).min(14.0);
-            p.vline(grip.center().x, grip.center().y - h / 2.0..=grip.center().y + h / 2.0, Stroke::new(1.5_f32, color::BG));
+            p.vline(grip.center().x, grip.center().y - h / 2.0..=grip.center().y + h / 2.0, Stroke::new(1.5_f32, color::bg()));
         }
     }
 }
@@ -199,7 +199,7 @@ pub(super) fn video(ui: &mut Ui, e: &mut Editor, a: &Axis, rows: &Rows) {
     for lane in 1..=rows.lanes {
         let y = rows.lane_y(lane);
         let r = Rect::from_x_y_ranges(a.r.x_range(), y..=y + LAYER_H);
-        ui.painter().rect_filled(r, Rounding::same(radius::SM), color::SURFACE.gamma_multiply(0.45));
+        ui.painter().rect_filled(r, Rounding::same(radius::SM), color::surface().gamma_multiply(0.45));
     }
     // While the left edge is dragged the right one stays where it is.
     let hold = match e.line.drag {
@@ -368,12 +368,12 @@ pub(super) fn show_spot(ui: &Ui, p: &Project, a: &Axis, rows: &Rows, spot: Spot,
             let to = if from.is_some_and(|i| to >= i) { to + 1 } else { to };
             let x = a.x(p.start_of(to)) - 1.0;
             let r = Rect::from_x_y_ranges(x - 1.5..=x + 1.5, rows.main - 3.0..=rows.main + PART_H + 3.0);
-            ui.painter().rect_filled(r, Rounding::same(1.5), color::ACCENT_DEFAULT);
+            ui.painter().rect_filled(r, Rounding::same(1.5), color::accent());
         }
         Spot::Lane { lane, at } => {
             let r = a.span(at, len, rows.lane_y(lane), LAYER_H);
-            ui.painter().rect_filled(r, Rounding::same(radius::SM), color::ACCENT_SOFT);
-            ui.painter().rect_stroke(r.shrink(0.5), Rounding::same(radius::SM), Stroke::new(1.5_f32, color::ACCENT_DEFAULT));
+            ui.painter().rect_filled(r, Rounding::same(radius::SM), color::accent_soft());
+            ui.painter().rect_stroke(r.shrink(0.5), Rounding::same(radius::SM), Stroke::new(1.5_f32, color::accent()));
         }
     }
 }

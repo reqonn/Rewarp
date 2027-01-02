@@ -177,7 +177,7 @@ fn folder_tile(ui: &mut Ui, state: &mut RewarpUiState, t: &rewarp::config::Trash
     let (rect, _) = ui.allocate_exact_size(Vec2::new(TILE_W, TILE_H), Sense::hover());
     let resp = ui.interact(rect, Id::new(("page_trash_folder", t.name.as_str())), Sense::click());
     let hover_t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.12);
-    ui.painter().rect_filled(rect, Rounding::same(radius::MD), widgets::lerp(color::SURFACE, color::HOVER, hover_t));
+    ui.painter().rect_filled(rect, Rounding::same(radius::MD), widgets::lerp(color::surface(), color::hover(), hover_t));
     icons::paint(ui.painter(), Pos2::new(rect.left() + 24.0, rect.center().y), icons::FOLDER, 20.0, color::TEXT_DIM);
     let x = rect.left() + 46.0;
     // Full path, so a folder that was inside another says where it was.
@@ -273,7 +273,7 @@ pub(super) fn restore_or_delete(ui: &Ui, right: Pos2, id: Id, shown: bool, on_pi
         if on_picture {
             ui.painter().rect_filled(r, Rounding::same(radius::SM), Color32::from_black_alpha(if resp.hovered() { 225 } else { 165 }));
         } else if resp.hovered() {
-            ui.painter().rect_filled(r, Rounding::same(radius::SM), color::HOVER);
+            ui.painter().rect_filled(r, Rounding::same(radius::SM), color::hover());
         }
         icons::paint(ui.painter(), r.center(), icon, 15.0, fg);
         if resp.on_hover_text(tr_ui(tip)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -391,7 +391,7 @@ fn trash_days_control(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
     let lbl = ui.painter().layout_no_wrap(tr_ui("Auto-delete after").to_owned(), text::body(), color::TEXT_MUTED);
     let w = 12.0 + lbl.size().x + 10.0 + 128.0 + 3.0;
     let (pill, _) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::hover());
-    ui.painter().rect_filled(pill, Rounding::same(radius::SM), color::SURFACE);
+    ui.painter().rect_filled(pill, Rounding::same(radius::SM), color::surface());
     ui.painter().galley(Pos2::new(pill.left() + 12.0, pill.center().y - lbl.size().y / 2.0), lbl, color::TEXT_MUTED);
     // Stepper on the right: [-]  5 days  [+]
     let s = Rect::from_min_max(Pos2::new(pill.right() - 131.0, pill.top() + 3.0), Pos2::new(pill.right() - 3.0, pill.bottom() - 3.0));

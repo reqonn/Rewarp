@@ -41,14 +41,14 @@ pub(super) fn name_color(deleted: bool) -> Color32 {
 }
 
 pub(super) fn back(p: &Painter, card: Rect) {
-    p.rect_filled(card, Rounding::same(radius::MD), color::SURFACE);
+    p.rect_filled(card, Rounding::same(radius::MD), color::surface());
 }
 
 /// A thin edge while the pointer is on it.
 pub(super) fn edge(ui: &Ui, id: Id, card: Rect, over: bool) {
     let t = ui.ctx().animate_bool_with_time(id.with("edge"), over, 0.12);
     if t > 0.0 {
-        let line = Stroke::new(1.0_f32, widgets::lerp(color::SURFACE, color::CARD_EDGE_HOVER, t));
+        let line = Stroke::new(1.0_f32, widgets::lerp(color::surface(), color::card_edge_hover(), t));
         ui.painter().rect_stroke(card.shrink(0.5), Rounding::same(radius::MD), line);
     }
 }

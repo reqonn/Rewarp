@@ -1,7 +1,7 @@
 //! Small controls the editor's panels share.
 
 use egui::{Align2, Color32, CursorIcon, Id, Rect, Response, Rounding, Sense, Stroke, Ui, Vec2};
-use rewarp::ui_kit::icons;
+use rewarp::ui_kit::{colors, icons};
 use rewarp::ui_kit::theme::{color, radius, space, text};
 
 use crate::ui::pages::{settings_slider, widgets};
@@ -31,7 +31,7 @@ pub(super) fn scroll(ui: &mut Ui, card: Rect, id: &str, add: impl FnOnce(&mut Ui
 
 /// Things that belong together: a lighter box with a small name on top.
 pub(super) fn group(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
-    egui::Frame::none().fill(color::SURFACE).rounding(Rounding::same(radius::MD)).inner_margin(egui::Margin::same(space::LG)).show(ui, |ui| {
+    egui::Frame::none().fill(color::surface()).rounding(Rounding::same(radius::MD)).inner_margin(egui::Margin::same(space::LG)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         if !label.is_empty() {
@@ -57,7 +57,7 @@ pub(super) fn pills<T: Copy + PartialEq>(ui: &mut Ui, salt: &str, options: &[(T,
             let r = Rect::from_min_size(line.min + Vec2::new(i as f32 * (w + space::SM), 0.0), Vec2::new(w, H));
             let resp = ui.interact(r, Id::new(("editor_pill", salt, n * cols + i)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             let on = now == Some(*v);
-            let (fill, fg) = if on { (color::PRIMARY, color::ON_PRIMARY) } else if resp.hovered() { (color::HOVER, color::TEXT) } else { (color::RAISED, color::TEXT) };
+            let (fill, fg) = if on { (color::PRIMARY, color::ON_PRIMARY) } else if resp.hovered() { (color::hover(), color::TEXT) } else { (color::raised(), color::TEXT) };
             ui.painter().rect_filled(r, Rounding::same(radius::SM), fill);
             let shown = widgets::fit(ui, tr_ui(label), text::label(), w - 8.0);
             ui.painter().text(r.center(), Align2::CENTER_CENTER, shown, text::label(), fg);
@@ -104,7 +104,7 @@ pub(super) fn tool(ui: &mut Ui, icon: &str, tip: &str, on: bool) -> Response {
 pub(super) fn switch(ui: &mut Ui, icon: &str, tip: &str, on: bool) -> Response {
     let (r, resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
     if on || resp.hovered() {
-        ui.painter().rect_filled(r, Rounding::same(radius::MD), if on && !resp.hovered() { color::RAISED } else { color::HOVER });
+        ui.painter().rect_filled(r, Rounding::same(radius::MD), if on && !resp.hovered() { color::raised() } else { color::hover() });
     }
     icons::paint(ui.painter(), r.center(), icon, 17.0, if on { color::TEXT } else { color::TEXT_DIM });
     resp.on_hover_text(tr_ui(tip)).on_hover_cursor(CursorIcon::PointingHand)
@@ -113,7 +113,7 @@ pub(super) fn switch(ui: &mut Ui, icon: &str, tip: &str, on: bool) -> Response {
 /// Thin line between groups of tools.
 pub(super) fn divider(ui: &mut Ui) {
     let (r, _) = ui.allocate_exact_size(Vec2::new(13.0, 20.0), Sense::hover());
-    ui.painter().vline(r.center().x, r.y_range(), Stroke::new(1.0_f32, color::LINE));
+    ui.painter().vline(r.center().x, r.y_range(), Stroke::new(1.0_f32, color::line()));
 }
 
 /// Small dark label, centred on `at`.
@@ -127,7 +127,7 @@ pub(super) fn bubble(ui: &Ui, at: egui::Pos2, label: &str) {
 pub(super) fn tool_in(ui: &mut Ui, r: Rect, icon: &str, size: f32, tip: &str, on: bool) -> Response {
     let resp = ui.interact(r, ui.id().with(tip), if on { Sense::click() } else { Sense::hover() });
     if on && resp.hovered() {
-        ui.painter().rect_filled(r, Rounding::same(radius::MD), color::HOVER);
+        ui.painter().rect_filled(r, Rounding::same(radius::MD), color::hover());
     }
     let fg = match (on, resp.hovered()) {
         (false, _) => color::TEXT_DIM.gamma_multiply(0.6),
@@ -142,20 +142,12 @@ pub(super) fn tool_in(ui: &mut Ui, r: Rect, icon: &str, size: f32, tip: &str, on
 /// A card to click: filled, lighter under the pointer and when on.
 pub(super) fn card(ui: &mut Ui, id: Id, r: Rect, on: bool) -> Response {
     let resp = ui.interact(r, id, Sense::click());
-    ui.painter().rect_filled(r, Rounding::same(radius::MD), if on { color::GREY_BUTTON } else if resp.hovered() { color::HOVER } else { color::SURFACE });
+    ui.painter().rect_filled(r, Rounding::same(radius::MD), if on { color::grey_button() } else if resp.hovered() { color::hover() } else { color::surface() });
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 /// Round colour sample.
 pub(super) fn swatch(ui: &mut Ui, salt: usize, c: [u8; 3], on: bool) -> bool {
     let (r, _) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
-    let resp = ui.interact(r, Id::new(("editor_swatch", salt)), Sense::click());
-    let p = ui.painter();
-    let size = if resp.hovered() { 9.5 } else { 8.5 };
-    // The ring keeps black visible on the dark panel.
-    p.circle(r.center(), size, Color32::from_rgb(c[0], c[1], c[2]), Stroke::new(1.0_f32, color::CARD_EDGE_HOVER));
-    if on {
-        p.circle_stroke(r.center(), 12.0, Stroke::new(1.5_f32, color::TEXT_BRIGHT));
-    }
-    resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+    colors::swatch(ui, Id::new(("editor_swatch", salt)), r, 8.0, Some(c), on).clicked()
 }

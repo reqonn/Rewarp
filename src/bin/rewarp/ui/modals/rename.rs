@@ -43,7 +43,7 @@ fn content(ui: &mut Ui, title: &mut String, just_opened: bool) -> Choice {
     ui.label(RichText::new(tr_ui("Rename clip")).font(text::heading()).color(color::TEXT));
     ui.add_space(space::LG);
     let field = Frame::none()
-        .fill(color::INSET)
+        .fill(color::inset())
         .rounding(Rounding::same(radius::MD))
         .inner_margin(Margin::symmetric(space::MD, 9.0))
         .show(ui, |ui| {

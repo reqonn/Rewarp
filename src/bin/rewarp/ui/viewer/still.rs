@@ -127,8 +127,8 @@ pub(crate) fn show(
 
             let slide = Vec2::new(0.0, 36.0 * (1.0 - opened));
             let dock = places.dock.translate(slide);
-            ui.painter().rect_filled(dock, 0.0, color::SURFACE);
-            ui.painter().hline(dock.x_range(), dock.top(), Stroke::new(1.0_f32, color::LINE));
+            ui.painter().rect_filled(dock, 0.0, color::surface());
+            ui.painter().hline(dock.x_range(), dock.top(), Stroke::new(1.0_f32, color::line()));
             wish = wish.or(buttons(ui, dock, places.row.translate(slide)));
 
             if let Some(at) = widgets::right_click(ctx).filter(|p| !about.blocked && card.contains(*p)) {

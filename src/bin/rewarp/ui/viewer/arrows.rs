@@ -69,6 +69,6 @@ fn paint_name(ui: &Ui, name: &str, middle: Pos2, alpha: f32) {
     let size = galley.size() + Vec2::new(24.0, 12.0);
     let left = (middle.x - size.x / 2.0).min(screen.right() - 8.0 - size.x).max(screen.left() + 8.0);
     let rect = Rect::from_min_size(Pos2::new(left, middle.y - 23.0 - size.y), size);
-    painter.rect_filled(rect, radius::MD, color::POPOVER);
+    painter.rect_filled(rect, radius::MD, color::popover());
     painter.galley(rect.min + Vec2::new(12.0, 6.0), galley, Color32::WHITE);
 }

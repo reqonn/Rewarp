@@ -120,7 +120,7 @@ fn trim_strip(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &Modal
 
     let (sx, ex) = (x_at(state.viewer.trim.from), x_at(state.viewer.trim.to));
     let p = ui.painter();
-    p.rect_filled(rect, Rounding::same(radius::MD), color::RAISED);
+    p.rect_filled(rect, Rounding::same(radius::MD), color::raised());
     state.viewer.film.paint(p, inner, l.modal_thumb.as_ref(), f.now_secs);
     // What gets cut is dark; what stays sits in a white frame.
     for cut in [Rect::from_min_max(rect.min, Pos2::new(sx, rect.bottom())), Rect::from_min_max(Pos2::new(ex, rect.top()), rect.max)] {
@@ -147,9 +147,9 @@ fn trim_strip(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &Modal
     p.rect_filled(
         Rect::from_center_size(Pos2::new(px, rect.center().y), Vec2::new(2.0, rect.height() + 4.0)),
         Rounding::same(1.0),
-        color::ACCENT_DEFAULT,
+        color::accent(),
     );
-    p.circle_filled(Pos2::new(px, rect.top() - 3.0), 4.5, color::ACCENT_DEFAULT);
+    p.circle_filled(Pos2::new(px, rect.top() - 3.0), 4.5, color::accent());
     if moving && grab != Grab::Playhead {
         let (c, t) = if grab == Grab::Start { (start_c(state), state.viewer.trim.from) } else { (end_c(state), state.viewer.trim.to) };
         time_bubble(ui, Pos2::new(c, rect.top() - 6.0), t);
@@ -195,6 +195,6 @@ fn time_bubble(ui: &Ui, bottom: Pos2, t: f32) {
     let label = scrub::exact_time(t);
     let g = p.layout_no_wrap(label, text::label(), color::TEXT);
     let r = Rect::from_min_size(bottom - Vec2::new(g.size().x / 2.0 + 8.0, g.size().y + 8.0), g.size() + Vec2::new(16.0, 8.0));
-    p.rect_filled(r, Rounding::same(radius::SM), color::POPOVER);
+    p.rect_filled(r, Rounding::same(radius::SM), color::popover());
     p.galley(r.center() - g.size() / 2.0, g, color::TEXT);
 }

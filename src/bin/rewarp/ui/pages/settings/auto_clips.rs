@@ -2,7 +2,6 @@
 
 use egui::Ui;
 use rewarp::config::{AutoClipSettings, AutoKeep};
-use rewarp::ui_kit::theme::color;
 use rewarp::ui_kit::Toggle;
 
 use super::commit;
@@ -65,7 +64,7 @@ fn switches(ui: &mut Ui, state: &mut RewarpUiState, now: f64, title: &str, all: 
 fn switch(ui: &mut Ui, state: &mut RewarpUiState, now: f64, (name, about, of): Switch) {
     row(ui, name, tr_ui(about), |ui| {
         let on = of(&mut state.snapshot.config.games.auto);
-        if ui.add(Toggle::new(on, color::ACCENT_DEFAULT)).changed() {
+        if ui.add(Toggle::new(on)).changed() {
             commit(state, now);
         }
     });

@@ -21,7 +21,7 @@ pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor, stage: Rect) {
     let r = place(stage);
     // Nothing is drawn through it.
     ui.interact(r, Id::new("photo_zoom"), Sense::click_and_drag());
-    ui.painter().rect_filled(r, Rounding::same(TALL / 2.0), color::POPOVER);
+    ui.painter().rect_filled(r, Rounding::same(TALL / 2.0), color::popover());
     let mut button = |icon: &str, x: f32, by: f32, tip: &str| {
         let at = Rect::from_center_size(Pos2::new(x, r.center().y), Vec2::splat(28.0));
         let mut place = ui.new_child(egui::UiBuilder::new().id_salt(icon).max_rect(at));

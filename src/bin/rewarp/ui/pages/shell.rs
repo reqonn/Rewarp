@@ -20,34 +20,6 @@ pub(in crate::ui) fn render_shell(
     now_secs: f64,
     modal_blocking: bool,
 ) {
-    // Scroll bars, applied once (marked by the 12 px strip they reserve).
-    if ctx.style().spacing.scroll.floating_allocated_width != 12.0 {
-        ctx.style_mut(|s| {
-            // Thin and always faintly visible; on hover it widens a little, in
-            // grey (never white), inside its own reserved strip on the right,
-            // so it never covers the content.
-            let mut sc = egui::style::ScrollStyle::floating();
-            sc.bar_width = 8.0;
-            sc.floating_width = 4.0;
-            sc.floating_allocated_width = 12.0;
-            sc.bar_inner_margin = 2.0;
-            sc.bar_outer_margin = 2.0;
-            sc.handle_min_length = 40.0;
-            sc.foreground_color = false;
-            sc.dormant_background_opacity = 0.0;
-            sc.active_background_opacity = 0.0;
-            sc.interact_background_opacity = 0.3;
-            sc.dormant_handle_opacity = 0.7;
-            sc.active_handle_opacity = 0.9;
-            sc.interact_handle_opacity = 1.0;
-            s.spacing.scroll = sc;
-            // Track and handle colours (the handle uses the widget fills).
-            s.visuals.extreme_bg_color = color::RAISED;
-            s.visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(78, 78, 84);
-            s.visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(105, 105, 112);
-            s.visuals.widgets.active.bg_fill = egui::Color32::from_rgb(128, 128, 136);
-        });
-    }
     let has_some = matches!(state.pages.view, LibraryView::Trash | LibraryView::Favorites);
     let shows_them = state.browsing.page == NavTab::Screenshots || state.browsing.page == NavTab::AllClips && has_some;
     if !shows_them {
@@ -61,7 +33,7 @@ pub(in crate::ui) fn render_shell(
     egui::TopBottomPanel::top("page_top_nav")
         .exact_height(topbar::BAR_H)
         .show_separator_line(false)
-        .frame(egui::Frame::none().fill(color::SIDE))
+        .frame(egui::Frame::none().fill(color::side()))
         .show(ctx, |ui| {
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 topbar::render(ui, ctx, state, now_secs);
@@ -73,7 +45,7 @@ pub(in crate::ui) fn render_shell(
     toast::keep_to(ctx, toast::Place { middle: title_line(ctx).x, bottom: ctx.screen_rect().bottom() - space::XXL, gap: Rect::NOTHING });
 
     egui::CentralPanel::default()
-        .frame(egui::Frame::none().fill(color::SIDE).inner_margin(Margin {
+        .frame(egui::Frame::none().fill(color::side()).inner_margin(Margin {
             left: 0.0,
             right: space::SM,
             top: 0.0,
@@ -81,7 +53,7 @@ pub(in crate::ui) fn render_shell(
         }))
         .show(ctx, |ui| {
             let frame = ui.max_rect();
-            ui.painter().rect_filled(frame, Rounding::same(radius::LG), color::BG);
+            ui.painter().rect_filled(frame, Rounding::same(radius::LG), color::bg());
             let content = Rect::from_min_max(
                 Pos2::new(frame.left() + space::XXL + 4.0, frame.top() + space::XL),
                 // The scroll bar sits in the right margin, at the edge of the page,
@@ -130,7 +102,7 @@ fn render_rail(ctx: &egui::Context, state: &mut RewarpUiState) {
         .exact_width(RAIL_W)
         .resizable(false)
         .show_separator_line(false)
-        .frame(egui::Frame::none().fill(color::SIDE).inner_margin(Margin {
+        .frame(egui::Frame::none().fill(color::side()).inner_margin(Margin {
             left: 12.0,
             right: 12.0,
             top: space::XS,
