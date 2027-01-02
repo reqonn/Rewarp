@@ -28,7 +28,6 @@ const TRY_AGAIN: Duration = Duration::from_secs(60);
 struct Wanted {
     auto: AutoClipSettings,
     recording: bool,
-    tail_ms: u64,
     game: Option<AutoGame>,
     /// A game that tells nothing itself, while its picture is captured.
     words: bool,
@@ -38,11 +37,9 @@ fn wanted(core: &Arc<Mutex<RecorderCore>>) -> Option<Wanted> {
     let g = core.lock().ok()?;
     let c = &g.config;
     let game = g.recorded_game();
-    let tail = game.and_then(|n| c.profile(n)).and_then(|p| p.post_buffer).unwrap_or(c.replay.after_secs);
     Some(Wanted {
         auto: c.games.auto.clone(),
         recording: g.is_recording(),
-        tail_ms: u64::from(tail.min(15)) * 1000,
         game: game.and_then(AutoGame::of),
         words: g.captures && game.is_some_and(words::reads),
     })
@@ -112,7 +109,7 @@ impl Auto {
                     self.combiner.push(h, now_ms);
                 }
             }
-            if let Some(best) = self.combiner.due(now_ms, w.tail_ms) {
+            if let Some(best) = self.combiner.due(now_ms) {
                 save_auto_clip(core, best);
             }
         } else {

@@ -129,6 +129,14 @@ mod tests {
         assert_eq!(cfg, expected);
     }
 
+    /// Until 2.6.2 a clip could go on after the key.
+    #[test]
+    fn seconds_after_the_key_are_forgotten() {
+        let old = "[replay]\nafter_secs = 10\nlength = \"Min2\"\n[[games.profiles]]\ngame = \"Quake\"\npost_buffer = 5";
+        let cfg = toml(old);
+        assert_eq!((cfg.replay.length, cfg.games.profiles[0].game.as_str()), (ReplayLength::Min2, "Quake"));
+    }
+
     /// Rewarp was in German and Greek too for a while.
     #[test]
     fn a_language_from_before_costs_nothing() {

@@ -485,15 +485,11 @@ fn try_out(ctx: &egui::Context, state: &mut RewarpUiState, what: Trying, new: &W
 /// Everything else that is new, one line each. Returns where to go, when one
 /// was clicked.
 fn rest(ui: &mut Ui, state: &RewarpUiState, since: &str) -> Option<Place> {
-    let logo = state.pictures.app_icon.as_ref().map(egui::TextureHandle::id);
     let head = place::strip(ui, 48.0);
     let mut x = head.left();
-    if let Some(logo) = logo {
+    if let Some(logo) = &state.pictures.app_mark {
         let at = Rect::from_min_size(head.min, Vec2::splat(48.0));
-        let mut shape = egui::epaint::RectShape::filled(at, Rounding::same(radius::LG), egui::Color32::WHITE);
-        shape.fill_texture_id = logo;
-        shape.uv = place::WHOLE;
-        ui.painter().add(shape);
+        ui.painter().image(logo.id(), at, place::WHOLE, egui::Color32::WHITE);
         x = at.right() + space::MD;
     }
     let p = ui.painter();

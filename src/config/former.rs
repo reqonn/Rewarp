@@ -21,7 +21,7 @@ const PLACES: &[(&str, &str)] = &[
     ("desktop_monitor", "video.screen"),
 
     ("replay_on", "replay.on"), ("clip_length", "replay.length"),
-    ("clip_post_buffer_secs", "replay.after_secs"), ("auto_start_capture", "replay.desktop"),
+    ("auto_start_capture", "replay.desktop"),
     ("auto_switch_to_game", "replay.follow_games"), ("bookmark_lead_secs", "replay.bookmark_lead_secs"),
     // Not the even older `record_countdown_secs`: that one is to be forgotten.
     ("record_countdown", "replay.countdown_secs"),

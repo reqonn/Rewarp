@@ -3,7 +3,7 @@
 
 use super::*;
 use rewarp::library::MarkKind;
-use rewarp::ui_kit::place;
+use rewarp::ui_kit::{icons, place};
 use rewarp::ui_kit::theme::{color, radius, space, text};
 
 pub(super) const INFO_H: f32 = 28.0;
@@ -74,7 +74,10 @@ fn info_row(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLa
 /// The film strip: drag an end to trim, drag elsewhere to scrub.
 fn trim_strip(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLayout, rect: Rect) {
     let ViewerFrame { clip, dur, .. } = *f;
-    let resp = ui.interact(rect, Id::new(("trim_strip", clip.id)), Sense::click_and_drag());
+    // With the room above it, where the marks are.
+    let reach = Rect::from_min_max(rect.min - Vec2::new(0.0, space::SM), rect.max);
+    let resp = ui.interact(reach, Id::new(("trim_strip", clip.id)), Sense::click_and_drag());
+    let marks = progress::places(state);
     let inner = rect.shrink2(Vec2::new(HANDLE_W, 0.0));
     let x_at = |t: f32| inner.left() + (t / dur).clamp(0.0, 1.0) * inner.width();
     // A handle sits just outside the part it keeps.
@@ -115,13 +118,12 @@ fn trim_strip(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &Modal
             let t = if grab == Grab::Playhead {
                 t
             } else {
-                let marks = state.open_clip_marks().iter().map(|mark| mark.secs() as f32);
-                snap(t, marks.chain([snap_to]), inner.width() / dur.max(0.001))
+                snap(t, marks.iter().map(|(t, _)| *t).chain([snap_to]), inner.width() / dur.max(0.001))
             };
             drag_to(state, f, grab, t);
         } else if resp.clicked() {
             // A plain click only seeks; trimming takes a drag.
-            drag_to(state, f, Grab::Playhead, t_at(p.x));
+            drag_to(state, f, Grab::Playhead, progress::seek_target(p.x, inner, 0.0, dur, &marks).0);
         }
     }
 
@@ -147,8 +149,12 @@ fn trim_strip(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &Modal
         p.rect_filled(h, round, frame_col);
         p.rect_filled(Rect::from_center_size(h.center(), Vec2::new(2.0, 14.0)), Rounding::same(1.0), color::ON_PRIMARY);
     }
-    for mark in state.open_clip_marks() {
-        p.circle_filled(Pos2::new(x_at(mark.secs() as f32), rect.top() - 5.0), 3.0, color::TEXT);
+    for &(t, what) in &marks {
+        if what == MarkKind::ClipSaved {
+            icons::paint(p, Pos2::new(x_at(t), rect.top() - 8.0), icons::TRIM, 12.0, color::TEXT);
+        } else {
+            p.circle_filled(Pos2::new(x_at(t), rect.top() - 5.0), 3.0, color::TEXT);
+        }
     }
     // The playhead: a lime line with a cap, above everything else.
     p.rect_filled(
@@ -170,7 +176,9 @@ fn trim_strip(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &Modal
                 Rounding::ZERO,
                 Color32::from_white_alpha(150),
             );
-            let at = progress::Hover { line: rect, x: pp.x, t: t_at(pp.x), what: MarkKind::Key };
+            let (t, what) = progress::seek_target(pp.x, inner, 0.0, dur, &marks);
+            // Above the marks.
+            let at = progress::Hover { line: reach, x: pp.x, t, what };
             scrub::hover_card(ui, state, f, at, 0.0);
         }
     }

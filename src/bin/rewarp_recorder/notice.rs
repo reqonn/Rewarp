@@ -87,7 +87,7 @@ impl Trouble {
     fn words(&self) -> (&'static str, &'static str) {
         match self {
             Self::Capture(why) => (CaptureTrouble::TITLE, why.why()),
-            Self::Restarted => ("Rewarp had to start again", "The recorder had a problem"),
+            Self::Restarted => ("Rewarp restarted", "The recorder had a problem"),
         }
     }
 

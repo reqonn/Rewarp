@@ -98,8 +98,6 @@ group! {
         /// Shows a clip or recording that was saved.
         say_saved: bool = true,
         length: ReplayLength = ReplayLength::Sec30,
-        /// Seconds kept after the key press.
-        after_secs: u32 = 0,
         /// A clip begins where the last one ends, if that is still in the replay.
         no_overlap: bool = false,
         /// The desktop too, while no game runs.
@@ -398,8 +396,6 @@ pub struct GameProfile {
     pub clip_length: Option<ReplayLength>,
     pub resolution: Option<Resolution>,
     pub fps: Option<FrameRate>,
-    /// Seconds kept after the key press.
-    pub post_buffer: Option<u32>,
 }
 
 /// A deleted library folder that can still be brought back. Library backups

@@ -94,7 +94,7 @@ pub(super) fn encoding(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         });
         divider(ui);
         let ct = state.snapshot.config.video.container;
-        row(ui, "File format", tr("MP4 works everywhere. MKV is safer if your PC crashes."), |ui| {
+        row(ui, "File format", tr("MP4 works everywhere. MKV only works in some apps."), |ui| {
             kit::dropdown(ui, "container", tr(ct.label()), DD_W, DD_W, |ui| {
                 let mut picked = false;
                 for c in [ContainerFormat::Mp4, ContainerFormat::Mkv] {
@@ -386,23 +386,6 @@ pub(super) fn clips(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         source_row(ui, state);
         divider(ui);
         clip_length_rows(ui, state, now);
-        divider(ui);
-        let tail = state.snapshot.config.replay.after_secs;
-        let tails = [(0_u32, "Off"), (5, "5 seconds"), (10, "10 seconds"), (15, "15 seconds")];
-        let tail_label = tails.iter().find(|(s, _)| *s == tail).map_or("Off", |(_, l)| l);
-        row(ui, "Extra recording time", tr("Keeps recording after you press the clip key."), |ui| {
-            kit::dropdown(ui, "post_tail", tr(tail_label), DD_W, DD_W, |ui| {
-                let mut picked = false;
-                for (secs, label) in tails {
-                    if kit::option(ui, label, tail == secs) {
-                        state.snapshot.config.replay.after_secs = secs;
-                        commit(state);
-                        picked = true;
-                    }
-                }
-                picked
-            });
-        });
         divider(ui);
         row(ui, "No overlapping clips", tr("A new clip starts where the last one ended."), |ui| {
             if ui.add(Toggle::new(&mut state.snapshot.config.replay.no_overlap)).changed() {

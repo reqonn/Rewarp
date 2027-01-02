@@ -125,7 +125,7 @@ pub(super) fn recorder_popout(ctx: &egui::Context, state: &mut RewarpUiState, an
             Some(g) => (g.clone(), tr("Ready. Press your clip key any time.").to_owned()),
             None => (
                 tr("No game detected").to_owned(),
-                tr("Not picked up? Add your game here").to_owned(),
+                tr("Game not detected? Add it here").to_owned(),
             ),
         };
         let icon_c = Pos2::new(bx.center().x, bx.top() + 20.0);
@@ -222,7 +222,7 @@ mod tests {
         assert!(state.snapshot.capture.wanted && state.pages.recorder_open);
         // Then it leads to the settings, for a game that is not found.
         frame(&ctx, &mut state, vec![]);
-        click(&ctx, &mut state, "Not picked up? Add your game here");
+        click(&ctx, &mut state, "Game not detected? Add it here");
         assert!(state.sent().is_empty() && !state.pages.recorder_open);
         assert_eq!(state.browsing.page, MainPage::Settings);
     }

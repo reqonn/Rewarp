@@ -58,7 +58,7 @@ fn inside(ui: &mut Ui, e: &mut PhotoEditor) {
 /// What a tool is for, where its name does not say it.
 fn purpose(kind: Kind) -> Option<&'static str> {
     match kind {
-        Kind::Number => Some("Each click adds the next number: 1, 2, 3. Good for showing steps in order."),
+        Kind::Number => Some("Each click adds the next number."),
         Kind::Marker => Some("Highlights, like a text marker."),
         Kind::Blur => Some("Hides names, chats and faces."),
         _ => None,

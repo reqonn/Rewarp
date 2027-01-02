@@ -37,7 +37,7 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         divider(ui);
         folder_row(ui, state);
         divider(ui);
-        switch(ui, state, "Open the editor", "Go straight to editing after each screenshot.", |s| &mut s.edit);
+        switch(ui, state, "Open the editor", "Opens each new screenshot in the editor.", |s| &mut s.edit);
         if !state.snapshot.config.screenshots.edit {
             divider(ui);
             preview(ui, state);

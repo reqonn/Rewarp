@@ -1,13 +1,13 @@
 //! Covers the app until the recorder has answered for the first time.
 
 use super::tr;
-use crate::drawing::paint_rounded;
 use crate::state::RewarpUiState;
 use eframe::egui::{
-    self, pos2, text::LayoutJob, vec2, Align, Align2, Area, Color32, Id, Order, Painter, Pos2,
-    Rect, Rounding, Sense, TextureHandle,
+    self, pos2, text::LayoutJob, vec2, Align, Align2, Area, Color32, Id, Order, Painter,
+    Rect, Sense, TextureHandle,
 };
 use rewarp::ipc::{why_no_recorder, NoRecorder};
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, space, text};
 use std::time::Duration;
 
@@ -36,7 +36,7 @@ pub fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
         ui.set_opacity(alpha);
         ui.painter().rect_filled(screen, 0.0, color::bg());
         let column = Rect::from_center_size(screen.center(), COLUMN);
-        paint_column(ui.painter(), column, state.pictures.app_icon.as_ref(), waited);
+        paint_column(ui.painter(), column, state.pictures.app_mark.as_ref(), waited);
     });
     ctx.request_repaint_after(Duration::from_millis(16));
 }
@@ -45,10 +45,8 @@ fn paint_column(painter: &Painter, column: Rect, logo: Option<&TextureHandle>, w
     let middle = column.center().x;
     let mut y = column.top();
     if let Some(logo) = logo {
-        let place = Rect::from_center_size(pos2(middle, y + 15.0), vec2(30.0, 30.0));
-        let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-        let tint = Color32::WHITE.gamma_multiply(0.6);
-        paint_rounded(painter, logo.id(), place, Rounding::same(6.6), whole, tint);
+        let at = Rect::from_center_size(pos2(middle, y + 15.0), vec2(46.0, 46.0));
+        painter.image(logo.id(), at, place::WHOLE, Color32::WHITE);
     }
     y += 30.0 + space::MD;
     let title = tr("Starting Rewarp");
@@ -132,7 +130,7 @@ mod tests {
 
     #[test]
     fn band_does_not_jump_when_it_slows_down() {
-        let track = Rect::from_min_size(Pos2::ZERO, TRACK);
+        let track = Rect::from_min_size(egui::Pos2::ZERO, TRACK);
         let step = band(track, 15.01).left() - band(track, 14.99).left();
         assert!((0.0..10.0).contains(&step), "{step}");
         assert_eq!(band(track, 0.0).right(), track.left());

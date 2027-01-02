@@ -90,7 +90,7 @@ fn meta(cat: SettingsTab) -> PageMeta {
             "Clips",
             "Clip length, recording and playback.",
             if cfg!(feature = "auto-clips") { &["Saving", "Automatic clipping"] } else { &[] },
-            "clipping what to record desktop screen monitor display length post tail overlap overlapping replay buffer duration aspect stretch countdown bookmark player autoplay motion blur smooth smoothness smoother",
+            "clipping what to record desktop screen monitor display length overlap overlapping replay buffer duration aspect stretch countdown bookmark player autoplay motion blur smooth smoothness smoother",
         ),
         C::Audio => (
             icons::AUDIO,

@@ -153,7 +153,7 @@ fn styles(ui: &mut Ui, e: &mut Editor) {
         ui.add_space(space::SM);
     }
     ui.add_space(space::XS);
-    hint(ui, "Move, size and turn it right on the picture.");
+    hint(ui, "Move, resize and rotate it on the picture.");
 }
 
 // --- music -----------------------------------------------------------------
@@ -205,5 +205,5 @@ fn frame(ui: &mut Ui, e: &mut Editor) {
         e.h.edit("edges", |p| p.edges = edges);
         e.h.settle();
     }
-    hint(ui, "Fill zooms in until nothing is left around it.");
+    hint(ui, "Fill zooms in to fill the whole frame.");
 }

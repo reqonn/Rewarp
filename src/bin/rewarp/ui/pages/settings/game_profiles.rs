@@ -82,15 +82,13 @@ fn add_game(ui: &mut Ui, state: &mut RewarpUiState) {
 
 /// What is different for a game, in a few words.
 fn summary(p: &GameProfile) -> String {
-    let after = |s: u32| if s == 0 { tr("no extra time").to_owned() } else { format!("+{s} {}", tr("seconds")) };
     let parts = [
         p.clip_length.map(|l| tr(l.settings_label()).to_owned()),
-        p.post_buffer.map(after),
         p.resolution.map(|r| tr(r.label()).to_owned()),
         p.fps.map(|f| tr(f.label()).to_owned()),
     ];
     let parts: Vec<String> = parts.into_iter().flatten().collect();
-    if parts.is_empty() { tr("Normal").to_owned() } else { parts.join("  ·  ") }
+    if parts.is_empty() { tr("Default").to_owned() } else { parts.join("  ·  ") }
 }
 
 /// One game on a line, which opens to its choices. Returns true when it should
@@ -124,27 +122,21 @@ fn game(ui: &mut Ui, state: &mut RewarpUiState, i: usize, now: f64) -> bool {
     let own_fps = p.fps.unwrap_or(state.snapshot.config.video.fps).as_u32();
     let has_own_fps = p.fps.is_some_and(FrameRate::is_custom);
     let smooth = if has_own_fps { screens::smooth_rates(ui.ctx(), &state.snapshot.config, now) } else { Vec::new() };
-    let len: Vec<(Option<ReplayLength>, &str)> = std::iter::once((None, "Normal"))
+    let len: Vec<(Option<ReplayLength>, &str)> = std::iter::once((None, "Default"))
         .chain(ReplayLength::ALL.into_iter().map(|l| (Some(l), l.settings_label())))
         .collect();
-    let res: Vec<(Option<Resolution>, &str)> = std::iter::once((None, "Normal"))
+    let res: Vec<(Option<Resolution>, &str)> = std::iter::once((None, "Default"))
         .chain(Resolution::ALL.into_iter().rev().map(|r| (Some(r), r.label())))
         .collect();
-    let fps: Vec<(Option<FrameRate>, &str)> = std::iter::once((None, "Normal"))
+    let fps: Vec<(Option<FrameRate>, &str)> = std::iter::once((None, "Default"))
         .chain(FrameRate::ALL.into_iter().filter(|f| !(h264 && *f == FrameRate::Fps120)).map(|f| (Some(f), f.label())))
         .chain([(Some(FrameRate::Custom(own_fps)), "Custom")])
         .collect();
-    let tail: [(Option<u32>, &str); 5] =
-        [(None, "Normal"), (Some(0), "Off"), (Some(5), "5 seconds"), (Some(10), "10 seconds"), (Some(15), "15 seconds")];
     let mut next = p.clone();
-    // Two rows of two in a narrow window, so the names stay on one line.
-    let per_row = if ui.available_width() < 660.0 { 2.0 } else { 4.0 };
-    let w = (ui.available_width() - space::MD * (per_row - 1.0)) / per_row;
-    let clip = |ui: &mut Ui, next: &mut GameProfile| {
+    let w = (ui.available_width() - space::MD * 2.0) / 3.0;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = space::MD;
         field(ui, "Clip length", w, |ui| next.clip_length = kit::choice(ui, &format!("profile_len_{i}"), p.clip_length, &len, w).unwrap_or(p.clip_length));
-        field(ui, "Extra recording time", w, |ui| next.post_buffer = kit::choice(ui, &format!("profile_tail_{i}"), p.post_buffer, &tail, w).unwrap_or(p.post_buffer));
-    };
-    let picture = |ui: &mut Ui, next: &mut GameProfile| {
         field(ui, "Resolution", w, |ui| next.resolution = kit::choice(ui, &format!("profile_res_{i}"), p.resolution, &res, w).unwrap_or(p.resolution));
         field(ui, "Frame rate", w, |ui| {
             // The own rate as it is used, so it is found in the list.
@@ -156,20 +148,7 @@ fn game(ui: &mut Ui, state: &mut RewarpUiState, i: usize, now: f64) -> bool {
                 }
             }
         });
-    };
-    let mut line = |ui: &mut Ui, fields: &[&dyn Fn(&mut Ui, &mut GameProfile)]| {
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = space::MD;
-            fields.iter().for_each(|add| add(ui, &mut next));
-        });
-    };
-    if per_row > 2.0 {
-        line(ui, &[&clip, &picture]);
-    } else {
-        line(ui, &[&clip]);
-        ui.add_space(space::MD);
-        line(ui, &[&picture]);
-    }
+    });
     ui.add_space(space::MD);
     let mut remove = false;
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {

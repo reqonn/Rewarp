@@ -60,7 +60,7 @@ fn layout_row(ui: &mut Ui, state: &mut RewarpUiState) {
     let ask = if state.snapshot.library.clips.is_empty() {
         DialogOutcome::Confirmed
     } else {
-        ConfirmDialog::new("clip_layout_ask", tr("Move your clips to match?"), tr("The clips you have are moved into the new order on your PC. Nothing is deleted."))
+        ConfirmDialog::new("clip_layout_ask", tr("Move your clips to match?"), tr("Your clips are moved into the new folders. Nothing is deleted."))
             .confirm(tr("Move clips"))
             .cancel(tr("Cancel"))
             .show(ui.ctx())
@@ -409,7 +409,7 @@ pub(super) fn setup(ui: &mut Ui, state: &mut RewarpUiState) {
     if !state.pages.confirm_reset {
         return;
     }
-    let ask = ConfirmDialog::new("reset_settings", tr("Reset all settings?"), tr("Everything goes back to how it was after installing, hotkeys too."))
+    let ask = ConfirmDialog::new("reset_settings", tr("Reset all settings?"), tr("All settings and hotkeys go back to default."))
         .confirm(tr("Reset settings"))
         .cancel(tr("Cancel"))
         .destructive()
