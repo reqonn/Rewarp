@@ -202,6 +202,23 @@ pub fn play(data: &'static [Frame], gain: f32) {
     e.wake.notify_all();
 }
 
+/// Waits until the UI sounds were heard to their end. What takes longer than
+/// `most` fades out.
+pub fn wait_for_sounds(most: Duration) {
+    let (e, began) = (engine(), Instant::now());
+    let quiet = || lock(&e.mix).sounds.is_empty();
+    if quiet() {
+        return;
+    }
+    while !quiet() && began.elapsed() < most {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    lock(&e.mix).sounds.iter_mut().for_each(|s| s.leaving = true);
+    // What the speakers still have, the fade, and the way through Windows.
+    const ON_ITS_WAY: Duration = Duration::from_millis(20 + 50);
+    std::thread::sleep(Duration::from_secs_f32(e.latency.load(Ordering::Relaxed) as f32 / RATE) + ON_ITS_WAY);
+}
+
 /// Sound of one clip player: push 48 kHz stereo s16, hear it.
 pub struct PcmOut {
     lane: Arc<Mutex<Lane>>,
