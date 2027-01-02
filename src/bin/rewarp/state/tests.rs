@@ -7,7 +7,7 @@ use rewarp::library::Mark;
 use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant};
 
-use rewarp::ipc::{ClipChange, Reply, TrimEdit};
+use rewarp::ipc::{ClipChange, Reply, ShowClip, TrimEdit};
 
 use super::jobs::{Compressed, Muting, RunningExport, Starter};
 use super::recorder::{empty_snapshot, Answer, Outgoing, Pace, RecorderLink, Sight};
@@ -775,6 +775,21 @@ fn rebinding_stores_and_sends_the_hotkey() {
     assert!(matches!(sent, Request::Settings(c) if c.keys.screenshot == "F6"));
     state.snapshot.recorder.taken_keys = vec!["F6".into()];
     assert!(state.hotkey_taken("F6") && !state.hotkey_taken("f6"));
+}
+
+#[test]
+fn a_clicked_clip_is_told_once() {
+    let (mut state, _recorder) = test_state();
+    state.snapshot.news.show_clip = Some(ShowClip::now(2));
+    assert_eq!(state.take_clicked_clip(), None, "it is not in the list yet");
+    state.snapshot.library.clips = vec![clip(2, 1, 8.0)];
+    assert_eq!((state.take_clicked_clip(), state.take_clicked_clip()), (Some(2), None));
+    // A recorder that was started anew counts from the beginning.
+    state.snapshot.recorder.pid += 1;
+    assert_eq!(state.take_clicked_clip(), Some(2));
+    state.snapshot.news.show_clip = Some(ShowClip::now(2));
+    state.only_photo = true;
+    assert_eq!(state.take_clicked_clip(), None, "that window has no clips");
 }
 
 #[test]

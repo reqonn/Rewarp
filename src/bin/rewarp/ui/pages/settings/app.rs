@@ -371,14 +371,18 @@ pub(super) fn general(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 /// settings on the page for screenshots.
 pub(super) fn notifications(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "Notifications", |ui| {
-        let replay = &mut state.snapshot.config.replay;
+        let config = &mut state.snapshot.config;
         let mut changed = false;
         let mut switch = |ui: &mut Ui, name, about, on| {
             row(ui, name, tr_ui(about), |ui| changed |= ui.add(Toggle::new(on, color::ACCENT_DEFAULT)).changed());
         };
-        switch(ui, "Reminder when capture is disabled", "Appears when you start a game.", &mut replay.remind);
+        switch(ui, "Reminder when capture is disabled", "Appears when you start a game.", &mut config.replay.remind);
         divider(ui);
-        switch(ui, "Capture turned on or off", "Appears when you press the hotkey.", &mut replay.say_switched);
+        switch(ui, "Capture turned on or off", "Appears when you press the hotkey.", &mut config.replay.say_switched);
+        divider(ui);
+        switch(ui, "Microphone on or muted", "Appears when you press the hotkey.", &mut config.sound.mic.say_switched);
+        divider(ui);
+        switch(ui, "Clip saved", "Click it to open the clip.", &mut config.replay.say_saved);
         if changed {
             commit(state, now);
         }

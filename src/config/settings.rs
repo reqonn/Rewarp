@@ -95,6 +95,8 @@ group! {
         remind: bool = true,
         /// Says so when the hotkey turns the replay on or off.
         say_switched: bool = true,
+        /// Shows a clip or recording that was saved.
+        say_saved: bool = true,
         length: ClipLength = ClipLength::Sec30,
         /// Seconds kept after the key press.
         after_secs: u32 = 0,
@@ -134,6 +136,8 @@ group! {
     MicSettings {
         device: String = "Default Input Device".to_owned(),
         on: bool = true,
+        /// Says so when the hotkey turns it on or off.
+        say_switched: bool = true,
         volume: u32 = 85,
         push_to_talk: bool = false,
         noise_reduction: bool = false,

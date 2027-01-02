@@ -135,11 +135,8 @@ impl ClipRecord {
         }
     }
 
-    /// Length as `minutes:seconds`. Clips are short, so there are no hours.
     pub fn duration_str(&self) -> String {
-        // The cast turns negative and invalid lengths into 0.
-        let secs = self.secs.round() as u64;
-        format!("{}:{:02}", secs / 60, secs % 60)
+        duration_str(self.secs)
     }
 
     /// How long ago the clip was made, roughly.
@@ -154,6 +151,13 @@ impl ClipRecord {
             age => format!("{}d ago", age / DAY),
         }
     }
+}
+
+/// Length as `minutes:seconds`. Clips are short, so there are no hours.
+pub fn duration_str(secs: f32) -> String {
+    // The cast turns negative and invalid lengths into 0.
+    let secs = secs.round() as u64;
+    format!("{}:{:02}", secs / 60, secs % 60)
 }
 
 /// One connection to the list. Can be handed to another thread; sharing it

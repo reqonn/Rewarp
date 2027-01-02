@@ -207,6 +207,7 @@ fn write_clip(core: &Core, job: &ClipJob, parts: &[FootagePart], now: i64) {
     let newest_end = parts.iter().map(|part| part.end_100ns).max().unwrap_or(0);
     let mut new_clips = Vec::new();
     let mut written = 0;
+    let mut newest = None;
     for part in parts {
         let created = now - (newest_end - part.end_100ns) / TICKS_PER_SEC;
         match write_part(core, job, part, created) {
@@ -216,6 +217,7 @@ fn write_clip(core: &Core, job: &ClipJob, parts: &[FootagePart], now: i64) {
                 if clip.id.is_some() {
                     hold(core).push_event(format!("Saved clip: {}", clip.title));
                 }
+                newest = Some(clip);
             }
             Err(e) => {
                 play(Chime::Failed);
@@ -223,6 +225,9 @@ fn write_clip(core: &Core, job: &ClipJob, parts: &[FootagePart], now: i64) {
                 tell_trouble(core, "Clip not saved");
             }
         }
+    }
+    if let Some(clip) = newest {
+        notice::saved(core, Kind::Clip, &clip, written, false);
     }
     if written > 1 {
         hold(core).push_event(format!(

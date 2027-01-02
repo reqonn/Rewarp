@@ -130,7 +130,7 @@ fn meta(cat: SettingsCategory) -> PageMeta {
             "General",
             "Startup, notifications and performance.",
             &[],
-            "general notifications notification reminder popup capture disabled turned on off reset discord rich presence activity status startup windows boot close tour welcome eco performance limit memory ram cpu processor speed",
+            "general notifications notification reminder popup capture disabled turned on off clip saved microphone muted reset discord rich presence activity status startup windows boot close tour welcome eco performance limit memory ram cpu processor speed",
         ),
         C::About => (
             icons::INFO,

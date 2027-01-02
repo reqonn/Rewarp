@@ -16,7 +16,7 @@ use rewarp::auto_clip::Highlight;
 use rewarp::capture::HardwareInfo;
 use rewarp::config::{AppConfig, ClipLength, VideoCodec};
 use rewarp::game_detector::DetectedGame;
-use rewarp::ipc::{CaptureTrouble, Event};
+use rewarp::ipc::{CaptureTrouble, Event, ShowClip};
 use rewarp::library::{ClipLibrary, ClipRecord};
 use rewarp::recorder::{RecordingSpooler, SpoolMark};
 use rewarp::ring_buffer::{CompressedRingBuffer, StreamFormat};
@@ -197,6 +197,8 @@ pub(super) struct DaemonCore {
     pub(super) clip_flash_counter: u64,
     pub(super) auto_close_ui_counter: u64,
     pub(super) last_screenshot: Option<PathBuf>,
+    /// The window is to open this one.
+    pub(super) show_clip: Option<ShowClip>,
 
     pub(super) background: Arc<Background>,
     /// Nothing new may start any more.
@@ -284,6 +286,7 @@ impl DaemonCore {
             clip_flash_counter: 0,
             auto_close_ui_counter: 0,
             last_screenshot: None,
+            show_clip: None,
             background: Arc::default(),
             shutting_down: false,
         }

@@ -72,6 +72,26 @@ fn arrow_keys_go_on_and_ask_with_a_trim() {
 }
 
 #[test]
+fn a_clip_whose_card_was_clicked_opens() {
+    let click = |v: &mut Viewer, id| {
+        v.state.snapshot.news.show_clip = Some(rewarp::ipc::ShowClip::now(id));
+        v.frame(vec![]);
+    };
+    let mut v = Viewer::new();
+    click(&mut v, 3);
+    assert_eq!(v.open_id(), Some(3));
+    // The recorder says it for some seconds more.
+    v.key(Key::Escape);
+    v.frame(vec![]);
+    assert_eq!(v.open_id(), None);
+    click(&mut v, 3);
+    assert_eq!(v.open_id(), Some(3), "clicked once more");
+    v.trim();
+    click(&mut v, 1);
+    assert_eq!((v.open_id(), v.state.viewer.ask_discard), (Some(3), Some(Leaving::ForClip(1))));
+}
+
+#[test]
 fn sounds_switched_off_are_not_asked_about() {
     let quiet = || {
         let mut v = Viewer::new();
