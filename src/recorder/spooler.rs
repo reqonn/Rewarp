@@ -1,13 +1,13 @@
 //! The recorder's end of a spool: hands packets to the writer thread.
 
 use super::writer::{Item, SpoolWriter};
-use super::files::write_spool_meta;
+use super::files::{create_new, is_live, remove_spool, write_spool_meta};
 use super::live_file::{LiveFile, NewLive};
-use super::{SpoolMeta, LIVE, LOG};
+use super::{SpoolMark, SpoolMeta, LOG};
 use crate::log;
-use crate::ring_buffer::{EncodedPacket, StreamFormat};
+use crate::replay_buffer::{MediaPacket, StreamFormat};
 use std::fs::{self, File};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -20,7 +20,7 @@ const WARN_EVERY: u64 = 60;
 
 /// A running recording. Dropping it keeps the files, so that a recording cut
 /// off by a shutdown is found at the next start.
-pub struct RecordingSpooler {
+pub struct RunningRecording {
     path: PathBuf,
     /// `None` once closed, which is what ends the writer.
     pub(super) queue: Option<SyncSender<Item>>,
@@ -35,17 +35,18 @@ pub struct RecordingSpooler {
     next_format: Mutex<Option<StreamFormat>>,
 }
 
-impl RecordingSpooler {
+impl RunningRecording {
     pub fn start(spool_path: PathBuf, meta: &SpoolMeta) -> Result<Self, String> {
         if let Some(folder) = spool_path.parent() {
-            fs::create_dir_all(folder).map_err(|e| format!("create_dir_all failed: {e}"))?;
+            fs::create_dir_all(folder).map_err(|e| format!("create folder: {e}"))?;
         }
+        // First of all: whoever makes this one owns everything of that name. Another
+        // PC with the same clips folder may have had the same idea.
+        let file = create_new(&spool_path).map_err(|e| format!("create the recording: {e}"))?;
         // Without them the recording could not be saved after a crash.
-        write_spool_meta(&spool_path, meta).map_err(|e| format!("write details failed: {e}"))?;
-        let file =
-            File::create(&spool_path).map_err(|e| format!("create spool file failed: {e}"))?;
-        let live = spool_path.extension().is_some_and(|ending| ending == LIVE);
-        Self::with_writer(spool_path, file, live.then(|| meta.clone()))
+        let noted = write_spool_meta(&spool_path, meta).map_err(|e| format!("write its details: {e}"));
+        let started = noted.and_then(|()| Self::with_writer(spool_path.clone(), file, Some(meta.clone())));
+        started.inspect_err(|_| remove_spool(&spool_path))
     }
 
     #[cfg(test)]
@@ -53,16 +54,16 @@ impl RecordingSpooler {
         Self::with_writer(path, file, None)
     }
 
-    fn with_writer(path: PathBuf, file: File, live: Option<SpoolMeta>) -> Result<Self, String> {
+    fn with_writer(path: PathBuf, file: File, details: Option<SpoolMeta>) -> Result<Self, String> {
         let almost_full = Arc::new(AtomicBool::new(false));
-        let folder = path.parent().unwrap_or(Path::new("")).to_path_buf();
-        let live = live.map(|meta| NewLive::new(&path, meta)).transpose().map_err(|e| format!("create sound file failed: {e}"))?;
+        let live = details.as_ref().filter(|_| is_live(&path)).map(|details| NewLive::new(&path, details));
+        let live = live.transpose().map_err(|e| format!("create the file for the sound: {e}"))?;
         let (sender, receiver) = sync_channel(QUEUE_LEN);
-        let full = almost_full.clone();
+        let (spool, full) = (path.clone(), almost_full.clone());
         let writer = thread::Builder::new()
             .name("spool-writer".into())
-            .spawn(move || SpoolWriter::new(file, folder, full, live.map(LiveFile::from)).run(&receiver))
-            .map_err(|e| format!("start spool writer failed: {e}"))?;
+            .spawn(move || SpoolWriter::new(file, spool, details, full, live.map(LiveFile::from)).run(&receiver))
+            .map_err(|e| format!("start the thread that writes: {e}"))?;
         Ok(Self::with_queue(path, sender, Some(writer), almost_full))
     }
 
@@ -118,7 +119,7 @@ impl RecordingSpooler {
     }
 
     /// Never waits. If the disk cannot keep up, the packet is lost.
-    pub fn push(&self, pkt: EncodedPacket) {
+    pub fn push(&self, pkt: MediaPacket) {
         let Some(queue) = &self.queue else { return };
         let is_video = pkt.is_video();
         if !self.format_is_told(queue) {
@@ -142,9 +143,17 @@ impl RecordingSpooler {
         }
     }
 
+    /// Notes a bookmark beside the recording, as after a crash nobody else knows
+    /// it. Never waits.
+    pub fn mark(&self, mark: SpoolMark) {
+        if let Some(queue) = &self.queue {
+            let _ = queue.try_send(Item::Mark(mark));
+        }
+    }
+
     /// Waits for room, as tests bring hours at once.
     #[cfg(test)]
-    pub(crate) fn push_patiently(&self, pkt: EncodedPacket) {
+    pub(crate) fn push_patiently(&self, pkt: MediaPacket) {
         let Some(queue) = &self.queue else { return };
         while !self.format_is_told(queue) {
             thread::sleep(std::time::Duration::from_millis(1));
@@ -157,7 +166,7 @@ impl RecordingSpooler {
         if lost == 1 || lost.is_multiple_of(WARN_EVERY) {
             log::warn(
                 LOG,
-                &format!("recording spool full; dropped {lost} packet(s)"),
+                &format!("the drive is too slow: {lost} packets lost so far"),
             );
         }
     }
@@ -175,21 +184,21 @@ impl RecordingSpooler {
         }
         // Whatever went wrong, the part that was written can still be used.
         match self.writer.take().map(JoinHandle::join) {
-            Some(Ok(Err(e))) => log::warn(LOG, &format!("spool writer error (recovering): {e}")),
-            Some(Err(_)) => log::error(LOG, "spool writer thread panicked (recovering)"),
+            Some(Ok(Err(e))) => log::warn(LOG, &format!("writing ended early, what is there is kept: {e}")),
+            Some(Err(_)) => log::error(LOG, "the thread that writes crashed, what is there is kept"),
             _ => {}
         }
         let lost = self.lost.load(Ordering::Relaxed);
         if lost > 0 {
             log::warn(
                 LOG,
-                &format!("recording spool dropped {lost} packet(s) under disk backpressure"),
+                &format!("the drive was too slow: {lost} packets lost"),
             );
         }
     }
 }
 
-impl Drop for RecordingSpooler {
+impl Drop for RunningRecording {
     fn drop(&mut self) {
         self.close();
     }

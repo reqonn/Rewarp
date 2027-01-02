@@ -3,16 +3,17 @@
 use crate::ui::pages::settings::{OpenApps, TypedGame};
 use rewarp::config::Hotkey;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
 use egui::TextureHandle;
-use rewarp::config::AppConfig;
+use rewarp::config::{AppConfig, MotionBlur};
 use rewarp::ipc::TrimEdit;
-use rewarp::library::ExternalClipSource;
+use rewarp::library::FoundFolder;
+use rewarp::player::BlurTurnedOn;
 
-use super::{NavTab, SettingsCategory, SortOrder, UpdateStatus};
+use super::{ClipSort, MainPage, SettingsTab, UpdateStep};
 
 /// How things stand between the window and the recorder.
 #[derive(Default)]
@@ -43,14 +44,14 @@ impl Link {
 
 /// The page that is open, and what is searched for there.
 pub struct Browsing {
-    pub page: NavTab,
+    pub page: MainPage,
     pub search: String,
-    pub sort: SortOrder,
+    pub sort: ClipSort,
 }
 
 impl Default for Browsing {
     fn default() -> Self {
-        Self { page: NavTab::Home, search: String::new(), sort: SortOrder::Newest }
+        Self { page: MainPage::Home, search: String::new(), sort: ClipSort::Newest }
     }
 }
 
@@ -102,6 +103,8 @@ pub struct Unfinished {
     pub compress: bool,
     /// An edited clip is made for the clipboard.
     pub copy: bool,
+    /// A clip is saved with its motion blur.
+    pub save: bool,
     pub upload: bool,
 }
 
@@ -112,7 +115,7 @@ impl Unfinished {
 
     /// An upload goes on the next time, the others would be lost.
     pub fn would_be_lost(self) -> bool {
-        self.export || self.compress || self.copy
+        self.export || self.compress || self.copy || self.save
     }
 }
 
@@ -156,6 +159,9 @@ pub struct Viewer {
     pub trim: Trim,
     pub title: TitleField,
     pub muted_tracks: Vec<usize>,
+    /// Chosen for the open clip. `None`: as in the settings.
+    pub motion_blur: Option<MotionBlur>,
+    pub blur_turned_on: BlurTurnedOn,
     pub film: crate::ui::FilmCache,
     pub scrub: crate::ui::ScrubView,
     pub swap: Option<crate::ui::ClipSwap>,
@@ -216,8 +222,40 @@ pub struct Waiting {
     pub export: Option<Receiver<(usize, usize)>>,
     /// An edited copy, and the trim that is in it.
     pub copy: Option<(Receiver<Result<(), String>>, Option<TrimEdit>)>,
-    /// Percent of a running compress job.
-    pub compress: Option<Arc<AtomicU32>>,
+    pub making: Option<Making>,
+}
+
+/// A file that is being made of a clip.
+pub struct Making {
+    pub what: Made,
+    /// In percent.
+    pub done: Arc<AtomicU32>,
+}
+
+impl Making {
+    pub fn percent(&self) -> u32 {
+        self.done.load(Ordering::Acquire).min(100)
+    }
+
+    /// What is going on, in English.
+    pub fn word(&self) -> &'static str {
+        match self.what {
+            Made::Smaller => "Compressing",
+            Made::Blurred => "Copying",
+            Made::Clip => "Saving your clip",
+        }
+    }
+}
+
+/// What a clip is made into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Made {
+    /// A smaller copy for the clipboard.
+    Smaller,
+    /// One with the motion blur the clip has in the player.
+    Blurred,
+    /// That as a clip, in place of the old one or beside it.
+    Clip,
 }
 
 /// Pictures that stay on the graphics card.
@@ -225,11 +263,13 @@ pub struct Waiting {
 pub struct Pictures {
     pub thumbs: HashMap<String, Option<TextureHandle>>,
     pub app_icon: Option<TextureHandle>,
+    /// The logo without its tile.
+    pub app_mark: Option<TextureHandle>,
 }
 
 pub struct SettingsPage {
     pub startup: crate::ui::pages::settings::Startup,
-    pub category: SettingsCategory,
+    pub category: SettingsTab,
     pub tab: usize,
     pub search: String,
     /// The hotkey that waits for keys.
@@ -244,14 +284,19 @@ pub struct SettingsPage {
     pub find_profile: String,
     /// A sound file the user chose, once it was read.
     pub own_sound: Option<Receiver<Result<rewarp::config::OwnSound, String>>>,
-    pub update: UpdateStatus,
+    /// The field for an accent color of one's own, and whether that is open.
+    pub mixer: rewarp::ui_kit::colors::Mixer,
+    pub mixing: bool,
+    /// The field for the color of a theme of one's own.
+    pub theme_mixer: rewarp::ui_kit::colors::Mixer,
+    pub update: UpdateStep,
 }
 
 impl Default for SettingsPage {
     fn default() -> Self {
         Self {
             startup: Default::default(),
-            category: SettingsCategory::Capture,
+            category: SettingsTab::Capture,
             tab: 0,
             search: String::new(),
             rebind: None,
@@ -261,7 +306,10 @@ impl Default for SettingsPage {
             open_profile: None,
             find_profile: String::new(),
             own_sound: None,
-            update: UpdateStatus::Idle,
+            mixer: Default::default(),
+            mixing: false,
+            theme_mixer: Default::default(),
+            update: UpdateStep::NotAsked,
         }
     }
 }
@@ -278,7 +326,7 @@ pub struct FirstRun {
 pub struct ImportDialog {
     pub open: bool,
     pub looked: bool,
-    pub found: Vec<ExternalClipSource>,
+    pub found: Vec<FoundFolder>,
     /// One tick per entry of `found`.
     pub ticked: Vec<bool>,
     pub move_files: bool,

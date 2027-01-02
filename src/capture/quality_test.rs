@@ -2,12 +2,19 @@
 //! measured on real frames
 //! (written by `dump_frames`):
 //! `REWARP_FRAMES=<dir of 1080p png> cargo test --lib encoder_listens -- --ignored --nocapture`
-//! `REWARP_LEVELS=10,14,20` compares these CQ levels instead of the modes.
+//! `REWARP_LEVELS=10,14,20` compares these CQ levels instead of the modes, and
+//! `REWARP_MAKER=intel` uses the card of that maker instead of the main one.
 
-use super::worker::{EncodeJob, EncodeThread, Quality};
+use std::time::Duration;
+
+use super::worker::{EncodeThread, Quality, ToEncode};
 use super::*;
-use crate::transcoder::source::{probe, Pixels, Source as Reader};
+use crate::recode::source::{probe, Pixels, Source as Reader};
 use windows::Win32::Graphics::Direct3D11::*;
+
+fn bytes_of(packets: &[MediaPacket]) -> usize {
+    packets.iter().map(|p| p.data.len()).sum()
+}
 
 #[test]
 #[ignore]
@@ -18,9 +25,12 @@ fn encoder_listens() {
     unsafe {
         let _ = RoInitialize(RO_INIT_MULTITHREADED);
         crate::mf::keep_running();
-        let (device, context) = gpu::create_device(None).unwrap();
+        let maker = std::env::var("REWARP_MAKER").unwrap_or_default();
+        hardware::FORCE_CARD.set([("nvidia", gpu::NVIDIA), ("amd", gpu::AMD), ("intel", gpu::INTEL)].into_iter().find(|m| m.0 == maker).map(|m| m.1));
+        let hw = look_at_hardware("");
+        let (device, context, card) = hardware::open_recording_device(&hw.gpu.name).unwrap();
         let manager = gpu::share_with_media_foundation(&device).unwrap();
-        let hw = detect_hardware("");
+        println!("on {card}, {:?}", hw.codecs);
         let scaling = Scaling { from: (1920, 1080), to: (1920, 1080), shown: (1920, 1080), fps: 60, nv12: true, full_range: false };
         let mut scalers: Vec<Scaler> = Vec::new();
         let mut pictures = Vec::new();
@@ -36,17 +46,7 @@ fn encoder_listens() {
             }
             lumas.push(img.pixels().map(|p| (16.5 + 0.1826 * f32::from(p[0]) + 0.6142 * f32::from(p[1]) + 0.062 * f32::from(p[2])) as u8).collect());
             let bgra: Vec<u8> = img.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
-            let desc = D3D11_TEXTURE2D_DESC {
-                Width: 1920,
-                Height: 1080,
-                MipLevels: 1,
-                ArraySize: 1,
-                Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
-                SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                Usage: D3D11_USAGE_DEFAULT,
-                BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
-                ..Default::default()
-            };
+            let desc = surface::picture_desc((1920, 1080), DXGI_FORMAT_B8G8R8A8_UNORM);
             let data = D3D11_SUBRESOURCE_DATA {
                 pSysMem: bgra.as_ptr().cast(),
                 SysMemPitch: 1920 * 4,
@@ -101,52 +101,47 @@ fn encoder_listens() {
                 width: 1920,
                 height: 1080,
                 cfg: &cfg,
-                vendor_id: gpu::vendor_of(&device),
+                maker_id: gpu::vendor_of(&device),
                 card: gpu::card_of(&device),
+                budget: 0,
                 eco: false,
                 colours: None,
             };
             let Some(enc) = HardwareEncoder::open(&wanted, &hw, &manager) else { continue };
             let api: ICodecAPI = enc.mft.cast().unwrap();
             let heard = api.GetValue(&CODECAPI_AVEncCommonQuality).map(|v| v.to_string());
-            let start = qpc_now_100ns();
+            let start = now_100ns();
             let quality = Quality {
                 constant: rate_control.by_quality(),
                 qp: base_qp(&cfg),
-                cap_bps: most_bps(&cfg, 1920, 1080),
+                bps_limit: most_bps(&cfg, 1920, 1080),
                 fps: 60,
             };
             let th = EncodeThread::start(enc, Arc::new(Slots::new(0)), 8, Arc::new(AtomicBool::new(false)), quality, start);
             let (mut key, mut rest, mut n, mut all) = (Vec::new(), 0usize, 0usize, Vec::new());
             let mut count = |th: &EncodeThread| {
                 for p in th.finished() {
-                    let p_key = p.is_idr_keyframe;
+                    let p_key = p.is_key;
                     if p_key { key.push(p.data.len() / 1024) } else { rest += p.data.len(); n += 1 }
                     all.push(p);
                 }
             };
             for (i, tex) in pictures.iter().cycle().take(pictures.len() * 4).enumerate() {
                 let t = i as i64 * 166_667;
-                let _ = th.send(EncodeJob {
-                    tex: tex.clone(),
-                    slot: None,
-                    rel_pts: t,
-                    abs_pts: start + t,
-                    duration: 166_667,
-                });
-                std::thread::sleep(std::time::Duration::from_millis(16));
+                let _ = th.send(ToEncode { tex: tex.clone(), slot: None, rel_pts: t, abs_pts: start + t, duration: 166_667 });
+                thread::sleep(Duration::from_millis(16));
                 count(&th);
             }
-            std::thread::sleep(std::time::Duration::from_millis(150));
+            thread::sleep(Duration::from_millis(150));
             count(&th);
             // Once it has settled.
-            let last: usize = all.iter().rev().take(60).map(|p| p.data.len()).sum();
+            let last = bytes_of(&all[all.len().saturating_sub(60)..]);
             println!("{name:20} last second {} Mbit/s", last * 8 / 1_000_000);
             if std::env::var_os("REWARP_MODE").is_some() {
                 continue;
             }
             let path = std::env::temp_dir().join(format!("rewarp-quality-{}.mp4", std::process::id()));
-            crate::remuxer::save_packets(&path, &all, crate::ring_buffer::StreamFormat {
+            crate::clip_file::save_packets(&path, &all, crate::replay_buffer::StreamFormat {
                 width: 1920,
                 height: 1080,
                 fps: 60,
@@ -157,14 +152,14 @@ fn encoder_listens() {
             let mut psnr = Vec::new();
             while let Some(f) = src.next().unwrap() {
                 let Pixels::Memory(px, w, h) = src.pixels(&f).unwrap() else { panic!("texture") };
-                let at = (f.pts_100ns as f64 / 166_667.0).round() as usize;
+                let at = (f.at_100ns as f64 / 166_667.0).round() as usize;
                 let Some(want) = lumas.get(at % lumas.len()) else { continue };
                 let err: f64 = px[..(w * h) as usize].iter().zip(want).map(|(a, b)| f64::from(a.abs_diff(*b)).powi(2)).sum();
                 psnr.push(10.0 * (255.0 * 255.0 * f64::from(w * h) / err.max(1.0)).log10());
             }
             let _ = std::fs::remove_file(&path);
             let mean = psnr.iter().sum::<f64>() / psnr.len().max(1) as f64;
-            let sizes: Vec<usize> = all.chunks(10).map(|c| c.iter().map(|p| p.data.len()).sum::<usize>() / 1024 / c.len()).collect();
+            let sizes: Vec<usize> = all.chunks(10).map(|some| bytes_of(some) / 1024 / some.len()).collect();
             println!(
                 "{name:20} key KB {key:?}  {:>3} Mbit/s  PSNR {mean:.2} worst {:.2} over {} ({:?}) KB per frame {sizes:?}",
                 rest * 8 * 60 / n.max(1) / 1_000_000,

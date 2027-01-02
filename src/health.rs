@@ -1,11 +1,12 @@
 //! How much of the PC Rewarp uses, for the log: when something gets slow or
 //! grows, a report shows it.
 
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::gpu::{self, CardMemory};
-use crate::{log, player, win_ffi};
+use crate::{log, player, win32};
 
 const LOOK_EVERY: Duration = Duration::from_secs(60);
 const LOOK_AT_WINDOW_EVERY: Duration = Duration::from_secs(5);
@@ -22,44 +23,67 @@ const SLOW: Duration = Duration::from_millis(100);
 /// slide show.
 const HITCH: Duration = Duration::from_millis(300);
 const TELL_SLOW_EVERY: Duration = Duration::from_secs(60);
+/// A graphics driver in trouble may never answer.
+const PATIENCE: Duration = Duration::from_secs(5);
 
 /// What this program uses right now.
 #[derive(Debug, Clone, Copy, Default)]
 struct Use {
     memory: u64,
-    card: CardMemory,
+    /// `None`: the driver does not answer.
+    card: Option<CardMemory>,
     free: u64,
     all: u64,
 }
 
 impl Use {
     fn now() -> Self {
+        static ASKED: AtomicBool = AtomicBool::new(false);
         Self {
-            memory: win_ffi::private_memory_mb(),
-            card: gpu::memory_in_use(),
-            free: win_ffi::free_memory_mb(),
-            all: win_ffi::physical_memory_bytes() >> 20,
+            memory: win32::private_memory_mb(),
+            card: in_time(&ASKED, PATIENCE, gpu::memory_in_use),
+            free: win32::free_memory_mb(),
+            all: win32::physical_memory_bytes() >> 20,
         }
     }
 
     /// With less than this the PC begins to use the drive as memory.
     fn is_low(&self) -> bool {
-        self.all > 0 && self.free < self.all * LITTLE_LEFT / 100 || self.card.short
+        self.all > 0 && self.free < self.all * LITTLE_LEFT / 100 || self.card.is_some_and(|card| card.short)
     }
 
     fn is_far_from(&self, other: &Self) -> bool {
-        self.memory.abs_diff(other.memory) >= CHANGE_MB || self.card.total().abs_diff(other.card.total()) >= CHANGE_MB
+        let on_cards = self.card.zip(other.card).map_or(0, |(now, then)| now.total().abs_diff(then.total()));
+        self.memory.abs_diff(other.memory) >= CHANGE_MB || on_cards >= CHANGE_MB
     }
 }
 
 impl std::fmt::Display for Use {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let Self { memory, card, free, all } = self;
-        let CardMemory { own, borrowed, allowed, .. } = card;
-        let (videos, kept, handles) = (player::open_videos(), player::kept_frames_mb(), win_ffi::handle_count());
-        write!(f, "Rewarp uses {memory} MB ({kept} of them kept for pictures), {own} MB on the graphics card ({allowed} allowed) and {borrowed} MB beside it, ")?;
+        let (videos, kept, handles) = (player::open_videos(), player::kept_frames_mb(), win32::handle_count());
+        write!(f, "Rewarp uses {memory} MB ({kept} of them kept for pictures), ")?;
+        match card {
+            Some(CardMemory { own, borrowed, allowed, .. }) => write!(f, "{own} MB on the graphics card ({allowed} allowed) and {borrowed} MB beside it, ")?,
+            None => write!(f, "the graphics card does not answer, ")?,
+        }
         write!(f, "{videos} videos and {handles} handles open; the PC has {free} of {all} MB free")
     }
+}
+
+/// The answer if it comes in time. Asked on a thread of its own, and only when no question is
+/// `open` any more, so that one thread at most is stuck.
+fn in_time<T: Send + 'static>(open: &'static AtomicBool, patience: Duration, ask: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    if open.swap(true, Ordering::AcqRel) {
+        return None;
+    }
+    let (tell, told) = mpsc::channel();
+    std::thread::spawn(move || {
+        let answer = ask();
+        open.store(false, Ordering::Release);
+        let _ = tell.send(answer);
+    });
+    told.recv_timeout(patience).ok()
 }
 
 /// Looks now and then, and writes a line when there is something to tell.
@@ -94,7 +118,7 @@ impl Health {
 
     /// How much of one core we used since the last line.
     fn work_since_then(&mut self) -> String {
-        let now = (Instant::now(), win_ffi::processor_time());
+        let now = (Instant::now(), win32::processor_time());
         let last = self.worked.replace(now);
         last.map_or_else(String::new, |(at, worked)| {
             let part = now.1.saturating_sub(worked).as_secs_f32() / (now.0 - at).as_secs_f32().max(1.0);
@@ -115,7 +139,7 @@ pub fn watch_the_window() {
     loop {
         std::thread::sleep(LOOK_AT_WINDOW_EVERY);
         // A picture that never ends is never counted by `frame_took`.
-        let now = win_ffi::own_window_is_stuck();
+        let now = win32::own_window_is_stuck();
         match (std::mem::replace(&mut stuck, now), now) {
             (false, true) => log::warn("window", &format!("does not react any more; {}", Use::now())),
             (true, false) => log::info("window", "reacts again"),
@@ -180,7 +204,7 @@ mod tests {
     #[test]
     fn a_line_only_when_something_changed() {
         let min = Duration::from_secs(60);
-        let with = |memory, own| Use { memory, card: CardMemory { own, ..Default::default() }, free: 4_000, all: 16_000 };
+        let with = |memory, own| Use { memory, card: Some(CardMemory { own, ..Default::default() }), free: 4_000, all: 16_000 };
         let then = with(300, 100);
         assert!(worth_telling(None, &then));
         assert!(!worth_telling(Some((min, &then)), &with(450, 100)));
@@ -188,14 +212,29 @@ mod tests {
         assert!(worth_telling(Some((min, &with(600, 100))), &with(390, 100)));
         // Only on the graphics card.
         assert!(worth_telling(Some((min, &then)), &with(300, 310)));
+        assert!(!worth_telling(Some((min, &with(300, 310))), &Use { card: None, ..then }), "it only does not answer");
         assert!(worth_telling(Some((TELL_EVERY, &then)), &then));
     }
 
     #[test]
     fn little_memory_is_a_warning() {
-        let with = |free, all, short| Use { memory: 0, card: CardMemory { short, ..Default::default() }, free, all };
+        let with = |free, all, short| Use { memory: 0, card: Some(CardMemory { short, ..Default::default() }), free, all };
         assert!(with(900, 16_000, false).is_low() && with(4_000, 16_000, true).is_low());
         assert!(!with(4_000, 16_000, false).is_low() && !with(0, 0, false).is_low());
+    }
+
+    #[test]
+    fn a_driver_that_does_not_answer_holds_nothing_up() {
+        static OPEN: AtomicBool = AtomicBool::new(false);
+        let (answer, waits) = mpsc::channel::<()>();
+        assert_eq!(in_time(&OPEN, Duration::from_millis(30), move || waits.recv().is_ok()), None);
+        assert_eq!(in_time(&OPEN, PATIENCE, || true), None, "the first question is still open");
+        answer.send(()).unwrap();
+        while OPEN.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        assert_eq!(in_time(&OPEN, PATIENCE, || true), Some(true));
+        assert!(Use::default().to_string().contains("the graphics card does not answer"));
     }
 
     #[test]
@@ -210,7 +249,7 @@ mod tests {
     fn windows_tells_the_numbers() {
         let now = Use::now();
         assert!(now.memory > 0 && (1..=now.all).contains(&now.free));
-        assert!(win_ffi::handle_count() > 0 && win_ffi::processor_time() > Duration::ZERO);
+        assert!(win32::handle_count() > 0 && win32::processor_time() > Duration::ZERO);
         assert!(now.to_string().starts_with("Rewarp uses "));
     }
 }

@@ -14,10 +14,21 @@ pub struct Media {
     /// A picture instead of a video.
     #[serde(default)]
     pub still: bool,
+    /// Follows the note in a photo that says how to turn it. Edits of versions
+    /// that did not know it keep looking as they did.
+    #[serde(default)]
+    pub upright: bool,
     /// Its clip in the library, which keeps the number when the file gets
     /// another name or folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clip: Option<i64>,
+    /// The motion blur of its parts when they are added, like [`Part::blur`].
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub blur: f32,
+}
+
+fn is_zero(much: &f32) -> bool {
+    *much == 0.0
 }
 
 /// A picture can be shown this long.
@@ -29,7 +40,7 @@ pub const STILL_SECS: f64 = 5.0;
 
 impl Media {
     pub fn picture(path: String, name: String, width: u32, height: u32) -> Self {
-        Self { path, name, secs: STILL_MOST, width, height, fps: 30, still: true, clip: None }
+        Self { path, name, secs: STILL_MOST, width, height, fps: 30, still: true, upright: true, clip: None, blur: 0.0 }
     }
 
     /// How much of it is used when it is added.
@@ -87,6 +98,10 @@ pub struct Part {
     pub turn: f32,
     #[serde(default)]
     pub look: Look,
+    /// Motion blur, from 0 to 1: how long the shutter of a camera would be open, and
+    /// uneven movement is made even. See `Project::shutter`.
+    #[serde(default)]
+    pub blur: f32,
     /// What of its picture shows: left, top, width and height as shares of it.
     /// `None`: all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -97,6 +112,10 @@ pub struct Part {
     /// 1; below 0: the track was deleted.
     #[serde(default)]
     pub sounds: Vec<(usize, f32)>,
+    /// The volumes it gets back when it is no longer muted, where they are not
+    /// 1: its own (`None`) and those of its separate tracks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) unmuted: Vec<(Option<usize>, f32)>,
     /// What older drafts kept instead of `pos`: the point zoomed to.
     #[serde(default, skip_serializing)]
     pub(super) focus: Option<(f32, f32)>,
@@ -171,6 +190,13 @@ impl Part {
         Some(self.sounds.iter().find(|t| t.0 == i).map_or(1.0, |t| t.1)).filter(|v| *v >= 0.0)
     }
 
+    /// How loud one of its sound tracks would be if nothing was muted.
+    pub(super) fn sound_unmuted(&self, i: usize) -> f32 {
+        let before = |track| self.unmuted.iter().find(|b| b.0 == track).map_or(1.0, |b| b.1);
+        let or_before = |volume: f32, track| if volume > 0.0 { volume } else { before(track) };
+        or_before(self.volume, None) * or_before(self.sound(i).unwrap_or(0.0), Some(i))
+    }
+
     /// Whether one of its `tracks` sound tracks is still attached to it.
     pub fn has_sound(&self, tracks: usize) -> bool {
         (0..tracks.max(1)).any(|i| self.sound(i).is_some())
@@ -184,10 +210,35 @@ impl Part {
         }
     }
 
+    /// Silences it, or gives it the volume back that it had.
+    pub fn mute(&mut self, on: bool) {
+        self.volume = muted(self.volume, None, on, &mut self.unmuted);
+    }
+
+    /// The same for one of its sound tracks.
+    pub fn mute_sound(&mut self, i: usize, on: bool) {
+        let volume = muted(self.sound(i).unwrap_or(0.0), Some(i), on, &mut self.unmuted);
+        self.set_sound(i, Some(volume));
+    }
+
     /// How visible and audible the part is `at` seconds in (fades).
     pub fn level(&self, at: f64) -> f32 {
         fade_level(at, self.len(), self.fade_in, self.fade_out)
     }
+}
+
+/// The volume after something was muted or not. Keeps the one it had.
+fn muted(volume: f32, track: Option<usize>, on: bool, before: &mut Vec<(Option<usize>, f32)>) -> f32 {
+    if !on && volume > 0.0 {
+        return volume;
+    }
+    let old = before.iter().position(|b| b.0 == track).map(|i| before.remove(i).1);
+    if !on {
+        return old.unwrap_or(1.0);
+    }
+    let keep = if volume > 0.0 { Some(volume) } else { old };
+    before.extend(keep.filter(|v| *v != 1.0).map(|v| (track, v)));
+    0.0
 }
 
 /// 0 to 1 along a fade in and out of something `len` long.
@@ -317,9 +368,17 @@ pub struct Music {
     /// Volumes of those tracks, as in [`Part::sounds`].
     #[serde(default)]
     pub sounds: Vec<(usize, f32)>,
+    /// As in [`Part`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) unmuted: Vec<(Option<usize>, f32)>,
 }
 
 impl Music {
+    /// Silences it, or gives it the volume back that it had.
+    pub fn mute(&mut self, on: bool) {
+        self.volume = muted(self.volume, None, on, &mut self.unmuted);
+    }
+
     /// The longest it can play from where it begins in the file.
     pub fn most(&self) -> f64 {
         (self.total - self.start) / f64::from(self.speed)

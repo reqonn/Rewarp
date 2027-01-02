@@ -5,10 +5,12 @@
 //! [`theme`], so a design change is a single edit. See `AGENTS.md`.
 
 pub mod button;
+pub mod colors;
 pub mod dialog;
 pub mod fonts;
 pub mod icons;
 pub mod media;
+pub mod place;
 pub mod theme;
 pub mod tick;
 pub mod toggle;

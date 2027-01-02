@@ -20,7 +20,7 @@ pub enum Chime {
     Tick,
     MicOn,
     MicOff,
-    /// A clip or screenshot could not be saved.
+    /// Something could not be saved or recorded.
     Failed,
 }
 
@@ -209,7 +209,6 @@ fn render_notes(notes: &[Note]) -> Vec<[f32; 2]> {
         })
         .collect()
 }
-
 
 #[cfg(test)]
 mod tests {

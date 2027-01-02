@@ -1,27 +1,17 @@
 use super::list::{amount_text, size_text};
 use super::*;
 use crate::ui::tests::{click, context, frame, texts};
-use rewarp::library::ExternalClipPreview;
+use rewarp::library::FoundClip;
 use std::time::{Duration, Instant};
 
 const MB: u64 = 1024 * 1024;
 
-fn source(folder: &str, count: usize) -> ExternalClipSource {
-    let clip = |n| ExternalClipPreview {
-        file_name: format!("file {n}.mp4"),
-        target_game: "Rust".into(),
-        size_bytes: 40 * MB,
-    };
-    ExternalClipSource {
-        app_name: "Medal".into(),
-        folder: folder.into(),
-        clip_count: count,
-        total_bytes: count as u64 * 40 * MB,
-        clips: (0..count).map(clip).collect(),
-    }
+fn source(folder: &str, count: usize) -> FoundFolder {
+    let clip = |n| FoundClip { name: format!("file {n}.mp4"), game: "Rust".into(), bytes: 40 * MB };
+    FoundFolder::new("Medal", folder.as_ref(), (0..count).map(clip).collect())
 }
 
-fn state_with(sources: Vec<ExternalClipSource>) -> RewarpUiState {
+fn state_with(sources: Vec<FoundFolder>) -> RewarpUiState {
     let mut state = RewarpUiState::for_tests();
     state.import.open = true;
     state.import.looked = true;

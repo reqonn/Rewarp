@@ -1,26 +1,26 @@
 ---
 name: Rewarp
-description: Local-only Windows 11 instant-replay clipper and gameplay recorder
+description: Clips and records games on Windows. Everything stays on the PC
 source-of-truth: src/ui_kit/theme.rs
 colors:
-  bg: "#0a0a0b"
-  side: "#0e0e10"
-  surface: "#141416"
-  raised: "#1b1b1e"
-  hover: "#232327"
-  popover: "#19191c"
-  line: "#25252a"
+  bg: "#0b0b0c"
+  side: "#000000"
+  surface: "#141415"
+  raised: "#1d1d1f"
+  hover: "#262629"
+  popover: "#1e1e21"
+  line: "#2a2a2d"
   line-soft: "#1b1b1e"
   text: "#ececef"
   text-muted: "#a0a0a8"
   text-dim: "#66666e"
   primary: "#ececef"
   on-primary: "#0c0c0d"
-  danger: "#ff8589"
-  danger-bg: "rgba(242,85,90,0.12)"
+  danger: "#ff4d4d"
+  danger-bg: "rgba(255,77,77,0.16)"
   success: "#3ecf8e"
   favorite: "#ffd166"
-  accent-default: "#b6f03c"
+  accent: "#b6f03c"
 typography:
   caption: "Segoe UI 12 regular"
   body: "Segoe UI 13 regular"
@@ -48,8 +48,9 @@ icons: "Phosphor Fill (egui-phosphor), 18px, greyscale"
 
 # Rewarp design
 
-The tokens above mirror `src/ui_kit/theme.rs`. If the two disagree, the code
-wins; update this file in the same change.
+The tokens above mirror `src/ui_kit/theme.rs` and `theme/color.rs`, with the
+black theme and the lime accent everybody starts with. If the two disagree, the
+code wins; update this file in the same change.
 
 ## Principles
 
@@ -58,7 +59,9 @@ wins; update this file in the same change.
    layers: dialogs, menus, popovers.
 2. **Greyscale chrome, colourful content.** Navigation, buttons and icons are
    grey or white. Colour comes from clip thumbnails and game art.
-3. **One accent, used sparingly.** Lime green (`#b6f03c`, Medal-like) marks
+3. **One accent, used sparingly.** It comes with the theme: lime green
+   (`#b6f03c`) with black, white with gray, a light blue with blue and so on. The
+   user can take any other colour in its place. It marks
    what is on or chosen (switches, ticks, the picked tile or filter, the open
    tool) and the main action of a screen. Sliders and handles are white, other
    buttons white or grey. The editor's tracks have a hue each, see
@@ -85,7 +88,19 @@ wins; update this file in the same change.
   the main video with its sound, music. An empty track only opens while a
   video is dragged up. Selected things get a white frame with a grip at each end. Sound is
   drawn from the middle of its lane, up and down.
-- **Settings**: nine pages in three groups, some with tabs, each a card or two of rows
+- **Themes**: black, gray, blue, teal, green, purple, pink, red, and any colour of
+  the user's own. Each is made of one colour: a little of it lies behind everything,
+  and every grey takes on some of it, the rail, the top bar and the bars of the player
+  too. Each brings the accent of its hue (`theme::accent`). Text, red, amber
+  and the tracks of the editor stay the same. All are dark, so the white logo can
+  always be seen. The cards, menus and bars the recorder draws itself take the same
+  colours.
+- **Dragging clips**: when their folders are out of sight, they come down from the
+  top of the page for as long as a clip is held.
+- **A clip that can't be opened** says why in the place of the picture, in a few
+  plain words, with one button that helps. A file that could never be read is no
+  clip: it is not shown until it can be read, and nothing ever deletes it.
+- **Settings**: eleven pages in three groups, some with tabs, each a card or two of rows
   separated by `line-soft`. Descriptions are one short sentence.
 - **First-run setup**: steps listed on the left, one step's content on the
   right. No account, no sign-in.
@@ -111,7 +126,7 @@ wins; update this file in the same change.
 - Buttons name the action: "Delete", "Discard", "Keep editing". Never "OK",
   "Yes" or "No".
 - Sentence case everywhere ("Start recording", not "Start Recording").
-- Every visible string goes through `tr_ui`. Rewarp is in English only for now.
+- Every visible string goes through `tr`. Rewarp is in English only for now.
 
 ## Don'ts
 

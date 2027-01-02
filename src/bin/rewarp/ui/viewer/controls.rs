@@ -13,28 +13,28 @@ const ICON: f32 = 18.0;
 const GAP: f32 = 6.0;
 const SLIDER: Vec2 = Vec2::new(78.0, 20.0);
 
-pub(super) fn render_player_controls_overlay(
+pub(super) fn draw_controls(
     ui: &mut Ui,
     state: &mut RewarpUiState,
     f: &ViewerFrame,
     click_rect: Rect,
-    ctrl_bounds: Rect,
-    hud_alpha: f32,
+    controls_rect: Rect,
+    controls_alpha: f32,
 ) {
     // Also while hidden: the decoder may start late.
     play::send_speed(state);
-    state.viewer.scrub.bar = Some(ctrl_bounds.with_min_y(ctrl_bounds.bottom() - BAR_H));
-    press_on_video(ui, state, f, click_rect, ctrl_bounds, hud_alpha);
-    if hud_alpha <= 0.01 {
+    state.viewer.scrub.bar = Some(controls_rect.with_min_y(controls_rect.bottom() - BAR_H));
+    press_on_video(ui, state, f, click_rect, controls_rect, controls_alpha);
+    if controls_alpha <= 0.01 {
         hud::set_line_dragged(f, false);
         return;
     }
 
-    let slide = TRAVEL * (1.0 - ease_out_cubic(hud_alpha));
-    let top = ctrl_bounds.bottom() - BAR_H + slide;
-    let bar = Rect::from_min_size(Pos2::new(ctrl_bounds.left(), top), Vec2::new(ctrl_bounds.width(), BAR_H));
+    let slide = TRAVEL * (1.0 - ease_out(controls_alpha));
+    let top = controls_rect.bottom() - BAR_H + slide;
+    let bar = Rect::from_min_size(Pos2::new(controls_rect.left(), top), Vec2::new(controls_rect.width(), BAR_H));
     let whole = ui.clip_rect();
-    ui.set_clip_rect(whole.intersect(ctrl_bounds));
+    ui.set_clip_rect(whole.intersect(controls_rect));
     let low = if state.viewer.fullscreen { 0.0 } else { VIDEO_RADIUS };
     let round = Rounding { nw: 0.0, ne: 0.0, sw: low, se: low };
     ui.painter().rect_filled(bar, round, Color32::from_black_alpha(90));
@@ -53,7 +53,7 @@ fn press_on_video(
     f: &ViewerFrame,
     click_rect: Rect,
     picture: Rect,
-    hud_alpha: f32,
+    controls_alpha: f32,
 ) {
     let mut area = click_rect;
     area.max.y = area.max.y.min(picture.bottom() - KEEP_CLEAR);
@@ -61,7 +61,7 @@ fn press_on_video(
         return;
     }
     let resp = ui.interact(area, Id::new(("viewer_play_area", f.clip.id)), Sense::click_and_drag());
-    if hud_alpha > 0.01 && resp.hovered() {
+    if controls_alpha > 0.01 && resp.hovered() {
         f.ctx.set_cursor_icon(CursorIcon::PointingHand);
     }
     // In fullscreen the arrows lie on the picture and take their own clicks.
@@ -97,6 +97,7 @@ pub(super) struct BarPlan {
     pub fullscreen: bool,
     pub sound: bool,
     pub speed: bool,
+    pub motion_blur: bool,
     pub time: bool,
     pub slider: bool,
 }
@@ -113,6 +114,7 @@ impl BarPlan {
             fullscreen: fits(GAP + BUTTON),
             sound: fits(GAP + BUTTON),
             speed: fits(GAP + speed_w),
+            motion_blur: fits(GAP + BUTTON),
             time: fits(GAP + 4.0 + time_w),
             slider: fits(GAP + SLIDER.x),
         }
@@ -121,9 +123,9 @@ impl BarPlan {
 
 fn buttons(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, bar: Rect) {
     let len = progress::kept_len(state);
-    let total = format_m_ss(len);
-    let at = (state.player.pos_secs - state.viewer.trim.from).clamp(0.0, len);
-    let time = ui.painter().layout_no_wrap(format!("{} / {total}", format_m_ss(at)), text::label(), Color32::WHITE);
+    let total = minutes_text(len);
+    let at = (state.player.at_secs - state.viewer.trim.from).clamp(0.0, len);
+    let time = ui.painter().layout_no_wrap(format!("{} / {total}", minutes_text(at)), text::label(), Color32::WHITE);
     let speed_w = speed::button_width(ui, state.player.speed);
     // The room of the longest time, so nothing comes and goes while playing.
     let widest = ui.painter().layout_no_wrap(format!("{total} / {total}"), text::label(), Color32::WHITE).size().x;
@@ -136,14 +138,14 @@ fn buttons(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, bar: Rect) {
     let mut x = bar.left() + PAD;
     let play = slot(x, square);
     let icon = if state.player.playing { icons::PAUSE } else { icons::PLAY };
-    icon_at(ui, "play", play, icon);
+    icon_at(ui, "play", play, icon, Color32::WHITE);
     let visible = play.intersect(ui.clip_rect());
     toggle_for_presses(ui, state, f, |p| visible.contains(p));
     x += BUTTON + GAP;
 
     if plan.sound {
         let icon = if play::is_silent(state) { icons::MUTED } else { icons::AUDIO };
-        if icon_at(ui, "sound", slot(x, square), icon).clicked() {
+        if icon_at(ui, "sound", slot(x, square), icon, Color32::WHITE).clicked() {
             play::toggle_sound(state);
         }
         x += BUTTON + GAP;
@@ -168,12 +170,17 @@ fn buttons(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, bar: Rect) {
         right -= GAP;
     }
     if plan.speed {
-        speed::button(ui, state, f, slot(right - speed_w, Vec2::new(speed_w, BUTTON)));
+        right -= speed_w;
+        speed::button(ui, state, f, slot(right, Vec2::new(speed_w, BUTTON)));
+        right -= GAP;
+    }
+    if plan.motion_blur {
+        motion_blur::button(ui, state, f, slot(right - BUTTON, square));
     }
 }
 
-fn icon_at(ui: &mut Ui, name: &str, at: Rect, icon: &str) -> Response {
-    ui_kit::icon_button(&mut window::part(ui, name, at, 1.0), icon, BUTTON, ICON, Color32::WHITE)
+pub(super) fn icon_at(ui: &mut Ui, name: &str, at: Rect, icon: &str, tint: Color32) -> Response {
+    ui_kit::icon_button(&mut window::part(ui, name, at, 1.0), icon, BUTTON, ICON, tint)
 }
 
 fn fullscreen_button(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, at: Rect) {
@@ -182,7 +189,7 @@ fn fullscreen_button(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, at
     } else {
         (icons::FULLSCREEN, "Fullscreen (F)")
     };
-    if icon_at(ui, "fullscreen", at, icon).on_hover_text(tr_ui(tip)).clicked() {
+    if icon_at(ui, "fullscreen", at, icon, Color32::WHITE).on_hover_text(tr(tip)).clicked() {
         fullscreen::toggle(state, f);
     }
 }

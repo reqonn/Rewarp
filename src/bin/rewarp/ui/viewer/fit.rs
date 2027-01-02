@@ -46,11 +46,9 @@ pub(super) fn fit_picture(avail: Rect, tw: usize, th: usize, ppp: f32, stretch_1
     Rect::from_min_size((min / ppp).to_pos2(), size / ppp)
 }
 
-/// The playhead when `t` is within 7 points of it on screen, else `t`.
-pub(super) fn snap_secs_to_playhead(t: f32, playhead: f32, px_per_sec: f32) -> f32 {
-    if px_per_sec > 0.0 && (t - playhead).abs() * px_per_sec <= 7.0 {
-        playhead
-    } else {
-        t
-    }
+/// The nearest of `places` when `t` is within 7 points of it on screen, else `t`.
+pub(super) fn snap(t: f32, places: impl IntoIterator<Item = f32>, px_per_sec: f32) -> f32 {
+    let away = |place: &f32| (t - place).abs() * px_per_sec;
+    let near = places.into_iter().filter(|place| px_per_sec > 0.0 && away(place) <= 7.0);
+    near.min_by(|a, b| away(a).total_cmp(&away(b))).unwrap_or(t)
 }

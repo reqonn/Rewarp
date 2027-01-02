@@ -17,7 +17,7 @@ pub const MOST_SECS: usize = 5;
 const PEAK: f32 = 0.35;
 
 fn folder() -> PathBuf {
-    AppConfig::app_data_dir().join("sounds")
+    AppConfig::rewarp_folder().join("sounds")
 }
 
 /// Takes a file over for one sound. It reads the file, so not on the window's
@@ -38,7 +38,7 @@ fn take_into(folder: &Path, sound: UiSound, from: &Path) -> Result<OwnSound, Str
     if frames.is_empty() {
         return Err("This file has no sound".to_owned());
     }
-    let made = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let made = crate::win32::unix_now().as_millis();
     let file = format!("{sound:?}-{made}.pcm");
     let bytes: Vec<u8> = frames.iter().flatten().flat_map(|v| ((v * 32_767.0) as i16).to_le_bytes()).collect();
     let words = |e: std::io::Error| e.to_string();
@@ -107,6 +107,7 @@ pub fn tidy(used: &[OwnSound]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
 
     /// A plain wave file, half as loud as it can be, after some silence.
     fn wave(secs: f32) -> Vec<u8> {
@@ -131,8 +132,7 @@ mod tests {
 
     #[test]
     fn a_file_becomes_a_short_and_even_sound() {
-        let dir = std::env::temp_dir().join(format!("rewarp-own-sounds-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new("own-sounds");
         for (secs, long) in [(0.5, 0.4..0.55), (8.0, 4.9..5.01)] {
             let file = dir.join("My horn.wav");
             std::fs::write(&file, wave(secs)).unwrap();
@@ -147,6 +147,5 @@ mod tests {
         std::fs::write(dir.join("words.mp3"), "not a sound").unwrap();
         assert!(take_into(&dir, UiSound::Clip, &dir.join("words.mp3")).is_err());
         assert!(read(&dir, "..\\settings.toml").is_none() && read(&dir, "gone.pcm").is_none());
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

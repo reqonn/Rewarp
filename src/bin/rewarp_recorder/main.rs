@@ -27,6 +27,9 @@ mod sheet;
 mod snip;
 mod talk_key;
 #[cfg(test)]
+#[path = "../../test_dir.rs"]
+mod test_dir;
+#[cfg(test)]
 mod testing;
 mod tray;
 mod upkeep;
@@ -47,20 +50,20 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{GetMessagePos, WM_APP};
 
 use rewarp::audio::{
-    enumerate_active_audio_apps, enumerate_input_devices, enumerate_output_devices, play,
-    AudioCaptureManager, Chime,
+    apps_with_sound, list_microphones, list_speakers, play,
+    Chime, SoundCapture,
 };
-use rewarp::capture::{GpuCapturePipeline, HardwareInfo, Source};
+use rewarp::capture::{CardCapture, PcHardware, Source};
 use rewarp::config::{AppConfig, VideoCodec};
-use rewarp::discord_rpc::DiscordRpcClient;
-use rewarp::game_detector::is_window_alive;
+use rewarp::discord_status::DiscordRpcClient;
+use rewarp::game_finder::window_exists;
 use rewarp::ipc::Reply;
-use rewarp::library::{import_external_clips, ClipLibrary};
+use rewarp::library::{bring_in_clips, ClipStore};
 use rewarp::pace::Pacer;
 use rewarp::screenshot::app;
-use rewarp::ring_buffer::{EncodedPacket, Overflow, Room, StreamFormat};
-use rewarp::win_ffi::{
-    parse_hotkey_combo, qpc_now_100ns, to_wide_null, unix_now_secs,
+use rewarp::replay_buffer::{MediaPacket, Overflow, Room, StreamFormat};
+use rewarp::win32::{
+    keys_of_text, now_100ns, to_wide_null, unix_time,
 };
 
 use self::audio_loop::*;
@@ -87,8 +90,9 @@ const THREADS_END_WITHIN: Duration = Duration::from_secs(5);
 const SAVES_END_WITHIN: Duration = Duration::from_secs(120);
 
 fn main() {
-    rewarp::win_ffi::harden_dll_search_order();
-    rewarp::win_ffi::enable_per_monitor_dpi_awareness();
+    rewarp::config::this_is_rewarp();
+    rewarp::win32::harden_dll_search_order();
+    rewarp::win32::enable_per_monitor_dpi_awareness();
     // A scripted run stays beside the installed recorder and changes nothing
     // on the PC.
     let scripted = rewarp::scripted::alone();
@@ -104,7 +108,7 @@ fn main() {
         }
         // Without a recorder this is only the snipping tool, until a
         // recording is wanted.
-        rewarp::log::install_panic_hook("rewarp-screenshot");
+        rewarp::log::log_panics("rewarp-screenshot");
         film = snip::alone(wish);
         if film.is_none() {
             return;
@@ -114,34 +118,39 @@ fn main() {
     if !ready {
         return rewarp::store::ask_if_nothing_records();
     }
-    let restarted = crash::was_restarted();
-    let Some(_only_one) = OnlyOne::claim(scripted, restarted) else {
-        rewarp::log::info("daemon", "another recorder runs already");
+    let Some(_only_one) = OnlyOne::claim(scripted, crash::was_restarted()) else {
+        rewarp::log::info("recorder", "another recorder runs already");
         return;
     };
 
-    rewarp::log::install_panic_hook("rewarp-recorder");
+    rewarp::log::log_panics("rewarp-recorder");
     rewarp::log::starting();
+    if !crash::wait_for_the_next_try() {
+        return;
+    }
     crash::restart_after_crash();
 
-    let core = Arc::new(Mutex::new(DaemonCore::new()));
+    let core = Arc::new(Mutex::new(RecorderCore::new()));
     let stop = Arc::new(AtomicBool::new(false));
     // On this thread, because the hook needs a message loop.
-    let hook = rewarp::game_detector::install_foreground_hook(|| GAME_CHANGE.wake());
+    let hook = rewarp::game_finder::watch_front_window(|| GAME_CHANGE.wake());
     if hook.is_none() {
-        rewarp::log::warn("daemon", "no foreground hook; games are found a little later");
+        rewarp::log::warn("recorder", "no foreground hook; games are found a little later");
     }
 
     let threads = Threads::start(&core, &stop);
+    if crash::has_crashed() {
+        notice::trouble(&core, notice::Trouble::Restarted);
+    }
     if let Some(film) = film {
         snip::film_now(&core, film);
     }
     if let Err(e) = tray::run(&core) {
-        rewarp::log::error("daemon", &format!("exit: {e}"));
+        rewarp::log::error("recorder", &format!("exit: {e}"));
     }
     drop(hook);
     shut_down(&core, &stop, threads);
-    rewarp::log::info("daemon", "rewarp-recorder exited cleanly");
+    rewarp::log::info("recorder", "rewarp-recorder exited cleanly");
 }
 
 /// The named mutex that keeps a second recorder away. Setup and the window look
@@ -198,16 +207,12 @@ struct Threads {
 
 impl Threads {
     fn start(core: &Core, stop: &Arc<AtomicBool>) -> Self {
-        // Listed before anything can record, or a new recording would be
-        // taken for an interrupted one.
-        let interrupted = hold(core).unfinished_recordings();
-
         let always = |name: &'static str, work: fn(&Core, &Arc<AtomicBool>)| {
             let (core, stop) = (core.clone(), stop.clone());
             spawn(name, move || {
                 let tell = || {
                     if name == CAPTURE {
-                        hold(&core).push_event("The capture failed and is started again");
+                        hold(&core).note_event("The capture failed and is started again");
                     }
                 };
                 supervise(name, &stop, || work(&core, &stop), tell);
@@ -215,12 +220,12 @@ impl Threads {
         };
 
         let recording = [
-            always(CAPTURE, run_capture_loop),
-            always("game watch", |core, stop| run_foreground_poll_loop(core, stop)),
+            always(CAPTURE, capture_pictures),
+            always("game watch", |core, stop| look_for_games(core, stop)),
         ];
         let mut others = vec![
             always("upkeep", |core, stop| upkeep::run_upkeep(core, stop)),
-            always("discord", |core, stop| run_discord_rpc_loop(core, stop)),
+            always("discord", |core, stop| tell_discord(core, stop)),
             #[cfg(feature = "auto-clips")]
             always("auto clips", |core, stop| auto_clips::run_auto_clips_loop(core, stop)),
             always("pipe", serve_pipe),
@@ -233,8 +238,8 @@ impl Threads {
         let (shared, stopping) = (core.clone(), stop.clone());
         others.push(spawn("recovery", move || {
             // A game may run already.
-            rewarp::win_ffi::lower_thread_priority();
-            recover_recordings(&shared, interrupted, &stopping);
+            rewarp::win32::lower_thread_priority();
+            recover_recordings(&shared, &stopping);
         }));
         Self {
             recording: recording.into_iter().flatten().collect(),
@@ -245,7 +250,7 @@ impl Threads {
 
 fn serve_pipe(core: &Core, stop: &Arc<AtomicBool>) {
     let name = rewarp::ipc::pipe_name();
-    rewarp::ipc::run_pipe_server(name, stop, |request| handle_ipc_request(request, core));
+    rewarp::ipc::answer_pipe(name, stop, |request| answer_request(request, core));
 }
 
 /// Ends everything without losing a recording or a clip.
@@ -254,15 +259,15 @@ fn shut_down(core: &Core, stop: &AtomicBool, threads: Threads) {
     hold(core).shutting_down = true;
     stop_workers(stop);
     if !join_all(threads.recording, CAPTURE_ENDS_WITHIN) {
-        rewarp::log::warn("daemon", "the capture does not end; going on without it");
+        rewarp::log::warn("recorder", "the capture does not end; going on without it");
     }
-    let recording = stop_recording_locked(&mut hold(core));
+    let recording = end_recording(&mut hold(core));
     if let Some(recording) = recording {
         finish_in_background(core, recording);
     }
     join_all(threads.others, THREADS_END_WITHIN);
     let background = hold(core).background.clone();
     if !background.wait_idle(SAVES_END_WITHIN) {
-        rewarp::log::warn("daemon", "Finalizer timed out during shutdown");
+        rewarp::log::warn("recorder", "closing before everything is saved");
     }
 }

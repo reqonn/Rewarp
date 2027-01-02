@@ -1,7 +1,7 @@
 # Code signing policy
 
 Microsoft signs the version in the [Microsoft Store](https://apps.microsoft.com/detail/9PHSC4N4824L).
-The same signed file is in each release on GitHub: `Rewarp-Store-x64.msix`.
+Once the Store has a version, its release on GitHub gets the same signed file: `Rewarp-Store-x64.msix`.
 `Rewarp-Setup-x64.exe` is not signed yet, so Windows may show a warning. We want
 to sign it once the project is bigger.
 

@@ -2,35 +2,36 @@
 
 use std::path::Path;
 
-use egui::{Align, Align2, Layout, Pos2, RichText, Sense, Ui, Vec2};
+use egui::{Align2, Pos2, RichText, Sense, Ui, Vec2};
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, space, text};
 use rewarp::ui_kit::{icons, Button};
-use rewarp::win_ffi::reveal_in_explorer;
+use rewarp::win32::reveal_in_explorer;
 
 use super::{Only, Order, Screenshots};
 use crate::state::RewarpUiState;
 use crate::ui::pages::library::{dropdown, filter_button, open_dropdown, style_toggle};
 use crate::ui::pages::{game_label, widgets};
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 pub(super) fn header(ui: &mut Ui, state: &mut RewarpUiState, folder: &Path) {
     widgets::above_scroll(ui, |ui| {
-        let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::hover());
-        ui.painter().text(r.left_top(), Align2::LEFT_TOP, tr_ui("Screenshots"), text::heading(), color::TEXT);
+        let r = place::strip(ui, 44.0);
+        ui.painter().text(r.left_top(), Align2::LEFT_TOP, tr("Screenshots"), text::heading(), color::TEXT);
         let any = state.pages.screenshots.list.as_ref().map(|l| !l.is_empty());
         if any.is_some() {
             let count = state.pages.screenshots.shown().len();
-            let line = format!("{count} {}", tr_ui(if count == 1 { "picture" } else { "pictures" }));
-            ui.painter().text(Pos2::new(r.left(), r.bottom() + 1.5), Align2::LEFT_BOTTOM, line, text::body(), color::TEXT_MUTED);
+            let line = format!("{count} {}", tr(if count == 1 { "picture" } else { "pictures" }));
+            ui.painter().text(Pos2::new(r.left(), r.bottom() + 1.5), Align2::LEFT_BOTTOM, line, text::body(), color::text_muted());
         }
-        let mut right = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(Layout::right_to_left(Align::Center)));
+        let mut right = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(place::from_right()));
         right.spacing_mut().item_spacing.x = space::SM;
         if any == Some(true) {
             style_toggle(&mut right, state);
             order(&mut right, &mut state.pages.screenshots);
             filter(&mut right, &mut state.pages.screenshots);
         }
-        if right.add(Button::secondary(tr_ui("Open folder")).icon(icons::FOLDER_OPEN)).clicked() {
+        if right.add(Button::secondary(tr("Open folder")).icon(icons::FOLDER_OPEN)).clicked() {
             let folder = folder.to_string_lossy().into_owned();
             std::thread::spawn(move || reveal_in_explorer(&folder));
         }
@@ -39,7 +40,7 @@ pub(super) fn header(ui: &mut Ui, state: &mut RewarpUiState, folder: &Path) {
 
 fn order(ui: &mut Ui, page: &mut Screenshots) {
     let all = [(Order::Newest, "Newest"), (Order::Oldest, "Oldest"), (Order::Largest, "Largest")];
-    let items: Vec<(Order, String, bool)> = all.iter().map(|(o, name)| (*o, tr_ui(name).to_owned(), page.order == *o)).collect();
+    let items: Vec<(Order, String, bool)> = all.iter().map(|(o, name)| (*o, tr(name).to_owned(), page.order == *o)).collect();
     let now = items.iter().find(|i| i.2).map_or("", |i| i.1.as_str());
     let button = filter_button(ui, now, false);
     if button.clicked() {
@@ -55,9 +56,9 @@ fn filter(ui: &mut Ui, page: &mut Screenshots) {
     games.sort_unstable();
     games.dedup();
     let label = |only: &Only| match only {
-        Only::All => tr_ui("All screenshots").to_owned(),
-        Only::Favorites => tr_ui("Favorites").to_owned(),
-        Only::Game(game) => tr_ui(game_label(game)).to_owned(),
+        Only::All => tr("All screenshots").to_owned(),
+        Only::Favorites => tr("Favorites").to_owned(),
+        Only::Game(game) => tr(game_label(game)).to_owned(),
     };
     let choices = [Only::All, Only::Favorites].into_iter().chain(games.into_iter().cloned().map(Only::Game));
     let items: Vec<(Only, String, bool)> = choices.map(|o| (o.clone(), label(&o), page.only == o)).collect();
@@ -84,13 +85,13 @@ pub(super) fn nothing(ui: &mut Ui, state: &RewarpUiState) {
     };
     ui.add_space(space::XXL * 4.0);
     widgets::above_scroll(ui, |ui| ui.vertical_centered(|ui| {
-        ui.label(RichText::new(tr_ui(words)).font(text::title()).color(color::TEXT));
+        ui.label(RichText::new(tr(words)).font(text::title()).color(color::TEXT));
         if !none_at_all {
             return;
         }
         let key = &state.snapshot.config.keys.screenshot;
         ui.add_space(space::XS);
-        ui.label(RichText::new(tr_ui("Press this key anywhere to take one")).font(text::body()).color(color::TEXT_MUTED));
+        ui.label(RichText::new(tr("Press this key anywhere to take one")).font(text::body()).color(color::text_muted()));
         ui.add_space(space::MD);
         let (r, _) = ui.allocate_exact_size(Vec2::new(widgets::keycap_width(ui, key), 28.0), Sense::hover());
         widgets::keycap(ui, r.left_center(), key);

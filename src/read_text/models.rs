@@ -86,7 +86,7 @@ pub(super) const MODELS: [Model; 9] = [
 ];
 
 pub(super) fn folder() -> PathBuf {
-    AppConfig::app_data_dir().join("text")
+    AppConfig::rewarp_folder().join("text")
 }
 
 impl Model {
@@ -153,7 +153,7 @@ pub fn get(done: impl FnOnce(bool) + Send + 'static) {
         return;
     }
     std::thread::spawn(move || {
-        crate::win_ffi::lower_thread_priority();
+        crate::win32::lower_thread_priority();
         let fetched = fetch_all(&folder());
         if let Err(e) = &fetched {
             crate::log::warn("text", &format!("a model did not arrive: {e}"));

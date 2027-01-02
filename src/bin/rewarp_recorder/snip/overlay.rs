@@ -4,8 +4,10 @@
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
+use egui::Color32;
 use rewarp::canvas::{Canvas, Font};
 use rewarp::screenshot::RawFrame;
+use rewarp::ui_kit::theme::color;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -32,10 +34,6 @@ use super::HELD;
 /// Only a little: one has to see what one takes.
 const DIMMED: f32 = 0.6;
 const FADE_IN: Duration = Duration::from_millis(110);
-const FRAME: [u8; 3] = [214, 214, 219];
-const LIME: [u8; 3] = [182, 240, 60];
-const PILL: [u8; 3] = [30, 30, 33];
-const TEXT: [u8; 3] = [236, 236, 239];
 
 /// Where an area can be drawn, a window that was clicked waits so long for a second click,
 /// which takes the whole screen. Windows allows half a second, which is long for a picture.
@@ -296,7 +294,7 @@ impl Overlay {
                 // As it is, with everything else darker.
                 self.ready.copy(&self.bright, marked);
                 let edge = self.px(2.0);
-                self.outline(marked, edge, LIME);
+                self.outline(marked, edge, color::accent());
             }
         } else if let Some(offered) = self.offered() {
             self.frame(offered);
@@ -307,17 +305,17 @@ impl Overlay {
     }
 
     fn frame(&mut self, m: RECT) {
-        self.outline(m, self.px(1.5).max(1), FRAME);
+        self.outline(m, self.px(1.5).max(1), color::PRIMARY);
     }
 
-    fn outline(&mut self, m: RECT, thick: i32, color: [u8; 3]) {
+    fn outline(&mut self, m: RECT, thick: i32, ink: Color32) {
         for side in [
             RECT { bottom: m.top + thick, ..m },
             RECT { top: m.bottom - thick, ..m },
             RECT { right: m.left + thick, ..m },
             RECT { left: m.right - thick, ..m },
         ] {
-            self.ready.fill(side, 0.0, color, 1.0);
+            self.ready.fill(side, 0.0, ink, 1.0);
         }
     }
 
@@ -373,12 +371,12 @@ impl Overlay {
     }
 
     fn pill(&mut self, words: &str, area: RECT) {
-        self.ready.fill(area, 8.0 * self.scale, PILL, 0.94);
+        self.ready.fill(area, 8.0 * self.scale, color::popover(), 0.94);
         self.write(words, area);
     }
 
     fn write(&mut self, words: &str, area: RECT) {
-        self.ready.write(words, &self.font, area, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP, TEXT);
+        self.ready.write(words, &self.font, area, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP, color::TEXT);
     }
 
     #[cfg(test)]

@@ -4,6 +4,7 @@
 //! `cargo test --lib another_recorder -- --ignored --nocapture`
 //! `cargo test --lib turned_off_is_never -- --ignored --nocapture`
 //! `cargo test --lib started_from_a_browser -- --ignored --nocapture`
+//! `cargo test --lib a_sound_before_a_recording -- --ignored --nocapture`
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -12,9 +13,9 @@ use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use super::sessions::scan_sessions;
-use super::{devices, out, AudioCaptureManager, SoundStream};
+use super::{devices, out, SoundCapture, SoundStream};
 use crate::config::AppConfig;
-use crate::ring_buffer::{EncodedPacket, PacketTrack};
+use crate::replay_buffer::{MediaPacket, MediaTrack};
 
 /// Does not fit into 10 ms, so that one of them missing is noticed.
 const HZ: f64 = 1_037.0;
@@ -146,7 +147,7 @@ impl Drop for Program {
     }
 }
 
-fn left_side(packet: &EncodedPacket) -> Vec<i16> {
+fn left_side(packet: &MediaPacket) -> Vec<i16> {
     packet.data.read().unwrap().as_chunks::<4>().0.iter().map(|f| i16::from_le_bytes([f[0], f[1]])).collect()
 }
 
@@ -167,7 +168,7 @@ fn level(sound: &[i16], hz: f64) -> f64 {
 fn only_the_game_is_on_its_track() {
     let (game, _browser) = (Program::that_plays(HZ), Program::that_plays(OTHER_HZ));
     std::thread::sleep(Duration::from_millis(700));
-    let mut sounds = AudioCaptureManager::new(Arc::new(|| true));
+    let mut sounds = SoundCapture::new(Arc::new(|| true));
     let mut recorded = |separate: bool, with_apps: bool, the_game: Option<u32>| {
         let mut cfg = AppConfig::default();
         cfg.sound.mic.on = false;
@@ -180,8 +181,8 @@ fn only_the_game_is_on_its_track() {
             sounds.refresh(&cfg);
             for packet in sounds.read(&cfg) {
                 match packet.track {
-                    PacketTrack::GameAudio => tracks[0].extend(left_side(&packet)),
-                    PacketTrack::OtherAudio => tracks[1].extend(left_side(&packet)),
+                    MediaTrack::GameAudio => tracks[0].extend(left_side(&packet)),
+                    MediaTrack::OtherAudio => tracks[1].extend(left_side(&packet)),
                     _ => {}
                 }
             }
@@ -205,7 +206,7 @@ fn only_the_game_is_on_its_track() {
 #[test]
 #[ignore = "plays a very quiet tone for some seconds"]
 fn a_program_that_is_turned_off_is_never_heard() {
-    let mut sounds = AudioCaptureManager::new(Arc::new(|| true));
+    let mut sounds = SoundCapture::new(Arc::new(|| true));
     let me = std::env::current_exe().unwrap().file_name().unwrap().to_str().unwrap().to_owned();
     let mut loudest = |turned_off: bool| {
         let _later = Program::start("audio::live::plays_a_tone", OTHER_HZ, 3.0);
@@ -216,7 +217,7 @@ fn a_program_that_is_turned_off_is_never_heard() {
         let (start, mut sound) = (Instant::now(), Vec::new());
         while start.elapsed() < Duration::from_secs(7) {
             sounds.refresh(&cfg);
-            for packet in sounds.read(&cfg).iter().filter(|p| p.track == PacketTrack::GameAudio) {
+            for packet in sounds.read(&cfg).iter().filter(|p| p.track == MediaTrack::GameAudio) {
                 sound.extend(left_side(packet));
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -256,7 +257,7 @@ impl Drop for Copy {
 fn a_game_started_from_a_browser_is_told_from_it() {
     let (browser, _game) = (Copy::called(BROWSER), Copy::called(GAME));
     let me = std::env::current_exe().unwrap().file_name().unwrap().to_str().unwrap().to_owned();
-    let mut sounds = AudioCaptureManager::new(Arc::new(|| true));
+    let mut sounds = SoundCapture::new(Arc::new(|| true));
     // What the browser plays by itself can't be told from the game.
     for plays_itself in [false, true] {
         let hz = if plays_itself { OTHER_HZ } else { 0.0 };
@@ -274,8 +275,8 @@ fn a_game_started_from_a_browser_is_told_from_it() {
                 sounds.refresh(&cfg);
                 for packet in sounds.read(&cfg) {
                     match packet.track {
-                        PacketTrack::GameAudio => tracks[0].extend(left_side(&packet)),
-                        PacketTrack::OtherAudio => tracks[1].extend(left_side(&packet)),
+                        MediaTrack::GameAudio => tracks[0].extend(left_side(&packet)),
+                        MediaTrack::OtherAudio => tracks[1].extend(left_side(&packet)),
                         _ => {}
                     }
                 }
@@ -324,17 +325,17 @@ fn a_tone_is_recorded_without_a_hole() {
     let mut cfg = AppConfig::default();
     cfg.sound.mic.on = false;
     cfg.sound.rest_volume = 0;
-    let mut sounds = AudioCaptureManager::new(Arc::new(|| true));
+    let mut sounds = SoundCapture::new(Arc::new(|| true));
     sounds.set_game(Some(player.pid));
 
     let (start, mut busy, mut slow) = (Instant::now(), false, 0);
     let (mut sound, mut next) = (Vec::new(), None);
     while start.elapsed() < Duration::from_secs(12) {
         sounds.refresh(&cfg);
-        for packet in sounds.read(&cfg).iter().filter(|p| p.track == PacketTrack::GameAudio) {
-            let apart = next.map_or(0, |next: i64| packet.pts_100ns - next);
+        for packet in sounds.read(&cfg).iter().filter(|p| p.track == MediaTrack::GameAudio) {
+            let apart = next.map_or(0, |next: i64| packet.at_100ns - next);
             assert!(apart.abs() <= 1, "{apart} between two packets");
-            next = Some(packet.pts_100ns + packet.duration_100ns);
+            next = Some(packet.at_100ns + packet.lasts_100ns);
             sound.extend(left_side(packet));
         }
         if start.elapsed() > Duration::from_secs(6) && !std::mem::replace(&mut busy, true) {
@@ -366,18 +367,48 @@ fn another_recorder_does_not_put_everything_on_one_track() {
     let mut cfg = AppConfig::default();
     cfg.sound.mic.on = false;
     cfg.sound.separate_tracks = true;
-    let others = scan_sessions(&[], None).into_iter().filter(|s| s.root_pid != recorder.pid);
+    let others = scan_sessions(&[], None).into_iter().filter(|s| s.main_pid != recorder.pid);
     cfg.sound.left_out = others.map(|s| s.exe_name).collect();
-    let mut sounds = AudioCaptureManager::new(Arc::new(|| true));
+    let mut sounds = SoundCapture::new(Arc::new(|| true));
     let (mut loud, mut looks) = (0, 0);
     while looks < 40 {
         sounds.refresh(&cfg);
         sounds.read(&cfg);
-        loud += usize::from(scan_sessions(&[], None).iter().any(|s| s.root_pid == recorder.pid && s.peak > 0.003));
+        loud += usize::from(scan_sessions(&[], None).iter().any(|s| s.main_pid == recorder.pid && s.peak > 0.003));
         looks += 1;
         std::thread::sleep(Duration::from_millis(300));
     }
     println!("{:?}, the recorder seems to play in {loud} of {looks} looks", sounds.other.route);
     assert!(loud > looks / 2, "nothing plays, so this says nothing");
     assert!(!sounds.fell_back);
+}
+
+/// The sound that tells that a recording starts was heard in it.
+#[test]
+#[ignore = "plays a very quiet tone for a moment"]
+fn a_sound_before_a_recording_is_not_in_it() {
+    // Only what this program plays, or music in the background would count.
+    let mut stream = SoundStream::of_program(std::process::id(), true).unwrap();
+    let begins = std::thread::spawn(|| {
+        let sound: Vec<_> = (0..16_800).map(|i| [turn(i, HZ).sin() as f32 * LEVEL / 32_768.0; 2]).collect();
+        out::play(sound.leak(), 1.0);
+        out::wait_for_sounds(Duration::from_secs(1));
+        crate::win32::now_100ns()
+    });
+    let (start, mut heard) = (Instant::now(), Vec::new());
+    while start.elapsed() < Duration::from_millis(1_500) {
+        let (sound, ended) = stream.read(1.0);
+        let sound: Vec<i16> = sound.as_chunks::<4>().0.iter().map(|f| i16::from_le_bytes([f[0], f[1]])).collect();
+        let first = ended - sound.len() as i64 * 10_000 / 48;
+        heard.extend(sound.into_iter().enumerate().map(|(i, v)| (first + i as i64 * 10_000 / 48, v)));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let begins = begins.join().unwrap();
+    let parts = [false, true].map(|recorded| heard.iter().filter(|(at, _)| (*at >= begins) == recorded).map(|(_, v)| *v).collect::<Vec<_>>());
+    let loudest = parts.each_ref().map(|sound| sound.chunks(480).map(|part| level(part, HZ)).fold(0.0, f64::max));
+    let last = parts[1].chunks(480).rposition(|part| level(part, HZ) > f64::from(LEVEL) / 10.0);
+    println!("{} ms before, {} ms recorded, loudest {loudest:.1?}, over after {} ms", parts[0].len() / 48, parts[1].len() / 48, last.map_or(0, |n| (n + 1) * 10));
+    assert!(loudest[0] > f64::from(LEVEL) / 2.0, "it was played");
+    assert!(loudest[1] < f64::from(LEVEL) / 10.0, "it is over");
+    assert!(parts[1].len() > 48_000 / 2, "the recording does not wait for long");
 }

@@ -9,7 +9,7 @@ use super::media::sound_streams;
 use super::model::{fade_level, Part, Project};
 use crate::audio::limiter::{to_i16, Limiter, AHEAD};
 use crate::player::Stretch;
-use crate::transcoder::sound::Sound;
+use crate::recode::sound::Sound;
 
 const RATE: f64 = 48_000.0;
 /// Ramp at a cut, in samples: short enough not to be heard, long enough not
@@ -27,15 +27,21 @@ enum Feed {
 }
 
 impl Feed {
-    fn open(path: &Path, start: f64, secs: f64, rate: f32, tracks: Option<&[(usize, f32)]>) -> Option<Self> {
-        let (streams, _) = sound_streams(path).ok()?;
+    /// `None` when there is nothing to hear.
+    fn open(path: &Path, start: f64, secs: f64, rate: f32, tracks: Option<&[(usize, f32)]>) -> Result<Option<Self>, String> {
+        let (streams, _) = sound_streams(path)?;
         // The only track of a file counts as the first one.
         let tracks = tracks.filter(|t| !t.is_empty());
-        let sound = Sound::open(path, &streams, (start * 1e7) as i64, secs, tracks)?;
+        let Some(sound) = Sound::open(path, &streams, (start * 1e7) as i64, secs, tracks) else { return Ok(None) };
         if (rate - 1.0).abs() < 0.001 {
-            return Some(Self::Plain(sound));
+            return Ok(Some(Self::Plain(sound)));
         }
-        Some(Self::Stretched { sound, st: Stretch::default(), buf: Vec::new(), buf_at: 0, done: false, rate, ready: Vec::new() })
+        Ok(Some(Self::Stretched { sound, st: Stretch::default(), buf: Vec::new(), buf_at: 0, done: false, rate, ready: Vec::new() }))
+    }
+
+    fn failed(&self) -> bool {
+        let (Self::Plain(sound) | Self::Stretched { sound, .. }) = self;
+        sound.failed()
     }
 
     /// Up to `n` stereo samples as s16 bytes; fewer at the end.
@@ -78,7 +84,8 @@ impl Feed {
 
 /// Something that sounds for a while on the timeline.
 struct Voice {
-    feed: Option<Feed>,
+    /// An error is silent, like nothing.
+    feed: Result<Option<Feed>, String>,
     /// Timeline samples.
     start: i64,
     end: i64,
@@ -95,7 +102,7 @@ impl Voice {
     fn add(&mut self, pos: i64, sum: &mut [f32]) {
         let n = (sum.len() / 2) as i64;
         let (a, b) = (pos.max(self.start), (pos + n).min(self.end));
-        let Some(feed) = &mut self.feed else { return };
+        let Ok(Some(feed)) = &mut self.feed else { return };
         if a >= b {
             return;
         }
@@ -115,6 +122,11 @@ impl Voice {
             sum[o + 1] += f32::from(i16::from_le_bytes([f[2], f[3]])) * g;
         }
     }
+
+    /// Whether some of it could not be read so far.
+    fn failed(&self) -> bool {
+        self.feed.as_ref().map_or(true, |feed| feed.as_ref().is_some_and(Feed::failed))
+    }
 }
 
 pub struct Mixer {
@@ -130,6 +142,8 @@ pub struct Mixer {
     layers: Vec<(usize, Voice)>,
     music: Vec<(usize, Voice)>,
     spans: Vec<(i64, i64)>,
+    /// The first file with sound that could not be read.
+    unread: Option<String>,
 }
 
 /// Sound files are opened this long before they are needed.
@@ -149,12 +163,19 @@ impl Mixer {
             layers: Vec::new(),
             music: Vec::new(),
             spans,
+            unread: None,
         }
     }
 
     /// Seconds read so far, from the start of the timeline.
     pub fn pos(&self) -> f64 {
         self.read_to() as f64 / RATE
+    }
+
+    /// The name of a file whose sound could not be read and is silent. In the
+    /// preview that is all right; a saved video must not lack it.
+    pub fn unread(&self) -> Option<&str> {
+        self.unread.as_deref()
     }
 
     fn read_to(&self) -> i64 {
@@ -189,8 +210,16 @@ impl Mixer {
         self.open_music(to + EARLY);
         let done = self.ahead.len();
         self.ahead.resize(done + (to - pos) as usize * 2, 0.0);
-        for (_, v) in self.parts.iter_mut().chain(&mut self.layers).chain(&mut self.music) {
+        let p = &self.project;
+        let name = |part: &Part| &p.media[part.media].name;
+        let parts = self.parts.iter_mut().map(|(i, v)| (name(&p.parts[*i]), v));
+        let layers = self.layers.iter_mut().map(|(i, v)| (name(&p.layers[*i].part), v));
+        let music = self.music.iter_mut().map(|(i, v)| (&p.music[*i].name, v));
+        for (name, v) in parts.chain(layers).chain(music) {
             v.add(pos, &mut self.ahead[done..]);
+            if v.failed() {
+                self.unread.get_or_insert_with(|| name.clone());
+            }
         }
         self.pos = to;
     }
@@ -223,7 +252,7 @@ impl Mixer {
         let m = &self.project.media[p.media];
         let heard = p.volume > 0.001 && !m.still;
         let tracks = self.project.sounds_of(&p.sounds);
-        let feed = heard.then(|| Feed::open(Path::new(&m.path), begin, p.end - begin + 0.1, p.speed, Some(&tracks))).flatten();
+        let feed = if heard { Feed::open(Path::new(&m.path), begin, p.end - begin + 0.1, p.speed, Some(&tracks)) } else { Ok(None) };
         Voice { feed, start: a, end: b, volume: p.volume, fade_in: p.fade_in, fade_out: p.fade_out, cut_in, cut_out }
     }
 
@@ -236,7 +265,8 @@ impl Mixer {
             let skip = (a.max(self.pos) - a) as f64 / RATE;
             let tracks = m.of_clip.then(|| self.project.sounds_of(&m.sounds));
             let secs = (m.secs - skip) * f64::from(m.speed);
-            let feed = (m.volume > 0.001).then(|| Feed::open(Path::new(&m.path), m.source_at(skip), secs, m.speed, tracks.as_deref())).flatten();
+            let heard = m.volume > 0.001;
+            let feed = if heard { Feed::open(Path::new(&m.path), m.source_at(skip), secs, m.speed, tracks.as_deref()) } else { Ok(None) };
             let voice = Voice {
                 feed,
                 start: a,

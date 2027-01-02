@@ -6,18 +6,19 @@ use std::sync::atomic::AtomicBool;
 
 use rewarp::library::remove_unfinished_files;
 use rewarp::log;
-use rewarp::win_ffi::copy_file_to_clipboard;
+use rewarp::win32::copy_file_to_clipboard;
 use rewarp::recorder::{
-    check_recording_packets, clips_root_of, read_spool_meta, put_spool_aside, read_spool_parts, remove_spool,
-    update_spool_meta, RecordingCheck, RECORDING_TOO_SHORT_MSG,
+    check_recording_packets, clips_root_of, is_in_use, keep_spool, put_spool_aside, read_spool_meta, read_spool_parts,
+    remove_spool, update_spool_meta, RecordingCheck, RECORDING_TOO_SHORT_MSG,
 };
 
 use crate::core::{hold, Bookmark, Core, TICKS_PER_SEC};
 use crate::lifecycle::{catching, go_on_in_background, stopped};
 use crate::requests::make_room;
-use crate::saving::{move_in, write_part, ClipJob, Kind, Written};
+use crate::notice::{self, Note};
+use crate::saving::{move_in, tell_trouble, write_part, ClipJob, Kind, Written};
 
-use super::Stopped;
+use super::{unfinished, Stopped};
 
 const RECOVERED_TITLE: &str = "Recovered recording";
 
@@ -34,31 +35,37 @@ pub(crate) fn finish_in_background(core: &Core, recording: Stopped) {
         let mut c = hold(core);
         std::mem::take(&mut c.area_recorded) && c.config.screenshots.copy
     };
-    let Stopped { spooler, work } = recording;
+    let Stopped { spooler, work, game_closed } = recording;
     go_on_in_background(core, work, "save recording", failed, move |core| {
         let spool = spooler.finish();
         let marks = hold(core).bookmarks.iter().copied().collect();
-        let saved = save_spool(core, &spool, None, marks)?;
+        let saved = save_spool(core, &spool, None, marks);
+        let saved = saved.inspect_err(|_| tell_trouble(core, "Recording not saved"))?;
         let copied = saved.as_ref().filter(|_| copy).map(|clip| copy_file_to_clipboard(&clip.file.to_string_lossy()));
+        if let Some(clip) = &saved {
+            let note = if copied == Some(true) { Some(Note::Copied) } else { game_closed.then_some(Note::GameClosed) };
+            notice::saved(core, Kind::Recording, clip, 1, note);
+        }
         let mut c = hold(core);
         match saved {
             Some(clip) => {
-                c.clip_flash_counter += 1;
-                c.push_event(format!("Recording saved: {}", clip.title));
+                c.clip_flashes += 1;
+                c.note_event(format!("Recording saved: {}", clip.title));
                 match copied {
-                    Some(true) => c.push_event("Recording copied to the clipboard"),
-                    Some(false) => c.push_event("The clipboard is in use"),
+                    Some(true) => c.note_event("Recording copied to the clipboard"),
+                    Some(false) => c.note_event("The clipboard is in use"),
                     None => {}
                 }
             }
-            None => c.push_event(RECORDING_TOO_SHORT_MSG),
+            None => c.note_event(RECORDING_TOO_SHORT_MSG),
         }
         Ok(())
     });
 }
 
 /// Saves every part of a recording and then removes its files. Gives the
-/// first clip, or `None` if there was nothing worth saving.
+/// first clip, or `None` if there was nothing worth saving. Without `marks`
+/// those noted beside the recording count.
 fn save_spool(
     core: &Core,
     spool: &Path,
@@ -66,6 +73,7 @@ fn save_spool(
     marks: Vec<Bookmark>,
 ) -> Result<Option<Written>, String> {
     let mut details = read_spool_meta(spool).ok_or("the recording's details are missing")?;
+    let marks = if marks.is_empty() { details.marks.iter().map(Bookmark::from).collect() } else { marks };
     let job = ClipJob {
         game: details.target.clone(),
         title: title.map(str::to_owned),
@@ -89,8 +97,10 @@ fn save_spool(
             Err(e) => log::warn("save", &format!("the recording is saved from its packets: {e}")),
         }
     }
+    let kept = keep_spool(spool).map_err(|e| format!("open recording: {e}"))?;
     let parts = read_spool_parts(spool, &details)?;
     if parts.is_empty() && std::fs::metadata(spool).is_ok_and(|m| m.len() > MOST_WITHOUT_PICTURES) {
+        drop(kept);
         put_spool_aside(spool, "has no part that can be read");
         return Err("it cannot be read".into());
     }
@@ -111,6 +121,7 @@ fn save_spool(
         details.parts_saved = index + 1;
         update_spool_meta(spool, &details);
     }
+    drop(kept);
     if is_damaged {
         // It held more than could be read.
         put_spool_aside(spool, "is damaged");
@@ -126,25 +137,37 @@ fn save_spool(
     Ok(first)
 }
 
-/// Saves the recordings an earlier run could not finish. `spools` must have
-/// been listed before this run could record anything itself.
-pub(crate) fn recover_recordings(core: &Core, spools: Vec<PathBuf>, stop: &AtomicBool) {
-    let folder = PathBuf::from(&hold(core).config.library.folder);
+/// Saves the recordings an earlier run could not finish. They are looked for
+/// here, where nothing waits: a network drive that is not there needs a minute
+/// to say so.
+pub(crate) fn recover_recordings(core: &Core, stop: &AtomicBool) {
+    let (data_dir, folder) = {
+        let c = hold(core);
+        (c.data_dir().to_path_buf(), PathBuf::from(&c.config.library.folder))
+    };
     remove_unfinished_files(&folder);
+    save_interrupted(core, unfinished(&data_dir, &folder), stop);
+}
+
+pub(crate) fn save_interrupted(core: &Core, spools: Vec<PathBuf>, stop: &AtomicBool) {
     for spool in spools {
         if stopped(stop) {
             return;
+        }
+        // Those before it took a while: another PC may be at this one by now.
+        if is_in_use(&spool) || !spool.exists() {
+            continue;
         }
         let _work = hold(core).background.begin();
         let saved = catching(|| save_spool(core, &spool, Some(RECOVERED_TITLE), Vec::new()));
         match saved {
             Ok(Some(_)) => {
-                hold(core).push_event("Recovered a recording that was interrupted");
+                hold(core).note_event("Recovered a recording that was interrupted");
             }
             Ok(None) => log::info("save", "an interrupted recording was too short to save"),
             Err(e) => {
                 log::warn("save", &format!("recovery failed, will retry next start: {e}"));
-                hold(core).push_event(failed(&e));
+                hold(core).note_event(failed(&e));
             }
         }
     }
@@ -155,7 +178,8 @@ mod tests {
     use super::*;
     use crate::testing::{format, video, TestCore};
     use rewarp::config::ContainerFormat;
-    use rewarp::recorder::{leftover_spools, spool_dir, RecordingSpooler, SpoolMeta};
+    use rewarp::library::MarkKind;
+    use rewarp::recorder::{leftover_spools, spool_dir, RunningRecording, SpoolMeta};
 
     /// A spool with a part of each length, in changing formats.
     fn make_spool(core: &TestCore, game: &str, part_secs: &[i64]) -> PathBuf {
@@ -172,8 +196,9 @@ mod tests {
             app_names: Default::default(),
             parts_saved: 0,
             ready: None,
+            marks: Vec::new(),
         };
-        let spooler = RecordingSpooler::start(path, &details).unwrap();
+        let spooler = RunningRecording::start(path, &details).unwrap();
         let mut time = 0;
         for (n, secs) in part_secs.iter().enumerate() {
             let format = format(if n % 2 == 0 { 1080 } else { 720 });
@@ -188,7 +213,16 @@ mod tests {
 
     fn recover(core: &TestCore) {
         let spools = leftover_spools(&core.clips_folder());
-        recover_recordings(&core.arc(), spools, &AtomicBool::new(false));
+        save_interrupted(&core.arc(), spools, &AtomicBool::new(false));
+    }
+
+    #[test]
+    fn what_was_cut_off_is_found_at_the_start() {
+        let core = TestCore::new();
+        make_spool(&core, "Quake", &[60]);
+        recover_recordings(&core.arc(), &AtomicBool::new(false));
+        assert_eq!(core.hold().snapshot().library.clips.len(), 1);
+        assert!(leftover_spools(&core.clips_folder()).is_empty());
     }
 
     #[test]
@@ -210,7 +244,7 @@ mod tests {
         let details = read_spool_meta(&spool).unwrap();
         remove_spool(&spool);
         let path = spool.with_extension(rewarp::recorder::LIVE);
-        let spooler = RecordingSpooler::start(path, &details).unwrap();
+        let spooler = RunningRecording::start(path, &details).unwrap();
         spooler.begin_stream(format(1080));
         video(0, 60).into_iter().for_each(|picture| spooler.push(picture));
         spooler.finish()
@@ -221,7 +255,7 @@ mod tests {
         let core = TestCore::new();
         let spool = make_ready(&core);
         let ready = std::fs::read(&spool).unwrap();
-        let marks = vec![Bookmark { clock_100ns: 5 * TICKS_PER_SEC, lead_100ns: 0, what: None }];
+        let marks = vec![Bookmark { clock_100ns: 5 * TICKS_PER_SEC, lead_100ns: 0, what: MarkKind::Key }];
         let clip = save_spool(&core.arc(), &spool, None, marks).unwrap().unwrap();
         assert_eq!(std::fs::read(&clip.file).unwrap()[..ready.len() / 2], ready[..ready.len() / 2]);
         assert_eq!(std::fs::read_dir(spool_dir(&core.clips_folder())).unwrap().count(), 0);
@@ -261,8 +295,8 @@ mod tests {
         use std::os::windows::fs::OpenOptionsExt;
         let core = TestCore::new();
         let spool = make_ready(&core);
-        // Others may read it, but not take it away.
-        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&spool).unwrap();
+        // Others may read and write it, but not take it away.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1 | 2).open(&spool).unwrap();
         recover(&core);
         drop(held);
         assert_eq!(read_spool_meta(&spool).unwrap().parts_saved, 1);
@@ -310,7 +344,7 @@ mod tests {
     fn a_stop_leaves_the_rest_for_the_next_start() {
         let core = TestCore::new();
         let spool = make_spool(&core, "Quake", &[60]);
-        recover_recordings(&core.arc(), vec![spool.clone()], &AtomicBool::new(true));
+        save_interrupted(&core.arc(), vec![spool.clone()], &AtomicBool::new(true));
         assert!(spool.exists());
     }
 
@@ -320,7 +354,7 @@ mod tests {
         use windows::Win32::System::Threading::GetCurrentProcess;
         fn now() -> u64 {
             let mut m = PROCESS_MEMORY_COUNTERS::default();
-            let size = std::mem::size_of_val(&m) as u32;
+            let size = size_of_val(&m) as u32;
             // SAFETY: fills the struct whose size it is given.
             let _ = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut m, size) };
             m.PagefileUsage as u64 >> 20
@@ -349,8 +383,8 @@ mod tests {
     #[test]
     #[ignore = "writes gigabytes"]
     fn a_long_recording_needs_little_memory() {
-        use rewarp::remuxer::{edit_mp4_lossless, ClipEditSpec};
-        use rewarp::ring_buffer::{EncodedPacket, PacketTrack};
+        use rewarp::clip_file::{edit_clip_file, ClipEdit};
+        use rewarp::replay_buffer::{MediaPacket, MediaTrack};
         let minutes: i64 = std::env::var("REWARP_MINUTES").map_or(60, |m| m.parse().unwrap());
         let core = TestCore::new();
         let path = spool_dir(&core.clips_folder()).join(".recording_1000_1.spool");
@@ -366,19 +400,20 @@ mod tests {
             app_names: Default::default(),
             parts_saved: 0,
             ready: None,
+            marks: Vec::new(),
         };
         let loud: Vec<u8> = (0..48_000_u32).flat_map(|n| ((n * 37 % 20_000) as i16 - 10_000).to_le_bytes().repeat(2)).collect();
         let (before, most) = most_memory_during(|| {
-            let spooler = RecordingSpooler::start(path.clone(), &details).unwrap();
+            let spooler = RunningRecording::start(path.clone(), &details).unwrap();
             spooler.begin_stream(format(1080));
             for second in 0..minutes * 60 {
                 let time = second * TICKS_PER_SEC;
-                let sound = [PacketTrack::GameAudio, PacketTrack::MicAudio].map(|track| EncodedPacket {
+                let sound = [MediaTrack::GameAudio, MediaTrack::MicAudio].map(|track| MediaPacket {
                     track,
-                    pts_100ns: time,
-                    dts_100ns: time,
-                    duration_100ns: TICKS_PER_SEC,
-                    is_idr_keyframe: true,
+                    at_100ns: time,
+                    decode_at_100ns: time,
+                    lasts_100ns: TICKS_PER_SEC,
+                    is_key: true,
                     data: loud.clone().into(),
                 });
                 for packet in video(time, 1).into_iter().chain(sound) {
@@ -403,12 +438,12 @@ mod tests {
         let target = clip.with_extension("edit.mp4");
         let began = std::time::Instant::now();
         let (before, most) = most_memory_during(|| {
-            let spec = ClipEditSpec {
-                end_secs: (minutes * 60) as f32,
-                track_volumes: &[(0, 0.5), (1, 1.5)],
+            let spec = ClipEdit {
+                ends_at: (minutes * 60) as f32,
+                volumes: &[(0, 0.5), (1, 1.5)],
                 ..Default::default()
             };
-            edit_mp4_lossless(&clip, &target, &spec).unwrap();
+            edit_clip_file(&clip, &target, &spec).unwrap();
         });
         println!("volume changed: {before} -> {most} MB in {:.1} s", began.elapsed().as_secs_f32());
         assert!(most - before < 200);

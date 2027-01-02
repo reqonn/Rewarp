@@ -2,14 +2,16 @@
 //! the playhead, on tabs at the very edge.
 
 use egui::{Id, Margin, Rect, Rounding, TextEdit, Ui, Vec2};
+use rewarp::config::MotionBlur;
 use rewarp::editor::model::ZOOM;
 use rewarp::editor::{Lettering, Look, Music, Part, Title};
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{icons, Button};
 
 use super::{clock, panels, parts, Editor};
 use crate::ui::pages::widgets;
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 const COLORS: [[u8; 3]; 7] = [[255, 255, 255], [20, 20, 22], [255, 212, 59], [182, 240, 60], [77, 208, 255], [255, 107, 181], [255, 77, 77]];
 
@@ -62,11 +64,11 @@ pub(super) fn tabs(ui: &mut Ui, e: &mut Editor, r: Rect) {
         let chosen = list.len() == 1 || e.side == *side || (i == 0 && !list.iter().any(|t| t.0 == e.side));
         let on = chosen && e.side_open;
         if on || resp.hovered() {
-            ui.painter().rect_filled(at, Rounding::same(radius::MD), if on { color::RAISED } else { color::HOVER });
+            ui.painter().rect_filled(at, Rounding::same(radius::MD), if on { color::raised() } else { color::hover() });
         }
-        let fg = if on || resp.hovered() { color::TEXT } else { color::TEXT_MUTED };
-        icons::paint(ui.painter(), egui::Pos2::new(at.center().x, at.top() + 24.0), icon, 21.0, if on { color::ACCENT_DEFAULT } else { fg });
-        ui.painter().text(egui::Pos2::new(at.center().x, at.bottom() - 15.0), egui::Align2::CENTER_CENTER, tr_ui(label), text::body(), fg);
+        let fg = if on || resp.hovered() { color::TEXT } else { color::text_muted() };
+        icons::paint(ui.painter(), egui::Pos2::new(at.center().x, at.top() + 24.0), icon, 21.0, if on { color::accent() } else { fg });
+        ui.painter().text(egui::Pos2::new(at.center().x, at.bottom() - 15.0), egui::Align2::CENTER_CENTER, tr(label), text::body(), fg);
         if resp.clicked() {
             // Like on the left: a click on the open one closes it.
             e.side_open = !on;
@@ -101,7 +103,7 @@ fn percent(v: f32) -> String {
 }
 
 fn secs(v: f32) -> String {
-    if v < 0.05 { tr_ui("Off").to_owned() } else { format!("{v:.1} s") }
+    if v < 0.05 { tr("Off").to_owned() } else { format!("{v:.1} s") }
 }
 
 /// Volume from 0 to 200 %, resting at 100 %.
@@ -130,9 +132,9 @@ fn fades(ui: &mut Ui, len: f64, a: &mut f32, b: &mut f32) -> bool {
 
 fn name_row(ui: &mut Ui, name: &str, len: f64) {
     let name = widgets::fit(ui, name, text::title(), ui.available_width() - 60.0);
-    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), egui::Sense::hover());
+    let r = place::strip(ui, 22.0);
     ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, name, text::title(), color::TEXT);
-    ui.painter().text(r.right_center(), egui::Align2::RIGHT_CENTER, clock(len), text::caption(), color::TEXT_DIM);
+    ui.painter().text(r.right_center(), egui::Align2::RIGHT_CENTER, clock(len), text::caption(), color::text_dim());
     ui.add_space(space::MD);
 }
 
@@ -159,6 +161,33 @@ fn put(e: &mut Editor, p: &Part) {
     });
 }
 
+/// The same choice as in the player, and everything between.
+fn motion_blur(ui: &mut Ui, e: &mut Editor, p: &mut Part) {
+    let before = p.blur;
+    let levels = MotionBlur::ALL.map(|level| (level.amount(), level.label()));
+    if let Some(much) = parts::pills(ui, "motion_blur", &levels, Some(p.blur), 3) {
+        p.blur = much;
+        put(e, p);
+        e.h.settle();
+    }
+    let mut much = p.blur;
+    if parts::slider(ui, "Amount", &percent(p.blur), &mut much, 0.0..=1.0) {
+        much = (much * 20.0).round() / 20.0;
+        if much != p.blur {
+            p.blur = much;
+            put(e, p);
+        }
+    }
+    let for_all = e.h.now().blurs_differ() && ui.add(Button::secondary(tr("Use for all clips")).full_width()).clicked();
+    if for_all {
+        e.h.edit("motion_blur", |x| x.blur_all(p.blur));
+        e.h.settle();
+    }
+    if for_all || p.blur != before {
+        e.blur_turned_on.set(p.blur > 0.0 && e.preview.playing(), ui.input(|i| i.time));
+    }
+}
+
 fn video_tab(ui: &mut Ui, e: &mut Editor, mut p: Part, still: bool) {
     let id = p.id;
     if e.cropped() == Some(id) {
@@ -180,19 +209,20 @@ fn video_tab(ui: &mut Ui, e: &mut Editor, mut p: Part, still: bool) {
     };
     if !still {
         parts::group(ui, "Speed", |ui| speed(ui, e));
+        parts::group(ui, "Motion blur", |ui| motion_blur(ui, e, &mut p));
     }
     if let Some(how) = p.hides {
         super::hidden::settings(ui, e, &p, how);
     }
     if still && p.hides.is_none() {
         let words = if e.h.now().media.get(p.media).is_some_and(super::pictures::is_drawing) { "Edit drawing" } else { "Edit picture" };
-        if ui.add(Button::secondary(tr_ui(words)).icon(icons::EDIT).full_width()).clicked() {
+        if ui.add(Button::secondary(tr(words)).icon(icons::EDIT).full_width()).clicked() {
             e.edit_still(&p);
         }
         ui.add_space(space::LG);
     }
     if still {
-        parts::group(ui, "Shows for", |ui| shows_for(ui, e, &p));
+        parts::group(ui, "Duration", |ui| shows_for(ui, e, &p));
     }
     parts::group(ui, "Picture", |ui| {
         let mut size = p.zoom.clamp(0.1, 4.0);
@@ -207,18 +237,20 @@ fn video_tab(ui: &mut Ui, e: &mut Editor, mut p: Part, still: bool) {
         // A drawing is changed with its own tools.
         if p.hides.is_some() || !e.is_drawn(&p) {
             ui.add_space(space::SM);
-            if ui.add(Button::secondary(tr_ui(if p.hides.is_some() { "Change the area" } else { "Crop" })).icon(icons::FRAME).full_width()).clicked() {
+            if ui.add(Button::secondary(tr(if p.hides.is_some() { "Change the area" } else { "Crop" })).icon(icons::FRAME).full_width()).clicked() {
                 e.begin_crop(&p);
             }
         }
     });
     let drawn = e.is_drawn(&p);
-    let fresh = p.speed == 1.0 && !e.picture_moved(&p) && (drawn || p.crop.is_none());
+    let begun = e.h.now().media[p.media].blur;
+    let fresh = p.speed == 1.0 && p.blur == begun && !e.picture_moved(&p) && (drawn || p.crop.is_none());
     if reset(ui, fresh) {
         e.h.edit("reset", |x| {
             x.set_speed(id, 1.0);
-            if let Some(x) = x.any_mut(id).filter(|_| !drawn) {
-                x.crop = None;
+            if let Some(x) = x.any_mut(id) {
+                x.blur = begun;
+                x.crop = x.crop.filter(|_| drawn);
             }
         });
         e.reset_picture(id);
@@ -327,7 +359,7 @@ fn sound_tab(ui: &mut Ui, e: &mut Editor, mut p: Part) {
     let names = e.strips.tracks(ui.ctx(), &path);
     if !e.has_sound(&p) {
         // All of it was detached or removed.
-        if ui.add(Button::secondary(tr_ui("Restore audio")).icon(icons::RESTORE).full_width()).clicked() {
+        if ui.add(Button::secondary(tr("Restore audio")).icon(icons::RESTORE).full_width()).clicked() {
             p.volume = 1.0;
             p.sounds.clear();
             put(e, &p);
@@ -346,7 +378,7 @@ fn sound_tab(ui: &mut Ui, e: &mut Editor, mut p: Part) {
         if changed {
             put(e, &p);
         }
-        if ui.add(Button::secondary(tr_ui("Detach audio")).icon(icons::DETACH).full_width()).clicked() {
+        if ui.add(Button::secondary(tr("Detach audio")).icon(icons::DETACH).full_width()).clicked() {
             e.detach(id, None);
         }
     });
@@ -376,7 +408,7 @@ fn one_sound(ui: &mut Ui, e: &mut Editor, p: &mut Part, i: usize, label: &str) {
 }
 
 fn reset(ui: &mut Ui, fresh: bool) -> bool {
-    ui.add(Button::secondary(tr_ui("Reset")).icon(icons::RESTORE).enabled(!fresh).full_width()).clicked() && !fresh
+    ui.add(Button::secondary(tr("Reset")).icon(icons::RESTORE).enabled(!fresh).full_width()).clicked() && !fresh
 }
 
 fn turn(ui: &mut Ui, deg: &mut f32) -> bool {
@@ -392,8 +424,8 @@ fn turn(ui: &mut Ui, deg: &mut f32) -> bool {
 fn of_title(ui: &mut Ui, e: &mut Editor, mut t: Title) {
     let id = t.id;
     let before = t.clone();
-    name_row(ui, tr_ui("Text"), t.secs);
-    egui::Frame::none().fill(color::INSET).rounding(Rounding::same(radius::MD)).inner_margin(Margin::same(10.0)).show(ui, |ui| {
+    name_row(ui, tr("Text"), t.secs);
+    egui::Frame::none().fill(color::inset()).rounding(Rounding::same(radius::MD)).inner_margin(Margin::same(10.0)).show(ui, |ui| {
         let edit = ui.add(
             TextEdit::multiline(&mut t.text)
                 .id(Id::new(("editor_title_text", id)))
@@ -476,7 +508,7 @@ fn of_music(ui: &mut Ui, e: &mut Editor, mut m: Music) {
 
 fn remove(ui: &mut Ui, e: &mut Editor) {
     ui.add_space(space::SM);
-    if ui.add(Button::secondary(tr_ui("Remove")).icon(icons::TRASH).full_width()).clicked() {
+    if ui.add(Button::secondary(tr("Remove")).icon(icons::TRASH).full_width()).clicked() {
         crate::ui::second_click::once(ui.ctx());
         e.delete();
     }

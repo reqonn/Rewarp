@@ -21,7 +21,7 @@ const PLACES: &[(&str, &str)] = &[
     ("desktop_monitor", "video.screen"),
 
     ("replay_on", "replay.on"), ("clip_length", "replay.length"),
-    ("clip_post_buffer_secs", "replay.after_secs"), ("auto_start_capture", "replay.desktop"),
+    ("auto_start_capture", "replay.desktop"),
     ("auto_switch_to_game", "replay.follow_games"), ("bookmark_lead_secs", "replay.bookmark_lead_secs"),
     // Not the even older `record_countdown_secs`: that one is to be forgotten.
     ("record_countdown", "replay.countdown_secs"),
@@ -120,7 +120,7 @@ impl AppConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{ClipLength, FrameRate, Resolution, UiSound};
+    use crate::config::{FrameRate, ReplayLength, Resolution, UiSound};
 
     #[track_caller]
     fn former(text: &str) -> AppConfig {
@@ -130,11 +130,11 @@ mod tests {
     }
 
     /// Settings there never was an old key for.
-    const NEW: [&str; 43] = [
-        "replay.kept_off", "replay.remind", "replay.say_switched",
+    const NEW: [&str; 50] = [
+        "replay.kept_off", "replay.no_overlap", "replay.remind", "replay.say_switched", "replay.say_saved", "sound.mic.say_switched",
         "cloud.address", "cloud.region", "cloud.bucket", "cloud.key_id", "cloud.folder", "cloud.public_address", "cloud.new_clips_from",
         "sound.game", "sound.rest_volume", "sound.third.app", "sound.third.on", "sound.third.volume", "sound.fourth.app", "sound.fourth.on", "sound.fourth.volume",
-        "app.own_sounds", "limits.cpu_percent", "limits.editing_mb", "limits.replay_mb",
+        "app.own_sounds", "app.motion_blur", "app.theme", "app.own_theme", "app.accent", "limits.cpu_percent", "limits.editing_mb", "limits.replay_mb",
         "library.by_game", "screenshots.bar", "screenshots.card", "screenshots.card_secs", "screenshots.copy", "screenshots.edit",
         "screenshots.pointer", "screenshots.save", "keys.quick_screenshot",
         "games.auto.keep", "games.auto.moments.aces", "games.auto.moments.kills", "games.auto.moments.multikills",
@@ -174,7 +174,7 @@ mod tests {
              [[trashed_folders]]\nname = \"a\"\nclip_ids = [1]\ndeleted_at_unix = 5\nsubfolders = []",
         );
         assert!(cfg.sound.separate_tracks && !cfg.sound.voice.on && !cfg.games.auto.cs2);
-        assert_eq!((cfg.video.fps, cfg.replay.length), (FrameRate::Fps120, ClipLength::Custom(90)));
+        assert_eq!((cfg.video.fps, cfg.replay.length), (FrameRate::Fps120, ReplayLength::Custom(90)));
         assert_eq!((cfg.library.folder.as_str(), cfg.keys.save_clip.as_str()), (r"D:\Clips", "Ctrl+B"));
         assert_eq!((cfg.sound.mic.volume, cfg.replay.countdown_secs), (0, 9));
         assert_eq!((cfg.sound.music.app.as_str(), cfg.window.x), ("foobar2000.exe", Some(-5)));

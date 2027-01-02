@@ -4,15 +4,15 @@
 //! order people see there. New fields need nothing but a default. How the
 //! file looked before there were groups is in `former`.
 
-use super::paths::default_clips_folder;
+use super::paths::usual_clips_folder;
 use super::{
-    ScreenshotCard, SnipBar, AutoKeep, ClipLength, ContainerFormat, EcoMode,
-    FrameRate, Hotkey, RateControl, Resolution, SharpenLevel, UiSound, VideoCodec,
+    ScreenshotCard, SnipBar, AutoKeep, ReplayLength, ContainerFormat, EcoMode,
+    FrameRate, Hotkey, RateControl, Resolution, SharpenLevel, MotionBlur, Theme, UiSound, VideoCodec, LIME,
 };
 use serde::{Deserialize, Serialize};
 
 /// Rewarp's own application at Discord, shown as "playing" there.
-pub const DEFAULT_DISCORD_APP_ID: &str = "1584129210803298368";
+pub const DISCORD_APP: &str = "1584129210803298368";
 pub(super) const DEFAULT_VOICE_APP: &str = "Discord.exe";
 pub(super) const DEFAULT_MUSIC_APP: &str = "Spotify.exe";
 /// How a hotkey that is not set is written.
@@ -95,9 +95,11 @@ group! {
         remind: bool = true,
         /// Says so when the hotkey turns the replay on or off.
         say_switched: bool = true,
-        length: ClipLength = ClipLength::Sec30,
-        /// Seconds kept after the key press.
-        after_secs: u32 = 0,
+        /// Shows a clip or recording that was saved.
+        say_saved: bool = true,
+        length: ReplayLength = ReplayLength::Sec30,
+        /// A clip begins where the last one ends, if that is still in the replay.
+        no_overlap: bool = false,
         /// The desktop too, while no game runs.
         desktop: bool = false,
         follow_games: bool = false,
@@ -134,6 +136,8 @@ group! {
     MicSettings {
         device: String = "Default Input Device".to_owned(),
         on: bool = true,
+        /// Says so when the hotkey turns it on or off.
+        say_switched: bool = true,
         volume: u32 = 85,
         push_to_talk: bool = false,
         noise_reduction: bool = false,
@@ -198,7 +202,7 @@ impl Hotkeys {
 group! {
     /// Where clips are and how long they stay.
     LibrarySettings {
-        folder: String = default_clips_folder(),
+        folder: String = usual_clips_folder(),
         /// 0 = no limit.
         limit_gb: u32 = 50,
         delete_oldest: bool = false,
@@ -296,6 +300,14 @@ group! {
         /// Closing the window during a recording needs no explanation any more.
         close_without_notice: bool = false,
         autoplay: bool = true,
+        /// How clips look in the player, and what is made of them there. The
+        /// clips themselves stay as they were recorded.
+        motion_blur: MotionBlur = MotionBlur::Off,
+        theme: Theme = Theme::Black,
+        /// The color of `Theme::Custom`.
+        own_theme: [u8; 3] = [250, 150, 70],
+        /// Of switches that are on, ticks and the main button: red, green, blue.
+        accent: [u8; 3] = LIME,
         sounds: bool = true,
         sound_volume: u32 = 100,
         /// Sounds the user has turned off one by one.
@@ -303,7 +315,13 @@ group! {
         /// Sounds of the user in place of ours.
         own_sounds: Vec<OwnSound> = Vec::new(),
         discord: bool = true,
-        discord_id: String = DEFAULT_DISCORD_APP_ID.to_owned(),
+        discord_id: String = DISCORD_APP.to_owned(),
+    }
+}
+
+impl AppSettings {
+    pub fn theme_color(&self) -> [u8; 3] {
+        self.theme.color().unwrap_or(self.own_theme)
     }
 }
 
@@ -375,11 +393,9 @@ pub struct OwnSound {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GameProfile {
     pub game: String,
-    pub clip_length: Option<ClipLength>,
+    pub clip_length: Option<ReplayLength>,
     pub resolution: Option<Resolution>,
     pub fps: Option<FrameRate>,
-    /// Seconds kept after the key press.
-    pub post_buffer: Option<u32>,
 }
 
 /// A deleted library folder that can still be brought back. Library backups
@@ -410,7 +426,7 @@ mod tests {
     #[test]
     fn values_are_saved_under_their_variant_names() {
         let mut cfg = AppConfig::default();
-        cfg.replay.length = ClipLength::Custom(90);
+        cfg.replay.length = ReplayLength::Custom(90);
         cfg.video.resolution = Resolution::K4;
         cfg.screenshots.card = ScreenshotCard::Minimal;
         let value = serde_json::to_value(cfg).unwrap();

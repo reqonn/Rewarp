@@ -24,6 +24,8 @@
 - **Library:** sorted by game, with folders, favorites and search
 - **Separate sound tracks:** game, microphone and other apps
 - **Small files:** choose a size and the clip fits
+- **Motion blur:** makes your clips look smoother
+- **Themes:** eight themes, or pick your own colors
 - **Your own cloud storage:** upload clips to Cloudflare R2, Backblaze B2, Amazon S3 or any other S3 storage, and share a link
 - **Safe:** Trash, automatic backups and crash recovery
 
@@ -58,7 +60,7 @@ Watch, trim and share.
 
 <p align="center">
 <a href="https://apps.microsoft.com/detail/9PHSC4N4824L"><img src="docs/images/install-store.png" alt="Get Rewarp from the Microsoft Store" width="32%" /></a>
-<a href="https://github.com/reqonn/Rewarp/releases/latest/download/Rewarp-Store-x64.msix"><img src="docs/images/install-msix.png" alt="Download the Store version as a file: .msix, signed" width="32%" /></a>
+<a href="https://github.com/reqonn/Rewarp/releases/download/v2.6.0/Rewarp-Store-x64.msix"><img src="docs/images/install-msix.png" alt="Download the Store version as a file: .msix, signed" width="32%" /></a>
 <a href="https://github.com/reqonn/Rewarp/releases/latest/download/Rewarp-Setup-x64.exe"><img src="docs/images/install-setup.png" alt="Download the Setup file: .exe, not signed" width="32%" /></a>
 </p>
 
@@ -99,16 +101,17 @@ All of them can be changed in the settings.
 
 <sub>The free versions, as of December 2026.</sub>
 
-## Rebuilt from the ground up
+## 100% new code
 
-<img src="docs/images/rebuilt.png" alt="Rebuilt from the ground up: 99% of the code is new or rewritten, 1% is from the original" width="100%" />
+<img src="docs/images/new-code.png" alt="100% new. New look. New code. Inspired by Rewind by BioBuch" width="100%" />
 
-Rewarp is inspired by [BioBuch's Rewind](https://github.com/BioBuch/Rewind).
-It started from that code, and nearly all of it has been written new since. Thank you, BioBuch.
+Rewarp is inspired by [BioBuch's Rewind](https://github.com/BioBuch/Rewind). Thank you, BioBuch.
 
 <div align="center">
 
-## Comparison to Rewind V1 by BioBuch
+## Rewarp vs Rewind V1 by BioBuch
+
+<img src="docs/images/new-parts.png" alt="New look, new recorder, new player, new editor, new code. Inspired by Rewind by BioBuch" width="100%" />
 
 <img src="docs/images/v1-home.png" alt="Home page: Rewind V1 by BioBuch on the left, Rewarp on the right" width="100%" />
 
@@ -134,7 +137,7 @@ It started from that code, and nearly all of it has been written new since. Than
 
 <img src="docs/images/v1-audio.png" alt="Audio settings: Rewind V1 by BioBuch on the left, Rewarp on the right" width="100%" />
 
-### New in ours
+### Only in Rewarp
 
 <img src="docs/images/v1-new-editor.png" alt="New: a video editor with text, emoji, music, drawings and several tracks" width="100%" />
 
@@ -142,12 +145,13 @@ It started from that code, and nearly all of it has been written new since. Than
 
 ### Side by side
 
-| | V1 by BioBuch | Ours |
+| | Rewind V1 | Rewarp |
 | --- | :---: | :---: |
 | Longest clip | 5 min | 30 min |
 | Trim and cut | ✅ | ✅ |
 | Add text and music to a clip | ❌ | ✅ |
 | Slow motion and speed up | ❌ | ✅ |
+| Motion blur for smoother clips | ❌ | ✅ |
 | Put several clips into one video | ❌ | ✅ |
 | Save an edit and finish it later | ❌ | ✅ |
 | Trash for deleted clips | ❌ | ✅ |

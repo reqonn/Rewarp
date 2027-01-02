@@ -5,7 +5,8 @@ use std::cell::RefCell;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rewarp::canvas::{Canvas, Font, Rgb};
+use rewarp::canvas::{Canvas, Font};
+use rewarp::ui_kit::theme::color;
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER};
@@ -20,11 +21,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::super::core::{hold, Core, Phase, ScreenArea};
 use super::super::recording::toggle_recording;
 use super::super::sheet::{self, Motion, Sheet};
-
-const BACK: Rgb = [30, 30, 33];
-const HOVER: Rgb = [48, 48, 53];
-const RED: Rgb = [235, 60, 60];
-const TEXT: Rgb = [236, 236, 239];
 
 /// In points.
 const WIDTH: f32 = 128.0;
@@ -104,18 +100,18 @@ impl Bar {
     fn compose(&mut self) {
         let whole = self.canvas.whole();
         let px = |points: f32| (points * self.scale).round() as i32;
-        self.canvas.fill(whole, 0.0, if self.under { HOVER } else { BACK }, 1.0);
+        self.canvas.fill(whole, 0.0, if self.under { color::grey_button() } else { color::popover() }, 1.0);
         let middle = whole.bottom / 2;
         let (dot, left) = (px(5.0), px(16.0));
         let round = RECT { left, top: middle - dot, right: left + dot * 2, bottom: middle + dot };
-        self.canvas.fill(round, dot as f32, RED, 1.0);
+        self.canvas.fill(round, dot as f32, color::RECORD, 1.0);
         let place = RECT { left: px(26.0), right: whole.right - px(34.0), ..whole };
-        self.canvas.write(&self.words, &self.font, place, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX, TEXT);
+        self.canvas.write(&self.words, &self.font, place, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX, color::TEXT);
         // A square: click to stop.
         let half = px(6.0);
         let x = whole.right - px(22.0);
         let stop = RECT { left: x - half, top: middle - half, right: x + half, bottom: middle + half };
-        self.canvas.fill(stop, 2.5 * self.scale, TEXT, 1.0);
+        self.canvas.fill(stop, 2.5 * self.scale, color::TEXT, 1.0);
     }
 }
 
@@ -189,7 +185,7 @@ impl Lines {
             let description = WNDCLASSW {
                 lpfnWndProc: Some(on_line_message),
                 hInstance: instance,
-                hbrBackground: CreateSolidBrush(COLORREF(u32::from_le_bytes([RED[0], RED[1], RED[2], 0]))),
+                hbrBackground: CreateSolidBrush(COLORREF(u32::from_le_bytes([color::RECORD.r(), color::RECORD.g(), color::RECORD.b(), 0]))),
                 lpszClassName: class,
                 ..Default::default()
             };
@@ -325,7 +321,7 @@ mod tests {
     #[test]
     #[ignore = "records the screen"]
     fn a_marked_area_becomes_a_video() {
-        use super::super::super::{capture_loop::run_capture_loop, testing::TestCore};
+        use super::super::super::{capture_loop::capture_pictures, testing::TestCore};
         use rewarp::config::VideoCodec;
         use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
         for codec in [VideoCodec::H264, VideoCodec::Hevc] {
@@ -335,14 +331,14 @@ mod tests {
                 c.config.video.codec = codec;
                 c.config.replay.on = false;
                 c.config.replay.countdown_secs = 1;
-                c.hardware = rewarp::capture::detect_hardware("");
+                c.hardware = rewarp::capture::look_at_hardware("");
             }
             let stop = Arc::new(AtomicBool::new(false));
             let capture = thread::spawn({
                 let (core, stop) = (core.arc(), stop.clone());
-                move || run_capture_loop(&core, &stop)
+                move || capture_pictures(&core, &stop)
             });
-            let screen = rewarp::win_ffi::monitors().remove(0).name;
+            let screen = rewarp::win32::monitors().remove(0).name;
             let area = ScreenArea { screen, rect: [200, 100, 1000, 550] };
             let away = RECT { left: -9000, top: -9000, right: -8200, bottom: -8550 };
             let film = thread::spawn({
@@ -354,8 +350,8 @@ mod tests {
                 thread::sleep(Duration::from_millis(20));
             }
             thread::sleep(Duration::from_secs(3));
-            assert_eq!(core.hold().capture_dims, (800, 450));
-            assert_eq!(core.hold().capture_codec, Some(codec));
+            assert_eq!(core.hold().captured_size, (800, 450));
+            assert_eq!(core.hold().captured_codec, Some(codec));
             toggle_recording(&core.arc()).unwrap();
             film.join().unwrap().unwrap();
             assert!(core.hold().area.is_none());

@@ -2,12 +2,12 @@
 
 use std::time::Duration;
 
-use crate::win_ffi::{qpc_now_100ns, HighResTimer};
+use crate::win32::{now_100ns, FineTimer};
 
 /// Sleeps until shortly before each round is due, and spins the last bit: a
 /// Windows sleep ends up to a millisecond late.
 pub struct Pacer {
-    timer: Option<HighResTimer>,
+    timer: Option<FineTimer>,
     fps: i64,
     /// When round 0 was. `None` until the first round.
     origin: Option<i64>,
@@ -18,7 +18,7 @@ pub struct Pacer {
 
 impl Pacer {
     pub fn new(fps: u32) -> Self {
-        Self { timer: HighResTimer::new(), fps: fps.max(1) as i64, origin: None, rounds: 0, late: 2_000 }
+        Self { timer: FineTimer::new(), fps: fps.max(1) as i64, origin: None, rounds: 0, late: 2_000 }
     }
 
     pub fn set_fps(&mut self, fps: u32) {
@@ -36,27 +36,27 @@ impl Pacer {
 
     /// Waits until the next round is due.
     pub fn wait(&mut self) {
-        let due = self.next_due(qpc_now_100ns());
+        let due = self.next_due(now_100ns());
         // Below 55 a little jitter does not show, so no spinning.
         let spin = if self.fps >= 55 { self.late.clamp(800, 2_200) } else { 0 };
-        let before = qpc_now_100ns();
+        let before = now_100ns();
         let sleep = due - before - spin;
         if sleep > 500 {
             match &self.timer {
-                Some(t) => t.wait_100ns(sleep),
+                Some(t) => t.wait_for(sleep),
                 None => std::thread::sleep(Duration::from_micros(sleep as u64 / 10)),
             }
-            let late = (qpc_now_100ns() - before - sleep).clamp(0, 4_000);
+            let late = (now_100ns() - before - sleep).clamp(0, 4_000);
             self.late = (self.late * 7 + late) / 8;
         }
-        while spin > 0 && qpc_now_100ns() < due {
+        while spin > 0 && now_100ns() < due {
             std::hint::spin_loop();
         }
     }
 
     /// Rounds are counted from the start, so small errors never add up. More
     /// than four rounds off, it starts over instead of catching up in a rush.
-    fn next_due(&mut self, now: i64) -> i64 {
+    pub(crate) fn next_due(&mut self, now: i64) -> i64 {
         let origin = match self.origin {
             Some(o) => o,
             None => {

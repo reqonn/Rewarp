@@ -37,10 +37,36 @@ fn add_mark(row: &mut [f32], y: f32) {
 }
 
 /// The logo on its dark tile, `size` pixels wide, as RGBA.
-pub fn render_icon_rgba(size: u32) -> Vec<u8> {
+pub fn draw_app_icon(size: u32) -> Vec<u8> {
+    render([236.0, 239.0], size)
+}
+
+/// The same in grey, for when nothing is recorded.
+pub fn draw_grey_app_icon(size: u32) -> Vec<u8> {
+    render([102.0, 110.0], size)
+}
+
+/// The logo by itself, for a window of any color.
+pub fn draw_app_mark(size: u32) -> Vec<u8> {
+    covered(size).into_iter().flat_map(|[_, mark]| [236, 236, 239, (255.0 * mark).round() as u8]).collect()
+}
+
+/// `ink`: red and green of the logo, and blue.
+fn render(ink: [f32; 2], size: u32) -> Vec<u8> {
+    let pixel = |[tile, mark]: [f32; 2]| {
+        let t = if tile > 0.0 { mark / tile } else { 0.0 };
+        let rg = (12.0 + (ink[0] - 12.0) * t).round() as u8;
+        let b = (13.0 + (ink[1] - 13.0) * t).round() as u8;
+        [rg, rg, b, (255.0 * tile).round() as u8]
+    };
+    covered(size).into_iter().flat_map(pixel).collect()
+}
+
+/// How much of each pixel the tile covers, and the logo on it.
+fn covered(size: u32) -> Vec<[f32; 2]> {
     const SAMPLES: usize = 16;
     let size = size.max(1) as usize;
-    let mut rgba = Vec::with_capacity(size * size * 4);
+    let mut pixels = Vec::with_capacity(size * size);
     let mut tile = vec![0.0; size];
     let mut mark = vec![0.0; size];
     for row in 0..size {
@@ -53,15 +79,9 @@ pub fn render_icon_rgba(size: u32) -> Vec<u8> {
             add_span(&mut tile, inset, 64.0 - inset);
             add_mark(&mut mark, y);
         }
-        for (&alpha, &ink) in tile.iter().zip(&mark) {
-            let t = if alpha > 0.0 { ink / alpha } else { 0.0 };
-            let rg = (12.0 + 224.0 * t).round() as u8;
-            let b = (13.0 + 226.0 * t).round() as u8;
-            let a = (255.0 * alpha / SAMPLES as f32).round() as u8;
-            rgba.extend_from_slice(&[rg, rg, b, a]);
-        }
+        pixels.extend(tile.iter().zip(&mark).map(|parts| [*parts.0, *parts.1].map(|sum| sum / SAMPLES as f32)));
     }
-    rgba
+    pixels
 }
 
 #[cfg(test)]
@@ -77,7 +97,7 @@ mod tests {
     fn bitmap(size: u32) -> Vec<u8> {
         let header = [40, size, size * 2, 32 << 16 | 1, 0, 0, 0, 0, 0, 0];
         let mut bitmap: Vec<u8> = header.into_iter().flat_map(u32::to_le_bytes).collect();
-        for row in render_icon_rgba(size).chunks(size as usize * 4).rev() {
+        for row in draw_app_icon(size).chunks(size as usize * 4).rev() {
             bitmap.extend(row.chunks(4).flat_map(|p| [p[2], p[1], p[0], p[3]]));
         }
         bitmap.resize(bitmap.len() + (size.div_ceil(32) * 4 * size) as usize, 0);
@@ -86,7 +106,7 @@ mod tests {
 
     fn png(size: u32) -> Vec<u8> {
         let mut png = std::io::Cursor::new(Vec::new());
-        RgbaImage::from_raw(size, size, render_icon_rgba(size)).unwrap().write_to(&mut png, ImageFormat::Png).unwrap();
+        RgbaImage::from_raw(size, size, draw_app_icon(size)).unwrap().write_to(&mut png, ImageFormat::Png).unwrap();
         png.into_inner()
     }
 
@@ -121,14 +141,24 @@ mod tests {
     }
 
     #[test]
+    fn the_logo_alone_has_no_tile() {
+        let (mark, icon) = (draw_app_mark(64), draw_app_icon(64));
+        let at = |x: usize, y: usize| (y * 64 + x) * 4;
+        assert_eq!((mark[at(32, 3) + 3], icon[at(32, 3) + 3]), (0, 255), "above the logo");
+        assert_eq!(mark[at(10, 32)..][..4], icon[at(10, 32)..][..4]);
+    }
+
+    #[test]
     fn small_icon_preserves_the_chevrons_and_counter() {
-        let icon = RgbaImage::from_raw(16, 16, render_icon_rgba(16)).unwrap();
+        let icon = RgbaImage::from_raw(16, 16, draw_app_icon(16)).unwrap();
         assert_eq!(icon[(0, 0)][3], 0);
         assert_eq!(icon[(2, 7)].0, [236, 236, 239, 255]);
         // The narrow diagonal gap includes partial coverage at 16px.
         assert!(icon[(5, 7)][0] < 64);
         assert_eq!(icon[(7, 7)].0, [236, 236, 239, 255]);
         assert_eq!(icon[(10, 6)].0, [12, 12, 13, 255]);
+        let grey = RgbaImage::from_raw(16, 16, draw_grey_app_icon(16)).unwrap();
+        assert_eq!([grey[(2, 7)].0, grey[(10, 6)].0], [[102, 102, 110, 255], [12, 12, 13, 255]]);
     }
 
     // cargo test --lib app_icon::tests::write_logo_previews -- --ignored
@@ -140,7 +170,7 @@ mod tests {
             (256, "target/logo-preview.png"),
             (32, "target/logo-preview-32.png"),
         ] {
-            let rgba = render_icon_rgba(size);
+            let rgba = draw_app_icon(size);
             RgbaImage::from_raw(size, size, rgba)
                 .unwrap()
                 .save(path)

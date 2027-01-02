@@ -51,8 +51,8 @@ mod tests {
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, LoadLibraryExW, DONT_RESOLVE_DLL_REFERENCES};
     use windows::Win32::UI::WindowsAndMessaging::*;
 
-    use super::super::tests::Folder;
     use super::*;
+    use crate::test_dir::TestDir;
 
     /// A program of Windows under another name, and its first icon with a number.
     struct Program(PathBuf, HMODULE, u16);
@@ -101,8 +101,8 @@ mod tests {
 
     #[test]
     fn the_icon_comes_in_full_size_from_the_file_of_the_window() {
-        let folder = Folder::new("window");
-        let game = Program::copied("explorer.exe", folder.0.join("Game.exe"));
+        let folder = TestDir::new("icons-window");
+        let game = Program::copied("explorer.exe", folder.join("Game.exe"));
         let icon = with_window(w!("RewarpIconTest"), game.icon(), read).unwrap();
         assert_eq!(icon.dimensions(), (128, 128));
         assert_eq!(Some(icon), extract_file_icon(&game.0, -i32::from(game.2), ICON_SIZE));
@@ -112,8 +112,8 @@ mod tests {
     #[test]
     fn an_icon_without_a_file_is_taken_as_it_is() {
         // Copied, so nobody knows where it is from.
-        let folder = Folder::new("window-copy");
-        let game = Program::copied("regedit.exe", folder.0.join("Game.exe"));
+        let folder = TestDir::new("icons-window-copy");
+        let game = Program::copied("regedit.exe", folder.join("Game.exe"));
         let mut copy = ICONINFO::default();
         unsafe { GetIconInfo(game.icon(), &mut copy) }.unwrap();
         let icon = unsafe { CreateIconIndirect(&copy) }.unwrap();
@@ -127,12 +127,12 @@ mod tests {
     fn plain_browser_and_anti_cheat_icons_are_not_taken() {
         let plain = unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap();
         assert!(best(read_loaded(plain).unwrap()).is_none());
-        let folder = Folder::new("window-others");
-        assert!(Program::copied("regedit.exe", folder.0.join("Chrome.exe")).found().is_none());
+        let folder = TestDir::new("icons-window-others");
+        assert!(Program::copied("regedit.exe", folder.join("Chrome.exe")).found().is_none());
         // The game beside it is better, if there is one.
-        let starter = Program::copied("regedit.exe", folder.0.join("Game_EAC.exe"));
+        let starter = Program::copied("regedit.exe", folder.join("Game_EAC.exe"));
         assert!(starter.found().is_none());
-        let game = Program::copied("explorer.exe", folder.0.join("Game.exe"));
+        let game = Program::copied("explorer.exe", folder.join("Game.exe"));
         assert_eq!(starter.found(), extract_file_icon(&game.0, 0, ICON_SIZE));
         for file in [r"C:\Windows\System32\user32.dll", "USER32", r"c:\windows\explorer.exe"] {
             assert!(is_part_of_windows(Path::new(file)), "{file}");

@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::mf;
-use crate::ring_buffer::PacketTrack;
+use crate::replay_buffer::MediaTrack;
 use std::borrow::Cow;
 use std::ops::ControlFlow;
 use windows::core::Result;
@@ -25,11 +25,11 @@ const SHORTEST_100NS: i64 = 10_000;
 /// Safety: must run on the thread that feeds the encoder.
 pub(super) unsafe fn drain_encoder(
     encoder: &mut HardwareEncoder,
-    start_qpc: i64,
+    began_100ns: i64,
     duration: i64,
     times: &mut VecDeque<i64>,
     mut ready: Option<&mut usize>,
-) -> Vec<EncodedPacket> {
+) -> Vec<MediaPacket> {
     let mut packets = Vec::new();
     let mut output = Output::default();
     let mut format_changes = 0;
@@ -40,7 +40,7 @@ pub(super) unsafe fn drain_encoder(
                 count_down(&mut ready);
                 let captured = times.pop_front();
                 let got_one = sample.is_some();
-                let clock = Clock { start_qpc, duration, captured };
+                let clock = Clock { began_100ns, duration, captured };
                 packets.extend(sample.and_then(|s| to_packet(&s, encoder, &clock)));
                 // A synchronous encoder that "finishes" nothing could do so forever.
                 keep_going(got_one || ready.is_some())
@@ -167,7 +167,7 @@ impl Output {
 // ---- Making a packet ----
 
 struct Clock {
-    start_qpc: i64,
+    began_100ns: i64,
     duration: i64,
     /// When the picture was captured, if known.
     captured: Option<i64>,
@@ -180,40 +180,30 @@ unsafe fn to_packet(
     sample: &IMFSample,
     encoder: &mut HardwareEncoder,
     clock: &Clock,
-) -> Option<EncodedPacket> {
+) -> Option<MediaPacket> {
     let clean_point = sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0;
-    let (data, is_key) = with_bytes(sample, |bytes| {
+    let packet = mf::with_bytes(sample, |bytes| {
+        if bytes.is_empty() {
+            return None;
+        }
         let (data, is_key) = finish_data(encoder.codec, bytes, clean_point, &mut encoder.setup);
         // The one copy: the encoder wants its memory back.
-        (data.into_owned(), is_key)
-    })?;
+        Some((data.into_owned(), is_key))
+    });
+    let (data, is_key) = packet.ok()??;
     let time = match sample.GetSampleTime() {
-        Ok(time) if time >= 0 => clock.start_qpc + time,
-        _ => clock.captured.unwrap_or_else(qpc_now_100ns),
+        Ok(time) if time >= 0 => clock.began_100ns + time,
+        _ => clock.captured.unwrap_or_else(now_100ns),
     };
     let duration = sample.GetSampleDuration().unwrap_or(clock.duration);
-    Some(EncodedPacket {
-        track: PacketTrack::Video,
-        pts_100ns: time,
-        dts_100ns: time,
-        duration_100ns: duration.max(SHORTEST_100NS),
-        is_idr_keyframe: is_key,
+    Some(MediaPacket {
+        track: MediaTrack::Video,
+        at_100ns: time,
+        decode_at_100ns: time,
+        lasts_100ns: duration.max(SHORTEST_100NS),
+        is_key,
         data: data.into(),
     })
-}
-
-/// Lets `read` look at the sample's memory; `None` if it holds nothing.
-///
-/// Safety: `sample` must not be written to by anyone else meanwhile.
-unsafe fn with_bytes<T>(sample: &IMFSample, read: impl FnOnce(&[u8]) -> T) -> Option<T> {
-    let buffer = sample.ConvertToContiguousBuffer().ok()?;
-    let (mut start, mut len) = (std::ptr::null_mut(), 0);
-    buffer.Lock(&mut start, None, Some(&mut len)).ok()?;
-    let result = (!start.is_null() && len > 0)
-        // Valid until `Unlock`, and `read` cannot keep the slice.
-        .then(|| read(std::slice::from_raw_parts(start, len as usize)));
-    let _ = buffer.Unlock();
-    result
 }
 
 /// The bytes to store, and whether they are a key frame.
@@ -390,6 +380,7 @@ fn av1_has_setup(mut data: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
 
     const KEY_H264: &[u8] =
         &[0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x68, 3, 0, 0, 0, 1, 0x65, 9, 9, 0, 0, 1, 0x67, 7];
@@ -538,14 +529,14 @@ mod tests {
             };
             mft.SetOutputType(0, &kind(&MFVideoFormat_H264), 0).unwrap();
             mft.SetInputType(0, &kind(&MFVideoFormat_NV12), 0).unwrap();
-            mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0).unwrap();
+            mf::begin(&mft);
             let mut encoder = HardwareEncoder {
                 mft,
                 events: None,
                 codec: VideoCodec::H264,
+                id: None,
                 nv12: true,
                 full_range: false,
-                software: true,
                 setup: Setup::default(),
             };
             let (mut times, mut packets) = (VecDeque::new(), Vec::new());
@@ -565,11 +556,11 @@ mod tests {
 
             assert_eq!(packets.len(), 60);
             assert!(times.is_empty());
-            assert!(packets[0].is_idr_keyframe);
+            assert!(packets[0].is_key);
             assert!(!encoder.setup.units.is_empty());
             for (i, packet) in packets.iter().enumerate() {
-                assert_eq!(packet.pts_100ns, 1000 + i as i64 * FRAME);
-                if packet.is_idr_keyframe {
+                assert_eq!(packet.at_100ns, 1000 + i as i64 * FRAME);
+                if packet.is_key {
                     assert!(!read_stream(VideoCodec::H264, &packet.data.read().unwrap()).setup.is_empty());
                 }
             }
@@ -594,7 +585,7 @@ mod tests {
                 (VideoCodec::Av1, MFVideoFormat_AV1),
             ] {
                 if let Some(found) = encoders(format, gpu::card_of(&device)).first() {
-                    println!("{} {codec:?}", GpuVendor::label(classify_vendor(vendor)));
+                    println!("{} {codec:?}", CardMaker::label(maker_of(vendor)));
                     // SAFETY: test only; everything is on `device`.
                     unsafe { encode_60(&device, &context, found, codec, format) };
                 }
@@ -630,18 +621,16 @@ mod tests {
         let pool = Pool::new(device, context, scaling).unwrap();
         let black = surface::black_picture(device, context, (640, 360)).unwrap();
         let events: IMFMediaEventGenerator = mft.cast().unwrap();
-        mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0).unwrap();
-        mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).unwrap();
+        mf::begin(&mft);
         let mut encoder =
-            HardwareEncoder { mft, events: None, codec, nv12: true, full_range: false, software: false, setup: Setup::default() };
+            HardwareEncoder { mft, events: None, codec, id: None, nv12: true, full_range: false, setup: Setup::default() };
         let (mut times, mut packets) = (VecDeque::new(), Vec::new());
-        let (mut fed, mut ready) = (0, 0usize);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let mut drained = false;
+        let (mut fed, mut ready, mut drained) = (0, 0_usize, false);
+        let began = Instant::now();
         while !drained {
-            assert!(std::time::Instant::now() < deadline, "only {} packets", packets.len());
+            assert!(began.elapsed() < Duration::from_secs(10), "only {} packets", packets.len());
             let Ok(event) = events.GetEvent(MF_EVENT_FLAG_NO_WAIT) else {
-                thread::sleep(std::time::Duration::from_millis(1));
+                thread::sleep(Duration::from_millis(1));
                 continue;
             };
             let kind = event.GetType().unwrap() as i32;
@@ -667,9 +656,9 @@ mod tests {
             }
         }
         assert_eq!(packets.len(), 60);
-        assert!(packets[0].is_idr_keyframe);
+        assert!(packets[0].is_key);
         assert!(times.is_empty() && ready == 0);
-        assert!(packets.windows(2).all(|p| p[0].pts_100ns < p[1].pts_100ns));
+        assert!(packets.windows(2).all(|p| p[0].at_100ns < p[1].at_100ns));
         let first = packets[0].data.read().unwrap();
         let has_setup = match codec {
             VideoCodec::Av1 => av1_has_setup(&first),

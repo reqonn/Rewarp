@@ -8,7 +8,7 @@ use super::slots::{Slot, Slots};
 use super::*;
 
 /// A picture on its way to the encoder.
-pub(super) struct EncodeJob {
+pub(super) struct ToEncode {
     pub(super) tex: ID3D11Texture2D,
     /// Given back once the encoder is done with it.
     pub(super) slot: Option<Slot>,
@@ -18,21 +18,25 @@ pub(super) struct EncodeJob {
     pub(super) duration: i64,
 }
 // SAFETY: the device is set to be used from several threads.
-unsafe impl Send for EncodeJob {}
+unsafe impl Send for ToEncode {}
+
+/// A driver that hangs never comes back. Its thread is then left to itself:
+/// waiting for it would be the end of every recording until the next start.
+const HANGS_AFTER: Duration = Duration::from_secs(5);
 
 /// How good the picture should be, and the size it may not go over.
 #[derive(Clone, Copy)]
 pub(super) struct Quality {
     pub(super) constant: bool,
     pub(super) qp: u32,
-    pub(super) cap_bps: u32,
+    pub(super) bps_limit: u32,
     pub(super) fps: u32,
 }
 
-/// The running thread. Dropping it stops and waits for it.
+/// The running thread. Dropping it stops and waits for it, unless it hangs.
 pub(super) struct EncodeThread {
-    jobs: Option<mpsc::SyncSender<EncodeJob>>,
-    packets: mpsc::Receiver<EncodedPacket>,
+    jobs: Option<mpsc::SyncSender<ToEncode>>,
+    packets: mpsc::Receiver<MediaPacket>,
     /// Pictures the encoder did not take.
     refused: Arc<AtomicU32>,
     stop: Arc<AtomicBool>,
@@ -43,12 +47,12 @@ impl EncodeThread {
     pub(super) fn start(
         encoder: HardwareEncoder,
         slots: Arc<Slots>,
-        pool_len: usize,
-        force_idr: Arc<AtomicBool>,
+        spare_count: usize,
+        want_key_frame: Arc<AtomicBool>,
         quality: Quality,
-        start_qpc: i64,
+        began_100ns: i64,
     ) -> Self {
-        let (jobs, job_rx) = mpsc::sync_channel(pool_len);
+        let (jobs, job_rx) = mpsc::sync_channel(spare_count);
         let (packet_tx, packets) = mpsc::channel();
         let (stop, refused) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU32::new(0)));
         let long_ago = Instant::now().checked_sub(Duration::from_secs(2)).unwrap_or_else(Instant::now);
@@ -58,17 +62,17 @@ impl EncodeThread {
             jobs: job_rx,
             packets: packet_tx,
             slots,
-            pool_len,
+            spare_count,
             stop: stop.clone(),
             refused: refused.clone(),
-            force_idr,
+            want_key_frame,
             quality,
-            timer: HighResTimer::new(),
+            timer: FineTimer::new(),
             wants: 0,
             ready: 0,
             times: VecDeque::with_capacity(16),
             in_flight: VecDeque::with_capacity(16),
-            start_qpc,
+            began_100ns,
             started: false,
             usual_size: 0.0,
             last_key: long_ago,
@@ -81,15 +85,21 @@ impl EncodeThread {
         Self { jobs: Some(jobs), packets, refused, stop, handle: Some(handle) }
     }
 
+    /// One without an encoder behind it.
+    #[cfg(test)]
+    pub(super) fn of(jobs: mpsc::SyncSender<ToEncode>, packets: mpsc::Receiver<MediaPacket>) -> Self {
+        Self { jobs: Some(jobs), packets, refused: Arc::default(), stop: Arc::default(), handle: None }
+    }
+
     /// Gives the job back if the encoder is too far behind.
-    pub(super) fn send(&self, job: EncodeJob) -> Result<(), EncodeJob> {
+    pub(super) fn send(&self, job: ToEncode) -> Result<(), ToEncode> {
         let Some(jobs) = &self.jobs else { return Err(job) };
         jobs.try_send(job).map_err(|e| match e {
             mpsc::TrySendError::Full(job) | mpsc::TrySendError::Disconnected(job) => job,
         })
     }
 
-    pub(super) fn finished(&self) -> mpsc::TryIter<'_, EncodedPacket> {
+    pub(super) fn finished(&self) -> mpsc::TryIter<'_, MediaPacket> {
         self.packets.try_iter()
     }
 
@@ -103,24 +113,36 @@ impl Drop for EncodeThread {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         self.jobs = None;
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
+        if self.handle.take().is_some_and(|thread| !ends_within(thread, HANGS_AFTER)) {
+            crate::log::warn("capture", "the encoder does not answer any more and is left behind");
         }
     }
+}
+
+fn ends_within(thread: JoinHandle<()>, time: Duration) -> bool {
+    let give_up = Instant::now() + time;
+    while !thread.is_finished() {
+        if Instant::now() >= give_up {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    let _ = thread.join();
+    true
 }
 
 struct Worker {
     encoder: HardwareEncoder,
     api: Option<ICodecAPI>,
-    jobs: mpsc::Receiver<EncodeJob>,
-    packets: mpsc::Sender<EncodedPacket>,
+    jobs: mpsc::Receiver<ToEncode>,
+    packets: mpsc::Sender<MediaPacket>,
     slots: Arc<Slots>,
-    pool_len: usize,
+    spare_count: usize,
     stop: Arc<AtomicBool>,
     refused: Arc<AtomicU32>,
-    force_idr: Arc<AtomicBool>,
+    want_key_frame: Arc<AtomicBool>,
     quality: Quality,
-    timer: Option<HighResTimer>,
+    timer: Option<FineTimer>,
 
     /// Pictures the encoder has asked for, and packets it has ready.
     wants: usize,
@@ -129,7 +151,7 @@ struct Worker {
     times: VecDeque<i64>,
     /// Their times in the video, and their places in the pool.
     in_flight: VecDeque<(i64, Option<Slot>)>,
-    start_qpc: i64,
+    began_100ns: i64,
     started: bool,
     /// Average size of a packet that is not a key frame.
     usual_size: f64,
@@ -173,7 +195,7 @@ impl Worker {
     }
 
     /// The next picture. Packets that get ready meanwhile are passed on.
-    fn next_job(&mut self) -> Option<EncodeJob> {
+    fn next_job(&mut self) -> Option<ToEncode> {
         let usual = 10_000_000 / self.quality.fps.max(1) as i64;
         let job = loop {
             if self.stop.load(Ordering::Acquire) {
@@ -199,23 +221,23 @@ impl Worker {
     /// Waits for the encoder to ask for a picture. The next ones queue up
     /// meanwhile, so a short stall of the graphics card loses nothing.
     fn wait_for_room(&mut self, duration: i64) {
-        let deadline = qpc_now_100ns() + SECOND;
+        let deadline = now_100ns() + SECOND;
         let mut pause_us = 100;
-        while qpc_now_100ns() < deadline && !self.stop.load(Ordering::Acquire) {
+        while now_100ns() < deadline && !self.stop.load(Ordering::Acquire) {
             self.collect(duration);
             if self.wants > 0 {
                 return;
             }
             match &self.timer {
-                Some(t) => t.wait_100ns(pause_us * 10),
+                Some(t) => t.wait_for(pause_us * 10),
                 None => thread::sleep(Duration::from_micros(pause_us as u64)),
             }
             pause_us = (pause_us * 2).min(500);
         }
     }
 
-    fn submit(&mut self, job: &EncodeJob) -> bool {
-        if self.force_idr.swap(false, Ordering::AcqRel) {
+    fn submit(&mut self, job: &ToEncode) -> bool {
+        if self.want_key_frame.swap(false, Ordering::AcqRel) {
             if let Some(api) = &self.api {
                 // SAFETY: plain calls into Media Foundation, here and below.
                 let _ = unsafe { api.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &VARIANT::from(1_u32)) };
@@ -234,7 +256,7 @@ impl Worker {
             return false;
         }
         if !self.started {
-            self.start_qpc = job.abs_pts - job.rel_pts;
+            self.began_100ns = job.abs_pts - job.rel_pts;
             self.started = true;
         }
         self.wants = self.wants.saturating_sub(1);
@@ -256,16 +278,16 @@ impl Worker {
         }
         let ready = self.encoder.events.is_some().then_some(&mut self.ready);
         let packets = unsafe {
-            drain_encoder(&mut self.encoder, self.start_qpc, duration, &mut self.times, ready)
+            drain_encoder(&mut self.encoder, self.began_100ns, duration, &mut self.times, ready)
         };
         for p in packets {
-            for _ in 0..read_until(&self.in_flight, p.pts_100ns - self.start_qpc + duration / 2) {
+            for _ in 0..read_until(&self.in_flight, p.at_100ns - self.began_100ns + duration / 2) {
                 self.free_oldest();
             }
             self.measure(&p);
             let _ = self.packets.send(p);
         }
-        while self.in_flight.len() > self.pool_len {
+        while self.in_flight.len() > self.spare_count {
             self.free_oldest();
         }
         self.hear_encoder();
@@ -297,10 +319,10 @@ impl Worker {
 
     /// A packet much larger than usual is a cut in the game, where a key frame
     /// looks better and makes the clip easier to trim.
-    fn measure(&mut self, p: &EncodedPacket) {
+    fn measure(&mut self, p: &MediaPacket) {
         self.measured_bytes += p.data.len() as u64;
         self.measured_frames += 1;
-        if p.is_idr_keyframe {
+        if p.is_key {
             self.last_key = Instant::now();
             return;
         }
@@ -309,7 +331,7 @@ impl Worker {
             && size > self.usual_size * 2.8
             && self.last_key.elapsed() >= Duration::from_secs(1)
         {
-            self.force_idr.store(true, Ordering::Release);
+            self.want_key_frame.store(true, Ordering::Release);
         }
         self.usual_size = if self.usual_size <= 0.0 { size } else { self.usual_size * 0.9 + size * 0.1 };
     }
@@ -318,12 +340,12 @@ impl Worker {
     /// the encoder falls behind, quality drops a little, and a still picture
     /// gets a little more.
     fn adjust_quality(&mut self) {
-        let Quality { qp, cap_bps, fps, .. } = self.quality;
+        let Quality { qp, bps_limit, fps, .. } = self.quality;
         let secs = self.measured_at.elapsed().as_secs_f64().max(0.1);
         let bps = self.measured_bytes as f64 * 8.0 / secs;
-        let cap = cap_bps as f64;
+        let cap = bps_limit as f64;
         let waiting = self.in_flight.len();
-        let target = if waiting + 1 >= self.pool_len || bps > cap * 0.9 {
+        let target = if waiting + 1 >= self.spare_count || bps > cap * 0.9 {
             (qp + 2).min(32)
         } else if self.measured_frames >= (fps / 3).max(8) && bps < cap * 0.45 && waiting <= 2 {
             qp.saturating_sub(1).max(12).min(qp)
@@ -349,7 +371,7 @@ fn read_until(in_flight: &VecDeque<(i64, Option<Slot>)>, end: i64) -> usize {
 }
 
 /// Wraps the picture for the encoder; it stays on the graphics card.
-pub(super) unsafe fn sample_of(job: &EncodeJob) -> windows::core::Result<IMFSample> {
+pub(super) unsafe fn sample_of(job: &ToEncode) -> windows::core::Result<IMFSample> {
     let buf = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &job.tex, 0, false)?;
     if let Ok(len) = buf.GetMaxLength() {
         let _ = buf.SetCurrentLength(len);
@@ -364,6 +386,18 @@ pub(super) unsafe fn sample_of(job: &EncodeJob) -> windows::core::Result<IMFSamp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_thread_that_hangs_holds_up_nobody() {
+        let (go_on, wait) = mpsc::channel::<()>();
+        let hangs = thread::spawn(move || {
+            let _ = wait.recv();
+        });
+        assert!(!ends_within(hangs, Duration::from_millis(20)));
+        drop(go_on);
+        assert!(ends_within(thread::spawn(|| ()), Duration::from_secs(20)));
+        assert!(ends_within(thread::spawn(|| std::panic::resume_unwind(Box::new(()))), Duration::from_secs(20)));
+    }
 
     #[test]
     fn a_picture_without_a_packet_goes_with_the_next_one() {

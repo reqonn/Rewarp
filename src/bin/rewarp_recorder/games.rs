@@ -5,19 +5,19 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use rewarp::game_detector::{
-    choose_capture_game, describe_window, detect_foreground_game, enumerate_running_games, is_full_screen_program, is_window_alive,
-    resolve_pid_exe_name, shown_pid, window_in_front, DetectedGame,
+use rewarp::game_finder::{
+    choose_capture_game, describe_window, enumerate_running_games, front_game, is_full_screen_program, program_of_process,
+    shown_pid, window_exists, window_in_front, RunningGame,
 };
 use rewarp::local_game_icons::queue_exe_icon;
 use rewarp::log;
-use rewarp::win_ffi::is_rewarp_ui_open;
+use rewarp::win32::is_rewarp_ui_open;
 
-use super::core::{hold, Core, DaemonCore, DESKTOP};
-use super::lifecycle::{stopped, GAME_CHANGE};
-use super::recording::{end_recording_in_trouble, stop_recording_locked};
+use super::core::{hold, Core, RecorderCore, DESKTOP};
+use super::lifecycle::{stopped, GAME_CHANGE, GAME_WATCH, UPKEEP};
+use super::recording::{end_recording, end_recording_in_trouble, Stopped};
 use super::requests::finish_recording;
-use super::{notice, window};
+use super::{notice, tray, window};
 
 /// The user pinned another game or none.
 pub(super) static PREFERRED_GAME_CHANGED: AtomicBool = AtomicBool::new(false);
@@ -32,22 +32,27 @@ const RECORDING_WAITS: Duration = Duration::from_secs(15);
 /// One miss can be a title that is changing.
 const MISSES_TO_UNPIN: u32 = 2;
 
-pub(super) fn run_foreground_poll_loop(core: &Core, stop: &AtomicBool) {
+pub(super) fn look_for_games(core: &Core, stop: &AtomicBool) {
     let mut watch = GameWatch::default();
     while !stopped(stop) {
+        GAME_WATCH.beat();
+        UPKEEP.look();
         let pin_changed = PREFERRED_GAME_CHANGED.swap(false, Ordering::AcqRel);
         end_recording_in_trouble(core);
         watch.look(core, pin_changed);
+        tray::follow(&hold(core));
         GAME_CHANGE.wait(Some(LOOK_EVERY));
     }
 }
 
 #[derive(Default)]
 struct GameWatch {
-    running: Vec<DetectedGame>,
+    running: Vec<RunningGame>,
     listed_at: Option<Instant>,
     /// Lists in a row without the pinned game.
     misses: u32,
+    /// The game that closed last, and when.
+    closed: Option<String>,
     closed_at: Option<Instant>,
     /// When the game of the running recording closed.
     recording_waits_since: Option<Instant>,
@@ -72,9 +77,9 @@ struct Known {
 }
 
 impl Known {
-    fn read(core: &DaemonCore) -> Self {
+    fn read(core: &RecorderCore) -> Self {
         Self {
-            hwnd: core.active_hwnd,
+            hwnd: core.game_window,
             pinned: core.preferred_game.clone(),
             custom: core.config.games.added.clone(),
             ignored: core.config.games.ignored.clone(),
@@ -84,7 +89,7 @@ impl Known {
 
 /// Whether the program of this window is on the list of ignored ones.
 fn is_ignored(hwnd: isize, ignored: &[String]) -> bool {
-    let Some(exe) = shown_pid(hwnd).and_then(resolve_pid_exe_name) else { return false };
+    let Some(exe) = shown_pid(hwnd).and_then(program_of_process) else { return false };
     // As a game the user added it is found whatever it looks like, so only
     // the ignored list can hide it.
     let added = [exe.clone()];
@@ -99,7 +104,7 @@ impl GameWatch {
     fn look(&mut self, core: &Core, pin_changed: bool) {
         let mut known = Known::read(&hold(core));
 
-        if known.hwnd.is_some_and(|hwnd| !is_window_alive(hwnd)) {
+        if known.hwnd.is_some_and(|hwnd| !window_exists(hwnd)) {
             self.game_closed(&mut hold(core));
             known.hwnd = None;
         }
@@ -117,10 +122,11 @@ impl GameWatch {
             self.listed_at = Some(Instant::now());
         }
 
-        let front = detect_foreground_game(&known.custom, &known.ignored);
+        let front = front_game(&known.custom, &known.ignored);
         super::hotkeys::game_in_front(front.is_some());
         self.log_what_is_no_game(front.is_some());
-        let chosen = choose_capture_game(known.pinned.as_deref(), front, &self.running);
+        let chosen = choose_capture_game(known.pinned.as_deref(), front, &self.running)
+            .or_else(|| self.recorded_before(&hold(core), window_exists));
         // Without a game in front the tracked one stays: its window is alive.
         if let Some(game) = chosen.filter(|game| known.hwnd != Some(game.hwnd)) {
             // A report leaves out the name of one we do not know, so the program is in it too.
@@ -167,6 +173,15 @@ impl GameWatch {
         }
     }
 
+    /// The game that is being recorded, after another one took its place and closed.
+    /// The recording goes on with it, also while it is not in front.
+    fn recorded_before(&self, core: &RecorderCore, window_exists: impl Fn(isize) -> bool) -> Option<RunningGame> {
+        let recorded = core.recording_target.as_deref().filter(|_| core.is_recording() && !core.has_capture_source())?;
+        let game = self.running.iter().find(|game| game.display_name == recorded && window_exists(game.hwnd));
+        // A launcher can have the name of its game.
+        game.filter(|_| self.closed.as_deref() != Some(recorded)).cloned()
+    }
+
     /// Ends and saves a recording whose game closed and did not come back.
     fn end_left_recording(&mut self, core: &Core, now: Instant) {
         let recording = {
@@ -179,7 +194,7 @@ impl GameWatch {
             if self.recording_waits_since.is_none_or(|t| now.duration_since(t) < RECORDING_WAITS) {
                 return;
             }
-            stop_recording_locked(&mut c)
+            end_recording(&mut c).map(Stopped::with_its_game)
         };
         self.recording_waits_since = None;
         finish_recording(core, recording);
@@ -187,18 +202,19 @@ impl GameWatch {
 
     /// True once, when the Rewarp window should come back after a game. Not
     /// right away: the game may only change its window, and ours would lie on it.
-    fn window_comes_back(&mut self, core: &DaemonCore, now: Instant) -> bool {
-        core.active_game.is_none()
+    fn window_comes_back(&mut self, core: &RecorderCore, now: Instant) -> bool {
+        core.game_now.is_none()
             && self.closed_at.is_some_and(|t| now.duration_since(t) >= REOPENS_WITHIN)
             && std::mem::take(&mut self.closed_window)
     }
 
-    fn game_closed(&mut self, core: &mut DaemonCore) {
-        if let Some(name) = &core.active_game {
+    fn game_closed(&mut self, core: &mut RecorderCore) {
+        if let Some(name) = &core.game_now {
             log::info("game", &format!("closed {name}"));
         }
         // A recording of the desktop goes on without the game.
         let was_recorded = core.recorded_game().is_some() && core.recording_target.as_deref() != Some(DESKTOP);
+        self.closed.clone_from(&core.game_now);
         core.forget_game();
         let back = std::mem::take(&mut self.left_desktop) || core.config.replay.desktop;
         if back && was_recorded && core.is_recording() {
@@ -210,7 +226,7 @@ impl GameWatch {
         self.recording_waits_since = self.closed_at.filter(|_| was_recorded);
     }
 
-    fn listed(&mut self, core: &mut DaemonCore, running: Vec<DetectedGame>) {
+    fn listed(&mut self, core: &mut RecorderCore, running: Vec<RunningGame>) {
         core.running_games = running.iter().map(|game| game.display_name.clone()).collect();
         self.running = running;
         let Some(pinned) = &core.preferred_game else {
@@ -232,12 +248,12 @@ impl GameWatch {
     /// True if the game was started just now.
     fn game_found(
         &mut self,
-        core: &mut DaemonCore,
-        game: &DetectedGame,
+        core: &mut RecorderCore,
+        game: &RunningGame,
         just_pinned: bool,
         window_open: bool,
     ) -> bool {
-        let same_game = core.active_game.as_deref() == Some(&game.display_name);
+        let same_game = core.game_now.as_deref() == Some(&game.display_name);
         // The desktop comes first when there is a switch, so that the game is
         // remembered as what is recorded.
         if !same_game && core.config.replay.follow_games && core.leave_desktop() {
@@ -251,7 +267,7 @@ impl GameWatch {
             && !just_pinned
             && self.closed_at.is_none_or(|t| t.elapsed() >= REOPENS_WITHIN);
         if launched && window_open && core.config.app.close_for_games {
-            core.auto_close_ui_counter += 1;
+            core.close_window_count += 1;
             self.closed_window = true;
         }
         launched
@@ -278,7 +294,7 @@ mod tests {
         let core = TestCore::new();
         let mut c = core.hold();
         let mut watch = watching();
-        c.manual_source = Some(DESKTOP.into());
+        c.chosen_source = Some(DESKTOP.into());
         watch.game_found(&mut c, &game(1, "Quake"), false, false);
         c.begin_area(area()).unwrap();
         watch.game_closed(&mut c);
@@ -291,7 +307,7 @@ mod tests {
         let core = TestCore::new();
         let mut c = core.hold();
         let mut watch = watching();
-        c.manual_source = Some(DESKTOP.into());
+        c.chosen_source = Some(DESKTOP.into());
         c.begin_area(area()).unwrap();
         watch.game_found(&mut c, &game(1, "Quake"), false, false);
         assert!(c.records_desktop(), "the area goes on");
@@ -317,7 +333,7 @@ mod tests {
         watch.listed_at = Some(Instant::now());
         watch.drop_ignored(&core.arc(), &mut known, |hwnd, list| hwnd == 1 && list.len() == 2);
         assert!(known.hwnd.is_none() && watch.listed_at.is_none());
-        assert_eq!(core.hold().active_game, None);
+        assert_eq!(core.hold().game_now, None);
     }
 
     #[test]
@@ -338,6 +354,36 @@ mod tests {
         watch.game_closed(&mut core.hold());
         watch.end_left_recording(&core.arc(), Instant::now() + RECORDING_WAITS);
         assert!(!core.hold().is_recording());
+        core.wait_for_saves();
+    }
+
+    /// It ended although its game still ran, when another program was taken for one.
+    #[test]
+    fn a_recording_goes_back_to_its_game_when_another_one_closes() {
+        let _turn = one_at_a_time();
+        let core = TestCore::new();
+        let mut watch = watching();
+        watch.running = vec![game(1, "Quake"), game(2, "Player")];
+        let back = |watch: &GameWatch, open: &[isize]| {
+            watch.recorded_before(&core.hold(), |hwnd| open.contains(&hwnd)).map(|game| game.display_name)
+        };
+        core.hold().track_game(&game(1, "Quake"));
+        toggle_recording(&core.arc()).unwrap();
+        watch.game_found(&mut core.hold(), &game(2, "Player"), false, false);
+        assert_eq!(back(&watch, &[1, 2]), None, "that one is recorded now");
+        watch.game_closed(&mut core.hold());
+        assert_eq!(back(&watch, &[]), None, "its window is gone as well");
+        assert_eq!(back(&watch, &[1]).as_deref(), Some("Quake"));
+        watch.game_found(&mut core.hold(), &game(1, "Quake"), false, false);
+        watch.end_left_recording(&core.arc(), Instant::now() + RECORDING_WAITS);
+        assert!(core.hold().is_recording());
+
+        // Now it is the game itself. Its launcher may be called the same.
+        watch.game_closed(&mut core.hold());
+        assert_eq!(back(&watch, &[1]), None);
+        watch.end_left_recording(&core.arc(), Instant::now() + RECORDING_WAITS);
+        assert!(!core.hold().is_recording());
+        assert_eq!(back(&watch, &[1]), None, "nothing is recorded");
         core.wait_for_saves();
     }
 
@@ -372,7 +418,7 @@ mod tests {
         let core = TestCore::new();
         let mut watch = watching();
         // Chosen by hand, not in the settings.
-        core.hold().manual_source = Some(DESKTOP.into());
+        core.hold().chosen_source = Some(DESKTOP.into());
         watch.game_found(&mut core.hold(), &game(1, "Quake"), false, false);
         toggle_recording(&core.arc()).unwrap();
         watch.game_closed(&mut core.hold());
@@ -390,7 +436,7 @@ mod tests {
         let _turn = one_at_a_time();
         let core = TestCore::new();
         let mut watch = watching();
-        core.hold().manual_source = Some(DESKTOP.into());
+        core.hold().chosen_source = Some(DESKTOP.into());
         toggle_recording(&core.arc()).unwrap();
         watch.game_found(&mut core.hold(), &game(1, "Quake"), false, false);
         watch.game_closed(&mut core.hold());
@@ -406,7 +452,7 @@ mod tests {
         let core = TestCore::new();
         let mut watch = watching();
         core.hold().track_game(&game(1, "Quake"));
-        core.hold().manual_source = Some(DESKTOP.into());
+        core.hold().chosen_source = Some(DESKTOP.into());
         toggle_recording(&core.arc()).unwrap();
         watch.game_closed(&mut core.hold());
         watch.end_left_recording(&core.arc(), Instant::now() + RECORDING_WAITS);
@@ -420,12 +466,12 @@ mod tests {
         let core = TestCore::new();
         let mut c = core.hold();
         let mut watch = watching();
-        c.manual_source = Some(DESKTOP.into());
+        c.chosen_source = Some(DESKTOP.into());
         watch.game_found(&mut c, &game(1, "Quake"), false, false);
         assert_eq!(c.source_name(), Some("Quake"));
         watch.game_closed(&mut c);
         assert_eq!(c.source_name(), Some(DESKTOP));
-        assert_eq!((c.active_hwnd, c.last_recorded.as_deref()), (None, Some("Quake")));
+        assert_eq!((c.game_window, c.last_recorded.as_deref()), (None, Some("Quake")));
     }
 
     #[test]
@@ -433,7 +479,7 @@ mod tests {
         let core = TestCore::new();
         let mut c = core.hold();
         let mut watch = watching();
-        c.manual_source = Some(DESKTOP.into());
+        c.chosen_source = Some(DESKTOP.into());
         c.desktop_for_recording = true;
         watch.game_found(&mut c, &game(1, "Quake"), false, false);
         assert!(c.records_desktop());
@@ -443,7 +489,7 @@ mod tests {
         c.desktop_for_recording = false;
         watch.game_found(&mut c, &game(2, "Quake"), false, false);
         assert!(c.records_desktop());
-        assert_eq!(c.active_hwnd, Some(2));
+        assert_eq!(c.game_window, Some(2));
 
         c.config.replay.follow_games = false;
         watch.game_found(&mut c, &game(3, "Doom"), false, false);
@@ -458,13 +504,13 @@ mod tests {
         let mut watch = watching();
         watch.game_found(&mut c, &game(1, "Quake"), false, true);
         watch.game_found(&mut c, &game(2, "Quake"), false, true);
-        assert_eq!(c.auto_close_ui_counter, 1);
+        assert_eq!(c.close_window_count, 1);
         watch.game_closed(&mut c);
         assert!(!watch.window_comes_back(&c, Instant::now()), "the game may come back");
 
         // Reopened at once: still the same launch.
         watch.game_found(&mut c, &game(3, "Quake"), false, false);
-        assert_eq!(c.auto_close_ui_counter, 1);
+        assert_eq!(c.close_window_count, 1);
         assert!(!watch.window_comes_back(&c, Instant::now() + REOPENS_WITHIN), "it did");
 
         watch.game_closed(&mut c);
@@ -491,7 +537,7 @@ mod tests {
         watching().game_found(&mut c, &game(1, "Quake"), true, true);
         watching().game_found(&mut c, &game(2, "Doom"), false, false);
         GameWatch::default().game_found(&mut c, &game(3, "Hexen"), false, true);
-        assert_eq!(c.auto_close_ui_counter, 0);
+        assert_eq!(c.close_window_count, 0);
     }
 
     #[test]

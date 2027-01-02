@@ -21,18 +21,19 @@ mod video;
 mod views;
 
 pub use app_tracks::{app_name, same_app, AppNames, APP_TRACKS, SOUND_TRACKS};
-pub use choices::{AutoKeep, EcoMode, Hotkey, ScreenshotCard, SnipBar, UiSound};
-pub use clip_length::ClipLength;
-pub use encoder_load::fits_encode_budget;
+pub use choices::{AutoKeep, EcoMode, Hotkey, ScreenshotCard, MotionBlur, SnipBar, Theme, UiSound, LIME};
+pub use clip_length::ReplayLength;
+pub use encoder_load::encoder_keeps_up;
 pub use frame_rate::FrameRate;
-pub use normalize::{normalize_loaded_config, QP_RANGE};
-pub(crate) use paths::runs_tests;
+pub use normalize::{put_right, QP_RANGE};
+pub(crate) use paths::is_rewarp;
+pub use paths::this_is_rewarp;
 pub use settings::{
     AppConfig, AppSettings, AutoClipSettings, AutoMoments, CloudSettings, EncoderSpeed, GameProfile, GameSettings, OwnSound, Hotkeys, LibrarySettings,
     LimitSettings, MicSettings, ProgramSound, ReplaySettings, ScreenshotSettings, SharingSettings, SoundSettings, TrashedFolder, TrashedSubfolder,
-    VideoSettings, WindowSettings, DEFAULT_DISCORD_APP_ID,
+    VideoSettings, WindowSettings, DISCORD_APP,
 };
 pub use video::{
     ContainerFormat, RateControl, Resolution, SharpenLevel, MBPS_RANGE, recommended_mbps,
-    VideoCodec, VideoQuality,
+    VideoCodec, QualityTile,
 };

@@ -4,6 +4,7 @@
 use super::*;
 use crate::ui::pages::page_bar;
 use crate::ui::pages::widgets::{self, ItemKind};
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::text;
 use rewarp::ui_kit::{icons, Button};
 
@@ -99,11 +100,11 @@ pub(crate) fn show(
     if progress < 1.0 {
         ctx.request_repaint();
     }
-    let opened = ease_out_cubic(progress as f32);
+    let opened = ease_out(progress as f32);
     let ([top, screen], ppp) = (page_bar::split(ctx), ctx.pixels_per_point());
     let size = Vec2::new(about.size.0.max(1) as f32, about.size.1.max(1) as f32) / ppp;
     // Never larger than it is.
-    let places = layout::Places::new(screen, size, ppp, true, 1.0);
+    let places = layout::Places::new(screen, size, ppp, false, 1.0);
 
     let by_key = if about.blocked || still.typing.is_some() || still.menu.is_some() { None } else { key(ctx) };
     let area = egui::Area::new(Id::new("still_overlay")).order(Order::Foreground).fixed_pos(top.min).constrain(false).fade_in(false);
@@ -121,14 +122,13 @@ pub(crate) fn show(
             let round = radius_of(card);
             window::paint_card(ui, card, round);
             if let Some(texture) = picture {
-                let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-                paint_rounded_image(ui.painter(), texture.id(), card, Rounding::same(round), uv, Color32::WHITE);
+                paint_rounded(ui.painter(), texture.id(), card, Rounding::same(round), place::WHOLE, Color32::WHITE);
             }
 
             let slide = Vec2::new(0.0, 36.0 * (1.0 - opened));
             let dock = places.dock.translate(slide);
-            ui.painter().rect_filled(dock, 0.0, color::SURFACE);
-            ui.painter().hline(dock.x_range(), dock.top(), Stroke::new(1.0_f32, color::LINE));
+            ui.painter().rect_filled(dock, 0.0, color::surface());
+            ui.painter().hline(dock.x_range(), dock.top(), Stroke::new(1.0_f32, color::line()));
             wish = wish.or(buttons(ui, dock, places.row.translate(slide)));
 
             if let Some(at) = widgets::right_click(ctx).filter(|p| !about.blocked && card.contains(*p)) {
@@ -192,25 +192,21 @@ fn name(ui: &mut Ui, still: &mut Still, about: &About, line: Rect) -> Option<Wis
     if let Some((typed, first)) = &mut still.typing {
         let first = std::mem::take(first);
         let field = widgets::name_field(ui, Id::new("still_name_field"), typed, line, first);
-        let (enter, esc) = ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
-        let done = enter || (!first && (field.lost_focus() || field.clicked_elsewhere()));
-        if !esc && !done {
-            return None;
-        }
+        let keep = place::typing_over(&field)?;
         let (typed, _) = still.typing.take()?;
         let typed = typed.trim();
-        let new = !esc && !typed.is_empty() && about.name.as_deref() != Some(typed);
+        let new = keep && !typed.is_empty() && about.name.as_deref() != Some(typed);
         return new.then(|| Wish::Name(typed.to_owned()));
     }
     let (shown, tint) = match &about.name {
         Some(name) => (name.as_str(), color::TEXT),
-        None => (tr_ui("Untitled"), color::TEXT_MUTED),
+        None => (tr("Untitled"), color::text_muted()),
     };
-    let shown = fit_text_width(ui.painter(), shown, text::title(), line.width());
+    let shown = cut_to_width(ui.painter(), shown, text::title(), line.width());
     let galley = ui.painter().layout_no_wrap(shown, text::title(), tint);
     let words = egui::Align2::LEFT_CENTER.align_size_within_rect(galley.size(), line);
     ui.painter().galley(words.min, galley, tint);
-    let resp = ui.interact(words, Id::new("still_name"), Sense::click()).on_hover_cursor(CursorIcon::Text).on_hover_text(tr_ui("Rename"));
+    let resp = place::clickable(ui, words, "still_name").on_hover_cursor(CursorIcon::Text).on_hover_text(tr("Rename"));
     if resp.clicked() {
         still.typing = Some((about.name.clone().unwrap_or_default(), true));
         ui.ctx().request_repaint();
@@ -225,10 +221,10 @@ fn buttons(ui: &mut Ui, dock: Rect, row: Rect) -> Option<Wish> {
         child
     };
     let mut left = side("still_left", Layout::left_to_right(Align::Center));
-    let mut right = side("still_right", Layout::right_to_left(Align::Center));
-    let copy = left.add(Button::secondary(tr_ui("Copy")).icon(icons::COPY)).on_hover_text(tr_ui("Copy the picture, ready to paste"));
-    let edit = left.add(Button::secondary(tr_ui("Edit")).icon(icons::EDIT)).on_hover_text(tr_ui("Crop it, draw on it, add text"));
-    let delete = right.add(Button::danger(tr_ui("Delete")).icon(icons::TRASH));
+    let mut right = side("still_right", place::from_right());
+    let copy = left.add(Button::secondary(tr("Copy")).icon(icons::COPY)).on_hover_text(tr("Copy the picture, ready to paste"));
+    let edit = left.add(Button::secondary(tr("Edit")).icon(icons::EDIT)).on_hover_text(tr("Crop it, draw on it, add text"));
+    let delete = right.add(Button::danger(tr("Delete")).icon(icons::TRASH));
     crate::ui::toast::keep_between(ui.ctx(), dock, row, &left, &right);
     if copy.clicked() {
         Some(Wish::Copy)
@@ -265,7 +261,7 @@ pub(crate) fn menu_items(ui: &mut Ui, favorite: bool) -> Option<Wish> {
 
 /// The same for several at once.
 pub(crate) fn menu_for_many(ui: &mut Ui, count: usize, favorites: bool) -> Option<Wish> {
-    widgets::menu_heading(ui, &format!("{count} {}", tr_ui("screenshots selected")));
+    widgets::menu_heading(ui, &format!("{count} {}", tr("screenshots selected")));
     let copy = widgets::menu_item(ui, "Copy to clipboard", ItemKind::Normal, None);
     let star = widgets::menu_star_item(ui, if favorites { "Unfavorite" } else { "Favorite" }, favorites);
     widgets::menu_divider(ui);

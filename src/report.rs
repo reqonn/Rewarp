@@ -16,7 +16,7 @@ use std::path::Path;
 use serde_json::json;
 
 use crate::https::Fail;
-use crate::win_ffi::hex;
+use crate::win32::hex;
 
 const REPORT_URL: &str = "https://rewarp.app/report";
 /// Leading zero bits of the proof; the bot asks for the same.
@@ -51,7 +51,7 @@ pub fn prepare() -> Prepared {
             whole.push_str(&String::from_utf8_lossy(&bytes));
         }
     }
-    let config = crate::config::AppConfig::load_from_dir(&crate::config::AppConfig::app_data_dir());
+    let config = crate::config::AppConfig::read_from(&crate::config::AppConfig::rewarp_folder());
     let private = private::Private::of(&whole, &config);
     let log = private.scrub(tail(&whole, MOST_LOG));
     let graphics = graphics_in(&log);
@@ -83,14 +83,14 @@ fn days_of(log: &str) -> (String, String) {
 /// days the log covers.
 fn summary(config: &crate::config::AppConfig, windows: &str, graphics: &str, log: &str) -> String {
     let clips = Path::new(&config.library.folder);
-    let free = crate::library::free_disk_space_bytes(clips).map_or("unknown".to_owned(), |b| format!("{:.0} GB", b as f64 / 1e9));
+    let free = crate::library::room_on_drive(clips).map_or("unknown".to_owned(), |b| format!("{:.0} GB", b as f64 / 1e9));
     let drive = config.library.folder.chars().take(2).collect::<String>();
     let (first, last) = days_of(log);
     let crashes = log.lines().filter(|l| is_crash(l)).count();
     let problems = log.lines().filter(|l| l.contains(" ERROR ") || l.contains(" WARN ")).count();
     let store = if crate::store::is_store_app() { " (Store)" } else { "" };
     let recorder = std::env::current_exe().map(|me| me.with_file_name(crate::ipc::RECORDER_EXE)).unwrap_or_default();
-    let with_windows = if crate::win_ffi::is_start_with_windows_enabled(&recorder) { "yes" } else { "no" };
+    let with_windows = if crate::win32::is_start_with_windows_enabled(&recorder) { "yes" } else { "no" };
     [
         format!("Rewarp {}{store} report, made {}", env!("CARGO_PKG_VERSION"), crate::log::now_text()),
         format!("Sender: {} (a random code, the same in each report of this PC)", sender_code()),
@@ -174,7 +174,7 @@ fn tail(text: &str, most: usize) -> &str {
 /// uses it; it only lets the bot put reports from one PC in one thread.
 fn pc_id() -> String {
     use windows::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
-    let file = crate::config::AppConfig::app_data_dir().join("report_id");
+    let file = crate::config::AppConfig::rewarp_folder().join("report_id");
     let known = std::fs::read_to_string(&file).unwrap_or_default().trim().to_owned();
     if known.len() == 32 && known.bytes().all(|b| b.is_ascii_hexdigit()) {
         return known;
@@ -204,7 +204,7 @@ fn code_of(id: &str) -> String {
 }
 
 fn sha256(data: &[u8]) -> [u8; 32] {
-    crate::win_ffi::sha256(data).unwrap_or_default()
+    crate::win32::sha256(data).unwrap_or_default()
 }
 
 fn zero_bits(hash: &[u8]) -> u32 {
@@ -237,7 +237,7 @@ pub fn proof(stamp: i64, log: &str, note: &str) -> u64 {
 /// Sends it. Takes a second or two; call it off the UI thread.
 pub fn send(report: &Prepared, note: &str, crash: bool) -> Result<(), String> {
     let note: String = note.trim().chars().take(MOST_NOTE).collect();
-    let stamp = crate::win_ffi::unix_now_secs();
+    let stamp = crate::win32::unix_time();
     let nonce = proof(stamp, &report.log, &note);
     let body = json!({
         "version": env!("CARGO_PKG_VERSION"),
@@ -320,7 +320,7 @@ mod tests {
     #[test]
     fn both_kinds_of_crash_are_counted() {
         assert!(is_crash("2026-12-29 21:05:32 ERROR app      [ui] PANIC at src/a.rs:1:1: b"));
-        assert!(is_crash("2026-12-29 21:05:32 ERROR recorder [daemon] CRASH 0xc0000005 in nvwgf2umx.dll+0x1; starting again"));
+        assert!(is_crash("2026-12-29 21:05:32 ERROR recorder [recorder] CRASH 0xc0000005 in nvwgf2umx.dll+0x1; starting again"));
         assert!(!is_crash("2026-12-29 21:05:32 INFO  recorder [event] A crash of the game"));
     }
 

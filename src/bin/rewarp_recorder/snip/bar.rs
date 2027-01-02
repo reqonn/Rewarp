@@ -3,25 +3,14 @@
 //! in words what to do next. It is at the top until it is moved.
 //! The snipping tool from the Start menu is the same bar with "New" on it, see [`super::tool`].
 
-use rewarp::canvas::{Canvas, Font, Rgb};
+use egui::Color32;
+use rewarp::canvas::{Canvas, Font};
 use rewarp::ui_kit::icons;
+use rewarp::ui_kit::theme::color;
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Gdi::{DRAW_TEXT_FORMAT, DT_CENTER, DT_LEFT, DT_NOCLIP, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER};
 
 use super::choice::{both, Shape};
-
-const BACK: Rgb = [30, 30, 33];
-/// Behind the buttons of which one is chosen.
-const GROOVE: Rgb = [18, 18, 20];
-/// A fine line around everything, so it stands out on dark pictures too.
-const RIM_INK: Rgb = [58, 58, 64];
-const LIT: Rgb = [48, 48, 53];
-const CHOSEN: Rgb = [62, 62, 69];
-const TEXT: Rgb = [236, 236, 239];
-const MUTED: Rgb = [168, 168, 176];
-const LIME: Rgb = [182, 240, 60];
-const LIME_LIT: Rgb = [199, 250, 94];
-const ON_LIME: Rgb = [12, 12, 13];
 
 /// In points.
 const HIGH: f32 = 36.0;
@@ -405,11 +394,12 @@ impl Bar {
         let grown = |r: RECT, by: i32, down: i32| RECT { left: r.left - by, top: r.top - by + down, right: r.right + by, bottom: r.bottom + by + down };
         for step in 1..=5 {
             let by = SHADE.0 * step as f32 / 5.0;
-            on.fill(grown(r, self.px(by), self.px(SHADE.1)), (round + by) * self.scale, [0; 3], 0.07);
+            on.fill(grown(r, self.px(by), self.px(SHADE.1)), (round + by) * self.scale, Color32::BLACK, 0.07);
         }
+        // A fine line around it, so it stands out on dark pictures too.
         let line = self.px(1.0).max(1);
-        on.fill(r, round * self.scale, RIM_INK, 1.0);
-        on.fill(grown(r, -line, 0), round * self.scale - line as f32, BACK, 1.0);
+        on.fill(r, round * self.scale, color::grey_button_hover(), 1.0);
+        on.fill(grown(r, -line, 0), round * self.scale - line as f32, color::popover(), 1.0);
     }
 
     /// What it says below while no menu is open.
@@ -443,8 +433,9 @@ impl Bar {
     pub(super) fn paint(&self, on: &mut Canvas, screen: RECT, look: Look, over: Option<Button>, hint: &str) {
         let parts = self.parts(screen);
         self.card(on, parts.whole, 13.0);
+        // Behind the buttons of which one is chosen.
         for groove in &parts.grooves {
-            on.fill(*groove, 9.0 * self.scale, GROOVE, 1.0);
+            on.fill(*groove, 9.0 * self.scale, color::menu(), 1.0);
         }
         for (button, place) in &parts.buttons {
             self.button(on, *button, *place, look, over == Some(*button));
@@ -455,9 +446,9 @@ impl Bar {
             for (button, place) in rows {
                 let lit = over == Some(button);
                 if lit {
-                    on.fill(place, 7.0 * self.scale, LIT, 1.0);
+                    on.fill(place, 7.0 * self.scale, color::grey_button(), 1.0);
                 }
-                let ink = if lit || button.is_chosen(look) { TEXT } else { MUTED };
+                let ink = if lit || button.is_chosen(look) { color::TEXT } else { color::text_muted() };
                 if let Button::Wait(secs) = button {
                     let words = seconds(secs);
                     on.write(&words, &self.font, RECT { left: place.left + self.px(12.0), ..place }, DT_LEFT | HOW, ink);
@@ -472,25 +463,25 @@ impl Bar {
         }
         let place = self.beside(&parts, parts.whole, (on.measure(hint, &self.small).0 + self.px(24.0), self.px(HINT.1)));
         self.card(on, place, 9.0);
-        on.write(hint, &self.small, place, DT_CENTER | HOW, TEXT);
+        on.write(hint, &self.small, place, DT_CENTER | HOW, color::TEXT);
     }
 
     /// What lies behind a button. Gives the ink for what is written on it.
-    fn back(&self, on: &mut Canvas, place: RECT, chosen: bool, lit: bool) -> Rgb {
+    fn back(&self, on: &mut Canvas, place: RECT, chosen: bool, lit: bool) -> Color32 {
         if !chosen && !lit {
-            return MUTED;
+            return color::text_muted();
         }
-        on.fill(place, 7.0 * self.scale, if chosen { CHOSEN } else { LIT }, 1.0);
-        TEXT
+        on.fill(place, 7.0 * self.scale, if chosen { color::grey_button_hover() } else { color::grey_button() }, 1.0);
+        color::TEXT
     }
 
     fn button(&self, on: &mut Canvas, button: Button, place: RECT, look: Look, lit: bool) {
         if button == Button::Grip {
-            return on.write(icons::GRIP, &self.bold_icons, place, DT_CENTER | HOW, if lit { TEXT } else { MUTED });
+            return on.write(icons::GRIP, &self.bold_icons, place, DT_CENTER | HOW, if lit { color::TEXT } else { color::text_muted() });
         }
         if button == Button::New {
-            on.fill(place, 9.0 * self.scale, if lit { LIME_LIT } else { LIME }, 1.0);
-            return self.label(on, button, button.name(), place, ON_LIME, false);
+            on.fill(place, 9.0 * self.scale, if lit { color::accent_hover() } else { color::accent() }, 1.0);
+            return self.label(on, button, button.name(), place, color::on_accent(), false);
         }
         let chosen = button.is_chosen(look);
         let ink = self.back(on, place, chosen, lit);
@@ -501,7 +492,7 @@ impl Bar {
         }
         let shown = button.shown(look);
         if button == Button::Delay && look.wait > 0 {
-            self.label(on, button, &seconds(look.wait), place, TEXT, true);
+            self.label(on, button, &seconds(look.wait), place, color::TEXT, true);
         } else {
             self.label(on, shown, shown.name(), place, ink, chosen);
         }
@@ -517,11 +508,11 @@ impl Bar {
     }
 
     /// Its icon and the word beside it.
-    fn label(&self, on: &mut Canvas, button: Button, word: &str, place: RECT, ink: Rgb, chosen: bool) {
+    fn label(&self, on: &mut Canvas, button: Button, word: &str, place: RECT, ink: Color32, chosen: bool) {
         let (icon, font) = self.icon(button);
         let left = place.left + self.px(INSET);
         let there = RECT { left, right: left + self.px(ICON), ..place };
-        on.write(icon, font, there, DT_CENTER | HOW, if chosen { LIME } else { ink });
+        on.write(icon, font, there, DT_CENTER | HOW, if chosen { color::accent() } else { ink });
         let beside = RECT { left: there.right + self.px(BESIDE), ..place };
         on.write(word, &self.font, beside, DT_LEFT | HOW, ink);
     }
@@ -564,7 +555,7 @@ mod tests {
         assert_eq!(bar.place(screen), place, "it is still there");
         let wide = picture.whole().right;
         let mut at = |x: i32, y: i32| <[u8; 4]>::try_from(&picture.pixels()[(((y - corner.y) * wide + x - corner.x) * 4) as usize..][..4]).unwrap();
-        let back = [BACK[2], BACK[1], BACK[0], 255];
+        let back = [color::popover().b(), color::popover().g(), color::popover().r(), 255];
         assert_eq!((at(place.left + 40, place.top + 3), at(menu.left + 40, menu.top + 3)), (back, back));
         assert_eq!(at(place.right - 5, place.bottom + 60), [0; 4], "the mouse goes through");
         assert!((1..200).contains(&at((place.left + place.right) / 2, place.bottom + 4)[3]), "its shadow");

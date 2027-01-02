@@ -4,7 +4,7 @@
 //! an original is deleted only when moving, after its copy is complete.
 
 use super::*;
-use crate::remuxer::mix_group_at;
+use crate::clip_file::{flush_file, mix_group_at};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::env;
@@ -19,27 +19,36 @@ const LOG: &str = "library";
 /// How much of a file is held in memory at a time when comparing.
 const PIECE: usize = 256 * 1024;
 
-/// One clip that could be imported.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ExternalClipPreview {
-    pub file_name: String,
-    pub target_game: String,
-    pub size_bytes: u64,
+/// A clip of another program.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoundClip {
+    /// The name of its file.
+    pub name: String,
+    /// What it seems to show.
+    pub game: String,
+    pub bytes: u64,
 }
 
-/// A folder of another recorder, with what is in it.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ExternalClipSource {
-    pub app_name: String,
-    pub folder: PathBuf,
-    pub clip_count: usize,
-    pub total_bytes: u64,
-    #[serde(default)]
-    pub clips: Vec<ExternalClipPreview>,
+/// A folder in which another program keeps its clips.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoundFolder {
+    /// The program, as the user knows it.
+    pub program: String,
+    pub path: PathBuf,
+    pub clips: Vec<FoundClip>,
+    /// How much room they take.
+    pub bytes: u64,
+}
+
+impl FoundFolder {
+    pub fn new(program: &str, path: &Path, clips: Vec<FoundClip>) -> Self {
+        let bytes = clips.iter().map(|clip| clip.bytes).sum();
+        Self { program: program.to_owned(), path: path.to_owned(), clips, bytes }
+    }
 }
 
 /// All videos in a folder and below that can be clips.
-pub(super) fn scan_media_files(root: &Path) -> Vec<PathBuf> {
+pub(super) fn videos_below(root: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     each_file(root, &mut |path, _| {
         if is_video(&path) {
@@ -78,7 +87,7 @@ fn guess_game(file: &Path, source: &Path) -> String {
     game_of_folders(file, source)
         .or_else(|| {
             let stem = file.file_stem()?.to_string_lossy();
-            crate::game_detector::known::by_file_name(&stem).map(str::to_string)
+            crate::game_finder::known::by_file_name(&stem).map(str::to_string)
         })
         .unwrap_or_else(|| "Imported".to_string())
 }
@@ -105,39 +114,25 @@ fn folder_as_game(folder: &OsStr) -> Option<String> {
 // ---- Finding sources -----------------------------------------------------
 
 /// What could be imported from a folder; `None` if there is nothing.
-pub fn inspect_clip_folder(app_name: &str, folder: &Path) -> Option<ExternalClipSource> {
-    let files = scan_media_files(folder);
-    let clips: Vec<ExternalClipPreview> = files.iter().map(|file| preview(file, folder)).collect();
-    if clips.is_empty() {
-        return None;
-    }
-    Some(ExternalClipSource {
-        app_name: app_name.to_string(),
-        folder: folder.to_path_buf(),
-        clip_count: clips.len(),
-        total_bytes: clips.iter().map(|clip| clip.size_bytes).sum(),
-        clips,
-    })
-}
-
-fn preview(file: &Path, source: &Path) -> ExternalClipPreview {
-    let name = file.file_name().unwrap_or_default();
-    ExternalClipPreview {
-        file_name: name.to_string_lossy().into_owned(),
-        target_game: guess_game(file, source),
-        size_bytes: fs::metadata(file).map_or(0, |meta| meta.len()),
-    }
+pub fn look_into_folder(program: &str, path: &Path) -> Option<FoundFolder> {
+    let clip = |file: PathBuf| FoundClip {
+        name: file.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        game: guess_game(&file, path),
+        bytes: fs::metadata(&file).map_or(0, |meta| meta.len()),
+    };
+    let clips: Vec<_> = videos_below(path).into_iter().map(clip).collect();
+    (!clips.is_empty()).then(|| FoundFolder::new(program, path, clips))
 }
 
 /// Looks for clips where the well-known recorders keep them. Slow: call it on
 /// a background thread.
-pub fn scan_external_clip_sources(rewarp_clips_root: &Path) -> Vec<ExternalClipSource> {
-    inspect_places(known_places(), rewarp_clips_root)
+pub fn find_clips_of_others(own: &Path) -> Vec<FoundFolder> {
+    inspect_places(known_places(), own)
 }
 
 /// Inspects each place once, even if several recorders share it, and leaves
 /// out our own clips.
-fn inspect_places(places: Vec<(&str, PathBuf)>, own: &Path) -> Vec<ExternalClipSource> {
+fn inspect_places(places: Vec<(&str, PathBuf)>, own: &Path) -> Vec<FoundFolder> {
     let own = real_path(own);
     let mut seen = HashSet::new();
     places
@@ -146,7 +141,7 @@ fn inspect_places(places: Vec<(&str, PathBuf)>, own: &Path) -> Vec<ExternalClipS
             let real = real_path(folder);
             !is_inside(&own, &real) && seen.insert(real)
         })
-        .filter_map(|(app, folder)| inspect_clip_folder(app, &folder))
+        .filter_map(|(program, folder)| look_into_folder(program, &folder))
         .collect()
 }
 
@@ -185,7 +180,7 @@ fn known_places() -> Vec<(&'static str, PathBuf)> {
 
 /// The folder the user chose in the NVIDIA overlay.
 fn shadowplay_folder() -> Option<PathBuf> {
-    let folder = crate::win_ffi::reg_string(
+    let folder = crate::win32::reg_string(
         HKEY_CURRENT_USER,
         r"Software\NVIDIA Corporation\Global\ShadowPlay\NVSPCAPS",
         "DefaultPathW",
@@ -234,33 +229,24 @@ pub struct Import {
 impl Import {
     /// What the user is told.
     pub fn message(&self) -> String {
-        let done = format!("Imported {} clip(s)", self.imported);
-        match (self.known, self.failed) {
-            (0, 0) => format!("{done} into Rewarp"),
-            (known, 0) => format!("{done} ({known} already present)"),
-            (0, failed) => format!("{done}, {failed} failed"),
-            (known, failed) => format!("{done} ({known} already present), {failed} failed"),
-        }
+        let others = [(self.known, "already here"), (self.failed, "failed")];
+        let others = others.iter().filter(|(number, _)| *number > 0).map(|(number, what)| format!(", {number} {what}"));
+        format!("Imported {}{}", clips_in_words(self.imported), others.collect::<String>())
     }
 }
 
-/// Copies or moves all clips of the source folders into the clips folder.
-///
-/// The list of clips is not touched; `sync_folder` finds the new files.
-pub fn import_external_clips(
-    sources: &[PathBuf],
-    clips_root: &Path,
-    move_files: bool,
-) -> Result<Import, String> {
-    fs::create_dir_all(clips_root).map_err(|e| format!("Failed to create clips folder: {e}"))?;
-    let files = files_to_import(sources, clips_root);
+/// Copies all clips of these folders into ours, or moves them there. The list of
+/// clips is not touched; `sync_folder` finds the new files.
+pub fn bring_in_clips(from: &[PathBuf], ours: &Path, move_them: bool) -> Result<Import, String> {
+    fs::create_dir_all(ours).map_err(|e| format!("The clips folder could not be made: {e}"))?;
     let mut all = Import::default();
+    let files = files_to_import(from, ours);
     if files.is_empty() {
         return Ok(all); // spares measuring every clip we have
     }
-    let mut here = KnownClips::in_folder(clips_root);
+    let mut here = KnownClips::in_folder(ours);
     for (file, source) in files {
-        match import_file(&file, source, clips_root, move_files, &mut here) {
+        match import_file(&file, source, ours, move_them, &mut here) {
             Ok(Outcome::Imported) => all.imported += 1,
             Ok(Outcome::AlreadyHere) => all.known += 1,
             Err(why) => {
@@ -283,7 +269,7 @@ fn files_to_import<'a>(sources: &'a [PathBuf], clips_root: &Path) -> Vec<(PathBu
     let mut files = Vec::new();
     for source in sources {
         if !is_inside(&own, &real_path(source)) {
-            let found = scan_media_files(source);
+            let found = videos_below(source);
             files.extend(found.into_iter().map(|file| (file, source.as_path())));
         }
     }
@@ -304,6 +290,8 @@ fn import_file(
     if here.has(file, len) {
         return Ok(Outcome::AlreadyHere);
     }
+    // It would not be shown here. Maybe another program is still recording it.
+    read_video_facts(file)?;
     let dir = clips_root.join(sanitize_filename(&guess_game(file, source)));
     let target = bring(file, &dir, move_files).map_err(|e| e.to_string())?;
     here.add(target, len);
@@ -317,7 +305,7 @@ struct KnownClips(HashMap<u64, Vec<PathBuf>>);
 impl KnownClips {
     fn in_folder(clips_root: &Path) -> Self {
         let mut known = Self(HashMap::new());
-        for file in scan_media_files(clips_root) {
+        for file in videos_below(clips_root) {
             let len = crate::clip_tag::content_len(&file);
             known.add(file, len);
         }
@@ -384,7 +372,7 @@ fn bring(file: &Path, dir: &Path, move_file: bool) -> io::Result<PathBuf> {
     // Under the name of an unfinished file until all of it is there: half a
     // clip must not get into the library, nor stay if Rewarp ends meanwhile.
     let (stem, ext) = name_and_ending(file);
-    let copy = unique_path(dir, &stem, &format!("{ext}.tmp"), Path::new(""));
+    let copy = unique_path(dir, &stem, &format!("{ext}.{UNFINISHED}"), Path::new(""));
     let placed = copy_whole(file, &copy).and_then(|()| {
         let target = reserve_name(file, dir)?;
         let renamed = rights::when_free(|| fs::rename(&copy, &target));
@@ -427,7 +415,7 @@ fn copy_whole(file: &Path, target: &Path) -> io::Result<()> {
         // Its recorder is probably still writing it.
         return Err(io::Error::other("the file changed while it was copied"));
     }
-    Ok(())
+    flush_file(target)
 }
 
 /// Second half of a move between drives. The original goes only once its copy
@@ -446,6 +434,7 @@ fn delete_original(file: &Path, copy: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clip_file::test_files::in_parts;
     use crate::test_dir::TestDir;
 
     fn put(path: &Path, bytes: &[u8]) {
@@ -453,17 +442,23 @@ mod tests {
         fs::write(path, bytes).unwrap();
     }
 
+    /// A video that differs from others in these bytes at its end.
+    fn video(end: &[u8]) -> Vec<u8> {
+        let size = (end.len() as u32 + 8).to_be_bytes();
+        [&in_parts(&[(0, &[100, 20])])[..], &size, b"free", end].concat()
+    }
+
     fn brought(imported: usize, known: usize, failed: usize) -> Result<Import, String> {
         Ok(Import { imported, known, failed })
     }
 
     #[test]
-    fn what_failed_is_not_called_present() {
+    fn what_failed_is_not_called_here_already() {
         for (all, says) in [
-            (brought(3, 0, 0), "Imported 3 clip(s) into Rewarp"),
-            (brought(3, 2, 0), "Imported 3 clip(s) (2 already present)"),
-            (brought(3, 0, 1), "Imported 3 clip(s), 1 failed"),
-            (brought(0, 2, 1), "Imported 0 clip(s) (2 already present), 1 failed"),
+            (brought(1, 0, 0), "Imported 1 clip"),
+            (brought(3, 2, 0), "Imported 3 clips, 2 already here"),
+            (brought(3, 0, 1), "Imported 3 clips, 1 failed"),
+            (brought(0, 2, 1), "Imported 0 clips, 2 already here, 1 failed"),
         ] {
             assert_eq!(all.unwrap().message(), says);
         }
@@ -496,14 +491,13 @@ mod tests {
     fn inspects_folders() {
         let dir = TestDir::new("import-inspect");
         let (hades, own) = (dir.join("Hades"), dir.join("own"));
-        assert_eq!(inspect_clip_folder("App", &hades), None);
+        assert_eq!(look_into_folder("App", &hades), None);
         put(&hades.join("a.MP4"), b"1234");
         put(&hades.join("notes.txt"), b"1234");
         put(&own.join("b.mp4"), b"1");
-        let found = inspect_clip_folder("App", &hades).unwrap();
-        assert_eq!((found.clip_count, found.total_bytes), (1, 4));
-        assert_eq!(found.clips[0].file_name, "a.MP4");
-        assert_eq!(found.clips[0].target_game, "Hades");
+        let found = look_into_folder("App", &hades).unwrap();
+        assert_eq!(found.bytes, 4);
+        assert_eq!(found.clips, [FoundClip { name: "a.MP4".into(), game: "Hades".into(), bytes: 4 }]);
 
         let again = hades.join("..").join("Hades");
         let places = vec![
@@ -513,13 +507,7 @@ mod tests {
             ("Missing", dir.join("missing")),
         ];
         let sources = inspect_places(places, &own);
-        assert_eq!(
-            sources,
-            [ExternalClipSource {
-                app_name: "First".into(),
-                ..found
-            }]
-        );
+        assert_eq!(sources, [FoundFolder { program: "First".into(), ..found }]);
     }
 
     #[test]
@@ -538,14 +526,14 @@ mod tests {
     fn contents_decide_what_is_new() {
         let dir = TestDir::new("import-copy");
         let clips = dir.join("clips");
-        let mut bytes = vec![7u8; PIECE + 100];
+        let mut bytes = video(&vec![7; PIECE + 100]);
         let sources = [dir.join("one"), dir.join("two")];
         put(&sources[0].join("Hades").join("x.mkv"), &bytes);
-        bytes[PIECE + 90] = 8;
+        *bytes.last_mut().unwrap() = 8;
         put(&sources[1].join("Hades").join("x.mkv"), &bytes);
 
-        assert_eq!(import_external_clips(&sources, &clips, false), brought(2, 0, 0));
-        assert_eq!(import_external_clips(&sources, &clips, false), brought(0, 2, 0));
+        assert_eq!(bring_in_clips(&sources, &clips, false), brought(2, 0, 0));
+        assert_eq!(bring_in_clips(&sources, &clips, false), brought(0, 2, 0));
         let copy = clips.join("Hades").join("x.mkv");
         let original = sources[0].join("Hades").join("x.mkv");
         let changed = |file: &Path| fs::metadata(file).unwrap().modified().unwrap();
@@ -557,24 +545,22 @@ mod tests {
     }
 
     #[test]
-    fn moving_leaves_duplicates_and_empty_files() {
+    fn moving_leaves_duplicates_and_broken_files() {
         let dir = TestDir::new("import-move");
         let (source, clips) = (dir.join("Hades"), dir.join("clips"));
-        put(&source.join("a.mp4"), b"same");
+        put(&source.join("a.mp4"), &video(b"same"));
         put(&source.join("empty.mp4"), b"");
-        put(&source.join("new.mp4"), b"new clip");
-        put(&clips.join("renamed.mp4"), b"same");
+        put(&source.join("half.mp4"), &video(b"half")[..60]);
+        put(&source.join("new.mp4"), &video(b"new"));
+        put(&clips.join("renamed.mp4"), &video(b"same"));
         assert_eq!(
-            import_external_clips(std::slice::from_ref(&source), &clips, true),
-            brought(1, 1, 1)
+            bring_in_clips(std::slice::from_ref(&source), &clips, true),
+            brought(1, 1, 2)
         );
-        assert!(source.join("a.mp4").exists());
-        assert!(source.join("empty.mp4").exists());
-        assert!(!source.join("new.mp4").exists());
-        assert_eq!(
-            fs::read(clips.join("Hades").join("new.mp4")).unwrap(),
-            b"new clip"
-        );
+        let left = ["a.mp4", "empty.mp4", "half.mp4", "new.mp4"].map(|name| source.join(name).exists());
+        assert_eq!(left, [true, true, true, false]);
+        assert_eq!(fs::read(clips.join("Hades").join("new.mp4")).unwrap(), video(b"new"));
+        assert!(!clips.join("Hades").join("half.mp4").exists());
     }
 
     #[test]
@@ -583,10 +569,10 @@ mod tests {
         let clips = dir.join("clips");
         put(&clips.join("Hades").join("a.mp4"), b"clip");
         let own = [clips.clone(), clips.join("Hades"), dir.join("missing")];
-        assert_eq!(import_external_clips(&own, &clips, true), brought(0, 0, 0));
+        assert_eq!(bring_in_clips(&own, &clips, true), brought(0, 0, 0));
         // A source around it finds our clips and knows them.
         assert_eq!(
-            import_external_clips(&[dir.to_path_buf()], &clips, true),
+            bring_in_clips(&[dir.to_path_buf()], &clips, true),
             brought(0, 1, 0)
         );
         assert!(clips.join("Hades").join("a.mp4").exists());
@@ -605,13 +591,13 @@ mod tests {
     fn half_a_copy_is_no_clip() {
         let dir = TestDir::new("import-half");
         // Left behind when Rewarp ended in the middle of a copy.
-        put(&dir.join("to").join("x.mp4.tmp"), b"ha");
-        assert!(scan_media_files(&dir.join("to")).is_empty());
+        put(&dir.join("to").join("x.mp4.rewarptmp"), b"ha");
+        assert!(videos_below(&dir.join("to")).is_empty());
         put(&dir.join("x.mp4"), b"half");
         let whole = bring(&dir.join("x.mp4"), &dir.join("to"), false).unwrap();
         assert_eq!(whole, dir.join("to").join("x.mp4"));
         assert_eq!(fs::read(whole).unwrap(), b"half");
-        assert_eq!(scan_media_files(&dir.join("to")).len(), 1);
+        assert_eq!(videos_below(&dir.join("to")).len(), 1);
     }
 
     #[test]

@@ -6,7 +6,7 @@ use std::path::Path;
 use windows::Win32::Media::MediaFoundation::*;
 
 use super::model::Media;
-use crate::transcoder::{sound::Sound, source};
+use crate::recode::{sound::Sound, source};
 use crate::video_out::MediaFoundation;
 
 /// Loudness values per second in [`loudness`].
@@ -14,7 +14,7 @@ pub const PEAKS_PER_SEC: usize = 50;
 
 /// A picture file as something to show.
 pub fn picture(path: &Path, name: &str) -> Result<Media, String> {
-    let (w, h) = image::image_dimensions(path).map_err(|_| "This picture cannot be read".to_owned())?;
+    let (w, h) = crate::picture_file::size(path).map_err(|_| "This picture cannot be read".to_owned())?;
     Ok(Media::picture(path.to_string_lossy().into_owned(), name.to_owned(), w, h))
 }
 
@@ -34,7 +34,9 @@ pub fn video(path: &Path, name: &str) -> Result<Media, String> {
         height: i.height,
         fps: i.fps,
         still: false,
+        upright: false,
         clip: None,
+        blur: 0.0,
     })
 }
 

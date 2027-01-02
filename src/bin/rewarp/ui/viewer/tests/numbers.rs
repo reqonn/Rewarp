@@ -4,13 +4,14 @@ use super::*;
 use crate::ui::viewer::action_row::{Step, Widths};
 use crate::ui::viewer::controls::BarPlan;
 use crate::ui::viewer::layout::Places;
+use rewarp::library::MarkKind;
 
 fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Rect {
     Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1))
 }
 
 fn places(w: f32, h: f32, clip: (f32, f32), trashed: bool) -> Places {
-    Places::new(rect(0.0, 60.0, w, h), Vec2::new(clip.0, clip.1), 1.0, trashed, 1.6)
+    Places::new(rect(0.0, 60.0, w, h), Vec2::new(clip.0, clip.1), 1.0, !trashed, 1.6)
 }
 
 #[test]
@@ -73,16 +74,23 @@ fn a_matching_picture_is_not_scaled_at_any_display_scale() {
 }
 
 #[test]
-fn times_snap_to_the_playhead_within_seven_pixels() {
-    assert_eq!(snap_secs_to_playhead(5.0, 5.05, 100.0), 5.05);
-    assert_eq!(snap_secs_to_playhead(5.0, 5.1, 100.0), 5.0);
-    assert_eq!(snap_secs_to_playhead(5.0, 5.05, 0.0), 5.0);
+fn times_snap_to_what_is_within_seven_pixels() {
+    assert_eq!(snap(5.0, [5.05], 100.0), 5.05);
+    assert_eq!(snap(5.0, [5.1], 100.0), 5.0);
+    assert_eq!(snap(5.0, [5.05], 0.0), 5.0);
+    assert_eq!(snap(5.0, [4.94, 5.02, 5.06], 100.0), 5.02, "the nearest one");
+    assert_eq!(snap(5.0, [], 100.0), 5.0);
 }
 
 #[test]
 fn a_click_near_a_bookmark_lands_on_it() {
     let line = rect(0.0, 10.0, 100.0, 10.0);
-    let target = |x, marks: &[f32]| progress::seek_target(x, line, 2.0, 10.0, marks);
+    let target = |x, marks: &[f32]| {
+        let marks: Vec<progress::Place> = marks.iter().map(|t| (*t, MarkKind::ClipSaved)).collect();
+        let (t, what) = progress::seek_target(x, line, 2.0, 10.0, &marks);
+        assert_eq!(what == MarkKind::ClipSaved, marks.iter().any(|mark| mark.0 == t), "it says what is there");
+        t
+    };
     assert_eq!(target(50.0, &[]), 7.0);
     assert_eq!(target(50.0, &[7.5, 6.8]), 6.8);
     assert_eq!(target(50.0, &[8.0]), 7.0);
@@ -91,9 +99,9 @@ fn a_click_near_a_bookmark_lands_on_it() {
 
 #[test]
 fn sizes_and_speeds_read_well() {
-    assert_eq!(format_file_size(43_725_619), "41.7 MB");
-    assert_eq!(format_file_size(0), "0.0 MB");
-    assert_eq!(format_file_size(1536 * 1_048_576), "1.5 GB");
+    assert_eq!(file_size_text(43_725_619), "41.7 MB");
+    assert_eq!(file_size_text(0), "0.0 MB");
+    assert_eq!(file_size_text(1536 * 1_048_576), "1.5 GB");
     let rates = [16_000, 150_000, 5_000, 16_250, 1_005, 900].map(format_kbps);
     assert_eq!(rates, ["16,000 kbps", "150,000 kbps", "5,000 kbps", "16,250 kbps", "1,005 kbps", "900 kbps"]);
     let labels = [0.5, 0.25, 2.0, 1.0, 1.25].map(speed::speed_label);
@@ -139,9 +147,9 @@ fn buttons_lose_their_words_in_two_steps() {
 #[test]
 fn the_bar_beside_upright_clips_keeps_what_matters() {
     let all = BarPlan::new(600.0, 70.0, 36.0);
-    assert!(all.fullscreen && all.sound && all.speed && all.time && all.slider);
+    assert!(all.fullscreen && all.sound && all.speed && all.motion_blur && all.time && all.slider);
     let narrow = BarPlan::new(168.0, 70.0, 36.0);
-    assert!(narrow.fullscreen && narrow.sound && narrow.speed && !narrow.time && !narrow.slider);
+    assert!(narrow.fullscreen && narrow.sound && narrow.speed && !narrow.motion_blur && !narrow.time && !narrow.slider);
     let tiny = BarPlan::new(60.0, 70.0, 36.0);
     assert!(!tiny.fullscreen && !tiny.sound);
 }

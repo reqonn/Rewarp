@@ -4,7 +4,7 @@
 2. Write `RELEASE_NOTES.md` as described below, and what people will notice in
    `NEWS` in `src/bin/rewarp/ui/pages/whats_new.rs` (shown once after the update).
 3. Run `tools/check.ps1`.
-4. Run the workflow "Build & Publish Release" on the branch, with a tag such as
+4. Run the workflow "Make a release draft" on the branch, with a tag such as
    `v2.1.0`. It makes Setup, puts it into a draft release with its checksums,
    and has VirusTotal scan it and the programs it installs. Do not push the tag
    yourself: publishing the draft makes it.
@@ -33,6 +33,7 @@ If something is wrong, that workflow publishes nothing and puts "stopped" into
 the title of the draft. Look at its run, then start it by hand with the tag. To
 publish without waiting for the Store, publish the draft by hand, and start the
 workflow with the tag once the Store has the version: it adds the signed file.
+Until then the README links to the signed file of the version before.
 
 ## False positives
 

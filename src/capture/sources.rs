@@ -2,16 +2,21 @@
 //!
 //! A game is recorded through its own window, so nothing in front of it is
 //! seen. Exclusive full screen bypasses Windows' window pictures: then they
-//! are black or stop, and the screen is copied until the game leaves that mode.
+//! are black, stop or show the same again and again, and the screen is copied
+//! until the game leaves that mode.
 
 use super::asked::Asked;
+use super::glance::Glance;
 use super::hardware::other_card_showing;
-use super::surface::{is_hdr_by, BlackCheck, TURNED};
+use super::inside::Part;
+use super::light::Light;
+use super::old_pictures::{Mark, Marker, Sorter};
+use super::screen_copy::ScreenCopy;
+use super::surface::TURNED;
 use super::*;
-use crate::game_detector::monitor_for_hwnd;
-use std::time::Duration;
-use windows::core::{Error, Result};
-use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+use crate::game_finder::screen_of_window;
+use windows::core::{Result, HRESULT};
+use windows::Win32::Graphics::Dxgi::DXGI_ERROR_NOT_FOUND;
 use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
@@ -19,20 +24,33 @@ const MS: i64 = 10_000;
 const FULL_SCREEN_CHECK_EVERY: i64 = 100 * MS;
 /// Each look costs the graphics card a little, while a game needs all of it.
 const BLACK_CHECK_EVERY: i64 = 100 * MS;
+/// The same for what is brighter than white, on an HDR screen.
+const HIGHLIGHT_CHECK_EVERY: i64 = 500 * MS;
+/// So long after the last highlight the next one still finds its room.
+const HIGHLIGHTS_STAY: i64 = 300 * SECOND;
 /// Windows' answer flickers; this many "no" in a row are not believed yet.
 const IGNORED_NOS: u32 = 3;
 /// In full screen, this long without a good picture means the window has none.
 const BAD_WINDOW_AFTER: i64 = 400 * MS;
+/// How long a copy of the screen is watched to find out whether a picture that
+/// stands still is stuck. Nothing ends the copy so often then but a game that
+/// has the screen to itself.
+const PROBE_TIME: i64 = 300 * MS;
+const PROBE_ENDS: u32 = 3;
+/// Pause until the next time, while the picture still stands still. It doubles.
+const PROBE_EVERY: i64 = 3_000 * MS;
 /// A window that never gave any picture is given up after this.
 const DEAD_WINDOW_AFTER: i64 = 1000 * MS;
 /// The same for one that goes in and out of full screen all the time.
 const DEAD_ANYWAY_AFTER: i64 = 3000 * MS;
 /// After a copy failed, leave it alone for this long.
 const COPY_BAN: i64 = 10_000 * MS;
+/// The same for the first times: while a game changes the mode of the screen,
+/// Windows refuses every copy, and that is soon over.
+const COPY_SOON: i64 = 500 * MS;
+const REFUSED_SOON: u32 = 10;
 /// Pause between tries to capture a window again.
 const RETURN_EVERY: i64 = 500 * MS;
-/// Time one call may spend on getting a lost copy back.
-const REOPEN_BUDGET: i64 = 12 * MS;
 const FIRST_PICTURE_WAIT_MS: u32 = 25;
 
 pub(super) struct Sources {
@@ -41,16 +59,23 @@ pub(super) struct Sources {
     window: Option<isize>,
     monitor: Option<HMONITOR>,
     cursor: bool,
-    hdr: bool,
+    light: Light,
+    /// Until then something brighter than white can be expected.
+    highlights_until: i64,
+    /// Pictures a second that are wanted.
+    fps: u32,
     full_screen: FullScreen,
-    asked: Asked,
+    asked: Asked<(), bool>,
     health: Health,
     /// The window, or the screen if none is recorded, gave a picture before: if
     /// none comes now, nothing moves in it.
     window_works: bool,
-    black: BlackCheck,
-    next_black_check: i64,
+    glance: Glance,
+    marker: Marker,
+    probe: Probe,
     no_copy_before: i64,
+    /// How often in a row the screen could not be copied.
+    refused: u32,
     no_return_before: i64,
     /// The screen has to be copied, which only this other card can do.
     other_card: Option<String>,
@@ -59,7 +84,7 @@ pub(super) struct Sources {
 enum Active {
     /// `whole_screen`: it shows everything on the screen, not one window.
     Window {
-        capture: WgcCapture,
+        capture: WindowCapture,
         whole_screen: bool,
     },
     Copy {
@@ -85,14 +110,13 @@ enum Way {
 }
 
 /// What to try, in order.
-fn opening_order(has_window: bool, cursor: bool, hdr: bool) -> &'static [Way] {
+fn opening_order(has_window: bool, cursor: bool) -> &'static [Way] {
     if has_window {
         &[Way::Window, Way::Copy, Way::Screen]
-    } else if cursor && !hdr {
+    } else if cursor {
         // Only window capture shows the pointer.
         &[Way::Screen, Way::Copy, Way::Screen]
     } else {
-        // Only the copy gives HDR pictures.
         &[Way::Copy, Way::Screen]
     }
 }
@@ -106,38 +130,41 @@ impl Sources {
         window: Option<isize>,
         monitor: Option<HMONITOR>,
         cursor: bool,
-        hdr: bool,
+        fps: u32,
     ) -> Self {
-        let now = qpc_now_100ns();
-        let active = opening_order(window.is_some(), cursor, hdr)
+        let now = now_100ns();
+        let light = Light::of(monitor);
+        let hdr = light.white.is_some();
+        let active = opening_order(window.is_some(), cursor)
             .iter()
             .find_map(|way| match way {
-                Way::Window => WgcCapture::of_window(device, window?, cursor)
+                Way::Window => WindowCapture::of_window(device, window?, cursor, fps, hdr)
                     .map(|capture| Active::Window { capture, whole_screen: false }),
-                Way::Screen => WgcCapture::of_monitor(device, monitor, cursor)
+                Way::Screen => WindowCapture::of_monitor(device, monitor, cursor, fps, hdr)
                     .map(|capture| Active::Window { capture, whole_screen: true }),
-                Way::Copy => ScreenCopy::open(device, monitor, hdr)
+                Way::Copy => ScreenCopy::open(device, monitor)
                     .ok()
                     .map(|copy| Active::Copy { copy, why: Why::OnlyWay }),
             })
-            .unwrap_or_else(|| Active::Copy {
-                copy: ScreenCopy::closed(device, monitor, hdr),
-                why: Why::OnlyWay,
-            });
+            .unwrap_or_else(|| Active::Copy { copy: ScreenCopy::closed(device, monitor), why: Why::OnlyWay });
         Self {
             active,
             device: device.clone(),
             window,
             monitor,
             cursor,
-            hdr,
+            light,
+            highlights_until: now,
+            fps,
             full_screen: FullScreen::default(),
-            asked: Asked::new(d3d_full_screen),
+            asked: Asked::new(|()| d3d_full_screen()),
             health: Health::new(now),
             window_works: false,
-            black: BlackCheck::default(),
-            next_black_check: now,
+            glance: Glance::default(),
+            marker: Marker::default(),
+            probe: Probe::default(),
             no_copy_before: now,
+            refused: 0,
             no_return_before: now,
             other_card: None,
         }
@@ -163,50 +190,71 @@ impl Sources {
         }
     }
 
-    /// Only a copy can give HDR pictures.
-    pub(super) fn copies_screen(&self) -> bool {
-        matches!(self.active, Active::Copy { .. })
+    /// How bright ordinary white is on the screen, if that shows HDR.
+    pub(super) fn white(&self) -> Option<f32> {
+        self.light.white
     }
 
-    /// Hands the newest picture to `use_it`; `None` if there is nothing new.
-    /// `use_it` returns `None` for a picture it cannot use; it may then be
-    /// called again with a better one. `seen_any`: there was a picture before.
+    /// Whether there is anything brighter than white in what is recorded.
+    pub(super) fn has_highlights(&self) -> bool {
+        now_100ns() < self.highlights_until
+    }
+
+    /// Hands the next picture to `use_it`; `None` if there is nothing new. To be
+    /// called once for each picture that is wanted. `use_it` also gets the part to
+    /// record if that is not all. It returns `None` for a picture it cannot use;
+    /// it may then be called again with a better one. `seen_any`: there was a
+    /// picture before.
     ///
     /// Safety: the device must still be the one given to `open`.
-    pub(super) unsafe fn latest<T>(
+    pub(super) unsafe fn next<T>(
         &mut self,
         seen_any: bool,
-        mut use_it: impl FnMut(&ID3D11Texture2D) -> Option<T>,
+        mut use_it: impl FnMut(&ID3D11Texture2D, Option<Part>) -> Option<T>,
     ) -> Option<T> {
-        let now = qpc_now_100ns();
+        let now = now_100ns();
         let in_front = is_in_front(self.window, GetForegroundWindow().0 as isize);
         let full = self.full_screen.check(in_front, self.asked.answer());
         if in_front && self.full_screen.ask_now(now) {
-            self.asked.ask();
+            self.asked.ask(());
         }
         lap("the window in front");
+        self.light.look(self.screen(), now);
+        let hdr = self.light.white.is_some();
+        if let Some(seen) = self.glance.result() {
+            self.health.black = full && seen.black;
+            if self.light.white.is_some_and(|white| is_highlight(seen.brightest, white)) {
+                self.highlights_until = now + HIGHLIGHTS_STAY;
+            }
+        }
+        if let Some(mark) = self.marker.result() {
+            self.health.marked(now, mark);
+        }
         self.switch_if_needed(now, in_front, full);
         lap("changing the source");
 
         // Another program in front must never end up in a game's clip, not even
         // as the first picture: a game that closes leaves the desktop.
         let hidden = !in_front;
+        let every = if full { BLACK_CHECK_EVERY } else { HIGHLIGHT_CHECK_EVERY };
+        let mut glance_at = |tex: &ID3D11Texture2D| {
+            if full || hdr {
+                self.glance.start_after(every, &self.device, tex);
+            }
+        };
         match &mut self.active {
             Active::Window { capture, whole_screen } => {
                 if hidden && *whole_screen {
-                    // Taken and dropped, so it does not show up later.
-                    capture.latest(|_| ());
+                    // So nothing of it shows up later.
+                    capture.skip();
                     return None;
                 }
-                let look = full && now >= self.next_black_check;
-                let (black, device) = (&mut self.black, &self.device);
-                let next_look = &mut self.next_black_check;
-                let frame = capture.latest(|tex| {
-                    if look {
-                        *next_look = now + BLACK_CHECK_EVERY;
-                        black.start(device, tex);
+                let frame = capture.next(hdr, |tex, part| {
+                    glance_at(tex);
+                    if full {
+                        self.marker.start_after(BLACK_CHECK_EVERY, &self.device, tex);
                     }
-                    use_it(tex)
+                    use_it(tex, part)
                 });
                 if frame.is_some() {
                     self.health.picture(now);
@@ -215,26 +263,51 @@ impl Sources {
                 }
                 frame.flatten()
             }
-            Active::Copy { .. } if hidden => None,
+            Active::Copy { copy, .. } if hidden => {
+                copy.sorter.forget();
+                None
+            }
             Active::Copy { copy, .. } => {
                 let wait = if seen_any { 0 } else { FIRST_PICTURE_WAIT_MS };
-                copy.latest(wait, use_it)
+                // The game can be on another screen than the recorded one. If
+                // nothing moves there, its first picture is the only one.
+                let full = full && (seen_any || self.window.is_some());
+                copy.latest(wait, full, |tex| {
+                    glance_at(tex);
+                    use_it(tex, None)
+                })
             }
         }
     }
 
-    /// Safety: as for `latest`.
+    /// Uses the time until the next round to get its picture, where that takes
+    /// long.
+    ///
+    /// Safety: as for `next`.
+    pub(super) unsafe fn look_ahead(&mut self, until: i64) {
+        let window = self.window;
+        if let Active::Copy { copy, .. } = &mut self.active {
+            copy.look_ahead(until, || is_in_front(window, GetForegroundWindow().0 as isize));
+        }
+    }
+
+    /// Where the recorded window is now. A game can move to another screen.
+    fn screen(&self) -> Option<HMONITOR> {
+        self.window.and_then(screen_of_window).or(self.monitor)
+    }
+
+    /// Safety: as for `next`.
     unsafe fn switch_if_needed(&mut self, now: i64, in_front: bool, full: bool) {
         match &self.active {
             Active::Window { .. } => {
-                if let Some(black) = self.black.result() {
-                    self.health.black = black;
-                }
                 self.health.tick(now, full);
                 self.health.wait_for_window(now, in_front);
-                if now >= self.no_copy_before {
-                    if let Some(why) = self.health.needs_copy(now, self.window_works) {
-                        self.go_to_copy(now, why);
+                if self.is_stuck(now) {
+                    self.go_to_copy(now, Why::FullScreen);
+                } else if now >= self.no_copy_before {
+                    match self.health.needs_copy(now, self.window_works) {
+                        Some(why) => self.go_to_copy(now, why),
+                        None => self.refused = 0,
                     }
                 }
             }
@@ -259,16 +332,41 @@ impl Sources {
         }
     }
 
-    /// Safety: as for `latest`.
+    /// Whether the window gives the same picture again and again although the
+    /// game goes on. OpenGL games on NVIDIA cards do that. A menu also stands
+    /// still, so a copy of the screen is opened beside it: if the game has the
+    /// screen to itself, Windows ends that at once, each time.
+    ///
+    /// Safety: as for `next`.
+    unsafe fn is_stuck(&mut self, now: i64) -> bool {
+        if !self.health.stands_still(now) {
+            self.probe = Probe::default();
+            return false;
+        }
+        if self.probe.copy.is_none() && now >= self.probe.next {
+            self.probe.start(now, ScreenCopy::open(&self.device, self.screen()));
+        }
+        let ended = self.probe.copy.as_mut().is_some_and(|copy| copy.was_ended());
+        let stuck = self.probe.tell(now, ended);
+        if stuck {
+            self.probe = Probe::default();
+        }
+        stuck
+    }
+
+    /// Safety: as for `next`.
     unsafe fn go_to_copy(&mut self, now: i64, why: Why) {
-        // The game may have moved to another screen since the start.
-        let monitor = self.window.and_then(monitor_for_hwnd).or(self.monitor);
-        let copy = match ScreenCopy::open(&self.device, monitor, self.hdr) {
-            Ok(copy) => copy,
+        let monitor = self.screen();
+        let copy = match ScreenCopy::open(&self.device, monitor) {
+            Ok(mut copy) => {
+                copy.sorter = Sorter::knowing(self.health.mark);
+                copy
+            }
             Err(e) => {
                 // For example a laptop whose screen is on the other card.
                 crate::log::warn_once("capture", &format!("the screen cannot be copied instead of the window: {e}"));
-                self.no_copy_before = now + COPY_BAN;
+                self.refused += 1;
+                self.no_copy_before = now + pause_after_refusal(e.code(), self.refused);
                 if why == Why::FullScreen {
                     self.other_card = monitor.and_then(|m| other_card_showing(&self.device, m));
                 }
@@ -284,16 +382,18 @@ impl Sources {
             }
         }
         self.active = Active::Copy { copy, why };
-        self.black = BlackCheck::default();
+        self.refused = 0;
+        self.glance = Glance::default();
     }
 
     fn go_back(&mut self, now: i64, end: CopyEnd) {
         if now < self.no_return_before {
             return;
         }
+        let (device, hdr) = (&self.device, self.light.white.is_some());
         let capture = match self.window {
-            Some(hwnd) => WgcCapture::of_window(&self.device, hwnd, self.cursor),
-            None => WgcCapture::of_monitor(&self.device, self.monitor, self.cursor),
+            Some(hwnd) => WindowCapture::of_window(device, hwnd, self.cursor, self.fps, hdr),
+            None => WindowCapture::of_monitor(device, self.monitor, self.cursor, self.fps, hdr),
         };
         let Some(capture) = capture else {
             // Most likely the game is closing.
@@ -310,6 +410,7 @@ impl Sources {
         crate::log::info("capture", reason);
         self.active = Active::Window { capture, whole_screen: self.window.is_none() };
         self.health = Health::new(now);
+        self.glance = Glance::default();
     }
 }
 
@@ -319,6 +420,12 @@ fn d3d_full_screen() -> bool {
 }
 
 // ---- Decisions, without Windows ----
+
+/// Whether light is more than the white of ordinary windows. That itself can be
+/// a little off.
+fn is_highlight(light: f32, white: f32) -> bool {
+    light > 1.05 * white
+}
 
 /// Whether `front` is the recorded window. A screen always counts as in front.
 fn is_in_front(window: Option<isize>, front: isize) -> bool {
@@ -337,6 +444,14 @@ fn copy_ends(still_full: bool, gave_up: bool) -> Option<CopyEnd> {
     } else {
         gave_up.then_some(CopyEnd::GaveUp)
     }
+}
+
+/// How long not to ask for a copy of the screen after Windows said no for the
+/// `times`th time.
+fn pause_after_refusal(why: HRESULT, times: u32) -> i64 {
+    // The screen is on another card, or turned. That will not change soon.
+    let for_good = [DXGI_ERROR_NOT_FOUND, TURNED].contains(&why);
+    if for_good || times > REFUSED_SOON { COPY_BAN } else { COPY_SOON }
 }
 
 /// Whether the game has the screen to itself.
@@ -378,6 +493,36 @@ impl FullScreen {
     }
 }
 
+/// A copy of the screen that is only opened to see whether it lasts.
+#[derive(Default)]
+struct Probe {
+    copy: Option<ScreenCopy>,
+    since: i64,
+    /// How often Windows ended it.
+    ends: u32,
+    /// How often it was tried since the picture stands still.
+    times: u32,
+    next: i64,
+}
+
+impl Probe {
+    fn start(&mut self, now: i64, copy: Result<ScreenCopy>) {
+        (self.copy, self.since, self.ends) = (copy.ok(), now, 0);
+        self.next = now + (PROBE_EVERY << self.times.min(3));
+        self.times += 1;
+    }
+
+    /// Whether the game has the screen to itself. `ended`: the copy was, since
+    /// the last call.
+    fn tell(&mut self, now: i64, ended: bool) -> bool {
+        self.ends += u32::from(ended);
+        if now - self.since >= PROBE_TIME {
+            self.copy = None;
+        }
+        self.ends >= PROBE_ENDS
+    }
+}
+
 /// How well window capture works.
 struct Health {
     /// When it was first asked for a picture. The start of the encoder comes
@@ -388,11 +533,25 @@ struct Health {
     full: bool,
     /// The last checked picture was black.
     black: bool,
+    /// The mark of its last picture, and since when it is the same.
+    mark: Option<Mark>,
+    same_since: i64,
 }
 
 impl Health {
     fn new(now: i64) -> Self {
-        Self { asked: None, last_good: now, any_picture: false, full: false, black: false }
+        Self { asked: None, last_good: now, any_picture: false, full: false, black: false, mark: None, same_since: now }
+    }
+
+    fn marked(&mut self, now: i64, mark: Mark) {
+        if self.mark.replace(mark) != Some(mark) {
+            self.same_since = now;
+        }
+    }
+
+    /// The pictures of a full screen game are all the same.
+    fn stands_still(&self, now: i64) -> bool {
+        self.full && self.mark.is_some() && now - self.same_since >= BAD_WINDOW_AFTER
     }
 
     fn tick(&mut self, now: i64, full: bool) {
@@ -402,6 +561,7 @@ impl Health {
             self.full = full;
             self.last_good = now;
             self.black = false;
+            self.mark = None;
         }
     }
 
@@ -438,241 +598,26 @@ impl Health {
     }
 }
 
-/// When to try again after the screen could not be copied.
-#[derive(Default)]
-struct Retry {
-    failures: u32,
-    next_try: i64,
-}
-
-impl Retry {
-    /// Windows refuses for a moment at every mode change, so many failures
-    /// in a row are still normal.
-    const NORMAL_FAILURES: u32 = 60;
-
-    fn may_try(&self, now: i64) -> bool {
-        now >= self.next_try
-    }
-
-    fn gave_up(&self) -> bool {
-        self.failures > Self::NORMAL_FAILURES
-    }
-
-    /// True for the first failure of a row.
-    fn failed(&mut self, now: i64) -> bool {
-        self.failures = self.failures.saturating_add(1);
-        if self.gave_up() {
-            let doublings = (self.failures - Self::NORMAL_FAILURES - 1).min(3);
-            self.next_try = now + ((500 * MS) << doublings);
-        }
-        self.failures == 1
-    }
-}
-
-// ---- Copying the screen ----
-
-/// A screen copy that repairs itself. Windows ends it at every mode change,
-/// and many times a second under exclusive full screen.
-struct ScreenCopy {
-    device: ID3D11Device,
-    monitor: Option<HMONITOR>,
-    hdr: bool,
-    /// Tells when `hdr` has to be looked up again.
-    factory: Option<IDXGIFactory1>,
-    /// The screen stands on its side, so it cannot be copied.
-    turned: bool,
-    copy: Option<IDXGIOutputDuplication>,
-    size: Option<(u32, u32)>,
-    /// No good picture since the copy was opened.
-    fresh: bool,
-    retry: Retry,
-    /// Not in the log again before.
-    quiet_until: i64,
-}
-
-enum Look<T> {
-    Got(T),
-    /// Nothing changed on the screen.
-    Same,
-    Unusable,
-    Lost(Error),
-}
-
-impl ScreenCopy {
-    fn closed(device: &ID3D11Device, monitor: Option<HMONITOR>, hdr: bool) -> Self {
-        let device = device.clone();
-        Self {
-            device,
-            monitor,
-            hdr,
-            factory: None,
-            turned: false,
-            copy: None,
-            size: None,
-            fresh: true,
-            retry: Retry::default(),
-            quiet_until: 0,
-        }
-    }
-
-    /// HDR can be switched on and off while the screen is copied.
-    fn look_for_hdr(&mut self) {
-        // SAFETY: plain calls on a live object, here and below.
-        if self.factory.as_ref().is_some_and(|factory| unsafe { factory.IsCurrent() }.as_bool()) {
-            return;
-        }
-        self.factory = unsafe { CreateDXGIFactory1() }.ok();
-        let hdr = self.factory.as_ref().and_then(|factory| is_hdr_by(factory, &self.device, self.monitor));
-        self.hdr = hdr.unwrap_or(self.hdr);
-    }
-
-    /// Safety: `device` must be a live device.
-    unsafe fn open(device: &ID3D11Device, monitor: Option<HMONITOR>, hdr: bool) -> Result<Self> {
-        let mut new = Self::closed(device, monitor, hdr);
-        new.reopen()?;
-        Ok(new)
-    }
-
-    /// Safety: as for `open`.
-    unsafe fn reopen(&mut self) -> Result<()> {
-        // Windows allows one copy per screen: the old one must go first.
-        self.copy = None;
-        self.look_for_hdr();
-        let copy = duplicate_monitor(&self.device, self.monitor, self.hdr);
-        self.turned = copy.as_ref().is_err_and(|error| error.code() == TURNED);
-        let copy = copy?;
-        let mode = copy.GetDesc().ModeDesc;
-        self.size = Some((mode.Width, mode.Height));
-        self.copy = Some(copy);
-        self.fresh = true;
-        Ok(())
-    }
-
-    fn size(&self) -> Option<(u32, u32)> {
-        self.copy.as_ref().and(self.size)
-    }
-
-    fn given_up(&self) -> bool {
-        self.retry.gave_up()
-    }
-
-    /// Safety: as for `open`.
-    unsafe fn latest<T>(
-        &mut self,
-        wait_ms: u32,
-        mut use_it: impl FnMut(&ID3D11Texture2D) -> Option<T>,
-    ) -> Option<T> {
-        let deadline = qpc_now_100ns() + REOPEN_BUDGET;
-        let mut trouble = None;
-        let picture = self.look_until(deadline, wait_ms, &mut use_it, &mut trouble);
-        // Counted once per call, however often it was lost in between:
-        // otherwise a stormy mode change would look like a copy that is dead.
-        if picture.is_some() {
-            self.retry = Retry::default();
-        } else if let Some(error) = trouble {
-            let now = qpc_now_100ns();
-            // Good and bad ones can take turns many times a second.
-            if self.retry.failed(now) && now >= self.quiet_until {
-                self.quiet_until = now + 10_000 * MS;
-                crate::log::warn("capture", &format!("the screen cannot be copied now: {error}"));
-            }
-        }
-        picture
-    }
-
-    /// Safety: as for `open`.
-    unsafe fn look_until<T>(
-        &mut self,
-        deadline: i64,
-        wait_ms: u32,
-        use_it: &mut impl FnMut(&ID3D11Texture2D) -> Option<T>,
-        trouble: &mut Option<Error>,
-    ) -> Option<T> {
-        loop {
-            let now = qpc_now_100ns();
-            if self.copy.is_none() {
-                if !self.retry.may_try(now) {
-                    return None;
-                }
-                if let Err(error) = self.reopen() {
-                    *trouble = Some(error);
-                    return None;
-                }
-            }
-            let left_ms = ((deadline - now) / MS).max(0) as u32;
-            match self.look(if self.fresh { wait_ms.max(left_ms) } else { wait_ms }, use_it) {
-                Look::Got(picture) => {
-                    self.fresh = false;
-                    return Some(picture);
-                }
-                Look::Same => return None,
-                Look::Unusable if !self.fresh => return None,
-                Look::Unusable => {}
-                Look::Lost(error) => {
-                    if self.fresh {
-                        *trouble = Some(error);
-                    }
-                    self.copy = None;
-                }
-            }
-            if qpc_now_100ns() >= deadline {
-                return None;
-            }
-            thread::sleep(Duration::from_millis(1));
-        }
-    }
-
-    /// Safety: as for `open`.
-    unsafe fn look<T>(
-        &self,
-        wait_ms: u32,
-        use_it: &mut impl FnMut(&ID3D11Texture2D) -> Option<T>,
-    ) -> Look<T> {
-        let Some(copy) = &self.copy else {
-            return Look::Same;
-        };
-        let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
-        let mut resource = None;
-        if let Err(error) = copy.AcquireNextFrame(wait_ms, &mut info, &mut resource) {
-            return if error.code() == DXGI_ERROR_WAIT_TIMEOUT { Look::Same } else { Look::Lost(error) };
-        }
-        let _held = HeldFrame(copy);
-        // Also reported when only the pointer moved.
-        if !self.fresh && info.LastPresentTime == 0 && info.AccumulatedFrames == 0 {
-            return Look::Same;
-        }
-        let Some(tex) = resource.and_then(|r| r.cast::<ID3D11Texture2D>().ok()) else {
-            return Look::Unusable;
-        };
-        // Any other format is the game's own protected picture: it looks black.
-        if !self.hdr && desc_of(&tex).Format != DXGI_FORMAT_B8G8R8A8_UNORM {
-            return Look::Unusable;
-        }
-        use_it(&tex).map_or(Look::Unusable, Look::Got)
-    }
-}
-
-/// Gives the frame back; Windows hands out no other one before that.
-struct HeldFrame<'a>(&'a IDXGIOutputDuplication);
-
-impl Drop for HeldFrame<'_> {
-    fn drop(&mut self) {
-        // SAFETY: made only after a frame was acquired.
-        let _ = unsafe { self.0.ReleaseFrame() };
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::Foundation::E_ACCESSDENIED;
+    use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_UNSUPPORTED};
 
     #[test]
     fn opening_orders() {
         use Way::*;
-        assert_eq!(opening_order(true, true, true), [Window, Copy, Screen]);
-        assert_eq!(opening_order(false, true, false), [Screen, Copy, Screen]);
-        assert_eq!(opening_order(false, false, false), [Copy, Screen]);
-        assert_eq!(opening_order(false, true, true), [Copy, Screen]);
+        assert_eq!(opening_order(true, true), [Window, Copy, Screen]);
+        assert_eq!(opening_order(false, true), [Screen, Copy, Screen]);
+        assert_eq!(opening_order(false, false), [Copy, Screen]);
+    }
+
+    #[test]
+    fn the_white_of_ordinary_windows_is_no_highlight() {
+        for white in [1.0, 2.7, 6.0] {
+            assert!(!is_highlight(white, white) && !is_highlight(1.01 * white, white));
+            assert!(is_highlight(1.1 * white, white));
+        }
     }
 
     #[test]
@@ -729,6 +674,50 @@ mod tests {
         assert_eq!(health.needs_copy(5700 * MS, true), Some(Why::FullScreen));
         health.tick(5800 * MS, false);
         assert_eq!(health.needs_copy(9000 * MS, true), None);
+    }
+
+    #[test]
+    fn the_same_picture_again_and_again_is_looked_into() {
+        let mut health = Health::new(0);
+        for at in 0..50 {
+            health.tick(at * 100 * MS, false);
+            health.marked(at * 100 * MS, 5);
+        }
+        assert!(!health.stands_still(5000 * MS), "the desktop may stand still");
+        health.tick(5000 * MS, true);
+        assert!(!health.stands_still(5900 * MS), "nothing was seen of it yet");
+        for at in [5900, 6000, 6299] {
+            health.marked(at * MS, 5);
+            assert!(!health.stands_still(at * MS), "{at}");
+        }
+        assert!(health.stands_still(6300 * MS));
+        health.marked(6400 * MS, 6);
+        assert!(!health.stands_still(6799 * MS) && health.stands_still(6800 * MS));
+        health.tick(6800 * MS, false);
+        assert!(!health.stands_still(9000 * MS));
+    }
+
+    #[test]
+    fn only_a_game_with_the_screen_to_itself_ends_every_copy() {
+        // Going full screen can end one or two.
+        let mut probe = Probe { since: 7 * SECOND, ..Probe::default() };
+        for round in 0..30 {
+            assert!(!probe.tell(7 * SECOND + round * 16 * MS, round == 1 || round == 4), "{round}");
+        }
+        let mut probe = Probe { since: 7 * SECOND, ..Probe::default() };
+        let told = (0..30).position(|round| probe.tell(7 * SECOND + round * 16 * MS, round % 2 == 1));
+        assert_eq!(told, Some(5));
+    }
+
+    #[test]
+    fn a_menu_that_stands_still_is_left_alone_more_and_more() {
+        let refused = || Err(windows::core::Error::from(E_ACCESSDENIED));
+        let mut probe = Probe::default();
+        let pauses = [0, 1, 2, 3, 4].map(|_| {
+            probe.start(SECOND, refused());
+            (probe.next - SECOND) / SECOND
+        });
+        assert_eq!(pauses, [3, 6, 12, 24, 24]);
     }
 
     #[test]
@@ -803,18 +792,12 @@ mod tests {
     }
 
     #[test]
-    fn retries_slow_down() {
-        let mut retry = Retry::default();
-        assert!(retry.failed(0));
-        for _ in 1..60 {
-            assert!(!retry.failed(0));
+    fn a_copy_refused_once_is_soon_asked_for_again() {
+        for busy in [DXGI_ERROR_ACCESS_LOST, E_ACCESSDENIED, DXGI_ERROR_UNSUPPORTED] {
+            assert_eq!([1, 10, 11].map(|times| pause_after_refusal(busy, times)), [COPY_SOON, COPY_SOON, COPY_BAN]);
         }
-        assert!(!retry.gave_up() && retry.may_try(0));
-        for wait in [500, 1000, 2000, 4000, 4000] {
-            retry.failed(0);
-            assert!(retry.gave_up());
-            assert!(!retry.may_try(wait * MS - 1));
-            assert!(retry.may_try(wait * MS));
+        for for_good in [DXGI_ERROR_NOT_FOUND, TURNED] {
+            assert_eq!(pause_after_refusal(for_good, 1), COPY_BAN);
         }
     }
 }

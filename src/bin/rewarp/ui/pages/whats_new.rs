@@ -6,12 +6,13 @@ use std::sync::{Arc, OnceLock};
 
 use egui::{Align2, Id, Pos2, Rect, RichText, Rounding, Sense, Ui, Vec2};
 use rewarp::ipc::Request;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{icons, Button};
-use rewarp::updater::{is_newer_version, open_url, CURRENT_VERSION, HOME_PAGE_URL, RELEASES_PAGE_URL};
+use rewarp::updater::{is_newer_version, open_url, HOME_PAGE_URL, RELEASES_PAGE_URL, THIS_VERSION};
 
-use crate::state::{NavTab, RewarpUiState, SettingsCategory};
-use crate::ui::tr_ui;
+use crate::state::{MainPage, RewarpUiState, SettingsTab};
+use crate::ui::tr;
 
 struct News {
     /// The version it came with.
@@ -26,8 +27,8 @@ struct News {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Place {
-    Page(NavTab),
-    Settings(SettingsCategory),
+    Page(MainPage),
+    Settings(SettingsTab),
 }
 
 /// The large ones, each on a page of its own with a picture.
@@ -71,20 +72,55 @@ const PAGES: [Page; 2] = [
 const NOT_IN_THE_STORE: &str = "Rewarp Snipping Tool";
 
 /// Newest first. Only what somebody notices.
-const NEWS: [News; 33] = [
+const NEWS: [News; 38] = [
+    News {
+        version: "2.7.0",
+        icon: icons::MOTION_BLUR,
+        title: "Motion blur",
+        text: "Makes your clips look smoother. In the player and the video editor.",
+        at: Some(Place::Page(MainPage::AllClips)),
+    },
+    News {
+        version: "2.7.0",
+        icon: icons::COLORS,
+        title: "Themes",
+        text: "Eight themes, or pick your own colors, in Appearance settings.",
+        at: Some(Place::Settings(SettingsTab::Appearance)),
+    },
+    News {
+        version: "2.7.0",
+        icon: icons::TRIM,
+        title: "No overlapping clips",
+        text: "A new clip starts where the last one ended. Turn it on in Clips settings.",
+        at: Some(Place::Settings(SettingsTab::Clipping)),
+    },
+    News {
+        version: "2.7.0",
+        icon: icons::PROJECTS,
+        title: "Video editor",
+        text: "New shortcuts, and drag the timeline with the right mouse button.",
+        at: Some(Place::Page(MainPage::Projects)),
+    },
+    News {
+        version: "2.7.0",
+        icon: icons::RECORDING,
+        title: "Better recording",
+        text: "Fewer dropped frames in heavy games, and fixes for full screen games.",
+        at: None,
+    },
     News {
         version: "2.6.0",
         icon: icons::CLOUD,
         title: "Cloud storage",
         text: "Upload clips to your own cloud storage and share a link.",
-        at: Some(Place::Settings(SettingsCategory::Cloud)),
+        at: Some(Place::Settings(SettingsTab::Cloud)),
     },
     News {
         version: "2.6.0",
         icon: icons::VIDEO,
         title: "Custom frame rate",
         text: "Any frame rate from 15 to 240 fps, in Video settings.",
-        at: Some(Place::Settings(SettingsCategory::Capture)),
+        at: Some(Place::Settings(SettingsTab::Capture)),
     },
     News {
         version: "2.6.0",
@@ -98,14 +134,14 @@ const NEWS: [News; 33] = [
         icon: icons::TRIM,
         title: "Exact trims",
         text: "Trims start exactly where you set them.",
-        at: Some(Place::Page(NavTab::AllClips)),
+        at: Some(Place::Page(MainPage::AllClips)),
     },
     News {
         version: "2.6.0",
         icon: icons::AUDIO,
         title: "Separate audio tracks",
         text: "Browser and other apps have their own track, Other Audio.",
-        at: Some(Place::Settings(SettingsCategory::Audio)),
+        at: Some(Place::Settings(SettingsTab::Audio)),
     },
     News {
         version: "2.6.0",
@@ -119,21 +155,21 @@ const NEWS: [News; 33] = [
         icon: icons::AREA,
         title: "Screenshots",
         text: "Drag an area, click a window, or double-click for the full screen.",
-        at: Some(Place::Settings(SettingsCategory::Screenshots)),
+        at: Some(Place::Settings(SettingsTab::Screenshots)),
     },
     News {
         version: "2.6.0",
         icon: icons::WINDOW,
         title: "Open clips",
         text: "Move, minimize and maximize the window while a clip is open.",
-        at: Some(Place::Page(NavTab::AllClips)),
+        at: Some(Place::Page(MainPage::AllClips)),
     },
     News {
         version: "2.5.6",
         icon: icons::MIC,
         title: "Reduce background noise",
         text: "Sounds cleaner now. Turn it on in Audio settings.",
-        at: Some(Place::Settings(SettingsCategory::Audio)),
+        at: Some(Place::Settings(SettingsTab::Audio)),
     },
     News {
         version: "2.5.6",
@@ -147,28 +183,28 @@ const NEWS: [News; 33] = [
         icon: icons::GAMES,
         title: "Hotkeys in games",
         text: "Keys like F8 also work while you hold Shift or Ctrl.",
-        at: Some(Place::Settings(SettingsCategory::Hotkeys)),
+        at: Some(Place::Settings(SettingsTab::Hotkeys)),
     },
     News {
         version: "2.5.5",
         icon: icons::SCREENSHOTS,
         title: "Win + Shift + S",
         text: "Opens Rewarp only if it is your default app for screenshots in Windows.",
-        at: Some(Place::Settings(SettingsCategory::Screenshots)),
+        at: Some(Place::Settings(SettingsTab::Screenshots)),
     },
     News {
         version: "2.5.4",
         icon: icons::SCREENSHOTS,
         title: "Default app for screenshots",
         text: "Set Rewarp as the default for Win + Shift + S in Screenshots settings.",
-        at: Some(Place::Settings(SettingsCategory::Screenshots)),
+        at: Some(Place::Settings(SettingsTab::Screenshots)),
     },
     News {
         version: "2.5.4",
         icon: icons::STORAGE,
         title: "Storage warnings",
         text: "Rewarp tells you when your clips drive is almost full or your limit is reached.",
-        at: Some(Place::Page(NavTab::Home)),
+        at: Some(Place::Page(MainPage::Home)),
     },
     News {
         version: "2.5.2",
@@ -224,14 +260,14 @@ const NEWS: [News; 33] = [
         icon: icons::PROJECTS,
         title: "Faster editors",
         text: "Also with lots of layers, and pictures export smoothly.",
-        at: Some(Place::Page(NavTab::Projects)),
+        at: Some(Place::Page(MainPage::Projects)),
     },
     News {
         version: "2.2.1",
         icon: icons::PROJECTS,
         title: "A better video editor",
         text: "Smoother, with drawings, pictures and several clips at once.",
-        at: Some(Place::Page(NavTab::Projects)),
+        at: Some(Place::Page(MainPage::Projects)),
     },
     News {
         version: "2.2.1",
@@ -245,7 +281,7 @@ const NEWS: [News; 33] = [
         icon: icons::FAVORITE,
         title: "All favorites in one place",
         text: "Starred screenshots are beside your starred clips.",
-        at: Some(Place::Page(NavTab::Favorites)),
+        at: Some(Place::Page(MainPage::Favorites)),
     },
     News {
         version: "2.1.2",
@@ -324,7 +360,7 @@ pub struct WhatsNew {
 
 /// What is not out yet is left out, except where the app is being tried out.
 fn is_out(version: &str) -> bool {
-    !is_newer_version(version, CURRENT_VERSION) || crate::dev::window_pos().is_some()
+    !is_newer_version(version, THIS_VERSION) || crate::dev::window_pos().is_some()
 }
 
 fn pages_since(since: &str) -> Vec<&'static Page> {
@@ -345,7 +381,7 @@ impl WhatsNew {
     /// first-run setup instead.
     pub fn after_update(data: &Path, new_here: bool) -> Option<Self> {
         let since = std::fs::read_to_string(seen_file(data)).unwrap_or_default().trim().to_owned();
-        if new_here || since == CURRENT_VERSION {
+        if new_here || since == THIS_VERSION {
             seen(data, &since);
             return None;
         }
@@ -375,8 +411,8 @@ impl WhatsNew {
 }
 
 fn seen(data: &Path, before: &str) {
-    if before != CURRENT_VERSION {
-        let _ = std::fs::write(seen_file(data), CURRENT_VERSION);
+    if before != THIS_VERSION {
+        let _ = std::fs::write(seen_file(data), THIS_VERSION);
     }
 }
 
@@ -413,12 +449,12 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState) {
                 let (at, _) = ui.allocate_exact_size(Vec2::new(wide, wide * 9.0 / 16.0), Sense::hover());
                 crate::ui::editor::picture(ui, at, picture.as_ref(), None);
                 ui.add_space(space::LG);
-                ui.label(RichText::new(tr_ui(page.title)).font(text::heading()).color(color::TEXT));
+                ui.label(RichText::new(tr(page.title)).font(text::heading()).color(color::TEXT));
                 ui.add_space(space::XS);
-                ui.label(RichText::new(tr_ui(page.text)).font(text::body()).color(color::TEXT_MUTED));
+                ui.label(RichText::new(tr(page.text)).font(text::body()).color(color::text_muted()));
                 if page.takes_over {
                     ui.add_space(space::MD);
-                    egui::Frame::none().fill(color::INSET).rounding(Rounding::same(radius::MD)).inner_margin(egui::Margin::symmetric(space::MD, 0.0)).show(ui, |ui| {
+                    egui::Frame::none().fill(color::inset()).rounding(Rounding::same(radius::MD)).inner_margin(egui::Margin::symmetric(space::MD, 0.0)).show(ui, |ui| {
                         let time = ui.input(|i| i.time);
                         super::settings::default_screenshot_app_row(ui, time);
                     });
@@ -450,7 +486,7 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState) {
         Turn::Stay | Turn::Done => {}
     }
     if matches!(turn, Turn::Done | Turn::Go(_)) || dismissed {
-        std::thread::spawn(|| seen(&rewarp::config::AppConfig::app_data_dir(), ""));
+        std::thread::spawn(|| seen(&rewarp::config::AppConfig::rewarp_folder(), ""));
     } else {
         state.pages.whats_new = Some(new);
     }
@@ -470,31 +506,27 @@ fn try_out(ctx: &egui::Context, state: &mut RewarpUiState, what: Trying, new: &W
         Some(path) => state.photo = Some(Box::new(crate::ui::photo::PhotoEditor::open_file(ctx, path))),
         // Without a picture to edit one has to be taken first: its card opens
         // the editor.
-        None => state.send_async(Request::Screenshot),
+        None => state.send_aside(Request::Screenshot),
     }
 }
 
 /// Everything else that is new, one line each. Returns where to go, when one
 /// was clicked.
 fn rest(ui: &mut Ui, state: &RewarpUiState, since: &str) -> Option<Place> {
-    let logo = state.pictures.app_icon.as_ref().map(egui::TextureHandle::id);
-    let (head, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 48.0), Sense::hover());
+    let head = place::strip(ui, 48.0);
     let mut x = head.left();
-    if let Some(logo) = logo {
+    if let Some(logo) = &state.pictures.app_mark {
         let at = Rect::from_min_size(head.min, Vec2::splat(48.0));
-        let mut shape = egui::epaint::RectShape::filled(at, Rounding::same(radius::LG), egui::Color32::WHITE);
-        shape.fill_texture_id = logo;
-        shape.uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-        ui.painter().add(shape);
+        ui.painter().image(logo.id(), at, place::WHOLE, egui::Color32::WHITE);
         x = at.right() + space::MD;
     }
     let p = ui.painter();
-    p.text(Pos2::new(x, head.top() + 3.0), Align2::LEFT_TOP, tr_ui("What's new"), text::heading(), color::TEXT);
-    p.text(Pos2::new(x, head.bottom() - 2.0), Align2::LEFT_BOTTOM, format!("Rewarp {CURRENT_VERSION}"), text::body(), color::TEXT_MUTED);
+    p.text(Pos2::new(x, head.top() + 3.0), Align2::LEFT_TOP, tr("What's new"), text::heading(), color::TEXT);
+    p.text(Pos2::new(x, head.bottom() - 2.0), Align2::LEFT_BOTTOM, format!("Rewarp {THIS_VERSION}"), text::body(), color::text_muted());
     ui.add_space(space::LG);
     let mut go = None;
-    egui::Frame::none().fill(color::INSET).rounding(Rounding::same(radius::MD)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
+    egui::Frame::none().fill(color::inset()).rounding(Rounding::same(radius::MD)).show(ui, |ui| {
+        place::fill_width(ui);
         for news in news_since(since) {
             if row(ui, news) {
                 go = news.at;
@@ -503,10 +535,10 @@ fn rest(ui: &mut Ui, state: &RewarpUiState, since: &str) -> Option<Place> {
     });
     ui.add_space(space::SM);
     ui.columns(2, |half| {
-        if half[0].add(Button::ghost(tr_ui("All release notes")).full_width()).clicked() {
+        if half[0].add(Button::ghost(tr("All release notes")).full_width()).clicked() {
             open_url(RELEASES_PAGE_URL);
         }
-        if half[1].add(Button::ghost(tr_ui("Star on GitHub")).full_width()).clicked() {
+        if half[1].add(Button::ghost(tr("Star on GitHub")).full_width()).clicked() {
             open_url(HOME_PAGE_URL);
         }
     });
@@ -516,22 +548,22 @@ fn rest(ui: &mut Ui, state: &RewarpUiState, since: &str) -> Option<Place> {
 /// Which page it is, and the buttons.
 fn foot(ui: &mut Ui, now: usize, count: usize, can_try: bool) -> Turn {
     let last = now + 1 >= count;
-    let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::hover());
+    let line = place::strip(ui, 36.0);
     if count > 1 {
         for n in 0..count {
-            let ink = if n == now { color::TEXT } else { color::LINE };
+            let ink = if n == now { color::TEXT } else { color::line() };
             ui.painter().circle_filled(Pos2::new(line.left() + 5.0 + n as f32 * 14.0, line.center().y), 3.5, ink);
         }
     }
-    let mut right = ui.new_child(egui::UiBuilder::new().max_rect(line).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    let mut right = ui.new_child(egui::UiBuilder::new().max_rect(line).layout(place::from_right()));
     right.spacing_mut().item_spacing.x = space::SM;
-    if right.add(Button::accent(tr_ui(if last { "Got it" } else { "Next" }))).clicked() {
+    if right.add(Button::accent(tr(if last { "Got it" } else { "Next" }))).clicked() {
         return if last { Turn::Done } else { Turn::Next };
     }
-    if can_try && right.add(Button::secondary(tr_ui("Try it"))).clicked() {
+    if can_try && right.add(Button::secondary(tr("Try it"))).clicked() {
         return Turn::Try;
     }
-    if now > 0 && right.add(Button::ghost(tr_ui("Back"))).clicked() {
+    if now > 0 && right.add(Button::ghost(tr("Back"))).clicked() {
         return Turn::Back;
     }
     Turn::Stay
@@ -540,33 +572,33 @@ fn foot(ui: &mut Ui, now: usize, count: usize, can_try: bool) -> Turn {
 /// True when it was clicked and leads somewhere.
 fn row(ui: &mut Ui, news: &News) -> bool {
     let leads = news.at.is_some();
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), if leads { Sense::click() } else { Sense::hover() });
+    let (r, resp) = place::strip_for(ui, ROW_H, if leads { Sense::click() } else { Sense::hover() });
     if leads {
         if resp.hovered() {
-            ui.painter().rect_filled(r, Rounding::same(radius::MD), color::HOVER);
+            ui.painter().rect_filled(r, Rounding::same(radius::MD), color::hover());
         }
-        icons::paint(ui.painter(), Pos2::new(r.right() - space::LG, r.center().y), icons::FORWARD, 12.0, color::TEXT_MUTED);
+        icons::paint(ui.painter(), Pos2::new(r.right() - space::LG, r.center().y), icons::FORWARD, 12.0, color::text_muted());
     }
     let tile = Rect::from_center_size(Pos2::new(r.left() + space::MD + 17.0, r.center().y), Vec2::splat(34.0));
-    ui.painter().rect_filled(tile, Rounding::same(radius::MD), color::RAISED);
+    ui.painter().rect_filled(tile, Rounding::same(radius::MD), color::raised());
     icons::paint(ui.painter(), tile.center(), news.icon, 17.0, color::TEXT);
     let left = tile.right() + space::MD;
     let words = Rect::from_min_max(Pos2::new(left, r.center().y - 18.0), Pos2::new(r.right() - space::XXL, r.bottom()));
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(words));
     ui.spacing_mut().item_spacing.y = 2.0;
-    ui.add(egui::Label::new(RichText::new(tr_ui(news.title)).font(text::label()).color(color::TEXT)).truncate());
-    ui.add(egui::Label::new(RichText::new(tr_ui(news.text)).font(text::caption()).color(color::TEXT_MUTED)).truncate());
+    ui.add(egui::Label::new(RichText::new(tr(news.title)).font(text::label()).color(color::TEXT)).truncate());
+    ui.add(egui::Label::new(RichText::new(tr(news.text)).font(text::caption()).color(color::text_muted())).truncate());
     if leads { resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() } else { false }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
 
     #[test]
     fn it_shows_once_and_only_after_an_update() {
-        let data = std::env::temp_dir().join(format!("rewarp_news_{}", std::process::id()));
-        std::fs::create_dir_all(&data).unwrap();
+        let data = TestDir::new("news");
         assert!(WhatsNew::after_update(&data, false).is_some(), "from a version that did not write it down");
         assert!(WhatsNew::after_update(&data, false).is_some(), "not seen until it is closed");
         seen(&data, "");
@@ -574,7 +606,6 @@ mod tests {
         std::fs::remove_file(seen_file(&data)).unwrap();
         assert!(WhatsNew::after_update(&data, true).is_none(), "somebody new");
         assert!(WhatsNew::after_update(&data, false).is_none(), "nor later");
-        std::fs::remove_dir_all(&data).unwrap();
     }
 
     #[test]
@@ -582,7 +613,7 @@ mod tests {
         assert_eq!(news_since("2.0.1").count(), MOST);
         assert_eq!(news_since("99.0.0").count(), 0);
         let shown = news_since("").map(|n| n.version).chain(pages_since("").into_iter().map(|p| p.version));
-        assert!(shown.into_iter().all(|v| !is_newer_version(v, CURRENT_VERSION)), "not out yet");
+        assert!(shown.into_iter().all(|v| !is_newer_version(v, THIS_VERSION)), "not out yet");
         assert!(PAGES.iter().all(|p| image::load_from_memory(p.picture).is_ok_and(|i| i.width() == 960)));
     }
 }

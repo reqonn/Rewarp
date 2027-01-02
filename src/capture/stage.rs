@@ -1,6 +1,8 @@
-//! What happens to a picture between the source and the encoder: cutting,
-//! scaling, sharpening, and handing copies to whoever wants to look at it.
+//! What happens to a picture between the source and the encoder: cutting, HDR to
+//! ordinary colours, sharpening, scaling, and handing copies to whoever wants to
+//! look at it.
 
+use super::inside::Part;
 use super::*;
 
 /// A picture for the encoder. `slot` goes back when it has been read.
@@ -12,6 +14,12 @@ pub(super) struct Picture {
 /// A screenshot and a look at the words, and one more of each.
 pub(super) const MOST_WANTED: usize = 4;
 
+/// Where the colours of an HDR picture begin to make room for what is brighter
+/// than white. Without anything brighter they stay as they are.
+const KNEE: f32 = 0.6;
+/// So slowly the room comes and goes, per picture, that nobody sees it happen.
+const KNEE_STEP: f32 = 0.005;
+
 /// Everything that happens to a picture between the source and the encoder.
 pub(super) struct Stage {
     pub(super) pool: Option<Pool>,
@@ -21,9 +29,14 @@ pub(super) struct Stage {
     /// The video a source of some size would get, for its shape. Without it
     /// every source fills the video.
     pub(super) wanted_size: Option<Box<dyn Fn((u32, u32)) -> (u32, u32)>>,
-    pub(super) sharpen_strength: f32,
+    pub(super) sharpening: f32,
     pub(super) sharpen: Effect,
     pub(super) tone_map: Effect,
+    /// In pictures of an HDR screen: how bright ordinary white is in them, and
+    /// whether anything is brighter.
+    pub(super) white: f32,
+    pub(super) highlights: bool,
+    knee: f32,
     /// The picture sent last, and its place in the pool.
     pub(super) last: Option<(ID3D11Texture2D, usize)>,
     pub(super) spare: Option<Spare>,
@@ -53,16 +66,19 @@ impl Stage {
         device: ID3D11Device,
         context: ID3D11DeviceContext,
         scaling: Scaling,
-        sharpen_strength: f32,
+        sharpening: f32,
     ) -> Self {
         Self {
             pool: None,
             slots: Arc::new(Slots::new(0)),
             scaling,
             wanted_size: None,
-            sharpen_strength,
+            sharpening,
             sharpen: Effect::default(),
             tone_map: Effect::default(),
+            white: 1.0,
+            highlights: false,
+            knee: 1.0,
             last: None,
             spare: None,
             seen_any: false,
@@ -74,6 +90,12 @@ impl Stage {
             context,
             device,
         }
+    }
+
+    /// How many pictures are on their way to the encoder, and how many can be.
+    pub(super) fn on_their_way(&self) -> (usize, usize) {
+        let room = self.pool.as_ref().map_or(0, Pool::len);
+        (room.saturating_sub(self.slots.free()), room)
     }
 
     /// (Re)builds the pool for the current sizes. On failure the old one stays.
@@ -95,15 +117,16 @@ impl Stage {
         }
     }
 
-    /// Takes a new picture from the source. The outer `None` means it was not
-    /// usable at all; the inner one that it could not be put into the pool.
-    pub(super) fn take_in(&mut self, tex: &ID3D11Texture2D) -> Option<Option<Picture>> {
+    /// Takes a new picture from the source, or the part of it that counts. The
+    /// outer `None` means it was not usable at all; the inner one that it could
+    /// not be put into the pool.
+    pub(super) fn take_in(&mut self, tex: &ID3D11Texture2D, part: Option<Part>) -> Option<Option<Picture>> {
         lap("the next picture");
         let whole = desc_of(tex);
         if !usable((whole.Width, whole.Height)) {
             return None;
         }
-        let tex = &self.cut_out(tex, &whole)?;
+        let tex = &self.cut_out(tex, &whole, part)?;
         let desc = desc_of(tex);
         let size = (desc.Width, desc.Height);
         self.seen_any = true;
@@ -115,9 +138,10 @@ impl Stage {
             self.open_pool();
         }
         lap("a new size");
+        let tex = &if desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT { self.in_ordinary_colours(tex) } else { tex.clone() };
         self.copy_for_others(tex);
         lap("copying for a screenshot");
-        let tex = self.improve(tex, &desc);
+        let tex = self.sharpened(tex);
         if let Some(spare) = &mut self.spare {
             spare.waiting = false;
         }
@@ -131,8 +155,8 @@ impl Stage {
 
     /// The part that is wanted. `None` when the picture does not have it, as
     /// after the screen got another resolution.
-    pub(super) fn cut_out(&mut self, tex: &ID3D11Texture2D, desc: &D3D11_TEXTURE2D_DESC) -> Option<ID3D11Texture2D> {
-        let Some(area) = self.area else { return Some(tex.clone()) };
+    pub(super) fn cut_out(&mut self, tex: &ID3D11Texture2D, desc: &D3D11_TEXTURE2D_DESC, part: Option<Part>) -> Option<ID3D11Texture2D> {
+        let Some(area) = self.area.or(part) else { return Some(tex.clone()) };
         let [left, top, right, bottom] = area;
         if right > desc.Width || bottom > desc.Height || right <= left || bottom <= top {
             return None;
@@ -141,7 +165,8 @@ impl Stage {
         if size == (desc.Width, desc.Height) {
             return Some(tex.clone());
         }
-        if self.part.as_ref().is_none_or(|part| desc_of(part).Format != desc.Format) {
+        let suits = |part: D3D11_TEXTURE2D_DESC| (part.Width, part.Height) == size && part.Format == desc.Format;
+        if !self.part.as_ref().is_some_and(|part| suits(desc_of(part))) {
             self.part = surface::new_texture(&self.device, &surface::picture_desc(size, desc.Format)).ok();
         }
         let part = self.part.clone()?;
@@ -152,19 +177,26 @@ impl Stage {
         Some(part)
     }
 
-    /// HDR to ordinary colours, and sharpening. Both only where needed.
-    pub(super) fn improve(&mut self, tex: &ID3D11Texture2D, desc: &D3D11_TEXTURE2D_DESC) -> ID3D11Texture2D {
-        let (device, context, size) = (&self.device, &self.context, self.scaling.from);
-        let mut tex = tex.clone();
-        if desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT {
-            tex = self.tone_map.run(context, tex, size, || GpuEffect::tone_map(device, size));
+    /// A picture of an HDR screen as an ordinary one shows it.
+    fn in_ordinary_colours(&mut self, tex: &ID3D11Texture2D) -> ID3D11Texture2D {
+        let (device, size) = (&self.device, self.scaling.from);
+        let knee = if self.highlights { KNEE } else { 1.0 };
+        self.knee += (knee - self.knee).clamp(-KNEE_STEP, KNEE_STEP);
+        let Some(program) = self.tone_map.ready(size, || GpuEffect::tone_map(device, size)) else { return tex.clone() };
+        program.set_light(&self.context, self.white, self.knee);
+        program.apply(&self.context, tex).clone()
+    }
+
+    /// Scaling softens the picture; without it there is nothing to repair.
+    fn sharpened(&mut self, tex: &ID3D11Texture2D) -> ID3D11Texture2D {
+        let (device, size, strength) = (&self.device, self.scaling.from, self.sharpening);
+        if strength <= 0.0 || size == self.scaling.to {
+            return tex.clone();
         }
-        // Scaling softens the picture; without it there is nothing to repair.
-        let strength = self.sharpen_strength;
-        if strength > 0.0 && size != self.scaling.to {
-            tex = self.sharpen.run(context, tex, size, || GpuEffect::sharpen(device, size, strength));
+        match self.sharpen.ready(size, || GpuEffect::sharpen(device, size, strength)) {
+            Some(program) => program.apply(&self.context, tex).clone(),
+            None => tex.clone(),
         }
-        tex
     }
 
     /// Puts a picture into a free place of the pool, not the last one used.
@@ -265,21 +297,83 @@ pub(super) struct Effect {
 }
 
 impl Effect {
-    /// The changed picture, or `tex` itself if the program does not work.
-    pub(super) fn run(
-        &mut self,
-        context: &ID3D11DeviceContext,
-        tex: ID3D11Texture2D,
-        size: (u32, u32),
-        make: impl FnOnce() -> Option<GpuEffect>,
-    ) -> ID3D11Texture2D {
+    /// The program for pictures of this size, if it works.
+    fn ready(&mut self, size: (u32, u32), make: impl FnOnce() -> Option<GpuEffect>) -> Option<&GpuEffect> {
         if self.size != size {
             self.size = size;
             self.program = make();
         }
-        match &self.program {
-            Some(program) => program.apply(context, &tex).clone(),
-            None => tex,
+        self.program.as_ref()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+    use windows::Win32::Foundation::HMODULE;
+    use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16G16B16A16_FLOAT;
+
+    const SIZE: (u32, u32) = (640, 480);
+
+    /// On the card that Windows has built in.
+    fn stage() -> Stage {
+        let (mut device, mut context) = (None, None);
+        // SAFETY: the results outlive the call.
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_WARP,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+            .unwrap();
         }
+        let scaling = Scaling { from: SIZE, to: SIZE, shown: SIZE, fps: 60, nv12: false, full_range: true };
+        Stage::new(device.unwrap(), context.unwrap(), scaling, 0.0)
+    }
+
+    /// What a screenshot shows of a picture that is `light` all over.
+    fn seen_as(stage: &mut Stage, light: f32) -> [u8; 4] {
+        let tex = surface::new_texture(&stage.device, &surface::picture_desc(SIZE, DXGI_FORMAT_R16G16B16A16_FLOAT)).unwrap();
+        let mut view = None;
+        // SAFETY: test only, live objects.
+        unsafe {
+            stage.device.CreateRenderTargetView(&tex, None, Some(&mut view)).unwrap();
+            stage.context.ClearRenderTargetView(view.as_ref(), &[light; 4]);
+        }
+        let (tx, rx) = channel();
+        stage.wanted.push((tx, None));
+        stage.take_in(&tex, None);
+        let frame = rx.recv().expect("no picture of an HDR screen")().unwrap();
+        frame.bgra[..4].try_into().unwrap()
+    }
+
+    /// A window with this grey gave 0.1384 on a screen with white at 216 nits.
+    #[test]
+    fn a_screenshot_of_an_hdr_screen_has_the_colours_of_the_windows() {
+        let mut stage = stage();
+        stage.white = 2.7;
+        assert_eq!(seen_as(&mut stage, 0.1384), [64, 64, 64, 255]);
+        assert_eq!(seen_as(&mut stage, 2.7), [255; 4]);
+    }
+
+    #[test]
+    fn highlights_get_their_room_slowly() {
+        let mut stage = stage();
+        (stage.white, stage.highlights) = (2.7, true);
+        let white: Vec<u8> = (0..90).map(|_| seen_as(&mut stage, 2.7)[0]).collect();
+        assert!(white[0] >= 254 && white[79] < 235 && white[80..].iter().all(|w| *w == white[80]), "{white:?}");
+        assert!(white.windows(2).all(|two| two[0] >= two[1] && two[0] - two[1] <= 2), "{white:?}");
+        assert!(seen_as(&mut stage, 9.0)[0] > white[80], "what is brighter than white looks brighter");
+        assert_eq!(seen_as(&mut stage, 0.1384), [64, 64, 64, 255], "dark colours are as they were");
+        stage.highlights = false;
+        assert!((0..80).map(|_| seen_as(&mut stage, 2.7)[0]).last().unwrap() == 255);
     }
 }

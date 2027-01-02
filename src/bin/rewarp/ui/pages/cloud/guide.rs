@@ -2,7 +2,8 @@
 //! each step a field for what comes out of it.
 
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
-use egui::{Align, Align2, Color32, CursorIcon, Key, Label, Layout, Pos2, Rect, RichText, Rounding, Sense, Stroke, Ui, UiBuilder, Vec2};
+use egui::{Align, Align2, Color32, CursorIcon, Label, Layout, Pos2, Rect, RichText, Rounding, Sense, Stroke, Ui, UiBuilder, Vec2};
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{icons, Button};
 
@@ -10,7 +11,7 @@ use super::providers::{Does, Field, Provider, Step};
 use super::Form;
 use crate::ui::pages::settings::settings_field;
 use crate::ui::pages::widgets;
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 /// What the guide lies on.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -22,19 +23,19 @@ pub enum Ground {
 
 impl Ground {
     fn tile(self) -> Color32 {
-        if self == Self::Page { color::SURFACE } else { color::HOVER }
+        if self == Self::Page { color::surface() } else { color::hover() }
     }
 
     fn tile_hovered(self) -> Color32 {
-        if self == Self::Page { color::HOVER } else { color::GREY_BUTTON }
+        if self == Self::Page { color::hover() } else { color::grey_button() }
     }
 
     fn number(self) -> Color32 {
-        if self == Self::Page { color::HOVER } else { color::GREY_BUTTON }
+        if self == Self::Page { color::hover() } else { color::grey_button() }
     }
 
     fn line(self) -> Color32 {
-        if self == Self::Page { color::LINE_SOFT } else { color::GREY_BUTTON }
+        if self == Self::Page { color::line_soft() } else { color::grey_button() }
     }
 
     /// Above and below a step. Less in a window, for low screens.
@@ -76,15 +77,15 @@ fn tile(ui: &mut Ui, on: Ground, r: Rect, provider: Provider, chosen: bool) -> b
     let (p, round) = (ui.painter(), Rounding::same(radius::MD));
     p.rect_filled(r, round, if resp.hovered() && !chosen { on.tile_hovered() } else { on.tile() });
     if chosen {
-        p.rect_filled(r, round, color::ACCENT_SOFT);
+        p.rect_filled(r, round, color::accent_soft());
     }
     let room = r.width() - space::MD * 2.0;
     let line = |words: &str, y: f32, font: egui::FontId, ink| {
-        let words = widgets::fit(ui, tr_ui(words), font.clone(), room);
+        let words = widgets::fit(ui, tr(words), font.clone(), room);
         p.text(Pos2::new(r.left() + space::MD, r.center().y + y), Align2::LEFT_CENTER, words, font, ink);
     };
-    line(provider.name(), -9.0, text::label(), if chosen { color::ACCENT_DEFAULT } else { color::TEXT });
-    line(provider.detail(), 10.0, text::caption(), color::TEXT_MUTED);
+    line(provider.name(), -9.0, text::label(), if chosen { color::accent() } else { color::TEXT });
+    line(provider.detail(), 10.0, text::caption(), color::text_muted());
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
@@ -111,7 +112,7 @@ pub fn steps(ui: &mut Ui, on: Ground, form: &mut Form) -> Pressed {
         let here = one_step(ui, on, form, n + 1, step, done);
         pressed = if here == Pressed::Nothing { pressed } else { here };
         ui.add_space(on.pad());
-        let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+        let line = place::strip(ui, 1.0);
         ui.painter().hline(line.x_range(), line.center().y, Stroke::new(1.0_f32, on.line()));
     }
     pressed
@@ -125,8 +126,8 @@ fn one_step(ui: &mut Ui, on: Ground, form: &mut Form, number: usize, step: &Step
     let mut words_w = wide - INDENT;
     if let Some(button) = step.button.filter(|_| beside) {
         let line = Rect::from_min_size(start, Vec2::new(wide, WORDS_H));
-        let mut place = ui.new_child(UiBuilder::new().id_salt((number, "button")).max_rect(line).layout(Layout::right_to_left(Align::Center)));
-        pressed = place.add(Button::secondary(tr_ui(button.0))).clicked();
+        let mut place = ui.new_child(UiBuilder::new().id_salt((number, "button")).max_rect(line).layout(place::from_right()));
+        pressed = place.add(Button::secondary(tr(button.0))).clicked();
         words_w -= place.min_rect().width() + space::XXL;
     }
     words(ui, on, words_w, number, step, done);
@@ -134,7 +135,7 @@ fn one_step(ui: &mut Ui, on: Ground, form: &mut Form, number: usize, step: &Step
         ui.add_space(space::SM);
         ui.horizontal(|ui| {
             ui.add_space(INDENT);
-            pressed = ui.add(Button::secondary(tr_ui(button.0))).clicked();
+            pressed = ui.add(Button::secondary(tr(button.0))).clicked();
         });
     }
     let mut enter = false;
@@ -151,27 +152,27 @@ fn one_step(ui: &mut Ui, on: Ground, form: &mut Form, number: usize, step: &Step
 
 /// Its number, or a tick once it is done, and what to do.
 fn words(ui: &mut Ui, on: Ground, width: f32, number: usize, step: &Step, done: bool) {
-    let what = ui.fonts(|fonts| fonts.layout_job(marked(tr_ui(step.text), width)));
-    let (all, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), NUMBER + BETWEEN + what.size().y), Sense::hover());
+    let what = ui.fonts(|fonts| fonts.layout_job(marked(tr(step.text), width)));
+    let all = place::strip(ui, NUMBER + BETWEEN + what.size().y);
     let p = ui.painter();
     let middle = all.min + Vec2::splat(NUMBER / 2.0);
     if done {
-        p.circle_filled(middle, NUMBER / 2.0, color::ACCENT_DEFAULT);
-        icons::paint(p, middle, icons::CHECK, 13.0, color::ON_PRIMARY);
+        p.circle_filled(middle, NUMBER / 2.0, color::accent());
+        icons::paint(p, middle, icons::CHECK, 13.0, color::on_accent());
     } else {
         p.circle_filled(middle, NUMBER / 2.0, on.number());
         p.text(middle, Align2::CENTER_CENTER, number, text::label(), color::TEXT);
     }
     let left = all.left() + INDENT;
-    p.text(Pos2::new(left, middle.y), Align2::LEFT_CENTER, widgets::fit(ui, tr_ui(step.title), text::title(), width), text::title(), color::TEXT);
-    p.galley(Pos2::new(left, all.top() + NUMBER + BETWEEN), what, color::TEXT_MUTED);
+    p.text(Pos2::new(left, middle.y), Align2::LEFT_CENTER, widgets::fit(ui, tr(step.title), text::title(), width), text::title(), color::TEXT);
+    p.galley(Pos2::new(left, all.top() + NUMBER + BETWEEN), what, color::text_muted());
 }
 
 /// What is between stars is the name of a button, and lighter.
 fn marked(words: &str, width: f32) -> LayoutJob {
     let mut job = LayoutJob { wrap: TextWrapping { max_width: width, ..Default::default() }, ..Default::default() };
     for (n, part) in words.split('*').enumerate() {
-        let (font_id, color) = if n % 2 == 1 { (text::label(), color::TEXT) } else { (text::body(), color::TEXT_MUTED) };
+        let (font_id, color) = if n % 2 == 1 { (text::label(), color::TEXT) } else { (text::body(), color::text_muted()) };
         job.append(part, 0.0, TextFormat { font_id, color, ..Default::default() });
     }
     job
@@ -190,7 +191,7 @@ fn fields(ui: &mut Ui, form: &mut Form, fields: &[Field], each_row: usize) -> bo
             for field in row {
                 let hint = form.provider.hint(*field);
                 let answer = ui.push_id(*field as u8, |ui| ui.add_enabled_ui(!busy, |ui| settings_field(ui, form.value(*field), hint, w, *field == Field::Secret)).inner).inner;
-                enter |= answer.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                enter |= place::entered(&answer);
                 if answer.changed() {
                     form.problem = None;
                 }
@@ -204,18 +205,18 @@ fn fields(ui: &mut Ui, form: &mut Form, fields: &[Field], each_row: usize) -> bo
 pub fn foot(ui: &mut Ui, on: Ground, form: &Form) -> Pressed {
     let busy = form.asked.is_some();
     let mut pressed = Pressed::Nothing;
-    ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 34.0), Layout::right_to_left(Align::Center), |ui| {
+    ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 34.0), place::from_right(), |ui| {
         ui.spacing_mut().item_spacing = Vec2::new(space::SM, 0.0);
-        let go = Button::accent(tr_ui(form.guide.go(busy)));
+        let go = Button::accent(tr(form.guide.go(busy)));
         if ui.add(go.enabled(!busy && form.is_enough())).clicked() {
             pressed = Pressed::Go;
         }
-        if on == Ground::Window && ui.add(Button::secondary(tr_ui("Cancel"))).clicked() {
+        if on == Ground::Window && ui.add(Button::secondary(tr("Cancel"))).clicked() {
             pressed = Pressed::Cancel;
         }
         if let Some(why) = &form.problem {
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.add(Label::new(RichText::new(tr_ui(why.words())).font(text::body()).color(color::DANGER)).wrap());
+                ui.add(Label::new(RichText::new(tr(why.words())).font(text::body()).color(color::DANGER)).wrap());
             });
         }
     });

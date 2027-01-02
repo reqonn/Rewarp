@@ -1,15 +1,18 @@
-//! Developer check of every encoder: a made-up film with flashes and clicks at
-//! the same moments is written, read back and compressed with a trim. Ignored
-//! by default because it needs real encoders.
+//! Checks of every encoder this PC has. The long one is ignored by default: a
+//! made-up film with flashes and clicks at the same moments is written, read back
+//! and compressed with a trim.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::Arc;
 
 use super::*;
-use crate::transcoder::sound::Sound;
-use crate::transcoder::source::{probe, Pixels, Source};
-use crate::transcoder::{compress_with, CompressCodec, CompressOptions, Force};
+use crate::clip_file::{probe_mp4_frame_times, read_video_facts};
+use crate::config::MotionBlur;
+use crate::recode::sound::Sound;
+use crate::recode::source::{probe, Pixels, Source};
+use crate::recode::{compress_with, CompressCodec, CompressOptions, Force};
+use crate::test_dir::TestDir;
 
 const W: usize = 1280;
 const H: usize = 720;
@@ -47,7 +50,7 @@ fn marks(path: &Path) -> (Vec<f64>, Vec<f64>) {
     let (mut seen, mut heard): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
     while let Some(f) = src.next().expect("decode") {
         let Pixels::Memory(px, ..) = src.pixels(&f).expect("pixels") else { panic!("texture") };
-        let t = f.pts_100ns as f64 / 1e7;
+        let t = f.at_100ns as f64 / 1e7;
         if px[..1000].iter().map(|v| u32::from(*v)).sum::<u32>() > 160_000 && seen.last().is_none_or(|l| t - l > 0.2) {
             seen.push(t);
         }
@@ -76,6 +79,27 @@ fn check(what: &str, path: &Path, want: &[f64]) {
     }
 }
 
+/// As in a clip that ends where pictures are missing.
+#[test]
+fn the_last_picture_stays_until_the_end() {
+    let _mf = MediaFoundation::start().unwrap();
+    let dir = TestDir::new("last-picture");
+    let (w, h) = (640, 360);
+    let grey = vec![90; w as usize * 4 * h as usize];
+    for (backend, codec) in attempts(VideoCodec::Hevc) {
+        let path = dir.join(format!("{backend:?}-{codec:?}.mp4"));
+        let settings = Settings { width: w, height: h, fps: 30.0, codec, rate: Rate::Quality(24), sound_bps: 0, secs: 2.0, tune: None };
+        let Ok(mut out) = VideoOut::open(&path, settings, backend, None) else { continue };
+        for n in 0..10 {
+            out.push_bgra(&grey, w as usize * 4, w, h, n * 333_333).unwrap();
+        }
+        out.finish().unwrap();
+        let (times, secs) = (probe_mp4_frame_times(&path), read_video_facts(&path).unwrap().duration_secs);
+        assert!(times.len() == 10 && (times[9] - 0.3).abs() < 0.002, "{backend:?} {codec:?}: {times:?}");
+        assert!((secs - 2.0).abs() < 0.01, "{backend:?} {codec:?}: {secs} s");
+    }
+}
+
 /// `cargo test --release --lib every_encoder_keeps_time -- --ignored --nocapture`,
 /// `REWARP_TEST_ENC=Nvenc_Hevc,Software_H264` for some of them only.
 #[test]
@@ -101,7 +125,7 @@ fn every_encoder_keeps_time() {
             fps: 60.0,
             codec,
             rate: Rate::Bitrate(6_000_000),
-            audio_bps: 192_000,
+            sound_bps: 192_000,
             secs: SECS as f64,
             tune: None,
         };
@@ -120,7 +144,7 @@ fn every_encoder_keeps_time() {
         }
         let done = out.finish().expect("finish");
         assert_eq!(done.frames, SECS as u64 * 60);
-        let times = crate::remuxer::probe_mp4_frame_times(&path);
+        let times = probe_mp4_frame_times(&path);
         assert_eq!(times.len(), SECS * 60, "{backend:?} {codec:?}");
         last.clone_from(&path);
         let name = format!("{backend:?} {codec:?} {:.2} Mbps", done.bytes as f64 * 8e-6 / SECS as f64);
@@ -129,12 +153,12 @@ fn every_encoder_keeps_time() {
             check(&name, &path, &MARKS);
             // A part of it, smaller and at half the frame rate.
             let small = dir.join(format!("{backend:?}_{codec:?}_part.mp4"));
-            let o = CompressOptions { max_mb: 1, height: 480, fps: 30, codec: CompressCodec::Hevc };
-            let (_, bytes) = compress_with(&path, &small, o, Some((2.0, 5.0)), 6.0, &Arc::new(AtomicU32::new(0)), &AtomicBool::new(false), None, Force::default()).expect("compress");
-            assert!(bytes < 1_048_576);
+            let o = CompressOptions { max_mb: 1, height: 480, fps: 30, codec: CompressCodec::Hevc, blur: MotionBlur::Off };
+            let made = compress_with(&path, &small, o, Some((2.0, 5.0)), 6.0, &Arc::new(AtomicU32::new(0)), &AtomicBool::new(false), None, Force::default()).expect("compress");
+            assert!(made.bytes < 1_048_576);
             // 30 fps and a start between frames may shift the flash by one frame.
             let (seen, heard) = marks(&small);
-            println!("   part: {bytes} bytes, picture {seen:.3?}, sound {heard:.3?}");
+            println!("   part: {} bytes, picture {seen:.3?}, sound {heard:.3?}", made.bytes);
             assert!(seen.iter().zip([0.5, 2.5]).all(|(a, b)| (a - b).abs() < 0.036) && seen.len() == 2);
             assert!(heard.iter().zip([0.5, 2.5]).all(|(a, b)| (a - b).abs() < 0.012) && heard.len() == 2);
         });
@@ -144,7 +168,7 @@ fn every_encoder_keeps_time() {
     }
     // Stopping leaves nothing behind.
     let (src, gone) = (last, dir.join("gone.mp4"));
-    let o = CompressOptions { max_mb: 1, height: 360, fps: 0, codec: CompressCodec::Auto };
+    let o = CompressOptions { max_mb: 1, height: 360, fps: 0, codec: CompressCodec::Auto, blur: MotionBlur::Off };
     let r = compress_with(&src, &gone, o, None, 6.0, &Arc::new(AtomicU32::new(0)), &AtomicBool::new(true), None, Force::default());
     assert!(r.is_err() && !gone.exists());
     if std::env::var("REWARP_TEST_KEEP").is_err() {

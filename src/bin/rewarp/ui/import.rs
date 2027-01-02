@@ -5,12 +5,13 @@ mod list;
 #[cfg(test)]
 mod tests;
 
-use super::tr_ui;
+use super::tr;
 use crate::state::RewarpUiState;
 use add_folder::{AddFolder, Added};
-use eframe::egui::{self, pos2, vec2, Align, Align2, Id, Layout, RichText, Sense, Ui};
+use eframe::egui::{self, pos2, vec2, Align2, Id, RichText, Ui};
 use rewarp::ipc::Request;
-use rewarp::library::ExternalClipSource;
+use rewarp::library::FoundFolder;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{modal, Button, Toggle};
 
@@ -42,9 +43,9 @@ pub fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
     match action {
         Action::AddFolder => add_folder.start(ctx),
         Action::Import => {
-            let folders = ticked(state).map(|s| s.folder.to_string_lossy().into_owned()).collect();
+            let folders = ticked(state).map(|s| s.path.to_string_lossy().into_owned()).collect();
             let move_files = state.import.move_files;
-            state.send_async(Request::Import { folders, move_files });
+            state.send_aside(Request::Import { folders, move_files });
             state.import.open = false;
         }
         Action::Cancel => state.import.open = false,
@@ -55,16 +56,15 @@ pub fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
     }
 }
 
-fn ticked(state: &RewarpUiState) -> impl Iterator<Item = &ExternalClipSource> {
+fn ticked(state: &RewarpUiState) -> impl Iterator<Item = &FoundFolder> {
     let ticks = state.import.ticked.iter().copied();
     state.import.found.iter().zip(ticks).filter_map(|(source, on)| on.then_some(source))
 }
 
-fn add_source(state: &mut RewarpUiState, source: ExternalClipSource) {
+fn add_source(state: &mut RewarpUiState, source: FoundFolder) {
     // Windows does not tell capital letters apart.
     let known = state.import.found.iter().any(|s| {
-        s.folder.as_os_str().eq_ignore_ascii_case(source.folder.as_os_str())
-            || s.folder == source.folder
+        s.path.as_os_str().eq_ignore_ascii_case(source.path.as_os_str()) || s.path == source.path
     });
     if !known {
         state.import.ticked.resize(state.import.found.len(), false);
@@ -75,16 +75,16 @@ fn add_source(state: &mut RewarpUiState, source: ExternalClipSource) {
 
 fn content(ui: &mut Ui, state: &mut RewarpUiState, adding: bool) -> Action {
     ui.spacing_mut().item_spacing = vec2(space::SM, 0.0);
-    ui.label(RichText::new(tr_ui("Import clips")).font(text::heading()).color(color::TEXT));
+    ui.label(RichText::new(tr("Import clips")).font(text::heading()).color(color::TEXT));
     ui.add_space(6.0);
-    let hint = RichText::new(tr_ui("Pick the folders to bring into your library."));
-    ui.label(hint.font(text::body()).color(color::TEXT_MUTED));
+    let hint = RichText::new(tr("Pick the folders to bring into your library."));
+    ui.label(hint.font(text::body()).color(color::text_muted()));
     ui.add_space(space::LG);
     if !state.import.looked {
-        message_box(ui, tr_ui("Looking for clips…"), None);
+        message_box(ui, tr("Looking for clips…"), None);
     } else if state.import.found.is_empty() {
-        let checked = tr_ui("Checked Medal, ShadowPlay, OBS, SteelSeries, Outplayed and Game Bar.");
-        message_box(ui, tr_ui("No clips from other apps found"), Some(checked));
+        let checked = tr("Looked for clips of Medal, ShadowPlay, OBS, SteelSeries, Outplayed and Game Bar.");
+        message_box(ui, tr("No clips from other apps found"), Some(checked));
     } else {
         list::show(ui, state);
     }
@@ -93,9 +93,9 @@ fn content(ui: &mut Ui, state: &mut RewarpUiState, adding: bool) -> Action {
 }
 
 fn message_box(ui: &mut Ui, title: &str, below: Option<&str>) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 92.0), Sense::hover());
+    let rect = place::strip(ui, 92.0);
     let painter = ui.painter();
-    painter.rect_filled(rect, radius::MD, color::INSET);
+    painter.rect_filled(rect, radius::MD, color::inset());
     let shift = if below.is_some() { 10.0 } else { 0.0 };
     let middle = rect.center();
     let line = |y: f32, text: &str, font, ink| {
@@ -103,27 +103,27 @@ fn message_box(ui: &mut Ui, title: &str, below: Option<&str>) {
     };
     line(middle.y - shift, title, text::label(), color::TEXT);
     if let Some(below) = below {
-        line(middle.y + shift, below, text::caption(), color::TEXT_MUTED);
+        line(middle.y + shift, below, text::caption(), color::text_muted());
     }
 }
 
 fn bottom_row(ui: &mut Ui, state: &mut RewarpUiState, adding: bool) -> Action {
-    let count: usize = ticked(state).map(|s| s.clip_count).sum();
+    let count: usize = ticked(state).map(|s| s.clips.len()).sum();
     ui.horizontal(|ui| {
-        ui.add(Toggle::new(&mut state.import.move_files, color::ACCENT_DEFAULT));
-        let label = RichText::new(tr_ui("Move instead of copy")).font(text::body());
-        ui.label(label.color(color::TEXT_MUTED));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.add(Toggle::new(&mut state.import.move_files));
+        let label = RichText::new(tr("Move instead of copy")).font(text::body());
+        ui.label(label.color(color::text_muted()));
+        place::at_right(ui, |ui| {
             let mut action = Action::None;
             let label = import_label(count);
             if ui.add(Button::primary(&label).enabled(count > 0)).clicked() {
                 action = Action::Import;
             }
-            let label = if adding { tr_ui("Adding…") } else { tr_ui("Add folder…") };
+            let label = if adding { tr("Adding…") } else { tr("Add folder…") };
             if ui.add(Button::secondary(label).enabled(!adding)).clicked() {
                 action = Action::AddFolder;
             }
-            if ui.add(Button::ghost(tr_ui("Cancel"))).clicked() {
+            if ui.add(Button::ghost(tr("Cancel"))).clicked() {
                 action = Action::Cancel;
             }
             action
@@ -135,7 +135,7 @@ fn bottom_row(ui: &mut Ui, state: &mut RewarpUiState, adding: bool) -> Action {
 
 fn import_label(count: usize) -> String {
     match count {
-        0 => tr_ui("Import").to_owned(),
-        n => format!("{} ({n})", tr_ui("Import")),
+        0 => tr("Import").to_owned(),
+        n => format!("{} ({n})", tr("Import")),
     }
 }

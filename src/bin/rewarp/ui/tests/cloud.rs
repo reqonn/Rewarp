@@ -2,12 +2,12 @@
 
 use super::rest::with_clips;
 use super::*;
-use crate::state::{NavTab, SettingsCategory};
+use crate::state::{MainPage, SettingsTab};
 
 /// What the menu of a clip says.
 fn menu(state: &mut RewarpUiState, clip: i64) -> Vec<String> {
     let ctx = context();
-    state.navigate(NavTab::AllClips);
+    state.navigate(MainPage::AllClips);
     frame(&ctx, state, vec![]);
     pages::open_clip_menu(&ctx, state, clip, Pos2::new(500.0, 300.0));
     frame(&ctx, state, vec![]);
@@ -39,7 +39,7 @@ fn nothing_about_it_until_a_storage_is_connected() {
 #[test]
 fn a_clip_goes_there_from_the_menu() {
     let (ctx, mut state) = (context(), with_clips().with_uploads());
-    state.navigate(NavTab::AllClips);
+    state.navigate(MainPage::AllClips);
     frame(&ctx, &mut state, vec![]);
     pages::open_clip_menu(&ctx, &mut state, 4, Pos2::new(500.0, 300.0));
     click(&ctx, &mut state, "Upload to cloud");
@@ -58,7 +58,7 @@ fn a_clip_goes_there_from_the_menu() {
 #[test]
 fn the_page_of_a_connected_storage() {
     let (ctx, mut state) = (context(), with_clips().with_uploads());
-    state.open_settings(SettingsCategory::Cloud, 0);
+    state.open_settings(SettingsTab::Cloud, 0);
     frame(&ctx, &mut state, vec![]);
     let shown = texts(&frame(&ctx, &mut state, vec![]));
     assert!(has(&shown, "s3.example.com") && has(&shown, "Links work for 7 days until this is set up."), "{shown:?}");
@@ -81,7 +81,7 @@ fn the_page_of_a_connected_storage() {
 #[test]
 fn the_guide_is_in_line() {
     let (ctx, mut state) = (context(), RewarpUiState::for_tests());
-    state.open_settings(SettingsCategory::Cloud, 0);
+    state.open_settings(SettingsTab::Cloud, 0);
     for provider in ["Cloudflare R2", "Backblaze B2", "Amazon S3", "Other"] {
         click(&ctx, &mut state, provider);
         let output = frame(&ctx, &mut state, vec![]);

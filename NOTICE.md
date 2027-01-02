@@ -1,15 +1,14 @@
 # Notice
 
 Copyright © 2026 reqonn and contributors.
-Parts are from [BioBuch/Rewind](https://github.com/BioBuch/Rewind), copyright © BioBuch.
+Inspired by [Rewind](https://github.com/BioBuch/Rewind) by BioBuch.
 
 This program is free software under the [GNU General Public License, version 3](LICENSE).
 It comes without any warranty.
 
 ## Additional terms
 
-These are added under section 7 of the GPL. They cover the parts written by
-reqonn and contributors, not the parts from BioBuch/Rewind.
+These are added under section 7 of the GPL.
 
 If you share this program, or anything that uses its code or design files:
 

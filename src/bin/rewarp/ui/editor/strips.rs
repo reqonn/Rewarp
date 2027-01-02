@@ -139,19 +139,19 @@ impl Default for Strips {
 }
 
 /// Reads a picture file, at most `most` wide or high.
-fn read(path: &str, most: u32) -> Option<ColorImage> {
-    let img = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?;
+fn read(path: &str, upright: bool, most: u32) -> Option<ColorImage> {
+    let img = rewarp::picture_file::open_turned(Path::new(path), upright).ok()?;
     let img = if img.width().max(img.height()) > most { img.thumbnail(most, most) } else { img };
     let img = img.to_rgba8();
     Some(ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()))
 }
 
 /// The same in the background. `now`: before all others.
-fn reading(queue: &Queue, now: bool, ctx: &Context, path: &str, most: u32) -> Receiver<ColorImage> {
+fn reading(queue: &Queue, now: bool, ctx: &Context, m: &Media, most: u32) -> Receiver<ColorImage> {
     let (tx, rx) = mpsc::channel();
-    let (path, ctx) = (path.to_owned(), ctx.clone());
+    let (path, upright, ctx) = (m.path.clone(), m.upright, ctx.clone());
     queue.add(now, move || {
-        if let Some(img) = read(&path, most) {
+        if let Some(img) = read(&path, upright, most) {
             let _ = tx.send(img);
             ctx.request_repaint();
         }
@@ -206,9 +206,9 @@ impl Strips {
         self.small.remove(path);
     }
 
-    fn still(&mut self, ctx: &Context, path: &str) -> &mut Still {
-        let s = self.stills.entry(path.to_owned()).or_insert_with(|| {
-            let rx = reading(&self.quick, true, ctx, path, FULL);
+    fn still(&mut self, ctx: &Context, m: &Media) -> &mut Still {
+        let s = self.stills.entry(m.path.clone()).or_insert_with(|| {
+            let rx = reading(&self.quick, true, ctx, m, FULL);
             Still { rx: Some(rx), plain: None, changed: Vec::new(), held: Held::default(), used: 0 }
         });
         s.used = self.frame;
@@ -223,9 +223,9 @@ impl Strips {
 
     /// A picture file in the given colours, with its dots. `None` until it was
     /// read.
-    pub(super) fn still_in(&mut self, ctx: &Context, path: &str, l: &Look) -> Option<(TextureHandle, Arc<ColorImage>)> {
+    pub(super) fn still_in(&mut self, ctx: &Context, m: &Media, l: &Look) -> Option<(TextureHandle, Arc<ColorImage>)> {
         let frame = self.frame;
-        let s = self.still(ctx, path);
+        let s = self.still(ctx, m);
         let plain = s.plain.clone()?;
         if l.is_plain() {
             return Some(plain);
@@ -261,21 +261,21 @@ impl Strips {
         }
         let main = p.starts().zip(&p.parts).map(|(at, q)| (at, at + q.len(), q));
         let all = main.chain(p.layers.iter().map(|l| (l.at, l.end(), &l.part)));
-        let mut soon: Vec<(f64, &str)> = all
+        let mut soon: Vec<(f64, &Media)> = all
             .filter(|&(at, end, q)| at < t + SOON && end > t - 1.0 && p.media[q.media].still && q.hides.is_none())
-            .map(|(at, end, q)| ((at - t).max(t - end).max(0.0), p.media[q.media].path.as_str()))
+            .map(|(at, end, q)| ((at - t).max(t - end).max(0.0), &p.media[q.media]))
             .collect();
         soon.sort_by(|a, b| a.0.total_cmp(&b.0));
         soon.truncate(NEXT);
         // The last one asked for is read first.
-        for (_, path) in soon.into_iter().rev() {
-            self.still(ctx, path);
+        for (_, m) in soon.into_iter().rev() {
+            self.still(ctx, m);
         }
     }
 
     /// A picture file in small, in its own colours.
-    pub(super) fn small(&mut self, ctx: &Context, path: &str) -> Option<&TextureHandle> {
-        let s = self.small.entry(path.to_owned()).or_insert_with(|| Small { rx: Some(reading(&self.quick, false, ctx, path, SMALL)), tex: None });
+    pub(super) fn small(&mut self, ctx: &Context, m: &Media) -> Option<&TextureHandle> {
+        let s = self.small.entry(m.path.clone()).or_insert_with(|| Small { rx: Some(reading(&self.quick, false, ctx, m, SMALL)), tex: None });
         if let Some(img) = s.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             s.tex = Some(ctx.load_texture("editor_small", img, TextureOptions::LINEAR));
             s.rx = None;
@@ -286,7 +286,7 @@ impl Strips {
     /// The picture nearest to a time of a video.
     pub(super) fn picture(&mut self, ctx: &Context, m: &Media, secs: f64) -> Option<&TextureHandle> {
         if m.still {
-            return self.small(ctx, &m.path);
+            return self.small(ctx, m);
         }
         if !self.films.contains_key(&m.path) {
             if self.films.values().filter(|s| s.busy).count() >= FILMS {
@@ -357,6 +357,7 @@ impl Strips {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
 
     #[test]
     fn the_ones_not_needed_for_longest_go_first() {
@@ -376,16 +377,15 @@ mod tests {
 
     #[test]
     fn a_picture_that_was_let_go_of_comes_back() {
-        let dir = std::env::temp_dir().join(format!("rewarp-strips-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new("strips");
         let file = dir.join("a.png");
         image::RgbaImage::from_pixel(600, 300, image::Rgba([200, 40, 90, 255])).save(&file).unwrap();
-        let path = file.to_string_lossy().into_owned();
+        let media = Media::picture(file.to_string_lossy().into_owned(), "a".into(), 600, 300);
         let (ctx, mut strips) = (Context::default(), Strips::default());
         let wait = |strips: &mut Strips| {
             let from = Instant::now();
             loop {
-                if let Some((tex, dots)) = strips.still_in(&ctx, &path, &Look { color: -1.0, ..Look::default() }) {
+                if let Some((tex, dots)) = strips.still_in(&ctx, &media, &Look { color: -1.0, ..Look::default() }) {
                     return (tex.size(), dots.pixels[0]);
                 }
                 assert!(from.elapsed() < Duration::from_secs(20), "never read");
@@ -397,11 +397,10 @@ mod tests {
         strips.stills.clear();
         assert_eq!(wait(&mut strips).0, [600, 300]);
         let from = Instant::now();
-        while strips.small(&ctx, &path).is_none() {
+        while strips.small(&ctx, &media).is_none() {
             assert!(from.elapsed() < Duration::from_secs(20), "never read");
             std::thread::sleep(Duration::from_millis(2));
         }
-        assert_eq!(strips.small(&ctx, &path).map(TextureHandle::size), Some([256, 128]));
-        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(strips.small(&ctx, &media).map(TextureHandle::size), Some([256, 128]));
     }
 }

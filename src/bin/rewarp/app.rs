@@ -11,10 +11,10 @@ use crate::window_place::{self, Left, PxRect, Settled, StartPlace};
 use crate::{dev, ui, Role};
 use eframe::egui::{self, ViewportCommand};
 use idle::{Idle, IdleStep};
-use rewarp::config::{AppConfig, WindowSettings};
+use rewarp::config::{AppConfig, MotionBlur, WindowSettings};
 use rewarp::health::{self, Frames};
 use rewarp::ipc::Request;
-use rewarp::{player, screen, win_ffi};
+use rewarp::{player, screen, win32};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -22,7 +22,6 @@ pub const TITLE: &str = "Rewarp";
 /// Another one than the app's, which is looked for by its title.
 pub const PHOTO_TITLE: &str = rewarp::photo::WINDOW_TITLE;
 const PHOTO_SIZE: [f32; 2] = [1320.0, 840.0];
-
 
 /// How long closing waits for the recorder to take the last changes.
 const LAST_CHANGES: Duration = Duration::from_secs(8);
@@ -42,13 +41,13 @@ pub fn run(role: Role, scripted: bool, setup_step: Option<usize>) {
     let for_photo = matches!(role, Role::Photo(_));
     let place = match for_photo {
         true if scripted => StartPlace { size: dev::window_size().unwrap_or(PHOTO_SIZE), ..StartPlace::DEFAULT },
-        true => StartPlace::in_the_middle(PHOTO_SIZE, win_ffi::pointer_place(), &window_place::present_monitors()),
+        true => StartPlace::in_the_middle(PHOTO_SIZE, win32::pointer_place(), &window_place::present_monitors()),
         false => start_place(scripted),
     };
     let title = if for_photo { PHOTO_TITLE } else { TITLE };
     dev::boot_mark("settings read");
     let icon =
-        egui::IconData { rgba: rewarp::app_icon::render_icon_rgba(256), width: 256, height: 256 };
+        egui::IconData { rgba: rewarp::app_icon::draw_app_icon(256), width: 256, height: 256 };
     dev::boot_mark("icon drawn");
 
     let options = eframe::NativeOptions {
@@ -93,7 +92,7 @@ fn log_the_card(cc: &eframe::CreationContext<'_>) {
 }
 
 fn start_place(scripted: bool) -> StartPlace {
-    let config = AppConfig::load_from_dir(&AppConfig::app_data_dir());
+    let config = AppConfig::read_from(&AppConfig::rewarp_folder());
     let saved = StartPlace::from_config(&config, &window_place::present_monitors());
     if !scripted && dev::window_size().is_none() && !dev::maximized() {
         return saved;
@@ -153,7 +152,7 @@ impl App {
         setup_step: Option<usize>,
     ) -> Self {
         dev::boot_mark("window and OpenGL");
-        win_ffi::stop_raw_input();
+        win32::stop_raw_input();
         ctx.set_fonts(rewarp::ui_kit::fonts::definitions());
         ui::install_style(ctx);
         player::prewarm_device();
@@ -166,22 +165,27 @@ impl App {
             window_place::move_window_to(rect);
         }
 
-        let mut state = RewarpUiState::connect_and_init(photo.is_some());
+        let mut state = RewarpUiState::connected(photo.is_some());
         dev::boot_mark("recorder answered");
+        ui::follow_theme(ctx, &state.snapshot.config.app);
+        if photo.is_none() && state.snapshot.config.app.motion_blur != MotionBlur::Off {
+            // So that it does not take a moment when the first clip is opened.
+            rewarp::motion_blur::ready();
+        }
         if let Some(path) = &photo {
             state.photo = Some(Box::new(ui::photo::PhotoEditor::open_file(ctx, path.clone())));
         }
         let (quit, repaint) = (state.frame.quit.clone(), ctx.clone());
         if photo.is_none() {
             // One window hears it, and that has to be the app.
-            win_ffi::on_quit(move || {
+            win32::on_quit(move || {
                 quit.store(true, Ordering::Relaxed);
                 repaint.request_repaint();
             });
         }
         if !scripted && photo.is_none() {
             let new_here = !state.snapshot.config.app.welcomed;
-            state.pages.whats_new = WhatsNew::after_update(&AppConfig::app_data_dir(), new_here);
+            state.pages.whats_new = WhatsNew::after_update(&AppConfig::rewarp_folder(), new_here);
             state.pages.send_logs = SendLogs::after_crash();
         }
         if let Some(step) = setup_step {
@@ -193,9 +197,9 @@ impl App {
         let fullscreen = place.fullscreen && state.pages.send_logs.is_none();
         let unseen = (place.maximized || fullscreen) && window_place::show_unseen(place.maximized);
         // Full screen has another edge, so this one comes first.
-        let corners_done = unseen && win_ffi::apply_win11_rounded_corners_to_active_window();
+        let corners_done = unseen && win32::round_window_corners();
         if unseen && fullscreen {
-            state.frame.fullscreen = win_ffi::set_active_window_borderless_fullscreen(true);
+            state.frame.fullscreen = win32::cover_screen(true);
             state.frame.fullscreen_applied = state.frame.fullscreen;
         }
 
@@ -223,15 +227,18 @@ impl App {
     fn look_after_window(&mut self, ctx: &egui::Context) {
         let asks = std::mem::take(&mut self.state.frame.want_front);
         if (asks || self.frame == 2) && self.script.is_none() {
-            win_ffi::bring_own_window_to_front();
+            win32::bring_own_window_to_front();
         }
         let front = ctx.input(|i| i.focused);
         let came = front && !std::mem::replace(&mut self.was_front, front);
+        if came {
+            self.state.ask_soon();
+        }
         if (came || self.frame == 1) && !self.for_photo && self.script.is_none() && ui::go_to::is_wanted() {
-            self.state.navigate(crate::state::NavTab::Screenshots);
+            self.state.navigate(crate::state::MainPage::Screenshots);
         }
         if !self.corners_done {
-            self.corners_done = win_ffi::apply_win11_rounded_corners_to_active_window();
+            self.corners_done = win32::round_window_corners();
         }
         if let Some(rect) = self.start {
             if self.frame <= PLACING_FRAMES {
@@ -271,7 +278,7 @@ impl App {
         if ours && self.settled.is_new(self.left, now) {
             let window = self.window_to_save(&self.state.snapshot.config.window);
             if window != self.state.snapshot.config.window {
-                self.state.dispatch_ipc(Request::Window(window), now);
+                self.state.ask_recorder(Request::Window(window));
             }
         }
     }
@@ -322,11 +329,10 @@ impl App {
         } else if self.state.link.answered {
             self.state.snapshot.config.clone()
         } else {
-            AppConfig::load_from_dir(&AppConfig::app_data_dir())
+            AppConfig::read_from(&AppConfig::rewarp_folder())
         }
     }
 }
-
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
@@ -345,7 +351,7 @@ impl eframe::App for App {
                 "screen {:?}, {} pixels per point, client {:?}",
                 raw.screen_rect,
                 ctx.pixels_per_point(),
-                win_ffi::own_client_size()
+                win32::our_inner_size()
             );
             println!("{line}");
             rewarp::log::info("dev", &line);
@@ -354,6 +360,7 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         rewarp::limits::follow(&self.state.snapshot.config.limits);
+        ui::follow_theme(ctx, &self.state.snapshot.config.app);
         dev::frame_mark(ctx, frame);
         self.watch_frames(ctx, frame);
         if let Some(mark) = FRAME_MARKS.get(self.frame as usize) {
@@ -367,7 +374,7 @@ impl eframe::App for App {
         if self.for_photo {
             ui::render_photo_window(ctx, &mut self.state);
         } else {
-            ui::render_app(ctx, &mut self.state);
+            ui::draw_window(ctx, &mut self.state);
         }
         self.free_memory(ctx);
         if (screen::wants_steady_drawing() || dev::steady()) && ctx.input(|i| i.focused) {
@@ -386,7 +393,7 @@ impl eframe::App for App {
         // The window may have moved since the last frame.
         self.look_where_it_is();
         // The recorder may be busy; nobody should have to look at that.
-        rewarp::win_ffi::hide_own_window();
+        rewarp::win32::hide_own_window();
         ui::editor::keep_draft(&self.state);
         self.state.finish_sending(LAST_CHANGES);
         let mut config = self.config_to_save();
@@ -398,7 +405,7 @@ impl eframe::App for App {
         }
         // What a backup brings is not overwritten here either.
         let Request::Settings(config) = last_words else { return };
-        if let Err(error) = config.save_to_dir(&AppConfig::app_data_dir()) {
+        if let Err(error) = config.write_to(&AppConfig::rewarp_folder()) {
             rewarp::log::warn("ui", &format!("settings not saved on exit: {error}"));
         }
     }

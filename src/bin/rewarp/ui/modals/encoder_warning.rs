@@ -1,6 +1,6 @@
 //! Says once that the chosen picture settings are too much for the encoder.
 
-use crate::ui::{pages::recorded_size, style::float_shadow, tr_ui};
+use crate::ui::{pages::recorded_size, style::float_shadow, tr};
 use eframe::egui::{
     self, vec2, Align, Align2, Area, Frame, Id, Layout, Margin, Order, Rect, RichText, Rounding,
     Sense,
@@ -46,9 +46,9 @@ impl Warning {
 /// `source` is the size that Native comes to.
 fn combination_that_is_too_much(config: &AppConfig, budget: u64, source: impl FnOnce() -> (u32, u32)) -> Option<Combination> {
     let source = if config.video.resolution.is_native() { source() } else { (0, 0) };
-    let fits = budget == 0 || config.fits_encode_budget(budget, source);
+    let fits = budget == 0 || config.encoder_keeps_up(budget, source);
     (!fits)
-        .then(|| [config.video.resolution.label(), config.video.fps.compact_label(), config.video.codec.short_name()])
+        .then(|| [config.video.resolution.label(), config.video.fps.tight_label(), config.video.codec.short_name()])
 }
 
 pub fn render(ctx: &egui::Context, snapshot: &RecorderState, now: f64) {
@@ -61,14 +61,14 @@ pub fn render(ctx: &egui::Context, snapshot: &RecorderState, now: f64) {
         ctx.data_mut(|d| d.get_temp_mut_or_default::<Warning>(id).step(now, too_much, hold));
     let Some(part_left) = part_left else { return };
 
-    let warning = tr_ui("Too much for this graphics card. Clips may stutter.");
-    let message = format!("{}: {warning}", config.top_bar_quality_label());
+    let warning = tr("Too much for this graphics card. Clips may stutter.");
+    let message = format!("{}: {warning}", config.quality_in_top_bar());
     let card = Area::new(id)
         .order(Order::Foreground)
         .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -66.0))
         .show(ctx, |ui| {
             Frame::none()
-                .fill(color::POPOVER)
+                .fill(color::popover())
                 .rounding(Rounding::same(radius::MD))
                 .shadow(float_shadow(16.0))
                 .inner_margin(Margin::symmetric(14.0, 9.0))
@@ -89,7 +89,7 @@ pub fn render(ctx: &egui::Context, snapshot: &RecorderState, now: f64) {
 
 fn paint_bar(ui: &mut egui::Ui, part_left: f32) {
     let (track, _) = ui.allocate_exact_size(BAR, Sense::hover());
-    ui.painter().rect_filled(track, 1.5, color::GREY_BUTTON);
+    ui.painter().rect_filled(track, 1.5, color::grey_button());
     let left = Rect::from_min_size(track.min, vec2(BAR.x * part_left, BAR.y));
     ui.painter().rect_filled(left, 1.5, color::WARNING);
 }

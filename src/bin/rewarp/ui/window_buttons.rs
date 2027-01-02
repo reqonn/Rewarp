@@ -1,7 +1,7 @@
 //! Minimize, maximize, restore and close, drawn on whole pixels so that they
 //! are sharp and equally heavy at every display scale.
 
-use super::tr_ui;
+use super::tr;
 use eframe::egui::{
     pos2, vec2, Color32, Pos2, Rect, Response, Rounding, Sense, Stroke, Ui, WidgetInfo, WidgetType,
 };
@@ -17,7 +17,7 @@ pub enum WindowButton {
     Close,
 }
 
-pub fn window_ctrl_button(ui: &mut Ui, kind: WindowButton) -> Response {
+pub fn window_button(ui: &mut Ui, kind: WindowButton) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(36.0, 32.0), Sense::click());
     response.widget_info(|| {
         let label = match kind {
@@ -26,17 +26,17 @@ pub fn window_ctrl_button(ui: &mut Ui, kind: WindowButton) -> Response {
             WindowButton::Restore => "Restore",
             WindowButton::Close => "Close",
         };
-        WidgetInfo::labeled(WidgetType::Button, true, tr_ui(label))
+        WidgetInfo::labeled(WidgetType::Button, true, tr(label))
     });
     if !ui.is_rect_visible(rect) {
         return response;
     }
     let hovered = response.hovered();
     if hovered {
-        let back = if kind == WindowButton::Close { CLOSE_RED } else { color::HOVER };
+        let back = if kind == WindowButton::Close { CLOSE_RED } else { color::hover() };
         ui.painter().rect_filled(rect, radius::MD, back);
     }
-    let ink = if hovered { color::TEXT_BRIGHT } else { color::TEXT_MUTED };
+    let ink = if hovered { color::TEXT_BRIGHT } else { color::text_muted() };
     let sign = Sign::new(rect.center(), ui.ctx().pixels_per_point());
     paint_sign(ui, kind, sign, ink);
     response

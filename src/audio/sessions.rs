@@ -14,12 +14,12 @@ use windows::Win32::System::Com::CLSCTX_ALL;
 use super::devices::{id_of, with_enumerator};
 use super::routing::{is_app, Route};
 use super::Game;
-use crate::game_detector::Running;
+use crate::game_finder::Running;
 
 /// One program's sound on one device.
 pub(super) struct SessionScan {
     /// The program to record for it. See `what_to_record`.
-    pub root_pid: u32,
+    pub main_pid: u32,
     pub exe_name: String,
     pub active: bool,
     /// How loud it is right now, 0 to 1, after its own volume slider. Never
@@ -34,8 +34,8 @@ pub(super) struct SessionScan {
 
 #[cfg(test)]
 impl SessionScan {
-    pub(super) fn of(root_pid: u32, exe_name: &str) -> Self {
-        Self { root_pid, exe_name: exe_name.to_owned(), active: true, peak: 0.0, device: String::new(), brings: Vec::new() }
+    pub(super) fn of(main_pid: u32, exe_name: &str) -> Self {
+        Self { main_pid, exe_name: exe_name.to_owned(), active: true, peak: 0.0, device: String::new(), brings: Vec::new() }
     }
 }
 
@@ -63,10 +63,19 @@ fn whole(pid: u32, root: u32, parent_of: impl Fn(u32) -> Option<u32>) -> u32 {
     if parent_of(pid) == Some(root) { root } else { pid }
 }
 
-/// The program to record for the game with this process.
-pub(super) fn program_of_game(pid: u32) -> u32 {
-    let running = Running::now();
-    running.root_of(pid).map_or(pid, |(_, root)| whole(pid, root, |pid| running.parent_of(pid)))
+impl Game {
+    /// The one with this process.
+    pub(super) fn of(pid: u32) -> Self {
+        let mut game = Self { pid, program: pid };
+        game.find_program(&Running::now());
+        game
+    }
+
+    fn find_program(&mut self, running: &Running) {
+        if let Some((_, root)) = running.root_of(self.pid) {
+            self.program = whole(self.pid, root, |pid| running.parent_of(pid));
+        }
+    }
 }
 
 /// The program to record for each, and which others are on that recording.
@@ -93,8 +102,8 @@ fn what_to_record(voices: &[Voice], the_game: Option<u32>, parent_of: impl Fn(u3
 
 /// Every program with sound, on every output device: a game may play on
 /// another one than the default. The game and those in `also` are in it as soon
-/// as they run.
-pub(super) fn scan_sessions(also: &[String], the_game: Option<&Game>) -> Vec<SessionScan> {
+/// as they run. Also finds out again which program is the one of the game.
+pub(super) fn scan_sessions(also: &[String], the_game: Option<&mut Game>) -> Vec<SessionScan> {
     let raw = with_enumerator(|e| unsafe {
         let devices = e.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE).ok()?;
         let mut raw: Vec<(u32, bool, f32, String)> = Vec::new();
@@ -110,6 +119,10 @@ pub(super) fn scan_sessions(also: &[String], the_game: Option<&Game>) -> Vec<Ses
         return Vec::new();
     }
     let running = Running::now();
+    let the_game = the_game.map(|game| {
+        game.find_program(&running);
+        &*game
+    });
     let mut pids: Vec<u32> = raw.iter().map(|r| r.0).chain(the_game.map(|game| game.pid)).collect();
     pids.sort_unstable();
     pids.dedup();
@@ -123,9 +136,9 @@ pub(super) fn scan_sessions(also: &[String], the_game: Option<&Game>) -> Vec<Ses
     let programs = what_to_record(&voices, the_game.map(|game| game.program), |pid| running.parent_of(pid));
 
     let mut scans = Vec::new();
-    for (voice, (root_pid, brings)) in voices.into_iter().zip(programs) {
+    for (voice, (main_pid, brings)) in voices.into_iter().zip(programs) {
         let scan = |active, peak, device: &str| SessionScan {
-            root_pid,
+            main_pid,
             exe_name: voice.exe.clone(),
             active,
             peak,
@@ -174,10 +187,10 @@ fn loudest(scan: &[SessionScan], of: impl Fn(&SessionScan) -> bool) -> f32 {
 pub(super) fn expected_peak(scan: &[SessionScan], route: &Route, device: Option<&str>) -> f32 {
     let belongs_here = |s: &SessionScan| match route {
         Route::Everything => device == Some(s.device.as_str()),
-        Route::AllBut(pid) => s.root_pid != *pid,
-        Route::Only(pids) => pids.contains(&s.root_pid),
+        Route::AllBut(pid) => s.main_pid != *pid,
+        Route::Only(pids) => pids.contains(&s.main_pid),
         // Only a game can hide its sound, and the rest must not cover for it.
-        Route::Both(game) => s.root_pid == *game,
+        Route::Both(game) => s.main_pid == *game,
     };
     let here = loudest(scan, belongs_here);
     // Windows says of a program that records, like OBS, that it is as loud as
@@ -189,7 +202,7 @@ pub(super) fn expected_peak(scan: &[SessionScan], route: &Route, device: Option<
 
 /// How loud the game is.
 pub(super) fn peak_of(scan: &[SessionScan], game: u32) -> f32 {
-    loudest(scan, |s| s.root_pid == game)
+    loudest(scan, |s| s.main_pid == game)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -207,6 +220,8 @@ pub(super) enum Fix {
 pub(super) struct SilenceWatch {
     silent_checks: u32,
     reopened: u32,
+    /// How often single programs were given up, and until when.
+    gave_up: u32,
     whole_system_until: Option<Instant>,
 }
 
@@ -216,7 +231,9 @@ impl SilenceWatch {
     /// Checks in a row, 1.5 to 2.5 s apart.
     const PATIENCE: u32 = 3;
     const MAX_REOPENS: u32 = 3;
-    const WHOLE_SYSTEM_FOR: Duration = Duration::from_secs(15 * 60);
+    /// Then single programs are tried again. Of a game that can't be recorded
+    /// by itself some seconds are missing each time, so the next try is late.
+    const WHOLE_SYSTEM_FOR: [Duration; 2] = [Duration::from_secs(15 * 60), Duration::from_secs(3 * 3_600)];
 
     /// Another game: what did not work so far says nothing about it.
     pub(super) fn start_over(&mut self) {
@@ -224,12 +241,18 @@ impl SilenceWatch {
     }
 
     pub(super) fn whole_system(&self) -> bool {
-        self.whole_system_until.is_some_and(|t| Instant::now() < t)
+        self.is_whole_system_at(Instant::now())
+    }
+
+    fn is_whole_system_at(&self, time: Instant) -> bool {
+        self.whole_system_until.is_some_and(|t| time < t)
     }
 
     pub(super) fn use_whole_system(&mut self) {
         self.silent_checks = 0;
-        self.whole_system_until = Some(Instant::now() + Self::WHOLE_SYSTEM_FOR);
+        let time = Self::WHOLE_SYSTEM_FOR[usize::from(self.gave_up > 0)];
+        self.gave_up += 1;
+        self.whole_system_until = Some(Instant::now() + time);
     }
 
     /// `heard`: the track had sound since the last check.
@@ -278,6 +301,21 @@ mod tests {
         assert!(!w.whole_system());
     }
 
+    /// Every 15 minutes some seconds of the game were missing.
+    #[test]
+    fn a_game_that_stays_silent_is_not_tried_over_and_over() {
+        let mut w = SilenceWatch::default();
+        let mut until = |minutes: u64| {
+            w.use_whole_system();
+            let time = |minutes| Instant::now() + Duration::from_secs(minutes * 60);
+            w.is_whole_system_at(time(minutes - 1)) && !w.is_whole_system_at(time(minutes + 1))
+        };
+        assert!(until(15) && until(180) && until(180));
+        w.start_over();
+        w.use_whole_system();
+        assert!(!w.is_whole_system_at(Instant::now() + Duration::from_secs(16 * 60)), "another game");
+    }
+
     #[test]
     fn short_sounds_of_windows_are_not_missing_on_the_desktop() {
         let mut w = SilenceWatch::default();
@@ -306,7 +344,7 @@ mod tests {
     #[ignore]
     fn live_sound_capture_stays_put() {
         let cfg = crate::config::AppConfig::default();
-        let mut m = super::super::AudioCaptureManager::new(std::sync::Arc::new(|| true));
+        let mut m = super::super::SoundCapture::new(std::sync::Arc::new(|| true));
         let start = Instant::now();
         let (mut packets, mut rebinds, mut loudest, mut shown) = (0, 0, 0, Instant::now());
         let mut route = None;
@@ -318,7 +356,7 @@ mod tests {
             }
             for p in m.read(&cfg) {
                 packets += 1;
-                if p.track == crate::ring_buffer::PacketTrack::GameAudio {
+                if p.track == crate::replay_buffer::MediaTrack::GameAudio {
                     let pcm = p.data.read().unwrap();
                     loudest = pcm.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b).unsigned_abs()).fold(loudest, u16::max);
                 }
@@ -350,7 +388,7 @@ mod tests {
     #[ignore]
     fn live_ding_is_recorded() {
         let cfg = crate::config::AppConfig::default();
-        let mut m = super::super::AudioCaptureManager::new(std::sync::Arc::new(|| true));
+        let mut m = super::super::SoundCapture::new(std::sync::Arc::new(|| true));
         let start = Instant::now();
         let (mut peak, mut secs, mut mic, mut end, mut played) = (0, 0.0, 0.0, 0, false);
         while start.elapsed() < Duration::from_secs(4) {
@@ -360,20 +398,20 @@ mod tests {
             }
             m.refresh(&cfg);
             for p in m.read(&cfg) {
-                if p.track != crate::ring_buffer::PacketTrack::GameAudio {
-                    mic += p.duration_100ns as f64 / 1e7;
+                if p.track != crate::replay_buffer::MediaTrack::GameAudio {
+                    mic += p.lasts_100ns as f64 / 1e7;
                     continue;
                 }
-                assert!(end == 0 || p.pts_100ns >= end, "goes back in time");
-                end = p.pts_100ns + p.duration_100ns;
-                secs += p.duration_100ns as f64 / 1e7;
+                assert!(end == 0 || p.at_100ns >= end, "goes back in time");
+                end = p.at_100ns + p.lasts_100ns;
+                secs += p.lasts_100ns as f64 / 1e7;
                 let loud = p.data.read().unwrap().as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b).unsigned_abs()).max();
                 peak = peak.max(loud.unwrap_or(0));
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        println!("peak {peak}, {secs:.2} s of sound, {mic:.2} s of microphone, outputs {:?}", crate::audio::enumerate_output_devices());
-        println!("inputs {:?}", crate::audio::enumerate_input_devices());
+        println!("peak {peak}, {secs:.2} s of sound, {mic:.2} s of microphone, outputs {:?}", crate::audio::list_speakers());
+        println!("inputs {:?}", crate::audio::list_microphones());
         assert!(peak > 50 && secs > 2.0);
     }
 
@@ -397,9 +435,13 @@ mod tests {
         };
         assert!(!is_there(&[]));
         assert!(is_there(&[me.clone()]));
-        let pid = std::process::id();
-        let game = Game { pid, program: program_of_game(pid) };
-        assert!(scan_sessions(&[me], Some(&game)).iter().any(|scan| scan.root_pid == game.program));
+        let mut game = Game::of(std::process::id());
+        let program = game.program;
+        // The one of the same name that had started it is gone.
+        game.program = 0;
+        let scans = scan_sessions(&[me], Some(&mut game));
+        assert_eq!(game.program, program);
+        assert!(scans.iter().any(|scan| scan.main_pid == program));
     }
 
     #[test]

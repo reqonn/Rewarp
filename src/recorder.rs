@@ -14,12 +14,13 @@ mod writer;
 
 pub(crate) use files::recording_folder;
 pub use files::{
-    clips_root_of, leftover_spools, read_spool_meta, remove_spool, spool_dir, update_spool_meta, ReadyClip, SpoolMeta, put_aside_spools_without_details, put_spool_aside,
+    clips_root_of, is_in_use, keep_spool, leftover_spools, put_aside_spools_without_details, put_spool_aside,
+    read_spool_meta, remove_spool, spool_dir, update_spool_meta, ReadyClip, SpoolMark, SpoolMeta,
 };
 pub use reader::read_spool_parts;
-pub use spooler::RecordingSpooler;
+pub use spooler::RunningRecording;
 
-use crate::ring_buffer::{EncodedPacket, PacketTrack, ROUNDING, SECOND};
+use crate::replay_buffer::{MediaPacket, MediaTrack, ROUNDING, SECOND};
 
 const LOG: &str = "recorder";
 
@@ -38,16 +39,16 @@ const KIND_VIDEO: u8 = 0;
 const KIND_FORMAT: u8 = 5;
 
 /// The numbers are part of the file format and do not follow the enum's order.
-const KINDS: [(u8, PacketTrack); 8] = [
-    (KIND_VIDEO, PacketTrack::Video),
-    (1, PacketTrack::GameAudio),
-    (2, PacketTrack::MicAudio),
-    (3, PacketTrack::AppAudio(0)),
-    (4, PacketTrack::AppAudio(1)),
+const KINDS: [(u8, MediaTrack); 8] = [
+    (KIND_VIDEO, MediaTrack::Video),
+    (1, MediaTrack::GameAudio),
+    (2, MediaTrack::MicAudio),
+    (3, MediaTrack::AppAudio(0)),
+    (4, MediaTrack::AppAudio(1)),
     // 5 is the format.
-    (6, PacketTrack::AppAudio(2)),
-    (7, PacketTrack::AppAudio(3)),
-    (8, PacketTrack::OtherAudio),
+    (6, MediaTrack::AppAudio(2)),
+    (7, MediaTrack::AppAudio(3)),
+    (8, MediaTrack::OtherAudio),
 ];
 
 /// Only in recordings that are an MP4 (see `writer`). Encoded sound, which is
@@ -69,13 +70,13 @@ pub enum RecordingCheck {
 }
 
 /// Whether there is enough video for a clip. Sound alone never is.
-pub fn check_recording_packets(packets: &[EncodedPacket]) -> RecordingCheck {
-    let Some(first) = packets.iter().position(EncodedPacket::opens_video) else {
+pub fn check_recording_packets(packets: &[MediaPacket]) -> RecordingCheck {
+    let Some(first) = packets.iter().position(MediaPacket::opens_video) else {
         return RecordingCheck::NoKeyframe;
     };
-    let start = packets[first].pts_100ns;
+    let start = packets[first].at_100ns;
     let video = packets[first..].iter().filter(|packet| packet.is_video());
-    let end = video.map(EncodedPacket::end_100ns).max().unwrap_or(start);
+    let end = video.map(MediaPacket::end_100ns).max().unwrap_or(start);
     if end.saturating_sub(start) < SHORTEST {
         RecordingCheck::TooShort
     } else {

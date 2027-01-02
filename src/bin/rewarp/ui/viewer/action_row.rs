@@ -2,6 +2,7 @@
 
 use super::*;
 use egui::UiBuilder;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::{icons, Button};
 
 pub(super) use super::save::save_edits;
@@ -59,13 +60,13 @@ impl Widths {
             ui.new_child(hidden).add(button).rect.width()
         };
         let widths = Self {
-            copy: width(Button::secondary(tr_ui("Copy")).icon(icons::COPY)),
-            edit: width(Button::secondary(tr_ui("Edit")).icon(icons::TRIM)),
-            compress: width(Button::secondary(&format!("{} 100%", tr_ui("Compressing"))).icon(icons::COPY)),
-            reset: width(Button::ghost(tr_ui("Reset"))),
-            replace: width(Button::secondary(tr_ui("Replace original"))),
-            save: width(Button::accent(tr_ui("Save as new clip"))),
-            delete: width(Button::danger(tr_ui("Delete")).icon(icons::TRASH)),
+            copy: width(Button::secondary(tr("Copy")).icon(icons::COPY)),
+            edit: width(Button::secondary(tr("Edit")).icon(icons::TRIM)),
+            compress: width(Button::secondary(&format!("{} 100%", tr("Compressing"))).icon(icons::COPY)),
+            reset: width(Button::ghost(tr("Reset"))),
+            replace: width(Button::secondary(tr("Replace original"))),
+            save: width(Button::accent(tr("Save as new clip"))),
+            delete: width(Button::danger(tr("Delete")).icon(icons::TRASH)),
             icon: width(Button::secondary("").icon(icons::TRASH)),
         };
         ui.data_mut(|d| d.insert_temp(slot, widths));
@@ -86,12 +87,13 @@ pub(super) fn render(
         child
     };
     let mut left = side("row_left", Layout::left_to_right(Align::Center));
-    let mut right = side("row_right", Layout::right_to_left(Align::Center));
+    let mut right = side("row_right", place::from_right());
     let chosen = if f.trashed {
         trash_buttons(&mut left, &mut right, state, f)
     } else {
         let step = Widths::measured(ui).step(row.width());
-        let chosen = clip_buttons(&mut left, state, f, l, step);
+        // Of one that cannot be opened there is nothing to copy or to edit.
+        let chosen = if f.is_broken { None } else { clip_buttons(&mut left, state, f, l, step) };
         chosen.or(edit_buttons(&mut right, state, f, l, step))
     };
     crate::ui::toast::keep_between(f.ctx, l.places.dock, l.places.row, &left, &right);
@@ -99,10 +101,10 @@ pub(super) fn render(
 }
 
 fn trash_buttons(left: &mut Ui, right: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame) -> Option<Action> {
-    if right.add(Button::danger(tr_ui("Delete forever")).icon(icons::TRASH)).clicked() {
+    if right.add(Button::danger(tr("Delete forever")).icon(icons::TRASH)).clicked() {
         state.pages.forever = Some(crate::ui::pages::trash::Forever::Clip(f.clip.id));
     }
-    let restore = left.add(Button::accent(tr_ui("Restore")).icon(icons::RESTORE));
+    let restore = left.add(Button::accent(tr("Restore")).icon(icons::RESTORE));
     restore.clicked().then_some(Action::Restore)
 }
 
@@ -113,13 +115,14 @@ fn clip_buttons(
     l: &ModalLayout,
     step: Step,
 ) -> Option<Action> {
-    let word = |s| if step == Step::Icons { "" } else { tr_ui(s) };
-    let copy = Button::secondary(word("Copy")).icon(icons::COPY).enabled(state.waiting.copy.is_none());
-    if ui.add(copy).on_hover_text(tr_ui("Copy the video, ready to paste")).clicked() {
+    let word = |s| if step == Step::Icons { "" } else { tr(s) };
+    let copy = Button::secondary(word("Copy")).icon(icons::COPY).enabled(!state.is_copying());
+    let about_copy = if f.has_edits { "Copy the video with your changes" } else { "Copy the video, ready to paste" };
+    if ui.add(copy).on_hover_text(tr(about_copy)).clicked() {
         save::copy(state, f, l);
     }
     let edit = ui.add(Button::secondary(word("Edit")).icon(icons::TRIM));
-    let edit = edit.on_hover_text(tr_ui("Cut, add text and music"));
+    let edit = edit.on_hover_text(tr("Cut, add text and music"));
     compress::button(ui, state, f, step > Step::Words);
     edit.clicked().then_some(Action::Edit)
 }
@@ -132,9 +135,9 @@ fn edit_buttons(
     l: &ModalLayout,
     step: Step,
 ) -> Option<Action> {
-    let word = if step > Step::Words { "" } else { tr_ui("Delete") };
+    let word = if step > Step::Words { "" } else { tr("Delete") };
     let delete = ui.add(Button::danger(word).icon(icons::TRASH)).on_hover_ui(|ui| {
-        ui.label(format!("{} (Del)", tr_ui("Delete")));
+        ui.label(format!("{} (Del)", tr("Delete")));
     });
     let mut chosen = delete.clicked().then_some(Action::Delete);
 
@@ -147,17 +150,17 @@ fn edit_buttons(
     ui.add_space(16.0);
     // Barely visible buttons must not take a click meant for something else.
     let live = f.has_edits && shown >= 0.5;
-    if ui.add(Button::accent(tr_ui("Save as new clip"))).clicked() && live {
+    if ui.add(Button::accent(tr("Save as new clip"))).clicked() && live {
         chosen = Some(Action::Save { overwrite: false });
     }
-    if ui.add(Button::secondary(tr_ui("Replace original"))).clicked() && live {
+    if ui.add(Button::secondary(tr("Replace original"))).clicked() && live {
         state.viewer.trim.ask_replace = Some(f.clip.id);
     }
     let reset = match step {
         Step::Icons => Button::ghost("").icon(icons::RESTORE),
-        _ => Button::ghost(tr_ui("Reset")),
+        _ => Button::ghost(tr("Reset")),
     };
-    if ui.add(reset).on_hover_text(tr_ui("Undo all changes")).clicked() && f.has_edits {
+    if ui.add(reset).on_hover_text(tr("Undo all changes")).clicked() && f.has_edits {
         save::reset(state, f, l);
     }
     chosen

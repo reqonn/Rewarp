@@ -1,7 +1,7 @@
 //! Asks the storage for things, and understands what it says.
 
 use crate::https::{Answer, Ask, Fail, Line};
-use crate::win_ffi::{hex, sha256, unix_now_secs};
+use crate::win32::{hex, sha256, unix_time};
 
 use super::address::{key_for, Place, Public};
 use super::sign::{Request, Signer};
@@ -194,7 +194,7 @@ impl Storage {
     }
 
     fn signer(&self) -> Signer<'_> {
-        Signer { key_id: &self.key_id, secret: &self.secret, region: &self.place.region, now: unix_now_secs() }
+        Signer { key_id: &self.key_id, secret: &self.secret, region: &self.place.region, now: unix_time() }
     }
 
     pub(super) fn size_of(&mut self, key: &str) -> Result<Size, Problem> {

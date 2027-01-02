@@ -1,6 +1,7 @@
 //! Where the pictures sit in the frame.
 
 use super::*;
+use crate::motion_blur::Exposure;
 
 impl Project {
     /// Width of the finished picture by its height.
@@ -117,5 +118,41 @@ impl Project {
     /// The highest frame rate among the clips used.
     pub fn top_fps(&self) -> u32 {
         self.all_parts().map(|p| self.media[p.media].fps).max().unwrap_or(60).clamp(10, 240)
+    }
+
+    pub fn has_blur(&self) -> bool {
+        self.all_parts().any(|p| !self.shutter(p, self.top_fps()).is_none())
+    }
+
+    /// Whether some videos have more motion blur than others.
+    pub fn blurs_differ(&self) -> bool {
+        let mut all = self.all_parts().filter(|p| !self.media[p.media].still).map(|p| p.blur);
+        let first = all.next();
+        all.any(|blur| Some(blur) != first)
+    }
+
+    /// What the shutter lets in for each picture of a part, in seconds of its
+    /// file. `fps`: of the video that is made of it.
+    pub fn shutter(&self, part: &Part, fps: u32) -> Exposure {
+        let m = &self.media[part.media];
+        if m.still {
+            return Exposure::NONE;
+        }
+        Exposure::for_amount(part.blur, m.fps, part.speed, fps, self.uncut_around(part))
+    }
+
+    /// Part `i` goes on where the one before it ends, in the same way: it was
+    /// split off and not changed.
+    pub(crate) fn reads_on(&self, i: usize) -> bool {
+        let like = |a: &Part, b: &Part| (a.speed, a.blur) == (b.speed, b.blur);
+        self.joined(i) && like(&self.parts[i - 1], &self.parts[i])
+    }
+
+    /// From where to where the file of a part plays without a cut.
+    fn uncut_around(&self, part: &Part) -> (f64, f64) {
+        let Some(i) = self.parts.iter().position(|p| p.id == part.id) else { return (part.start, part.end) };
+        let first = (1..=i).rev().take_while(|n| self.reads_on(*n)).last().map_or(i, |n| n - 1);
+        let last = (i + 1..self.parts.len()).take_while(|n| self.reads_on(*n)).last().unwrap_or(i);
+        (self.parts[first].start, self.parts[last].end)
     }
 }

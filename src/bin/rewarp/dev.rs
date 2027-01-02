@@ -29,12 +29,12 @@
 pub use rewarp::scripted::{window_pos, Script};
 use rewarp::scripted::var;
 
-use crate::state::{NavTab, RewarpUiState, SettingsCategory};
+use crate::state::{MainPage, RewarpUiState, SettingsTab};
 
 #[derive(Default)]
 pub struct DevOverrides {
-    tab: Option<NavTab>,
-    settings: Option<SettingsCategory>,
+    tab: Option<MainPage>,
+    settings: Option<SettingsTab>,
     view: Option<crate::ui::pages::LibraryView>,
     clip: Option<usize>,
     editor: bool,
@@ -54,7 +54,7 @@ pub fn boot_mark(step: &str) {
     let Some(path) = var("REWARP_DEV_BOOT") else { return };
     use std::io::Write;
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(f, "{:>7.1} ms  {step}", rewarp::win_ffi::process_age_ms());
+        let _ = writeln!(f, "{:>7.1} ms  {step}", rewarp::win32::process_age_ms());
     }
 }
 
@@ -74,8 +74,8 @@ pub fn frame_mark(ctx: &eframe::egui::Context, frame: &eframe::Frame) {
 
 /// `REWARP_DEV_STEADY=1`: as if the screen followed the window.
 pub fn steady() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| var("REWARP_DEV_STEADY").is_some())
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| var("REWARP_DEV_STEADY").is_some());
+    *ON
 }
 
 /// `REWARP_DEV_NO_VSYNC=1`: as with V-Sync switched off in the graphics driver.
@@ -124,16 +124,16 @@ impl DevOverrides {
     pub fn from_env() -> Self {
         use crate::ui::pages::LibraryView;
         let tab = var("REWARP_DEV_TAB").and_then(|s| match s.to_ascii_lowercase().as_str() {
-            "home" => Some(NavTab::Home),
-            "clips" | "library" | "folders" => Some(NavTab::AllClips),
-            "screenshots" => Some(NavTab::Screenshots),
-            "projects" => Some(NavTab::Projects),
-            "favorites" => Some(NavTab::Favorites),
-            "settings" => Some(NavTab::Settings),
+            "home" => Some(MainPage::Home),
+            "clips" | "library" | "folders" => Some(MainPage::AllClips),
+            "screenshots" => Some(MainPage::Screenshots),
+            "projects" => Some(MainPage::Projects),
+            "favorites" => Some(MainPage::Favorites),
+            "settings" => Some(MainPage::Settings),
             _ => None,
         });
         let settings = var("REWARP_DEV_SETTINGS").and_then(|s| {
-            SettingsCategory::ALL
+            SettingsTab::ALL
                 .into_iter()
                 .find(|c| format!("{c:?}").eq_ignore_ascii_case(&s))
         });
@@ -165,7 +165,7 @@ impl DevOverrides {
         }
         if let Some(v) = var("REWARP_DEV_UPDATE") {
             let info = rewarp::updater::ReleaseInfo { tag: format!("v{v}"), version: v, ..Default::default() };
-            state.settings.update = crate::state::UpdateStatus::Available(info);
+            state.settings.update = crate::state::UpdateStep::Ready(info);
         }
         if var("REWARP_DEV_ZOOM").is_some() {
             crate::ui::hold_zoom_notice(ctx);
@@ -192,7 +192,7 @@ impl DevOverrides {
         self.applied_at = now_secs;
         self.full_at = var("REWARP_DEV_FULL").and_then(|s| s.parse().ok());
         if let Some([x, y]) = window_pos() {
-            let _ = rewarp::win_ffi::FULLSCREEN_AT.set((x as i32, y as i32));
+            let _ = rewarp::win32::FULLSCREEN_AT.set((x as i32, y as i32));
         }
         if var("REWARP_DEV_HUD").is_some() {
             ctx.data_mut(|d| d.insert_temp(egui::Id::new(HUD_PIN), true));
@@ -229,7 +229,7 @@ impl DevOverrides {
                     crate::ui::editor::open(ctx, state, &clip);
                     return;
                 }
-                state.open_clip_modal_with_ctx(ctx, &clip, now_secs);
+                state.open_clip(ctx, &clip, now_secs);
                 if var("REWARP_DEV_TRIM").is_some() {
                     state.viewer.trim.from = clip.secs * 0.2;
                 }

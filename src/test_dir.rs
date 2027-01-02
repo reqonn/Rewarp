@@ -9,15 +9,14 @@ impl TestDir {
     /// Make it before anything that keeps a file in it open (a database), so
     /// that is closed first: Windows doesn't delete open files.
     pub fn new(label: &str) -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "rewarp_test_{label}_{}_{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        static MADE: AtomicU32 = AtomicU32::new(0);
+        let (run, n) = (std::process::id(), MADE.fetch_add(1, Ordering::Relaxed));
+        let dir = std::env::temp_dir().join(format!("rewarp_test_{label}_{run}_{n}"));
         // Process numbers come back: an earlier run may have left this one.
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("test folder");
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).expect("an old test folder");
+        }
+        std::fs::create_dir_all(&dir).expect("a test folder");
         Self(dir)
     }
 }
@@ -25,6 +24,12 @@ impl TestDir {
 impl std::ops::Deref for TestDir {
     type Target = Path;
     fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TestDir {
+    fn as_ref(&self) -> &Path {
         &self.0
     }
 }

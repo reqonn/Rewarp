@@ -22,7 +22,7 @@ pub(super) static WORDS_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 /// Messages stay up for two seconds and more, so none is missed.
 const LOOK_EVERY: Duration = Duration::from_millis(600);
-/// When there was no picture, for example in HDR.
+/// When there was no picture.
 const TRY_AGAIN: Duration = Duration::from_secs(10);
 
 #[derive(Default)]

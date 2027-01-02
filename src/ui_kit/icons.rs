@@ -4,6 +4,8 @@
 
 use egui::{Color32, FontFamily, FontId, Pos2, Rect, RichText};
 
+use super::place;
+
 pub use egui_phosphor::fill as glyph;
 use egui_phosphor::bold;
 
@@ -59,7 +61,10 @@ pub const TRIM: &str = glyph::SCISSORS;
 pub const AUDIO: &str = glyph::SPEAKER_HIGH;
 pub const MUTED: &str = glyph::SPEAKER_SLASH;
 pub const SPEED: &str = glyph::GAUGE;
+/// Motion blur.
+pub const MOTION_BLUR: &str = bold::WIND;
 pub const MIC: &str = glyph::MICROPHONE;
+pub const MIC_OFF: &str = glyph::MICROPHONE_SLASH;
 pub const EXPORT: &str = glyph::EXPORT;
 pub const COMPRESS: &str = glyph::FILE_ARCHIVE;
 pub const MORE: &str = bold::DOTS_THREE;
@@ -82,8 +87,11 @@ pub const GO: &str = bold::ARROW_RIGHT;
 
 pub const UNDO: &str = bold::ARROW_U_UP_LEFT;
 pub const REDO: &str = bold::ARROW_U_UP_RIGHT;
-pub const FRAME_BACK: &str = glyph::SKIP_BACK;
-pub const FRAME_ON: &str = glyph::SKIP_FORWARD;
+pub const FRAME_BACK: &str = BACK;
+pub const FRAME_ON: &str = FORWARD;
+pub const CUT_BACK: &str = glyph::SKIP_BACK;
+pub const CUT_ON: &str = glyph::SKIP_FORWARD;
+pub const KEYBOARD: &str = glyph::KEYBOARD;
 /// What stays is solid, what goes is faint, with the playhead between.
 pub const TRIM_START: &str = "shape:trim-start";
 pub const TRIM_END: &str = "shape:trim-end";
@@ -117,7 +125,7 @@ pub const SHOWN: &str = glyph::EYE;
 pub const HIDDEN: &str = glyph::EYE_SLASH;
 pub const PICK: &str = glyph::EYEDROPPER;
 
-const LINE_ICONS: [&str; 27] = [LINK, FLIP, AREA, ARROW, LINE, SQUARE, CIRCLE, SNAP, DETACH, UNDO, REDO, TURN, FIT, TEXT, FRAME, CLOSE, ADD, MINUS, MORE, GRIP, CHECK, CHEVRON_DOWN, CHEVRON_UP, BACK, FORWARD, GO, SEARCH];
+const LINE_ICONS: [&str; 28] = [MOTION_BLUR, LINK, FLIP, AREA, ARROW, LINE, SQUARE, CIRCLE, SNAP, DETACH, UNDO, REDO, TURN, FIT, TEXT, FRAME, CLOSE, ADD, MINUS, MORE, GRIP, CHECK, CHEVRON_DOWN, CHEVRON_UP, BACK, FORWARD, GO, SEARCH];
 
 /// The font an icon must be drawn with.
 pub fn font(icon: &str, size: f32) -> FontId {
@@ -223,7 +231,7 @@ pub fn paint(painter: &egui::Painter, center: Pos2, icon: &str, size: f32, color
     if icon.starts_with("brand:") {
         let rect = Rect::from_center_size(center, egui::Vec2::splat(size));
         if let Some(tex) = brand_texture(painter.ctx(), icon) {
-            painter.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), color);
+            painter.image(tex.id(), rect, place::WHOLE, color);
         }
         return rect;
     }

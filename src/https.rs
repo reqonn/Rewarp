@@ -198,7 +198,7 @@ fn ask(server: &Server, path: &str, headers: &str, body: Option<&[u8]>, secs: u6
         WinHttpReceiveResponse(request.0, std::ptr::null_mut())?;
 
         let number = |header: u32| -> windows::core::Result<u32> {
-            let (mut number, mut len) = (0_u32, std::mem::size_of::<u32>() as u32);
+            let (mut number, mut len) = (0_u32, size_of::<u32>() as u32);
             let to = Some(std::ptr::from_mut(&mut number).cast());
             let header = header | WINHTTP_QUERY_FLAG_NUMBER;
             WinHttpQueryHeaders(request.0, header, PCWSTR::null(), to, &mut len, std::ptr::null_mut())?;
@@ -315,12 +315,12 @@ mod tests {
         let json = get("https://api.github.com/repos/reqonn/Rewarp/releases/latest", "Accept: application/vnd.github+json", once).unwrap();
         assert!(String::from_utf8(json).unwrap().contains("tag_name"));
         println!("first answer after {:?}", began.elapsed());
-        let file = std::env::temp_dir().join(format!("rewarp-https-{}.txt", std::process::id()));
+        let dir = crate::test_dir::TestDir::new("https");
+        let file = dir.join("list.txt");
         // Moves to another host on the way.
         let list = "https://github.com/reqonn/Rewarp/releases/latest/download/Rewarp-Setup-x64.exe.sha256";
         download(list, &file, once).unwrap();
         let words = std::fs::read_to_string(&file).unwrap();
-        std::fs::remove_file(&file).unwrap();
         assert!(words.contains("Rewarp-Setup-x64.exe"), "{words}");
         assert_eq!(get("https://github.com/reqonn/Rewarp/nothing-here", "", once), Err(Fail::Status(404)));
         assert!(get("https://expired.badssl.com/", "", once).is_err(), "a certificate that is over");

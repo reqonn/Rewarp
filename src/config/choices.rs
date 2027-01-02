@@ -96,6 +96,65 @@ choices! {
 }
 
 choices! {
+    /// For how long what moves in a clip leaves a trace.
+    MotionBlur {
+        Off = "Off",
+        Low = "Low",
+        Medium = "Medium",
+        High = "High",
+        Max = "Max",
+    }
+}
+
+impl MotionBlur {
+    /// What making the pictures goes by: 0 is none, 1 the most there is.
+    pub const fn amount(self) -> f32 {
+        match self {
+            Self::Off => 0.0,
+            Self::Low => 0.25,
+            Self::Medium => 0.5,
+            Self::High => 0.75,
+            Self::Max => 1.0,
+        }
+    }
+}
+
+choices! {
+    /// What the app is colored in. The first one is how it has always looked.
+    Theme {
+        Black = "Black",
+        Grey = "Gray",
+        Blue = "Blue",
+        Teal = "Teal",
+        Green = "Green",
+        Purple = "Purple",
+        Pink = "Pink",
+        Red = "Red",
+        Custom = "Custom",
+    }
+}
+
+impl Theme {
+    /// What `ui_kit::theme::color` makes all greys of. `None`: the user's own.
+    pub const fn color(self) -> Option<[u8; 3]> {
+        Some(match self {
+            Self::Black => [0, 0, 0],
+            Self::Grey => [235, 235, 240],
+            Self::Blue => [70, 125, 250],
+            Self::Teal => [40, 205, 225],
+            Self::Green => [66, 220, 143],
+            Self::Purple => [160, 100, 250],
+            Self::Pink => [245, 100, 180],
+            Self::Red => [250, 60, 95],
+            Self::Custom => return None,
+        })
+    }
+}
+
+/// The accent color until the user takes another: red, green and blue.
+pub const LIME: [u8; 3] = [182, 240, 60];
+
+choices! {
     /// Everything a hotkey can be set for.
     Hotkey {
         SaveClip = "Save clip",

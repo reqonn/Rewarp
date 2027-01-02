@@ -5,6 +5,7 @@ use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2};
 use rewarp::editor::{Hides, Media, Project};
 
 use super::*;
+use crate::test_dir::TestDir;
 
 struct Run {
     ctx: egui::Context,
@@ -101,7 +102,7 @@ fn full(dir: &std::path::Path) -> Run {
 #[test]
 #[ignore = "measures"]
 fn how_long_a_full_timeline_takes() {
-    let dir = std::env::temp_dir().join(format!("rewarp-speed-{}", std::process::id()));
+    let dir = TestDir::new("editor-speed");
     let mut run = full(&dir);
     let mut rest: Vec<f64> = (0..60).map(|_| run.frame(vec![])).collect();
     rest.sort_by(f64::total_cmp);
@@ -126,5 +127,4 @@ fn how_long_a_full_timeline_takes() {
     run.held("playhead pulled", |e, n| e.preview.seek(8.0 + n as f64 * 0.7));
     run.held("undone", |e, _| e.h.undo());
     drop(run);
-    let _ = std::fs::remove_dir_all(&dir);
 }

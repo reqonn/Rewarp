@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::ui::scrub_pictures::ScrubPictures;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, text};
 
 /// The pointer rests this long before the player seeks along.
@@ -93,7 +94,7 @@ impl ScrubView {
 /// A drag on any of the bars is at `t`.
 pub(super) fn drag(state: &mut RewarpUiState, f: &ViewerFrame, t: f32) {
     f.ctx.data_mut(|d| d.insert_temp(f.scrub_id, true));
-    state.player.pos_secs = t;
+    state.player.at_secs = t;
     state.viewer.scrub.ask(f, t);
     state.viewer.scrub.following = true;
     // Covers the video as soon as there is a picture from around here.
@@ -147,7 +148,7 @@ pub(super) fn update(state: &mut RewarpUiState, f: &ViewerFrame, dragging: bool)
         dec.seek(asked);
         view.sent = true;
     }
-    let at = dec.current_pos_secs();
+    let at = dec.plays_at();
     let landed = view.sent && dec.seek_landed() && at > asked - 0.05 && at < asked + 0.6;
     if landed || (!dragging && waited > GIVE_UP_SECS) {
         view.following = false;
@@ -172,7 +173,7 @@ pub(super) fn hover_card(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame
     let reach = (line.width() / 2.0 - size.x / 2.0 - 8.0).max(0.0);
     let cx = x.clamp(line.center().x - reach, line.center().x + reach);
     let card = Rect::from_min_size(Pos2::new(cx - size.x / 2.0, line.top() - size.y - 10.0), size);
-    let p = ui.ctx().layer_painter(egui::LayerId::new(Order::Tooltip, Id::new("scrub_hover_card")));
+    let p = place::over_all(ui.ctx(), "scrub_hover_card");
     let round = Rounding::same(radius::MD);
     let shadow = Shadow {
         offset: Vec2::new(0.0, 6.0),
@@ -181,12 +182,12 @@ pub(super) fn hover_card(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame
         color: Color32::from_black_alpha(140),
     };
     p.add(shadow.as_shape(card, round));
-    p.rect_filled(card, round, color::INSET);
+    p.rect_filled(card, round, color::inset());
     if let Some(tex) = state.viewer.scrub.near(f32::INFINITY) {
-        paint_rounded_image(&p, tex.id(), card, round, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        paint_rounded(&p, tex.id(), card, round, place::WHOLE, Color32::WHITE);
     }
     let time = exact_time((t - zero).max(0.0));
-    let words = what.map_or(time.clone(), |what| format!("{}  {time}", tr_ui(what.title())));
+    let words = what.title().map_or(time.clone(), |title| format!("{}  {time}", tr(title)));
     let g = p.layout_no_wrap(words, text::caption(), color::TEXT);
     let chip = Rect::from_center_size(Pos2::new(card.center().x, card.bottom() - 15.0), g.size() + Vec2::new(12.0, 4.0));
     p.rect_filled(chip, Rounding::same(radius::SM), Color32::from_black_alpha(180));

@@ -12,8 +12,8 @@ pub fn has_input() -> bool {
 /// `REWARP_DEV_ALONE`: a recorder for tests, beside the real one and out of its
 /// way. Put it in a folder with a `portable.flag`, for data of its own.
 pub fn alone() -> bool {
-    static ALONE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ALONE.get_or_init(|| var("REWARP_DEV_ALONE").is_some())
+    static ALONE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| var("REWARP_DEV_ALONE").is_some());
+    *ALONE
 }
 
 /// Window position from `REWARP_DEV_POS`, if set.

@@ -1,26 +1,29 @@
 //! How much memory the replay needs.
 
-use super::normalize::{allowed_post_buffer, QP_RANGE};
+use super::normalize::QP_RANGE;
 use super::video::{pixels, FULL_HD};
-use crate::ring_buffer::Room;
-use super::{AppConfig, RateControl, Resolution, VideoCodec, VideoSettings};
+use super::{AppConfig, RateControl, VideoCodec, VideoSettings};
+use crate::replay_buffer::Room;
 
 const BYTES_PER_MB: u64 = 1024 * 1024;
 /// Room for everything that is neither picture nor sound.
 const SPARE_MB: u64 = 16;
 const SMALLEST_RING_MB: u64 = 48;
+/// Full HD with 60 pictures a second as HEVC at a QP of 20. Measured: 20 for a
+/// calm shooter, 45 for a busy one.
+const USUAL_MBPS: f32 = 30.0;
 /// The ring may always grow to this, also when the PC's memory is unknown.
 const CEILING_FLOOR_MB: u64 = 1024;
 
 impl AppConfig {
-    /// Seconds in one clip, including those after the key press.
-    pub fn total_replay_window_secs(&self) -> u32 {
-        self.replay.length.seconds() + allowed_post_buffer(self.replay.after_secs)
+    /// Seconds in one clip.
+    pub fn replay_secs(&self) -> u32 {
+        self.replay.length.seconds()
     }
 
     /// Expected size of a clip. Native is as large as `screen`.
-    fn estimated_clip_mb(&self, screen: (u32, u32)) -> u32 {
-        let seconds = self.total_replay_window_secs() as f32;
+    fn guessed_clip_mb(&self, screen: (u32, u32)) -> u32 {
+        let seconds = self.replay_secs() as f32;
         (self.video.megabits_per_sec(screen) * seconds / 8.0).round() as u32
     }
 
@@ -40,7 +43,7 @@ impl AppConfig {
     /// Upper limits for the replay. Real use follows the real bitrate, so they
     /// can be generous. What the memory has no room for waits on the drive.
     pub fn replay_room(&self, source: (u32, u32)) -> Room {
-        let ram = crate::win_ffi::physical_memory_bytes();
+        let ram = crate::win32::physical_memory_bytes();
         let bytes = |mb: u64| usize::try_from(mb.saturating_mul(BYTES_PER_MB)).unwrap_or(usize::MAX);
         let memory = self.ring_budget_mb(source, ram).min(self.chosen_mb());
         Room { total: bytes(self.wish_mb(source).max(memory)), memory: bytes(memory) }
@@ -66,32 +69,38 @@ impl AppConfig {
             }
             RateControl::Cbr => 125,
         };
-        let clip = u64::from(self.estimated_clip_mb(source));
+        let clip = u64::from(self.guessed_clip_mb(source));
         clip * reserve_percent / 100 + self.sound_mb() + SPARE_MB
     }
 
     fn needed_mb(&self, source: (u32, u32)) -> u64 {
-        u64::from(self.estimated_clip_mb(source)) + self.sound_mb() + SPARE_MB
+        u64::from(self.guessed_clip_mb(source)) + self.sound_mb() + SPARE_MB
     }
 
     fn sound_mb(&self) -> u64 {
-        u64::from(self.total_replay_window_secs()) * 384 / 1024
+        /// KB in a second of 48 kHz stereo with 16 bits.
+        const EACH: u64 = 192;
+        u64::from(self.replay_secs()) * EACH * self.sound.recorded_at_once() as u64 / 1024
     }
 }
 
 impl VideoSettings {
+    /// What the pictures take. With a fixed quality that is a guess.
     fn megabits_per_sec(&self, source: (u32, u32)) -> f32 {
-        match self.rate_control {
-            RateControl::Vbr | RateControl::Cbr => self.mbps as f32,
-            RateControl::Cqp => {
-                let rate = 24.0
-                    * size_factor(self.resolution, source)
-                    * self.fps.grown(0.65, 1.55)
-                    * codec_factor(self.codec)
-                    * quality_factor(self.quality);
-                rate.clamp(4.0, 120.0)
-            }
+        if self.rate_control != RateControl::Cqp {
+            return self.mbps as f32;
         }
+        let codec = match self.codec {
+            VideoCodec::Av1 => 0.8,
+            VideoCodec::Hevc => 1.0,
+            VideoCodec::H264 => 4.0 / 3.0,
+        };
+        // Twice the pixels or pictures are less than twice the data: they are
+        // more alike then.
+        let size = pixels(self.resolution.size_for(source)) as f32 / pixels(FULL_HD) as f32;
+        let fps = self.fps.as_u32() as f32 / 60.0;
+        let guess = USUAL_MBPS * size.powf(0.75) * fps.powf(0.63) * codec * quality_factor(self.quality);
+        guess.clamp(4.0, 150.0)
     }
 }
 
@@ -105,28 +114,6 @@ fn ring_ceiling_mb(ram_bytes: u64) -> u64 {
     (ram_bytes / BYTES_PER_MB / 4).max(CEILING_FLOOR_MB)
 }
 
-/// Bigger pictures compress better, so this grows slower than the pixels.
-fn size_factor(resolution: Resolution, source: (u32, u32)) -> f32 {
-    match resolution {
-        Resolution::P720 => 0.55,
-        Resolution::P1080 => 1.0,
-        Resolution::P1440 => 1.6,
-        Resolution::K4 => 2.8,
-        Resolution::Native => {
-            let recorded = pixels(resolution.resolved_dimensions(source)) as f32;
-            (recorded / pixels(FULL_HD) as f32).clamp(0.45, 3.0)
-        }
-    }
-}
-
-fn codec_factor(codec: VideoCodec) -> f32 {
-    match codec {
-        VideoCodec::Hevc => 1.0,
-        VideoCodec::Av1 => 0.80,
-        VideoCodec::H264 => 1.35,
-    }
-}
-
 /// Six steps of QP halve or double the bitrate. Covers every QP that can be
 /// set, so the estimate moves along the whole slider.
 fn quality_factor(qp: u32) -> f32 {
@@ -137,7 +124,7 @@ fn quality_factor(qp: u32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{ClipLength, FrameRate};
+    use crate::config::{FrameRate, ReplayLength, Resolution};
 
     const GB: u64 = 1024 * BYTES_PER_MB;
 
@@ -150,28 +137,28 @@ mod tests {
     #[track_caller]
     fn check(change: impl FnOnce(&mut AppConfig), clip: u32, ram: u64, ring: u64) {
         let cfg = with(change);
-        assert_eq!(cfg.estimated_clip_mb(FULL_HD), clip);
+        assert_eq!(cfg.guessed_clip_mb(FULL_HD), clip);
         assert_eq!(cfg.replay_ram_estimate_mb(FULL_HD), ram);
         assert_eq!(cfg.ring_budget_mb(FULL_HD, 32 * GB), ring);
     }
 
     #[test]
     fn estimates_per_setting() {
-        check(|_| (), 101, 128, 330);
-        check(|c| c.video.quality = 20, 90, 117, 297);
-        check(|c| c.video.quality = 14, 180, 207, 567);
-        check(|c| c.video.quality = 28, 36, 63, 135);
-        check(|c| c.video.resolution = Resolution::P720, 56, 83, 195);
-        check(|c| c.video.resolution = Resolution::P1440, 162, 189, 513);
-        check(|c| c.video.resolution = Resolution::K4, 283, 310, 876);
-        check(|c| c.video.fps = FrameRate::Fps30, 66, 93, 225);
-        check(|c| c.video.fps = FrameRate::Fps120, 157, 184, 498);
-        check(|c| c.video.fps = FrameRate::Custom(120), 157, 184, 498);
-        check(|c| c.video.fps = FrameRate::Custom(240), 243, 270, 756);
-        check(|c| c.video.codec = VideoCodec::Av1, 81, 108, 270);
-        check(|c| c.video.codec = VideoCodec::H264, 136, 163, 435);
-        check(|c| c.replay.length = ClipLength::Min2, 404, 465, 1273);
-        check(|c| c.replay.after_secs = 10, 135, 166, 436);
+        check(|_| (), 126, 153, 405);
+        check(|c| c.video.quality = 20, 113, 140, 366);
+        check(|c| c.video.quality = 14, 225, 252, 702);
+        check(|c| c.video.quality = 28, 45, 72, 162);
+        check(|c| c.video.resolution = Resolution::P720, 69, 96, 234);
+        check(|c| c.video.resolution = Resolution::P1440, 194, 221, 609);
+        check(|c| c.video.resolution = Resolution::K4, 357, 384, 1098);
+        check(|c| c.video.fps = FrameRate::Fps30, 82, 109, 273);
+        check(|c| c.video.fps = FrameRate::Fps120, 195, 222, 612);
+        check(|c| c.video.fps = FrameRate::Custom(120), 195, 222, 612);
+        check(|c| c.video.fps = FrameRate::Custom(240), 302, 329, 933);
+        check(|c| c.video.codec = VideoCodec::Av1, 101, 128, 330);
+        check(|c| c.video.codec = VideoCodec::H264, 168, 195, 531);
+        check(|c| c.replay.length = ReplayLength::Min2, 505, 566, 1576);
+        check(|c| c.sound.separate_tracks = true, 126, 164, 416);
         check(|c| c.video.rate_control = RateControl::Cbr, 113, 140, 168);
         // Twice the bitrate at most, and the replay has room for that.
         check(|c| c.video.rate_control = RateControl::Vbr, 113, 140, 309);
@@ -179,15 +166,14 @@ mod tests {
 
     #[test]
     fn the_whole_quality_range_counts() {
-        check(|c| c.video.quality = 10, 286, 313, 885);
-        check(|c| c.video.quality = 14, 180, 207, 567);
-        check(|c| c.video.quality = 32, 23, 50, 96);
+        check(|c| c.video.quality = 10, 357, 384, 1098);
+        check(|c| c.video.quality = 32, 28, 55, 111);
         let sizes: Vec<u32> = QP_RANGE
-            .map(|qp| with(|c| c.video.quality = qp).estimated_clip_mb(FULL_HD))
+            .map(|qp| with(|c| c.video.quality = qp).guessed_clip_mb(FULL_HD))
             .collect();
         assert!(sizes.windows(2).all(|pair| pair[0] > pair[1]));
-        assert_eq!(with(|c| c.video.quality = 0).estimated_clip_mb(FULL_HD), 286);
-        assert_eq!(with(|c| c.video.quality = 99).estimated_clip_mb(FULL_HD), 23);
+        assert_eq!(with(|c| c.video.quality = 0).guessed_clip_mb(FULL_HD), 357);
+        assert_eq!(with(|c| c.video.quality = 99).guessed_clip_mb(FULL_HD), 28);
     }
 
     #[test]
@@ -197,15 +183,15 @@ mod tests {
             c.video.fps = FrameRate::Fps120;
             c.video.codec = VideoCodec::H264;
             c.video.quality = 14;
-            c.replay.length = ClipLength::Min1;
+            c.replay.length = ReplayLength::Min1;
         };
-        check(highest, 900, 938, 2738);
+        check(highest, 1125, 1163, 3413);
         let lowest = |c: &mut AppConfig| {
             c.video.resolution = Resolution::P720;
             c.video.fps = FrameRate::Fps30;
             c.video.codec = VideoCodec::Av1;
             c.video.quality = 28;
-            c.replay.length = ClipLength::Min1;
+            c.replay.length = ReplayLength::Min1;
         };
         check(lowest, 30, 68, 128);
     }
@@ -213,17 +199,18 @@ mod tests {
     #[test]
     fn native_follows_the_source() {
         let cfg = with(|c| c.video.resolution = Resolution::Native);
-        assert_eq!(cfg.estimated_clip_mb((1280, 720)), 45);
-        assert_eq!(cfg.ring_budget_mb((1280, 720), 0), 162);
-        assert_eq!(cfg.estimated_clip_mb((3840, 2160)), 303);
-        assert_eq!(cfg.ring_budget_mb((3840, 2160), 0), 936);
+        assert_eq!(cfg.guessed_clip_mb((1280, 720)), 69);
+        assert_eq!(cfg.ring_budget_mb((1280, 720), 0), 234);
+        assert_eq!(cfg.guessed_clip_mb((3440, 1440)), 243);
+        assert_eq!(cfg.guessed_clip_mb((3840, 2160)), 357);
+        assert_eq!(cfg.ring_budget_mb((3840, 2160), 0), 1024);
     }
 
     #[test]
     fn memory_of_the_pc_limits_the_ring() {
         let cfg = with(|c| {
             c.video.rate_control = RateControl::Cbr;
-            c.replay.length = ClipLength::Custom(1800);
+            c.replay.length = ReplayLength::Custom(1800);
         });
         assert_eq!(cfg.replay_ram_estimate_mb(FULL_HD), 7441);
         for (gb, ring) in [(32, 8192), (16, 7441), (8, 4096), (0, 7441)] {
@@ -253,11 +240,5 @@ mod tests {
         assert_eq!((room.total, room.memory), (free.total, 64 << 20));
         assert_eq!(limited.replay_ram_estimate_mb(FULL_HD), 64);
         assert_eq!(with(|c| c.limits.replay_mb = 9000).replay_room(FULL_HD), free);
-    }
-
-    #[test]
-    fn only_offered_post_buffers_count() {
-        let window = |secs| with(|c| c.replay.after_secs = secs).total_replay_window_secs();
-        assert_eq!((window(10), window(7), window(15)), (40, 30, 45));
     }
 }

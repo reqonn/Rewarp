@@ -10,7 +10,9 @@ fn media(path: &str, secs: f64) -> Media {
         height: 1080,
         fps: 60,
         still: false,
+        upright: false,
         clip: None,
+        blur: 0.0,
     }
 }
 
@@ -252,6 +254,26 @@ fn old_drafts_keep_their_view() {
     assert!((a.from[0] - 0.5).abs() < 0.001 && (a.from[1] - 0.25).abs() < 0.001, "{a:?}");
 }
 
+/// Somebody may have turned it by hand.
+#[test]
+fn photos_in_old_drafts_lie_as_they_did() {
+    let dir = crate::test_dir::TestDir::new("old-photo");
+    let file = dir.join("photo.jpg");
+    std::fs::write(&file, crate::picture_file::photo(6)).unwrap();
+    let now = super::media::picture(&file, "photo").unwrap();
+    assert_eq!((now.width, now.height), (32, 64));
+    let mut old = serde_json::to_value(Project::new(Media { width: 64, height: 32, ..now.clone() })).unwrap();
+    old["media"][0].as_object_mut().unwrap().remove("upright").unwrap();
+    let old: Project = serde_json::from_value(old).unwrap();
+    let red = |p: &Project, x: f32, y: f32| {
+        let shown = super::render::frame(p, 1.0).unwrap();
+        shown.get_pixel((shown.width() as f32 * x) as u32, (shown.height() as f32 * y) as u32).0[0] > 125
+    };
+    assert!(red(&old, 0.1, 0.5) && !red(&old, 0.9, 0.5));
+    let new = Project::new(now);
+    assert!(red(&new, 0.5, 0.1) && !red(&new, 0.5, 0.9));
+}
+
 #[test]
 fn imported_videos_wait_until_used() {
     let mut p = Project::new(media("a", 10.0));
@@ -409,7 +431,9 @@ fn titles_stay_with_their_moment() {
         height: 1080,
         fps: 60,
         still: false,
+        upright: false,
         clip: None,
+        blur: 0.0,
     };
     let mut p = Project::new(m("a"));
     p.add_title("x", 50.0);
@@ -543,7 +567,7 @@ fn editor_sizes() {
     for codec in [VideoCodec::H264, VideoCodec::Hevc] {
         for quality in [18, 20, 22, 24] {
             let o = super::render::Options { codec, quality, ..Default::default() };
-            let bytes = super::render::render(&p, &out, o, &AtomicU32::new(0), &AtomicBool::new(false)).unwrap();
+            let bytes = super::render::render(&p, &out, o, &AtomicU32::new(0), &AtomicBool::new(false)).unwrap().bytes;
             println!("{codec:?} {quality}: {:.1} MB", bytes as f64 / 1e6);
         }
     }
@@ -587,7 +611,7 @@ fn editor_renders() {
         }
         let out = std::env::temp_dir().join(format!("rewarp-edit-{name}.mp4"));
         let began = std::time::Instant::now();
-        let bytes = super::render::render(&p, &out, Default::default(), &AtomicU32::new(0), &AtomicBool::new(false)).unwrap();
+        let bytes = super::render::render(&p, &out, Default::default(), &AtomicU32::new(0), &AtomicBool::new(false)).unwrap().bytes;
         let took = began.elapsed().as_secs_f32();
         let made = super::media::video(&out, "out").unwrap();
         println!("{name}: {:.1} MB in {took:.1} s, {}x{} {:.2} s (planned {:.2})", bytes as f64 / 1e6, made.width, made.height, made.secs, p.total());
@@ -597,6 +621,61 @@ fn editor_renders() {
         assert!((made.secs - p.total()).abs() < 0.1);
         assert_eq!((made.width, made.height), p.canvas());
     }
+}
+
+/// It used to be saved without any sound.
+#[test]
+fn a_video_never_lacks_sound_that_cannot_be_read() {
+    use std::sync::atomic::{AtomicBool, AtomicU32};
+    let dir = crate::test_dir::TestDir::new("edit-unread");
+    let (path, out) = (dir.join("a.mp4"), dir.join("out.mp4"));
+    if crate::test_card::film_with_tone(&path, 20).is_none() {
+        return;
+    }
+    let save = |p: &Project| super::render::render(p, &out, Default::default(), &AtomicU32::new(0), &AtomicBool::new(false));
+    let mut p = Project::new(super::media::video(&path, "Ace").unwrap());
+    save(&p).unwrap();
+    std::fs::remove_file(&out).unwrap();
+    crate::test_card::spoil_sound(&path);
+    assert_eq!(save(&p).unwrap_err(), "the sound of \"Ace\" cannot be read");
+    assert!(!out.exists());
+    // Reports are made of the log.
+    let logged = |p: &Project| super::render::make(p, &out, Default::default(), &AtomicU32::new(0), &AtomicBool::new(false)).unwrap_err().logged;
+    assert_eq!(logged(&p), "the sound of <name> cannot be read");
+    // With its sound off there is nothing to miss.
+    p.parts[0].mute(true);
+    save(&p).unwrap();
+}
+
+/// A fade only went on with each new picture of the clip.
+#[test]
+fn fades_and_titles_are_smooth_over_slow_motion() {
+    use std::sync::atomic::{AtomicBool, AtomicU32};
+    let dir = crate::test_dir::TestDir::new("edit-slow");
+    let (path, out) = (dir.join("a.mp4"), dir.join("out.mp4"));
+    if crate::test_card::film(&path, (320, 192), 15, |_, _, _| 200).is_none() {
+        return;
+    }
+    let mut p = Project::new(super::media::video(&path, "clip").unwrap());
+    p.parts[0].speed = 0.25;
+    let pictures = |p: &Project| {
+        super::render::render(p, &out, Default::default(), &AtomicU32::new(0), &AtomicBool::new(false)).unwrap();
+        crate::clip_file::probe_mp4_frame_times(&out).len()
+    };
+    assert_eq!(pictures(&p), 15, "nothing moves but the clip");
+    p.parts[0].fade_in = 1.0;
+    assert_eq!(pictures(&p), 60, "two seconds, 30 a second");
+    p.parts[0].fade_in = 0.0;
+    p.add_title("Slow", 0.5);
+    assert_eq!(pictures(&p), 60);
+}
+
+/// Encoders take less for H.264 than for HEVC, and any card may lack HEVC.
+#[test]
+fn a_wide_video_gets_smaller_for_h264() {
+    let wide = Project::new(Media { width: 5120, height: 1440, ..media("a", 1.0) });
+    let size = |codec| super::render::out_size(&wide, &super::render::Options { codec, ..Default::default() });
+    assert_eq!((size(VideoCodec::Hevc), size(VideoCodec::H264)), ((5120, 1440), (4096, 1152)));
 }
 
 #[test]
@@ -747,4 +826,59 @@ fn frames_of_a_clip() {
         let picture = super::render::frame(&project, at.parse().unwrap()).unwrap();
         picture.save(std::path::Path::new(&folder).join(format!("frame_{at}.png"))).unwrap();
     }
+}
+
+#[test]
+fn no_light_comes_from_what_was_cut_away() {
+    let mut p = project();
+    p.parts[0].blur = 1.0;
+    let within = |p: &Project, i: usize| {
+        let light = p.shutter(&p.parts[i], 60);
+        (light.from, light.to)
+    };
+    let (start, end) = (p.parts[0].start, p.parts[0].end);
+    assert_eq!(within(&p, 0), (start, end));
+    p.parts[0].speed = 4.0;
+    assert_eq!(within(&p, 0), (start, end));
+    // Split and not changed, it goes on as if it was one.
+    let (second, third) = (p.split(0.8).unwrap(), p.split(1.6).unwrap());
+    assert_eq!([0, 1, 2].map(|i| within(&p, i)), [(start, end); 3]);
+    // Where it goes on in another way it does not go on for the blur.
+    let middle = (p.any(second).unwrap().start, p.any(second).unwrap().end);
+    p.any_mut(third).unwrap().speed = 2.0;
+    assert_eq!([0, 1, 2].map(|i| within(&p, i)), [(start, middle.1), (start, middle.1), (middle.1, end)]);
+    p.any_mut(third).unwrap().speed = 4.0;
+    p.parts.remove(1);
+    assert_eq!([0, 1].map(|i| within(&p, i)), [(start, middle.0), (middle.1, end)]);
+}
+
+#[test]
+fn the_shutter_is_open_for_up_to_four_pictures() {
+    let mut p = project();
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    assert!(p.shutter(&p.parts[0], 60).is_none(), "off at first");
+    p.parts[0].blur = 0.5;
+    assert!(near(p.shutter(&p.parts[0], 60).open, 2.0 / 60.0));
+    // Sped up, more of the file goes by from one picture to the next.
+    p.parts[0].speed = 4.0;
+    assert!(near(p.shutter(&p.parts[0], 60).open, 8.0 / 60.0));
+    // Slowed down it still reaches to the next picture there is.
+    p.parts[0].speed = 0.25;
+    assert!(near(p.shutter(&p.parts[0], 60).open, 2.0 / 60.0));
+    assert!(near(p.shutter(&p.parts[0], 30).open, 2.0 / 60.0), "a fourth of two pictures is less than one");
+    // With twice as many pictures it is as long, over twice as many of them.
+    p.media[0].fps = 120;
+    assert!(near(p.shutter(&p.parts[0], 120).open, 2.0 / 120.0));
+    p.parts[0].speed = 1.0;
+    assert!(near(p.shutter(&p.parts[0], 120).open, 2.0 / 60.0));
+    p.media[0].fps = 60;
+    // A change of it is heard of by the preview.
+    let mut other = p.clone();
+    other.parts[0].blur = 0.25;
+    assert!(p.same_playback(&p.clone()) && !p.same_playback(&other));
+    // Drafts of older versions have none.
+    let mut old = serde_json::to_value(&p).unwrap();
+    old["parts"][0].as_object_mut().unwrap().remove("blur").unwrap();
+    let old: Project = serde_json::from_value(old).unwrap();
+    assert_eq!(old.parts[0].blur, 0.0);
 }

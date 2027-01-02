@@ -7,18 +7,22 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use egui::ColorImage;
 
-use super::audio_decode::AudioTrackInfo;
-use super::frame_pool::FrameBufferPool;
+use super::audio_decode::TrackName;
+use super::fault::Fault;
+use super::frame_pool::SpareFrames;
 use super::room::{call_off, Guest};
+use super::worker::BlurState;
 
 const FALLBACK_SECS: f32 = 30.0;
 const START_RATE: f32 = 1.0;
 const START_GAIN: f32 = 0.85;
 /// Enough for a preview on a card. Clips can have more than twice as many.
 const PREVIEW_FPS: u32 = 60;
+pub(super) const LONGEST_JUMP: Duration = Duration::from_millis(450);
 
 /// How a clip is opened.
 #[derive(Clone, Copy)]
@@ -27,52 +31,62 @@ pub(super) struct How {
     pub(super) most_fps: u32,
     /// Its sound is loaded at once.
     pub(super) sound: bool,
+    /// A jump that takes longer shows the picture it got to.
+    pub(super) longest_jump: Duration,
 }
 
-pub(super) enum PlayerCmd {
-    SetPlaying(bool),
-    Seek(f32),
-    SetTargetDims(u32, u32),
-    /// Track number and volume.
-    SetTrackVolumes(Vec<(usize, f32)>),
-    /// Numbers of the tracks to leave out.
-    SetMuted(Vec<usize>),
+/// What the window wants from the worker.
+pub(super) enum PlayerAsk {
+    /// To play, or to stand still.
+    Play(bool),
+    /// To be at this second.
+    GoTo(f32),
     /// The sound was left out so far, and is to be heard now.
-    LoadSound,
-    Stop,
+    Sound,
+    /// Numbers of the tracks to leave out.
+    Mute(Vec<usize>),
+    /// How loud a track is, by its number.
+    Volumes(Vec<(usize, f32)>),
+    /// Pictures that fit into this.
+    Size(u32, u32),
+    /// From 0 to 1.
+    MotionBlur(f32),
+    End,
 }
 
 /// What the worker tells the window.
 #[derive(Default)]
-pub(super) struct PlayerShared {
+pub(super) struct PlayerNews {
     picture: Option<ColorImage>,
     picture_seq: u64,
-    repaint_pending: bool,
-    pub(super) pos_secs: f32,
-    pub(super) native_dims: (u32, u32),
-    pub(super) preload_ready: bool,
+    repaint_asked: bool,
+    pub(super) at_secs: f32,
+    pub(super) full_size: (u32, u32),
+    pub(super) sound_ready: bool,
     pub(super) landed_seq: u64,
     pub(super) open_failed: bool,
-    /// The format Windows has no decoder for.
-    pub(super) no_decoder: Option<&'static str>,
-    pub(super) preload_progress: f32,
-    pub(super) audio_tracks: Vec<AudioTrackInfo>,
-    pub(super) audio_tracks_gen: u64,
+    pub(super) fault: Option<Fault>,
+    pub(super) blur_state: BlurState,
+    pub(super) sound_progress: f32,
+    pub(super) sound_tracks: Vec<TrackName>,
+    pub(super) sound_tracks_rev: u64,
 }
 
 /// Everything the window and the worker share.
 #[derive(Clone)]
 pub(super) struct Link {
-    shared: Arc<Mutex<PlayerShared>>,
+    shared: Arc<Mutex<PlayerNews>>,
     pub(super) cancel: Arc<AtomicBool>,
     pub(super) unfocused: Arc<AtomicBool>,
     pub(super) unseen: Arc<AtomicBool>,
-    pub(super) seek_seq: Arc<AtomicU64>,
+    pub(super) seek_count: Arc<AtomicU64>,
     /// Speed as `f32` bits.
     pub(super) rate_bits: Arc<AtomicU32>,
     /// Volume as `f32` bits.
     pub(super) gain_bits: Arc<AtomicU32>,
-    pub(super) pool: FrameBufferPool,
+    /// From and to of the stretch that plays, as `f32` bits.
+    pub(super) range_bits: Arc<[AtomicU32; 2]>,
+    pub(super) pool: SpareFrames,
 }
 
 impl Link {
@@ -82,67 +96,93 @@ impl Link {
             cancel: Arc::default(),
             unfocused: Arc::default(),
             unseen: Arc::default(),
-            seek_seq: Arc::default(),
+            seek_count: Arc::default(),
             rate_bits: Arc::new(AtomicU32::new(START_RATE.to_bits())),
             gain_bits: Arc::new(AtomicU32::new(START_GAIN.to_bits())),
-            pool: FrameBufferPool::shared(),
+            range_bits: Arc::new([0.0, f32::MAX].map(|secs: f32| AtomicU32::new(secs.to_bits()))),
+            pool: SpareFrames::shared(),
         }
     }
 
     /// Runs `f` on the shared state; `None` if the lock is poisoned.
-    pub(super) fn with<R>(&self, f: impl FnOnce(&mut PlayerShared) -> R) -> Option<R> {
+    pub(super) fn with<R>(&self, f: impl FnOnce(&mut PlayerNews) -> R) -> Option<R> {
         self.shared.lock().ok().map(|mut shared| f(&mut shared))
     }
 
     /// Offers a new picture to the window. True if a repaint should be asked for.
-    pub(super) fn hand_out(&self, frame: ColorImage, pos_secs: f32) -> bool {
+    pub(super) fn hand_out(&self, frame: ColorImage, at_secs: f32) -> bool {
         let mut frame = Some(frame);
         let ask = self.with(|s| {
             std::mem::swap(&mut s.picture, &mut frame);
             s.picture_seq += 1;
-            s.pos_secs = pos_secs;
-            !std::mem::replace(&mut s.repaint_pending, true)
+            s.at_secs = at_secs;
+            !std::mem::replace(&mut s.repaint_asked, true)
         });
         // Now holds the picture nobody took, or the new one if the lock failed.
         if let Some(unused) = frame {
-            self.pool.recycle_image(unused);
+            self.pool.take_image_back(unused);
         }
         ask.unwrap_or(false)
     }
 }
 
-pub struct VideoDecoder {
+pub struct ClipPlayer {
     link: Link,
-    cmds: Sender<PlayerCmd>,
+    cmds: Sender<PlayerAsk>,
     playing: AtomicBool,
+    /// How much of it was asked for, as `f32` bits.
+    motion_blur: AtomicU32,
     /// Its sound is there, or on its way.
     has_sound: AtomicBool,
     thread: Option<JoinHandle<()>>,
 }
 
-impl VideoDecoder {
-    /// Never waits for the drive: whether the file can be played turns out later.
-    pub fn open_with_ctx(
-        path: &Path,
-        duration_hint_secs: f32,
-        ctx: Option<egui::Context>,
-    ) -> Result<Self, String> {
-        Self::open(path, duration_hint_secs, ctx, How { most_fps: u32::MAX, sound: true })
+impl ClipPlayer {
+    /// For the viewer. Never waits for the drive: whether the file can be played
+    /// turns out later. `secs` is how long the clip should be.
+    pub fn open_clip(file: &Path, secs: f32, ctx: Option<egui::Context>) -> Result<Self, String> {
+        let how = How { most_fps: u32::MAX, sound: true, longest_jump: LONGEST_JUMP };
+        Self::open(file, secs, ctx, how)
     }
 
     /// For a preview: 60 pictures a second at most, and its sound is only loaded
     /// once it is loud enough to be heard.
-    pub fn open_preview(path: &Path, duration_hint_secs: f32, ctx: egui::Context) -> Result<Self, String> {
-        Self::open(path, duration_hint_secs, Some(ctx), How { most_fps: PREVIEW_FPS, sound: false })
+    pub fn open_preview(path: &Path, secs_hint: f32, ctx: egui::Context) -> Result<Self, String> {
+        Self::open(path, secs_hint, Some(ctx), How { most_fps: PREVIEW_FPS, sound: false, longest_jump: LONGEST_JUMP })
     }
 
-    fn open(path: &Path, secs: f32, ctx: Option<egui::Context>, how: How) -> Result<Self, String> {
+    /// One that is ready and never shows anything, for tests of the window. Fits where
+    /// `open_clip` does.
+    pub fn open_nothing(_file: &Path, _secs: f32, _ctx: Option<egui::Context>) -> Result<Self, String> {
+        Self::start(false, |asks, link| {
+            link.with(|news| (news.sound_ready, news.sound_progress) = (true, 1.0));
+            while asks.recv().is_ok_and(|ask| !matches!(ask, PlayerAsk::End)) {}
+        })
+    }
+
+    /// The same on a PC that is too slow to play motion blur.
+    pub fn open_nothing_slowly(_file: &Path, _secs: f32, _ctx: Option<egui::Context>) -> Result<Self, String> {
+        Self::start(false, |asks, link| {
+            link.with(|news| (news.sound_ready, news.sound_progress) = (true, 1.0));
+            while let Ok(ask) = asks.recv() {
+                match ask {
+                    PlayerAsk::End => break,
+                    PlayerAsk::MotionBlur(amount) => {
+                        link.with(|news| news.blur_state = if amount > 0.0 { BlurState::OnlyPaused } else { BlurState::Works });
+                    }
+                    _ => {}
+                }
+            }
+        })
+    }
+
+    pub(super) fn open(path: &Path, secs: f32, ctx: Option<egui::Context>, how: How) -> Result<Self, String> {
         let path = path.to_path_buf();
         let secs = usable_length(secs);
         Self::start(how.sound, move |cmds, link| super::worker::run(path, secs, how, cmds, link, ctx))
     }
 
-    fn start(sound: bool, run: impl FnOnce(Receiver<PlayerCmd>, Link) + Send + 'static) -> Result<Self, String> {
+    fn start(sound: bool, run: impl FnOnce(Receiver<PlayerAsk>, Link) + Send + 'static) -> Result<Self, String> {
         let link = Link::new();
         let (cmds, inbox) = channel();
         let worker_link = link.clone();
@@ -153,12 +193,12 @@ impl VideoDecoder {
                 // Without this a crashed worker would look like an endless load.
                 if catch_unwind(AssertUnwindSafe(|| run(inbox, worker_link))).is_err() {
                     failed.with(|s| {
-                        (s.open_failed, s.preload_ready, s.preload_progress) = (true, true, 1.0);
+                        (s.open_failed, s.sound_ready, s.sound_progress) = (true, true, 1.0);
                     });
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(Self { link, cmds, playing: AtomicBool::new(true), has_sound: AtomicBool::new(sound), thread: Some(thread) })
+        Ok(Self { link, cmds, playing: AtomicBool::new(true), motion_blur: AtomicU32::new(0), has_sound: AtomicBool::new(sound), thread: Some(thread) })
     }
 
     /// Ends it without waiting. What is queued of its sound falls silent.
@@ -174,11 +214,11 @@ impl VideoDecoder {
     }
 
     /// A worker that has already ended needs no more commands.
-    fn send(&self, cmd: PlayerCmd) {
+    fn send(&self, cmd: PlayerAsk) {
         let _ = self.cmds.send(cmd);
     }
 
-    pub fn set_unfocused(&self, unfocused: bool) {
+    pub fn set_in_background(&self, unfocused: bool) {
         self.link.unfocused.store(unfocused, Ordering::Relaxed);
     }
 
@@ -189,19 +229,20 @@ impl VideoDecoder {
 
     pub fn set_playing(&self, playing: bool) {
         if self.playing.swap(playing, Ordering::Relaxed) != playing {
-            self.send(PlayerCmd::SetPlaying(playing));
+            self.send(PlayerAsk::Play(playing));
         }
     }
 
-    pub fn seek(&self, secs: f32) {
-        let secs = if secs.is_finite() { secs.max(0.0) } else { 0.0 };
-        self.link.seek_seq.fetch_add(1, Ordering::AcqRel);
-        self.send(PlayerCmd::Seek(secs));
+    /// Goes to this second of the clip. `seek_landed` tells when it is there.
+    pub fn seek(&self, to: f32) {
+        let to = if to.is_finite() { to.max(0.0) } else { 0.0 };
+        self.link.seek_count.fetch_add(1, Ordering::AcqRel);
+        self.send(PlayerAsk::GoTo(to));
     }
 
     /// True once the picture of the newest seek is out.
     pub fn seek_landed(&self) -> bool {
-        let wanted = self.link.seek_seq.load(Ordering::Acquire);
+        let wanted = self.link.seek_count.load(Ordering::Acquire);
         self.link.with(|s| s.landed_seq >= wanted).unwrap_or(true)
     }
 
@@ -209,53 +250,75 @@ impl VideoDecoder {
         store_f32(&self.link.rate_bits, rate, 0.25, 2.0);
     }
 
-    pub fn set_audio_gain(&self, gain: f32) {
+    /// Plays only this stretch, over and over. Without it, the whole clip.
+    pub fn set_range(&self, from: f32, to: f32) {
+        for (bits, secs) in self.link.range_bits.iter().zip([from, to]) {
+            store_f32(bits, secs, 0.0, f32::MAX);
+        }
+    }
+
+    pub fn set_volume(&self, gain: f32) {
         store_f32(&self.link.gain_bits, gain, 0.0, 1.0);
         if gain > 0.0 && !self.has_sound.swap(true, Ordering::Relaxed) {
-            self.send(PlayerCmd::LoadSound);
+            self.send(PlayerAsk::Sound);
         }
     }
 
     pub fn set_muted_tracks(&self, tracks: Vec<usize>) {
-        self.send(PlayerCmd::SetMuted(tracks));
+        self.send(PlayerAsk::Mute(tracks));
     }
 
-    pub fn set_track_volumes(&self, volumes: Vec<(usize, f32)>) {
-        self.send(PlayerCmd::SetTrackVolumes(volumes));
+    /// How loud each track is, by its number.
+    pub fn set_volumes(&self, each: Vec<(usize, f32)>) {
+        self.send(PlayerAsk::Volumes(each));
     }
 
-    pub fn set_target_dims(&self, w: u32, h: u32) {
-        self.send(PlayerCmd::SetTargetDims(w, h));
+    /// Pictures are made to fit into this, in pixels.
+    pub fn fit_into(&self, width: u32, height: u32) {
+        self.send(PlayerAsk::Size(width, height));
     }
 
-    /// Changes whenever `audio_tracks` does.
-    pub fn audio_tracks_gen(&self) -> u64 {
-        self.link.with(|s| s.audio_tracks_gen).unwrap_or(0)
+    /// How much motion blur the clip is shown with, from 0 to 1; see `motion_blur`.
+    /// Only its pictures here: the file stays as it is.
+    pub fn set_motion_blur(&self, amount: f32) {
+        let amount = if amount.is_nan() { 0.0 } else { amount.clamp(0.0, 1.0) };
+        if self.motion_blur.swap(amount.to_bits(), Ordering::Relaxed) != amount.to_bits() {
+            self.send(PlayerAsk::MotionBlur(amount));
+        }
     }
 
-    pub fn audio_tracks(&self) -> Vec<AudioTrackInfo> {
-        self.link.with(|s| s.audio_tracks.clone()).unwrap_or_default()
+    pub fn blur_state(&self) -> BlurState {
+        self.link.with(|s| s.blur_state).unwrap_or_default()
+    }
+
+    /// Changes whenever `sound_tracks` does.
+    pub fn sound_tracks_rev(&self) -> u64 {
+        self.link.with(|s| s.sound_tracks_rev).unwrap_or(0)
+    }
+
+    pub fn sound_tracks(&self) -> Vec<TrackName> {
+        self.link.with(|s| s.sound_tracks.clone()).unwrap_or_default()
     }
 
     pub fn open_failed(&self) -> bool {
         self.link.with(|s| s.open_failed).unwrap_or(false)
     }
 
-    /// The format of the clip if Windows cannot play it: "HEVC" or "AV1".
-    pub fn missing_format(&self) -> Option<&'static str> {
-        self.link.with(|s| s.no_decoder).unwrap_or(None)
+    /// Why the clip cannot be opened.
+    pub fn fault(&self) -> Option<Fault> {
+        self.link.with(|s| s.fault).unwrap_or(None)
     }
 
     /// Whether the clip is ready to play, and how far loading is (0 to 1).
-    pub fn preload_progress(&self) -> (bool, f32) {
-        self.link.with(|s| (s.preload_ready, s.preload_progress)).unwrap_or((true, 1.0))
+    pub fn sound_progress(&self) -> (bool, f32) {
+        self.link.with(|s| (s.sound_ready, s.sound_progress)).unwrap_or((true, 1.0))
     }
 
     /// The newest picture, if it is newer than `last_seq`. Each comes out once.
-    pub fn take_latest_frame(&self, last_seq: &mut u64) -> Option<ColorImage> {
+    pub fn newest_picture(&self, last_seq: &mut u64) -> Option<ColorImage> {
         self.link
             .with(|s| {
-                s.repaint_pending = false;
+                s.repaint_asked = false;
                 if s.picture_seq <= *last_seq {
                     return None;
                 }
@@ -266,16 +329,16 @@ impl VideoDecoder {
             .flatten()
     }
 
-    pub fn current_pos_secs(&self) -> f32 {
-        self.link.with(|s| s.pos_secs).unwrap_or(0.0)
+    pub fn plays_at(&self) -> f32 {
+        self.link.with(|s| s.at_secs).unwrap_or(0.0)
     }
 }
 
-impl Drop for VideoDecoder {
+impl Drop for ClipPlayer {
     /// Waits for the worker, so its files and sound device are free afterwards.
     fn drop(&mut self) {
         call_off(&self.link.cancel);
-        self.send(PlayerCmd::Stop);
+        self.send(PlayerAsk::End);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -301,21 +364,22 @@ fn store_f32(bits: &AtomicU32, value: f32, min: f32, max: f32) {
 mod tests {
     use super::*;
     use egui::Color32;
+    use std::path::PathBuf;
 
     fn picture(shade: u8) -> ColorImage {
         ColorImage::new([2, 2], Color32::from_gray(shade))
     }
 
     /// A decoder whose worker only passes its commands on until `Stop`.
-    fn recorded() -> (VideoDecoder, Receiver<PlayerCmd>) {
+    fn recorded() -> (ClipPlayer, Receiver<PlayerAsk>) {
         recorded_with(true)
     }
 
-    fn recorded_with(sound: bool) -> (VideoDecoder, Receiver<PlayerCmd>) {
+    fn recorded_with(sound: bool) -> (ClipPlayer, Receiver<PlayerAsk>) {
         let (tx, rx) = channel();
-        let decoder = VideoDecoder::start(sound, move |cmds, _link| {
+        let decoder = ClipPlayer::start(sound, move |cmds, _link| {
             for cmd in cmds {
-                let stop = matches!(cmd, PlayerCmd::Stop);
+                let stop = matches!(cmd, PlayerAsk::End);
                 let _ = tx.send(cmd);
                 if stop {
                     return;
@@ -328,20 +392,22 @@ mod tests {
 
     #[test]
     fn a_missing_file_counts_as_failed() {
-        let missing = Path::new("Z:/no/such/clip.mp4");
-        let mut decoder = VideoDecoder::open_with_ctx(missing, 1.0, None).unwrap();
-        decoder.thread.take().unwrap().join().unwrap();
-        assert!(decoder.open_failed());
-        assert_eq!((decoder.preload_progress(), decoder.missing_format()), ((true, 1.0), None));
+        let dir = crate::test_dir::TestDir::new("no-clip");
+        for (missing, fault) in [(dir.join("clip.mp4"), Fault::Gone), (PathBuf::from("Q:/no/such/clip.mp4"), Fault::NoDrive)] {
+            let mut decoder = ClipPlayer::open_clip(&missing, 1.0, None).unwrap();
+            decoder.thread.take().unwrap().join().unwrap();
+            assert!(decoder.open_failed());
+            assert_eq!((decoder.sound_progress(), decoder.fault()), ((true, 1.0), Some(fault)));
+        }
     }
 
     #[test]
     fn a_silent_preview_loads_its_sound_once_it_is_heard() {
         let loads = |sound: bool, gains: &[f32]| {
             let (decoder, sent) = recorded_with(sound);
-            gains.iter().for_each(|g| decoder.set_audio_gain(*g));
+            gains.iter().for_each(|g| decoder.set_volume(*g));
             drop(decoder);
-            sent.iter().filter(|c| matches!(c, PlayerCmd::LoadSound)).count()
+            sent.iter().filter(|c| matches!(c, PlayerAsk::Sound)).count()
         };
         assert_eq!(loads(false, &[0.0, 0.0]), 0);
         assert_eq!(loads(false, &[0.0, 0.5, 0.0, 0.7]), 1);
@@ -362,7 +428,7 @@ mod tests {
         let gain = decoder.link.gain_bits.clone();
         decoder.end();
         assert_eq!(gain.load(Ordering::Relaxed), 0.0_f32.to_bits());
-        assert!(matches!(sent.recv(), Ok(PlayerCmd::Stop)));
+        assert!(matches!(sent.recv(), Ok(PlayerAsk::End)));
     }
 
     #[test]
@@ -374,7 +440,7 @@ mod tests {
         drop(decoder);
         let states: Vec<bool> = sent
             .iter()
-            .filter_map(|c| if let PlayerCmd::SetPlaying(p) = c { Some(p) } else { None })
+            .filter_map(|c| if let PlayerAsk::Play(p) = c { Some(p) } else { None })
             .collect();
         assert_eq!(states, [false, true]);
     }
@@ -392,7 +458,7 @@ mod tests {
         drop(decoder);
         let places: Vec<f32> = sent
             .iter()
-            .filter_map(|c| if let PlayerCmd::Seek(s) = c { Some(s) } else { None })
+            .filter_map(|c| if let PlayerAsk::GoTo(s) = c { Some(s) } else { None })
             .collect();
         assert_eq!(places, [0.0, 7.0]);
     }
@@ -401,13 +467,13 @@ mod tests {
     fn each_picture_comes_out_once_with_one_repaint() {
         let (decoder, _sent) = recorded();
         let mut seen = 0;
-        assert!(decoder.take_latest_frame(&mut seen).is_none());
+        assert!(decoder.newest_picture(&mut seen).is_none());
         assert!(decoder.link.hand_out(picture(1), 0.1));
         assert!(!decoder.link.hand_out(picture(2), 0.2));
-        let newest = decoder.take_latest_frame(&mut seen).unwrap();
+        let newest = decoder.newest_picture(&mut seen).unwrap();
         assert_eq!(newest.pixels[0], Color32::from_gray(2));
-        assert_eq!((seen, decoder.current_pos_secs()), (2, 0.2));
-        assert!(decoder.take_latest_frame(&mut seen).is_none());
+        assert_eq!((seen, decoder.plays_at()), (2, 0.2));
+        assert!(decoder.newest_picture(&mut seen).is_none());
         assert!(decoder.link.hand_out(picture(3), 0.3));
     }
 
@@ -418,7 +484,7 @@ mod tests {
         let gain = || f32::from_bits(decoder.link.gain_bits.load(Ordering::Relaxed));
         assert_eq!((rate(), gain()), (1.0, 0.85));
         decoder.set_rate(9.0);
-        decoder.set_audio_gain(-1.0);
+        decoder.set_volume(-1.0);
         assert_eq!((rate(), gain()), (2.0, 0.0));
         decoder.set_rate(0.0);
         decoder.set_rate(f32::NAN);
@@ -437,18 +503,18 @@ mod tests {
         assert!(std::thread::spawn(crash).join().is_err());
         assert!(!decoder.link.hand_out(picture(1), 1.0));
         assert!(decoder.seek_landed() && !decoder.open_failed());
-        assert_eq!(decoder.preload_progress(), (true, 1.0));
-        assert_eq!((decoder.audio_tracks_gen(), decoder.current_pos_secs()), (0, 0.0));
-        assert!(decoder.audio_tracks().is_empty());
-        assert!(decoder.take_latest_frame(&mut 0).is_none());
+        assert_eq!(decoder.sound_progress(), (true, 1.0));
+        assert_eq!((decoder.sound_tracks_rev(), decoder.plays_at()), (0, 0.0));
+        assert!(decoder.sound_tracks().is_empty());
+        assert!(decoder.newest_picture(&mut 0).is_none());
     }
 
     #[test]
     fn crashed_worker_counts_as_failed() {
-        let mut decoder = VideoDecoder::start(true, |_, _| panic!("on purpose")).unwrap();
+        let mut decoder = ClipPlayer::start(true, |_, _| panic!("on purpose")).unwrap();
         decoder.thread.take().unwrap().join().unwrap();
         // Or it would look as if it still loaded.
-        assert!(decoder.open_failed() && decoder.preload_progress().0);
+        assert!(decoder.open_failed() && decoder.sound_progress().0);
         decoder.seek(1.0);
     }
 
@@ -456,8 +522,8 @@ mod tests {
     fn drop_waits_for_the_worker() {
         let done = Arc::new(AtomicBool::new(false));
         let flag = done.clone();
-        let decoder = VideoDecoder::start(true, move |cmds, link| {
-            while !matches!(cmds.recv(), Ok(PlayerCmd::Stop) | Err(_)) {}
+        let decoder = ClipPlayer::start(true, move |cmds, link| {
+            while !matches!(cmds.recv(), Ok(PlayerAsk::End) | Err(_)) {}
             assert!(link.cancel.load(Ordering::Acquire));
             std::thread::sleep(std::time::Duration::from_millis(30));
             flag.store(true, Ordering::Release);

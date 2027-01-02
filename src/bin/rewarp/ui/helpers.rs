@@ -5,13 +5,13 @@ use eframe::egui::{text::LayoutJob, Color32, Context, FontId, Id, Painter};
 
 /// Every text of the window goes through here. Rewarp is in English only for
 /// now; with more languages this is the one place that has to know.
-pub fn tr_ui(s: &str) -> &str {
+pub fn tr(s: &str) -> &str {
     s
 }
 
 /// Leaves out the number in made-up names: `Valorant Clip 1797599276_749`
 /// becomes `Valorant Clip`.
-pub fn friendly_clip_title(raw: &str, game: &str) -> String {
+pub fn shown_title(raw: &str, game: &str) -> String {
     let number = raw.strip_prefix(game).and_then(|rest| rest.strip_prefix(" Clip "));
     let made_up =
         number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit() || b == b'_'));
@@ -24,20 +24,20 @@ pub fn friendly_clip_title(raw: &str, game: &str) -> String {
 
 /// Opens the folder in Explorer, which can take a while. The state shows a
 /// message when it did not work.
-pub fn reveal_clip_with_toast(state: &mut RewarpUiState, file_path: &str, _now_secs: f64) {
+pub fn show_in_explorer(state: &mut RewarpUiState, file_path: &str) {
     let path = file_path.to_owned();
-    let result = state.reveal_tx.clone();
+    let result = state.explorer_done.clone();
     std::thread::spawn(move || {
         // Nobody listens any more when the window closed meanwhile.
-        let _ = result.send(rewarp::win_ffi::reveal_in_explorer(&path));
+        let _ = result.send(rewarp::win32::reveal_in_explorer(&path));
     });
 }
 
-pub fn ease_out_cubic(t: f32) -> f32 {
+pub fn ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
 }
 
-pub fn format_m_ss(secs: f32) -> String {
+pub fn minutes_text(secs: f32) -> String {
     let secs = secs.max(0.0) as u64;
     format!("{}:{:02}", secs / 60, secs % 60)
 }
@@ -63,7 +63,7 @@ pub fn glide(ctx: &Context, id: Id, to: f32, fresh: bool) -> f32 {
 }
 
 /// The text, or its longest beginning with `…` that is not wider than `max_w`.
-pub fn fit_text_width(painter: &Painter, text: &str, font: FontId, max_w: f32) -> String {
+pub fn cut_to_width(painter: &Painter, text: &str, font: FontId, max_w: f32) -> String {
     if text.is_empty() || max_w.is_nan() || max_w <= 0.0 {
         return String::new();
     }
@@ -94,14 +94,14 @@ mod tests {
 
     #[test]
     fn made_up_names() {
-        let short = |raw| friendly_clip_title(raw, "Valorant");
+        let short = |raw| shown_title(raw, "Valorant");
         assert_eq!(short("Valorant Clip 1797599276_749"), "Valorant Clip");
         for same in
             ["Valorant Clip ace", "Valorant Clip 12 ace", "Valorant Clip", "Valorant Clip ", "Ace"]
         {
             assert_eq!(short(same), same);
         }
-        assert_eq!(friendly_clip_title("Rust Clip 12", "Valorant"), "Rust Clip 12");
+        assert_eq!(shown_title("Rust Clip 12", "Valorant"), "Rust Clip 12");
     }
 
     #[test]
@@ -109,14 +109,14 @@ mod tests {
         for (secs, text) in
             [(0.0, "0:00"), (65.9, "1:05"), (3600.0, "60:00"), (-3.0, "0:00"), (f32::NAN, "0:00")]
         {
-            assert_eq!(format_m_ss(secs), text);
+            assert_eq!(minutes_text(secs), text);
         }
     }
 
     #[test]
     fn easing_and_white() {
         for (t, eased) in [(-1.0, 0.0), (0.0, 0.0), (0.5, 0.875), (1.0, 1.0), (7.0, 1.0)] {
-            assert_eq!(ease_out_cubic(t), eased);
+            assert_eq!(ease_out(t), eased);
         }
         assert_eq!(white_a(40).to_array(), [40; 4]);
     }
@@ -149,15 +149,15 @@ mod tests {
             let full = width(text);
             let mut last = 0;
             for max in 1..=(full.ceil() as i32) {
-                let short = fit_text_width(painter, text, font.clone(), max as f32);
+                let short = cut_to_width(painter, text, font.clone(), max as f32);
                 assert!(width(&short) <= max as f32 + 0.5, "{short:?} in {max}");
                 assert!(short.len() + 3 >= last, "shorter in more room");
                 assert!(!short.contains(" …"));
                 last = short.len();
             }
-            assert_eq!(fit_text_width(painter, text, font.clone(), full), text);
+            assert_eq!(cut_to_width(painter, text, font.clone(), full), text);
             for none in [0.0, -5.0, 2.0, f32::NAN] {
-                assert_eq!(fit_text_width(painter, text, font.clone(), none), "");
+                assert_eq!(cut_to_width(painter, text, font.clone(), none), "");
             }
         });
     }

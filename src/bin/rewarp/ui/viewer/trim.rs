@@ -2,6 +2,8 @@
 //! size of the result, and the film strip with two handles.
 
 use super::*;
+use rewarp::library::MarkKind;
+use rewarp::ui_kit::{icons, place};
 use rewarp::ui_kit::theme::{color, radius, space, text};
 
 pub(super) const INFO_H: f32 = 28.0;
@@ -34,20 +36,20 @@ pub(super) fn render_quick_trim(ui: &mut Ui, state: &mut RewarpUiState, f: &View
 fn info_row(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLayout, rect: Rect) {
     let ViewerFrame { clip, dur, .. } = *f;
     let span = (state.viewer.trim.to - state.viewer.trim.from).max(0.1);
-    let size = format_file_size((clip.bytes as f32 * (span / dur).clamp(0.0, 1.0)).round() as u64);
+    let size = file_size_text((clip.bytes as f32 * (span / dur).clamp(0.0, 1.0)).round() as u64);
     let trimmed = f.is_trimmed(state);
     let line = if trimmed {
         format!(
             "{} \u{2013} {}  \u{b7}  {span:.1}s  \u{b7}  ~{size}",
-            format_m_ss(state.viewer.trim.from),
-            format_m_ss(state.viewer.trim.to)
+            minutes_text(state.viewer.trim.from),
+            minutes_text(state.viewer.trim.to)
         )
     } else {
-        tr_ui("Drag the ends to trim").to_owned()
+        tr("Drag the ends to trim").to_owned()
     };
-    let fg = if trimmed { color::TEXT } else { color::TEXT_DIM };
+    let fg = if trimmed { color::TEXT } else { color::text_dim() };
     let mut g = ui.painter().layout_no_wrap(line, text::body(), fg);
-    if pages::audio_ticks_width(ui, l.audio_tracks(), &clip.game) + space::MD + g.size().x > rect.width() {
+    if pages::audio_ticks_width(ui, l.sound_tracks(), &clip.game) + space::MD + g.size().x > rect.width() {
         // Many tracks: the ticks matter more than the details.
         let short = if trimmed { format!("{span:.1}s") } else { String::new() };
         g = ui.painter().layout_no_wrap(short, text::body(), fg);
@@ -57,22 +59,25 @@ fn info_row(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLa
     ui.painter().galley(at, g, fg);
     let mut tracks = ui.new_child(egui::UiBuilder::new().max_rect(left).layout(Layout::left_to_right(Align::Center)));
     tracks.set_clip_rect(left.intersect(ui.clip_rect()));
-    if pages::audio_ticks_width(ui, l.audio_tracks(), &clip.game) <= left.width() {
-        pages::audio_track_ticks(&mut tracks, state, l.audio_tracks(), &clip.game);
+    if pages::audio_ticks_width(ui, l.sound_tracks(), &clip.game) <= left.width() {
+        pages::audio_track_ticks(&mut tracks, state, l.sound_tracks(), &clip.game);
         return;
     }
     egui::ScrollArea::horizontal()
         .id_salt("viewer_ticks")
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .show(&mut tracks, |ui| {
-            ui.horizontal(|ui| pages::audio_track_ticks(ui, state, l.audio_tracks(), &clip.game));
+            ui.horizontal(|ui| pages::audio_track_ticks(ui, state, l.sound_tracks(), &clip.game));
         });
 }
 
 /// The film strip: drag an end to trim, drag elsewhere to scrub.
 fn trim_strip(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLayout, rect: Rect) {
     let ViewerFrame { clip, dur, .. } = *f;
-    let resp = ui.interact(rect, Id::new(("trim_strip", clip.id)), Sense::click_and_drag());
+    // With the room above it, where the marks are.
+    let reach = Rect::from_min_max(rect.min - Vec2::new(0.0, space::SM), rect.max);
+    let resp = ui.interact(reach, Id::new(("trim_strip", clip.id)), Sense::click_and_drag());
+    let marks = progress::places(state);
     let inner = rect.shrink2(Vec2::new(HANDLE_W, 0.0));
     let x_at = |t: f32| inner.left() + (t / dur).clamp(0.0, 1.0) * inner.width();
     // A handle sits just outside the part it keeps.
@@ -100,7 +105,7 @@ fn trim_strip(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &Modal
                 Grab::End => p.x - x_at(state.viewer.trim.to),
                 Grab::Playhead => 0.0,
             };
-            ui.data_mut(|d| d.insert_temp(grab_id, (g, offset, state.player.pos_secs)));
+            ui.data_mut(|d| d.insert_temp(grab_id, (g, offset, state.player.at_secs)));
         }
     }
     let t_at = |x: f32| ((x - inner.left()) / inner.width().max(1.0)).clamp(0.0, 1.0) * dur;
@@ -110,17 +115,21 @@ fn trim_strip(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &Modal
     if let Some(p) = resp.interact_pointer_pos() {
         if moving {
             let t = t_at(p.x - offset);
-            let t = if grab == Grab::Playhead { t } else { snap_secs_to_playhead(t, snap_to, inner.width() / dur.max(0.001)) };
+            let t = if grab == Grab::Playhead {
+                t
+            } else {
+                snap(t, marks.iter().map(|(t, _)| *t).chain([snap_to]), inner.width() / dur.max(0.001))
+            };
             drag_to(state, f, grab, t);
         } else if resp.clicked() {
             // A plain click only seeks; trimming takes a drag.
-            drag_to(state, f, Grab::Playhead, t_at(p.x));
+            drag_to(state, f, Grab::Playhead, progress::seek_target(p.x, inner, 0.0, dur, &marks).0);
         }
     }
 
     let (sx, ex) = (x_at(state.viewer.trim.from), x_at(state.viewer.trim.to));
     let p = ui.painter();
-    p.rect_filled(rect, Rounding::same(radius::MD), color::RAISED);
+    p.rect_filled(rect, Rounding::same(radius::MD), color::raised());
     state.viewer.film.paint(p, inner, l.modal_thumb.as_ref(), f.now_secs);
     // What gets cut is dark; what stays sits in a white frame.
     for cut in [Rect::from_min_max(rect.min, Pos2::new(sx, rect.bottom())), Rect::from_min_max(Pos2::new(ex, rect.top()), rect.max)] {
@@ -140,16 +149,20 @@ fn trim_strip(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &Modal
         p.rect_filled(h, round, frame_col);
         p.rect_filled(Rect::from_center_size(h.center(), Vec2::new(2.0, 14.0)), Rounding::same(1.0), color::ON_PRIMARY);
     }
-    for mark in state.open_clip_marks() {
-        p.circle_filled(Pos2::new(x_at(mark.secs() as f32), rect.top() - 5.0), 3.0, color::TEXT);
+    for &(t, what) in &marks {
+        if what == MarkKind::ClipSaved {
+            icons::paint(p, Pos2::new(x_at(t), rect.top() - 8.0), icons::TRIM, 12.0, color::TEXT);
+        } else {
+            p.circle_filled(Pos2::new(x_at(t), rect.top() - 5.0), 3.0, color::TEXT);
+        }
     }
     // The playhead: a lime line with a cap, above everything else.
     p.rect_filled(
         Rect::from_center_size(Pos2::new(px, rect.center().y), Vec2::new(2.0, rect.height() + 4.0)),
         Rounding::same(1.0),
-        color::ACCENT_DEFAULT,
+        color::accent(),
     );
-    p.circle_filled(Pos2::new(px, rect.top() - 3.0), 4.5, color::ACCENT_DEFAULT);
+    p.circle_filled(Pos2::new(px, rect.top() - 3.0), 4.5, color::accent());
     if moving && grab != Grab::Playhead {
         let (c, t) = if grab == Grab::Start { (start_c(state), state.viewer.trim.from) } else { (end_c(state), state.viewer.trim.to) };
         time_bubble(ui, Pos2::new(c, rect.top() - 6.0), t);
@@ -163,7 +176,9 @@ fn trim_strip(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &Modal
                 Rounding::ZERO,
                 Color32::from_white_alpha(150),
             );
-            let at = progress::Hover { line: rect, x: pp.x, t: t_at(pp.x), what: None };
+            let (t, what) = progress::seek_target(pp.x, inner, 0.0, dur, &marks);
+            // Above the marks.
+            let at = progress::Hover { line: reach, x: pp.x, t, what };
             scrub::hover_card(ui, state, f, at, 0.0);
         }
     }
@@ -191,10 +206,10 @@ fn drag_to(state: &mut RewarpUiState, f: &ViewerFrame, grab: Grab, t: f32) {
 
 /// The exact time above a trim end while it is dragged.
 fn time_bubble(ui: &Ui, bottom: Pos2, t: f32) {
-    let p = ui.ctx().layer_painter(egui::LayerId::new(Order::Tooltip, Id::new("trim_time_bubble")));
+    let p = place::over_all(ui.ctx(), "trim_time_bubble");
     let label = scrub::exact_time(t);
     let g = p.layout_no_wrap(label, text::label(), color::TEXT);
     let r = Rect::from_min_size(bottom - Vec2::new(g.size().x / 2.0 + 8.0, g.size().y + 8.0), g.size() + Vec2::new(16.0, 8.0));
-    p.rect_filled(r, Rounding::same(radius::SM), color::POPOVER);
+    p.rect_filled(r, Rounding::same(radius::SM), color::popover());
     p.galley(r.center() - g.size() / 2.0, g, color::TEXT);
 }

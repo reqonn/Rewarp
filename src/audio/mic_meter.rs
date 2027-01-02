@@ -1,7 +1,7 @@
 //! Live microphone level for the "Test microphone" meter in Settings and
-//! setup. Opens its own shared-mode stream on a background thread, so the
-//! daemon's recording is never touched, and closes it by itself when nobody
-//! has read the level for a moment (the page was closed).
+//! setup. Opens its own shared-mode stream on a background thread, so what the
+//! recorder hears is never touched, and closes it by itself when nobody has read
+//! the level for a moment (the page was closed).
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;

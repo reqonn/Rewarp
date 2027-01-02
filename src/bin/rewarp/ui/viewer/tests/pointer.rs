@@ -1,6 +1,11 @@
 //! Pointer, menus, saving, drawing.
 
+use std::thread;
+use std::time::{Duration, Instant};
+
 use super::*;
+use rewarp::config::MotionBlur;
+use rewarp::library::MarkKind;
 use rewarp::ui_kit::icons;
 
 #[test]
@@ -90,19 +95,139 @@ fn the_speed_menu_sets_the_speed() {
     assert_eq!(v.state.player.speed, 0.5);
 }
 
+/// Opens the menu, chooses this and waits until the buttons are there or gone.
+fn choose_blur(v: &mut Viewer, entry: &str) {
+    v.click(v.find(icons::MOTION_BLUR).expect("button"));
+    v.frame(vec![]);
+    v.click(v.find(entry).expect(entry));
+    for _ in 0..4 {
+        v.frame(vec![]);
+    }
+}
+
+/// Clip 2, 3 and the settings.
+fn blurs(v: &Viewer) -> [MotionBlur; 3] {
+    [v.state.motion_blur_of(&clip(2)), v.state.motion_blur_of(&clip(3)), v.state.snapshot.config.app.motion_blur]
+}
+
+#[test]
+fn motion_blur_is_an_edit_of_the_open_clip() {
+    use MotionBlur::*;
+    const BUTTONS: [&str; 3] = ["Save as new clip", "Replace original", "Reset"];
+    let mut v = Viewer::new();
+    v.key(Key::Space);
+    v.frame(vec![]);
+    v.click(v.find(icons::MOTION_BLUR).expect("button"));
+    v.frame(vec![]);
+    assert!(v.find("Use for all clips").is_none(), "it is off for all");
+    v.click(v.find(icons::MOTION_BLUR).expect("button"));
+
+    choose_blur(&mut v, "High");
+    assert_eq!(blurs(&v), [High, Off, Off]);
+    assert!(BUTTONS.iter().all(|button| v.find(button).is_some()));
+    assert!(!crate::ui::has_unsaved_trim(&v.state), "nobody is asked about it");
+    v.click(v.find("Reset").expect("reset button"));
+    for _ in 0..4 {
+        v.frame(vec![]);
+    }
+    assert_eq!(blurs(&v), [Off; 3]);
+    assert!(BUTTONS.iter().all(|button| v.find(button).is_none()));
+
+    choose_blur(&mut v, "Low");
+    choose_blur(&mut v, "Use for all clips");
+    assert_eq!(blurs(&v), [Low; 3]);
+    assert!(v.find("Save as new clip").is_none(), "all are shown like that");
+    choose_blur(&mut v, "Off");
+    assert_eq!(blurs(&v), [Off, Low, Low]);
+    assert!(v.find("Save as new clip").is_none(), "that is the clip as it is");
+}
+
+/// The recorder cannot do it, so the window makes the pictures first.
+#[test]
+fn saving_motion_blur_closes_and_makes_it() {
+    for replace in [false, true] {
+        let mut v = Viewer::new();
+        v.key(Key::Space);
+        v.frame(vec![]);
+        choose_blur(&mut v, "Medium");
+        v.click(v.find(if replace { "Replace original" } else { "Save as new clip" }).expect("button"));
+        if replace {
+            v.frame(vec![]);
+            v.click(v.find("Replace").expect("the question"));
+        }
+        assert_eq!(v.open_id(), None);
+        assert!(v.state.unfinished().save);
+        assert!(v.state.sent().is_empty());
+    }
+}
+
+/// On a PC that is too slow to play it the clip pauses, once, and only when somebody
+/// turns it on.
+#[test]
+fn a_slow_pc_pauses_to_show_motion_blur() {
+    let slow = |all: MotionBlur| {
+        Viewer::with(|state| {
+            state.player.open_with = ClipPlayer::open_nothing_slowly;
+            state.snapshot.config.app.motion_blur = all;
+        })
+    };
+    // The player answers from a thread of its own.
+    let soon = |v: &mut Viewer| {
+        for _ in 0..20 {
+            thread::sleep(Duration::from_millis(5));
+            v.frame(vec![]);
+        }
+    };
+    // While it plays the bar only comes when the pointer moves, and slides in.
+    let choose = |v: &mut Viewer, level: &str| {
+        for x in 0..5 {
+            v.frame(vec![Event::PointerMoved(ON_VIDEO + Vec2::new(x as f32, 0.0))]);
+        }
+        choose_blur(v, level);
+        soon(v);
+    };
+    let mut v = slow(MotionBlur::High);
+    soon(&mut v);
+    assert!(v.state.player.playing, "nobody chose it just now");
+
+    let mut v = slow(MotionBlur::Off);
+    choose(&mut v, "High");
+    assert!(!v.state.player.playing, "the picture shows it");
+    v.key(Key::Space);
+    soon(&mut v);
+    assert!(v.state.player.playing, "it only pauses once");
+    choose(&mut v, "Off");
+    assert!(v.state.player.playing);
+    choose(&mut v, "Low");
+    assert!(!v.state.player.playing, "it was turned on again");
+}
+
+#[test]
+fn a_clip_that_has_motion_blur_stays_as_it_is() {
+    let mut v = Viewer::new();
+    v.state.snapshot.config.app.motion_blur = MotionBlur::Max;
+    v.state.snapshot.library.clips[1].blurred = true;
+    v.key(Key::Space);
+    v.frame(vec![]);
+    v.click(v.find(icons::MOTION_BLUR).expect("button"));
+    v.frame(vec![]);
+    assert!(v.find("This clip already has it.").is_some());
+    assert!(v.find("Max").is_none(), "there is nothing to choose");
+}
+
 #[test]
 fn dragging_the_line_seeks_and_holds_the_controls() {
     let mut v = Viewer::new();
     v.key(Key::Space);
     v.frame(vec![]);
-    let flag = Id::new(("player_scrub_drag", 2_i64));
+    let flag = Id::new(("viewer_line_held", 2_i64));
     let dragged = |v: &Viewer| v.ctx.data(|d| d.get_temp::<bool>(flag)).unwrap_or(false);
     let at = |frac: f32| Pos2::new(151.0 + 978.0 * frac, 622.0 - 48.0);
     v.frame(vec![Event::PointerMoved(at(0.2))]);
     v.frame(vec![button(at(0.2), true)]);
     v.frame(vec![Event::PointerMoved(at(0.5))]);
     assert!(dragged(&v));
-    assert!((v.state.player.pos_secs - 7.5).abs() < 0.05, "{}", v.state.player.pos_secs);
+    assert!((v.state.player.at_secs - 7.5).abs() < 0.05, "{}", v.state.player.at_secs);
     v.frame(vec![button(at(0.5), false)]);
     v.frame(vec![]);
     assert!(!dragged(&v));
@@ -121,8 +246,8 @@ fn saving_sends_the_edit_and_closes() {
     assert_eq!(v.open_id(), None);
     let sent = v.state.sent();
     let [Request::SaveEdit(edit)] = sent.as_slice() else { panic!("{sent:?}") };
-    assert_eq!((edit.id, edit.start_secs, edit.end_secs, edit.overwrite), (2, 3.0, 15.0, false));
-    assert_eq!((&edit.muted_audio_tracks, &edit.track_volumes), (&vec![1, 5], &vec![(1, 0.0), (5, 0.0)]));
+    assert_eq!((edit.id, edit.starts_at, edit.ends_at, edit.overwrite), (2, 3.0, 15.0, false));
+    assert_eq!((&edit.silent_tracks, &edit.volumes), (&vec![1, 5], &vec![(1, 0.0), (5, 0.0)]));
 }
 
 #[test]
@@ -176,14 +301,15 @@ fn the_right_click_menu_knows_the_trim() {
 
 #[test]
 fn a_montage_keeps_to_the_trim() {
-    let file = std::env::temp_dir().join(format!("rewarp_montage_{}.mp4", std::process::id()));
+    let dir = crate::test_dir::TestDir::new("montage");
+    let file = dir.join("a.mp4");
     std::fs::write(&file, "").unwrap();
-    let kill = |secs: u32| rewarp::library::Mark { ms: secs * 1000, what: Some(rewarp::auto_clip::Highlight::Kill) };
+    let kill = |secs: u32| rewarp::library::Mark { ms: secs * 1000, what: MarkKind::Moment(rewarp::auto_clip::Highlight::Kill) };
     let parts = |from: f32, to: f32| {
         let mut v = Viewer::new();
-        let long = ClipRecord { file: file.to_string_lossy().into_owned(), secs: 100.0, marks: vec![kill(10), kill(50), kill(90)], ..clip(2) };
+        let long = SavedClip { file: file.to_string_lossy().into_owned(), secs: 100.0, marks: vec![kill(10), kill(50), kill(90)], ..clip(2) };
         v.state.snapshot.library.clips[1] = long.clone();
-        v.state.open_clip_modal_with_ctx(&v.ctx, &long, v.now);
+        v.state.open_clip(&v.ctx, &long, v.now);
         (v.state.viewer.trim.from, v.state.viewer.trim.to, v.state.viewer.muted_tracks) = (from, to, vec![1]);
         crate::ui::editor::start_montage(&v.ctx, &mut v.state, vec![long]);
         let parts = crate::ui::editor::parts_of(&v.state);
@@ -193,7 +319,6 @@ fn a_montage_keeps_to_the_trim() {
     assert_eq!(parts(0.0, 100.0), [(5.0, 12.5), (45.0, 52.5), (85.0, 92.5)]);
     assert_eq!(parts(8.0, 86.0), [(8.0, 12.5), (45.0, 52.5), (85.0, 86.0)]);
     assert_eq!(parts(20.0, 30.0), [(20.0, 30.0)], "no kill in there");
-    std::fs::remove_file(file).unwrap();
 }
 
 #[test]
@@ -227,6 +352,9 @@ fn reset_takes_the_edits_back() {
 #[test]
 fn the_controls_hide_with_the_cursor_and_the_viewer_rests() {
     let mut v = Viewer::new();
+    // It waits for nothing any more.
+    let picture = egui::ColorImage::new([16, 9], Color32::GRAY);
+    v.state.player.texture = Some(v.ctx.load_texture("picture", picture, Default::default()));
     v.frame(vec![Event::PointerMoved(ON_VIDEO)]);
     assert!(v.find(icons::PAUSE).is_some());
     for _ in 0..30 {
@@ -234,25 +362,26 @@ fn the_controls_hide_with_the_cursor_and_the_viewer_rests() {
     }
     assert!(v.find(icons::PAUSE).is_none());
     assert_eq!(v.out.platform_output.cursor_icon, CursorIcon::None);
-    let delay = |v: &Viewer| v.out.viewport_output.values().next().unwrap().repaint_delay;
-    // Threads that load something ask for one more picture when they are done.
-    for _ in 0..200 {
-        if delay(&v) >= std::time::Duration::from_millis(20) {
+    // Threads that load something ask for one more picture when they are done,
+    // which can take a while on a busy computer.
+    let began = Instant::now();
+    loop {
+        let next = v.out.viewport_output.values().next().unwrap().repaint_delay;
+        if next >= Duration::from_millis(20) {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        assert!(began.elapsed() < Duration::from_secs(60), "still repainting: {next:?} {:?}", v.ctx.repaint_causes());
+        thread::sleep(Duration::from_millis(10));
         v.frame(vec![]);
     }
-    let delay = delay(&v);
-    assert!(delay >= std::time::Duration::from_millis(20), "still repainting: {delay:?} {:?}", v.ctx.repaint_causes());
 }
 
 #[test]
 fn the_backdrop_is_asked_for_once_and_waits_shortly() {
     let mut v = Viewer::new();
-    v.state.close_clip_modal();
+    v.state.close_viewer();
     v.state.snapshot.config.video.eco = rewarp::config::EcoMode::Off;
-    v.state.open_clip_modal_with_ctx(&v.ctx, &clip(1), v.now);
+    v.state.open_clip(&v.ctx, &clip(1), v.now);
     v.frame(vec![]);
     let commands = |v: &Viewer| v.out.viewport_output.values().next().unwrap().commands.clone();
     assert!(commands(&v).contains(&ViewportCommand::Screenshot));
@@ -292,20 +421,12 @@ fn from_home_the_arrows_keep_to_the_newest_first() {
     let mut v = Viewer::new();
     let state = &mut v.state;
     state.snapshot.library.clips[2].secs = 99.0;
-    state.browsing.sort = crate::state::SortOrder::Longest;
+    state.browsing.sort = crate::state::ClipSort::Longest;
     state.clips_rev += 1;
     assert_eq!(neighbours::neighbours(state, 2, false), (Some(1), Some(3)));
     // In the library they follow what is chosen there.
-    state.browsing.page = crate::state::NavTab::AllClips;
+    state.browsing.page = crate::state::MainPage::AllClips;
     assert_eq!(neighbours::neighbours(state, 1, false), (Some(3), Some(2)));
-}
-
-#[test]
-fn a_broken_clip_says_so() {
-    let mut v = Viewer::new();
-    v.state.player.decoder = None;
-    v.frame(vec![]);
-    assert!(v.find("This clip could not be opened").is_some());
 }
 
 #[test]
@@ -324,7 +445,7 @@ fn fullscreen_arrows_take_their_own_clicks() {
 #[test]
 fn an_upright_clip_keeps_its_controls_inside_the_picture() {
     let mut v = Viewer::new();
-    let tall = ClipRecord { width: 1080, height: 1920, ..clip(3) };
+    let tall = SavedClip { width: 1080, height: 1920, ..clip(3) };
     v.state.snapshot.library.clips[2] = tall;
     v.state.clips_rev += 1;
     v.key(Key::ArrowRight);

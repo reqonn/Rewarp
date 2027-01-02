@@ -3,14 +3,10 @@
 
 use std::path::Path;
 
-use windows::core::{GUID, PCWSTR, PROPVARIANT, PWSTR};
-use windows::Win32::Media::MediaFoundation::{
-    IMFActivate, IMFAttributes, IMFMediaType, IMFSourceReader, MFCreateSourceReaderFromURL, MFShutdown, MFStartup, MFTEnumEx, MFVideoArea, MFT_ENUM_FLAG,
-    MFT_ENUM_FLAG_SORTANDFILTER, MFT_REGISTER_TYPE_INFO,
-    MFAudioFormat_PCM, MFCreateMediaType, MFMediaType_Audio, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE,
-    MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
-    MFSTARTUP_NOSOCKET, MF_MT_GEOMETRIC_APERTURE, MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_VIDEO_ROTATION, MF_VERSION,
-};
+use windows::core::{Interface, GUID, PCWSTR, PROPVARIANT, PWSTR};
+use windows::Win32::Foundation::E_POINTER;
+use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
+use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{
     CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_MULTITHREADED,
 };
@@ -121,7 +117,7 @@ pub fn text(about: &IMFAttributes, key: &GUID) -> Option<String> {
 
 /// Opens a clip for reading; its streams still have to be chosen.
 pub fn open_reader(path: &Path, how: Option<&IMFAttributes>) -> Result<IMFSourceReader, String> {
-    let wide = crate::win_ffi::to_wide_null(&path.to_string_lossy());
+    let wide = crate::win32::to_wide_null(&path.to_string_lossy());
     // SAFETY: the path outlives the call.
     unsafe { MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), how) }.map_err(|e| format!("open clip: {e}"))
 }
@@ -132,6 +128,88 @@ pub fn seek(reader: &IMFSourceReader, at: i64) -> windows::core::Result<()> {
     unsafe { reader.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(at)) }
 }
 
+/// What a reader gave. At the end of a stream there is no sample.
+#[derive(Default)]
+pub struct Given {
+    flags: u32,
+    /// The time of the sample in 100 ns units.
+    pub at: i64,
+    pub sample: Option<IMFSample>,
+}
+
+impl Given {
+    pub fn is_end(&self) -> bool {
+        self.says(MF_SOURCE_READERF_ENDOFSTREAM)
+    }
+
+    pub fn is_broken(&self) -> bool {
+        self.says(MF_SOURCE_READERF_ERROR)
+    }
+
+    /// From this sample on the format may be another one.
+    pub fn has_new_format(&self) -> bool {
+        self.says(MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) || self.says(MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED)
+    }
+
+    fn says(&self, flag: MF_SOURCE_READER_FLAG) -> bool {
+        self.flags & flag.0 as u32 != 0
+    }
+}
+
+/// The next sample of a stream.
+pub fn read_on(reader: &IMFSourceReader, stream: u32) -> windows::core::Result<Given> {
+    let mut given = Given::default();
+    let Given { flags, at, sample } = &mut given;
+    // SAFETY: a plain call with room for its answers.
+    unsafe { reader.ReadSample(stream, 0, None, Some(flags), Some(at), Some(sample)) }?;
+    Ok(given)
+}
+
+/// Lets `look` at the bytes of a sample.
+pub fn with_bytes<R>(sample: &IMFSample, look: impl FnOnce(&[u8]) -> R) -> windows::core::Result<R> {
+    // SAFETY: the bytes stay there until the buffer is unlocked, as many as it says.
+    unsafe {
+        let buffer = sample.ConvertToContiguousBuffer()?;
+        let (mut first, mut len) = (std::ptr::null_mut(), 0);
+        buffer.Lock(&mut first, None, Some(&mut len))?;
+        let seen = (!first.is_null()).then(|| look(std::slice::from_raw_parts(first, len as usize)));
+        let _ = buffer.Unlock();
+        seen.ok_or_else(|| E_POINTER.into())
+    }
+}
+
+/// The texture with the picture of a sample, and which part of it that is. An
+/// error when the picture is not on the graphics card.
+pub fn texture_of(sample: &IMFSample) -> windows::core::Result<(ID3D11Texture2D, u32)> {
+    let mut texture: Option<ID3D11Texture2D> = None;
+    // SAFETY: what comes back in place of `None` is ours.
+    unsafe {
+        let buffer: IMFDXGIBuffer = sample.GetBufferByIndex(0)?.cast()?;
+        buffer.GetResource(&ID3D11Texture2D::IID, (&raw mut texture).cast())?;
+        Ok((texture.ok_or(E_POINTER)?, buffer.GetSubresourceIndex()?))
+    }
+}
+
+/// Tells an encoder that something comes now. Some know neither message, and
+/// work all the same.
+pub fn begin(encoder: &IMFTransform) {
+    for message in [MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM] {
+        // SAFETY: a plain call.
+        let _ = unsafe { encoder.ProcessMessage(message, 0) };
+    }
+}
+
+/// Sound that is off by less than this, in samples, just follows on: 30 ms. Nobody
+/// notices that, but everybody hears the clicks of sound that is torn or cut.
+const UNEVEN: i64 = 1_440;
+
+/// The sample at 48 kHz that a piece of decoded sound begins with. `at`: its own
+/// time, in 100 ns units. `end`: where the sound before it ends, if there is any.
+pub fn sound_begins(at: i64, end: Option<i64>) -> i64 {
+    let begins = at.saturating_mul(48).saturating_add(5_000).div_euclid(10_000);
+    end.filter(|end| (begins - end).abs() < UNEVEN).unwrap_or(begins)
+}
+
 /// Two numbers kept in one, as Media Foundation does with sizes and rates.
 pub fn unpack(v: u64) -> (u32, u32) {
     ((v >> 32) as u32, v as u32)
@@ -140,7 +218,7 @@ pub fn unpack(v: u64) -> (u32, u32) {
 /// The visible part of the stored picture: x, y, width, height. Encoders
 /// store a 1080p frame as 1088 lines.
 pub fn visible(t: &IMFMediaType) -> Option<(u32, u32, u32, u32)> {
-    const SIZE: usize = std::mem::size_of::<MFVideoArea>();
+    const SIZE: usize = size_of::<MFVideoArea>();
     [&MF_MT_MINIMUM_DISPLAY_APERTURE, &MF_MT_GEOMETRIC_APERTURE].into_iter().find_map(|key| {
         let mut b = [0_u8; SIZE];
         // SAFETY: as many bytes as the struct has, and any bytes make one.
@@ -151,6 +229,14 @@ pub fn visible(t: &IMFMediaType) -> Option<(u32, u32, u32, u32)> {
         let (w, h) = (a.Area.cx, a.Area.cy);
         (w > 0 && h > 0).then(|| (a.OffsetX.value.max(0) as u32, a.OffsetY.value.max(0) as u32, w as u32, h as u32))
     })
+}
+
+/// Whether pictures of this size are stored like that: in whole blocks, so with a
+/// little more at the right and below. Else the clip has another size by now than
+/// at its beginning.
+pub fn is_stored_as(size: (u32, u32), stored: (u32, u32)) -> bool {
+    const BLOCK: u32 = 128;
+    (size.0..size.0 + BLOCK).contains(&stored.0) && (size.1..size.1 + BLOCK).contains(&stored.1)
 }
 
 /// How the pictures of a clip have to be turned. Only the format in the file
@@ -176,4 +262,35 @@ pub unsafe fn sound_type(kind: &GUID, bytes_per_sec: u32) -> windows::core::Resu
         t.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
     }
     Ok(t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clip_that_grows_is_not_cut_to_the_size_it_had() {
+        // Blocks of 16, 64 and 128 pixels.
+        for stored in [(1920, 1080), (1920, 1088), (1984, 1152)] {
+            assert!(is_stored_as((1920, 1080), stored), "{stored:?}");
+        }
+        assert!(is_stored_as((1300, 720), (1408, 768)));
+        for (size, stored) in [((1280, 720), (1920, 1088)), ((1920, 1080), (1280, 720)), ((1080, 1920), (1920, 1088))] {
+            assert!(!is_stored_as(size, stored), "{size:?} {stored:?}");
+        }
+    }
+
+    #[test]
+    fn sound_follows_on_unless_there_is_a_pause() {
+        let time = |samples: i64| samples * 10_000 / 48;
+        // The first one begins where it says, also before the clip.
+        assert_eq!([-1_024, 0, 300].map(|at| sound_begins(time(at), None)), [-1_024, 0, 300]);
+        // Times that are rounded or a little uneven do not tear it.
+        for off in [-900, -1, 0, 1, 900] {
+            assert_eq!(sound_begins(time(48_000 + off), Some(48_000)), 48_000, "{off} samples off");
+        }
+        // A pause, and something that was there already.
+        assert_eq!([72_000, 40_000].map(|at| sound_begins(time(at), Some(48_000))), [72_000, 40_000]);
+        assert!(sound_begins(i64::MAX, Some(0)) > 0 && sound_begins(i64::MIN, Some(0)) < 0);
+    }
 }

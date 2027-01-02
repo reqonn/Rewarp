@@ -1,16 +1,19 @@
 //! Graphics devices. Capture, playback and encoding each have one of their own,
 //! so that none waits for another.
 
+use std::mem::ManuallyDrop;
 use std::time::Duration;
 
-use windows::core::{Interface, Result};
+use windows::core::{Error, Interface, Result};
 use windows::Win32::Foundation::{CloseHandle, E_FAIL, HANDLE, LUID, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, D3D11_TEXTURE2D_DESC, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-    D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D, ID3D11VideoContext, ID3D11VideoDevice,
+    ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator, ID3D11VideoProcessorInputView, ID3D11VideoProcessorOutputView,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION, D3D11_TEX2D_VPIV, D3D11_TEXTURE2D_DESC,
+    D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_STREAM, D3D11_VPIV_DIMENSION_TEXTURE2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
@@ -25,8 +28,45 @@ pub const NVIDIA: u32 = 0x10DE;
 pub const AMD: u32 = 0x1002;
 pub const INTEL: u32 = 0x8086;
 
+/// A picture as a video processor for these `shapes` reads it, `slice` of it if
+/// there are several in the texture.
+pub fn for_processor(
+    video: &ID3D11VideoDevice,
+    shapes: &ID3D11VideoProcessorEnumerator,
+    picture: &ID3D11Texture2D,
+    slice: u32,
+) -> Result<ID3D11VideoProcessorInputView> {
+    let mut how = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC { ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D, ..Default::default() };
+    how.Anonymous.Texture2D = D3D11_TEX2D_VPIV { MipSlice: 0, ArraySlice: slice };
+    let mut view = None;
+    // SAFETY: `how` lives until the call returns.
+    unsafe { video.CreateVideoProcessorInputView(picture, shapes, &how, Some(&mut view)) }?;
+    view.ok_or_else(Error::empty)
+}
+
+/// Draws a picture the way the processor is set up: scaled, cut, other colours.
+pub fn process(
+    commands: &ID3D11VideoContext,
+    processor: &ID3D11VideoProcessor,
+    from: ID3D11VideoProcessorInputView,
+    to: &ID3D11VideoProcessorOutputView,
+) -> Result<()> {
+    let mut streams = [D3D11_VIDEO_PROCESSOR_STREAM::default()];
+    streams[0].Enable = true.into();
+    streams[0].pInputSurface = ManuallyDrop::new(Some(from));
+    // SAFETY: the view in it lives until the call returns.
+    let drawn = unsafe { commands.VideoProcessorBlt(processor, to, 0, &streams) };
+    // Windows' struct does not let go of it by itself.
+    drop(ManuallyDrop::into_inner(std::mem::take(&mut streams[0].pInputSurface)));
+    drawn
+}
+
 /// A device on this card, or on the main one.
 pub fn create_device(card: Option<&IDXGIAdapter>) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
+    #[cfg(test)]
+    let for_tests = card_for_tests();
+    #[cfg(test)]
+    let card = card.or(for_tests.as_ref());
     let (mut device, mut context) = (None, None);
     // SAFETY: COM calls with checked results.
     unsafe {
@@ -47,6 +87,17 @@ pub fn create_device(card: Option<&IDXGIAdapter>) -> Result<(ID3D11Device, ID3D1
     Ok((device, context))
 }
 
+/// Takes another card of this PC in place of the main one, to measure there:
+/// `REWARP_TEST_CARD=Intel`, or any other part of its name.
+#[cfg(test)]
+fn card_for_tests() -> Option<IDXGIAdapter> {
+    let wanted = std::env::var("REWARP_TEST_CARD").ok()?;
+    // SAFETY: calls on live objects with checked results.
+    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.ok()?;
+    let name = |card: &IDXGIAdapter| unsafe { card.GetDesc() }.map(|about| String::from_utf16_lossy(&about.Description));
+    (0..).map_while(|i| unsafe { factory.EnumAdapters(i) }.ok()).find(|card| name(card).is_ok_and(|name| name.contains(&wanted)))
+}
+
 /// A plain picture on the card. What it is used for is added by the caller.
 pub fn texture_desc(size: (u32, u32), format: DXGI_FORMAT) -> D3D11_TEXTURE2D_DESC {
     D3D11_TEXTURE2D_DESC {
@@ -64,6 +115,25 @@ pub fn texture_desc(size: (u32, u32), format: DXGI_FORMAT) -> D3D11_TEXTURE2D_DE
 pub fn use_from_any_thread(device: &ID3D11Device) {
     if let Ok(shared) = device.cast::<ID3D11Multithread>() {
         let _ = unsafe { shared.SetMultithreadProtected(true) };
+    }
+}
+
+/// Keeps the other threads from drawing with a device between calls that belong
+/// together.
+pub struct Hold<'a>(&'a ID3D11Multithread);
+
+impl<'a> Hold<'a> {
+    pub fn of(device: &'a ID3D11Multithread) -> Self {
+        // SAFETY: left again when this is dropped.
+        unsafe { device.Enter() };
+        Self(device)
+    }
+}
+
+impl Drop for Hold<'_> {
+    fn drop(&mut self) {
+        // SAFETY: pairs with the `Enter` above.
+        unsafe { self.0.Leave() };
     }
 }
 
@@ -123,6 +193,14 @@ fn memory_on(card: &IDXGIAdapter) -> Option<CardMemory> {
 pub fn vendor_of(device: &ID3D11Device) -> u32 {
     let card = device.cast::<IDXGIDevice>().and_then(|d| unsafe { d.GetAdapter()?.GetDesc() });
     card.map_or(0, |c| c.VendorId)
+}
+
+/// Whether the card of a device has memory of its own, and not only what it
+/// borrows from the PC. Those without are many times slower.
+pub fn has_own_memory(device: &ID3D11Device) -> bool {
+    // SAFETY: calls on live objects; every result is owned.
+    let card = device.cast::<IDXGIDevice>().and_then(|d| unsafe { d.GetAdapter()?.GetDesc() });
+    card.is_ok_and(|c| c.DedicatedVideoMemory >= 1 << 30)
 }
 
 /// Windows' number for the very card a device is on.

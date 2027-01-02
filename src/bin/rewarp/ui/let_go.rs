@@ -14,7 +14,7 @@ pub struct LetGo {
 
 impl LetGo {
     pub fn look(&mut self, ctx: &Context, raw: &mut RawInput) {
-        self.compare(ctx, raw, rewarp::win_ffi::mouse_is_down);
+        self.compare(ctx, raw, rewarp::win32::mouse_is_down);
     }
 
     fn compare(&mut self, ctx: &Context, raw: &mut RawInput, is_down: impl Fn() -> bool) {

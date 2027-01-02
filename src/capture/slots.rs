@@ -25,6 +25,10 @@ impl Slots {
         self.0.store(next | all_free(count), Ordering::Release);
     }
 
+    pub(super) fn free(&self) -> usize {
+        (self.0.load(Ordering::Acquire) as u32).count_ones() as usize
+    }
+
     /// Takes a free picture; `avoid` only if there is no other.
     pub(super) fn take(&self, avoid: Option<usize>) -> Option<Slot> {
         let mut now = self.0.load(Ordering::Acquire);

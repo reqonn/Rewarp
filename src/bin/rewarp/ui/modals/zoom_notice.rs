@@ -1,7 +1,7 @@
 //! The pill that tells the zoom after Ctrl and + or -.
 
 use crate::ui::style::float_shadow;
-use crate::ui::{pages, tr_ui};
+use crate::ui::{pages, tr};
 use eframe::egui::{
     self, pos2, vec2, Area, Color32, FontId, Galley, Id, Order, Painter, Rect, Rounding, Sense, Ui,
 };
@@ -89,13 +89,13 @@ impl Parts {
         };
         let percent = layout(format!("{:.0}%", zoom * 100.0), text::label(), color::TEXT);
         let usual = layout("100%".to_owned(), text::label(), color::TEXT);
-        let ink = if is_reset(zoom) { color::TEXT_DIM } else { color::TEXT };
+        let ink = if is_reset(zoom) { color::text_dim() } else { color::TEXT };
         Self {
-            name: layout(tr_ui("Zoom").to_owned(), text::label(), color::TEXT_MUTED),
+            name: layout(tr("Zoom").to_owned(), text::label(), color::text_muted()),
             percent_width: usual.size().x.max(percent.size().x),
             percent,
-            reset: layout(tr_ui("Reset").to_owned(), text::label(), ink),
-            keys: layout("Ctrl+0".to_owned(), text::caption(), color::TEXT_DIM),
+            reset: layout(tr("Reset").to_owned(), text::label(), ink),
+            keys: layout("Ctrl+0".to_owned(), text::caption(), color::text_dim()),
         }
     }
 
@@ -120,7 +120,7 @@ impl Parts {
         let (pill, _) = ui.allocate_exact_size(vec2(self.width(), HEIGHT), Sense::click());
         let rounding = Rounding::same(radius::MD);
         ui.painter().add(float_shadow(20.0).as_shape(pill, rounding));
-        ui.painter().rect_filled(pill, rounding, color::POPOVER);
+        ui.painter().rect_filled(pill, rounding, color::popover());
 
         let mut x = pill.left() + space::LG;
         let name_width = self.name.size().x;
@@ -134,7 +134,7 @@ impl Parts {
         let sense = if is_reset(zoom) { Sense::hover() } else { Sense::click() };
         let response = ui.interact(button, ui.id().with("reset"), sense);
         let lit = response.hovered() && !is_reset(zoom);
-        let back = if lit { color::GREY_BUTTON_HOVER } else { color::GREY_BUTTON };
+        let back = if lit { color::grey_button_hover() } else { color::grey_button() };
         ui.painter().rect_filled(button, radius::SM, back);
         put_text(ui.painter(), x + space::MD, pill, self.reset);
         x += button_width + space::MD;

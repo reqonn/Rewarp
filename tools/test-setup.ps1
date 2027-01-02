@@ -114,6 +114,20 @@ Confirm-That 'Setup goes on by itself' ((Invoke-Program $setup "--dir `"$folder`
 Confirm-That 'it waited for the hidden window' $hidden.HasExited
 Confirm-That 'a new recorder runs' (Wait-Until { $now = Get-Recorder; $now -and $now.Id -ne $before })
 
+# The start with Windows leads to the old place by then, and the list of apps too.
+Write-Host 'Updating after somebody moved the folder'
+Set-ItemProperty $runKey RewarpCaptureDaemon "`"$folder\Rewarp-Recorder.exe`""
+$moved = Join-Path $env:LOCALAPPDATA 'Programs\My apps\Rewarp'
+New-Item -ItemType Directory (Split-Path $moved) -Force | Out-Null
+Confirm-That 'the folder is moved' (Wait-Until { Get-Process rewarp* | Stop-Process -ErrorAction SilentlyContinue; Move-Item $folder $moved -ErrorAction SilentlyContinue; Test-Path "$moved\Rewarp.exe" })
+Confirm-That 'Setup ends well' ((Invoke-Program $setup "/SILENT /SUPPRESSMSGBOXES /NOCANCEL --dir `"$moved`"") -eq 0)
+Confirm-That 'nothing is at the old place' (-not (Test-Path $folder))
+$folder = $moved
+Confirm-That 'its recorder runs' (Wait-Until { Get-Recorder })
+Confirm-That 'starts with Windows from there' ((Get-StartEntry) -eq "`"$folder\Rewarp-Recorder.exe`"")
+Confirm-That 'the Start menu shortcut leads there' ((New-Object -ComObject WScript.Shell).CreateShortcut($startMenu).TargetPath -eq "$folder\Rewarp.exe")
+Confirm-That 'the list of apps knows the place' ((Get-ItemProperty $appKey).InstallLocation -eq "$folder\")
+
 Write-Host 'Removing'
 Confirm-That 'it ends well' ((Invoke-Program "$folder\unins000.exe" '/SILENT /SUPPRESSMSGBOXES') -eq 0)
 Confirm-That 'the folder is gone' (Wait-Until { -not (Test-Path $folder) })

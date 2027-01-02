@@ -1,8 +1,8 @@
 //! Putting right what a hand-edited or old settings file may contain.
 
-use super::paths::default_clips_folder;
+use super::paths::usual_clips_folder;
 use super::settings::{DEFAULT_MUSIC_APP, DEFAULT_VOICE_APP};
-use super::{AppConfig, DEFAULT_DISCORD_APP_ID};
+use super::{AppConfig, DISCORD_APP};
 use std::ops::RangeInclusive;
 
 /// Qualities that can be chosen; lower numbers look better.
@@ -17,15 +17,14 @@ const FORMER_DISCORD_APP_ID: &str = "1574498981218746409";
 
 /// Brings loaded settings into the ranges the app works with. Doing it twice
 /// changes nothing more.
-pub fn normalize_loaded_config(mut cfg: AppConfig) -> AppConfig {
+pub fn put_right(mut cfg: AppConfig) -> AppConfig {
     cfg.app.discord_id = current_discord_id(&cfg.app.discord_id);
-    trim_or(&mut cfg.library.folder, default_clips_folder);
+    trim_or(&mut cfg.library.folder, usual_clips_folder);
     trim_or(&mut cfg.sound.voice.app, || DEFAULT_VOICE_APP.to_owned());
     trim_or(&mut cfg.sound.music.app, || DEFAULT_MUSIC_APP.to_owned());
     if cfg.library.limit_gb != 0 {
         cfg.library.limit_gb = cfg.library.limit_gb.max(SMALLEST_STORAGE_GB);
     }
-    cfg.replay.after_secs = allowed_post_buffer(cfg.replay.after_secs);
     for app in cfg.sound.apps_mut() {
         app.volume = app.volume.min(100);
     }
@@ -41,18 +40,9 @@ pub fn normalize_loaded_config(mut cfg: AppConfig) -> AppConfig {
     cfg
 }
 
-/// Seconds after the key press that are really kept: 5, 10, 15 or none.
-pub(super) fn allowed_post_buffer(secs: u32) -> u32 {
-    if matches!(secs, 5 | 10 | 15) {
-        secs
-    } else {
-        0
-    }
-}
-
 fn current_discord_id(id: &str) -> String {
     match id.trim() {
-        "" | FORMER_DISCORD_APP_ID => DEFAULT_DISCORD_APP_ID.to_owned(),
+        "" | FORMER_DISCORD_APP_ID => DISCORD_APP.to_owned(),
         own => own.to_owned(),
     }
 }
@@ -92,13 +82,13 @@ mod tests {
         let cfg = normalized(|c| c.app.sounds_off = vec![UiSound::Microphone, UiSound::Clip]);
         assert_eq!(cfg.app.sounds_off, [UiSound::MicOn, UiSound::MicOff, UiSound::Clip]);
     }
-    use crate::config::ClipLength;
+    use crate::config::ReplayLength;
 
     fn normalized(change: impl FnOnce(&mut AppConfig)) -> AppConfig {
         let mut cfg = AppConfig::default();
         change(&mut cfg);
-        let once = normalize_loaded_config(cfg);
-        assert_eq!(normalize_loaded_config(once.clone()), once);
+        let once = put_right(cfg);
+        assert_eq!(put_right(once.clone()), once);
         once
     }
 
@@ -111,10 +101,6 @@ mod tests {
     fn numbers_are_limited() {
         for (from, to) in [(0, 0), (1, 10), (5, 10), (10, 10), (9000, 9000)] {
             assert_eq!(normalized(|c| c.library.limit_gb = from).library.limit_gb, to);
-        }
-        for (from, to) in [(5, 5), (7, 0), (10, 10), (15, 15), (20, 0)] {
-            let cfg = normalized(|c| c.replay.after_secs = from);
-            assert_eq!(cfg.replay.after_secs, to);
         }
         for (from, to) in [(5, 10), (20, 20), (40, 32)] {
             assert_eq!(normalized(|c| c.video.quality = from).video.quality, to);
@@ -146,14 +132,14 @@ mod tests {
         });
         assert_eq!(cfg.sound.music.app, "Spotify.exe");
         assert_eq!(cfg.sound.voice.app, "TeamSpeak.exe");
-        assert_eq!(cfg.library.folder, default_clips_folder());
+        assert_eq!(cfg.library.folder, usual_clips_folder());
     }
 
     #[test]
     fn only_the_former_discord_id_is_replaced() {
         for id in ["", "  ", " 1574498981218746409 "] {
             let cfg = normalized(|c| c.app.discord_id = id.into());
-            assert_eq!(cfg.app.discord_id, DEFAULT_DISCORD_APP_ID);
+            assert_eq!(cfg.app.discord_id, DISCORD_APP);
         }
         assert_eq!(
             normalized(|c| c.app.discord_id = " 42 ".into()).app.discord_id,
@@ -172,7 +158,7 @@ mod tests {
     fn other_values_are_left_alone() {
         let odd = AppConfig {
             replay: crate::config::ReplaySettings {
-                length: ClipLength::Custom(99_999),
+                length: ReplayLength::Custom(99_999),
                 countdown_secs: 99,
                 ..Default::default()
             },
@@ -186,6 +172,6 @@ mod tests {
             library: crate::config::LibrarySettings { trash_days: 0, ..Default::default() },
             ..Default::default()
         };
-        assert_eq!(normalize_loaded_config(odd.clone()), odd);
+        assert_eq!(put_right(odd.clone()), odd);
     }
 }

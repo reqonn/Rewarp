@@ -5,21 +5,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use rewarp::auto_clip::Highlight;
+use rewarp::clip_file::{can_be_heard, read_video_facts, save_packets, VideoFacts};
 use rewarp::config::{AppNames, ContainerFormat};
 use rewarp::library::rights::when_free;
-use rewarp::library::{ensure_thumbnail, free_disk_space_bytes, thumb_path_for, Layout, Mark};
+use rewarp::library::{check_room, ensure_thumbnail, picture_for, room_on_drive, Layout, Mark, MarkKind, ROOM_TO_SPARE};
 use rewarp::log;
 use rewarp::recorder::ReadyClip;
-use rewarp::remuxer::{can_be_heard, probe_mp4_metadata, save_packets, Mp4Metadata};
-use rewarp::ring_buffer::{FootagePart, PacketTrack, StreamFormat};
-use rewarp::win_ffi::rename_new;
+use rewarp::replay_buffer::{FootagePart, MediaTrack, StreamFormat};
+use rewarp::win32::rename_new;
 
 use super::names::{claim_path, made_up_title};
 use crate::core::{hold, with_library, Bookmark, Core, TICKS_PER_SEC};
 
-const MIB: u64 = 1 << 20;
-const RESERVE_BYTES: u64 = 500 * MIB;
 const SHORTEST_CLIP_SECS: f32 = 0.5;
 /// A finished file may be this much longer or shorter than what was recorded.
 const MOST_OFF_SECS: f64 = 0.5;
@@ -51,7 +48,11 @@ pub(crate) struct Written {
     /// `None` when the file is there but could not be put into the library.
     pub(crate) id: Option<i64>,
     pub(crate) title: String,
+    pub(crate) game: String,
+    pub(crate) secs: f32,
     pub(crate) file: PathBuf,
+    /// Its small picture, if one could be made.
+    pub(crate) picture: PathBuf,
 }
 
 /// Writes one file and puts it into the library. Slow; call without locks.
@@ -64,7 +65,7 @@ pub(crate) fn write_part(
     let began = Instant::now();
     log_sound(core, job, part);
     let result = make_file(job, part, created_unix);
-    let megabytes = part.video_bytes() as f64 / MIB as f64;
+    let megabytes = part.video_bytes() as f64 / f64::from(1 << 20);
     log::info(
         "save",
         &format!(
@@ -92,7 +93,7 @@ pub(crate) fn move_in(
     if !ready.is_whole(file).map_err(|e| format!("read recording: {e}"))? {
         return Err("it is not as it was finished".into());
     }
-    let mut meta = probe_mp4_metadata(file)?;
+    let mut meta = read_video_facts(file)?;
     if meta.track_count != tracks {
         return Err(format!("it has {} tracks, not {tracks}", meta.track_count));
     }
@@ -112,9 +113,10 @@ pub(crate) fn move_in(
     Ok(enter(core, job, part, path, &meta, created_unix))
 }
 
-fn enter(core: &Core, job: &ClipJob, part: &FootagePart, path: PathBuf, meta: &Mp4Metadata, created_unix: i64) -> Written {
+fn enter(core: &Core, job: &ClipJob, part: &FootagePart, path: PathBuf, meta: &VideoFacts, created_unix: i64) -> Written {
     // Made here because reading a picture out of the video takes a while.
-    ensure_thumbnail(&path, &thumb_path_for(&job.root, &path), meta.duration_secs);
+    let picture = picture_for(&job.root, &path);
+    ensure_thumbnail(&path, &picture, meta.duration_secs);
     let title = job
         .title
         .clone()
@@ -126,11 +128,11 @@ fn enter(core: &Core, job: &ClipJob, part: &FootagePart, path: PathBuf, meta: &M
             hold(core).tag_later(id);
         }
     }
-    Written { id, title, file: path }
+    Written { id, title, game: job.game.clone(), secs: meta.duration_secs, file: path, picture }
 }
 
-fn make_file(job: &ClipJob, part: &FootagePart, created_unix: i64) -> Result<(PathBuf, Mp4Metadata), String> {
-    check_space(free_space_near(&job.root), part.video_bytes())?;
+fn make_file(job: &ClipJob, part: &FootagePart, created_unix: i64) -> Result<(PathBuf, VideoFacts), String> {
+    check_room(free_space_near(&job.root), part.video_bytes().saturating_add(ROOM_TO_SPARE))?;
     let dir = job.layout.dir(&job.root, None, &job.game);
     fs::create_dir_all(&dir).map_err(|e| format!("create folder: {e}"))?;
     let format = part.format;
@@ -139,9 +141,9 @@ fn make_file(job: &ClipJob, part: &FootagePart, created_unix: i64) -> Result<(Pa
         |path| save_packets(path, &part.packets, format, job.container, job.separate_audio.as_ref()),
     )?;
 
-    let read = probe_mp4_metadata(&path).inspect_err(|e| log::warn("save", &format!("the new file cannot be read: {e}"))).ok();
+    let read = read_video_facts(&path).inspect_err(|e| log::warn("save", &format!("the new file cannot be read: {e}"))).ok();
     let secs = read.as_ref().map(|m| m.duration_secs).filter(|s| s.is_finite() && *s > 0.0);
-    let meta = Mp4Metadata {
+    let meta = VideoFacts {
         duration_secs: secs.unwrap_or_else(|| part.secs() as f32).max(SHORTEST_CLIP_SECS),
         width: format.width,
         height: format.height,
@@ -175,14 +177,14 @@ fn register(
     job: &ClipJob,
     part: &FootagePart,
     path: &Path,
-    meta: &Mp4Metadata,
+    meta: &VideoFacts,
     title: &str,
     created_unix: i64,
 ) -> Option<i64> {
     let marks = marks_in(part, &job.marks, meta.duration_secs);
     let mut c = hold(core);
     let clip = c.enter_own_clip(path, &job.root, title, &job.game, meta, created_unix);
-    c.clips_dirty = true;
+    c.clips_changed = true;
     match clip {
         Ok(clip) => {
             if !marks.is_empty() {
@@ -193,7 +195,7 @@ fn register(
             Some(clip.id)
         }
         Err(e) => {
-            c.push_event(format!("Saved to {} but library DB failed: {e}", path.display()));
+            c.note_event(format!("The clip was saved as {} but could not be added to the library: {e}", path.display()));
             None
         }
     }
@@ -206,7 +208,7 @@ fn marks_in(part: &FootagePart, marks: &[Bookmark], secs: f32) -> Vec<Mark> {
 
 /// Marks from (when it happened, how far to go back, what it was), leaving
 /// out what lies outside a clip of `secs` seconds.
-fn bookmark_times(marks: impl Iterator<Item = (i64, i64, Option<Highlight>)>, secs: f32) -> Vec<Mark> {
+fn bookmark_times(marks: impl Iterator<Item = (i64, i64, MarkKind)>, secs: f32) -> Vec<Mark> {
     let end_ms = (f64::from(secs) * 1000.0) as i64;
     let mut times: Vec<Mark> = marks
         .filter(|(at, ..)| *at >= 0)
@@ -221,29 +223,16 @@ fn bookmark_times(marks: impl Iterator<Item = (i64, i64, Option<Highlight>)>, se
 
 /// Free space on the drive of a folder that may not exist yet.
 pub(crate) fn free_space_near(folder: &Path) -> Option<u64> {
-    folder.ancestors().find(|dir| dir.exists()).and_then(free_disk_space_bytes)
+    folder.ancestors().find(|dir| dir.exists()).and_then(room_on_drive)
 }
 
-/// Unknown free space is no reason to lose a clip.
-fn check_space(free: Option<u64>, video_bytes: u64) -> Result<(), String> {
-    let need = video_bytes.saturating_add(RESERVE_BYTES);
-    match free {
-        Some(free) if free < need => Err(format!(
-            "Low disk space: {} MB free, need {} MB (incl. 500 MB reserve)",
-            free / MIB,
-            need.div_ceil(MIB)
-        )),
-        _ => Ok(()),
-    }
-}
-
-fn name_of(track: PacketTrack) -> &'static str {
+fn name_of(track: MediaTrack) -> &'static str {
     match track {
-        PacketTrack::Video => "video",
-        PacketTrack::GameAudio => "game",
-        PacketTrack::OtherAudio => "other",
-        PacketTrack::MicAudio => "microphone",
-        PacketTrack::AppAudio(slot) => ["app 1", "app 2", "app 3", "app 4"].get(usize::from(slot)).copied().unwrap_or("app"),
+        MediaTrack::Video => "video",
+        MediaTrack::GameAudio => "game",
+        MediaTrack::OtherAudio => "other",
+        MediaTrack::MicAudio => "microphone",
+        MediaTrack::AppAudio(slot) => ["app 1", "app 2", "app 3", "app 4"].get(usize::from(slot)).copied().unwrap_or("app"),
     }
 }
 
@@ -260,14 +249,14 @@ fn packets_by_track(part: &FootagePart) -> BTreeMap<&'static str, usize> {
 /// some of them.
 fn is_silent(part: &FootagePart, track: &str, count: usize) -> bool {
     const LISTENED_TO: usize = 600;
-    let packets = part.packets.iter().filter(|p| p.track != PacketTrack::Video && name_of(p.track) == track);
-    track != name_of(PacketTrack::Video) && !packets.step_by((count / LISTENED_TO).max(5)).any(can_be_heard)
+    let packets = part.packets.iter().filter(|p| p.track != MediaTrack::Video && name_of(p.track) == track);
+    track != name_of(MediaTrack::Video) && !packets.step_by((count / LISTENED_TO).max(5)).any(can_be_heard)
 }
 
 /// "My clip has no sound" is the most common report, so note what was there.
 /// Not the name of the speakers, which can have that of their owner in it.
 fn log_sound(core: &Core, job: &ClipJob, part: &FootagePart) {
-    let is_default = hold(core).config.sound.output.is_empty();
+    let is_default = rewarp::audio::is_default_output(&hold(core).config.sound.output);
     let track = |(track, n): (&'static str, usize)| format!("{track} {n}{}", if is_silent(part, track, n) { " (silent)" } else { "" });
     let packets: Vec<String> = packets_by_track(part).into_iter().map(track).collect();
     log::info(
@@ -289,6 +278,7 @@ fn log_sound(core: &Core, job: &ClipJob, part: &FootagePart) {
 mod tests {
     use super::*;
     use crate::testing::{format, TestCore};
+    use rewarp::auto_clip::Highlight;
 
     const SEC: i64 = TICKS_PER_SEC;
 
@@ -308,32 +298,22 @@ mod tests {
     fn part(core: &TestCore, secs: i64) -> FootagePart {
         core.fill_buffer_with(&[(format(1080), secs)]);
         let c = core.hold();
-        let footage = hold(&c.packet_sink).ring_buffer.footage();
+        let footage = hold(&c.intake).replay_buffer.footage();
         footage.parts(60).remove(0)
     }
 
     #[test]
     fn bookmarks_are_placed_in_the_clip() {
-        let ace = Some(Highlight::Ace);
+        let (key, ace) = (MarkKind::Key, MarkKind::Moment(Highlight::Ace));
         let marks = [
-            (-1, 0, None),
-            (3 * SEC, 5 * SEC, None),
-            (8 * SEC, 5 * SEC, None),
-            (10 * SEC, 0, None),
+            (-1, 0, key),
+            (3 * SEC, 5 * SEC, key),
+            (8 * SEC, 5 * SEC, key),
+            (10 * SEC, 0, key),
             (9 * SEC, 0, ace),
         ];
         let expected = [Mark::plain(0), Mark::plain(3000), Mark { ms: 9000, what: ace }];
         assert_eq!(bookmark_times(marks.into_iter(), 10.0), expected);
-    }
-
-    #[test]
-    fn space_is_checked_with_a_reserve() {
-        assert!(check_space(None, u64::MAX).is_ok());
-        assert!(check_space(Some(600 * MIB), 100 * MIB).is_ok());
-        assert_eq!(
-            check_space(Some(599 * MIB), 100 * MIB).unwrap_err(),
-            "Low disk space: 599 MB free, need 600 MB (incl. 500 MB reserve)"
-        );
     }
 
     #[test]
@@ -348,7 +328,7 @@ mod tests {
             if tries.get() == 1 {
                 // It comes while the clip is written.
                 fs::write(path, "theirs").unwrap();
-                return Err("Output file already exists".into());
+                return Err("There is a file with this name already".into());
             }
             fs::write(path, "ours").map_err(|e| e.to_string())
         });
@@ -375,7 +355,7 @@ mod tests {
     fn a_clip_gets_its_bookmarks() {
         let core = TestCore::new();
         let part = part(&core, 2);
-        let mark = Bookmark { clock_100ns: part.start_100ns + SEC / 10, lead_100ns: 0, what: None };
+        let mark = Bookmark { clock_100ns: part.start_100ns + SEC / 10, lead_100ns: 0, what: MarkKind::Key };
         let written =
             write_part(&core.arc(), &job(&core, "Quake", vec![mark]), &part, 5).unwrap();
         let clip = core.hold().snapshot().library.clips.remove(0);

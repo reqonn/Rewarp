@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use egui::{Color32, ColorImage, Pos2, Rect, TextureHandle, TextureOptions, Ui, Vec2};
 use rewarp::editor::{hide, Hides, Part};
+use rewarp::ui_kit::place;
 
 use super::stage::{Finder, Frame};
 use super::{parts, Editor};
@@ -63,7 +64,7 @@ pub(super) fn paint(ui: &Ui, e: &mut Editor, painter: &egui::Painter, part: &Par
         }
     }
     if let Some(d) = e.hidden.get(&part.id) {
-        painter.add(frame.mesh(&d.texture, super::stage::WHOLE, Color32::WHITE.gamma_multiply(level)));
+        painter.add(frame.mesh(&d.texture, place::WHOLE, Color32::WHITE.gamma_multiply(level)));
     }
 }
 

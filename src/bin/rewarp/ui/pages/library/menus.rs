@@ -14,7 +14,7 @@ pub(in crate::ui) fn page_menus(ctx: &egui::Context, state: &mut RewarpUiState, 
             }
         });
         if chosen {
-            folders::create_now(ctx, state, now_secs);
+            folders::create_now(state, now_secs);
         }
         if chosen || close {
             widgets::forget_menu(ctx, id);
@@ -38,7 +38,7 @@ pub(in crate::ui) fn page_menus(ctx: &egui::Context, state: &mut RewarpUiState, 
         });
         match action {
             Some(0) => state.pages.view = LibraryView::Folder(folder),
-            Some(1) => state.pages.rename_folder = Some((folder.clone(), folders::leaf(&folder).to_owned())),
+            Some(1) => state.pages.rename_folder = Some(Naming::new(folder.clone(), folders::leaf(&folder))),
             Some(_) => state.pages.delete_folder = Some(folder),
             None => {}
         }
@@ -58,21 +58,25 @@ pub(in crate::ui) fn open_clip_menu(ctx: &egui::Context, state: &mut RewarpUiSta
     state.pages.clip_menu = Some((clip, at));
 }
 
-/// Puts the clip's file on the clipboard and says so.
-pub(in crate::ui) fn copy_clip(state: &mut RewarpUiState, clip: &ClipRecord, now_secs: f64) {
-    let ok = rewarp::win_ffi::copy_file_to_clipboard(&clip.file);
+/// Puts the clip's file on the clipboard and says so. With motion blur a file that
+/// has it is made first.
+pub(in crate::ui) fn copy_clip(state: &mut RewarpUiState, clip: &SavedClip, now_secs: f64) {
+    if state.motion_blur_of(clip) != MotionBlur::Off {
+        return state.start_blurred_copy(clip, false, now_secs);
+    }
+    let ok = rewarp::win32::copy_file_to_clipboard(&clip.file);
     let msg = if ok { "Clip copied. Paste it anywhere with Ctrl+V" } else { "Couldn't copy the clip" };
-    state.banner = Some((tr_ui(msg).to_owned(), now_secs));
+    state.banner = Some((tr(msg).to_owned(), now_secs));
 }
 
-fn chosen<'a>(state: &'a RewarpUiState, ids: &'a [i64]) -> impl Iterator<Item = &'a ClipRecord> {
+fn chosen<'a>(state: &'a RewarpUiState, ids: &'a [i64]) -> impl Iterator<Item = &'a SavedClip> {
     state.snapshot.library.clips.iter().filter(|c| ids.contains(&c.id))
 }
 
 /// Gives all these clips a star, or takes it away.
-pub(in crate::ui) fn star_clips(state: &mut RewarpUiState, ids: &[i64], on: bool, now_secs: f64) {
+pub(in crate::ui) fn star_clips(state: &mut RewarpUiState, ids: &[i64], on: bool) {
     let others: Vec<i64> = chosen(state, ids).filter(|c| c.favorite != on).map(|c| c.id).collect();
-    state.change_clips(others, ClipChange::Star, now_secs);
+    state.change_clips(others, ClipChange::Star);
 }
 
 /// What was chosen for the clip in the viewer is returned: there it may be
@@ -80,11 +84,11 @@ pub(in crate::ui) fn star_clips(state: &mut RewarpUiState, ids: &[i64], on: bool
 pub(in crate::ui) fn render_clip_menu(ctx: &egui::Context, state: &mut RewarpUiState, now_secs: f64) -> Option<Action> {
     crate::ui::pages::trash::confirm(ctx, state, now_secs);
     let (clip_id, pos) = state.pages.clip_menu?;
-    if let Some(clip) = state.snapshot.library.trash.iter().find(|c| c.id == clip_id).cloned() {
+    if let Some(clip) = state.snapshot.library.trashed(clip_id).cloned() {
         crate::ui::pages::trash::clip_menu(ctx, state, &clip, pos, now_secs);
         return None;
     }
-    let Some(clip) = state.snapshot.library.clips.iter().find(|c| c.id == clip_id).cloned() else {
+    let Some(clip) = state.snapshot.library.clip(clip_id).cloned() else {
         state.pages.clip_menu = None;
         return None;
     };
@@ -127,7 +131,7 @@ pub(in crate::ui) fn render_clip_menu(ctx: &egui::Context, state: &mut RewarpUiS
     let mut exp_at = None;
     let close = widgets::popup_menu(ctx, id, pos, MENU_W, |ui| {
         if many {
-            menu_heading(ui, &format!("{} {}", targets.len(), tr_ui("clips selected")));
+            menu_heading(ui, &format!("{} {}", targets.len(), tr("clips selected")));
             if can_montage && menu_item(ui, "Make a montage", ItemKind::Primary, None) {
                 act = Some(Act::Montage);
             }
@@ -145,7 +149,7 @@ pub(in crate::ui) fn render_clip_menu(ctx: &egui::Context, state: &mut RewarpUiS
                 act = Some(Act::Reveal);
             }
             menu_divider(ui);
-            let copying = viewing && state.waiting.copy.is_some();
+            let copying = viewing && state.is_copying();
             if menu_item(ui, "Copy to clipboard", if copying { ItemKind::Disabled } else { ItemKind::Normal }, None) {
                 act = Some(Act::Copy);
             }
@@ -191,11 +195,12 @@ pub(in crate::ui) fn render_clip_menu(ctx: &egui::Context, state: &mut RewarpUiS
     });
     if let Some(at) = exp_at {
         let secs = if viewing { state.viewer.trim.to - state.viewer.trim.from } else { clip.secs };
-        let now = crate::ui::size_now_mb(&clip, secs);
+        let silent = viewing && state.open_clip_is_silent();
         widgets::submenu(ctx, id.with("export"), at, at.x - MENU_W - 6.0, 220.0, |ui| {
             for (mb, use_for) in crate::ui::COMPRESS_SIZES {
-                let kind = if f64::from(mb) >= now { ItemKind::Disabled } else { ItemKind::Normal };
-                if menu_item(ui, &format!("{mb} MB"), kind, Some(tr_ui(use_for))) {
+                let possible = crate::ui::compress_is_possible(&clip, secs, silent, &crate::ui::compress_options(state, &clip, mb));
+                let kind = if possible { ItemKind::Normal } else { ItemKind::Disabled };
+                if menu_item(ui, &format!("{mb} MB"), kind, Some(tr(use_for))) {
                     act = Some(Act::Compress(mb));
                 }
             }
@@ -242,30 +247,30 @@ pub(in crate::ui) fn render_clip_menu(ctx: &egui::Context, state: &mut RewarpUiS
                 let clips = chosen(state, &targets).cloned().collect();
                 crate::ui::editor::start_montage(ctx, state, clips);
             }
-            Act::Reveal => crate::ui::reveal_clip_with_toast(state, &clip.file, now_secs),
+            Act::Reveal => crate::ui::show_in_explorer(state, &clip.file),
             Act::Compress(mb) => {
-                let o = crate::ui::compress_options(state, mb);
+                let o = crate::ui::compress_options(state, &clip, mb);
                 state.start_compress(&clip, o, None, now_secs)
             },
             Act::Details => state.pages.details = Some(clip.id),
             Act::Favorite => {
-                star_clips(state, &targets, many || !clip.favorite, now_secs);
+                star_clips(state, &targets, many || !clip.favorite);
             }
             Act::MoveTo(f) => folders::move_clips(state, &targets, Some(&f), now_secs),
             Act::NewFolder => {
                 state.pages.pending_move = targets.clone();
-                folders::create_now(ctx, state, now_secs);
+                folders::create_now(state, now_secs);
             }
             Act::Unfile => {
                 folders::move_clips(state, &targets, None, now_secs);
-                state.banner = Some((tr_ui("Moved back to your library").to_owned(), now_secs));
+                state.banner = Some((tr("Moved back to your library").to_owned(), now_secs));
             }
             Act::Delete => crate::ui::pages::deleting::clips(state, targets.clone(), now_secs),
             Act::Upload => state.upload_clips(&targets, now_secs),
             Act::StopUpload => state.uploads.stop(&targets),
             Act::CopyLinks => state.copy_cloud_links(&targets),
             Act::RemoveFromCloud => {
-                let there = |c: &&ClipRecord| state.uploads.mark(c) == Some(CloudMark::There);
+                let there = |c: &&SavedClip| state.uploads.mark(c) == Some(CloudMark::There);
                 let clips = chosen(state, &targets).filter(there).map(|c| c.id).collect();
                 state.pages.cloud.ask_to_remove(clips);
             }

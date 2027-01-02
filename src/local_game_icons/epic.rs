@@ -54,38 +54,38 @@ fn game(manifest: &[u8]) -> Option<Game> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::Folder;
     use super::*;
+    use crate::test_dir::TestDir;
 
     #[test]
     fn games_are_read_and_other_things_are_not() {
-        let folder = Folder::new("epic");
-        let write = |file: &str, text: &str| std::fs::write(folder.0.join(file), text).unwrap();
+        let folder = TestDir::new("icons-epic");
+        let write = |file: &str, text: &str| std::fs::write(folder.join(file), text).unwrap();
         write("a.item", r#"{"DisplayName":"Fortnite","AppCategories":["public","games","applications"]}"#);
         write("b.item", r#"{"DisplayName":"Unreal Engine","AppCategories":["engines"]}"#);
         write("c.item", "broken");
         write("d.txt", r#"{"DisplayName":"No","AppCategories":["games"]}"#);
-        assert_eq!(games(&folder.0), [Game { name: "Fortnite".into(), program: None }]);
-        assert!(games(&folder.0.join("missing")).is_empty());
+        assert_eq!(games(&folder), [Game { name: "Fortnite".into(), program: None }]);
+        assert!(games(&folder.join("missing")).is_empty());
     }
 
     #[test]
     fn the_program_is_found_by_the_name_of_the_game() {
-        let folder = Folder::new("epic-program");
-        std::fs::create_dir_all(folder.0.join(r"Game\Win64")).unwrap();
-        let program = folder.0.join(r"Game\Win64\Start.exe");
+        let folder = TestDir::new("icons-epic-program");
+        std::fs::create_dir_all(folder.join(r"Game\Win64")).unwrap();
+        let program = folder.join(r"Game\Win64\Start.exe");
         let manifest = serde_json::json!({
             "DisplayName": "Rocket League®",
             "AppCategories": ["games"],
-            "InstallLocation": folder.0.to_str().unwrap().replace('\\', "/"),
+            "InstallLocation": folder.to_str().unwrap().replace('\\', "/"),
             "LaunchExecutable": "Game/Win64/Start.exe",
         });
-        std::fs::write(folder.0.join("a.item"), manifest.to_string()).unwrap();
+        std::fs::write(folder.join("a.item"), manifest.to_string()).unwrap();
         // Only while it is there.
-        assert_eq!(program_named(games(&folder.0), "Rocket League"), None);
+        assert_eq!(program_named(games(&folder), "Rocket League"), None);
         std::fs::write(&program, b"").unwrap();
-        assert_eq!(program_named(games(&folder.0), "Rocket League"), Some(program));
-        assert_eq!(program_named(games(&folder.0), "Rocket"), None);
-        assert_eq!(program_named(games(&folder.0), "?"), None);
+        assert_eq!(program_named(games(&folder), "Rocket League"), Some(program));
+        assert_eq!(program_named(games(&folder), "Rocket"), None);
+        assert_eq!(program_named(games(&folder), "?"), None);
     }
 }

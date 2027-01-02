@@ -1,22 +1,22 @@
 //! Pages, with a back and forward history like a browser.
 
-use super::{NavTab, RewarpUiState, SettingsCategory};
+use super::{MainPage, RewarpUiState, SettingsTab};
 
 /// Never empty; `at` is the place we are at.
 pub(super) struct History {
-    pages: Vec<NavTab>,
+    pages: Vec<MainPage>,
     at: usize,
 }
 
 impl History {
-    pub(super) fn new(first: NavTab) -> Self {
+    pub(super) fn new(first: MainPage) -> Self {
         Self {
             pages: vec![first],
             at: 0,
         }
     }
 
-    fn visit(&mut self, page: NavTab) {
+    fn visit(&mut self, page: MainPage) {
         self.pages.truncate(self.at + 1);
         // Other files may change the page without the history. Coming back to
         // the page the history is at must not make a "back" that goes nowhere.
@@ -26,12 +26,12 @@ impl History {
         }
     }
 
-    fn step_back(&mut self) -> Option<NavTab> {
+    fn step_back(&mut self) -> Option<MainPage> {
         self.at = self.at.checked_sub(1)?;
         Some(self.pages[self.at])
     }
 
-    fn step_forward(&mut self) -> Option<NavTab> {
+    fn step_forward(&mut self) -> Option<MainPage> {
         let page = *self.pages.get(self.at + 1)?;
         self.at += 1;
         Some(page)
@@ -39,7 +39,7 @@ impl History {
 }
 
 impl RewarpUiState {
-    pub fn navigate(&mut self, tab: NavTab) {
+    pub fn navigate(&mut self, tab: MainPage) {
         if self.browsing.page != tab {
             self.history.visit(tab);
             self.enter(tab);
@@ -49,7 +49,7 @@ impl RewarpUiState {
     /// The hotkey field that waited for keys is gone with its page; the next
     /// key typed anywhere would become the hotkey. Clips that were marked there
     /// cannot be seen any more.
-    fn enter(&mut self, page: NavTab) {
+    fn enter(&mut self, page: MainPage) {
         self.browsing.page = page;
         self.marked.clear();
         self.settings.rebind = None;
@@ -75,10 +75,10 @@ impl RewarpUiState {
         }
     }
 
-    pub fn open_settings(&mut self, page: SettingsCategory, tab: usize) {
+    pub fn open_settings(&mut self, page: SettingsTab, tab: usize) {
         self.settings.category = page;
         self.settings.tab = tab;
         self.settings.search.clear();
-        self.navigate(NavTab::Settings);
+        self.navigate(MainPage::Settings);
     }
 }

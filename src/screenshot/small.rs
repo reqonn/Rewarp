@@ -13,7 +13,7 @@ pub const SIDE: u32 = 480;
 const MOST: usize = 1500;
 
 fn folder() -> PathBuf {
-    crate::config::AppConfig::app_data_dir().join("small")
+    crate::config::AppConfig::rewarp_folder().join("small")
 }
 
 /// The small version of this picture. `None` when it cannot be read.
@@ -26,7 +26,7 @@ fn of_in(folder: &Path, path: &Path) -> Option<RgbaImage> {
     if let Some(small) = fs::read(&kept).ok().and_then(|bytes| image::load_from_memory(&bytes).ok()) {
         return Some(small.into_rgba8());
     }
-    let mut picture = image::open(path).ok()?;
+    let mut picture = crate::picture_file::open(path).ok()?;
     if picture.width() > SIDE || picture.height() > SIDE {
         picture = picture.thumbnail(SIDE, SIDE);
     }
@@ -39,7 +39,9 @@ fn of_in(folder: &Path, path: &Path) -> Option<RgbaImage> {
 fn name_of(path: &Path) -> Option<String> {
     let about = fs::metadata(path).ok()?;
     let changed = about.modified().ok()?.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_nanos();
-    let words = format!("{}|{}|{changed}", path.to_string_lossy().to_lowercase(), about.len());
+    // Older versions kept photos lying on their side.
+    let turned = if path.extension().is_some_and(|end| end.eq_ignore_ascii_case("png")) { "" } else { "|turned" };
+    let words = format!("{}|{}|{changed}{turned}", path.to_string_lossy().to_lowercase(), about.len());
     // FNV-1a: the same in every version of the app.
     let hash = words.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
     Some(format!("{hash:016x}.png"))

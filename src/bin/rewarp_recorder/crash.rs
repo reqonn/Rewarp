@@ -8,34 +8,63 @@ use rewarp::crash::{on_crash, Crash, What};
 use super::*;
 
 /// One that crashes sooner would most likely do so again and again. So it gets
-/// only a few more tries, with a pause before each: at sign-in the graphics
-/// driver may not be ready yet.
+/// only a few more tries, with a longer pause before each: at sign-in the
+/// graphics driver may not be ready yet.
 const RAN_LONG_ENOUGH: Duration = Duration::from_secs(60);
 const EARLY_TRIES: u32 = 3;
 const EARLY_PAUSE: Duration = Duration::from_secs(20);
+/// After an update, and after a crash.
 const RESTART: &str = "--restart";
+const CRASHED: &str = "--crashed";
 
 /// Whether this one was started after a crash, and after how many that came
 /// early, one after the other.
 fn restarts(args: impl Iterator<Item = String>) -> Option<u32> {
-    args.filter_map(|arg| arg.strip_prefix(RESTART).map(|n| n.trim_start_matches('=').parse().unwrap_or(0))).next()
+    args.filter_map(|arg| {
+        let early = arg.strip_prefix(CRASHED).or(arg.strip_prefix(RESTART))?;
+        Some(early.trim_start_matches('=').parse().unwrap_or(0))
+    })
+    .next()
+}
+
+fn pause_before(early: u32) -> Duration {
+    if early == 0 { Duration::ZERO } else { EARLY_PAUSE * 3_u32.pow(early.min(EARLY_TRIES) - 1) }
 }
 
 /// How the next one is started, if there is to be one.
 fn next_start(ran_for: Duration, early: u32) -> Option<String> {
     if ran_for >= RAN_LONG_ENOUGH {
-        return Some(RESTART.to_owned());
+        return Some(CRASHED.to_owned());
     }
-    (early < EARLY_TRIES).then(|| format!("{RESTART}={}", early + 1))
+    (early < EARLY_TRIES).then(|| format!("{CRASHED}={}", early + 1))
 }
 
-/// True for one that was started after a crash. Waits first if that came early.
+/// True for one that was started again, and the one before may still be there.
 pub(super) fn was_restarted() -> bool {
-    let early = restarts(std::env::args());
-    if early.is_some_and(|n| n > 0) {
-        thread::sleep(EARLY_PAUSE);
+    restarts(std::env::args()).is_some()
+}
+
+/// Waits if the one before crashed early. Only as the recorder that runs: the window
+/// would start another one meanwhile, and that knows nothing of the crash. False when
+/// Setup was opened, which cannot close this one yet and starts the next by itself.
+pub(super) fn wait_for_the_next_try() -> bool {
+    let pause = restarts(std::env::args()).map_or(Duration::ZERO, pause_before);
+    if !pause.is_zero() {
+        rewarp::log::info("recorder", &format!("the one before crashed early; this one goes on in {} s", pause.as_secs()));
     }
-    early.is_some()
+    let end = Instant::now() + pause;
+    while Instant::now() < end {
+        if rewarp::ipc::is_setup_open() {
+            rewarp::log::info("recorder", "Setup is open, so this one ends");
+            return false;
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+    true
+}
+
+pub(super) fn has_crashed() -> bool {
+    std::env::args().any(|arg| arg.starts_with(CRASHED))
 }
 
 /// Set once the recorder ends anyway: a crash on the way out is no reason to
@@ -74,7 +103,7 @@ unsafe extern "system" fn crashed(what: What) -> i32 {
             _ => "too often right after starting to try again",
         };
         // Last, because it can take a moment.
-        Crash::read(what).log("daemon", then, !ending);
+        Crash::read(what).log("recorder", then, !ending);
     }
     END
 }
@@ -88,7 +117,8 @@ mod tests {
         let args = |all: &[&str]| restarts(all.iter().map(|a| (*a).to_owned()));
         assert_eq!(args(&["rewarp-recorder.exe"]), None);
         assert_eq!(args(&["rewarp-recorder.exe", "--restart"]), Some(0));
-        assert_eq!(args(&["rewarp-recorder.exe", "--restart=2"]), Some(2));
+        assert_eq!(args(&["rewarp-recorder.exe", "--crashed"]), Some(0));
+        assert_eq!(args(&["rewarp-recorder.exe", "--crashed=2"]), Some(2));
         let soon = Duration::from_secs(5);
         let (mut early, mut starts) = (0, 0);
         while let Some(how) = next_start(soon, early) {
@@ -96,7 +126,8 @@ mod tests {
             starts += 1;
         }
         assert_eq!(starts, EARLY_TRIES);
+        assert_eq!([0, 1, 2, 3].map(|early| pause_before(early).as_secs()), [0, 20, 60, 180]);
         // One that ran for a while begins to count anew.
-        assert_eq!(next_start(RAN_LONG_ENOUGH, early).as_deref(), Some("--restart"));
+        assert_eq!(next_start(RAN_LONG_ENOUGH, early).as_deref(), Some("--crashed"));
     }
 }

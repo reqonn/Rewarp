@@ -13,12 +13,7 @@ pub(super) fn part(ui: &mut Ui, name: &str, rect: Rect, opacity: f32) -> Ui {
 
 /// Draws the window view and returns what was chosen in it.
 pub(super) fn render(state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLayout) -> Option<Action> {
-    let area = egui::Area::new(Id::new("clip_modal_overlay"))
-        .order(Order::Foreground)
-        .fixed_pos(l.bar.min)
-        .constrain(false)
-        .fade_in(false);
-    let chosen = area.show(f.ctx, |ui| contents(ui, state, f, l)).inner;
+    let chosen = sheet(l.bar.min).show(f.ctx, |ui| contents(ui, state, f, l)).inner;
     let chosen = chosen.or(pages::show_clip_menu(f.ctx, state, f.now_secs));
     // The clip menu may have taken the clip away already.
     chosen.filter(|_| state.viewer.clip == Some(f.clip.id))
@@ -82,8 +77,8 @@ fn show_clip(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalL
 
 fn render_dock(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLayout, dock: Rect) -> Option<Action> {
     let slide = dock.min - l.places.dock.min;
-    ui.painter().rect_filled(dock, 0.0, color::SURFACE);
-    ui.painter().hline(dock.x_range(), dock.top(), Stroke::new(1.0_f32, color::LINE));
+    ui.painter().rect_filled(dock, 0.0, color::surface());
+    ui.painter().hline(dock.x_range(), dock.top(), Stroke::new(1.0_f32, color::line()));
     if let Some(panel) = l.places.trim {
         trim::render_quick_trim(ui, state, f, l, panel.translate(slide));
     }

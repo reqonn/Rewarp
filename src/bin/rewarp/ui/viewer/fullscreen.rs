@@ -16,13 +16,13 @@ pub(super) fn render(state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLayout
     let ViewerFrame { ctx, clip, now_secs, .. } = *f;
     let ModalLayout { screen, ppp, .. } = *l;
     // The window is a pixel larger than the screen on one side.
-    let (left, top, right, bottom) = rewarp::win_ffi::fullscreen_pad_px();
+    let (left, top, right, bottom) = rewarp::win32::fullscreen_overhang();
     let pad = |px: i32| px as f32 / ppp;
     let visible = Rect::from_min_max(
         screen.min + Vec2::new(pad(left), pad(top)),
         (screen.max - Vec2::new(pad(right), pad(bottom))).max(screen.min + Vec2::splat(1.0)),
     );
-    egui::Area::new(Id::new("clip_modal_overlay")).order(Order::Foreground).fixed_pos(screen.left_top()).show(ctx, |ui| {
+    sheet(screen.min).show(ctx, |ui| {
         ui.set_min_size(screen.size());
         ui.set_max_size(screen.size());
 
@@ -44,8 +44,12 @@ pub(super) fn render(state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLayout
         ui.painter().rect_filled(screen, Rounding::ZERO, Color32::from_black_alpha((255.0 * settled) as u8));
         video::paint_picture(ui, state, l, rect, VIDEO_RADIUS * (1.0 - settled));
 
-        let alpha = l.hud_alpha * settled;
-        render_player_controls_overlay(ui, state, f, visible, rect, alpha);
+        let alpha = l.controls_alpha * settled;
+        if let Some(fault) = state.player.fault() {
+            broken::render(ui, state, f, fault, rect, 0.0);
+        } else {
+            draw_controls(ui, state, f, visible, rect, alpha);
+        }
         if alpha > 0.01 && !f.modal_blocked {
             actions::nav_chevrons(ui, state, f, visible, alpha);
         }

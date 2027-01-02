@@ -1,23 +1,20 @@
 ---
-name: Bug Report
-about: Report a crash, capture issue, or UI bug in Rewarp
+name: Bug
+about: Something in Rewarp does not work
 title: "[Bug]: "
 labels: bug
 ---
 
-**Describe the bug**
-A clear description of what went wrong.
+**What happened?**
 
-**Steps to reproduce**
-1. Open Rewarp...
-2. Trigger...
-3. Observe...
+**What did you do right before?**
 
-**Expected behavior**
-What you expected to happen.
+**What should have happened?**
 
-**Environment**
-- Rewarp version: (e.g. v1.1.1)
-- Windows version: (e.g. Windows 11 24H2)
-- GPU: (e.g. RTX 4070 / RX 7800 XT / Intel Arc)
-- Game / App: (if applicable)
+**Your PC**
+- Rewarp version (Settings > About):
+- Windows version:
+- Graphics card:
+- Game or app:
+
+To send your logs as well, use "Report a problem" in Rewarp.

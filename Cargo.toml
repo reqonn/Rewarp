@@ -1,9 +1,9 @@
 [package]
 name = "rewarp"
-version = "2.6.1"
+version = "2.7.0"
 edition = "2021"
 license = "GPL-3.0-only"
-description = "Lightweight Windows 11 native instant-replay capture daemon and ephemeral UI host"
+description = "Clips and records your gameplay on Windows"
 
 [lib]
 name = "rewarp"
@@ -26,16 +26,14 @@ ab_glyph = "0.2"
 eframe = "0.29"
 egui = "0.29"
 egui-phosphor = { version = "0.7", default-features = false, features = ["fill", "bold"] }
-rusqlite = { version = "0.44", features = ["bundled"] }
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
+nnnoiseless = { version = "0.5.2", default-features = false }
 rten = "0.28"
 rten-tensor = "0.28"
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 toml = "1.2"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "gif"] }
-# The version already used by eframe, for its Windows message hook.
-winit = { version = "0.30", default-features = false }
-windows-core = "0.58"
 windows = { version = "0.58", features = [
     "ApplicationModel",
     "Foundation_Numerics",
@@ -99,11 +97,16 @@ windows = { version = "0.58", features = [
     "Storage_Streams",
     "implement",
 ] }
-nnnoiseless = { version = "0.5.2", default-features = false }
+windows-core = "0.58"
+# The version already used by eframe, for its Windows message hook.
+winit = { version = "0.30", default-features = false }
 
+# The test game is drawn with it, nothing else.
+[dev-dependencies]
+windows = { version = "0.58", features = ["Win32_Graphics_OpenGL"] }
+
+# Slow to build, but the smallest and quickest programs.
 [profile.release]
-opt-level = 3
+codegen-units = 1
 lto = "fat"
 strip = "symbols"
-codegen-units = 1
-panic = "unwind"

@@ -108,10 +108,11 @@ fn user_sid() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
 
     #[test]
     fn own_programs_count_only_from_the_own_folder() {
-        let base = std::env::temp_dir().join(format!("rewarp-pipe-{}", std::process::id()));
+        let base = TestDir::new("pipe");
         let (own, other) = (base.join("Own"), base.join("other"));
         for folder in [&own, &other] {
             std::fs::create_dir_all(folder).unwrap();
@@ -127,6 +128,5 @@ mod tests {
         assert!(!trusted(other.join("rewarp.exe")));
         assert!(!trusted(own.join("rewarp-setup.exe")), "does not exist");
         assert!(!is_trusted_program(&own.join("rewarp.exe"), None));
-        std::fs::remove_dir_all(&base).unwrap();
     }
 }

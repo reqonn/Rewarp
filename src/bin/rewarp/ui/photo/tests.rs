@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_dir::TestDir;
 use egui::{Event, PointerButton, RawInput};
 use image::Rgba;
 use rewarp::photo::emoji;
@@ -193,8 +194,7 @@ fn sliders_and_thickness_agree() {
 
 #[test]
 fn a_copy_leaves_the_original_alone() {
-    let dir = std::env::temp_dir().join(format!("rewarp-photo-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::new("photo-copy");
     let file = dir.join("Quake.png");
     RgbaImage::new(4, 4).save(&file).unwrap();
     let before = std::fs::read(&file).unwrap();
@@ -208,7 +208,6 @@ fn a_copy_leaves_the_original_alone() {
     assert_eq!(files::write(&red, &file, false).unwrap(), file);
     assert_eq!(image::open(&file).unwrap().into_rgba8(), red);
     assert_eq!(std::fs::read(rewarp::screenshot::original::place(&file)).unwrap(), before);
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -699,8 +698,7 @@ fn how_long_pulling_takes() {
 #[test]
 #[ignore = "measures"]
 fn how_long_opening_takes() {
-    let dir = std::env::temp_dir().join(format!("rewarp-photo-open-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::new("photo-open");
     for (w, h) in [(1920, 1080), (3840, 2160)] {
         let file = dir.join("Quake.png");
         RgbaImage::from_fn(w, h, |x, y| Rgba([(x * 7 ^ y * 3) as u8, (x / 5 + y) as u8, (x * y / 900) as u8, 255])).save(&file).unwrap();
@@ -721,7 +719,6 @@ fn how_long_opening_takes() {
         }
         println!("({w}, {h}) there after {:.1} ms", from.elapsed().as_secs_f64() * 1000.0);
     }
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A large picture with twenty layers and something of everything on them.
@@ -898,6 +895,6 @@ fn the_x_of_the_app_still_says_that_replay_goes_on() {
     run.state.photo = None;
     run.state.link.up = true;
     run.state.snapshot.capture.wanted = true;
-    after_the_x(&mut run, crate::ui::render_app);
+    after_the_x(&mut run, crate::ui::draw_window);
     assert!(run.state.frame.close_notice);
 }

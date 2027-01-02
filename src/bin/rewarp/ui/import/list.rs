@@ -1,12 +1,13 @@
 //! The folders that were found, and a look at the files in one of them.
 
 use crate::state::RewarpUiState;
-use crate::ui::{fit_text_width, tr_ui};
+use crate::ui::{cut_to_width, tr};
 use eframe::egui::{
     pos2, vec2, Align2, Color32, FontId, Id, Layout, Painter, Rect, Response, ScrollArea, Sense,
     Ui, UiBuilder,
 };
-use rewarp::library::ExternalClipSource;
+use rewarp::library::FoundFolder;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{paint_tick, Button};
 
@@ -44,7 +45,7 @@ enum Clicked {
     Preview,
 }
 
-fn row(ui: &mut Ui, n: usize, source: &ExternalClipSource, on: bool, open: bool) -> Clicked {
+fn row(ui: &mut Ui, n: usize, source: &FoundFolder, on: bool, open: bool) -> Clicked {
     let size = vec2(ui.available_width(), ROW_HEIGHT);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     if !ui.is_rect_visible(rect) {
@@ -53,9 +54,9 @@ fn row(ui: &mut Ui, n: usize, source: &ExternalClipSource, on: bool, open: bool)
     let response = ui.interact(rect, Id::new("import_row").with(n), Sense::click());
     // Also lit while the pointer is on the button inside of it.
     let back = match (response.contains_pointer(), on) {
-        (true, _) => color::HOVER,
-        (false, true) => color::RAISED,
-        (false, false) => color::SURFACE,
+        (true, _) => color::hover(),
+        (false, true) => color::raised(),
+        (false, false) => color::surface(),
     };
     let painter = ui.painter();
     painter.rect_filled(rect, radius::MD, back);
@@ -66,17 +67,17 @@ fn row(ui: &mut Ui, n: usize, source: &ExternalClipSource, on: bool, open: bool)
     let amount = painter.text(
         pos2(button.left() - space::MD, rect.center().y),
         Align2::RIGHT_CENTER,
-        amount_text(source.clip_count, source.total_bytes),
+        amount_text(source.clips.len(), source.bytes),
         text::caption(),
-        color::TEXT_MUTED,
+        color::text_muted(),
     );
     let left = rect.left() + TEXT_LEFT;
     let room = amount.left() - space::MD - left;
-    let folder = source.folder.to_string_lossy();
-    fitted(painter, left, rect.top() + 19.0, &source.app_name, text::label(), color::TEXT, room);
-    fitted(painter, left, rect.top() + 38.0, &folder, text::caption(), color::TEXT_DIM, room);
+    let folder = source.path.to_string_lossy();
+    fitted(painter, left, rect.top() + 19.0, &source.program, text::label(), color::TEXT, room);
+    fitted(painter, left, rect.top() + 38.0, &folder, text::caption(), color::text_dim(), room);
 
-    let label = if open { tr_ui("Hide") } else { tr_ui("Preview") };
+    let label = if open { tr("Hide") } else { tr("Preview") };
     if small_button(ui, button, label).clicked() {
         Clicked::Preview
     } else if response.clicked() {
@@ -92,14 +93,14 @@ fn small_button(ui: &mut Ui, place: Rect, label: &str) -> Response {
     ui.new_child(UiBuilder::new().max_rect(place).layout(layout)).add(Button::ghost(label).small())
 }
 
-fn preview(ui: &mut Ui, source: &ExternalClipSource) {
+fn preview(ui: &mut Ui, source: &FoundFolder) {
     let shown = source.clips.len().min(MOST_FILES);
-    let more = source.clip_count.max(source.clips.len()) - shown;
+    let more = source.clips.len() - shown;
     let lines = shown + usize::from(more > 0);
     let height = lines as f32 * FILE_HEIGHT + 2.0 * space::SM;
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let rect = place::strip(ui, height);
     let painter = ui.painter();
-    painter.rect_filled(rect, radius::MD, color::INSET);
+    painter.rect_filled(rect, radius::MD, color::inset());
 
     let (left, right) = (rect.left() + space::MD, rect.right() - space::MD);
     let line = |n: usize| rect.top() + space::SM + (n as f32 + 0.5) * FILE_HEIGHT;
@@ -110,31 +111,28 @@ fn preview(ui: &mut Ui, source: &ExternalClipSource) {
         if !ui.is_rect_visible(seen) {
             continue;
         }
-        let details = if clip.target_game.is_empty() {
-            size_text(clip.size_bytes)
-        } else {
-            format!("{} · {}", clip.target_game, size_text(clip.size_bytes))
-        };
-        let details = fit_text_width(painter, &details, text::caption(), (right - left) / 2.0);
+        let size = size_text(clip.bytes);
+        let details = if clip.game.is_empty() { size } else { format!("{} · {size}", clip.game) };
+        let details = cut_to_width(painter, &details, text::caption(), (right - left) / 2.0);
         let at = pos2(right, y);
-        let ink = color::TEXT_MUTED;
+        let ink = color::text_muted();
         let drawn = painter.text(at, Align2::RIGHT_CENTER, details, text::caption(), ink);
         let room = drawn.left() - space::MD - left;
-        fitted(painter, left, y, &clip.file_name, text::caption(), color::TEXT, room);
+        fitted(painter, left, y, &clip.name, text::caption(), color::TEXT, room);
     }
     if more > 0 {
-        let label = format!("+ {more} {}", tr_ui("more"));
-        fitted(painter, left, line(shown), &label, text::caption(), color::TEXT_DIM, right - left);
+        let label = format!("+ {more} {}", tr("more"));
+        fitted(painter, left, line(shown), &label, text::caption(), color::text_dim(), right - left);
     }
 }
 
 fn fitted(painter: &Painter, x: f32, y: f32, text: &str, font: FontId, ink: Color32, room: f32) {
-    let short = fit_text_width(painter, text, font.clone(), room);
+    let short = cut_to_width(painter, text, font.clone(), room);
     painter.text(pos2(x, y), Align2::LEFT_CENTER, short, font, ink);
 }
 
 pub(super) fn amount_text(clips: usize, bytes: u64) -> String {
-    let word = if clips == 1 { tr_ui("clip") } else { tr_ui("clips") };
+    let word = if clips == 1 { tr("clip") } else { tr("clips") };
     format!("{clips} {word} · {}", size_text(bytes))
 }
 

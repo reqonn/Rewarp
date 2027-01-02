@@ -40,6 +40,8 @@ and a whole-file format buries the real change. Format only what you touch.
    kit first, then use it.
 2. **Theme tokens only.** Colours, spacing, radii and font sizes come from
    `ui_kit::theme`. No new `Color32::from_rgb(..)` or magic numbers in screens.
+   The user chooses the theme and the accent colour, so the greys and the
+   accent are functions (`color::surface()`): never keep one in a constant.
 3. **Icons by name.** Use `ui_kit::icons::SETTINGS`, not raw glyphs, so an icon
    can be swapped in one place.
 4. **Every confirmation is a `ConfirmDialog`.** Title is a question, buttons
@@ -48,10 +50,11 @@ and a whole-file format buries the real change. Format only what you touch.
    one card style); numeric −/+ pills use `pages::widgets::stepper`.
 5. **One look everywhere.** Menus use `pages::widgets::popup_menu` /
    `menu_item` / `submenu`; pop-outs use `widgets::popout`; dropdowns use
-   `widgets::dropdown`; every "x" is `ui_kit::close_button`. Hover must be visibly lighter (`color::HOVER` or
-   `MENU_HOVER` on dark fills). No white outlines; tone-on-tone panels.
-6. **Green means "chosen" or "go".** Lime (`ACCENT_DEFAULT`, `ACCENT_SOFT`
-   behind it) is for switches that are on, ticks, the chosen tile or filter,
+   `widgets::dropdown`; every "x" is `ui_kit::close_button`. Hover must be visibly lighter (`color::hover()` or
+   `menu_hover()` on dark fills). No white outlines; tone-on-tone panels.
+6. **The accent means "chosen" or "go".** It (`color::accent()`, which comes with
+   the theme until the user takes another, with `accent_soft()` behind it and
+   `on_accent()` for words on it) is for switches that are on, ticks, the chosen tile or filter,
    the icon of the open tool, the first entry of a menu and the main action of
    a screen (`Button::accent`, one at a time). Sliders, handles and frames are
    white. Timeline tracks have their own colours (`theme::track`); red (`DANGER`) only for destructive actions
@@ -78,13 +81,13 @@ and a whole-file format buries the real change. Format only what you touch.
 - Look at "Shared helpers" in `docs/ARCHITECTURE.md` before writing a helper.
   The second place that needs the same code moves it there.
 - Every file starts with a `//!` line that says what it is for.
-- Shared logic goes in the lib crate (`src/lib.rs` modules) so the app and the
-  daemon can both use it.
+- Shared logic goes in the lib crate (`src/lib.rs` modules) so the window and the
+  recorder can both use it.
 - Whatever goes wrong is in the log with its reason (`log::warn`, or
   `warn_once` for what repeats): a problem report has nothing else. Never write
   clip names, device names, web addresses or keys there.
-- The UI process never blocks on disk, network or the daemon. Slow work runs
-  in the daemon or a background thread and reports back.
+- The window never blocks on disk, network or the recorder. Slow work runs
+  in the recorder or a background thread and reports back.
 
 ## Performance rules
 
@@ -96,13 +99,13 @@ Rewarp runs next to games, so the UI must be cheap.
 - Don't clone large data out of a mutex every frame.
 - Only request repaints while something is actually animating or playing.
 - Keep IPC messages small: send changes, not the whole state, when possible.
-  Snapshot polls use `GetSnapshotSince(clips_rev)`, which leaves the clip
+  Snapshot polls use `Request::StateSince`, which leaves the clip
   lists out when unchanged.
 - Audio: everything audible goes through `audio::out` (one steady stream).
   Volume and mute are a live gain there, skips use `flush`; never open a
   second output or reset the device. Sounds that are added up go through
   `audio::limiter`: never clamp or bend them, that crackles.
-- The daemon runs next to games: work under its core lock must be short
+- The recorder runs next to games: work under its core lock must be short
   (no long file I/O or loops there); background work goes on its own
   low-priority thread.
 - Video previews use the GPU reader (`player::video_reader`) at the size shown;
@@ -111,6 +114,6 @@ Rewarp runs next to games, so the UI must be cheap.
 ## Windows specifics
 
 - File and folder pickers must be owned by the visible window
-  (`win_ffi::pick_*_dialog` handles this). Never open a picker from the daemon;
-  it has no window.
+  (`win32::ask_for_folder` and the like handle this). Never open a picker from the
+  recorder; it has no window.
 - Test fullscreen and maximised states when touching window code.

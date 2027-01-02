@@ -7,11 +7,11 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-use rewarp::editor::{Media, Project};
-use rewarp::library::ClipRecord;
+use rewarp::editor::Project;
+use rewarp::library::SavedClip;
 
 fn dir() -> PathBuf {
-    rewarp::config::AppConfig::app_data_dir().join("edits")
+    rewarp::config::AppConfig::rewarp_folder().join("edits")
 }
 
 fn file(id: &str) -> PathBuf {
@@ -27,7 +27,7 @@ const PREFS: &str = "editor";
 
 /// A name for a new project's file: the time.
 pub(super) fn new_id() -> String {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()).to_string()
+    rewarp::win32::unix_now().as_millis().to_string()
 }
 
 /// How the editor was left: kept between edits.
@@ -82,14 +82,24 @@ struct Draft {
     name: String,
     /// The clip it began with. Older files do not say.
     #[serde(default)]
-    clip: Option<ClipRecord>,
+    clip: Option<SavedClip>,
 }
 
-/// Size and time of the file; changes when the clip is trimmed in place.
+/// The length of the video. It is another when the clip is trimmed in place, but
+/// not when it gets a star or a name, which Rewarp notes in the file too.
 fn stamp(path: &str) -> (u64, u64) {
-    let Ok(m) = std::fs::metadata(path) else { return (0, 0) };
-    let at = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
-    (m.len(), at.map_or(0, |d| d.as_secs()))
+    (rewarp::clip_tag::content_len(std::path::Path::new(path)), 0)
+}
+
+/// What former versions wrote there: the size and the time of the file.
+fn former_stamp(path: &str) -> (u64, u64) {
+    let Ok(file) = std::fs::metadata(path) else { return (0, 0) };
+    (file.len(), rewarp::win32::written_unix(&file).unwrap_or(0) as u64)
+}
+
+/// Whether the clip is another than the one the edit was made for.
+fn has_changed(path: &str, stamped: (u64, u64)) -> bool {
+    stamped != if stamped.1 == 0 { stamp(path) } else { former_stamp(path) }
 }
 
 /// A project as the Projects page shows it.
@@ -111,7 +121,7 @@ pub(crate) fn list() -> Vec<Listed> {
 
 /// Deleted ones, the last first. Those that were there for `secs` go for good.
 pub(crate) fn deleted(secs: i64) -> Vec<Listed> {
-    let now = rewarp::win_ffi::unix_now_secs();
+    let now = rewarp::win32::unix_time();
     let (old, here): (Vec<Listed>, Vec<Listed>) = list_in(&trash()).into_iter().partition(|p| now - p.changed_unix >= secs);
     old.iter().for_each(|p| remove(&p.id));
     here
@@ -129,14 +139,13 @@ fn list_in(dir: &std::path::Path) -> Vec<Listed> {
                 return None;
             }
             let d: Draft = serde_json::from_str(&std::fs::read_to_string(&path).ok()?).ok()?;
-            let changed = f.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
             Some(Listed {
                 id,
                 name: d.name,
                 path: d.edit.media.first()?.path.clone(),
                 clips: d.edit.all_parts().count(),
                 secs: d.edit.total(),
-                changed_unix: changed.as_secs() as i64,
+                changed_unix: rewarp::win32::written_unix(&f.metadata().ok()?)?,
             })
         })
         .collect();
@@ -181,7 +190,7 @@ fn is_used(folder: &std::path::Path, projects: &[PathBuf]) -> bool {
 pub(super) struct Found {
     pub edit: Project,
     pub name: String,
-    pub clip: Option<ClipRecord>,
+    pub clip: Option<SavedClip>,
     /// Some of it was left out, because files are missing.
     pub lost: bool,
     /// Something to say about it.
@@ -194,7 +203,7 @@ pub(super) fn load(id: &str, path_of: impl Fn(i64) -> Option<String>) -> Option<
     // Older files know the clip of the first video only.
     let first = d.clip.as_ref().map(|c| c.id);
     d.edit.find_moved(|i, m| path_of(m.clip.or(first.filter(|_| i == 0))?));
-    let changed = d.edit.media.first().is_some_and(|m| d.stamp != stamp(&m.path));
+    let changed = d.edit.media.first().is_some_and(|m| has_changed(&m.path, d.stamp));
     d.edit.free_stills();
     let (edit, lost) = d.edit.repair()?;
     let note = match (lost, changed) {
@@ -217,12 +226,12 @@ fn is_newest(written: &mut Option<HashMap<PathBuf, u64>>, to: &PathBuf, no: u64)
     newer
 }
 
-/// Writes the edit, or removes it when nothing was changed.
-pub(super) fn save(id: &str, clip: &ClipRecord, name: &str, p: &Project, media: &Media) -> Option<std::thread::JoinHandle<()>> {
+/// Writes the edit, or removes it when it still is as it was `begun`.
+pub(super) fn save(id: &str, clip: &SavedClip, name: &str, p: &Project, begun: Option<Project>) -> Option<std::thread::JoinHandle<()>> {
     if scripted() {
         return None;
     }
-    let (to, p, fresh) = (file(id), p.clone(), Project::new(media.clone()));
+    let (to, p) = (file(id), p.clone());
     let (clip, name) = (clip.clone(), name.to_owned());
     static NO: AtomicU64 = AtomicU64::new(1);
     let no = NO.fetch_add(1, Ordering::Relaxed);
@@ -231,7 +240,7 @@ pub(super) fn save(id: &str, clip: &ClipRecord, name: &str, p: &Project, media: 
         if !is_newest(&mut written, &to, no) {
             return;
         }
-        if p.same_edit(&fresh) {
+        if begun.is_some_and(|begun| p.same_edit(&begun)) {
             let _ = std::fs::remove_file(&to);
             return;
         }
@@ -256,6 +265,7 @@ pub(super) fn save(id: &str, clip: &ClipRecord, name: &str, p: &Project, media: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
 
     #[test]
     fn an_older_state_does_not_replace_a_newer_one() {
@@ -267,12 +277,28 @@ mod tests {
     }
 
     #[test]
+    fn a_star_is_no_change_of_the_clip() {
+        let dir = TestDir::new("stamp");
+        let file = dir.join("a.mp4");
+        let path = file.to_string_lossy().into_owned();
+        std::fs::write(&file, [&12_u32.to_be_bytes()[..], b"ftypisom"].concat()).unwrap();
+        let (before, former) = (stamp(&path), former_stamp(&path));
+        assert!(!has_changed(&path, before) && !has_changed(&path, former));
+        rewarp::clip_tag::write(&file, &rewarp::clip_tag::ClipTag { favorite: true, ..Default::default() }).unwrap();
+        assert!(!has_changed(&path, before));
+        std::fs::write(&file, "trimmed").unwrap();
+        assert!(has_changed(&path, before) && has_changed(&path, former));
+        std::fs::remove_file(&file).unwrap();
+        assert!(has_changed(&path, before));
+    }
+
+    #[test]
     fn pictures_another_project_shows_are_kept() {
-        let all = std::env::temp_dir().join(format!("rewarp-drafts-{}", std::process::id()));
+        let all = TestDir::new("drafts");
         let (here, gone) = (all.join("edits"), all.join("edits").join("deleted"));
         std::fs::create_dir_all(&gone).unwrap();
         let shot = here.join("17").join("drawing-1.png").to_string_lossy().into_owned();
-        let draft = Draft { stamp: (0, 0), edit: Project::new(Media::picture(shot, "Drawing".into(), 320, 180)), name: String::new(), clip: None };
+        let draft = Draft { stamp: (0, 0), edit: Project::new(rewarp::editor::Media::picture(shot, "Drawing".into(), 320, 180)), name: String::new(), clip: None };
         std::fs::write(gone.join("18.json"), serde_json::to_vec(&draft).unwrap()).unwrap();
         // The settings lie there as well.
         std::fs::write(here.join("editor.json"), "{}").unwrap();
@@ -281,6 +307,5 @@ mod tests {
         assert!(!is_used(&here.join("1"), &places), "only the whole name counts");
         std::fs::remove_file(gone.join("18.json")).unwrap();
         assert!(!is_used(&here.join("17"), &places));
-        std::fs::remove_dir_all(&all).unwrap();
     }
 }

@@ -1,9 +1,9 @@
 //! Copying a screen, and scaling pictures on the graphics card.
 
-use crate::gpu::texture_desc;
+use crate::gpu::{for_processor, process, texture_desc};
 use super::*;
 use windows::core::{Error, Result, HRESULT};
-use windows::Win32::Foundation::{BOOL, E_INVALIDARG, E_NOTIMPL};
+use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL};
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709, DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_FORMAT,
     DXGI_FORMAT_NV12, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_MODE_ROTATION, DXGI_MODE_ROTATION_IDENTITY,
@@ -42,28 +42,13 @@ pub(super) fn output_on(card: &IDXGIAdapter, monitor: Option<HMONITOR>) -> Resul
     Err(Error::from(E_INVALIDARG))
 }
 
-/// Whether the screen shows HDR now. Anything unclear counts as no.
-pub(super) fn is_hdr(device: &ID3D11Device, monitor: Option<HMONITOR>) -> bool {
-    output_of(device, monitor).is_ok_and(|output| shows_hdr(&output))
-}
-
-/// The same for a device made a while ago: its own list of screens still says
-/// what was true then, a new `factory` knows better. `None` if the card or the
-/// screen is not found.
-pub(super) fn is_hdr_by(
-    factory: &IDXGIFactory1,
-    device: &ID3D11Device,
-    monitor: Option<HMONITOR>,
-) -> Option<bool> {
-    // SAFETY: calls on live objects; every result is owned. `EnumAdapters`
-    // fails past the last card, which ends the search.
-    let card = unsafe {
-        let ours = card_of(device).ok()?.GetDesc().ok()?.AdapterLuid;
-        (0..)
-            .map_while(|i| factory.EnumAdapters(i).ok())
-            .find(|card| card.GetDesc().is_ok_and(|desc| desc.AdapterLuid == ours))?
-    };
-    output_on(&card, monitor).ok().map(|output| shows_hdr(&output))
+/// Whether a screen shows HDR, as it was when `factory` was made. `None` if no
+/// card has this screen.
+pub(super) fn hdr_on(factory: &IDXGIFactory1, screen: HMONITOR) -> Option<bool> {
+    // SAFETY: a call on a live object; the result is owned. It fails past the
+    // last card, which ends the search.
+    let mut cards = (0..).map_while(|i| unsafe { factory.EnumAdapters(i) }.ok());
+    cards.find_map(|card| output_on(&card, Some(screen)).ok()).map(|output| shows_hdr(&output))
 }
 
 fn shows_hdr(output: &IDXGIOutput) -> bool {
@@ -154,12 +139,12 @@ pub(super) fn black_picture(
     Ok(tex)
 }
 
-/// Pictures between capturing and encoding. More of them survive a longer
-/// hiccup of the encoder, but at 4K they would eat the game's video memory.
-pub(super) fn pool_size(width: u32, height: u32) -> usize {
+/// Pictures between capturing and encoding. A fifth of a second of them gets over
+/// most hiccups of the encoder, but at 4K they would eat the game's video memory.
+pub(super) fn pool_size((width, height): (u32, u32), fps: u32) -> usize {
     const MEMORY: u64 = 96 << 20;
     let picture = (u64::from(width) * u64::from(height) * 3 / 2).max(1);
-    (MEMORY / picture).clamp(6, 12) as usize
+    (MEMORY / picture).clamp(6, u64::from(fps / 5).clamp(12, 30)) as usize
 }
 
 // ---- Scaler ----
@@ -223,7 +208,7 @@ impl Scaler {
             BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
             ..picture_desc(scaling.to, format)
         };
-        let pool = (0..pool_size(scaling.to.0, scaling.to.1))
+        let pool = (0..pool_size(scaling.to, scaling.fps))
             .map(|_| {
                 let tex = new_texture(device, &desc)?;
                 let view = output_view(&video, &shapes, &tex)?;
@@ -259,23 +244,9 @@ impl Scaler {
     /// pool picture `index` now.
     pub(super) unsafe fn draw(&self, src: &ID3D11Texture2D, index: usize) -> Result<ID3D11Texture2D> {
         let (tex, target) = self.pool.get(index).ok_or_else(|| Error::from(E_INVALIDARG))?;
-        let desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
-            ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
-            ..Default::default()
-        };
-        let mut view = None;
-        self.video.CreateVideoProcessorInputView(src, &self.shapes, &desc, Some(&mut view))?;
-
-        let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
-            Enable: BOOL(1),
-            pInputSurface: ManuallyDrop::new(view),
-            ..Default::default()
-        };
-        let drawn =
-            self.commands.VideoProcessorBlt(&self.processor, target, 0, std::slice::from_ref(&stream));
-        // Windows' struct never releases the view itself.
-        ManuallyDrop::drop(&mut stream.pInputSurface);
-        drawn.map(|()| tex.clone())
+        let from = for_processor(&self.video, &self.shapes, src, 0)?;
+        process(&self.commands, &self.processor, from, target)?;
+        Ok(tex.clone())
     }
 }
 
@@ -367,7 +338,7 @@ impl Pool {
             return unsafe { Scaler::new(device, context, scaling) }.map(Self::Scaled);
         }
         let desc = picture_desc(scaling.to, DXGI_FORMAT_B8G8R8A8_UNORM);
-        (0..pool_size(scaling.to.0, scaling.to.1))
+        (0..pool_size(scaling.to, scaling.fps))
             .map(|_| new_texture(device, &desc))
             .collect::<Result<_>>()
             .map(Self::Copied)
@@ -417,90 +388,6 @@ impl Pool {
     }
 }
 
-// ---- Black pictures ----
-
-const GRID: u32 = 5;
-const POINTS: usize = (GRID * GRID) as usize;
-
-/// Looks at a few points of a picture without ever waiting for the card.
-#[derive(Default)]
-pub(super) struct BlackCheck {
-    points: Option<(ID3D11Texture2D, ID3D11DeviceContext)>,
-    in_flight: bool,
-}
-
-impl BlackCheck {
-    /// Safety: `tex` must be on `device`.
-    pub(super) unsafe fn start(&mut self, device: &ID3D11Device, tex: &ID3D11Texture2D) {
-        let desc = desc_of(tex);
-        if self.in_flight || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
-            return;
-        }
-        if self.points.is_none() {
-            self.points = Self::prepare(device).ok();
-        }
-        let Some((points, context)) = &self.points else {
-            return;
-        };
-        for (i, (x, y)) in (0..).zip(grid_points(desc.Width, desc.Height)) {
-            let point = D3D11_BOX { left: x, top: y, front: 0, right: x + 1, bottom: y + 1, back: 1 };
-            context.CopySubresourceRegion(points, 0, i % GRID, i / GRID, 0, tex, 0, Some(&point));
-        }
-        // Without this the copies could sit in the queue and never be done.
-        context.Flush();
-        self.in_flight = true;
-    }
-
-    /// Safety: as for `start`.
-    unsafe fn prepare(device: &ID3D11Device) -> Result<(ID3D11Texture2D, ID3D11DeviceContext)> {
-        let desc = D3D11_TEXTURE2D_DESC {
-            Usage: D3D11_USAGE_STAGING,
-            BindFlags: 0,
-            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-            ..picture_desc((GRID, GRID), DXGI_FORMAT_B8G8R8A8_UNORM)
-        };
-        Ok((new_texture(device, &desc)?, device.GetImmediateContext()?))
-    }
-
-    /// Whether the checked picture was black; `None` while there is no answer.
-    ///
-    /// Safety: as for `start`.
-    pub(super) unsafe fn result(&mut self) -> Option<bool> {
-        if !self.in_flight {
-            return None;
-        }
-        let (points, context) = self.points.as_ref()?;
-        let mut map = D3D11_MAPPED_SUBRESOURCE::default();
-        let no_wait = D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32;
-        if let Err(error) = context.Map(points, 0, D3D11_MAP_READ, no_wait, Some(&mut map)) {
-            // Anything but "not yet" will not get better by asking again.
-            self.in_flight = error.code() == DXGI_ERROR_WAS_STILL_DRAWING;
-            return None;
-        }
-        let mut colours = [[0u8; 4]; POINTS];
-        for (row, line) in colours.as_chunks_mut::<{ GRID as usize }>().0.iter_mut().enumerate() {
-            // The mapped picture has GRID rows of GRID pixels, RowPitch apart.
-            let start = map.pData.cast::<u8>().add(row * map.RowPitch as usize);
-            line.copy_from_slice(std::slice::from_raw_parts(start.cast::<[u8; 4]>(), GRID as usize));
-        }
-        context.Unmap(points, 0);
-        self.in_flight = false;
-        Some(is_black(&colours))
-    }
-}
-
-/// The centres of the cells of an evenly spread grid.
-fn grid_points(width: u32, height: u32) -> impl Iterator<Item = (u32, u32)> {
-    let centre = |i: u32, size: u32| (2 * i + 1) * size / (2 * GRID);
-    (0..GRID * GRID).map(move |i| (centre(i % GRID, width), centre(i / GRID, height)))
-}
-
-/// One lit point is allowed: it can be the mouse pointer.
-fn is_black(colours: &[[u8; 4]]) -> bool {
-    let lit = |colour: &&[u8; 4]| colour[..3].iter().any(|&c| c > 2);
-    colours.iter().filter(lit).count() <= 1
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -513,21 +400,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs a graphics card with a screen"]
-    fn a_new_factory_says_the_same_about_hdr() {
-        let (device, _) = gpu::create_device(None).unwrap();
-        // SAFETY: a plain factory call, the result is owned.
-        let factory: IDXGIFactory1 =
-            unsafe { windows::Win32::Graphics::Dxgi::CreateDXGIFactory1() }.unwrap();
-        assert_eq!(is_hdr_by(&factory, &device, None), Some(is_hdr(&device, None)));
-    }
-
-    #[test]
     fn pool_sizes() {
-        assert_eq!(pool_size(1920, 1080), 12);
-        assert_eq!(pool_size(3840, 2160), 8);
-        assert_eq!(pool_size(7680, 4320), 6);
-        assert_eq!(pool_size(0, 0), 12);
+        assert_eq!([30, 60, 120, 144, 240].map(|fps| pool_size((1920, 1080), fps)), [12, 12, 24, 28, 30]);
+        assert_eq!([60, 120].map(|fps| pool_size((2560, 1440), fps)), [12, 18]);
+        assert_eq!([60, 120].map(|fps| pool_size((3840, 2160), fps)), [8, 8]);
+        assert_eq!(pool_size((7680, 4320), 120), 6);
+        assert_eq!(pool_size((0, 0), 60), 12);
     }
 
     #[test]
@@ -656,45 +534,5 @@ mod tests {
         let black = black_picture(&device, &context, (800, 600)).unwrap();
         let tex = pool.fill(&context, &black, 0).unwrap();
         assert_eq!(first_bytes(&device, &context, &tex), [0, 0, 0, 255]);
-    }
-
-    #[test]
-    fn black_is_told_from_dark() {
-        let mut colours = [[2, 2, 2, 255]; POINTS];
-        assert!(is_black(&colours));
-        colours[7] = [255, 255, 255, 255];
-        assert!(is_black(&colours));
-        colours[8] = [0, 3, 0, 255];
-        assert!(!is_black(&colours));
-    }
-
-    #[test]
-    fn grid_lies_inside_the_picture() {
-        let points: Vec<_> = grid_points(1920, 1080).collect();
-        assert_eq!(points.len(), POINTS);
-        assert_eq!((points[0], points[12], points[24]), ((192, 108), (960, 540), (1728, 972)));
-        assert!(grid_points(1, 1).all(|p| p == (0, 0)));
-    }
-
-    #[test]
-    #[ignore = "needs a graphics card"]
-    fn black_check_reads_the_card() {
-        let (device, context) = gpu::create_device(None).unwrap();
-        let tex = black_picture(&device, &context, (640, 480)).unwrap();
-        let mut view = None;
-        let mut check = BlackCheck::default();
-        // SAFETY: test only, live objects.
-        unsafe {
-            device.CreateRenderTargetView(&tex, None, Some(&mut view)).unwrap();
-            for (grey, black) in [(0.0, true), (0.5, false)] {
-                context.ClearRenderTargetView(view.as_ref(), &[grey; 4]);
-                check.start(&device, &tex);
-                let answer = (0..500).find_map(|_| {
-                    thread::sleep(std::time::Duration::from_millis(1));
-                    check.result()
-                });
-                assert_eq!(answer, Some(black));
-            }
-        }
     }
 }

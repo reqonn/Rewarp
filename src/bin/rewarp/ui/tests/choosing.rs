@@ -2,12 +2,12 @@
 
 use super::rest::with_clips;
 use super::*;
-use crate::state::NavTab;
+use crate::state::MainPage;
 use pages::LibraryView;
 
 fn library() -> (egui::Context, RewarpUiState) {
     let (ctx, mut state) = (context(), with_clips());
-    state.navigate(NavTab::AllClips);
+    state.navigate(MainPage::AllClips);
     frame(&ctx, &mut state, vec![]);
     (ctx, state)
 }
@@ -48,7 +48,7 @@ fn home_has_nothing_to_select_but_what_it_shows() {
     let (ctx, mut state) = library();
     state.pages.view = LibraryView::Trash;
     frame(&ctx, &mut state, vec![]);
-    state.navigate(NavTab::Home);
+    state.navigate(MainPage::Home);
     frame(&ctx, &mut state, vec![]);
     state.marked.flip(5);
     click(&ctx, &mut state, "Select all");
@@ -70,7 +70,7 @@ fn what_leaves_the_page_is_not_chosen_any_more() {
     let (ctx, mut state) = library();
     state.snapshot.library.clips.iter_mut().for_each(|c| c.favorite = c.id <= 3);
     state.clips_rev += 1;
-    state.navigate(NavTab::Favorites);
+    state.navigate(MainPage::Favorites);
     frame(&ctx, &mut state, with_ctrl(Key::A));
     assert_eq!(state.marked.ids.len(), 3);
     // Now they are no favorites any more, and Delete is not about them.
@@ -79,6 +79,25 @@ fn what_leaves_the_page_is_not_chosen_any_more() {
     assert!(state.marked.ids.is_empty() && state.pages.deleting.is_none());
     let sent = state.sent();
     assert!(!sent.iter().any(|r| matches!(r, Request::Clips { change: ClipChange::ToTrash, .. })), "{sent:?}");
+}
+
+/// The question is about the chosen clips, so they have to stay the same.
+#[test]
+fn keys_do_nothing_behind_a_question() {
+    let (ctx, mut state) = library();
+    state.snapshot.library.clips.iter_mut().for_each(|c| c.favorite = c.id == 3);
+    state.clips_rev += 1;
+    (state.marked.ids, state.marked.anchor) = (vec![3, 4], Some(3));
+    frame(&ctx, &mut state, key(Key::Delete));
+    assert!(state.pages.deleting.is_some());
+    for events in [with_ctrl(Key::A), key(Key::F), key(Key::Delete)] {
+        frame(&ctx, &mut state, events);
+    }
+    assert!(state.pages.deleting.is_some() && state.marked.ids == [3, 4]);
+    frame(&ctx, &mut state, key(Key::Escape));
+    assert!(state.pages.deleting.is_none() && state.marked.ids == [3, 4], "Esc is for the question alone");
+    let sent = state.sent();
+    assert!(!sent.iter().any(|r| matches!(r, Request::Clips { .. })), "{sent:?}");
 }
 
 #[test]
@@ -148,9 +167,9 @@ fn a_click_beside_the_clips_lets_go_of_them() {
 fn another_page_has_none_of_them() {
     let (ctx, mut state) = library();
     state.marked.flip(3);
-    state.navigate(NavTab::Settings);
+    state.navigate(MainPage::Settings);
     assert_eq!(place_of(&ctx, &mut state, "clip selected"), None);
-    state.navigate(NavTab::AllClips);
+    state.navigate(MainPage::AllClips);
     frame(&ctx, &mut state, with_ctrl(Key::A));
     state.pages.view = LibraryView::Trash;
     assert_eq!(place_of(&ctx, &mut state, "clips selected"), None);

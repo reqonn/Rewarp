@@ -1,8 +1,9 @@
 //! Settings > Audio > Sources: the one list of what is recorded and how loud,
 //! where it is heard, and whether the sounds can be told apart later.
 
-use egui::{Align, Align2, CursorIcon, Id, Layout, Pos2, Rect, Rounding, Sense, TextureHandle, Ui, UiBuilder, Vec2};
+use egui::{Align2, CursorIcon, Id, Pos2, Rect, Rounding, Sense, TextureHandle, Ui, UiBuilder, Vec2};
 use rewarp::config::{app_name, same_app};
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{close_button_at, icons, paint_tick, Toggle};
 
@@ -13,7 +14,7 @@ use super::recording::SLIDER_W;
 use super::{commit, commit_soon};
 use crate::state::RewarpUiState;
 use crate::ui::pages::widgets::{self, menu_divider, menu_heading};
-use crate::ui::tr_ui;
+use crate::ui::tr;
 use rewarp::ipc::Request;
 
 const ROW_H: f32 = 44.0;
@@ -52,7 +53,7 @@ enum Did {
 }
 
 fn source_row(ui: &mut Ui, s: Source) -> Did {
-    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::hover());
+    let r = place::strip(ui, ROW_H);
     let mut did = Did::Nothing;
     let y = r.center().y;
     let right = r.right() - END_W;
@@ -61,7 +62,7 @@ fn source_row(ui: &mut Ui, s: Source) -> Did {
         did = Did::Flip;
     }
     paint_tick(ui.painter(), Pos2::new(r.left() + 9.0, y), s.on);
-    let (fg, quiet) = if s.on { (color::TEXT, color::TEXT_MUTED) } else { (color::TEXT_DIM, color::TEXT_DIM) };
+    let (fg, quiet) = if s.on { (color::TEXT, color::text_muted()) } else { (color::text_dim(), color::text_dim()) };
     let icon_at = Pos2::new(r.left() + 40.0, y);
     match &s.picture {
         Some(picture) => crate::ui::editor::picture(ui, Rect::from_center_size(icon_at, Vec2::splat(ICON)), Some(picture), None),
@@ -79,7 +80,7 @@ fn source_row(ui: &mut Ui, s: Source) -> Did {
     }
     if let Some(volume) = s.volume {
         let place = UiBuilder::new().id_salt(("vol", s.name)).max_rect(r.with_max_x(right));
-        let mut end = ui.new_child(place.layout(Layout::right_to_left(Align::Center)));
+        let mut end = ui.new_child(place.layout(place::from_right()));
         if !s.on {
             end.disable();
         }
@@ -92,7 +93,7 @@ fn source_row(ui: &mut Ui, s: Source) -> Did {
     }
     if s.removable {
         let x = close_button_at(ui, Pos2::new(r.right() - 10.0, y), 24.0);
-        if x.on_hover_text(tr_ui("Remove from this list")).clicked() {
+        if x.on_hover_text(tr("Remove from this list")).clicked() {
             crate::ui::second_click::once(ui.ctx());
             did = Did::Remove;
         }
@@ -105,40 +106,40 @@ pub(super) fn sources(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         state.settings.app_pictures = OpenApps::look(ui.ctx(), state.snapshot.sound.playing.clone());
     }
     card(ui, "", |ui| {
-        row(ui, "Audio sources", tr_ui("Choose what gets recorded."), |_| ());
+        row(ui, "Audio sources", tr("Choose what gets recorded."), |_| ());
         ui.add_space(space::XS);
         egui::Frame::none()
-            .fill(color::INSET)
+            .fill(color::inset())
             .rounding(Rounding::same(radius::MD))
             .inner_margin(egui::Margin::symmetric(space::LG, space::XS))
             .show(ui, |ui| source_list(ui, state, now));
         ui.add_space(space::XS);
-        row(ui, "Separate tracks", tr_ui("Adjust or mute each app after recording."), |ui| {
-            if ui.add(Toggle::new(&mut state.snapshot.config.sound.separate_tracks, color::ACCENT_DEFAULT)).changed() {
-                commit(state, now);
+        row(ui, "Separate tracks", tr("Adjust or mute each app after recording."), |ui| {
+            if ui.add(Toggle::new(&mut state.snapshot.config.sound.separate_tracks)).changed() {
+                commit(state);
             }
         });
     });
-    card(ui, "", |ui| output_device_row(ui, state, now));
+    card(ui, "", |ui| output_device_row(ui, state));
 }
 
 fn source_list(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     let sound = &mut state.snapshot.config.sound;
-    let game = Source { volume: Some(&mut sound.output_volume), ..Source::new(icons::GAMES, tr_ui("Game"), sound.game) };
+    let game = Source { volume: Some(&mut sound.output_volume), ..Source::new(icons::GAMES, tr("Game"), sound.game) };
     match source_row(ui, game) {
         Did::Flip => {
             sound.game = !sound.game;
-            commit(state, now);
+            commit(state);
         }
         Did::Volume => commit_soon(ui, state, now),
         _ => {}
     }
     divider(ui);
     let mic = &mut state.snapshot.config.sound.mic;
-    match source_row(ui, Source { volume: Some(&mut mic.volume), ..Source::new(icons::MIC, tr_ui("Microphone"), mic.on) }) {
+    match source_row(ui, Source { volume: Some(&mut mic.volume), ..Source::new(icons::MIC, tr("Microphone"), mic.on) }) {
         Did::Flip => {
             let on = !mic.on;
-            state.dispatch_ipc(Request::Microphone(on), now);
+            state.ask_recorder(Request::Microphone(on));
         }
         Did::Volume => commit_soon(ui, state, now),
         _ => {}
@@ -146,12 +147,12 @@ fn source_list(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     apps(ui, state, now);
     divider(ui);
     let sound = &mut state.snapshot.config.sound;
-    let about = tr_ui("Browser, other apps, Windows sounds.");
+    let about = tr("Browser, other apps, Windows sounds.");
     let volume = Some(&mut sound.rest_volume);
-    match source_row(ui, Source { about, volume, ..Source::new(icons::AUDIO, tr_ui("Everything else"), !sound.only_game) }) {
+    match source_row(ui, Source { about, volume, ..Source::new(icons::AUDIO, tr("Everything else"), !sound.only_game) }) {
         Did::Flip => {
             sound.only_game = !sound.only_game;
-            commit(state, now);
+            commit(state);
         }
         Did::Volume => commit_soon(ui, state, now),
         _ => {}
@@ -160,7 +161,7 @@ fn source_list(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         return;
     }
     divider(ui);
-    add_menu(ui, state, now);
+    add_menu(ui, state);
 }
 
 fn sound_is_full(state: &RewarpUiState) -> bool {
@@ -177,7 +178,7 @@ fn apps(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         divider(ui);
         let name = app_name(&exe);
         let px = (ICON * ui.ctx().pixels_per_point()).round() as usize;
-        let picture = state.settings.app_pictures.picture(ui.ctx(), &exe).or_else(|| state.get_or_fetch_game_icon(ui.ctx(), &name, px));
+        let picture = state.settings.app_pictures.picture(ui.ctx(), &exe).or_else(|| state.game_icon(ui.ctx(), &name, px));
         let sound = &mut state.snapshot.config.sound;
         let on = !sound.left_out.iter().any(|out| same_app(out, &exe));
         let volume = slot.map(|slot| &mut sound.apps_mut()[slot].volume);
@@ -197,19 +198,19 @@ fn apps(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
                 sound.remove_app(&exe);
             }
         }
-        commit(state, now);
+        commit(state);
     }
 }
 
 /// Those with sound first, then the others that are open.
-fn add_menu(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+fn add_menu(ui: &mut Ui, state: &mut RewarpUiState) {
     let id = Id::new(("page_settings_dd", "add_sound"));
-    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::hover());
+    let r = place::strip(ui, ROW_H);
     let resp = ui.interact(r, id.with("row"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     let open = kit::is_dropdown_open(ui, id) != resp.clicked();
-    let fg = if open || resp.hovered() { color::TEXT_BRIGHT } else { color::TEXT_MUTED };
+    let fg = if open || resp.hovered() { color::TEXT_BRIGHT } else { color::text_muted() };
     icons::paint(ui.painter(), Pos2::new(r.left() + 9.0, r.center().y), icons::ADD, 14.0, fg);
-    ui.painter().text(Pos2::new(r.left() + 32.0, r.center().y), Align2::LEFT_CENTER, tr_ui("Add an app"), kit::label_font(), fg);
+    ui.painter().text(Pos2::new(r.left() + 32.0, r.center().y), Align2::LEFT_CENTER, tr("Add an app"), kit::label_font(), fg);
     if resp.clicked() {
         kit::set_dropdown_open(ui, id, open);
         if open {
@@ -253,6 +254,6 @@ fn add_menu(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         sound.add_app(&exe);
         // It holds the picture of the new one.
         state.settings.app_pictures = std::mem::take(&mut state.settings.open_apps);
-        commit(state, now);
+        commit(state);
     }
 }

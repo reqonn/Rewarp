@@ -6,10 +6,11 @@ use std::sync::Arc;
 
 use image::RgbaImage;
 use rewarp::photo::{self, Photo, Point};
+use rewarp::picture_file;
 
 use super::goal::hidden_areas;
 use rewarp::screenshot::original;
-use rewarp::win_ffi::{copy_picture_to_clipboard, copy_text_to_clipboard, move_to_recycle_bin, picture_on_clipboard, PastedPicture};
+use rewarp::win32::{copy_picture_to_clipboard, copy_text_to_clipboard, move_to_recycle_bin, picture_on_clipboard, PastedPicture};
 
 /// What the files of drawings begin with.
 pub(crate) const DRAWING: &str = "drawing-";
@@ -62,7 +63,7 @@ impl Files {
             let _ = files.tell.send(Done::HasOriginal);
         }
         files.run(move || {
-            let read = image::open(&path).inspect_err(|e| rewarp::log::warn("screenshot", &format!("cannot be read: {e}")));
+            let read = picture_file::open(&path).inspect_err(|e| rewarp::log::warn("screenshot", &format!("cannot be read: {e}")));
             Done::Read(read.ok().map(image::DynamicImage::into_rgba8))
         });
         files
@@ -74,7 +75,7 @@ impl Files {
         files.run(move || {
             let below = rewarp::editor::render::frame(&video, at).map_err(|e| rewarp::log::warn("editor", &format!("nothing to draw on: {e}")));
             let old = old.and_then(|(file, [x, y, w, h])| {
-                let whole = image::open(file).ok()?.into_rgba8();
+                let whole = picture_file::open(&file).ok()?.into_rgba8();
                 let at = |v: f32, all: u32| (v * all as f32).round() as u32;
                 let (all_w, all_h) = whole.dimensions();
                 Some(image::imageops::crop_imm(&whole, at(x, all_w), at(y, all_h), at(w, all_w).max(1), at(h, all_h).max(1)).to_image())
@@ -87,7 +88,7 @@ impl Files {
     /// Only what was drawn.
     pub(super) fn save_drawing(&self, photo: Photo, folder: PathBuf) {
         self.run(move || {
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+            let now = rewarp::win32::unix_now().as_millis();
             let file = folder.join(format!("{DRAWING}{now}.png"));
             let (rest, areas) = hidden_areas(&photo);
             let mut saved = std::fs::create_dir_all(&folder).is_ok() && photo::drawing(&rest).save(&file).is_ok();
@@ -133,14 +134,12 @@ impl Files {
     pub(super) fn read_original(&self, path: &Path) {
         let original = original::place(path);
         self.run(move || {
-            // Its ending is that of the edited one.
-            let file = image::ImageReader::open(original).and_then(image::ImageReader::with_guessed_format);
-            Done::Original(file.ok().and_then(|f| f.decode().ok()).map(image::DynamicImage::into_rgba8))
+            Done::Original(picture_file::open(&original).ok().map(image::DynamicImage::into_rgba8))
         });
     }
 
     pub(super) fn read_piece(&self, path: PathBuf, at: Option<Point>) {
-        self.run(move || Done::Piece(image::open(&path).map(image::DynamicImage::into_rgba8).map_err(|_| "This picture cannot be read"), at));
+        self.run(move || Done::Piece(picture_file::open(&path).map(image::DynamicImage::into_rgba8).map_err(|_| "This picture cannot be read"), at));
     }
 
     pub(super) fn paste(&self, at: Option<Point>) {
@@ -170,8 +169,8 @@ impl Files {
 
 fn pasted() -> Option<RgbaImage> {
     let mut picture = match picture_on_clipboard()? {
-        PastedPicture::File(path) => image::open(path).ok()?.into_rgba8(),
-        PastedPicture::Bytes(bytes, false) => image::load_from_memory(&bytes).ok()?.into_rgba8(),
+        PastedPicture::File(path) => picture_file::open(&path).ok()?.into_rgba8(),
+        PastedPicture::Bytes(bytes, false) => picture_file::from_bytes(&bytes).ok()?.into_rgba8(),
         PastedPicture::Bytes(bytes, true) => {
             let bitmap = image::codecs::bmp::BmpDecoder::new_without_file_header(std::io::Cursor::new(bytes)).ok()?;
             image::DynamicImage::from_decoder(bitmap).ok()?.into_rgba8()

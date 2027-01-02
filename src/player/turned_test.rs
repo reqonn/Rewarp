@@ -7,12 +7,12 @@ use std::time::Duration;
 
 use egui::Color32;
 
-use super::frame_pool::FrameBufferPool;
+use super::frame_pool::SpareFrames;
 use super::video_reader::VideoReader;
+use crate::clip_file::read_video_facts;
 use crate::config::VideoCodec;
-use crate::remuxer::probe_mp4_metadata;
+use crate::recode::source::{probe, Pixels, Source};
 use crate::test_dir::TestDir;
-use crate::transcoder::source::{probe, Pixels, Source};
 use crate::video_out::{Backend, Gpu, MediaFoundation, Rate, Settings, VideoOut};
 
 const SIZE: (u32, u32) = (320, 192);
@@ -31,7 +31,7 @@ pub(super) fn film(path: &Path) -> Option<()> {
         fps: 30.0,
         codec: VideoCodec::H264,
         rate: Rate::Quality(18),
-        audio_bps: 0,
+        sound_bps: 0,
         secs: 0.5,
         tune: None,
     };
@@ -98,17 +98,17 @@ fn check(open: fn(&Path) -> Result<VideoReader, String>, gpu: Option<&Gpu>) {
     for (degrees, shown) in [(0, wide), (90, [BLUE, RED, WHITE, GREEN]), (180, [WHITE, BLUE, GREEN, RED]), (270, [GREEN, WHITE, RED, BLUE])] {
         hold(&clip, degrees);
         let size = if degrees % 180 == 0 { SIZE } else { (SIZE.1, SIZE.0) };
-        let known = probe_mp4_metadata(&clip).unwrap();
+        let known = read_video_facts(&clip).unwrap();
         assert_eq!((known.width, known.height), size, "in the library, {degrees}");
 
-        let (pool, stop) = (FrameBufferPool::new(), AtomicBool::new(false));
+        let (pool, stop) = (SpareFrames::new(), AtomicBool::new(false));
         let mut reader = open(&clip).unwrap();
         assert_eq!(reader.size(), size, "in the viewer, {degrees}");
         for part in [1, 2] {
             let wanted = (size.0 / part, size.1 / part);
-            reader.set_target_dims(wanted.0, wanted.1);
-            assert_eq!(reader.effective_out_dims(), wanted);
-            let picture = reader.seek_and_land(0.2, Duration::from_secs(9), &pool, &stop, None).unwrap().picture;
+            reader.fit_into(wanted.0, wanted.1);
+            assert_eq!(reader.size_out(), wanted);
+            let picture = reader.jump_to(0.2, Duration::from_secs(9), &pool, &stop, None).unwrap().picture.unwrap();
             assert_eq!(picture.size, [wanted.0 as usize, wanted.1 as usize]);
             assert_eq!(corners(picture.size, |x, y| picture[(x, y)]), shown, "in the viewer, {degrees}");
         }

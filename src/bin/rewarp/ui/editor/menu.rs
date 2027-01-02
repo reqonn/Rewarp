@@ -4,7 +4,7 @@ use egui::{Context, Id, Pos2};
 
 use super::Editor;
 use crate::ui::pages::widgets::{forget_menu, menu_divider, menu_item, popup_menu, ItemKind};
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Act {
@@ -48,29 +48,29 @@ pub(super) fn render(ctx: &Context, e: &mut Editor) {
     let mut groups: Vec<Vec<Entry>> = Vec::new();
     if let (Some(i), Some(part)) = (sound, &part) {
         let on = part.sound(i).unwrap_or(0.0) > 0.0;
-        groups.push(vec![(Act::Mute, tr_ui(if on { "Mute" } else { "Unmute" }), "M", true), (Act::Detach, tr_ui("Detach audio"), "", true), (Act::RemoveSound, tr_ui("Remove audio"), "", true)]);
+        groups.push(vec![(Act::Mute, tr(if on { "Mute" } else { "Unmute" }), "M", true), (Act::Detach, tr("Detach audio"), "", true), (Act::RemoveSound, tr("Remove audio"), "", true)]);
     } else {
         let mut first = Vec::new();
         if title {
-            first.push((Act::EditText, tr_ui("Edit text"), "", true));
+            first.push((Act::EditText, tr("Edit text"), "", true));
         }
-        first.push((Act::Split, tr_ui("Split"), "S", e.can_split()));
-        first.push((Act::Duplicate, tr_ui("Duplicate"), "Ctrl+D", true));
+        first.push((Act::Split, tr("Split"), "S", e.can_split()));
+        first.push((Act::Duplicate, tr("Duplicate"), "Ctrl+D", true));
         groups.push(first);
         if let Some(v) = volume.filter(|_| !still && part.as_ref().is_none_or(|q| e.has_sound(q))) {
-            let mut g = vec![(Act::Mute, tr_ui(if v > 0.0 { "Mute" } else { "Unmute" }), "M", true)];
+            let mut g = vec![(Act::Mute, tr(if v > 0.0 { "Mute" } else { "Unmute" }), "M", true)];
             if part.is_some() {
-                g.push((Act::Detach, tr_ui("Detach audio"), "", true));
+                g.push((Act::Detach, tr("Detach audio"), "", true));
             }
             groups.push(g);
         }
         if let Some(p) = &part {
             if still && p.hides.is_none() {
-                groups.push(vec![(Act::EditPicture, tr_ui(edit), "", true)]);
+                groups.push(vec![(Act::EditPicture, tr(edit), "", true)]);
             }
             groups.push(vec![
-                (Act::Turn, tr_ui("Rotate"), "90°", true),
-                (Act::ResetPicture, tr_ui("Reset position and size"), "", e.picture_moved(p)),
+                (Act::Turn, tr("Rotate"), "90°", true),
+                (Act::ResetPicture, tr("Reset position and size"), "", e.picture_moved(p)),
             ]);
         }
     }
@@ -89,7 +89,7 @@ pub(super) fn render(ctx: &Context, e: &mut Editor) {
             }
             menu_divider(ui);
         }
-        if menu_item(ui, tr_ui("Delete"), ItemKind::Danger, Some("Del")) {
+        if menu_item(ui, tr("Delete"), ItemKind::Danger, Some("Del")) {
             act = Some(Act::Delete);
         }
     });

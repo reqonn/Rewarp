@@ -12,10 +12,10 @@ use windows::Win32::Media::MediaFoundation::*;
 
 use super::gpu::Gpu;
 use super::{Rate, Settings};
+use crate::capture::CODECAPI_AVENC_VIDEO_ENABLE_SPATIAL_AQ;
 use crate::config::VideoCodec;
-use crate::win_ffi::to_wide_null;
+use crate::win32::to_wide_null;
 
-const ENABLE_SPATIAL_AQ: GUID = GUID::from_u128(0x659cb943_15ca_448d_b99a_875619db4de4);
 /// Sound is handed over in pieces of 100 ms.
 const AUDIO_CHUNK: usize = 4800 * 4;
 /// An encoder that takes this long for a frame is considered stuck.
@@ -28,6 +28,9 @@ pub struct MfSink {
     audio: Option<u32>,
     /// Textures for the GPU path; `None` = frames go through system memory.
     pool: Option<IMFVideoSampleAllocatorEx>,
+    /// The newest frame and its time. Whether it is the last one, which can stay
+    /// longer, shows when the next one comes or none does.
+    held: Option<(IMFSample, i64)>,
     pcm: Vec<u8>,
     /// Bytes of `pcm` already written, and stereo samples written in total.
     pcm_at: usize,
@@ -107,7 +110,7 @@ unsafe fn encoder_options(s: &Settings, full: bool, kind: Encoder) -> Result<IMF
             set(&CODECAPI_AVEncMPVDefaultBPictureCount, 2)?;
         }
         set(&CODECAPI_AVEncCommonQualityVsSpeed, 100)?;
-        set(&ENABLE_SPATIAL_AQ, 1)?;
+        set(&CODECAPI_AVENC_VIDEO_ENABLE_SPATIAL_AQ, 1)?;
     }
     Ok(a)
 }
@@ -179,8 +182,8 @@ impl MfSink {
             .or_else(|_| writer.SetInputMediaType(video, &input, None))
             .map_err(err("no encoder"))?;
 
-        let audio = if s.audio_bps > 0 {
-            let t = mf::sound_type(&MFAudioFormat_AAC, s.audio_bps / 8).map_err(err("sound type"))?;
+        let audio = if s.sound_bps > 0 {
+            let t = mf::sound_type(&MFAudioFormat_AAC, s.sound_bps / 8).map_err(err("sound type"))?;
             let i = writer.AddStream(&t).map_err(err("sound stream"))?;
             let t = mf::sound_type(&MFAudioFormat_PCM, 192_000).map_err(err("sound type"))?;
             writer.SetInputMediaType(i, &t, None).map_err(err("AAC encoder"))?;
@@ -213,6 +216,7 @@ impl MfSink {
             video,
             audio,
             pool,
+            held: None,
             pcm: Vec::new(),
             pcm_at: 0,
             samples: 0,
@@ -255,15 +259,21 @@ impl MfSink {
                     Err(e) => return Err(format!("no free texture: {e}")),
                 }
             };
-            let buf: IMFDXGIBuffer = sample.GetBufferByIndex(0).and_then(|b| b.cast()).map_err(err("texture"))?;
-            let mut raw = std::ptr::null_mut();
-            buf.GetResource(&ID3D11Texture2D::IID, &mut raw).map_err(err("texture"))?;
-            Ok(Some((sample, ID3D11Texture2D::from_raw(raw))))
+            let (texture, _) = mf::texture_of(&sample).map_err(err("texture"))?;
+            Ok(Some((sample, texture)))
+        }
+    }
+
+    /// Takes a frame. `usual` is how long one stays, except for the last.
+    pub fn write(&mut self, sample: IMFSample, pts: i64, usual: i64) -> Result<(), String> {
+        match self.held.replace((sample, pts)) {
+            Some((before, began)) => self.encode(&before, began, usual),
+            None => Ok(()),
         }
     }
 
     /// Writes a frame, preceded by the sound up to its end.
-    pub fn write(&mut self, sample: &IMFSample, pts: i64, duration: i64) -> Result<(), String> {
+    fn encode(&mut self, sample: &IMFSample, pts: i64, duration: i64) -> Result<(), String> {
         self.write_audio(pts + duration)?;
         // SAFETY: COM calls with checked results.
         unsafe {
@@ -280,11 +290,10 @@ impl MfSink {
         self.wait_for_room()
     }
 
-    /// Writes a tightly packed NV12 frame. Every frame gets its own buffer:
-    /// the encoder may still be reading the one before.
-    pub fn write_nv12(&mut self, data: &[u8], pts: i64, duration: i64) -> Result<(), String> {
-        let sample = memory_sample(data)?;
-        self.write(&sample, pts, duration)
+    /// Takes a tightly packed NV12 frame. Every frame gets its own buffer: the
+    /// encoder may still be reading the one before.
+    pub fn write_nv12(&mut self, data: &[u8], pts: i64, usual: i64) -> Result<(), String> {
+        self.write(memory_sample(data)?, pts, usual)
     }
 
     /// Waits while too many frames are queued. Some encoders want to see more
@@ -294,7 +303,7 @@ impl MfSink {
         let mut moved = (u32::MAX, start);
         loop {
             let mut s = MF_SINK_WRITER_STATISTICS {
-                cb: std::mem::size_of::<MF_SINK_WRITER_STATISTICS>() as u32,
+                cb: size_of::<MF_SINK_WRITER_STATISTICS>() as u32,
                 ..Default::default()
             };
             // SAFETY: the struct carries its own size.
@@ -345,7 +354,11 @@ impl MfSink {
         Ok(())
     }
 
-    pub fn finish(&mut self) -> Result<u64, String> {
+    /// Completes the file. `last` is how long the last frame stays.
+    pub fn finish(&mut self, last: i64) -> Result<u64, String> {
+        if let Some((sample, began)) = self.held.take() {
+            self.encode(&sample, began, last)?;
+        }
         self.write_audio(i64::MAX)?;
         // SAFETY: COM call with checked result.
         unsafe { self.writer.Finalize() }.map_err(err("finish video file"))?;

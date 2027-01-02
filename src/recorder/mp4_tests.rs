@@ -2,9 +2,9 @@
 
 use super::tests::{frame, meta};
 use super::*;
+use crate::clip_file::{read_video_facts, save_mp4};
 use crate::config::VideoCodec;
-use crate::remuxer::{probe_mp4_metadata, save_mp4};
-use crate::ring_buffer::{FootagePart, StreamFormat};
+use crate::replay_buffer::{FootagePart, StreamFormat};
 use crate::test_dir::TestDir;
 
 const SMALL: StreamFormat = StreamFormat {
@@ -18,7 +18,7 @@ fn assert_playable(dir: &TestDir, part: &FootagePart) {
     let width = part.format.width;
     let path = dir.join(format!("{width}.mp4"));
     save_mp4(&path, &part.packets, part.format, None).unwrap();
-    let made = probe_mp4_metadata(&path).unwrap();
+    let made = read_video_facts(&path).unwrap();
     assert_eq!(made.width, width);
     assert!((f64::from(made.duration_secs) - part.secs()).abs() < 0.1);
 }
@@ -27,7 +27,7 @@ fn assert_playable(dir: &TestDir, part: &FootagePart) {
 fn a_dropped_recording_makes_a_playable_file() {
     let dir = TestDir::new("mp4-dropped");
     let path = spool_dir(&dir).join(".recording_1700000000_1.spool");
-    let spooler = RecordingSpooler::start(path, &meta()).unwrap();
+    let spooler = RunningRecording::start(path, &meta()).unwrap();
     for n in 0..125 {
         spooler.push_patiently(frame(n, n == 0, 500));
     }
@@ -42,7 +42,7 @@ fn a_dropped_recording_makes_a_playable_file() {
 fn every_format_gets_a_file_of_its_own_size() {
     let dir = TestDir::new("mp4-formats");
     let path = spool_dir(&dir).join(".recording_1700000000_1.spool");
-    let spooler = RecordingSpooler::start(path, &meta()).unwrap();
+    let spooler = RunningRecording::start(path, &meta()).unwrap();
     for n in 0..125 {
         spooler.push_patiently(frame(n, n == 0, 500));
     }

@@ -27,6 +27,7 @@ impl Project {
     pub(super) fn new_part(&mut self, media: Media) -> Part {
         let start = if media.still { STILL_START } else { 0.0 };
         let end = start + media.whole();
+        let blur = media.blur;
         let media = self.import(media);
         Part {
             id: self.id(),
@@ -41,9 +42,11 @@ impl Project {
             pos: middle(),
             turn: 0.0,
             look: Look::default(),
+            blur,
             crop: None,
             hides: None,
             sounds: Vec::new(),
+            unmuted: Vec::new(),
             focus: None,
         }
     }
@@ -132,6 +135,12 @@ impl Project {
         }
     }
 
+    /// The same motion blur for every video.
+    pub fn blur_all(&mut self, much: f32) {
+        let still: Vec<bool> = self.media.iter().map(|m| m.still).collect();
+        self.all_parts_mut().filter(|p| !still[p.media]).for_each(|p| p.blur = much);
+    }
+
     pub fn add_title(&mut self, text: &str, at: f64) -> u64 {
         let id = self.id();
         let video = self.all_parts().next().is_some();
@@ -171,6 +180,7 @@ impl Project {
             speed: 1.0,
             of_clip: false,
             sounds: Vec::new(),
+            unmuted: Vec::new(),
         });
         id
     }
@@ -188,7 +198,7 @@ impl Project {
             let Some(own) = p.sound(i) else { continue };
             let id = self.id();
             first.get_or_insert(id);
-            self.music.push(Music {
+            let mut piece = Music {
                 id,
                 path: m.path.clone(),
                 name: names.get(i).cloned().unwrap_or_else(|| m.name.clone()),
@@ -196,13 +206,17 @@ impl Project {
                 at,
                 start: p.start,
                 secs: p.len(),
-                volume: p.volume * own,
+                volume: p.sound_unmuted(i),
                 fade_in: p.fade_in,
                 fade_out: p.fade_out,
                 speed: p.speed,
                 of_clip: true,
                 sounds: (0..names.len()).filter(|n| *n != i).map(|n| (n, -1.0)).collect(),
-            });
+                unmuted: Vec::new(),
+            };
+            // Muted it stays muted, and gets its volume back later.
+            piece.mute(p.volume * own <= 0.0);
+            self.music.push(piece);
             if let Some(p) = self.any_mut(part) {
                 p.set_sound(i, None);
             }
@@ -228,11 +242,10 @@ impl Project {
 
     /// Silences all of these, or lets them be heard again when none is.
     pub fn mute_all(&mut self, ids: &[u64]) {
-        let parts = self.parts.iter_mut().chain(self.layers.iter_mut().map(|l| &mut l.part));
-        let parts = parts.filter(|q| ids.contains(&q.id)).map(|q| &mut q.volume);
-        let mut all: Vec<&mut f32> = parts.chain(self.music.iter_mut().filter(|m| ids.contains(&m.id)).map(|m| &mut m.volume)).collect();
-        let now = if all.iter().any(|v| **v > 0.0) { 0.0 } else { 1.0 };
-        all.iter_mut().for_each(|v| **v = now);
+        let parts = || self.all_parts().map(|q| (q.id, q.volume));
+        let on = parts().chain(self.music.iter().map(|m| (m.id, m.volume))).any(|(id, volume)| volume > 0.0 && ids.contains(&id));
+        self.all_parts_mut().filter(|q| ids.contains(&q.id)).for_each(|q| q.mute(on));
+        self.music.iter_mut().filter(|m| ids.contains(&m.id)).for_each(|m| m.mute(on));
     }
 
     /// Everything that can be cut in two at `t`: not at its very edge.

@@ -202,6 +202,23 @@ pub fn play(data: &'static [Frame], gain: f32) {
     e.wake.notify_all();
 }
 
+/// Waits until the UI sounds were heard to their end. What takes longer than
+/// `most` fades out.
+pub fn wait_for_sounds(most: Duration) {
+    let (e, began) = (engine(), Instant::now());
+    let quiet = || lock(&e.mix).sounds.is_empty();
+    if quiet() {
+        return;
+    }
+    while !quiet() && began.elapsed() < most {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    lock(&e.mix).sounds.iter_mut().for_each(|s| s.leaving = true);
+    // What the speakers still have, the fade, and the way through Windows.
+    const ON_ITS_WAY: Duration = Duration::from_millis(20 + 50);
+    std::thread::sleep(Duration::from_secs_f32(e.latency.load(Ordering::Relaxed) as f32 / RATE) + ON_ITS_WAY);
+}
+
 /// Sound of one clip player: push 48 kHz stereo s16, hear it.
 pub struct PcmOut {
     lane: Arc<Mutex<Lane>>,
@@ -218,7 +235,7 @@ impl PcmOut {
         Self { lane }
     }
 
-    pub fn push_pcm(&self, pcm: &[u8]) {
+    pub fn play_pcm(&self, pcm: &[u8]) {
         let mut l = lock(&self.lane);
         l.data.extend(pcm.as_chunks::<4>().0.iter().map(|f| {
             [f32::from(i16::from_le_bytes([f[0], f[1]])) / 32_768.0, f32::from(i16::from_le_bytes([f[2], f[3]])) / 32_768.0]
@@ -236,7 +253,7 @@ impl PcmOut {
     }
 
     /// Bytes heard since the last [`Self::flush`].
-    pub fn played_bytes(&self) -> u64 {
+    pub fn bytes_heard(&self) -> u64 {
         let l = lock(&self.lane);
         let latency = u64::from(engine().latency.load(Ordering::Relaxed));
         // Between two mixes (10 ms apart) the clock runs on.
@@ -339,7 +356,7 @@ fn device_loop(e: &'static Engine) {
         use windows::Win32::System::Threading::AvSetMmThreadCharacteristicsW;
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let mut task = 0_u32;
-        let name = crate::win_ffi::to_wide_null("Audio");
+        let name = crate::win32::to_wide_null("Audio");
         let _ = AvSetMmThreadCharacteristicsW(windows::core::PCWSTR(name.as_ptr()), &mut task);
     }
     let en: IMMDeviceEnumerator = loop {

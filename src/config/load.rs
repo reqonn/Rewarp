@@ -5,7 +5,7 @@
 
 use super::former::{from_former_json, from_former_toml, FORMER_FILE, FORMER_SPARE};
 use super::parse::{from_json, from_toml, Parsed};
-use super::save::{mark_unread, MAIN_FILE, RETRIES, RETRY_PAUSE, SPARE_FILE};
+use super::save::{mark_unread, MAIN_FILE, RETRY_PAUSE, SPARE_FILE};
 use super::AppConfig;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -18,7 +18,7 @@ static WARNING: WarningSlot = WarningSlot::new();
 
 impl AppConfig {
     /// Loads the settings from `dir`. Always gives something to work with.
-    pub fn load_from_dir(dir: &Path) -> Self {
+    pub fn read_from(dir: &Path) -> Self {
         load(dir, &WARNING)
     }
 
@@ -46,7 +46,7 @@ impl AppConfig {
     }
 
     /// Hands out the waiting warning, once.
-    pub fn take_last_load_warning() -> Option<String> {
+    pub fn take_load_warning() -> Option<String> {
         WARNING.get().take()
     }
 }
@@ -95,7 +95,8 @@ const FORMER: [(&str, Reader); 2] = [(FORMER_FILE, from_former_toml), (FORMER_SP
 fn load(dir: &Path, warning: &WarningSlot) -> AppConfig {
     let mut problems = Vec::new();
     if let Some((_, cfg)) = first_usable(dir, TODAY, &mut problems) {
-        mark_unread(dir, false);
+        // What is in a locked file may be newer than the spare.
+        mark_unread(dir, any_locked(&problems));
         return cfg;
     }
     if !any_locked(&problems) {
@@ -104,7 +105,7 @@ fn load(dir: &Path, warning: &WarningSlot) -> AppConfig {
             mark_unread(dir, false);
             set_damaged_aside(dir, &problems, warning);
             // If this fails, the next start simply does it all again.
-            let _ = cfg.save_to_dir(dir);
+            let _ = cfg.write_to(dir);
             return cfg;
         }
     }
@@ -158,7 +159,7 @@ fn start_over(dir: &Path, problems: &[(&str, Problem)], warning: &WarningSlot) -
     if !locked {
         set_damaged_aside(dir, problems, warning);
         // Without a file the next start simply tries again.
-        let _ = defaults.save_to_dir(dir);
+        let _ = defaults.write_to(dir);
     }
     defaults
 }
@@ -174,17 +175,13 @@ fn set_damaged_aside(dir: &Path, problems: &[(&str, Problem)], warning: &Warning
 /// Renames a damaged file so its content can still be rescued by hand.
 /// Returns what to tell the user.
 fn set_aside(dir: &Path, name: &str, reason: &str) -> String {
-    let now = crate::win_ffi::unix_now_secs();
+    let now = crate::win32::unix_time();
     let backup = dir.join(format!("{name}.bad.{now}"));
-    match fs::rename(dir.join(name), &backup) {
-        Ok(()) => format!(
-            "{name} failed to parse ({reason}); backed up to {} and reset to defaults.",
-            backup.display()
-        ),
-        Err(err) => format!(
-            "{name} failed to parse ({reason}); it could not be backed up ({err}) and was reset to defaults."
-        ),
-    }
+    let old = match fs::rename(dir.join(name), &backup) {
+        Ok(()) => format!("is now {}", backup.display()),
+        Err(err) => format!("could not be kept ({err})"),
+    };
+    format!("{name} is damaged ({reason}), so the settings are back to their defaults. The old file {old}")
 }
 
 fn look_at(dir: &Path, name: &str, parse: Reader) -> Found {
@@ -206,9 +203,11 @@ fn look_at(dir: &Path, name: &str, parse: Reader) -> Found {
     }
 }
 
-/// Another program often has the file open for only a moment.
+/// Another program often has the file open for only a moment. To wait half a second
+/// for it is better than to start with other settings.
 fn read_patiently(path: &Path) -> io::Result<Vec<u8>> {
-    for _ in 0..RETRIES {
+    const TRIES: u32 = 35;
+    for _ in 0..TRIES {
         match fs::read(path) {
             Err(err) if err.kind() != io::ErrorKind::NotFound => thread::sleep(RETRY_PAUSE),
             done => return done,

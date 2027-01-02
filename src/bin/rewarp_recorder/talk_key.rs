@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use rewarp::config::AppConfig;
-use rewarp::win_ffi::parse_hotkey_combo;
+use rewarp::win32::keys_of_text;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, MOD_ALT, MOD_CONTROL, MOD_SHIFT, VK_CONTROL, VK_MENU, VK_SHIFT,
 };
@@ -34,7 +34,7 @@ struct Watched {
 
 impl TalkKey {
     pub(super) fn set(&self, cfg: &AppConfig) {
-        let key = parse_hotkey_combo(&cfg.keys.talk).filter(|_| cfg.sound.mic.push_to_talk);
+        let key = keys_of_text(&cfg.keys.talk).filter(|_| cfg.sound.mic.push_to_talk);
         let mut watched = hold(&self.0);
         if watched.key != key {
             *watched = Watched { key, ..Watched::default() };

@@ -1,6 +1,6 @@
-//! Talking to the recorder: one background thread sends the requests in order,
-//! the window shows a change at once and takes over the recorder's state when
-//! it comes in.
+//! Talking to the recorder: a background thread sends the requests in order, and
+//! a second one what cannot wait behind something long. The window shows a change
+//! at once and takes over the recorder's state when it comes in.
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -11,9 +11,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rewarp::config::{AppConfig, LibrarySettings};
-use rewarp::ipc::{ClipChange, RecorderState, Request, Reply, TrimEdit};
-use rewarp::library::{ClipRecord, ExternalClipSource};
+use rewarp::ipc::{ClipChange, NoAnswer, RecorderState, Reply, Request, TrimEdit};
+use rewarp::library::{clips_in_words, FoundFolder, SavedClip};
+use rewarp::win32::unix_time;
 
+use super::making::throw_away_pictures;
 use super::{RewarpUiState, Waker};
 
 const RESTART_RECORDER_AFTER_SECS: f64 = 10.0;
@@ -28,30 +30,44 @@ pub(super) struct Outgoing {
     pub(super) request: Request,
     question: bool,
     changes_before: u64,
+    /// Goes ahead of something long that was asked for before.
+    pub(super) overtakes: bool,
 }
 
 impl Outgoing {
-    pub(super) fn answered(&self, result: Result<Reply, String>) -> Answer {
+    /// Others that set the recording wait for this one.
+    fn is_in_turn(&self) -> bool {
+        self.request.sets_recording() && !self.overtakes
+    }
+
+    pub(super) fn answered(&self, result: Result<Reply, NoAnswer>) -> Answer {
         Answer {
             result,
             question: self.question,
             restores: matches!(self.request, Request::Restore { .. }),
             edit: if let Request::SaveEdit(edit) = &self.request { Some(edit.clone()) } else { None },
             changes_before: self.changes_before,
+            overtook: self.overtakes,
+            long: self.request.takes_long(),
+            in_turn: self.is_in_turn(),
         }
     }
 }
 
 pub(super) struct Answer {
-    result: Result<Reply, String>,
+    result: Result<Reply, NoAnswer>,
     question: bool,
     /// To a request to go back to a backup.
     restores: bool,
     /// The edit that was to be saved.
     edit: Option<TrimEdit>,
     /// How many changes were sent up to and including this request. Requests
-    /// are handled in order, so a snapshot knows exactly those changes.
+    /// are handled in order, so a snapshot knows exactly those changes, unless
+    /// it `overtook` some of them.
     changes_before: u64,
+    overtook: bool,
+    long: bool,
+    in_turn: bool,
 }
 
 impl Answer {
@@ -60,6 +76,26 @@ impl Answer {
     fn is_routine(&self) -> bool {
         let snapshot = self.result.as_ref().ok().and_then(|r| r.state.as_ref());
         self.question && snapshot.is_some_and(|s| s.library.omitted)
+    }
+}
+
+/// Gives the recorder one request after the other until the window ends. At the
+/// start it may not run yet, and is `silent`.
+fn talk(next: impl Fn() -> Option<Outgoing>, answers: &Sender<Answer>, waker: &Waker, mut silent: bool) {
+    while let Some(outgoing) = next() {
+        let result = rewarp::ipc::ask_and_wait(&outgoing.request);
+        let was_silent = std::mem::replace(&mut silent, result.is_err());
+        if let (Err(e), false) = (&result, was_silent) {
+            rewarp::log::warn("ipc", &format!("no answer from the recorder: {e}"));
+        }
+        let answer = outgoing.answered(result);
+        let routine = answer.is_routine();
+        if answers.send(answer).is_err() {
+            return;
+        }
+        if !routine {
+            waker.wake();
+        }
     }
 }
 
@@ -84,26 +120,31 @@ impl Queue {
 
 pub(super) struct RecorderLink {
     requests: Sender<Outgoing>,
-    /// `None` in tests, which play the recorder.
+    /// For those that overtake. `None` in tests, which play the recorder.
+    fast: Option<Sender<Outgoing>>,
     queue: Option<Arc<Queue>>,
     answers: Receiver<Answer>,
     /// Changes sent so far. Compared with `Answer::changes_before` it tells
     /// whether a snapshot is older than something already shown.
     changes_sent: Cell<u64>,
     questions_open: Cell<u32>,
-    /// Changes that were not answered yet.
+    /// Changes that were not answered yet, how many of them take long, and how
+    /// many set the recording and wait behind the others.
     changes_open: Cell<u32>,
+    long_open: Cell<u32>,
+    in_turn_open: Cell<u32>,
+    /// Requests that overtook others and were not answered yet.
+    fast_open: Cell<u32>,
     /// Backups that are being restored, oldest first: the clips folder at the
     /// time each was asked for. Settings wait until they are done.
     restoring: Vec<String>,
-    /// An edit that did not become a file. Without an answer the recorder may
-    /// still be busy with it.
-    not_saved: Option<TrimEdit>,
     last_question_at: f64,
     /// The lists held here cannot be trusted: ask for them, changed or not.
     pub(super) needs_full_lists: bool,
     /// `None` until the recorder has answered once.
     last_auto_close: Option<u64>,
+    /// The last clip that was opened because of its card: which recorder said so, and which time.
+    clip_shown: Option<(u32, u32)>,
     start_recorder: fn(),
     starting: Arc<AtomicBool>,
     last_start_at: f64,
@@ -118,63 +159,58 @@ impl RecorderLink {
     ) -> Self {
         Self {
             requests,
+            fast: None,
             queue: None,
             answers,
             changes_sent: Cell::new(0),
             questions_open: Cell::new(0),
             changes_open: Cell::new(0),
+            long_open: Cell::new(0),
+            in_turn_open: Cell::new(0),
+            fast_open: Cell::new(0),
             restoring: Vec::new(),
-            not_saved: None,
             last_question_at: f64::NEG_INFINITY,
             needs_full_lists: first_answer.is_none(),
             last_auto_close: first_answer.map(|s| s.news.close_window),
+            clip_shown: None,
             start_recorder,
             starting: Arc::default(),
             last_start_at: 0.0,
         }
     }
 
-    /// Starts the thread that does the talking. It ends when the link is dropped.
+    /// Starts the threads that do the talking. They end when the link is dropped.
     fn connect(first_answer: Option<&RecorderState>, waker: Waker, start_recorder: fn()) -> Self {
         let (request_tx, request_rx) = channel::<Outgoing>();
+        let (fast_tx, fast_rx) = channel::<Outgoing>();
         let (answer_tx, answer_rx) = channel();
         let queue = Arc::new(Queue(Mutex::new(request_rx)));
         let waiting = queue.clone();
-        // At the start it may not run yet.
-        let mut silent = first_answer.is_none();
-        thread::spawn(move || {
-            while let Some(outgoing) = waiting.next() {
-                let result = rewarp::ipc::send_request(&outgoing.request);
-                let was_silent = std::mem::replace(&mut silent, result.is_err());
-                if let (Err(e), false) = (&result, was_silent) {
-                    rewarp::log::warn("ipc", &format!("no answer from the recorder: {e}"));
-                }
-                let answer = outgoing.answered(result);
-                let routine = answer.is_routine();
-                if answer_tx.send(answer).is_err() {
-                    return;
-                }
-                if !routine {
-                    waker.wake();
-                }
-            }
-        });
-        Self { queue: Some(queue), ..Self::new(request_tx, answer_rx, first_answer, start_recorder) }
+        let silent = first_answer.is_none();
+        let (answers, woken) = (answer_tx.clone(), waker.clone());
+        thread::spawn(move || talk(|| waiting.next(), &answer_tx, &waker, silent));
+        thread::spawn(move || talk(|| fast_rx.recv().ok(), &answers, &woken, false));
+        let link = Self::new(request_tx, answer_rx, first_answer, start_recorder);
+        Self { queue: Some(queue), fast: Some(fast_tx), ..link }
     }
 
     fn send(&self, request: Request) {
         let question = request.is_question();
         let changes_before = self.changes_sent.get() + u64::from(!question);
+        let long = request.takes_long();
+        // A clip saved after an import would not have the right moment any more.
+        let has_to_wait = request.sets_recording() && self.in_turn_open.get() > 0;
+        // Those on the fast way keep their order too, also when the long one is done.
+        let fast_way = self.long_open.get() > 0 || self.fast_open.get() > 0;
+        let overtakes = fast_way && request.is_for_now() && !has_to_wait;
+        let lane = self.fast.as_ref().filter(|_| overtakes).unwrap_or(&self.requests);
+        let outgoing = Outgoing { request, question, changes_before, overtakes };
+        let in_turn = outgoing.is_in_turn();
         // Only count what really left; the thread may be gone.
-        if self
-            .requests
-            .send(Outgoing {
-                request,
-                question,
-                changes_before,
-            })
-            .is_ok()
-        {
+        if lane.send(outgoing).is_ok() {
+            self.long_open.set(self.long_open.get() + u32::from(long));
+            self.in_turn_open.set(self.in_turn_open.get() + u32::from(in_turn));
+            self.fast_open.set(self.fast_open.get() + u32::from(overtakes));
             self.changes_sent.set(changes_before);
             self.questions_open
                 .set(self.questions_open.get() + u32::from(question));
@@ -195,6 +231,10 @@ impl RecorderLink {
     fn counted(&self, answer: Answer) -> Answer {
         let open = if answer.question { &self.questions_open } else { &self.changes_open };
         open.set(open.get().saturating_sub(1));
+        let others = [(&self.long_open, answer.long), (&self.in_turn_open, answer.in_turn), (&self.fast_open, answer.overtook)];
+        for (open, was) in others {
+            open.set(open.get().saturating_sub(u32::from(was)));
+        }
         answer
     }
 
@@ -212,13 +252,23 @@ impl RecorderLink {
 }
 
 /// What the window shows until the recorder answers.
-pub(super) fn empty_snapshot(config: AppConfig) -> RecorderState {
+pub(super) fn blank_state(config: AppConfig) -> RecorderState {
     let mut state = RecorderState { config, ..Default::default() };
     // So that no list starts out empty.
     state.sound.outputs = vec![state.config.sound.output.clone()];
     state.sound.inputs = vec![state.config.sound.mic.device.clone()];
     state.recorder.version = env!("CARGO_PKG_VERSION").to_owned();
     state
+}
+
+/// How much of the window can be seen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Sight {
+    Front,
+    /// Another window is the one in use. This one may still be seen, as on a
+    /// second screen.
+    Behind,
+    Minimized,
 }
 
 /// How often to ask the recorder, and when to draw again at the latest.
@@ -231,26 +281,26 @@ pub(super) struct Pace {
 impl RewarpUiState {
     /// `only_photo`: the window of a single screenshot. The recorder may be off
     /// on purpose then, and the main window looks for updates.
-    pub fn connect_and_init(only_photo: bool) -> Self {
+    pub fn connected(only_photo: bool) -> Self {
         let waker = Waker::default();
         let first = rewarp::ipc::current_state();
         let answered = first.is_some();
-        let start: fn() = if only_photo { || () } else { rewarp::ipc::ensure_daemon_running };
+        let start: fn() = if only_photo { || () } else { rewarp::ipc::keep_recorder_running };
         let recorder = RecorderLink::connect(first.as_ref(), waker.clone(), start);
         if !answered {
             recorder.start_in_background();
         }
         let snapshot = first.unwrap_or_else(|| {
-            empty_snapshot(AppConfig::load_from_dir(&AppConfig::app_data_dir()))
+            blank_state(AppConfig::read_from(&AppConfig::rewarp_folder()))
         });
         let mut state = Self::new(snapshot, answered, recorder, waker);
         state.only_photo = only_photo;
-        state.trigger_update_check(false);
+        state.look_for_update(false);
         state
     }
 
     /// Takes in everything the background threads have finished. Once a frame.
-    pub fn poll_background_ipc(&mut self, ctx: &egui::Context, now_secs: f64) {
+    pub fn take_in_results(&mut self, ctx: &egui::Context, now_secs: f64) {
         self.waker.attach(ctx);
 
         let mut changed = self.take_reveal_results(now_secs);
@@ -259,7 +309,7 @@ impl RewarpUiState {
         changed |= self.take_bulk_export(now_secs);
         changed |= self.take_answers(now_secs);
         self.take_edited_copy(now_secs);
-        self.take_compressed(now_secs);
+        self.take_made_file(now_secs);
         self.open_unsaved_edit(ctx, now_secs);
         if changed {
             ctx.request_repaint();
@@ -272,12 +322,12 @@ impl RewarpUiState {
         self.ask_for_news(ctx, now_secs);
     }
 
-    pub fn send_async(&self, req: Request) {
+    pub fn send_aside(&self, req: Request) {
         self.recorder.send(req);
     }
 
-    /// Shows the change at once, then sends it. The time is not needed.
-    pub fn dispatch_ipc(&mut self, req: Request, _now_secs: f64) {
+    /// Shows the change at once, then sends it.
+    pub fn ask_recorder(&mut self, req: Request) {
         let req = match req {
             // They do not know yet what the backup brings, and would undo it.
             Request::Settings(config) if !self.recorder.restoring.is_empty() => {
@@ -288,11 +338,11 @@ impl RewarpUiState {
             req => req,
         };
         self.show_change(&req);
-        self.send_async(req);
+        self.send_aside(req);
     }
 
     /// The same change to all these clips, as one request.
-    pub fn change_clips(&mut self, ids: Vec<i64>, change: ClipChange, now_secs: f64) {
+    pub fn change_clips(&mut self, ids: Vec<i64>, change: ClipChange) {
         let library = &mut self.snapshot.library;
         match ids.len() {
             0 => {}
@@ -300,7 +350,7 @@ impl RewarpUiState {
             1 => {
                 let id = ids[0];
                 if change == ClipChange::ToTrash {
-                    if let Some(clip) = library.clips.iter().find(|clip| clip.id == id).cloned() {
+                    if let Some(clip) = library.clip(id).cloned() {
                         library.trash.insert(0, clip);
                     }
                 } else if change == ClipChange::OutOfTrash {
@@ -310,9 +360,9 @@ impl RewarpUiState {
                         self.bump_clips_rev();
                     }
                 }
-                self.dispatch_ipc(Request::Clip { id, change }, now_secs);
+                self.ask_recorder(Request::Clip { id, change });
             }
-            _ => self.dispatch_ipc(Request::Clips { ids, change }, now_secs),
+            _ => self.ask_recorder(Request::Clips { ids, change }),
         }
     }
 
@@ -349,9 +399,9 @@ impl RewarpUiState {
         }
     }
 
-    pub fn push_config_update(&mut self, now_secs: f64) {
+    pub fn send_settings(&mut self) {
         let config = self.snapshot.config.clone();
-        self.dispatch_ipc(Request::Settings(config), now_secs);
+        self.ask_recorder(Request::Settings(config));
     }
 
     fn show_change(&mut self, req: &Request) {
@@ -420,7 +470,7 @@ impl RewarpUiState {
     fn show_many(&mut self, ids: &[i64], change: &ClipChange) {
         let ids: HashSet<i64> = ids.iter().copied().collect();
         let library = &mut self.snapshot.library;
-        let wanted = |clip: &ClipRecord| ids.contains(&clip.id);
+        let wanted = |clip: &SavedClip| ids.contains(&clip.id);
         match change {
             ClipChange::Star => {
                 library.clips.iter_mut().filter(|clip| wanted(clip)).for_each(|clip| clip.favorite = !clip.favorite);
@@ -489,13 +539,14 @@ impl RewarpUiState {
             snapshot.recording.countdown = countdown;
         } else {
             snapshot.recording.on = !snapshot.recording.on;
+            snapshot.recording.since = unix_time();
         }
         if !snapshot.recording.on {
-            snapshot.recording.secs = 0;
+            (snapshot.recording.secs, snapshot.recording.since) = (0, 0);
         }
     }
 
-    fn change_clip(&mut self, id: i64, change: impl FnOnce(&mut ClipRecord)) {
+    fn change_clip(&mut self, id: i64, change: impl FnOnce(&mut SavedClip)) {
         if let Some(clip) = self.snapshot.library.clips.iter_mut().find(|clip| clip.id == id) {
             change(clip);
         }
@@ -546,7 +597,7 @@ impl RewarpUiState {
 
     fn take_reveal_results(&mut self, now_secs: f64) -> bool {
         let mut any = false;
-        while let Ok(opened) = self.reveal_rx.try_recv() {
+        while let Ok(opened) = self.explorer_results.try_recv() {
             any = true;
             if !opened {
                 self.show_banner("This file is not where it was".to_owned(), now_secs);
@@ -562,11 +613,9 @@ impl RewarpUiState {
         match result {
             Err(TryRecvError::Empty) => return false,
             Err(TryRecvError::Disconnected) => {}
-            Ok((copied, 0)) => {
-                self.show_banner(format!("Copied {copied} clips to folder"), now_secs);
-            }
             Ok((copied, failed)) => {
-                self.show_banner(format!("Copied {copied} clips, {failed} failed"), now_secs);
+                let told = format!("{} copied", clips_in_words(copied));
+                self.show_banner(if failed > 0 { format!("{told}, {failed} failed") } else { told }, now_secs);
             }
         }
         self.waiting.export = None;
@@ -582,20 +631,7 @@ impl RewarpUiState {
         any
     }
 
-    pub(super) fn open_again(&mut self, edit: TrimEdit) {
-        self.recorder.not_saved = Some(edit);
-    }
-
-    /// The clip opens again as it was edited, unless something else was begun.
-    fn open_unsaved_edit(&mut self, ctx: &egui::Context, now_secs: f64) {
-        let Some(edit) = self.recorder.not_saved.take() else { return };
-        let busy = self.viewer.clip.is_some() || self.editor.is_some() || self.photo.is_some();
-        let Some(clip) = self.any_clip(edit.id).filter(|_| !busy).cloned() else { return };
-        self.open_clip_modal_with_ctx(ctx, &clip, now_secs);
-        self.show_edit(edit);
-    }
-
-    fn take_answer(&mut self, answer: Answer, now_secs: f64) {
+    fn take_answer(&mut self, mut answer: Answer, now_secs: f64) {
         self.link.up = answer.result.is_ok();
         if answer.restores && !self.recorder.restoring.is_empty() {
             let folder_before = self.recorder.restoring.remove(0);
@@ -604,10 +640,19 @@ impl RewarpUiState {
                 self.take_restored(&folder_before, &now.config.library);
             }
         }
-        let Ok(response) = answer.result else {
-            self.recorder.needs_full_lists = true;
-            return;
+        let response = match answer.result {
+            Ok(response) => response,
+            Err(silence) => {
+                self.recorder.needs_full_lists = true;
+                if let Some(edit) = answer.edit {
+                    self.edit_without_answer(edit, &silence);
+                }
+                return;
+            }
         };
+        // They are in the clip now, or of no use any more.
+        answer.edit.iter_mut().for_each(throw_away_pictures);
+        let replaced = answer.edit.as_ref().filter(|edit| edit.overwrite).map(|edit| edit.id);
         if !response.ok && !answer.question {
             // The change is already on screen but did not happen. The recorder
             // sees no news in that, so ask for its lists explicitly.
@@ -616,9 +661,20 @@ impl RewarpUiState {
         }
         if let Some(snapshot) = response.state {
             // An older snapshot would undo what is already shown.
-            if answer.changes_before == self.recorder.changes_sent.get() {
+            let knows_all = answer.changes_before == self.recorder.changes_sent.get();
+            if knows_all && answer.overtook {
+                // Except what is still being done.
+                self.snapshot.recording = snapshot.recording;
+            } else if knows_all {
                 self.take_over_snapshot(snapshot);
+                if !self.recorder.needs_full_lists {
+                    self.look_after_unanswered(now_secs);
+                }
             }
+        }
+        // The file of its picture is another one now.
+        if let Some(picture) = replaced.and_then(|id| self.any_clip(id)).map(|clip| clip.picture.clone()) {
+            self.read_thumbnail_again(&picture);
         }
         if let Some(sources) = response.found {
             self.take_external_sources(sources);
@@ -627,26 +683,15 @@ impl RewarpUiState {
             if !response.ok {
                 self.refused = Some(message.clone());
             }
-            self.take_message(message, now_secs);
+            self.show_banner(message, now_secs);
         }
     }
 
-    fn take_external_sources(&mut self, sources: Vec<ExternalClipSource>) {
+    fn take_external_sources(&mut self, sources: Vec<FoundFolder>) {
         self.import.ticked = vec![true; sources.len()];
         self.import.found = sources;
         self.import.looked = true;
         self.import.preview = None;
-    }
-
-    fn take_message(&mut self, message: String, now_secs: f64) {
-        const PICTURES_CHANGED: [&str; 3] = ["Trimmed", "Saved edits to", "Library updated:"];
-        if message == "Settings applied" {
-            return;
-        }
-        if PICTURES_CHANGED.iter().any(|part| message.contains(part)) {
-            self.forget_all_thumbnails();
-        }
-        self.show_banner(message, now_secs);
     }
 
     pub(super) fn notice_silence(&mut self, now_secs: f64) {
@@ -684,22 +729,33 @@ impl RewarpUiState {
         if now_secs - self.link.send_at < SETTINGS_SETTLE_SECS {
             ctx.request_repaint_after(Duration::from_millis(80));
         } else if let Some(config) = self.link.unsent.take() {
-            self.dispatch_ipc(Request::Settings(config), now_secs);
+            self.ask_recorder(Request::Settings(config));
         }
     }
 
-    pub(super) fn pace(&self, in_background: bool) -> Pace {
+    /// How long the recording goes on. The window counts by itself, as it asks
+    /// the recorder too seldom for an even clock.
+    pub fn recording_secs(&self) -> u64 {
+        self.snapshot.recording.secs_at(unix_time())
+    }
+
+    pub(super) fn pace(&self, sight: Sight) -> Pace {
         let snapshot = &self.snapshot;
         let (ask_every_secs, repaint_ms) = if self.only_photo {
             // It only follows the settings.
             (1.5, 1500)
         } else if !self.link.up {
             (0.25, 120)
-        } else if in_background {
+        } else if sight == Sight::Minimized {
             (1.5, 1500)
+        } else if snapshot.recording.countdown > 0 {
+            (0.25, 250)
+        } else if sight == Sight::Behind {
+            // The clock beside a game goes on with each second.
+            if snapshot.recording.on { (0.9, 1000) } else { (1.5, 1500) }
         } else if snapshot.recording.on {
             (0.25, 150)
-        } else if snapshot.recording.countdown > 0 || self.waiting.compress.is_some() {
+        } else if self.waiting.making.is_some() {
             (0.25, 1000)
         } else {
             (1.0, 1000)
@@ -710,21 +766,54 @@ impl RewarpUiState {
         }
     }
 
+    /// The clip whose card was clicked. Once, and not in the next window either: until it
+    /// is told otherwise, the recorder says it for a while.
+    pub fn take_clicked_clip(&mut self) -> Option<i64> {
+        let clicked = self.snapshot.news.show_clip.filter(|_| !self.only_photo)?;
+        let which = Some((self.snapshot.recorder.pid, clicked.nth));
+        // The list can be older than the clip.
+        if self.recorder.clip_shown == which || self.any_clip(clicked.id).is_none() {
+            return None;
+        }
+        self.recorder.clip_shown = which;
+        self.send_aside(Request::ClipShown(clicked.nth));
+        Some(clicked.id)
+    }
+
+    /// Asks the recorder in the next frame, as the window was just opened or came to the front.
+    pub fn ask_soon(&mut self) {
+        self.recorder.last_question_at = f64::NEG_INFINITY;
+    }
+
     fn ask_for_news(&mut self, ctx: &egui::Context, now_secs: f64) {
-        let in_background = ctx.input(|i| i.viewport().minimized == Some(true) || !i.focused);
-        let pace = self.pace(in_background);
+        let sight = ctx.input(|i| match (i.viewport().minimized, i.focused) {
+            (Some(true), _) => Sight::Minimized,
+            (_, false) => Sight::Behind,
+            (_, true) => Sight::Front,
+        });
+        let pace = self.pace(sight);
         let due = now_secs - self.recorder.last_question_at >= pace.ask_every_secs;
         if due && self.recorder.questions_open.get() == 0 {
             self.recorder.last_question_at = now_secs;
-            self.send_async(if self.recorder.needs_full_lists {
+            self.send_aside(if self.recorder.needs_full_lists {
                 Request::State
             } else {
                 // The recorder's own number, not the `clips_rev` of the window.
                 Request::StateSince(self.snapshot.library.rev)
             });
         }
-        ctx.request_repaint_after(Duration::from_millis(pace.repaint_ms));
+        let mut wait = Duration::from_millis(pace.repaint_ms);
+        if self.snapshot.recording.on && sight != Sight::Minimized {
+            wait = wait.min(until_next_second());
+        }
+        ctx.request_repaint_after(wait);
     }
+}
+
+/// Until the clock shows the next second, and a little more so that it does.
+fn until_next_second() -> Duration {
+    let into_this_one = rewarp::win32::unix_now().subsec_millis();
+    Duration::from_millis(1005 - u64::from(into_this_one))
 }
 
 #[cfg(test)]
@@ -732,7 +821,7 @@ mod tests {
     use super::*;
 
     fn outgoing(request: Request) -> Outgoing {
-        Outgoing { question: request.is_question(), request, changes_before: 0 }
+        Outgoing { question: request.is_question(), request, changes_before: 0, overtakes: false }
     }
 
     #[test]

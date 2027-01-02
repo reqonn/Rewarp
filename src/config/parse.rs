@@ -3,7 +3,7 @@
 //! Both formats become the same kind of tree first, so that one wrong value
 //! can be singled out and replaced without losing all the others.
 
-use super::normalize::normalize_loaded_config;
+use super::normalize::put_right;
 use super::AppConfig;
 use serde_json::{Map, Value};
 
@@ -71,7 +71,7 @@ pub(super) fn from_tree(mut tree: Tree) -> Result<Parsed, String> {
     if !has_max {
         config.video.add_max();
     }
-    Ok(Parsed { config: normalize_loaded_config(config), reset_keys })
+    Ok(Parsed { config: put_right(config), reset_keys })
 }
 
 fn read(tree: Tree) -> serde_json::Result<AppConfig> {
@@ -106,7 +106,7 @@ fn repair(tree: &mut Tree, defaults: &Value, place: &mut Vec<String>, reset: &mu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{ClipLength, FrameRate, Resolution, UiSound};
+    use crate::config::{FrameRate, ReplayLength, Resolution, UiSound};
 
     #[track_caller]
     fn toml(text: &str) -> AppConfig {
@@ -127,6 +127,14 @@ mod tests {
         let mut expected = AppConfig::default();
         expected.video.set_size(Resolution::P1080, FrameRate::Fps120);
         assert_eq!(cfg, expected);
+    }
+
+    /// Until 2.6.0 a clip could go on after the key.
+    #[test]
+    fn seconds_after_the_key_are_forgotten() {
+        let old = "[replay]\nafter_secs = 10\nlength = \"Min2\"\n[[games.profiles]]\ngame = \"Quake\"\npost_buffer = 5";
+        let cfg = toml(old);
+        assert_eq!((cfg.replay.length, cfg.games.profiles[0].game.as_str()), (ReplayLength::Min2, "Quake"));
     }
 
     /// Rewarp was in German and Greek too for a while.
@@ -171,7 +179,7 @@ mod tests {
     #[test]
     fn own_lengths_are_read_in_both_spellings() {
         for text in ["replay.length = { Custom = 90 }", "[replay.length]\nCustom = 90"] {
-            assert_eq!(toml(text).replay.length, ClipLength::Custom(90));
+            assert_eq!(toml(text).replay.length, ReplayLength::Custom(90));
         }
     }
 

@@ -97,7 +97,7 @@ impl FrameRate {
     }
 
     /// For places where the frame rate follows a resolution.
-    pub fn compact_label(self) -> &'static str {
+    pub fn tight_label(self) -> &'static str {
         match self {
             Self::Fps30 => "30fps",
             Self::Fps60 => "60fps",
@@ -185,7 +185,7 @@ mod tests {
     fn own_rates_read_like_the_presets() {
         for preset in FrameRate::ALL {
             let own = FrameRate::Custom(preset.as_u32());
-            assert_eq!((own.label(), own.compact_label()), (preset.label(), preset.compact_label()));
+            assert_eq!((own.label(), own.tight_label()), (preset.label(), preset.tight_label()));
             assert!(own != preset && own.is_custom() && !preset.is_custom());
             assert_eq!(own.is_high(), preset == FrameRate::Fps120);
         }

@@ -7,16 +7,16 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 
 use egui::Id;
-use rewarp::editor::render::{render as render_video, Options, CANCELLED};
+use rewarp::editor::render::{render as render_video, Options, Rendered, CANCELLED};
 use rewarp::editor::Project;
 use rewarp::ipc::Request;
 use rewarp::config::{LibrarySettings, VideoCodec};
-use rewarp::library::{is_inside, ClipRecord, Layout};
+use rewarp::library::{is_inside, Layout, SavedClip};
 use rewarp::ui_kit::{ConfirmDialog, DialogOutcome};
 
 use super::Editor;
 use crate::state::RewarpUiState;
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 /// Looks like the original next to it, without getting several times as big.
 const QUALITY: u8 = 22;
@@ -25,7 +25,7 @@ const QUALITY: u8 = 22;
 pub(crate) struct SaveJob {
     pub(crate) progress: Arc<AtomicU32>,
     cancel: Arc<AtomicBool>,
-    rx: Receiver<Result<u64, String>>,
+    rx: Receiver<Result<Rendered, String>>,
     out: PathBuf,
 }
 
@@ -55,22 +55,26 @@ pub(super) fn poll(state: &mut RewarpUiState, now: f64) {
     let done = match job.rx.try_recv() {
         Ok(r) => r,
         Err(mpsc::TryRecvError::Empty) => return,
-        Err(_) => Err("it stopped unexpectedly".to_owned()),
+        Err(_) => {
+            rewarp::log::warn("editor", "saving stopped unexpectedly");
+            Err("it stopped unexpectedly".to_owned())
+        }
     };
     let Some(job) = state.editor_save.take() else { return };
     match done {
+        Ok(made) if made.blur_is_missing => state.banner = Some((NO_BLUR.to_owned(), now + 4.0)),
         Ok(_) => state.banner = Some(("Your edit is in the library".to_owned(), now)),
         Err(e) if e == NOT_ADDED => {
             let name = job.out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            state.banner = Some((format!("{} {name}", tr_ui(NOT_ADDED)), now + 4.0));
+            state.banner = Some((format!("{} {name}", tr(NOT_ADDED)), now + 4.0));
         }
         Err(e) if e == CANCELLED => state.banner = Some(("Stopped".to_owned(), now)),
-        Err(e) => {
-            rewarp::log::warn("editor", &format!("not saved: {e}"));
-            state.banner = Some((format!("Could not save the edit: {e}"), now));
-        }
+        // Logged where it went wrong, without the name of the clip that can be in it.
+        Err(e) => state.banner = Some((format!("Could not save the edit: {e}"), now)),
     }
 }
+
+const NO_BLUR: &str = "Saved without motion blur. Your graphics card doesn't support it.";
 
 /// Closing the window would end a running save. Keeps it open and asks.
 pub(in crate::ui) fn hold_close(ctx: &egui::Context, state: &RewarpUiState) -> bool {
@@ -94,9 +98,9 @@ pub(in crate::ui) fn render_close_question(ctx: &egui::Context, state: &mut Rewa
     if !asks_to_close(ctx) {
         return;
     }
-    let outcome = ConfirmDialog::new(ask, tr_ui("Close without saving your edit?"), tr_ui("It is still being saved. Wait a moment, or stop it and close. The edit itself is kept."))
-        .confirm(tr_ui("Stop and close"))
-        .cancel(tr_ui("Keep saving"))
+    let outcome = ConfirmDialog::new(ask, tr("Close without saving your edit?"), tr("It is still being saved. Wait a moment, or stop it and close. The edit itself is kept."))
+        .confirm(tr("Stop and close"))
+        .cancel(tr("Keep saving"))
         .destructive()
         .show(ctx);
     // Finished while the question was up: nothing left to ask.
@@ -129,7 +133,7 @@ const NOT_ADDED: &str = "Saved, but not in the library yet:";
 /// a while.
 fn add_to_library(req: &Request) -> Result<(), String> {
     for _ in 0..15 {
-        match rewarp::ipc::send_request(req) {
+        match rewarp::ipc::ask_and_wait(req) {
             Ok(r) if r.ok => return Ok(()),
             Ok(r) => {
                 rewarp::log::warn("editor", &format!("not added to the library: {}", r.message.unwrap_or_default()));
@@ -145,7 +149,7 @@ fn add_to_library(req: &Request) -> Result<(), String> {
 /// without a game.
 fn out_path(source: &Path, clips_folder: &Path, layout: Layout) -> PathBuf {
     let stem = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "clip".to_owned());
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let secs = rewarp::win32::unix_time();
     let name = format!("{stem}_edit_{secs}.mp4");
     if rewarp::editor::media::is_picture(source) {
         return layout.dir(clips_folder, None, "Desktop").join(name);
@@ -155,16 +159,35 @@ fn out_path(source: &Path, clips_folder: &Path, layout: Layout) -> PathBuf {
 
 /// The clips an edit is made of. Of a sound that was taken off its video, and of
 /// a video that came from the PC, only the file is known.
-fn used(project: &Project, clips: &[ClipRecord]) -> Vec<i64> {
+fn used(project: &Project, clips: &[SavedClip]) -> Vec<i64> {
     let videos = project.media.iter().filter(|media| media.clip.is_none()).map(|media| &media.path);
     let files: Vec<_> = project.music.iter().map(|sound| &sound.path).chain(videos).collect();
     // The same file can be written in several ways.
-    let by_file = |clip: &&ClipRecord| files.iter().any(|file| is_inside(Path::new(&clip.file), Path::new(file)));
+    let by_file = |clip: &&SavedClip| files.iter().any(|file| is_inside(Path::new(&clip.file), Path::new(file)));
     let known = project.media.iter().filter_map(|media| media.clip);
     known.chain(clips.iter().filter(by_file).map(|clip| clip.id)).collect()
 }
 
-fn start(ctx: &egui::Context, e: &Editor, library: &LibrarySettings, clips: &[ClipRecord]) -> SaveJob {
+/// Whether the video has motion blur already, so that the player adds none to it.
+fn is_blurred(project: &Project, clips: &[SavedClip]) -> bool {
+    let was_blurred = |id: i64| clips.iter().any(|clip| clip.id == id && clip.blurred);
+    let mut shown = project.media.iter().enumerate().filter(|(i, _)| project.uses(*i));
+    project.has_blur() || shown.any(|(_, media)| media.clip.is_some_and(was_blurred))
+}
+
+/// The same format as the clip, so it plays wherever that does. Very wide
+/// pictures do not fit into H.264.
+pub(crate) fn format_like(clip: &SavedClip, project: &Project) -> Options {
+    let (w, h) = project.canvas();
+    let codec = match clip.codec.as_str() {
+        "H.264" if w.max(h) <= 4096 => VideoCodec::H264,
+        "AV1" => VideoCodec::Av1,
+        _ => VideoCodec::Hevc,
+    };
+    Options { codec, quality: QUALITY, ..Options::default() }
+}
+
+fn start(ctx: &egui::Context, e: &Editor, library: &LibrarySettings, clips: &[SavedClip]) -> SaveJob {
     let (progress, cancel) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(false)));
     let (tx, rx) = mpsc::channel();
     let out = out_path(Path::new(&e.clip.file), Path::new(&library.folder), library.layout());
@@ -172,27 +195,22 @@ fn start(ctx: &egui::Context, e: &Editor, library: &LibrarySettings, clips: &[Cl
     let title = e.name.trim().to_owned();
     let job = SaveJob { progress: progress.clone(), cancel: cancel.clone(), rx, out: out.clone() };
     let (project, ctx) = (e.h.now().clone(), ctx.clone());
-    let used = used(&project, clips);
-    let add = Request::AddEdited { path: out.to_string_lossy().into_owned(), source_id: e.clip.id, title, used };
-    // The same format as the clip, so it plays wherever that does. Very wide
-    // pictures do not fit into H.264.
-    let (w, h) = project.canvas();
-    let codec = match e.clip.codec.as_str() {
-        "H.264" if w.max(h) <= 4096 => VideoCodec::H264,
-        "AV1" => VideoCodec::Av1,
-        _ => VideoCodec::Hevc,
-    };
-    let o = Options { codec, quality: QUALITY, ..Options::default() };
+    let (used, blurred, source_id) = (used(&project, clips), is_blurred(&project, clips), e.clip.id);
+    let o = format_like(&e.clip, &project);
     std::thread::spawn(move || {
         // Games come first.
-        rewarp::win_ffi::lower_thread_priority();
+        rewarp::win32::lower_thread_priority();
         if let Some(dir) = out.parent() {
             let _ = std::fs::create_dir_all(dir);
             clean_up(dir);
         }
-        let r = render_video(&project, &out, o, &progress, &cancel);
-        let r = r.and_then(|n| add_to_library(&add).map(|()| n));
-        let _ = tx.send(r);
+        let made = render_video(&project, &out, o, &progress, &cancel).and_then(|made| {
+            let path = out.to_string_lossy().into_owned();
+            let blurred = blurred && !made.blur_is_missing;
+            add_to_library(&Request::AddEdited { path, source_id, title, used, blurred })?;
+            Ok(made)
+        });
+        let _ = tx.send(made);
         ctx.request_repaint();
     });
     job
@@ -218,12 +236,26 @@ mod tests {
 
     #[test]
     fn a_file_counts_as_the_clip_it_belongs_to() {
-        let clips = [1, 2, 3, 4].map(|id| ClipRecord { file: format!(r"C:\Clips\{id}.mp4"), ..clip(id) });
+        let clips = [1, 2, 3, 4].map(|id| SavedClip { file: format!(r"C:\Clips\{id}.mp4"), ..clip(id) });
         let video = |file: &str| Media::picture(file.into(), "a".into(), 320, 180);
         let mut project = Project::new(Media { clip: Some(1), ..video(r"C:\Clips\1.mp4") });
         project.add_music(r"C:\Clips\3.mp4".into(), "b".into(), 5.0, 0.0);
         project.media.push(video("c:/clips/4.mp4"));
         assert_eq!(used(&project, &clips), [1, 3, 4]);
+    }
+
+    #[test]
+    fn a_video_with_motion_blur_is_known() {
+        let clips = [clip(1), SavedClip { blurred: true, ..clip(2) }];
+        let video = |id: i64| Media { clip: Some(id), still: false, ..Media::picture(format!("{id}.mp4"), "a".into(), 320, 180) };
+        let mut project = Project::new(video(1));
+        assert!(!is_blurred(&project, &clips));
+        let later = project.import(video(2));
+        assert!(!is_blurred(&project, &clips), "only imported");
+        project.add_media(project.media[later].clone(), 1);
+        assert!(is_blurred(&project, &clips), "a clip that has it is in it");
+        project = Project::new(Media { blur: 0.5, ..video(1) });
+        assert!(is_blurred(&project, &clips), "made in the editor");
     }
 
     #[test]

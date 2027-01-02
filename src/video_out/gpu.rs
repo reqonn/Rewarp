@@ -2,20 +2,19 @@
 //! the player's), and the converter that scales any picture into an NV12
 //! texture on the GPU.
 
-use crate::gpu::texture_desc;
-use std::mem::ManuallyDrop;
-
 use windows::core::Interface;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_RATIONAL, 
+    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_RATIONAL,
 };
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory1};
 use windows::Win32::Media::MediaFoundation::IMFDXGIDeviceManager;
 
 use super::PictureIn;
-use crate::gpu::{create_device, share_with_media_foundation, use_from_any_thread, vendor_of, NVIDIA};
+use crate::gpu::{
+    create_device, for_processor, process, share_with_media_foundation, texture_desc, use_from_any_thread, vendor_of, Hold, NVIDIA,
+};
 use crate::turn::Turn;
 
 #[derive(Clone)]
@@ -26,6 +25,7 @@ pub struct Gpu {
     video_context: ID3D11VideoContext,
     /// For Media Foundation decoders and encoders on the same device.
     pub manager: IMFDXGIDeviceManager,
+    threads: ID3D11Multithread,
     vendor: u32,
 }
 
@@ -48,7 +48,7 @@ impl Gpu {
                     break;
                 }
             }
-            let (device, _) = create_device(pick.as_ref()).map_err(err("D3D11 device"))?;
+            let (device, _) = create_device(pick.as_ref()).map_err(err("graphics device"))?;
             Self::from_device(&device)
         }
     }
@@ -58,7 +58,7 @@ impl Gpu {
         // SAFETY: plain COM calls, results checked.
         unsafe {
             use_from_any_thread(device);
-            let context = device.GetImmediateContext().map_err(err("D3D11 context"))?;
+            let context = device.GetImmediateContext().map_err(err("graphics context"))?;
             let manager = share_with_media_foundation(device).map_err(err("device manager"))?;
             Ok(Self {
                 device: device.clone(),
@@ -66,6 +66,7 @@ impl Gpu {
                 video_context: context.cast().map_err(err("no video support"))?,
                 context,
                 manager,
+                threads: device.cast().map_err(err("graphics device"))?,
                 vendor: vendor_of(device),
             })
         }
@@ -73,6 +74,17 @@ impl Gpu {
 
     pub fn is_nvidia(&self) -> bool {
         self.vendor == NVIDIA
+    }
+
+    /// Decoders and encoders draw on threads of their own. This keeps them out
+    /// between calls that belong together.
+    pub fn hold(&self) -> Hold<'_> {
+        Hold::of(&self.threads)
+    }
+
+    /// A BGRA texture the converter can draw into.
+    pub fn bgra_texture(&self, w: u32, h: u32) -> Result<ID3D11Texture2D, String> {
+        self.texture(w, h, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET.0, 0)
     }
 
     fn texture(&self, w: u32, h: u32, format: DXGI_FORMAT, usage: D3D11_USAGE, bind: i32, cpu: i32) -> Result<ID3D11Texture2D, String> {
@@ -148,6 +160,8 @@ impl Gpu {
 pub struct Converter {
     /// Done to the pictures on the way.
     turn: Turn,
+    /// Draws RGB pictures instead of NV12 ones.
+    rgb: bool,
     chain: Option<Chain>,
 }
 
@@ -162,17 +176,23 @@ struct Chain {
 
 impl Converter {
     pub fn turning(turn: Turn) -> Self {
-        Self { turn, chain: None }
+        Self { turn, ..Self::default() }
     }
 
-    /// Draws `src` (one slice of it) into the NV12 texture `dst`.
+    /// One that draws into textures of `Gpu::bgra_texture`.
+    pub fn to_rgb() -> Self {
+        Self { rgb: true, ..Self::default() }
+    }
+
+    /// Draws `src` (one slice of it) into the texture `dst`, which is NV12
+    /// unless this one makes RGB pictures.
     pub fn draw(&mut self, gpu: &Gpu, src: &ID3D11Texture2D, slice: u32, pic: PictureIn, dst: &ID3D11Texture2D, out: (u32, u32)) -> Result<(), String> {
         // SAFETY: COM calls on textures of the same device, results checked.
         unsafe {
             let mut d = D3D11_TEXTURE2D_DESC::default();
             src.GetDesc(&mut d);
             // Same size and colours: copy the exact pixels.
-            if self.turn.is_none() && d.Format == DXGI_FORMAT_NV12 && (pic.width, pic.height) == out && pic.bt709 && !pic.full_range {
+            if self.turn.is_none() && !self.rgb && d.Format == DXGI_FORMAT_NV12 && (pic.width, pic.height) == out && pic.bt709 && !pic.full_range {
                 let area = D3D11_BOX {
                     left: pic.x,
                     top: pic.y,
@@ -186,33 +206,18 @@ impl Converter {
             }
             let input = (d.Width, d.Height, pic);
             if self.chain.as_ref().is_none_or(|c| c.input != input || c.out != out) {
-                self.chain = Some(Chain::new(gpu, input, out, self.turn)?);
+                self.chain = Some(Chain::new(gpu, input, out, self.turn, self.rgb)?);
             }
             let c = self.chain.as_mut().ok_or("no converter")?;
             let view = c.output_view(gpu, dst)?;
-            let desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
-                FourCC: 0,
-                ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
-                Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
-                    Texture2D: D3D11_TEX2D_VPIV { MipSlice: 0, ArraySlice: slice },
-                },
-            };
-            let mut iv = None;
-            gpu.video_device.CreateVideoProcessorInputView(src, &c.enumerator, &desc, Some(&mut iv)).map_err(err("input view"))?;
-            let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
-                Enable: true.into(),
-                pInputSurface: ManuallyDrop::new(iv),
-                ..Default::default()
-            };
-            let r = gpu.video_context.VideoProcessorBlt(&c.processor, &view, 0, std::slice::from_ref(&stream));
-            ManuallyDrop::drop(&mut stream.pInputSurface);
-            r.map_err(err("convert"))
+            let from = for_processor(&gpu.video_device, &c.enumerator, src, slice).map_err(err("input view"))?;
+            process(&gpu.video_context, &c.processor, from, &view).map_err(err("convert"))
         }
     }
 }
 
 impl Chain {
-    unsafe fn new(gpu: &Gpu, input: (u32, u32, PictureIn), out: (u32, u32), turn: Turn) -> Result<Self, String> {
+    unsafe fn new(gpu: &Gpu, input: (u32, u32, PictureIn), out: (u32, u32), turn: Turn, rgb: bool) -> Result<Self, String> {
         let (in_w, in_h, pic) = input;
         let rate = DXGI_RATIONAL { Numerator: 60, Denominator: 1 };
         let content = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
@@ -256,7 +261,7 @@ impl Chain {
         // RGB pictures use neither: full range RGB is all zero bits.
         let range = if pic.full_range { 2 } else { 1 };
         let from = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: (u32::from(pic.bt709) << 2) | (range << 4) };
-        let to = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: (1 << 2) | (1 << 4) };
+        let to = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: if rgb { 0 } else { (1 << 2) | (1 << 4) } };
         vc.VideoProcessorSetStreamColorSpace(&p, 0, &from);
         vc.VideoProcessorSetOutputColorSpace(&p, &to);
         // None of the driver's own "video enhancement".

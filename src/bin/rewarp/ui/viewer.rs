@@ -8,6 +8,7 @@ pub(in crate::ui) mod actions;
 mod arrows;
 mod backdrop;
 mod bar;
+mod broken;
 pub(crate) mod compress;
 mod controls;
 mod copy_job;
@@ -26,6 +27,7 @@ mod playback;
 mod progress;
 mod save;
 pub(crate) mod scrub;
+mod motion_blur;
 mod speed;
 mod status;
 pub(crate) mod still;
@@ -38,8 +40,9 @@ mod video;
 mod window;
 
 pub(in crate::ui) use actions::*;
+pub(in crate::ui) use broken::Advice;
 use controls::*;
-use fit::{fit_picture, snap_secs_to_playhead};
+use fit::{fit_picture, snap};
 use layout::ModalLayout;
 use status::paint_player_status;
 
@@ -49,14 +52,16 @@ const VIDEO_RADIUS: f32 = rewarp::ui_kit::theme::radius::MD;
 #[derive(Clone, Copy)]
 struct ViewerFrame<'a> {
     ctx: &'a egui::Context,
-    clip: &'a ClipRecord,
+    clip: &'a SavedClip,
     dur: f32,
     now_secs: f64,
-    prev_clip_id: Option<i64>,
-    next_clip_id: Option<i64>,
-    /// Something in the clip could be saved: a trim, or sounds left out.
+    clip_before: Option<i64>,
+    clip_after: Option<i64>,
+    /// Something in the clip could be saved: a trim, sounds left out, or motion blur.
     has_edits: bool,
     trashed: bool,
+    /// Its file cannot be opened.
+    is_broken: bool,
     modal_blocked: bool,
     scrub_id: Id,
 }
@@ -81,26 +86,32 @@ fn would_lose_trim(state: &RewarpUiState, dur: f32) -> bool {
     is_trimmed(state, dur) && trim.taken != Some(trim.range())
 }
 
+/// What the viewer is drawn on, in the window as well as full screen.
+fn sheet(corner: Pos2) -> egui::Area {
+    egui::Area::new(Id::new("viewer")).order(Order::Foreground).fixed_pos(corner).constrain(false).fade_in(false)
+}
+
 /// How long a clip counts as at least.
-fn secs_of(clip: &ClipRecord) -> f32 {
+fn secs_of(clip: &SavedClip) -> f32 {
     clip.secs.max(0.5)
 }
 
 /// Whether the open clip has a trim that would be lost now. Sounds that are
-/// switched off do not count: that is also how a clip is only watched.
+/// switched off and motion blur do not count: that is also how a clip is only
+/// watched.
 pub(crate) fn has_unsaved_trim(state: &RewarpUiState) -> bool {
     let clip = state.viewer.clip.and_then(|id| state.any_clip(id));
     clip.is_some_and(|clip| would_lose_trim(state, secs_of(clip)))
 }
 
-pub(in crate::ui) fn render_clip_modal(ctx: &egui::Context, state: &mut RewarpUiState, now_secs: f64) {
+pub(in crate::ui) fn draw_viewer(ctx: &egui::Context, state: &mut RewarpUiState, now_secs: f64) {
     let Some(id) = state.viewer.clip else { return };
     let Some(clip) = shared_clip(ctx, state, id) else {
-        state.close_clip_modal();
+        state.close_viewer();
         return;
     };
-    let smooth_pos = state.player.pos_secs;
-    let trashed = state.snapshot.library.trash.iter().any(|c| c.id == id);
+    let smooth_pos = state.player.at_secs;
+    let trashed = state.snapshot.library.trashed(id).is_some();
     let around = neighbours::cached(ctx, state, id, trashed);
     let dur = secs_of(&clip);
     let f = ViewerFrame {
@@ -108,17 +119,18 @@ pub(in crate::ui) fn render_clip_modal(ctx: &egui::Context, state: &mut RewarpUi
         clip: &clip,
         dur,
         now_secs,
-        prev_clip_id: around.prev,
-        next_clip_id: around.next,
-        has_edits: is_trimmed(state, dur) || !state.viewer.muted_tracks.is_empty(),
+        clip_before: around.prev,
+        clip_after: around.next,
+        has_edits: is_trimmed(state, dur) || !state.viewer.muted_tracks.is_empty() || state.blur_was_chosen(&clip),
         trashed,
+        is_broken: state.player.fault().is_some(),
         modal_blocked: state.viewer.ask_discard.is_some()
             || state.viewer.trim.ask_replace.is_some()
             || state.pages.forever.is_some()
             || state.pages.deleting.is_some()
             || state.frame.close_notice
             || crate::ui::editor::asks_to_close(ctx),
-        scrub_id: Id::new(("trim_scrub_drag", id)),
+        scrub_id: Id::new(("viewer_trim_held", id)),
     };
     menus::begin_frame(state, &f);
 
@@ -130,7 +142,7 @@ pub(in crate::ui) fn render_clip_modal(ctx: &egui::Context, state: &mut RewarpUi
     if backdrop::prepare(state, &f) == backdrop::Picture::Awaited {
         return;
     }
-    if !trashed {
+    if !trashed && !f.is_broken {
         let mut film = std::mem::take(&mut state.viewer.film);
         film.update(&f);
         state.viewer.film = film;
@@ -148,10 +160,10 @@ pub(in crate::ui) fn render_clip_modal(ctx: &egui::Context, state: &mut RewarpUi
 }
 
 /// The open clip, copied out of the state only when it changed.
-fn shared_clip(ctx: &egui::Context, state: &RewarpUiState, id: i64) -> Option<Arc<ClipRecord>> {
+fn shared_clip(ctx: &egui::Context, state: &RewarpUiState, id: i64) -> Option<Arc<SavedClip>> {
     let current = state.any_clip(id)?;
     let slot = Id::new("viewer_open_clip");
-    let kept = ctx.data(|d| d.get_temp::<Arc<ClipRecord>>(slot));
+    let kept = ctx.data(|d| d.get_temp::<Arc<SavedClip>>(slot));
     if let Some(kept) = kept.filter(|k| **k == *current) {
         return Some(kept);
     }
@@ -168,14 +180,14 @@ fn load_thumbnails(
     around: &neighbours::Around,
 ) -> Option<egui::TextureHandle> {
     for path in around.thumbs.iter().flatten() {
-        state.get_or_load_thumbnail(f.ctx, path);
+        state.thumbnail(path);
     }
     // Thumbnails are 16:9, so they only stand in for clips of that shape.
     let usable = f.clip.width == 0 || fit::is_16_9(f.clip.width as f32 / f.clip.height.max(1) as f32, 0.02);
-    usable.then(|| state.get_or_load_thumbnail(f.ctx, &f.clip.picture)).flatten()
+    usable.then(|| state.thumbnail(&f.clip.picture)).flatten()
 }
 
-pub(in crate::ui) fn format_file_size(bytes: u64) -> String {
+pub(in crate::ui) fn file_size_text(bytes: u64) -> String {
     let mb = bytes as f64 / 1_048_576.0;
     if mb < 1024.0 {
         format!("{mb:.1} MB")

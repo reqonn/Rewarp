@@ -5,11 +5,12 @@
 use windows::Win32::UI::WindowsAndMessaging::GetMessageTime;
 
 use rewarp::config::Hotkey;
-use rewarp::win_ffi::hotkey_display_label;
+use rewarp::win32::keys_text;
 
+use super::notice::Switch;
 use super::*;
 
-pub(super) const WM_REBIND_HOTKEYS: u32 = WM_APP + 3;
+pub(super) const WM_NEW_KEYS: u32 = WM_APP + 3;
 /// Try again for the hotkeys that another program held.
 pub(super) const WM_RETRY_HOTKEYS: u32 = WM_APP + 4;
 /// A game came to the front or left it.
@@ -60,7 +61,7 @@ pub(super) unsafe fn unregister_all_hotkeys(hwnd: HWND) {
     }
 }
 
-pub(super) unsafe fn register_all_hotkeys(hwnd: HWND, cfg: &AppConfig) {
+pub(super) unsafe fn register_keys(hwnd: HWND, cfg: &AppConfig) {
     unregister_all_hotkeys(hwnd);
     // One for tests leaves them to the recorder this PC has.
     if rewarp::scripted::alone() {
@@ -70,7 +71,7 @@ pub(super) unsafe fn register_all_hotkeys(hwnd: HWND, cfg: &AppConfig) {
     let mut taken = Vec::new();
     for action in actions() {
         let combo = &cfg.keys[action];
-        let Some((mods, vk)) = parse_hotkey_combo(combo) else { continue };
+        let Some((mods, vk)) = keys_of_text(combo) else { continue };
         // Two of our own on one key: the first one gets it.
         if in_use.iter().any(|(_, m, k)| (*m, *k) == (mods, vk)) {
             continue;
@@ -81,7 +82,7 @@ pub(super) unsafe fn register_all_hotkeys(hwnd: HWND, cfg: &AppConfig) {
             taken.push(combo.to_owned());
         }
     }
-    let talk = parse_hotkey_combo(&cfg.keys.talk).filter(|_| cfg.sound.mic.push_to_talk);
+    let talk = keys_of_text(&cfg.keys.talk).filter(|_| cfg.sound.mic.push_to_talk);
     *hold(&IN_GAMES) = with_held_keys(&in_use, talk);
     *hold(&TAKEN) = taken;
     follow_game(hwnd);
@@ -91,7 +92,7 @@ pub(super) unsafe fn register_all_hotkeys(hwnd: HWND, cfg: &AppConfig) {
 pub(super) unsafe fn retry_taken_hotkeys(hwnd: HWND, cfg: &AppConfig) {
     hold(&TAKEN).retain(|combo| {
         let action = actions().find(|a| cfg.keys[*a] == *combo);
-        let Some((action, (mods, vk))) = action.zip(parse_hotkey_combo(combo)) else { return false };
+        let Some((action, (mods, vk))) = action.zip(keys_of_text(combo)) else { return false };
         RegisterHotKey(hwnd, id(action), HOT_KEY_MODIFIERS(mods), vk).is_err()
     });
 }
@@ -115,7 +116,7 @@ impl TellTaken {
         if new.is_empty() {
             return;
         }
-        let keys = new.iter().map(|key| hotkey_display_label(key)).collect::<Vec<_>>().join(", ");
+        let keys = new.iter().map(|key| keys_text(key)).collect::<Vec<_>>().join(", ");
         let title = format!("Hotkey already in use: {keys}");
         if tray::notify(&title, "Another app uses it. Choose another one in the Hotkeys settings.") {
             self.told.extend(new);
@@ -146,12 +147,14 @@ pub(super) unsafe fn follow_game(hwnd: HWND) {
     }
 }
 
-/// Keys that nobody types with.
+/// Keys that nobody types with while Shift or Ctrl is down.
 fn works_with_others(vk: u32) -> bool {
     const PAUSE: u32 = 0x13;
     const SCROLL_LOCK: u32 = 0x91;
-    // F1 to F24, and the media keys.
-    matches!(vk, 0x70..=0x87 | 0xA6..=0xB7 | PAUSE | SCROLL_LOCK)
+    const INSERT: u32 = 0x2D;
+    const DELETE: u32 = 0x2E;
+    // Page up and down, End and Home; the number pad; F1 to F24; the media keys.
+    matches!(vk, 0x21..=0x24 | 0x60..=0x6F | 0x70..=0x87 | 0xA6..=0xB7 | INSERT | DELETE | PAUSE | SCROLL_LOCK)
 }
 
 /// A hotkey like F8 once more for each of the keys held in games, unless that
@@ -176,7 +179,7 @@ pub(super) fn hotkey_message(id: i32) {
     let Some(((action, _), core)) = press.zip(TRAY_CORE.get()) else { return };
     let last = std::mem::replace(&mut *hold(&LAST), press);
     if !press.zip(last).is_some_and(|(new, last)| is_a_bounce(last, new)) {
-        let at = qpc_now_100ns();
+        let at = now_100ns();
         let _ = spawn("hotkey", move || run(action, core, at));
     }
 }
@@ -188,23 +191,22 @@ fn is_a_bounce(last: (Hotkey, u32), new: (Hotkey, u32)) -> bool {
 }
 
 /// `at`: capture clock when the key went down.
-fn run(action: Hotkey, core: &'static Arc<Mutex<DaemonCore>>, at: i64) {
-    let with_core = |change: &dyn Fn(&mut DaemonCore)| {
+fn run(action: Hotkey, core: &'static Arc<Mutex<RecorderCore>>, at: i64) {
+    let with_core = |change: &dyn Fn(&mut RecorderCore)| {
         if let Ok(mut g) = core.lock() {
             change(&mut g);
         }
     };
     match action {
-        Hotkey::SaveClip => {
-            if let Err(e) = trigger_save_clip(core) {
-                with_core(&|g| g.push_event(format!("Clip not saved: {e}")));
-            }
+        Hotkey::SaveClip => save_clip_or_say_why(core),
+        Hotkey::Microphone => {
+            with_core(&|g| {
+                let on = !g.config.sound.mic.on;
+                g.set_microphone(on);
+                g.note_event(if on { "Microphone unmuted" } else { "Microphone muted" });
+            });
+            notice::switched(core, Switch::Microphone);
         }
-        Hotkey::Microphone => with_core(&|g| {
-            let on = !g.config.sound.mic.on;
-            g.set_microphone(on);
-            g.push_event(if on { "Microphone unmuted" } else { "Microphone muted" });
-        }),
         Hotkey::Bookmark => {
             with_core(&|g| g.add_bookmark(at));
             play(Chime::Bookmark);
@@ -216,7 +218,7 @@ fn run(action: Hotkey, core: &'static Arc<Mutex<DaemonCore>>, at: i64) {
         Hotkey::Replay => {
             with_core(&|g| g.set_replay(!g.config.replay.on));
             play(Chime::Clip);
-            notice::switched(core);
+            notice::switched(core, Switch::Capture);
         }
         Hotkey::PushToTalk => {}
     }
@@ -250,6 +252,18 @@ mod tests {
         // Not while typing, and Alt+F8 can be another program's.
         assert_eq!(does(None, SHIFT, u32::from(b'M')), None);
         assert_eq!(does(None, ALONE | MOD_ALT.0, F8), None);
+    }
+
+    #[test]
+    fn keys_beside_the_letters_work_while_running_too() {
+        for key in ["Insert", "Delete", "Home", "End", "PageUp", "PageDown", "Numpad0", "F8", "Pause"] {
+            let (mods, vk) = keys_of_text(key).unwrap_or_else(|| panic!("{key}"));
+            assert_eq!(with_held_keys(&[(1, mods, vk)], None).len(), HELD_IN_GAMES.len(), "{key}");
+        }
+        for key in ["M", "1", "Space", "Tab", "Ctrl+Insert"] {
+            let (mods, vk) = keys_of_text(key).unwrap_or_else(|| panic!("{key}"));
+            assert!(with_held_keys(&[(1, mods, vk)], None).is_empty(), "{key}");
+        }
     }
 
     #[test]
@@ -303,7 +317,7 @@ mod tests {
         ] {
             *other = "None".to_owned();
         }
-        let (mods, vk) = parse_hotkey_combo(&cfg.keys.save_clip).unwrap();
+        let (mods, vk) = keys_of_text(&cfg.keys.save_clip).unwrap();
         let (release, wait) = std::sync::mpsc::channel::<()>();
         let (ready, held) = std::sync::mpsc::channel();
         let other = thread::spawn(move || unsafe {
@@ -314,7 +328,7 @@ mod tests {
         });
         held.recv().unwrap();
         unsafe {
-            register_all_hotkeys(HWND::default(), &cfg);
+            register_keys(HWND::default(), &cfg);
             assert_eq!(taken_hotkeys(), [cfg.keys.save_clip.clone()]);
             retry_taken_hotkeys(HWND::default(), &cfg);
             assert_eq!(taken_hotkeys().len(), 1, "still held");

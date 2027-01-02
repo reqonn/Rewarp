@@ -20,14 +20,14 @@ use windows::Win32::Storage::FileSystem::{
     SECURITY_SQOS_PRESENT,
 };
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, WaitNamedPipeW,
-    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
-    PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeServerProcessId,
+    WaitNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+    PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
-use super::{Request, Reply};
+use super::{NoAnswer, Reply, Request};
 use access::{is_trusted_program, own_folder, Access};
 
 const MAX_LINE: usize = 64 * 1024 * 1024;
@@ -47,7 +47,7 @@ const OPEN_PAUSE: Duration = Duration::from_millis(30);
 
 /// Answers requests on the pipe `name` until `stop`, then waits for the open
 /// connections to finish.
-pub fn run_pipe_server(
+pub fn answer_pipe(
     name: &str,
     stop: &AtomicBool,
     answer: impl Fn(Request) -> Reply + Sync,
@@ -65,16 +65,26 @@ pub(super) fn ask(
     pipe_name: &str,
     request: &Request,
     at_most: Duration,
-) -> Result<Reply, String> {
-    let pipe = Pipe::open(pipe_name).ok_or("The recorder is not running")?;
-    let mut line = serde_json::to_vec(request).map_err(|_| "write ipc request failed")?;
+) -> Result<Reply, NoAnswer> {
+    let none = |why: &str| NoAnswer { why: why.to_owned(), still_busy: false };
+    let pipe = Pipe::open(pipe_name).ok_or_else(|| none("The recorder is not running"))?;
+    let mut line = serde_json::to_vec(request).map_err(|e| none(&format!("This cannot be asked: {e}")))?;
     line.push(b'\n');
-    pipe.write_all(&line, WRITE_WITHIN)
-        .ok_or("write ipc request failed")?;
-    let answer = LineReader::default()
-        .next(&pipe, at_most, None)
-        .ok_or("read ipc response timed out")?;
-    serde_json::from_slice(&answer).map_err(|e| format!("parse ipc response: {e}"))
+    pipe.write_all(&line, WRITE_WITHIN).ok_or_else(|| none("The recorder does not take the request"))?;
+    let asked_at = Instant::now();
+    let answer = LineReader::default().next(&pipe, at_most, None).ok_or_else(|| NoAnswer {
+        // Sooner than that it has gone.
+        still_busy: asked_at.elapsed() >= at_most,
+        ..none("The recorder does not answer")
+    })?;
+    serde_json::from_slice(&answer).map_err(|e| none(&format!("The recorder's answer cannot be read: {e}")))
+}
+
+/// Whether the recorder at the other end belongs to another copy of Rewarp. It
+/// does not answer this one.
+pub(super) fn is_of_another_copy(pipe_name: &str) -> bool {
+    let recorder = Pipe::open(pipe_name).and_then(|pipe| pipe.server_program());
+    recorder.is_some_and(|program| !is_trusted_program(&program, own_folder().as_deref()))
 }
 
 // ---- Server ----
@@ -137,7 +147,7 @@ fn talk(pipe: &Pipe, stop: &AtomicBool, answer: &impl Fn(Request) -> Reply) {
     while let Some(line) = lines.next(pipe, REQUEST_WITHIN, Some(stop)) {
         let response = match serde_json::from_slice::<Request>(&line) {
             Ok(request) => answer(request),
-            Err(e) => Reply::err(format!("Invalid IPC JSON: {e}")),
+            Err(e) => Reply::err(format!("The request cannot be read: {e}")),
         };
         drop(line);
         let Ok(mut bytes) = serde_json::to_vec(&response) else {
@@ -258,7 +268,7 @@ impl Pipe {
     /// answer arrives. FlushFileBuffers would wait without limit for a client
     /// that hangs, and only DisconnectNamedPipe throws unread data away.
     fn create(name: &str, access: &Access, first: bool) -> WinResult<Self> {
-        let name = crate::win_ffi::to_wide_null(name);
+        let name = crate::win32::to_wide_null(name);
         let security = SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: access.descriptor(),
@@ -289,7 +299,7 @@ impl Pipe {
 
     /// Opens the client end. A busy pipe is tried a few times.
     fn open(name: &str) -> Option<Self> {
-        let wide = crate::win_ffi::to_wide_null(name);
+        let wide = crate::win32::to_wide_null(name);
         let name = PCWSTR(wide.as_ptr());
         for attempt in 0..OPEN_TRIES {
             if attempt > 0 {
@@ -330,12 +340,20 @@ impl Pipe {
         Ok(Self { handle, ended })
     }
 
-    /// The program at the other end.
+    /// The program at the other end, asked by the server.
     fn client_program(&self) -> Option<PathBuf> {
         let mut pid = 0u32;
         // SAFETY: valid handle and out-pointer.
         unsafe { GetNamedPipeClientProcessId(self.handle.0, &mut pid) }.ok()?;
-        crate::game_detector::program_path(pid)
+        crate::game_finder::program_path(pid)
+    }
+
+    /// The program at the other end, asked by the client.
+    fn server_program(&self) -> Option<PathBuf> {
+        let mut pid = 0u32;
+        // SAFETY: as above.
+        unsafe { GetNamedPipeServerProcessId(self.handle.0, &mut pid) }.ok()?;
+        crate::game_finder::program_path(pid)
     }
 
     /// True once a client is there; false after `stop` or a failure.
@@ -509,6 +527,14 @@ mod tests {
     const SOON: Duration = Duration::from_secs(5);
 
     #[test]
+    fn both_ends_know_the_other_program() {
+        let (server, client) = pair("programs");
+        let me = std::env::current_exe().unwrap();
+        assert_eq!([server.client_program(), client.server_program()], [Some(me.clone()), Some(me)]);
+        assert!(!is_of_another_copy(&test_name("nobody")), "no recorder at all");
+    }
+
+    #[test]
     fn long_lines_arrive_whole() {
         let (server, client) = pair("long");
         let long: Vec<u8> = (0..5_000_000u32).map(|i| b'a' + (i % 26) as u8).collect();
@@ -586,7 +612,7 @@ mod tests {
         let answered = AtomicBool::new(false);
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                run_pipe_server(&name, &stop, |_| {
+                answer_pipe(&name, &stop, |_| {
                     answered.store(true, Ordering::Relaxed);
                     Reply::err("answered".to_owned())
                 })
@@ -612,6 +638,22 @@ mod tests {
         });
     }
 
+    /// A thread that died lets go of its pipe at once.
+    #[test]
+    fn busy_is_told_from_gone() {
+        let slow = |_| {
+            std::thread::sleep(Duration::from_millis(300));
+            Reply::default()
+        };
+        let still_busy = |name: &str, at_most: u64| {
+            drop(open_soon(name));
+            ask(name, &Request::State, Duration::from_millis(at_most)).unwrap_err().still_busy
+        };
+        with_server("busy", slow, |name| assert!(still_busy(name, 50)));
+        with_server("gone", |_| panic!("expected by the test"), |name| assert!(!still_busy(name, 5000)));
+        assert!(!ask(&test_name("nobody"), &Request::State, SOON).unwrap_err().still_busy);
+    }
+
     #[test]
     fn broken_json_is_answered_and_the_connection_stays() {
         let answer = |_| Reply::err("fine".to_owned());
@@ -620,7 +662,7 @@ mod tests {
             let mut lines = LineReader::default();
             pipe.write_all(b"{nonsense\n", SOON).unwrap();
             let first = lines.next(&pipe, SOON, None).unwrap();
-            assert!(String::from_utf8_lossy(&first).contains("Invalid IPC JSON: "));
+            assert!(String::from_utf8_lossy(&first).contains("The request cannot be read: "));
             let mut request = serde_json::to_vec(&Request::State).unwrap();
             request.push(b'\n');
             pipe.write_all(&request, SOON).unwrap();

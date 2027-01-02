@@ -1,67 +1,39 @@
-//! Window layout for the Clean style (Medal-like): a top navigation bar and
-//! an icon rail on the window background, and the page content in a frame
-//! with a rounded top-left corner that runs to the window edges.
+//! Window layout for the Clean style: a top navigation bar and an icon rail on
+//! the window background, and the page content in a frame with a rounded
+//! top-left corner that runs to the window edges.
 
-use egui::{Align, Layout, Margin, Pos2, Rect, Rounding};
+use egui::{Align, Layout, Margin, Pos2, Rect, Rounding, Vec2};
 use rewarp::ui_kit::theme::{color, radius, space};
-use rewarp::ui_kit::icons;
+use rewarp::ui_kit::{icons, place};
 
 use super::{folders, library, topbar, widgets, LibraryView};
-use crate::state::{NavTab, RewarpUiState, SettingsCategory};
+use crate::state::{MainPage, RewarpUiState, SettingsTab};
 use crate::ui::toast;
 
 pub(super) const RAIL_W: f32 = 64.0;
 
 /// Draws the whole Clean window except shared overlays (clip viewer,
-/// dialogs, toasts), which `render_app` draws on top.
+/// dialogs, toasts), which `draw_window` draws on top.
 pub(in crate::ui) fn render_shell(
     ctx: &egui::Context,
     state: &mut RewarpUiState,
     now_secs: f64,
-    modal_blocking: bool,
+    behind_dialog: bool,
 ) {
-    // Scroll bars, applied once (marked by the 12 px strip they reserve).
-    if ctx.style().spacing.scroll.floating_allocated_width != 12.0 {
-        ctx.style_mut(|s| {
-            // Thin and always faintly visible; on hover it widens a little, in
-            // grey (never white), inside its own reserved strip on the right,
-            // so it never covers the content.
-            let mut sc = egui::style::ScrollStyle::floating();
-            sc.bar_width = 8.0;
-            sc.floating_width = 4.0;
-            sc.floating_allocated_width = 12.0;
-            sc.bar_inner_margin = 2.0;
-            sc.bar_outer_margin = 2.0;
-            sc.handle_min_length = 40.0;
-            sc.foreground_color = false;
-            sc.dormant_background_opacity = 0.0;
-            sc.active_background_opacity = 0.0;
-            sc.interact_background_opacity = 0.3;
-            sc.dormant_handle_opacity = 0.7;
-            sc.active_handle_opacity = 0.9;
-            sc.interact_handle_opacity = 1.0;
-            s.spacing.scroll = sc;
-            // Track and handle colours (the handle uses the widget fills).
-            s.visuals.extreme_bg_color = color::RAISED;
-            s.visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(78, 78, 84);
-            s.visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(105, 105, 112);
-            s.visuals.widgets.active.bg_fill = egui::Color32::from_rgb(128, 128, 136);
-        });
-    }
     let has_some = matches!(state.pages.view, LibraryView::Trash | LibraryView::Favorites);
-    let shows_them = state.browsing.page == NavTab::Screenshots || state.browsing.page == NavTab::AllClips && has_some;
+    let shows_them = state.browsing.page == MainPage::Screenshots || state.browsing.page == MainPage::AllClips && has_some;
     if !shows_them {
         state.pages.screenshots.rest();
     }
-    if state.browsing.page == NavTab::Favorites {
+    if state.browsing.page == MainPage::Favorites {
         state.pages.view = LibraryView::Favorites;
-        state.browsing.page = NavTab::AllClips;
+        state.browsing.page = MainPage::AllClips;
     }
 
     egui::TopBottomPanel::top("page_top_nav")
         .exact_height(topbar::BAR_H)
         .show_separator_line(false)
-        .frame(egui::Frame::none().fill(color::SIDE))
+        .frame(egui::Frame::none().fill(color::side()))
         .show(ctx, |ui| {
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 topbar::render(ui, ctx, state, now_secs);
@@ -72,37 +44,34 @@ pub(in crate::ui) fn render_shell(
     // Before the page, which may have something else at the bottom.
     toast::keep_to(ctx, toast::Place { middle: title_line(ctx).x, bottom: ctx.screen_rect().bottom() - space::XXL, gap: Rect::NOTHING });
 
-    egui::CentralPanel::default()
-        .frame(egui::Frame::none().fill(color::SIDE).inner_margin(Margin {
-            left: 0.0,
-            right: space::SM,
-            top: 0.0,
-            bottom: space::SM,
-        }))
-        .show(ctx, |ui| {
-            let frame = ui.max_rect();
-            ui.painter().rect_filled(frame, Rounding::same(radius::LG), color::BG);
-            let content = Rect::from_min_max(
-                Pos2::new(frame.left() + space::XXL + 4.0, frame.top() + space::XL),
-                // The scroll bar sits in the right margin, at the edge of the page,
-                // not over the content (headers use `widgets::above_scroll`).
-                Pos2::new(frame.right(), frame.bottom()),
-            );
-            let mut c = ui.new_child(
-                egui::UiBuilder::new().max_rect(content).layout(Layout::top_down(Align::Min)),
-            );
-            c.set_clip_rect(frame);
-            if modal_blocking {
-                c.disable();
-            }
-            match state.browsing.page {
-                NavTab::Home => super::home::render(&mut c, state, now_secs),
-                NavTab::Projects => super::projects::render(&mut c, state),
-                NavTab::Screenshots => super::screenshots::render(&mut c, state, now_secs),
-                NavTab::Settings => super::settings::render(&mut c, state, now_secs),
-                _ => library::render_page(&mut c, state, now_secs),
-            }
-        });
+    state.pages.folders_in_sight = false;
+    let page = place::rest_of_window(ctx, |ui| {
+        let all = ui.max_rect();
+        let frame = Rect::from_min_max(all.min, all.max - Vec2::splat(space::SM));
+        ui.painter().rect_filled(frame, Rounding::same(radius::LG), color::bg());
+        let content = Rect::from_min_max(
+            Pos2::new(frame.left() + space::XXL + 4.0, frame.top() + space::XL),
+            // The scroll bar sits in the right margin, at the edge of the page,
+            // not over the content (headers use `widgets::above_scroll`).
+            Pos2::new(frame.right(), frame.bottom()),
+        );
+        let mut c = ui.new_child(
+            egui::UiBuilder::new().max_rect(content).layout(Layout::top_down(Align::Min)),
+        );
+        c.set_clip_rect(frame);
+        if behind_dialog {
+            c.disable();
+        }
+        match state.browsing.page {
+            MainPage::Home => super::home::render(&mut c, state, now_secs),
+            MainPage::Projects => super::projects::render(&mut c, state),
+            MainPage::Screenshots => super::screenshots::render(&mut c, state, now_secs),
+            MainPage::Settings => super::settings::render(&mut c, state, now_secs),
+            _ => library::render_page(&mut c, state, now_secs),
+        }
+        frame
+    });
+    library::carried_clips(ctx, state, page, now_secs);
 
     super::hover_play::end_frame(state);
     // Warm the GPU video decoder once, so the first hover preview or clip
@@ -130,7 +99,7 @@ fn render_rail(ctx: &egui::Context, state: &mut RewarpUiState) {
         .exact_width(RAIL_W)
         .resizable(false)
         .show_separator_line(false)
-        .frame(egui::Frame::none().fill(color::SIDE).inner_margin(Margin {
+        .frame(egui::Frame::none().fill(color::side()).inner_margin(Margin {
             left: 12.0,
             right: 12.0,
             top: space::XS,
@@ -139,24 +108,24 @@ fn render_rail(ctx: &egui::Context, state: &mut RewarpUiState) {
         .show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = space::SM;
             let tab = state.browsing.page;
-            let on_lib = tab == NavTab::AllClips;
+            let on_lib = tab == MainPage::AllClips;
             let view = state.pages.view.clone();
             let storage_page =
-                tab == NavTab::Settings && state.settings.category == SettingsCategory::Storage;
+                tab == MainPage::Settings && state.settings.category == SettingsTab::Storage;
 
-            if widgets::rail_button(ui, icons::HOME, "Home", tab == NavTab::Home).clicked() {
-                state.navigate(NavTab::Home);
+            if widgets::rail_button(ui, icons::HOME, "Home", tab == MainPage::Home).clicked() {
+                state.navigate(MainPage::Home);
             }
             let lib_active = on_lib && matches!(view, LibraryView::All | LibraryView::Folder(_));
             if widgets::rail_button(ui, icons::CLIPS, "Library", lib_active).clicked() {
                 open(state, LibraryView::All);
             }
-            if widgets::rail_button(ui, icons::SCREENSHOTS, "Screenshots", tab == NavTab::Screenshots).clicked() {
-                state.navigate(NavTab::Screenshots);
+            if widgets::rail_button(ui, icons::SCREENSHOTS, "Screenshots", tab == MainPage::Screenshots).clicked() {
+                state.navigate(MainPage::Screenshots);
             }
-            if widgets::rail_button(ui, icons::PROJECTS, "Projects", tab == NavTab::Projects).clicked() {
+            if widgets::rail_button(ui, icons::PROJECTS, "Projects", tab == MainPage::Projects).clicked() {
                 state.pages.projects.forget();
-                state.navigate(NavTab::Projects);
+                state.navigate(MainPage::Projects);
             }
             if widgets::rail_button(ui, icons::FAVORITE, "Favorites", on_lib && view == LibraryView::Favorites).clicked() {
                 open(state, LibraryView::Favorites);
@@ -167,23 +136,23 @@ fn render_rail(ctx: &egui::Context, state: &mut RewarpUiState) {
 
             ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.y = space::SM;
-                if widgets::rail_button(ui, icons::SETTINGS, "Settings", tab == NavTab::Settings && !storage_page)
+                if widgets::rail_button(ui, icons::SETTINGS, "Settings", tab == MainPage::Settings && !storage_page)
                     .clicked()
                 {
                     if storage_page {
-                        state.open_settings(SettingsCategory::Capture, 0);
+                        state.open_settings(SettingsTab::Capture, 0);
                     }
-                    state.navigate(NavTab::Settings);
+                    state.navigate(MainPage::Settings);
                 }
                 // With a limit set, a ring shows how full it is.
                 let cap = state.snapshot.config.library.limit_gb as f32;
                 let storage = if cap > 0.0 {
-                    widgets::rail_storage(ui, state.used_storage_gb(), cap, storage_page)
+                    widgets::rail_storage(ui, state.used_gb(), cap, storage_page)
                 } else {
                     widgets::rail_button(ui, icons::STORAGE, "Storage", storage_page)
                 };
                 if storage.clicked() {
-                    state.open_settings(SettingsCategory::Storage, 0);
+                    state.open_settings(SettingsTab::Storage, 0);
                 }
                 // Sends the log to us, with a few words about what went wrong.
                 let open = state.pages.send_logs.is_some();
@@ -199,5 +168,5 @@ fn open(state: &mut RewarpUiState, view: LibraryView) {
         state.marked.clear();
     }
     state.pages.view = view;
-    state.navigate(NavTab::AllClips);
+    state.navigate(MainPage::AllClips);
 }

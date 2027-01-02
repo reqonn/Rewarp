@@ -1,12 +1,12 @@
 ---
-name: Feature Request
-about: Suggest an improvement or new feature for Rewarp
+name: Idea
+about: Something new for Rewarp, or something it could do better
 title: "[Feature]: "
 labels: enhancement
 ---
 
-**Problem / Use case**
-What problem would this solve?
+**What is missing?**
 
-**Proposed solution**
-Describe how you'd like it to work.
+**When would you use it?**
+
+**How should it work?**

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::ui::pages::widgets::{self, ItemKind};
-use rewarp::ui_kit::{icons, theme::radius, theme::text};
+use rewarp::ui_kit::{icons, place, theme::radius, theme::text};
 
 const SPEEDS: [f32; 7] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 const MENU_W: f32 = 180.0;
@@ -18,7 +18,7 @@ fn is_same(a: f32, b: f32) -> bool {
 }
 
 fn galley(ui: &Ui, speed: f32) -> Arc<egui::Galley> {
-    let tint = if is_same(speed, 1.0) { Color32::WHITE } else { color::ACCENT_DEFAULT };
+    let tint = if is_same(speed, 1.0) { Color32::WHITE } else { color::accent() };
     ui.painter().layout_no_wrap(speed_label(speed), text::title(), tint)
 }
 
@@ -27,7 +27,7 @@ pub(super) fn button_width(ui: &Ui, speed: f32) -> f32 {
 }
 
 pub(super) fn button(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, rect: Rect) {
-    let resp = ui.interact(rect, Id::new(("viewer_speed", f.clip.id)), Sense::click());
+    let resp = place::clickable(ui, rect, ("viewer_speed", f.clip.id));
     if resp.hovered() {
         ui.painter().rect_filled(rect, radius::MD, color::HOVER_VEIL);
         f.ctx.set_cursor_icon(CursorIcon::PointingHand);
@@ -35,7 +35,7 @@ pub(super) fn button(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, re
     let words = galley(ui, state.player.speed);
     let at = rect.center() - words.size() / 2.0;
     ui.painter().galley(at, words, Color32::WHITE);
-    let resp = resp.on_hover_text(tr_ui("Playback speed"));
+    let resp = resp.on_hover_text(tr("Playback speed"));
 
     let pos = Pos2::new(rect.right() - MENU_W, rect.top() - 8.0 - MENU_H);
     menus::attached(state, f, menus::ViewerMenu::Speed, &resp, pos, MENU_W, menu);

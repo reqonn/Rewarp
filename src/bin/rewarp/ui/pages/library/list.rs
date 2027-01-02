@@ -10,7 +10,7 @@ pub(in crate::ui) enum Source {
     Trash,
 }
 
-pub(in crate::ui) fn clips_of(state: &RewarpUiState, src: Source) -> &[ClipRecord] {
+pub(in crate::ui) fn clips_of(state: &RewarpUiState, src: Source) -> &[SavedClip] {
     match src {
         Source::Library => &state.snapshot.library.clips,
         Source::Trash => &state.snapshot.library.trash,
@@ -20,7 +20,7 @@ pub(in crate::ui) fn clips_of(state: &RewarpUiState, src: Source) -> &[ClipRecor
 // ---------------------------------------------------------------------------
 // Cached clip lists
 
-pub(in crate::ui) type ListKey = (u64, LibraryView, Option<String>, String, SortOrder);
+pub(in crate::ui) type ListKey = (u64, LibraryView, Option<String>, String, ClipSort);
 
 #[derive(Default)]
 pub(in crate::ui) struct ClipListCache {
@@ -59,7 +59,7 @@ pub(in crate::ui) fn visible_clips(state: &mut RewarpUiState) -> Rc<[usize]> {
 /// Whether the page is one of the library with clips to choose: not the Trash,
 /// and not Home, which only has the newest.
 pub(in crate::ui) fn is_library(state: &RewarpUiState) -> bool {
-    state.browsing.page == crate::state::NavTab::AllClips && state.pages.view != LibraryView::Trash
+    state.browsing.page == crate::state::MainPage::AllClips && state.pages.view != LibraryView::Trash
 }
 
 /// Marks everything the page shows.
@@ -86,11 +86,11 @@ pub(in crate::ui) fn all_starred(state: &RewarpUiState) -> bool {
 /// The one filter and order for clips: places in `clips` of those that fit.
 /// No `view` takes them from everywhere; `query` is in small letters; without
 /// `sort` they stay as they are.
-fn pick(clips: &[ClipRecord], view: Option<&LibraryView>, game: Option<&str>, query: &str, sort: Option<SortOrder>) -> Vec<usize> {
+fn pick(clips: &[SavedClip], view: Option<&LibraryView>, game: Option<&str>, query: &str, sort: Option<ClipSort>) -> Vec<usize> {
     // Clips filed in a folder live in that folder, not in the list above it. Who
     // looks for something finds them there as well.
     let deep = !query.is_empty() || game.is_some();
-    let fits = |c: &ClipRecord| {
+    let fits = |c: &SavedClip| {
         let its = c.collection.as_deref();
         let in_view = match view {
             None | Some(LibraryView::Trash) => true,
@@ -118,12 +118,12 @@ pub(in crate::ui) fn page_order(state: &mut RewarpUiState) -> Vec<i64> {
 
 /// Newest clips for Home, cached on the clip revision.
 pub(in crate::ui) fn recent_clips(state: &mut RewarpUiState) -> Rc<[usize]> {
-    let key: ListKey = (state.clips_rev, LibraryView::All, None, String::new(), SortOrder::Newest);
+    let key: ListKey = (state.clips_rev, LibraryView::All, None, String::new(), ClipSort::Newest);
     if state.pages.home_cache.key.as_ref() == Some(&key) {
         return state.pages.home_cache.indices.clone();
     }
     // Home shows every clip, filed or not, newest first.
-    let indices: Rc<[usize]> = pick(&state.snapshot.library.clips, None, None, "", Some(SortOrder::Newest)).into();
+    let indices: Rc<[usize]> = pick(&state.snapshot.library.clips, None, None, "", Some(ClipSort::Newest)).into();
     state.pages.home_cache = ClipListCache { key: Some(key), indices: indices.clone() };
     indices
 }
@@ -167,26 +167,26 @@ pub(in crate::ui) fn view_key(view: &LibraryView) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::NavTab;
+    use crate::state::MainPage;
     use crate::ui::viewer::tests::clip;
 
-    fn library(clips: Vec<ClipRecord>) -> RewarpUiState {
+    fn library(clips: Vec<SavedClip>) -> RewarpUiState {
         let mut state = RewarpUiState::for_tests();
         state.snapshot.library.clips = clips;
-        state.browsing.page = NavTab::AllClips;
+        state.browsing.page = MainPage::AllClips;
         state
     }
 
     #[test]
     fn clips_have_a_fixed_order_for_equal_dates_and_lengths() {
-        let one = |id, made_at, secs| ClipRecord { made_at, secs, ..clip(id) };
+        let one = |id, made_at, secs| SavedClip { made_at, secs, ..clip(id) };
         let mut state = library(vec![one(1, 10, 5.0), one(3, 20, 5.0), one(2, 20, 9.0)]);
-        for (sort, ids) in [(SortOrder::Newest, [3, 2, 1]), (SortOrder::Oldest, [1, 2, 3]), (SortOrder::Longest, [2, 3, 1])] {
+        for (sort, ids) in [(ClipSort::Newest, [3, 2, 1]), (ClipSort::Oldest, [1, 2, 3]), (ClipSort::Longest, [2, 3, 1])] {
             state.browsing.sort = sort;
             assert_eq!(page_order(&mut state), ids);
         }
         // Home keeps to the newest.
-        state.browsing.page = NavTab::Home;
+        state.browsing.page = MainPage::Home;
         assert_eq!(page_order(&mut state), [3, 2, 1]);
     }
 
@@ -194,10 +194,10 @@ mod tests {
     fn search_game_and_folder_narrow_the_list() {
         let mut state = library(vec![
             clip(1),
-            ClipRecord { game: "KÄSE Quest".into(), favorite: true, ..clip(2) },
-            ClipRecord { collection: Some("Best".into()), ..clip(3) },
-            ClipRecord { collection: Some("Best/Of".into()), ..clip(4) },
-            ClipRecord { collection: Some("Bester".into()), ..clip(5) },
+            SavedClip { game: "KÄSE Quest".into(), favorite: true, ..clip(2) },
+            SavedClip { collection: Some("Best".into()), ..clip(3) },
+            SavedClip { collection: Some("Best/Of".into()), ..clip(4) },
+            SavedClip { collection: Some("Bester".into()), ..clip(5) },
         ]);
         assert_eq!(page_order(&mut state), [1, 2]);
         state.browsing.search = "  käse ".into();
@@ -215,7 +215,7 @@ mod tests {
         assert_eq!(page_order(&mut state), [2]);
         state.pages.view = LibraryView::Folder("Best".into());
         assert_eq!(page_order(&mut state), [3]);
-        state.browsing.page = NavTab::Home;
+        state.browsing.page = MainPage::Home;
         assert_eq!(page_order(&mut state), [1, 2, 3, 4, 5]);
     }
 
@@ -240,7 +240,7 @@ mod tests {
         let mark = |state: &mut RewarpUiState| state.marked.ids = vec![1, 2];
         mark(&mut state);
         // Another order, or a new clip: they are all still there.
-        state.browsing.sort = SortOrder::Oldest;
+        state.browsing.sort = ClipSort::Oldest;
         state.clips_rev += 1;
         visible_clips(&mut state);
         assert_eq!(state.marked.ids.len(), 2);
@@ -258,7 +258,7 @@ mod tests {
         visible_clips(&mut state);
         assert!(state.marked.ids.is_empty());
         mark(&mut state);
-        state.navigate(NavTab::Home);
+        state.navigate(MainPage::Home);
         assert!(state.marked.ids.is_empty());
     }
 }

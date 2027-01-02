@@ -1,7 +1,8 @@
-//! What a screenshot costs the recording while a game keeps the graphics card
-//! busy. Nothing is shown and nothing is captured:
+//! What the recording loses while a game keeps the graphics card busy, also
+//! when a screenshot is taken. Nothing is shown and nothing is captured:
 //! `cargo test --lib busy_test -- --ignored --nocapture --test-threads=1`
-//! `REWARP_TEST_FILL=5000` also fills so many MB of the card.
+//! `REWARP_TEST_FILL=5000` also fills so many MB of the card, and
+//! `REWARP_TEST_LOAD=40` makes each picture of the game five times as much work.
 
 use std::time::{Duration, Instant};
 
@@ -16,9 +17,13 @@ const WARM_UP: u32 = 4;
 /// A screenshot every so many pictures.
 const EVERY: u32 = 30;
 
+fn number(name: &str) -> Option<u32> {
+    std::env::var(name).ok().and_then(|text| text.parse().ok())
+}
+
 /// How many MB of the card the game is to have.
 fn fill() -> usize {
-    std::env::var("REWARP_TEST_FILL").ok().and_then(|mb| mb.parse().ok()).unwrap_or(0)
+    number("REWARP_TEST_FILL").unwrap_or(0) as usize
 }
 
 fn ms(of: Duration) -> f32 {
@@ -32,11 +37,12 @@ fn keep_busy(card: &str, fill_mb: usize, stop: &AtomicBool) -> f64 {
     // 128 MB each.
     let big = (0..(fill_mb / 128).max(2)).map_while(|_| surface::new_texture(&device, &desc).ok()).collect::<Vec<_>>();
     println!("{} MB on the card", big.len() * 128);
+    let load = number("REWARP_TEST_LOAD").unwrap_or(8);
     let (mut ahead, mut n, mut pictures, start) = (VecDeque::new(), 0, 0, Instant::now());
     while !stop.load(Ordering::Relaxed) {
         // SAFETY: everything belongs to this device, which only this thread uses.
         unsafe {
-            for _ in 0..8 {
+            for _ in 0..load {
                 n += 1;
                 context.CopyResource(&big[n % big.len()], &big[(n + 1) % big.len()]);
             }
@@ -64,13 +70,12 @@ fn keep_busy(card: &str, fill_mb: usize, stop: &AtomicBool) -> f64 {
 #[test]
 #[ignore = "keeps the graphics card busy for half a minute"]
 fn a_screenshot_costs_no_pictures() {
-    let _timer = crate::win_ffi::TimerPeriodGuard::acquire_1ms();
-    crate::win_ffi::boost_current_thread_priority();
-    let hw = detect_hardware("");
-    let mut pipe = GpuCapturePipeline::open(&AppConfig::default(), &hw, Source::default()).expect("a pipeline");
+    let _on_time = crate::win32::run_on_time();
+    let hw = look_at_hardware("");
+    let mut pipe = CardCapture::open(&AppConfig::default(), &hw, Source::default()).expect("a pipeline");
     let picture = surface::black_picture(&pipe.stage.device, &pipe.stage.context, (1920, 1080)).unwrap();
     let (fps, stop) = (pipe.fps, AtomicBool::new(false));
-    println!("{}, {} fps, {:?}", hw.gpu.name, fps, pipe.active_codec);
+    println!("{}, {} fps, {:?}", hw.gpu.name, fps, pipe.codec_in_use);
     thread::scope(|s| {
         let game = s.spawn(|| keep_busy(&hw.gpu.name, fill(), &stop));
         let mut pace = Pacer::new(fps);
@@ -86,7 +91,7 @@ fn a_screenshot_costs_no_pictures() {
                 asked.push(s.spawn(move || rx.recv().ok().and_then(|read| read()).map(|_| ms(at.elapsed()))));
             }
             let (start, before) = (Instant::now(), pipe.grid.slot);
-            let next = pipe.stage.take_in(&picture).flatten().or_else(|| pipe.stage.repeat());
+            let next = pipe.stage.take_in(&picture, None).flatten().or_else(|| pipe.stage.repeat());
             let taken = start.elapsed();
             if let Some(next) = next {
                 pipe.encode(next);
@@ -112,14 +117,68 @@ fn a_screenshot_costs_no_pictures() {
     });
 }
 
+/// Records while a game takes all the card has. `REWARP_TEST_ALONE=1` leaves
+/// the game out, for when another program is to play it, or saves a clip
+/// meanwhile (`editor::saved_tests::save_bench`).
+#[test]
+#[ignore = "keeps the graphics card busy for some seconds"]
+fn a_game_that_takes_all_of_the_card_costs_no_pictures() {
+    use crate::config::{FrameRate, Resolution};
+    const SECS: u32 = 6;
+    const WARM_UP: u32 = 2;
+    let _on_time = crate::win32::run_on_time();
+    let hw = look_at_hardware("");
+    let mut all_late = Vec::new();
+    use {FrameRate::*, Resolution::*};
+    for (resolution, fps) in [(P1080, Fps60), (P1440, Fps60), (P1080, Fps120), (K4, Fps60)] {
+        let video = crate::config::VideoSettings { resolution, fps, codec: VideoCodec::Hevc, ..Default::default() };
+        let cfg = AppConfig { video, ..AppConfig::default() };
+        let source = Source { upscale: true, ..Source::default() };
+        let mut pipe = CardCapture::open(&cfg, &hw, source).expect("a pipeline");
+        let picture = surface::black_picture(&pipe.stage.device, &pipe.stage.context, (1920, 1080)).unwrap();
+        let (stop, places) = (AtomicBool::new(false), pipe.stage.on_their_way().1);
+        thread::scope(|s| {
+            let game = (number("REWARP_TEST_ALONE").is_none()).then(|| s.spawn(|| keep_busy(&hw.gpu.name, fill(), &stop)));
+            let mut pace = Pacer::new(pipe.fps);
+            let (mut late, mut worst, mut used) = (0, 0, Vec::new());
+            for n in 0..SECS * pipe.fps {
+                let before = pipe.grid.slot;
+                if let Some(next) = pipe.stage.take_in(&picture, None).flatten().or_else(|| pipe.stage.repeat()) {
+                    pipe.encode(next);
+                }
+                pipe.encoding.finished();
+                if n >= WARM_UP * pipe.fps {
+                    let missing = (pipe.grid.slot - before - 1).max(0);
+                    (late, worst) = (late + missing, worst.max(missing));
+                    used.push(pipe.stage.on_their_way().0);
+                }
+                pace.wait();
+            }
+            stop.store(true, Ordering::Relaxed);
+            let game = game.map_or(0.0, |game| game.join().unwrap());
+            used.sort_unstable();
+            println!(
+                "{}x{} {} fps: {late} of {} pictures are missing, {worst} in a row; on their way usually {}, at most {} of {places}; the game made {game:.0} pictures a second",
+                pipe.width,
+                pipe.height,
+                pipe.fps,
+                used.len(),
+                used[used.len() / 2],
+                used[used.len() - 1],
+            );
+            all_late.push((late, used.len()));
+        });
+    }
+    assert!(all_late.iter().all(|(late, all)| late * 50 < *all as i64), "{all_late:?}");
+}
+
 /// What costs the time when a picture is copied for a screenshot.
 #[test]
 #[ignore = "keeps the graphics card busy for some seconds"]
 fn what_each_step_takes() {
     const STEPS: [&str; 7] = ["making the texture", "copying", "sending it off", "waiting", "reading", "giving it back", "dropping it"];
-    let _timer = crate::win_ffi::TimerPeriodGuard::acquire_1ms();
-    crate::win_ffi::boost_current_thread_priority();
-    let card = detect_hardware("").gpu.name;
+    let _on_time = crate::win32::run_on_time();
+    let card = look_at_hardware("").gpu.name;
     let (device, context, _) = hardware::open_recording_device(&card).unwrap();
     let from = surface::black_picture(&device, &context, (1920, 1080)).unwrap();
     let desc = D3D11_TEXTURE2D_DESC {

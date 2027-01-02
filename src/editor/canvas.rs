@@ -7,9 +7,10 @@ use std::sync::Arc;
 use super::look;
 use super::model::{Edges, Part, Placed, Project};
 use super::titles::{self, Picture};
-use crate::transcoder::source::Pixels;
+use crate::recode::source::Pixels;
 use image::RgbaImage;
 use crate::video_out::{cpu, gpu::Converter, Gpu, PictureIn};
+use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 
 /// Width of the small picture that becomes the blurred background. The preview
 /// shows the same one.
@@ -137,11 +138,22 @@ impl Overlay {
 
 type StillKey = (u64, [f32; 4], (u32, u32));
 
+/// What the card draws the pictures of one part with, and into. Made once: it
+/// is the same for every frame.
+struct Target {
+    key: (u64, (u32, u32)),
+    texture: ID3D11Texture2D,
+    converter: Converter,
+}
+
+/// More parts than this are hardly shown at once.
+const TARGETS: usize = 8;
+
 pub(super) struct Canvas {
     project: Arc<Project>,
     size: (u32, u32),
     pub nv12: Vec<u8>,
-    converter: Converter,
+    targets: Vec<Target>,
     /// Titles drawn so far that are still needed.
     overlays: Vec<Overlay>,
     /// Pictures one can see through, by their part and size.
@@ -156,7 +168,7 @@ pub(super) struct Canvas {
 impl Canvas {
     pub fn new(project: Arc<Project>, size: (u32, u32)) -> Self {
         let nv12 = vec![0; size.0 as usize * size.1 as usize * 3 / 2];
-        Self { project, size, nv12, converter: Converter::default(), overlays: Vec::new(), clear: Vec::new(), stills: Vec::new(), soft: None }
+        Self { project, size, nv12, targets: Vec::new(), overlays: Vec::new(), clear: Vec::new(), stills: Vec::new(), soft: None }
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -287,9 +299,9 @@ impl Canvas {
         }
         let mut out = match (d.pixels, gpu) {
             (Pixels::Texture(tex, slice, pic), Some(g)) => {
-                let dst = g.nv12_texture(size.0, size.1)?;
-                self.converter.draw(g, tex, *slice, cut(*pic, from), &dst, size)?;
-                g.read_nv12(&dst, size.0, size.1)?
+                let to = self.target(g, (d.part.id, size))?;
+                to.converter.draw(g, tex, *slice, cut(*pic, from), &to.texture, size)?;
+                g.read_nv12(&to.texture, size.0, size.1)?
             }
             (Pixels::Memory(d, w, h), _) => {
                 let (d, w, h) = cut_memory(d, *w, *h, from);
@@ -323,6 +335,21 @@ impl Canvas {
             self.stills.push((key, out.clone()));
         }
         Ok(out)
+    }
+
+    fn target(&mut self, gpu: &Gpu, key: (u64, (u32, u32))) -> Result<&mut Target, String> {
+        let at = match self.targets.iter().position(|t| t.key == key) {
+            Some(at) => at,
+            None => {
+                let texture = gpu.nv12_texture(key.1 .0, key.1 .1)?;
+                if self.targets.len() == TARGETS {
+                    self.targets.remove(0);
+                }
+                self.targets.push(Target { key, texture, converter: Converter::default() });
+                self.targets.len() - 1
+            }
+        };
+        Ok(&mut self.targets[at])
     }
 
     /// Draws a picture one can see through. False if it is not one.

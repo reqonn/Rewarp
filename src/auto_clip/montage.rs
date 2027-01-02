@@ -11,20 +11,24 @@ const JOIN: f64 = 1.5;
 /// A montage gets about this long; what is best goes in first.
 const LONGEST: f64 = 180.0;
 
+fn is_good(mark: &Mark) -> bool {
+    mark.what.moment().is_some_and(Highlight::is_proud)
+}
+
 /// Whether there is something to make a montage of.
 pub fn is_worth_it(marks: &[Mark]) -> bool {
-    marks.iter().filter(|mark| mark.what.is_some_and(Highlight::is_proud)).count() >= 2
+    marks.iter().filter(|mark| is_good(mark)).count() >= 2
 }
 
 /// From and to, in seconds and in the order they happened, out of a video of
 /// `secs` seconds. Empty if nothing in it is marked as a good moment.
 pub fn best_stretches(marks: &[Mark], secs: f64) -> Vec<(f64, f64)> {
     let mut all: Vec<Stretch> = Vec::new();
-    let mut good: Vec<Mark> = marks.iter().copied().filter(|mark| mark.what.is_some_and(Highlight::is_proud)).collect();
+    let mut good: Vec<Mark> = marks.iter().copied().filter(is_good).collect();
     good.sort_unstable();
     for mark in good.iter().filter(|mark| mark.secs() < secs) {
         let (from, to) = ((mark.secs() - BEFORE).max(0.0), (mark.secs() + AFTER).min(secs));
-        let rank = mark.what.map_or(0, Highlight::rank);
+        let rank = mark.what.moment().map_or(0, Highlight::rank);
         match all.last_mut() {
             Some(last) if from - last.to < JOIN => {
                 last.to = to;
@@ -57,9 +61,10 @@ struct Stretch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::library::MarkKind;
 
     fn at(secs: u32, what: Highlight) -> Mark {
-        Mark { ms: secs * 1000, what: Some(what) }
+        Mark { ms: secs * 1000, what: MarkKind::Moment(what) }
     }
 
     #[test]

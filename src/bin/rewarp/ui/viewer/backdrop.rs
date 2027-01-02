@@ -3,6 +3,7 @@
 use super::*;
 use crate::ui::pages::page_bar;
 use egui::ColorImage;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::radius;
 use std::time::Duration;
 
@@ -18,7 +19,7 @@ pub(super) enum Picture {
 }
 
 pub(super) fn prepare(state: &mut RewarpUiState, f: &ViewerFrame) -> Picture {
-    if state.viewer.fullscreen || state.viewer.backdrop.is_some() || state.is_eco_active() {
+    if state.viewer.fullscreen || state.viewer.backdrop.is_some() || state.saves_power() {
         return Picture::Settled;
     }
     let Some(asked_at) = state.viewer.backdrop_asked_at else {
@@ -104,15 +105,14 @@ pub(super) fn paint(ui: &Ui, picture: Option<&egui::TextureHandle>, screen: Rect
     let bar = screen.top() > ui.ctx().screen_rect().top();
     let top = if bar { radius::LG } else { 0.0 };
     let round = Rounding { nw: top, ne: top, sw: 0.0, se: 0.0 };
-    let veil = |alpha: f32| Color32::from_rgba_unmultiplied(6, 8, 13, (alpha * opened) as u8);
+    let veil = |solid: f32| color::veil().gamma_multiply(solid * opened);
     let Some(tex) = picture else {
-        painter.rect_filled(screen, 0.0, veil(218.0));
+        painter.rect_filled(screen, 0.0, veil(0.85));
         return;
     };
-    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-    painter.rect_filled(screen.with_max_y(screen.top() + top), 0.0, color::SIDE.gamma_multiply(opened));
-    paint_rounded_image(painter, tex.id(), screen, round, uv, white_a((255.0 * opened) as u8));
-    painter.rect_filled(screen, round, veil(150.0));
+    painter.rect_filled(screen.with_max_y(screen.top() + top), 0.0, color::side().gamma_multiply(opened));
+    paint_rounded(painter, tex.id(), screen, round, place::WHOLE, white_a((255.0 * opened) as u8));
+    painter.rect_filled(screen, round, veil(0.59));
 }
 
 #[cfg(test)]

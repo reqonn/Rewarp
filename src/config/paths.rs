@@ -3,31 +3,32 @@
 use super::AppConfig;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static IS_REWARP: AtomicBool = AtomicBool::new(false);
+
+/// For the first line in the `main` of our programs. Nothing else gets at the
+/// settings, the clips, the log and the Recycle Bin of whoever runs it: tests
+/// never come by here, whatever their program is called.
+pub fn this_is_rewarp() {
+    IS_REWARP.store(true, Ordering::Relaxed);
+}
+
+pub(crate) fn is_rewarp() -> bool {
+    IS_REWARP.load(Ordering::Relaxed)
+}
 
 impl AppConfig {
     /// Folder for settings and other data. Only answers the question; nothing
     /// is created.
-    pub fn app_data_dir() -> PathBuf {
-        if runs_tests() {
+    pub fn rewarp_folder() -> PathBuf {
+        if !is_rewarp() {
             return std::env::temp_dir().join("rewarp-tests");
         }
         let program = std::env::current_exe().ok();
         let program_dir = program.as_deref().and_then(Path::parent);
         crate::store::data_dir().unwrap_or_else(|| data_dir(program_dir, std::env::var_os("APPDATA")))
     }
-}
-
-/// Tests must never get at the settings, the clips or the Recycle Bin of whoever
-/// runs them.
-pub(crate) fn runs_tests() -> bool {
-    cfg!(test) || std::env::current_exe().is_ok_and(|program| is_of_tests(&program))
-}
-
-/// Cargo ends the names of test programs with 16 hexadecimal digits, wherever
-/// it puts them.
-fn is_of_tests(program: &Path) -> bool {
-    let name = program.file_stem().unwrap_or_default().to_string_lossy();
-    name.rsplit_once('-').is_some_and(|(_, end)| end.len() == 16 && end.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// A `portable.flag` next to the program keeps everything there, for use from
@@ -42,7 +43,7 @@ fn data_dir(program_dir: Option<&Path>, app_data: Option<OsString>) -> PathBuf {
     }
 }
 
-pub(super) fn default_clips_folder() -> String {
+pub(super) fn usual_clips_folder() -> String {
     clips_folder_in(std::env::var_os("USERPROFILE"))
 }
 
@@ -64,9 +65,8 @@ mod tests {
 
     #[test]
     fn tests_have_a_folder_of_their_own() {
-        assert!(AppConfig::app_data_dir().starts_with(std::env::temp_dir()));
-        assert!(is_of_tests(&std::env::current_exe().unwrap()));
-        assert!(!is_of_tests(Path::new(r"C:\Programs\Rewarp\rewarp-recorder.exe")));
+        assert!(!is_rewarp());
+        assert!(AppConfig::rewarp_folder().starts_with(std::env::temp_dir()));
     }
 
     #[test]

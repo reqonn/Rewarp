@@ -2,9 +2,9 @@
 
 use super::files::{is_live, sound_path};
 use super::{SpoolMeta, HEADER_LEN, KINDS, KIND_ENCODED, KIND_END, KIND_FORMAT, KIND_PICTURE, LOG, MOST_DATA, SHORTEST};
+use crate::clip_file::live::head_len;
 use crate::log;
-use crate::remuxer::live::head_len;
-use crate::ring_buffer::{useful_parts, EncodedPacket, Footage, FootagePart, PacketData, PacketTrack};
+use crate::replay_buffer::{useful_parts, Footage, FootagePart, MediaPacket, MediaTrack, PacketData};
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
@@ -38,10 +38,9 @@ fn read_footage(path: &Path, meta: &SpoolMeta) -> Result<Footage, String> {
 }
 
 fn read_records(path: &Path, footage: &mut Footage) -> Result<(), String> {
-    let open = || File::open(path).map_err(|e| format!("open spool failed: {e}"));
+    let open = || File::open(path).map_err(|e| format!("open the recording: {e}"));
     let file = open()?;
-    let stat = file.metadata();
-    let file_len = stat.map_err(|e| format!("stat spool failed: {e}"))?.len();
+    let file_len = file.metadata().map_err(read_failed)?.len();
     let mut walk = BufReader::with_capacity(WALK_BUFFER, file);
     // Not asked from the file, whose beginning may be damaged.
     let mut offset = if is_live(path) { head_len().min(file_len) } else { 0 };
@@ -54,7 +53,7 @@ fn read_records(path: &Path, footage: &mut Footage) -> Result<(), String> {
         let Some(header) = next_header(&mut walk, file_len - offset)? else {
             log::warn(
                 LOG,
-                &format!("spool ends early at offset {offset}; keeping what is before it"),
+                &format!("the recording ends early, at byte {offset}; what is before it is kept"),
             );
             break;
         };
@@ -80,7 +79,7 @@ fn read_records(path: &Path, footage: &mut Footage) -> Result<(), String> {
         } else {
             log::warn(
                 LOG,
-                &format!("unknown record in the spool at offset {offset}; skipped"),
+                &format!("something unknown in the recording, at byte {offset}; left out"),
             );
             skip(&mut walk, header.len)?;
         }
@@ -90,7 +89,7 @@ fn read_records(path: &Path, footage: &mut Footage) -> Result<(), String> {
 }
 
 fn read_failed(e: std::io::Error) -> String {
-    format!("read spool failed: {e}")
+    format!("read the recording: {e}")
 }
 
 fn skip(walk: &mut BufReader<File>, len: u32) -> Result<(), String> {
@@ -112,8 +111,7 @@ fn next_header(walk: &mut impl Read, bytes_left: u64) -> Result<Option<Header>, 
         return Ok(None);
     }
     let mut bytes = [0; HEADER_LEN];
-    walk.read_exact(&mut bytes)
-        .map_err(|e| format!("read spool header failed: {e}"))?;
+    walk.read_exact(&mut bytes).map_err(read_failed)?;
     let header = Header::parse(&bytes);
     // After a power cut a file can have grown without its data: only zeros.
     let is_blank = header.len == 0 && header.duration == 0;
@@ -143,17 +141,17 @@ impl Header {
     }
 
     /// `None` for records that are not packets.
-    fn packet(&self, data: PacketData) -> Option<EncodedPacket> {
+    fn packet(&self, data: PacketData) -> Option<MediaPacket> {
         let track = match self.kind {
-            KIND_PICTURE => PacketTrack::Video,
+            KIND_PICTURE => MediaTrack::Video,
             kind => KINDS.iter().find(|(known, _)| *known == kind)?.1,
         };
-        Some(EncodedPacket {
+        Some(MediaPacket {
             track,
-            pts_100ns: self.pts,
-            dts_100ns: self.dts,
-            duration_100ns: self.duration,
-            is_idr_keyframe: self.is_key,
+            at_100ns: self.pts,
+            decode_at_100ns: self.dts,
+            lasts_100ns: self.duration,
+            is_key: self.is_key,
             data,
         })
     }

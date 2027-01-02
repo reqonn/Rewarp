@@ -4,9 +4,9 @@ use egui::{RichText, Ui};
 use rewarp::ui_kit::theme::{color, space, text};
 
 use super::{finish, grid, picked, tend, Place, Screenshots};
+use crate::state::ClipSort;
 use crate::state::RewarpUiState;
-use crate::state::SortOrder;
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 impl Screenshots {
     /// How many there are, with the filter and the search of the page.
@@ -20,7 +20,7 @@ pub(in crate::ui::pages) fn before(ui: &Ui, state: &mut RewarpUiState, now: f64)
     tend(ui.ctx(), state, Place::Favorites, now);
     let query = state.browsing.search.trim().to_lowercase();
     let page = &mut state.pages.screenshots;
-    page.starred = (state.pages.game_filter.clone(), state.browsing.sort == SortOrder::Oldest);
+    page.starred = (state.pages.game_filter.clone(), state.browsing.sort == ClipSort::Oldest);
     page.look_for(page.only.clone(), query);
     page.keep_shown();
 }
@@ -38,7 +38,7 @@ pub(in crate::ui::pages) fn section(ui: &mut Ui, state: &mut RewarpUiState, belo
         picked::keys(ui, page);
     }
     if below {
-        ui.label(RichText::new(tr_ui("Screenshots")).font(text::title()).color(color::TEXT));
+        ui.label(RichText::new(tr("Screenshots")).font(text::title()).color(color::TEXT));
         ui.add_space(space::MD);
     }
     let hit = grid(ui, state, &shots);

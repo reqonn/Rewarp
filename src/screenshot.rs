@@ -141,9 +141,9 @@ pub fn unique_screenshot_path(dir: &Path, file_name: &str) -> PathBuf {
     if !first.exists() {
         return first;
     }
-    let stem = file_name.strip_suffix(".png").unwrap_or(file_name);
+    let (stem, ending) = file_name.rsplit_once('.').unwrap_or((file_name, "png"));
     (2..=999)
-        .map(|n| dir.join(format!("{stem} ({n}).png")))
+        .map(|n| dir.join(format!("{stem} ({n}).{ending}")))
         .find(|path| !path.exists())
         .unwrap_or(first)
 }
@@ -193,28 +193,7 @@ fn into_rgba(mut pixels: Vec<u8>) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A folder of its own for each test, removed afterwards.
-    struct TestDir(PathBuf);
-
-    impl TestDir {
-        fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("rewarp-{name}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(&dir).unwrap();
-            Self(dir)
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::test_dir::TestDir;
 
     const TIME: LocalTime =
         LocalTime { year: 2026, month: 3, day: 7, hour: 9, minute: 5, second: 2 };
@@ -233,38 +212,41 @@ mod tests {
     #[test]
     fn the_second_file_of_a_second_gets_a_number() {
         let dir = TestDir::new("shot-names");
-        assert_eq!(unique_screenshot_path(dir.path(), "a.png"), dir.path().join("a.png"));
-        fs::write(dir.path().join("a.png"), "x").unwrap();
-        assert_eq!(unique_screenshot_path(dir.path(), "a.png"), dir.path().join("a (2).png"));
-        fs::write(dir.path().join("a (2).png"), "x").unwrap();
-        assert_eq!(unique_screenshot_path(dir.path(), "a.png"), dir.path().join("a (3).png"));
+        assert_eq!(unique_screenshot_path(&dir, "a.png"), dir.join("a.png"));
+        fs::write(dir.join("a.png"), "x").unwrap();
+        assert_eq!(unique_screenshot_path(&dir, "a.png"), dir.join("a (2).png"));
+        fs::write(dir.join("a (2).png"), "x").unwrap();
+        assert_eq!(unique_screenshot_path(&dir, "a.png"), dir.join("a (3).png"));
+        // One that somebody put there.
+        fs::write(dir.join("v1.5.jpg"), "x").unwrap();
+        assert_eq!(unique_screenshot_path(&dir, "v1.5.jpg"), dir.join("v1.5 (2).jpg"));
     }
 
     #[test]
     fn a_picture_survives_being_saved() {
         let dir = TestDir::new("shot-save");
-        let path = dir.path().join("new folder").join("p.png");
+        let path = dir.join("new folder").join("p.png");
         let bgra = vec![255, 0, 0, 0, 0, 0, 255, 0]; // blue, red
         save_png(&path, RawFrame { width: 2, height: 1, bgra }).unwrap();
 
         let read = image::open(&path).unwrap().to_rgba8();
         assert_eq!(read.dimensions(), (2, 1));
         assert_eq!(read.into_raw(), [0, 0, 255, 255, 255, 0, 0, 255]);
-        assert!(!dir.path().join("new folder").join("p.png.tmp").exists());
+        assert!(!dir.join("new folder").join("p.png.tmp").exists());
     }
 
     #[test]
     fn a_failed_save_leaves_nothing_behind() {
         let dir = TestDir::new("shot-fail");
-        let path = dir.path().join("p.png");
+        let path = dir.join("p.png");
         let short = RawFrame { width: 2, height: 2, bgra: vec![0; 4] };
         assert!(save_png(&path, short).unwrap_err().starts_with("encode png: "));
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
 
         // A folder is in the way of the final name.
         fs::create_dir(&path).unwrap();
         let fine = RawFrame { width: 1, height: 1, bgra: vec![0; 4] };
         assert!(save_png(&path, fine).unwrap_err().starts_with("rename png: "));
-        assert!(!dir.path().join("p.png.tmp").exists());
+        assert!(!dir.join("p.png.tmp").exists());
     }
 }

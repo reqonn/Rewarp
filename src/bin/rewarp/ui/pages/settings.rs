@@ -1,12 +1,13 @@
-//! Settings page (Medal-like): a grouped list of pages on
-//! the left with a search field, and the selected page on the right: a
-//! header, the page's tabs and cards of setting rows.
+//! Settings page: a grouped list of pages on the left with a search field, and
+//! the selected page on the right: a header, the page's tabs and cards of
+//! setting rows.
 //!
-//! Discrete changes are sent at once with `push_config_update`; sliders and
+//! Discrete changes are sent at once with `send_settings`; sliders and
 //! text fields are debounced through `pending_config_update`.
 
 mod about;
 mod app;
+mod appearance;
 mod audio;
 #[cfg(feature = "auto-clips")]
 mod auto_clips;
@@ -33,27 +34,29 @@ use egui::{
     Rounding, Sense, TextEdit, Ui, UiBuilder, Vec2,
 };
 use rewarp::ui_kit::icons::{self, glyph};
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 
-use crate::state::{RewarpUiState, SettingsCategory};
-use crate::ui::tr_ui;
+use crate::state::{RewarpUiState, SettingsTab};
+use crate::ui::tr;
 
 const NAV_W: f32 = 240.0;
 const NAV_ITEM_H: f32 = 36.0;
 const PAGE_MAX_W: f32 = 720.0;
 
 /// Navigation groups, in display order.
-const GROUPS: [(&str, &[SettingsCategory]); 3] = [
+const GROUPS: [(&str, &[SettingsTab]); 4] = [
     (
         "Recording",
         &[
-            SettingsCategory::Capture,
-            SettingsCategory::Audio,
-            SettingsCategory::Games,
+            SettingsTab::Capture,
+            SettingsTab::Audio,
+            SettingsTab::Games,
         ],
     ),
-    ("Clips and screenshots", &[SettingsCategory::Clipping, SettingsCategory::Screenshots, SettingsCategory::Hotkeys]),
-    ("App", &[SettingsCategory::General, SettingsCategory::Storage, SettingsCategory::Cloud, SettingsCategory::About]),
+    ("Clips and screenshots", &[SettingsTab::Clipping, SettingsTab::Screenshots, SettingsTab::Hotkeys]),
+    ("Storage", &[SettingsTab::Storage, SettingsTab::Cloud]),
+    ("App", &[SettingsTab::General, SettingsTab::Appearance, SettingsTab::About]),
 ];
 
 /// Icon, title, one-line description, tabs and search keywords of a page.
@@ -66,8 +69,8 @@ struct PageMeta {
     keywords: &'static str,
 }
 
-fn meta(cat: SettingsCategory) -> PageMeta {
-    use SettingsCategory as C;
+fn meta(cat: SettingsTab) -> PageMeta {
+    use SettingsTab as C;
     let (icon, title, desc, tabs, keywords): (_, _, _, &'static [&'static str], _) = match cat {
         C::Capture => (
             glyph::VIDEO_CAMERA,
@@ -88,7 +91,7 @@ fn meta(cat: SettingsCategory) -> PageMeta {
             "Clips",
             "Clip length, recording and playback.",
             if cfg!(feature = "auto-clips") { &["Saving", "Automatic clipping"] } else { &[] },
-            "clipping what to record desktop screen monitor display length post tail replay buffer duration aspect stretch countdown bookmark player autoplay",
+            "clipping what to record desktop screen monitor display length overlap overlapping replay buffer duration aspect stretch countdown bookmark player autoplay motion blur smooth smoothness smoother",
         ),
         C::Audio => (
             icons::AUDIO,
@@ -113,7 +116,7 @@ fn meta(cat: SettingsCategory) -> PageMeta {
         ),
         C::Storage => (
             icons::STORAGE,
-            "Storage",
+            "Local storage",
             "Clips folder, storage limit and backups.",
             &["Files", "Backups"],
             "storage clips folder disk quota limit delete import space trash backup restore",
@@ -130,7 +133,14 @@ fn meta(cat: SettingsCategory) -> PageMeta {
             "General",
             "Startup, notifications and performance.",
             &[],
-            "general notifications notification reminder popup capture disabled turned on off reset discord rich presence activity status startup windows boot close tour welcome eco performance limit memory ram cpu processor speed",
+            "general notifications notification reminder popup capture disabled turned on off clip saved microphone muted reset discord rich presence activity status startup windows boot close tour welcome eco performance limit memory ram cpu processor speed",
+        ),
+        C::Appearance => (
+            icons::COLORS,
+            "Appearance",
+            "Theme and accent color.",
+            &[],
+            "appearance theme themes accent color colour dark mode black gray grey blue purple green red pink orange yellow white look skin customize",
         ),
         C::About => (
             icons::INFO,
@@ -143,11 +153,11 @@ fn meta(cat: SettingsCategory) -> PageMeta {
     PageMeta { icon, title, desc, tabs, keywords }
 }
 
-fn matches(cat: SettingsCategory, query: &str) -> bool {
+fn matches(cat: SettingsTab, query: &str) -> bool {
     let m = meta(cat);
     query.is_empty()
         || m.title.to_lowercase().contains(query)
-        || tr_ui(m.title).to_lowercase().contains(query)
+        || tr(m.title).to_lowercase().contains(query)
         || m.keywords.contains(query)
 }
 
@@ -155,9 +165,9 @@ fn matches(cat: SettingsCategory, query: &str) -> bool {
 pub(super) fn render(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
     // Opening another page or tab closes any dropdown left open and stops the
     // microphone test.
-    let prev_id = Id::new("page_settings_prev_cat");
+    let prev_id = Id::new("settings_shown_last");
     let place = (state.settings.category, state.settings.tab);
-    if ui.data(|d| d.get_temp::<(SettingsCategory, usize)>(prev_id)) != Some(place) {
+    if ui.data(|d| d.get_temp::<(SettingsTab, usize)>(prev_id)) != Some(place) {
         ui.data_mut(|d| d.insert_temp(prev_id, place));
         kit::close_dropdowns(ui.ctx());
         state.pages.mic_test = None;
@@ -187,20 +197,20 @@ fn render_nav(ui: &mut Ui, state: &mut RewarpUiState) {
 
     // Search field.
     egui::Frame::none()
-        .fill(color::SURFACE)
+        .fill(color::surface())
         .rounding(Rounding::same(radius::MD))
         .inner_margin(Margin::symmetric(space::MD, 9.0))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            place::fill_width(ui);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = space::SM;
-                let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                icons::paint(ui.painter(), r.center(), icons::SEARCH, 14.0, color::TEXT_DIM);
+                let r = place::square(ui, 16.0);
+                icons::paint(ui.painter(), r.center(), icons::SEARCH, 14.0, color::text_dim());
                 ui.add(
                     TextEdit::singleline(&mut state.settings.search)
                         .frame(false)
                         .desired_width(ui.available_width() - 20.0)
-                        .hint_text(RichText::new(tr_ui("Search settings")).color(color::TEXT_DIM))
+                        .hint_text(RichText::new(tr("Search settings")).color(color::text_dim()))
                         .font(text::body())
                         .text_color(color::TEXT),
                 );
@@ -219,42 +229,42 @@ fn render_nav(ui: &mut Ui, state: &mut RewarpUiState) {
     let bar = egui::scroll_area::ScrollBarVisibility::AlwaysHidden;
     egui::ScrollArea::vertical().id_salt("page_settings_groups").scroll_bar_visibility(bar).show(ui, |ui| {
         for (heading, cats) in GROUPS {
-            let shown: Vec<SettingsCategory> = cats.iter().copied().filter(|c| matches(*c, &query)).collect();
+            let shown: Vec<SettingsTab> = cats.iter().copied().filter(|c| matches(*c, &query)).collect();
             if shown.is_empty() {
                 continue;
             }
-            let (hr, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
+            let hr = place::strip(ui, 24.0);
             ui.painter().text(
                 Pos2::new(hr.left() + space::MD, hr.center().y),
                 Align2::LEFT_CENTER,
-                tr_ui(heading).to_uppercase(),
+                tr(heading).to_uppercase(),
                 text::section(),
-                color::TEXT_DIM,
+                color::text_dim(),
             );
             ui.add_space(space::XS);
             for cat in shown {
                 let m = meta(cat);
                 let active = query.is_empty() && state.settings.category == cat;
-                let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), NAV_ITEM_H), Sense::click());
+                let (r, resp) = place::strip_for(ui, NAV_ITEM_H, Sense::click());
                 let hover_t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.1);
                 if active {
-                    ui.painter().rect_filled(r, Rounding::same(radius::MD), color::RAISED);
+                    ui.painter().rect_filled(r, Rounding::same(radius::MD), color::raised());
                 } else if hover_t > 0.0 {
-                    let fill = super::widgets::lerp(egui::Color32::TRANSPARENT, color::SURFACE, hover_t);
+                    let fill = super::widgets::lerp(egui::Color32::TRANSPARENT, color::surface(), hover_t);
                     ui.painter().rect_filled(r, Rounding::same(radius::MD), fill);
                 }
-                let fg = if active { color::TEXT } else { color::TEXT_MUTED };
+                let fg = if active { color::TEXT } else { color::text_muted() };
                 icons::paint(
                     ui.painter(),
                     Pos2::new(r.left() + space::MD + 8.0, r.center().y),
                     m.icon,
                     16.0,
-                    if active { color::TEXT } else { color::TEXT_DIM },
+                    if active { color::TEXT } else { color::text_dim() },
                 );
                 ui.painter().text(
                     Pos2::new(r.left() + space::MD + 26.0, r.center().y),
                     Align2::LEFT_CENTER,
-                    tr_ui(m.title),
+                    tr(m.title),
                     item_font.clone(),
                     fg,
                 );
@@ -267,7 +277,7 @@ fn render_nav(ui: &mut Ui, state: &mut RewarpUiState) {
         }
     });
 
-    // Version and daemon memory, pinned to the bottom of the column.
+    // Version and memory of the recorder, at the bottom of the column.
     if ui.available_height() < 40.0 {
         return;
     }
@@ -278,11 +288,11 @@ fn render_nav(ui: &mut Ui, state: &mut RewarpUiState) {
             ui.label(
                 RichText::new(format!(
                     "Rewarp v{}  ·  {:.0} MB",
-                    rewarp::updater::CURRENT_VERSION,
+                    rewarp::updater::THIS_VERSION,
                     state.snapshot.recorder.ram_mb
                 ))
                 .font(text::caption())
-                .color(color::TEXT_DIM),
+                .color(color::text_dim()),
             );
         });
     });
@@ -316,14 +326,14 @@ fn render_page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
                 }
                 page_body(&mut col, state, cat, state.settings.tab, now_secs);
             } else {
-                let hits: Vec<SettingsCategory> =
-                    SettingsCategory::ALL.into_iter().filter(|c| matches(*c, &query)).collect();
+                let hits: Vec<SettingsTab> =
+                    SettingsTab::ALL.into_iter().filter(|c| matches(*c, &query)).collect();
                 if hits.is_empty() {
                     col.add_space(space::XXL * 3.0);
                     col.vertical_centered(|ui| {
-                        ui.label(RichText::new(tr_ui("No settings match your search")).font(text::title()).color(color::TEXT));
+                        ui.label(RichText::new(tr("No settings match your search")).font(text::title()).color(color::TEXT));
                         ui.add_space(space::XS);
-                        ui.label(RichText::new(tr_ui("Try another word, like \"audio\" or \"hotkey\".")).font(kit::desc_font()).color(color::TEXT_MUTED));
+                        ui.label(RichText::new(tr("Try another word, like \"audio\" or \"hotkey\".")).font(kit::desc_font()).color(color::text_muted()));
                     });
                 }
                 for c in hits {
@@ -341,36 +351,37 @@ fn render_page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
         });
 }
 
-fn page_body(ui: &mut Ui, state: &mut RewarpUiState, cat: SettingsCategory, tab: usize, now: f64) {
-    use SettingsCategory as C;
+fn page_body(ui: &mut Ui, state: &mut RewarpUiState, cat: SettingsTab, tab: usize, now: f64) {
+    use SettingsTab as C;
     match (cat, tab) {
         (C::Capture, 0) => {
             recording::quality(ui, state, now);
-            recording::pointer(ui, state, now);
+            recording::pointer(ui, state);
         }
         (C::Capture, _) => {
             recording::encoding(ui, state, now);
         }
         #[cfg(feature = "auto-clips")]
-        (C::Clipping, 1) => auto_clips::auto_clips(ui, state, now),
+        (C::Clipping, 1) => auto_clips::auto_clips(ui, state),
         (C::Clipping, _) => {
             recording::clips(ui, state, now);
-            recording::full_recording(ui, state, now);
-            recording::player(ui, state, now);
+            recording::full_recording(ui, state);
+            recording::player(ui, state);
         }
         (C::Audio, 0) => sources::sources(ui, state, now),
-        (C::Audio, 1) => audio::microphone(ui, state, now),
+        (C::Audio, 1) => audio::microphone(ui, state),
         (C::Audio, _) => audio::sound_effects(ui, state, now),
         (C::Hotkeys, _) => recording::hotkeys(ui, state),
         (C::Screenshots, _) => screenshots::page(ui, state, now),
-        (C::Games, 0) => game_lists::page(ui, state, now),
+        (C::Games, 0) => game_lists::page(ui, state),
         (C::Games, _) => game_profiles::profiles(ui, state, now),
         (C::Storage, 0) => {
-            app::space(ui, state, now);
+            app::space(ui, state);
             app::folder(ui, state, now);
         }
-        (C::Storage, _) => backups::page(ui, state, now),
+        (C::Storage, _) => backups::page(ui, state),
         (C::Cloud, _) => cloud::page(ui, state, now),
+        (C::Appearance, _) => appearance::page(ui, state, now),
         (C::About, _) => {
             about::updates(ui, state);
             about::help(ui, state);
@@ -379,9 +390,9 @@ fn page_body(ui: &mut Ui, state: &mut RewarpUiState, cat: SettingsCategory, tab:
         }
         (C::General, _) => {
             app::general(ui, state, now);
-            app::notifications(ui, state, now);
-            performance::page(ui, state, now);
-            app::setup(ui, state, now);
+            app::notifications(ui, state);
+            performance::page(ui, state);
+            app::setup(ui, state);
         }
     }
 }
@@ -389,8 +400,8 @@ fn page_body(ui: &mut Ui, state: &mut RewarpUiState, cat: SettingsCategory, tab:
 pub(super) use screenshots::default_app_row as default_screenshot_app_row;
 
 /// Sends the config now (toggles, dropdowns, buttons).
-fn commit(state: &mut RewarpUiState, now_secs: f64) {
-    state.push_config_update(now_secs);
+fn commit(state: &mut RewarpUiState) {
+    state.send_settings();
 }
 
 /// A card like the ones here, for what else is shown on a page.

@@ -6,6 +6,7 @@ use egui::{Color32, ColorImage, CursorIcon, Id, Mesh, Pos2, Rect, Response, Roun
 use rewarp::editor::memory::{self, Held};
 use rewarp::editor::model::ZOOM;
 use rewarp::editor::{soften, titles, Edges, Look, Part, Project, Title, BLUR_CALM, BLUR_LIGHT, BLUR_MOST, BLUR_W, MAIN};
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::replace_picture;
 use rewarp::ui_kit::theme::color;
 
@@ -112,8 +113,6 @@ impl Finder {
         self.sides.contains(v).then(|| (v - self.sides.min) / self.sides.size())
     }
 }
-
-pub(super) const WHOLE: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(1.0, 1.0) };
 
 pub(super) fn render(ui: &mut Ui, e: &mut Editor, r: Rect) {
     let area = r.shrink2(ROOM);
@@ -295,8 +294,8 @@ fn paint(ui: &mut Ui, e: &mut Editor, canvas: Rect, room: Vec2, shape: f32) {
         e.preview.set_size((size[0], size[1]));
     }
     if project.is_empty() {
-        let words = crate::ui::tr_ui("Drag a clip onto the timeline");
-        p.text(canvas.center(), egui::Align2::CENTER_CENTER, words, rewarp::ui_kit::theme::text::title(), color::TEXT_DIM);
+        let words = crate::ui::tr("Drag a clip onto the timeline");
+        p.text(canvas.center(), egui::Align2::CENTER_CENTER, words, rewarp::ui_kit::theme::text::title(), color::text_dim());
     }
     e.strips.look_ahead(ui.ctx(), &project, t);
     let bottom = project.bottom_at(t);
@@ -347,7 +346,7 @@ fn paint(ui: &mut Ui, e: &mut Editor, canvas: Rect, room: Vec2, shape: f32) {
         let known = e.title_pics.get(&title.id).is_some_and(|c| c.px == px && c.aspect == aspect && look(&c.of, title) && (busy || c.of.size == title.size));
         if !known {
             let drawn = titles::draw(title, aspect, px);
-            let ink = drawn.as_ref().map_or(WHOLE, |d| {
+            let ink = drawn.as_ref().map_or(place::WHOLE, |d| {
                 let (w, h) = (d.width as f32, d.height as f32);
                 let [x0, y0, x1, y1] = d.ink.map(|v| v as f32);
                 Rect::from_min_max(Pos2::new(x0 / w, y0 / h), Pos2::new(x1 / w, y1 / h))
@@ -360,7 +359,7 @@ fn paint(ui: &mut Ui, e: &mut Editor, canvas: Rect, room: Vec2, shape: f32) {
         }
         if let Some(c) = e.title_pics.get(&title.id) {
             if let (Some(tex), Some(f)) = (&c.tex, title_frame(canvas, title, c, ppp)) {
-                p.add(f.mesh(tex, WHOLE, Color32::WHITE.gamma_multiply(level)));
+                p.add(f.mesh(tex, place::WHOLE, Color32::WHITE.gamma_multiply(level)));
             }
         }
     }
@@ -369,7 +368,7 @@ fn paint(ui: &mut Ui, e: &mut Editor, canvas: Rect, room: Vec2, shape: f32) {
 /// The dots of a part as it is now, for what hides it.
 fn lies_below(ctx: &egui::Context, e: &mut Editor, p: &Project, part: &Part, level: f32, canvas: Rect, shape: f32) -> Option<Below> {
     let m = &p.media[part.media];
-    let img = if m.still { e.strips.still_in(ctx, &m.path, &part.look)?.1 } else { e.pictures.get(&slot_of(p, part))?.clone() };
+    let img = if m.still { e.strips.still_in(ctx, m, &part.look)?.1 } else { e.pictures.get(&slot_of(p, part))?.clone() };
     Some(Below { img, frame: picture_frame(p, part, canvas, shape), piece: piece(part), level })
 }
 
@@ -377,9 +376,9 @@ fn lies_below(ctx: &egui::Context, e: &mut Editor, p: &Project, part: &Part, lev
 pub(super) fn texture(ctx: &egui::Context, e: &mut Editor, p: &Project, part: &Part, slot: u64) -> Option<TextureHandle> {
     let m = &p.media[part.media];
     if m.still {
-        let full = e.strips.still_in(ctx, &m.path, &part.look).map(|s| s.0);
+        let full = e.strips.still_in(ctx, m, &part.look).map(|s| s.0);
         // Until it was read, the small one is better than nothing.
-        return full.or_else(|| e.strips.small(ctx, &m.path).cloned());
+        return full.or_else(|| e.strips.small(ctx, m).cloned());
     }
     // The picture of another clip may still be on for a moment.
     e.shown.get(&slot).filter(|s| s.media == part.media || e.preview.playing()).map(|s| s.tex.clone())
@@ -390,7 +389,7 @@ fn main_picture(ui: &Ui, e: &mut Editor, painter: &egui::Painter, p: &Project, p
     let slot = slot_of(p, part);
     // Another shape or part: its background is there in the same frame.
     if p.edges == Edges::Blur && e.soft.as_ref().is_none_or(|s| s.of != (part.id, shape, part.look)) {
-        let img = if m.still { e.strips.still_in(ui.ctx(), &m.path, &part.look).map(|s| s.1) } else { e.pictures.get(&slot).cloned() };
+        let img = if m.still { e.strips.still_in(ui.ctx(), m, &part.look).map(|s| s.1) } else { e.pictures.get(&slot).cloned() };
         if let Some(img) = img {
             follow(ui.ctx(), e, &img, shape);
         }
@@ -399,7 +398,7 @@ fn main_picture(ui: &Ui, e: &mut Editor, painter: &egui::Painter, p: &Project, p
     let placed = p.place(part, shape);
     let gaps = part.turn != 0.0 || placed.to[2] < 1.0 || placed.to[3] < 1.0;
     if let Some(s) = e.soft.as_ref().filter(|_| p.edges == Edges::Blur && gaps) {
-        painter.image(s.tex.id(), canvas, WHOLE, Color32::WHITE);
+        painter.image(s.tex.id(), canvas, place::WHOLE, Color32::WHITE);
     }
     painter.add(picture_frame(p, part, canvas, shape).mesh(&tex, piece(part), Color32::WHITE));
 }

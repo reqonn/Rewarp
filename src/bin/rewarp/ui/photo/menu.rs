@@ -8,7 +8,7 @@ use rewarp::photo::{Kind, Mark, Piece, Point};
 use rewarp::ui_kit::theme::text;
 
 use super::{layers, PhotoEditor, Tool};
-use crate::ui::tr_ui;
+use crate::ui::tr;
 use crate::ui::pages::widgets::{fit, forget_menu, menu_divider, menu_item, popup_menu, ItemKind};
 
 const MENU: &str = "photo_menu";
@@ -35,7 +35,7 @@ pub(super) fn show(ctx: &Context, e: &mut PhotoEditor) {
             item(ui, "Send to back", ItemKind::Normal, &mut |e| e.stack(false));
             menu_divider(ui);
             for (id, name) in sheets {
-                let words = format!("{} {}", tr_ui("Move to"), name);
+                let words = format!("{} {}", tr("Move to"), name);
                 let words = fit(ui, &words, text::body(), 176.0);
                 item(ui, &words, ItemKind::Normal, &mut |e| e.move_to_sheet(Some(id)));
             }
@@ -80,7 +80,7 @@ impl PhotoEditor {
     /// Asks for a file. `at`: where its middle goes.
     pub(super) fn choose_image(&mut self, at: Option<Point>) {
         self.settle();
-        if let Some(path) = rewarp::win_ffi::pick_picture_file_dialog() {
+        if let Some(path) = rewarp::win32::ask_for_picture() {
             self.files.read_piece(PathBuf::from(path), at);
         }
     }

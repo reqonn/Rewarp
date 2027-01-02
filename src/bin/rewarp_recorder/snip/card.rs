@@ -7,12 +7,13 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 
-use rewarp::canvas::{Canvas, Font, Rgb};
+use rewarp::canvas::{Canvas, Font};
 use rewarp::config::ScreenshotCard;
 use rewarp::screenshot::RawFrame;
 use rewarp::ui_kit::icons;
+use rewarp::ui_kit::theme::color;
 use rewarp::screenshot::trash;
-use rewarp::win_ffi::reveal_in_explorer;
+use rewarp::win32::reveal_in_explorer;
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER};
@@ -34,13 +35,6 @@ const STAYS_IN_TROUBLE: Duration = Duration::from_secs(8);
 const STAYS_AFTER: Duration = Duration::from_secs(2);
 /// The menu goes when the pointer has been away from it for this long.
 const MENU_STAYS: Duration = Duration::from_millis(700);
-
-const BACK: Rgb = [30, 30, 33];
-const INSET: Rgb = [10, 10, 11];
-const HOVER: Rgb = [60, 60, 66];
-const TEXT: Rgb = [236, 236, 239];
-const MUTED: Rgb = [160, 160, 168];
-
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Part {
@@ -176,15 +170,15 @@ impl Card {
     /// Tells which words were read. There is no file and nothing to edit.
     pub(super) fn for_words(frame: RawFrame, words: Option<String>, copied: bool, scale: f32) -> Result<Option<Self>, String> {
         let made = Self::new(ScreenshotCard::Minimal, frame, PathBuf::new(), copied, scale)?;
-        Ok(made.map(|card| Self {
-            said: match (&words, copied) {
-                (None, _) => "No text found",
-                (_, true) => "Text copied",
-                (_, false) => "The clipboard is in use",
-            },
-            words: Some(words.unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ")),
-            ..card
-        }))
+        let said = match (&words, copied) {
+            (None, _) => "No text found",
+            (_, true) => "Text copied",
+            (_, false) => "The clipboard is in use",
+        };
+        // One line fits, and Windows shows nothing at all of a very long one.
+        let all = words.unwrap_or_default();
+        let line = all.split_whitespace().take(40).collect::<Vec<_>>().join(" ");
+        Ok(made.map(|card| Self { said, words: Some(line.chars().take(200).collect()), ..card }))
     }
 
     /// Tells why there is no file. Nothing can be done with the picture here.
@@ -265,19 +259,20 @@ impl Card {
 
     pub(super) fn compose(&mut self) {
         let whole = self.canvas.whole();
-        self.canvas.fill(whole, 0.0, BACK, 1.0);
+        self.canvas.fill(whole, 0.0, color::popover(), 1.0);
         let picture = self.area(Part::Picture);
-        self.canvas.fill(picture, self.layout.round * self.scale, INSET, 1.0);
+        self.canvas.fill(picture, self.layout.round * self.scale, color::inset(), 1.0);
         self.small_picture(picture);
         let line = DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
         if let Some(words) = &self.words {
-            // Two lines: what happened, and what was read or why.
-            let [left, _, _, _] = self.layout.words;
+            // What happened, and below it what was read or why, if there is any.
+            let [left, top, _, bottom] = self.layout.words;
             let right = self.layout.close[0];
-            self.canvas.write(self.said, &self.font, self.place([left, 12.0, right, 32.0]), line, TEXT);
-            self.canvas.write(words, &self.thin, self.place([left, 31.0, right, 50.0]), line, MUTED);
+            let first = if words.is_empty() { [left, top, right, bottom] } else { [left, 12.0, right, 32.0] };
+            self.canvas.write(self.said, &self.font, self.place(first), line, color::TEXT);
+            self.canvas.write(words, &self.thin, self.place([left, 31.0, right, 50.0]), line, color::text_muted());
         } else {
-            self.canvas.write(self.said, &self.font, self.place(self.layout.words), line, TEXT);
+            self.canvas.write(self.said, &self.font, self.place(self.layout.words), line, color::TEXT);
         }
         for (part, sign) in [(Part::More, icons::MORE), (Part::Close, icons::CLOSE)] {
             if part == Part::More && self.words.is_some() {
@@ -286,9 +281,9 @@ impl Card {
             let area = self.area(part);
             let lit = self.under == Some(part) || (part == Part::More && self.popup.is_some());
             if lit {
-                self.canvas.fill(area, 6.0 * self.scale, HOVER, 1.0);
+                self.canvas.fill(area, 6.0 * self.scale, color::grey_button_hover(), 1.0);
             }
-            self.canvas.write(sign, &self.signs, area, line | DT_CENTER, if lit { TEXT } else { MUTED });
+            self.canvas.write(sign, &self.signs, area, line | DT_CENTER, if lit { color::TEXT } else { color::text_muted() });
         }
     }
 
@@ -544,7 +539,7 @@ pub(super) fn edit(file: &std::path::Path) {
     let exe = std::env::current_exe().ok().map(|exe| exe.with_file_name("rewarp.exe"));
     let started = exe.map(|exe| std::process::Command::new(exe).arg(rewarp::photo::PHOTO_ARG).arg(file).spawn());
     if let Some(Ok(child)) = started {
-        rewarp::win_ffi::allow_foreground(child.id());
+        rewarp::win32::allow_foreground(child.id());
     } else {
         rewarp::log::warn("screenshot", "the photo editor did not open");
     }
@@ -701,7 +696,7 @@ mod tests {
         c.compose();
         let at = |x: usize, y: usize| (y * 290 + x) * 4;
         assert_eq!(c.canvas.pixels()[at(145, 80)], 200);
-        assert_eq!(c.canvas.pixels()[at(20, 80)], INSET[2]);
+        assert_eq!(c.canvas.pixels()[at(20, 80)], color::inset().b());
     }
 
     #[test]
@@ -746,6 +741,31 @@ mod tests {
         let mut c = Card::for_trouble(frame(), NoDrive.title(), false, 1.0).unwrap();
         c.click(POINT { x: 20, y: 20 });
         assert!(c.motion.is_leaving() && c.popup.is_none());
+    }
+
+    #[test]
+    fn what_was_read_is_told() {
+        let frame = || RawFrame { width: 40, height: 30, bgra: vec![10; 40 * 30 * 4] };
+        // The lines of the card with something bright beside the picture.
+        let lit = |words: Option<&str>, copied: bool| {
+            let mut c = Card::for_words(frame(), words.map(str::to_owned), copied, 1.0).unwrap().unwrap();
+            c.compose();
+            let wide = c.canvas.whole().right as usize;
+            let rows = c.canvas.pixels().chunks_exact(wide * 4).enumerate();
+            let bright = rows.filter(|(_, row)| row[102 * 4..210 * 4].iter().any(|b| *b > 70)).map(|(y, _)| y);
+            (c.said, bright.collect::<Vec<_>>())
+        };
+        // Nothing but the title: that stands in the middle.
+        for (words, copied, said) in [(None, false, "No text found"), (Some(" \n "), true, "Text copied")] {
+            let (title, rows) = lit(words, copied);
+            assert_eq!(title, said);
+            assert!(rows[0] > 20 && rows[rows.len() - 1] < 42, "{rows:?}");
+        }
+        for words in ["one", &"word ".repeat(100_000), &"w".repeat(100_000)] {
+            let (title, rows) = lit(Some(words), true);
+            assert_eq!(title, "Text copied");
+            assert!(rows[0] < 20 && rows[rows.len() - 1] > 42, "{}: {rows:?}", &words[..3]);
+        }
     }
 
     #[test]

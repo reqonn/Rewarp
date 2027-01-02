@@ -3,8 +3,9 @@
 
 use std::cell::RefCell;
 
+use rewarp::ipc::CaptureTrouble;
 use rewarp::ui_kit::theme::color;
-use rewarp::win_ffi::hotkey_hint;
+use rewarp::win32::hotkey_hint;
 use windows::Win32::Foundation::{COLORREF, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreateSolidBrush, DeleteDC, DeleteObject,
@@ -68,22 +69,23 @@ pub(super) struct Status {
 }
 
 impl Status {
-    pub(super) fn of(g: &DaemonCore) -> Self {
+    pub(super) fn of(g: &RecorderCore) -> Self {
         let cfg = &g.config;
-        let recording = g.recording_active.load(Ordering::Relaxed);
+        let recording = g.gauges.is_recording();
         let desktop = g.records_desktop();
-        let (text, light) = if recording {
-            let start = g.recording_started_at_secs.load(Ordering::Relaxed) as i64;
-            let secs = (unix_now_secs() - start).max(0);
+        let (text, light) = if g.trouble.is_some() {
+            (CaptureTrouble::TITLE.to_owned(), color::WARNING)
+        } else if recording {
+            let secs = g.recording_secs();
             (format!("Recording {:02}:{:02}", secs / 60, secs % 60), color::RECORD)
         } else if !cfg.replay.on {
-            ("Capture is disabled".to_owned(), color::TEXT_DIM)
+            ("Capture is disabled".to_owned(), color::text_dim())
         } else if let Some(game) = g.recorded_game() {
-            (game.to_owned(), color::ACCENT_DEFAULT)
+            (game.to_owned(), color::accent())
         } else if desktop {
-            ("Capturing desktop".to_owned(), color::ACCENT_DEFAULT)
+            ("Capturing desktop".to_owned(), color::accent())
         } else {
-            ("No game detected".to_owned(), color::TEXT_DIM)
+            ("No game detected".to_owned(), color::text_dim())
         };
         Self {
             text,
@@ -141,9 +143,9 @@ unsafe fn pop_up(owner: HWND, rows: Vec<Row>, at: POINT) -> Option<Action> {
     let look = Look::new(rows, dpi as f32 / 96.0);
 
     let menu = CreatePopupMenu().ok()?;
-    let back = CreateSolidBrush(gdi(color::MENU));
+    let back = CreateSolidBrush(gdi(color::menu()));
     let info = MENUINFO {
-        cbSize: std::mem::size_of::<MENUINFO>() as u32,
+        cbSize: size_of::<MENUINFO>() as u32,
         fMask: MIM_BACKGROUND,
         hbrBack: back,
         ..Default::default()
@@ -169,7 +171,7 @@ unsafe fn pop_up(owner: HWND, rows: Vec<Row>, at: POINT) -> Option<Action> {
 /// Where the tray icon is on the screen.
 unsafe fn icon_place(owner: HWND) -> Option<RECT> {
     let which = NOTIFYICONIDENTIFIER {
-        cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32,
+        cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
         hWnd: owner,
         uID: TRAY_ICON_ID,
         ..Default::default()
@@ -287,7 +289,7 @@ impl Look {
             signs: font("Segoe MDL2 Assets", 14.0, 400),
         };
         let logo_size = (30.0 * scale).round() as i32;
-        let logo = rewarp::app_icon::render_icon_rgba(logo_size as u32);
+        let logo = rewarp::app_icon::draw_app_icon(logo_size as u32);
         let mut look = Self { rows, scale, width: 0, fonts, logo, logo_size };
         let dc = CreateCompatibleDC(None);
         let widest = look.rows.iter().map(|r| look.needed(dc, r)).max().unwrap_or(0);
@@ -310,6 +312,9 @@ impl Look {
 
     unsafe fn needed(&self, dc: HDC, row: &Row) -> i32 {
         let wide = |font, text: &str| {
+            if text.is_empty() {
+                return 0;
+            }
             let old = SelectObject(dc, font);
             let mut size = SIZE::default();
             let _ = GetTextExtentPoint32W(dc, &text.encode_utf16().collect::<Vec<_>>(), &mut size);
@@ -326,13 +331,13 @@ impl Look {
     }
 
     unsafe fn paint(&self, row: usize, w: i32, h: i32, hover: bool) -> Option<Picture> {
-        let mut p = Picture::new(w, h, color::MENU)?;
+        let mut p = Picture::new(w, h, color::menu())?;
         let (fw, fh) = (w as f32, h as f32);
         let s = self.scale;
         match self.rows.get(row)? {
             Row::Line => {
                 let y = (fh / 2.0).floor();
-                p.fill([10.0 * s, y, fw - 10.0 * s, y + s.round().max(1.0)], 0.0, color::MENU_DIVIDER);
+                p.fill([10.0 * s, y, fw - 10.0 * s, y + s.round().max(1.0)], 0.0, color::menu_divider());
             }
             Row::Header { status, light } => {
                 let top = (h - self.logo_size) / 2;
@@ -344,16 +349,16 @@ impl Look {
                 let cx = x as f32 + r;
                 p.fill([cx - r, cy - r, cx + r, cy + r], r, *light);
                 let x = x + self.px(12.0);
-                p.text(status, self.fonts.small, [x, middle, w - self.px(12.0), middle + self.px(17.0)], color::TEXT_MUTED, false);
+                p.text(status, self.fonts.small, [x, middle, w - self.px(12.0), middle + self.px(17.0)], color::text_muted(), false);
             }
             Row::Item { sign, text, key, enabled, switch, .. } => {
                 if hover && *enabled {
-                    p.fill([4.0 * s, 1.0 * s, fw - 4.0 * s, fh - 1.0 * s], 6.0 * s, color::MENU_HOVER);
+                    p.fill([4.0 * s, 1.0 * s, fw - 4.0 * s, fh - 1.0 * s], 6.0 * s, color::menu_hover());
                 }
-                let ink = if *enabled { color::TEXT } else { color::TEXT_DIM };
+                let ink = if *enabled { color::TEXT } else { color::text_dim() };
                 match sign {
                     Sign::Font(c) => {
-                        let ink = if *enabled { color::TEXT_MUTED } else { color::TEXT_DIM };
+                        let ink = if *enabled { color::text_muted() } else { color::text_dim() };
                         p.text(&c.to_string(), self.fonts.signs, [self.px(16.0), 0, self.px(40.0), h], ink, false);
                     }
                     Sign::Dot(c) => {
@@ -362,14 +367,14 @@ impl Look {
                     }
                 }
                 p.text(text, self.fonts.text, [self.px(44.0), 0, w, h], ink, false);
-                p.text(key, self.fonts.small, [0, 0, w - self.px(16.0), h], color::TEXT_DIM, true);
+                p.text(key, self.fonts.small, [0, 0, w - self.px(16.0), h], color::text_dim(), true);
                 if let Some(on) = switch {
                     let (right, cy) = (fw - 14.0 * s, fh / 2.0);
                     let left = right - 28.0 * s;
-                    let track = if *on { color::ACCENT_DEFAULT } else { color::GREY_BUTTON };
+                    let track = if *on { color::accent() } else { color::grey_button() };
                     p.fill([left, cy - 8.0 * s, right, cy + 8.0 * s], 8.0 * s, track);
                     let cx = if *on { right - 8.0 * s } else { left + 8.0 * s };
-                    let knob = if *on { color::ON_PRIMARY } else { color::TEXT };
+                    let knob = if *on { color::on_accent() } else { color::TEXT };
                     let r = 5.5 * s;
                     p.fill([cx - r, cy - r, cx + r, cy + r], r, knob);
                 }
@@ -499,9 +504,9 @@ mod tests {
             record_key: "Alt+F9".into(),
         };
         let menus = [
-            status("Valorant", color::ACCENT_DEFAULT, false, true),
+            status("Valorant", color::accent(), false, true),
             status("Recording 01:24", color::RECORD, true, true),
-            status("Capture is disabled", color::TEXT_DIM, false, false),
+            status("Capture is disabled", color::text_dim(), false, false),
         ];
         let mut sheet = image::RgbaImage::from_pixel(1500, 720, image::Rgba([60, 60, 64, 255]));
         for (i, m) in menus.iter().enumerate() {

@@ -14,7 +14,7 @@ type Chosen = (Take, Shape);
 static LAST: Mutex<Option<Chosen>> = Mutex::new(None);
 
 fn file() -> PathBuf {
-    AppConfig::app_data_dir().join("snip.json")
+    AppConfig::rewarp_folder().join("snip.json")
 }
 
 pub(super) fn chosen() -> Chosen {
@@ -57,12 +57,12 @@ mod tests {
 
     #[test]
     fn it_comes_back_from_the_file() {
-        let file = std::env::temp_dir().join(format!("rewarp_snip_{}.json", std::process::id()));
+        let dir = crate::test_dir::TestDir::new("last-snip");
+        let file = dir.join("snip.json");
         assert_eq!(read(&file), None);
         write(&file, (Take::Video, Shape::Screen));
         assert_eq!(read(&file), Some((Take::Video, Shape::Screen)));
         std::fs::write(&file, "?").unwrap();
         assert_eq!(read(&file), None);
-        let _ = std::fs::remove_file(file);
     }
 }

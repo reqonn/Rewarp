@@ -5,6 +5,7 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 
 use super::super::tests::{test_state, wait_until};
 use super::*;
+use crate::test_dir::TestDir;
 
 enum Go {
     At(u64),
@@ -19,14 +20,15 @@ struct Stage {
     game: Arc<AtomicBool>,
 }
 
-fn clip(id: i64, made_at: i64) -> ClipRecord {
-    ClipRecord {
+fn clip(id: i64, made_at: i64) -> SavedClip {
+    SavedClip {
         file: format!("C:/nowhere/{id}.mp4"),
         picture: String::new(),
         secs: 10.0,
         bytes: 1000 * 1000,
         made_at,
         marks: Vec::new(),
+        blurred: false,
         id,
         title: format!("Clip {id}"),
         game: "Some Game".into(),
@@ -54,7 +56,7 @@ impl RewarpUiState {
         {
             let mut all = uploads.shared.lock();
             (all.cloud, all.ready, all.working) = (cloud.clone(), true, true);
-            let ClipRecord { id, bytes, secs, made_at, .. } = clips[0];
+            let SavedClip { id, bytes, secs, made_at, .. } = clips[0];
             all.kept.clips.insert(id, There { place: place.clone(), key: "a.mp4".into(), bytes, secs, made_at });
             all.now = Some(Now { clip: clips[1].id, made_at: clips[1].made_at, percent: 40, by_itself: false, stop: None });
             all.queue.push_back(Job::new(&clips[2], false));
@@ -122,7 +124,7 @@ impl Stage {
     }
 
     /// The library looks different now.
-    fn change(&mut self, change: impl FnOnce(&mut Vec<ClipRecord>)) {
+    fn change(&mut self, change: impl FnOnce(&mut Vec<SavedClip>)) {
         change(&mut self.state.snapshot.library.clips);
         self.state.clips_rev += 1;
         self.state.poll_uploads(0.0);
@@ -451,8 +453,8 @@ fn new_clips_stay_here_once_it_is_switched_off() {
 
 #[test]
 fn it_goes_on_the_next_time() {
-    let file = std::env::temp_dir().join(format!("rewarp-uploads-{}.json", std::process::id()));
-    let _ = std::fs::remove_file(&file);
+    let dir = TestDir::new("uploads");
+    let file = dir.join("uploads.json");
     let mut stage = Stage::new(Some(file.clone()));
     stage.state.upload_clips(&[1, 2], 0.0);
     stage.begins(1);
@@ -469,13 +471,12 @@ fn it_goes_on_the_next_time() {
     stage.begins(2);
     stage.ends(Ok("2"));
     stage.until(|state| state.uploads.there().0 == 2);
-    std::fs::remove_file(&file).unwrap();
 }
 
 #[test]
 fn a_stop_is_kept_at_once() {
-    let file = std::env::temp_dir().join(format!("rewarp-uploads-stop-{}.json", std::process::id()));
-    let _ = std::fs::remove_file(&file);
+    let dir = TestDir::new("uploads-stopped");
+    let file = dir.join("uploads.json");
     let mut stage = Stage::new(Some(file.clone()));
     // A game runs, so nothing else is written.
     stage.game.store(true, Ordering::Relaxed);
@@ -483,7 +484,6 @@ fn a_stop_is_kept_at_once() {
     stage.until(|state| state.uploads.on_their_way() == (2, None));
     stage.state.uploads.stop(&[2]);
     wait_until(|| std::fs::read_to_string(&file).is_ok_and(|text| text.contains("\"unwanted\":{\"2\":200}")));
-    std::fs::remove_file(&file).unwrap();
 }
 
 #[test]

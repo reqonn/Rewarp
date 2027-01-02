@@ -75,7 +75,7 @@ pub mod av1 {
 
 macro_rules! zeroed {
     ($($t:ident = $size:literal, $ver:expr;)*) => {$(
-        const _: () = assert!(std::mem::size_of::<$t>() == $size);
+        const _: () = assert!(size_of::<$t>() == $size);
         impl $t {
             /// All zero except the version, as the interface asks for.
             pub fn new() -> Self {
@@ -328,7 +328,7 @@ pub struct Functions {
     rest: [usize; 278],
 }
 
-const _: () = assert!(std::mem::size_of::<RcParams>() == 128);
+const _: () = assert!(size_of::<RcParams>() == 128);
 zeroed! {
     OpenSession = 1552, ver(1);
     CapsParam = 256, ver(1);

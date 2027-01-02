@@ -9,10 +9,11 @@ use egui::{
     RichText, Rounding, Sense, Stroke, TextEdit, Ui, UiBuilder, Vec2,
 };
 use rewarp::ui_kit::icons;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, semibold, space, text};
 
 use super::super::widgets::{self as cw, ItemKind};
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 /// Height of every control on the right of a row.
 pub(super) const CONTROL_H: f32 = 34.0;
@@ -39,14 +40,14 @@ pub(super) fn close_dropdowns(ctx: &egui::Context) {
 /// Page header: icon tile, title and one line about it.
 pub(super) fn page_header(ui: &mut Ui, icon: &str, title: &str, desc: &str) {
     const TILE: f32 = 48.0;
-    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), TILE), Sense::hover());
+    let r = place::strip(ui, TILE);
     let tile = Rect::from_min_size(r.min, Vec2::splat(TILE));
     let p = ui.painter();
-    p.rect_filled(tile, Rounding::same(radius::LG), color::RAISED);
+    p.rect_filled(tile, Rounding::same(radius::LG), color::raised());
     icons::paint(p, tile.center(), icon, 21.0, color::TEXT);
     let x = tile.right() + space::LG;
-    p.text(Pos2::new(x, r.top() + 1.0), Align2::LEFT_TOP, tr_ui(title), text::heading(), color::TEXT);
-    p.text(Pos2::new(x, r.bottom() - 1.0), Align2::LEFT_BOTTOM, tr_ui(desc), desc_font(), color::TEXT_MUTED);
+    p.text(Pos2::new(x, r.top() + 1.0), Align2::LEFT_TOP, tr(title), text::heading(), color::TEXT);
+    p.text(Pos2::new(x, r.bottom() - 1.0), Align2::LEFT_BOTTOM, tr(desc), desc_font(), color::text_muted());
     ui.add_space(space::XL);
 }
 
@@ -54,17 +55,17 @@ pub(super) fn page_header(ui: &mut Ui, icon: &str, title: &str, desc: &str) {
 /// Returns the tab that was clicked.
 pub(super) fn tabs(ui: &mut Ui, names: &[&str], current: usize) -> Option<usize> {
     const H: f32 = 38.0;
-    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), H), Sense::hover());
-    ui.painter().hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0_f32, color::LINE_SOFT));
+    let r = place::strip(ui, H);
+    ui.painter().hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0_f32, color::line_soft()));
     let mut picked = None;
     let mut x = r.left();
     for (i, name) in names.iter().enumerate() {
         let on = i == current;
-        let g = ui.painter().layout_no_wrap(tr_ui(name).to_owned(), label_font(), egui::Color32::PLACEHOLDER);
+        let g = ui.painter().layout_no_wrap(tr(name).to_owned(), label_font(), egui::Color32::PLACEHOLDER);
         let word = Rect::from_min_size(Pos2::new(x, r.top()), Vec2::new(g.size().x, H));
         let hit = word.expand2(Vec2::new(space::MD, 0.0)).intersect(r);
-        let resp = ui.interact(hit, Id::new(("settings_tab", i)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-        let fg = if on || resp.hovered() { color::TEXT } else { color::TEXT_MUTED };
+        let resp = place::clickable(ui, hit, ("settings_tab", i)).on_hover_cursor(CursorIcon::PointingHand);
+        let fg = if on || resp.hovered() { color::TEXT } else { color::text_muted() };
         ui.painter().galley(Pos2::new(x, r.center().y - g.size().y / 2.0), g, fg);
         if on {
             let line = Rect::from_min_max(Pos2::new(word.left(), r.bottom() - 2.0), word.max);
@@ -83,9 +84,9 @@ pub(super) fn tabs(ui: &mut Ui, names: &[&str], current: usize) -> Option<usize>
 pub(super) fn section_header(ui: &mut Ui, icon: &str, title: &str) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = space::SM;
-        let (r, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
-        icons::paint(ui.painter(), r.center(), icon, 16.0, color::TEXT_MUTED);
-        ui.label(RichText::new(tr_ui(title)).font(text::title()).color(color::TEXT));
+        let r = place::square(ui, 20.0);
+        icons::paint(ui.painter(), r.center(), icon, 16.0, color::text_muted());
+        ui.label(RichText::new(tr(title)).font(text::title()).color(color::TEXT));
     });
     ui.add_space(space::MD);
 }
@@ -94,7 +95,7 @@ pub(super) fn section_header(ui: &mut Ui, icon: &str, title: &str) {
 /// title ("") when the tab already says it.
 pub(super) fn card(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
     egui::Frame::none()
-        .fill(color::SURFACE)
+        .fill(color::surface())
         .rounding(Rounding::same(radius::LG))
         .inner_margin(Margin {
             left: space::XL,
@@ -103,10 +104,10 @@ pub(super) fn card(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
             bottom: space::XS,
         })
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            place::fill_width(ui);
             ui.spacing_mut().item_spacing = Vec2::new(space::SM, 0.0);
             if !title.is_empty() {
-                ui.label(RichText::new(tr_ui(title)).font(text::title()).color(color::TEXT));
+                ui.label(RichText::new(tr(title)).font(text::title()).color(color::TEXT));
                 ui.add_space(space::MD);
                 hairline(ui, space::XL);
             }
@@ -121,11 +122,11 @@ pub(super) fn divider(ui: &mut Ui) {
 }
 
 fn hairline(ui: &mut Ui, bleed: f32) {
-    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+    let r = place::strip(ui, 1.0);
     ui.painter().hline(
         (r.left() - bleed)..=(r.right() + bleed),
         r.center().y,
-        Stroke::new(1.0_f32, color::LINE_SOFT),
+        Stroke::new(1.0_f32, color::line_soft()),
     );
 }
 
@@ -150,7 +151,7 @@ pub(super) fn row(ui: &mut Ui, label: &str, desc: &str, control: impl FnOnce(&mu
         UiBuilder::new()
             .id_salt(("ctrl", label))
             .max_rect(ctrl_rect)
-            .layout(Layout::right_to_left(Align::Center)),
+            .layout(place::from_right()),
     );
     cu.spacing_mut().item_spacing = Vec2::new(space::SM, 0.0);
     control(&mut cu);
@@ -167,9 +168,9 @@ pub(super) fn row(ui: &mut Ui, label: &str, desc: &str, control: impl FnOnce(&mu
     );
     tu.spacing_mut().item_spacing.y = 3.0;
     tu.add_space(label_drop);
-    tu.label(RichText::new(tr_ui(label)).font(label_font()).color(color::TEXT));
+    tu.label(RichText::new(tr(label)).font(label_font()).color(color::TEXT));
     if !desc.is_empty() {
-        tu.add(Label::new(RichText::new(desc).font(desc_font()).color(color::TEXT_MUTED)).wrap());
+        tu.add(Label::new(RichText::new(desc).font(desc_font()).color(color::text_muted())).wrap());
     }
     let h = tu.min_rect().height().max(CONTROL_H);
     if (h - prev_h).abs() > 0.5 {
@@ -212,7 +213,7 @@ pub(super) fn path(folder: &str) -> String {
 
 /// Muted caption text, e.g. under a list.
 pub(super) fn caption(ui: &mut Ui, s: &str) {
-    ui.label(RichText::new(s).font(desc_font()).color(color::TEXT_DIM));
+    ui.label(RichText::new(s).font(desc_font()).color(color::text_dim()));
 }
 
 // ---------------------------------------------------------------------------
@@ -250,7 +251,7 @@ pub(super) fn dropdown_button(ui: &mut Ui, id: Id, label: &str, width: f32) -> (
         open = !open;
         set_dropdown_open(ui, id, open);
     }
-    let fill = if open || resp.hovered() { color::HOVER } else { color::RAISED };
+    let fill = if open || resp.hovered() { color::hover() } else { color::raised() };
     let p = ui.painter();
     p.rect_filled(rect, Rounding::same(radius::MD), fill);
     let shown = cw::fit(ui, label, text::body(), width - beside);
@@ -266,7 +267,7 @@ pub(super) fn dropdown_button(ui: &mut Ui, id: Id, label: &str, width: f32) -> (
         Pos2::new(rect.right() - space::MD - 5.0, rect.center().y),
         icons::CHEVRON_DOWN,
         12.0,
-        color::TEXT_DIM,
+        color::text_dim(),
     );
     (resp, open)
 }
@@ -315,7 +316,7 @@ pub(super) fn choice<T: Copy + PartialEq>(
 ) -> Option<T> {
     let label = options.iter().find(|(v, _)| *v == current).map_or("", |(_, l)| l);
     let mut picked = None;
-    dropdown(ui, id_salt, tr_ui(label), width, width, |ui| {
+    dropdown(ui, id_salt, tr(label), width, width, |ui| {
         for &(v, l) in options {
             if option(ui, l, v == current) {
                 picked = Some(v);
@@ -334,9 +335,9 @@ pub(super) fn option(ui: &mut Ui, label: &str, selected: bool) -> bool {
 /// An app or game in a menu: its picture, its name and quietly its file.
 /// `lit`: the arrow keys are on it.
 pub(super) fn app_option(ui: &mut Ui, icon: f32, name: &str, detail: &str, selected: bool, lit: bool, picture: impl FnOnce(&mut Ui, Rect)) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::click());
+    let (rect, resp) = place::strip_for(ui, 36.0, Sense::click());
     if lit || resp.hovered() {
-        ui.painter().rect_filled(rect, Rounding::same(radius::SM), color::MENU_HOVER);
+        ui.painter().rect_filled(rect, Rounding::same(radius::SM), color::menu_hover());
     }
     let y = rect.center().y;
     let at = Rect::from_center_size(Pos2::new(rect.left() + space::SM + icon / 2.0, y), Vec2::splat(icon));
@@ -349,7 +350,7 @@ pub(super) fn app_option(ui: &mut Ui, icon: f32, name: &str, detail: &str, selec
     let left = at.right() + space::MD;
     if !detail.is_empty() {
         let detail = cw::fit(ui, detail, text::caption(), (right - left) * 0.45);
-        right = ui.painter().text(Pos2::new(right, y), Align2::RIGHT_CENTER, detail, text::caption(), color::TEXT_DIM).left() - space::MD;
+        right = ui.painter().text(Pos2::new(right, y), Align2::RIGHT_CENTER, detail, text::caption(), color::text_dim()).left() - space::MD;
     }
     let name = cw::fit(ui, name, text::menu(), right - left);
     ui.painter().text(Pos2::new(left, y), Align2::LEFT_CENTER, name, text::menu(), color::TEXT_BRIGHT);
@@ -358,7 +359,7 @@ pub(super) fn app_option(ui: &mut Ui, icon: f32, name: &str, detail: &str, selec
 
 /// A greyed-out option with a short reason on the right.
 pub(super) fn option_disabled(ui: &mut Ui, label: &str, reason: &str) {
-    cw::menu_item(ui, label, ItemKind::Disabled, Some(tr_ui(reason)));
+    cw::menu_item(ui, label, ItemKind::Disabled, Some(tr(reason)));
 }
 
 // ---------------------------------------------------------------------------
@@ -388,7 +389,7 @@ pub(in crate::ui) fn slider(ui: &mut Ui, id_salt: &str, value: &mut f32, range: 
     let t = ((*value - min) / (max - min)).clamp(0.0, 1.0);
     let x = track.left() + track.width() * t;
     let p = ui.painter();
-    p.rect_filled(track, Rounding::same(2.0), color::HOVER);
+    p.rect_filled(track, Rounding::same(2.0), color::hover());
     p.rect_filled(
         Rect::from_min_max(track.min, Pos2::new(x, track.bottom())),
         Rounding::same(2.0),
@@ -424,7 +425,7 @@ pub(super) fn segmented<T: Copy + PartialEq>(
 ) -> Option<T> {
     let widest = options
         .iter()
-        .map(|(_, l)| ui.painter().layout_no_wrap(tr_ui(l).to_owned(), text::label(), color::TEXT).size().x)
+        .map(|(_, l)| ui.painter().layout_no_wrap(tr(l).to_owned(), text::label(), color::TEXT).size().x)
         .fold(0.0, f32::max);
     let n = options.len() as f32;
     let room = (ui.available_width() - 4.0) / n;
@@ -437,38 +438,38 @@ pub(super) fn segmented<T: Copy + PartialEq>(
 /// `rebinding` it reads "Press a key…". Click toggles rebinding.
 pub(super) fn hotkey_field(ui: &mut Ui, combo: &str, rebinding: bool) -> Response {
     let unset = !cw::has_hotkey(combo);
-    let display = if unset { String::new() } else { rewarp::win_ffi::hotkey_display_label(combo) };
+    let display = if unset { String::new() } else { rewarp::win32::keys_text(combo) };
     let caps_w = if unset { 0.0 } else { cw::keycap_width(ui, &display) };
     let w = (caps_w + space::MD * 2.0 + 28.0).max(200.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 40.0), Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     let hovered = resp.hovered();
-    let fill = if rebinding || hovered { color::BG } else { color::INSET };
+    let fill = if rebinding || hovered { color::bg() } else { color::inset() };
     ui.painter().rect_filled(rect, Rounding::same(radius::MD), fill);
     let left = Pos2::new(rect.left() + space::SM, rect.center().y);
     if rebinding {
         ui.painter().text(
             Pos2::new(rect.left() + space::MD, rect.center().y),
             Align2::LEFT_CENTER,
-            tr_ui("Press a key…"),
+            tr("Press a key…"),
             text::label(),
             color::TEXT,
         );
         ui.painter().text(
             Pos2::new(rect.right() - space::MD, rect.center().y),
             Align2::RIGHT_CENTER,
-            tr_ui("Esc clears"),
+            tr("Esc clears"),
             text::caption(),
-            color::TEXT_DIM,
+            color::text_dim(),
         );
     } else {
         if unset {
             ui.painter().text(
                 Pos2::new(rect.left() + space::MD, rect.center().y),
                 Align2::LEFT_CENTER,
-                tr_ui("Not set"),
+                tr("Not set"),
                 text::body(),
-                color::TEXT_DIM,
+                color::text_dim(),
             );
         } else {
             cw::keycap(ui, left, &display);
@@ -479,7 +480,7 @@ pub(super) fn hotkey_field(ui: &mut Ui, combo: &str, rebinding: bool) -> Respons
                 Pos2::new(rect.right() - space::MD - 4.0, rect.center().y),
                 icons::EDIT,
                 14.0,
-                color::TEXT_MUTED,
+                color::text_muted(),
             );
         }
     }
@@ -489,7 +490,7 @@ pub(super) fn hotkey_field(ui: &mut Ui, combo: &str, rebinding: bool) -> Respons
 /// Single-line text input on a dark field.
 pub(in crate::ui) fn text_field(ui: &mut Ui, value: &mut String, hint: &str, width: f32, password: bool) -> Response {
     egui::Frame::none()
-        .fill(color::BG)
+        .fill(color::bg())
         .rounding(Rounding::same(radius::MD))
         .inner_margin(Margin::symmetric(space::LG, 11.0))
         .show(ui, |ui| {
@@ -498,7 +499,7 @@ pub(in crate::ui) fn text_field(ui: &mut Ui, value: &mut String, hint: &str, wid
                     .frame(false)
                     .margin(Margin::ZERO)
                     .desired_width(width - space::LG * 2.0)
-                    .hint_text(RichText::new(tr_ui(hint)).color(color::TEXT_DIM))
+                    .hint_text(RichText::new(tr(hint)).color(color::text_dim()))
                     .font(text::body())
                     .text_color(color::TEXT)
                     .password(password),
@@ -512,8 +513,8 @@ pub(super) fn chip(ui: &mut Ui, label: &str) -> bool {
     let galley = ui.painter().layout_no_wrap(label.to_owned(), text::body(), color::TEXT);
     let w = (galley.size().x + space::MD * 2.0 + 16.0).min(280.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::click());
-    let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr_ui("Remove"));
-    let fill = if resp.hovered() { color::HOVER } else { color::RAISED };
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr("Remove"));
+    let fill = if resp.hovered() { color::hover() } else { color::raised() };
     ui.painter().rect_filled(rect, Rounding::same(15.0), fill);
     let shown = cw::fit(ui, label, text::body(), w - space::MD * 2.0 - 16.0);
     ui.painter().text(
@@ -528,7 +529,7 @@ pub(super) fn chip(ui: &mut Ui, label: &str) -> bool {
         Pos2::new(rect.right() - space::MD - 3.0, rect.center().y),
         icons::CLOSE,
         10.0,
-        if resp.hovered() { color::TEXT } else { color::TEXT_DIM },
+        if resp.hovered() { color::TEXT } else { color::text_dim() },
     );
     if resp.clicked() {
         crate::ui::second_click::once(ui.ctx());
@@ -557,13 +558,13 @@ impl ChoiceTile<'_> {
         let hovered = resp.hovered();
         let round = Rounding::same(radius::LG);
         let p = ui.painter();
-        p.rect_filled(rect, round, if self.selected { color::GREY_BUTTON } else if hovered { color::HOVER } else { color::RAISED });
+        p.rect_filled(rect, round, if self.selected { color::grey_button() } else if hovered { color::hover() } else { color::raised() });
         if self.selected {
             let c = Pos2::new(rect.right() - space::MD - 6.0, rect.top() + space::MD + 8.0);
-            p.circle_filled(c, 9.0, color::ACCENT_DEFAULT);
-            icons::paint(p, c, icons::CHECK, 11.0, color::ON_PRIMARY);
+            p.circle_filled(c, 9.0, color::accent());
+            icons::paint(p, c, icons::CHECK, 11.0, color::on_accent());
         }
-        let (fg, quiet) = (color::TEXT, color::TEXT_MUTED);
+        let (fg, quiet) = (color::TEXT, color::text_muted());
         let x = rect.left() + space::LG;
         let wrap = rect.width() - space::LG - space::SM;
         let y = rect.top() + space::MD;
@@ -571,10 +572,10 @@ impl ChoiceTile<'_> {
         p.text(Pos2::new(x, t.bottom() + 1.0), Align2::LEFT_TOP, self.detail, text::label(), quiet);
         let note = match self.warning {
             Some(w) => Some((w, color::WARNING)),
-            None => self.recommended.then_some(("Recommended", color::ACCENT_DEFAULT)),
+            None => self.recommended.then_some(("Recommended", color::accent())),
         };
         if let Some((note, colour)) = note {
-            let note = p.layout(tr_ui(note).to_owned(), text::caption(), colour, wrap);
+            let note = p.layout(tr(note).to_owned(), text::caption(), colour, wrap);
             p.galley(Pos2::new(x, rect.bottom() - space::MD - note.size().y), note, colour);
         }
         resp.on_hover_cursor(CursorIcon::PointingHand)
@@ -586,15 +587,15 @@ pub(super) fn small_tile(ui: &mut Ui, size: Vec2, label: &str, selected: bool) -
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     let fill = if selected {
-        color::ACCENT_SOFT
+        color::accent_soft()
     } else if resp.hovered() {
-        color::HOVER
+        color::hover()
     } else {
-        color::SURFACE
+        color::surface()
     };
-    ui.painter().rect_filled(rect, Rounding::same(radius::MD), color::SURFACE);
+    ui.painter().rect_filled(rect, Rounding::same(radius::MD), color::surface());
     ui.painter().rect_filled(rect, Rounding::same(radius::MD), fill);
-    let fg = if selected { color::ACCENT_DEFAULT } else { color::TEXT_MUTED };
+    let fg = if selected { color::accent() } else { color::text_muted() };
     let shown = cw::fit(ui, label, label_font(), size.x - space::SM);
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, shown, label_font(), fg);
     resp
@@ -604,10 +605,10 @@ pub(super) fn small_tile(ui: &mut Ui, size: Vec2, label: &str, selected: bool) -
 pub(super) fn level_bar(ui: &mut Ui, size: Vec2, level: f32) {
     let (r, _) = ui.allocate_exact_size(size, Sense::hover());
     let round = Rounding::same(size.y * 0.5);
-    ui.painter().rect_filled(r, round, color::RAISED);
+    ui.painter().rect_filled(r, round, color::raised());
     if level > 0.02 {
         let w = (size.x * level.clamp(0.0, 1.0)).max(size.y);
-        ui.painter().rect_filled(Rect::from_min_size(r.min, Vec2::new(w, size.y)), round, color::ACCENT_DEFAULT);
+        ui.painter().rect_filled(Rect::from_min_size(r.min, Vec2::new(w, size.y)), round, color::accent());
     }
 }
 

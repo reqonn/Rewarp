@@ -1,14 +1,15 @@
 //! The list of layers, the topmost first. What is drawn lands on the one that
 //! is chosen; dragging lays one above or below others.
 
-use egui::{Align2, Color32, CursorIcon, Id, Key, PointerButton, Pos2, Rect, RichText, Rounding, ScrollArea, Sense, TextEdit, TextureHandle, TextureOptions, Ui, Vec2};
+use egui::{Align2, Color32, CursorIcon, Id, PointerButton, Pos2, Rect, RichText, Rounding, ScrollArea, Sense, TextEdit, TextureHandle, TextureOptions, Ui, Vec2};
 use rewarp::photo::{Kind, Mark, Photo, Sheet};
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{self, icons};
 
 use super::{held, pixels, PhotoEditor, Tool};
 use crate::ui::pages::widgets::{self, menu_divider, menu_item, ItemKind};
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 const ROW: f32 = 46.0;
 /// Stands for the picture itself where layers are counted, they begin at 1.
@@ -21,7 +22,7 @@ const NAME: f32 = LEFT + SMALL.x + 12.0;
 const MENU: &str = "photo_layer_menu";
 
 fn numbered(sheet: u32) -> String {
-    format!("{} {sheet}", tr_ui("Layer"))
+    format!("{} {sheet}", tr("Layer"))
 }
 
 fn called(sheet: &Sheet) -> String {
@@ -176,16 +177,16 @@ impl PhotoEditor {
 }
 
 pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor, r: Rect) {
-    ui.painter().rect_filled(r, Rounding::same(radius::LG), color::SURFACE);
+    ui.painter().rect_filled(r, Rounding::same(radius::LG), color::surface());
     let inner = r.shrink2(Vec2::new(space::SM, space::MD));
     let mut child = ui.new_child(egui::UiBuilder::new().id_salt("photo_layers").max_rect(inner));
     let head = child.horizontal(|ui| {
         ui.add_space(space::SM);
-        ui.label(RichText::new(tr_ui("Layers")).font(text::title()).color(color::TEXT));
+        ui.label(RichText::new(tr("Layers")).font(text::title()).color(color::TEXT));
     });
     let at = Rect::from_center_size(Pos2::new(inner.right() - 17.0, head.response.rect.center().y), Vec2::splat(28.0));
     let mut corner = child.new_child(egui::UiBuilder::new().id_salt("photo_layer_new").max_rect(at));
-    if ui_kit::icon_button(&mut corner, icons::ADD, 28.0, 14.0, color::TEXT_MUTED).on_hover_text(tr_ui("New layer")).clicked() {
+    if ui_kit::icon_button(&mut corner, icons::ADD, 28.0, 14.0, color::text_muted()).on_hover_text(tr("New layer")).clicked() {
         e.add_sheet();
     }
     child.add_space(space::SM);
@@ -196,7 +197,7 @@ pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor, r: Rect) {
 fn rows(ui: &mut Ui, e: &mut PhotoEditor) {
     let sheets = e.h.now().sheets.clone();
     let count = sheets.len();
-    let (all, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), (count + 1) as f32 * ROW), Sense::hover());
+    let all = place::strip(ui, (count + 1) as f32 * ROW);
     let held = held_row(ui, e, &sheets, all.top());
     let mut wish = None;
     let mut on_top = None;
@@ -223,13 +224,13 @@ fn rows(ui: &mut Ui, e: &mut PhotoEditor) {
         }
     }
     let r = Rect::from_min_size(all.min + Vec2::new(0.0, count as f32 * ROW), Vec2::new(all.width(), ROW));
-    let ground = ui.interact(r, Id::new("photo_layer_ground"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    let ground = place::clickable(ui, r, "photo_layer_ground").on_hover_cursor(CursorIcon::PointingHand);
     if ground.hovered() {
-        ui.painter().rect_filled(r.shrink2(Vec2::new(0.0, 1.0)), Rounding::same(radius::MD), color::HOVER);
+        ui.painter().rect_filled(r.shrink2(Vec2::new(0.0, 1.0)), Rounding::same(radius::MD), color::hover());
     }
     let small = e.small_ground(ui.ctx());
     in_small(ui, r, small.as_ref(), 1.0);
-    ui.painter().text(Pos2::new(r.left() + NAME, r.center().y), Align2::LEFT_CENTER, tr_ui(e.goal.ground()), text::body(), color::TEXT_MUTED);
+    ui.painter().text(Pos2::new(r.left() + NAME, r.center().y), Align2::LEFT_CENTER, tr(e.goal.ground()), text::body(), color::text_muted());
     if ground.clicked() {
         e.choose(Tool::Move);
     }
@@ -281,12 +282,11 @@ fn held_row(ui: &Ui, e: &mut PhotoEditor, sheets: &[Sheet], list: f32) -> Option
 /// The small picture in a row.
 fn in_small(ui: &Ui, r: Rect, picture: Option<&TextureHandle>, level: f32) {
     let place = Rect::from_min_size(Pos2::new(r.left() + LEFT, r.center().y - SMALL.y / 2.0), SMALL);
-    ui.painter().rect_filled(place, Rounding::same(4.0), color::INSET);
+    ui.painter().rect_filled(place, Rounding::same(4.0), color::inset());
     let Some(picture) = picture else { return };
     let size = picture.size_vec2();
     let size = size * (SMALL.x / size.x).min(SMALL.y / size.y);
-    let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-    crate::art::paint_rounded_image(ui.painter(), picture.id(), Rect::from_center_size(place.center(), size), Rounding::same(3.0), whole, Color32::WHITE.gamma_multiply(level));
+    crate::drawing::paint_rounded(ui.painter(), picture.id(), Rect::from_center_size(place.center(), size), Rounding::same(3.0), place::WHOLE, Color32::WHITE.gamma_multiply(level));
 }
 
 /// Where a layer is in the list.
@@ -309,20 +309,20 @@ fn row(ui: &mut Ui, e: &mut PhotoEditor, line: Line, sheet: &Sheet) -> Option<Wi
     if lift > 0.0 {
         let shadow = egui::epaint::Shadow { offset: Vec2::new(0.0, 5.0), blur: 16.0, spread: 0.0, color: Color32::from_black_alpha((150.0 * lift) as u8) };
         ui.painter().add(shadow.as_shape(back, Rounding::same(radius::MD)));
-        ui.painter().rect_filled(back, Rounding::same(radius::MD), color::RAISED);
+        ui.painter().rect_filled(back, Rounding::same(radius::MD), color::raised());
     }
     if on || over || lift > 0.0 {
-        let fill = if on || lift > 0.0 { color::GREY_BUTTON_HOVER } else { color::HOVER };
+        let fill = if on || lift > 0.0 { color::grey_button_hover() } else { color::hover() };
         ui.painter().rect_filled(back, Rounding::same(radius::MD), if on || over { fill } else { fill.gamma_multiply(lift) });
     }
     let button = |ui: &Ui, what: &str, x: f32, icon: &str, resting, tip: &str| {
         let at = Rect::from_center_size(Pos2::new(x, r.center().y), Vec2::splat(28.0));
-        let resp = ui.interact(at, Id::new(("photo_layer", what, sheet.id)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let resp = place::clickable(ui, at, ("photo_layer", what, sheet.id)).on_hover_cursor(CursorIcon::PointingHand);
         icons::paint(ui.painter(), at.center(), icon, 15.0, if resp.hovered() { color::TEXT_BRIGHT } else { resting });
-        resp.on_hover_text(tr_ui(tip)).clicked()
+        resp.on_hover_text(tr(tip)).clicked()
     };
     let (eye, tip) = if sheet.hidden { (icons::HIDDEN, "Show") } else { (icons::SHOWN, "Hide") };
-    let eye = button(ui, "eye", r.left() + 18.0, eye, if sheet.hidden { color::TEXT_DIM } else { color::TEXT_MUTED }, tip);
+    let eye = button(ui, "eye", r.left() + 18.0, eye, if sheet.hidden { color::text_dim() } else { color::text_muted() }, tip);
     let small = e.small(ui.ctx(), sheet.id).filter(|_| !empty);
     in_small(ui, r, small.as_ref(), if sheet.hidden { 0.35 } else { 1.0 });
     let words = Rect::from_min_max(Pos2::new(r.left() + NAME, r.top()), Pos2::new(r.right() - 36.0, r.bottom()));
@@ -330,17 +330,17 @@ fn row(ui: &mut Ui, e: &mut PhotoEditor, line: Line, sheet: &Sheet) -> Option<Wi
         return rename(ui, e, sheet, words);
     }
     let ink = match (on, sheet.hidden) {
-        (_, true) => color::TEXT_DIM,
+        (_, true) => color::text_dim(),
         (true, _) => color::TEXT_BRIGHT,
         _ => color::TEXT,
     };
     let shown = widgets::fit(ui, &called(sheet), text::body(), words.width());
     let end = ui.painter().text(words.left_center(), Align2::LEFT_CENTER, shown, text::body(), ink).right();
-    let note = widgets::fit(ui, tr_ui("empty"), text::caption(), words.right() - end - space::SM);
-    if empty && note == tr_ui("empty") {
-        ui.painter().text(Pos2::new(end + space::SM, r.center().y), Align2::LEFT_CENTER, note, text::caption(), color::TEXT_DIM);
+    let note = widgets::fit(ui, tr("empty"), text::caption(), words.right() - end - space::SM);
+    if empty && note == tr("empty") {
+        ui.painter().text(Pos2::new(end + space::SM, r.center().y), Align2::LEFT_CENTER, note, text::caption(), color::text_dim());
     }
-    let bin = over && lift == 0.0 && !(only && empty) && button(ui, "bin", r.right() - 18.0, icons::TRASH, color::TEXT_DIM, "Remove");
+    let bin = over && lift == 0.0 && !(only && empty) && button(ui, "bin", r.right() - 18.0, icons::TRASH, color::text_dim(), "Remove");
     if bin {
         crate::ui::second_click::once(ui.ctx());
         return Some(Wish::Remove(sheet.id));
@@ -365,25 +365,18 @@ fn rename(ui: &mut Ui, e: &mut PhotoEditor, sheet: &Sheet, words: Rect) -> Optio
     let (_, typed, first) = e.layers.naming.as_mut()?;
     let id = Id::new("photo_layer_name");
     let field = words.expand2(Vec2::new(6.0, -9.0));
-    ui.painter().rect_filled(field, Rounding::same(radius::SM), color::INSET);
+    ui.painter().rect_filled(field, Rounding::same(radius::SM), color::inset());
     let line = Rect::from_center_size(words.center(), Vec2::new(words.width(), ui.fonts(|f| f.row_height(&text::body()))));
-    let hint = RichText::new(numbered(sheet.id)).color(color::TEXT_DIM);
+    let hint = RichText::new(numbered(sheet.id)).color(color::text_dim());
     let edit = TextEdit::singleline(typed).id(id).frame(false).margin(egui::Margin::ZERO).font(text::body()).text_color(color::TEXT).hint_text(hint).desired_width(line.width());
     let resp = ui.new_child(egui::UiBuilder::new().max_rect(line)).add(edit);
     if std::mem::take(first) {
-        resp.request_focus();
-        let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(typed.chars().count()));
-        let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-        state.cursor.set_char_range(Some(all));
-        state.store(ui.ctx(), id);
+        widgets::mark_all_words(&resp, typed);
         return None;
     }
-    let (enter, esc) = ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
-    if !(enter || esc || resp.lost_focus() || resp.clicked_elsewhere()) {
-        return None;
-    }
+    let keep = place::typing_over(&resp)?;
     let (_, typed, _) = e.layers.naming.take()?;
-    if !esc && typed.trim() != sheet.name {
+    if keep && typed.trim() != sheet.name {
         e.h.change(|p| p.name_sheet(sheet.id, &typed));
     }
     None
