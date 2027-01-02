@@ -50,7 +50,7 @@ impl Advice {
             Fault::Growing => say("Still saving", "Still saving", "Another app is still saving this clip. Try again when it's done.", Helps::TryAgain),
             Fault::BadDrive => say("Drive error", "Drive error", "Your drive can't read this clip anymore. Back up your other clips.", Helps::ShowFile),
             Fault::Empty => say("Empty file", "Empty file", "Nothing was saved in this file, so it can't be fixed.", Helps::Delete),
-            Fault::Unfinished => say("Unfinished", "Unfinished clip", "Only part of this file was saved or copied. If you still have the original, copy it again.", Helps::ShowFile),
+            Fault::Unfinished => say("Unfinished", "Unfinished clip", "Only part of this file was saved. If you have the original, copy it again.", Helps::ShowFile),
             Fault::OtherKind => say("Not a video", "Not a video", "Windows can't play this file.", Helps::ShowFile),
             Fault::OnlySound => say("Only sound", "No video", "This file only has sound.", Helps::ShowFile),
             Fault::NoDecoder("AV1") => say("Needs AV1", "AV1 extension needed", "Windows needs \"AV1 Video Extension\" to play this clip.", Helps::Store("AV1")),

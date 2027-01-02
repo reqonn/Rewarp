@@ -296,9 +296,17 @@ pub fn remove_empty_dirs(dir: &Path, clips_root: &Path) {
 
 // ---- Titles and games ----------------------------------------------------
 
-/// Whether Rewarp made this title up, as opposed to the user typing it.
+/// What the title of a clip gets added when an edit of it is saved as a new clip.
+pub const TRIMMED: &str = "(Trim)";
+pub const EDITED: &str = "(Edited)";
+
+/// Whether Rewarp made this title up, as opposed to the user typing it. An edit
+/// of a clip that nobody named has no name either.
 pub fn is_auto_title(title: &str, game: &str) -> bool {
-    let title = title.trim();
+    let mut title = title.trim();
+    while let Some(source) = [TRIMMED, EDITED].iter().find_map(|end| title.strip_suffix(end)) {
+        title = source.trim_end();
+    }
     title.is_empty() || is_numbered_title(title, game) || is_dated_title(title, game)
 }
 
@@ -510,6 +518,10 @@ mod tests {
             ("Valorant 2026-12-20 14-32-05", "Valorant", true),
             ("Valorant Recording 2026-12-20 14-32-05 x", "Valorant", true),
             ("2026-12-20 14-32-05", "2026", true),
+            ("Valorant Clip 1797599276_749_2 (Trim)", "Valorant", true),
+            ("Desktop Recording 1797599276_749_2 (Trim) (Edited)", "Valorant", true),
+            ("Ace (Trim)", "Valorant", false),
+            ("Valorant Clip (Ace)", "Valorant", false),
             ("2026-12-20", "", false),
             ("Valorant Clip of the year", "Valorant", false),
             ("valorant clip", "Valorant", false),
