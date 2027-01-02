@@ -12,6 +12,8 @@ fn wait_for(v: &mut Viewer, words: &str) -> Pos2 {
     loop {
         v.frame(vec![]);
         if let Some(at) = v.find(words) {
+            // The news can come while a frame is drawn: the next one is right.
+            v.frame(vec![]);
             return at;
         }
         assert!(start.elapsed() < Duration::from_secs(30), "{words}");
