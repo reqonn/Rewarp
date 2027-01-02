@@ -55,7 +55,7 @@ fn described(file: &Path) -> Option<String> {
 }
 
 /// Parts of Windows, drivers and launchers, and Rewarp itself.
-const NOT_OFFERED: [&str; 22] = [
+const NOT_OFFERED: [&str; 25] = [
     "rewarp.exe",
     "rewind.exe",
     crate::ipc::RECORDER_EXE,
@@ -68,6 +68,10 @@ const NOT_OFFERED: [&str; 22] = [
     "nvidia overlay.exe",
     "gamebar.exe",
     "gamebarftserver.exe",
+    // The second and third lie over games.
+    "steam.exe",
+    "gameoverlayui.exe",
+    "gameoverlayui64.exe",
     "steamwebhelper.exe",
     "widgets.exe",
     "phoneexperiencehost.exe",

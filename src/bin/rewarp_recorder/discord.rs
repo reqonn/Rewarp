@@ -8,6 +8,11 @@ use super::*;
 /// restarted is how we notice and connect anew.
 const SEND_AGAIN: Duration = Duration::from_secs(15);
 
+/// What the status names: the game, also while the whole desktop is recorded.
+fn named(core: &DaemonCore) -> Option<&str> {
+    core.active_game.as_deref().or(core.source_name())
+}
+
 pub(super) fn run_discord_rpc_loop(core: &Arc<Mutex<DaemonCore>>, stop: &AtomicBool) {
     let mut discord = DiscordRpcClient::default();
     let mut source: Option<String> = None;
@@ -18,7 +23,7 @@ pub(super) fn run_discord_rpc_loop(core: &Arc<Mutex<DaemonCore>>, stop: &AtomicB
         let wanted = core.lock().ok().map(|g| {
             let own_id = g.config.app.discord_id.trim();
             let app_id = if own_id.is_empty() { rewarp::config::DEFAULT_DISCORD_APP_ID } else { own_id };
-            let now = g.source_name().map(str::to_owned);
+            let now = named(&g).map(str::to_owned);
             (g.config.app.discord, app_id.to_owned(), now, g.config.replay.on)
         });
         let on = matches!(wanted, Some((true, ..)));
@@ -43,4 +48,23 @@ pub(super) fn run_discord_rpc_loop(core: &Arc<Mutex<DaemonCore>>, stop: &AtomicB
         STATUS_CHANGE.wait(timeout);
     }
     discord.clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::core::DESKTOP;
+    use super::super::testing::{game, TestCore};
+    use super::*;
+
+    #[test]
+    fn a_game_is_named_also_while_the_desktop_is_recorded() {
+        let core = TestCore::new();
+        let mut c = core.hold();
+        assert_eq!(named(&c), None);
+        c.manual_source = Some(DESKTOP.into());
+        assert_eq!(named(&c), Some(DESKTOP));
+        c.track_game(&game(1, "Quake"));
+        assert!(c.records_desktop());
+        assert_eq!(named(&c), Some("Quake"));
+    }
 }
