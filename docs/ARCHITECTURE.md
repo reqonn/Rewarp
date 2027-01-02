@@ -27,7 +27,7 @@ keeps running if the daemon restarts.
 | `games` | Reacts to foreground and pin changes, with a periodic check for closed windows. |
 | `notice` | The cards that say whether capture is on, when a game starts while it is disabled and after the hotkey; whether the microphone is on; that a clip was saved, which a click opens (`News::show_clip`); and what went wrong (`Trouble`): nothing is captured, there was nothing to save, the recorder crashed. How they look is in `notice::card`. |
 | `sheet`, `corner` | Small floating windows drawn by us, for `notice` and `snip`; the place of the cards in the lower right corner, one above the other, on the screen of the game. |
-| `lifecycle` | Wakes idle capture, audio and Discord workers on source or settings changes. Shutdown releases all waits. |
+| `lifecycle` | Wakes idle capture, audio and Discord workers on source or settings changes. Shutdown releases all waits. The upkeep and the game watch look at each other (`Pulse`), so the log tells when one is stuck. |
 | `hotkeys` | Registers the hotkeys with Windows (in games also with Shift and Ctrl held) and says when another program has one. The keyboard is never read; the window chooses hotkeys from its own messages. |
 | `talk_key` | Push to talk: looks at that one key, only while it is on and the microphone is recorded. |
 | `tray`, `menu`, `window` | The tray icon, which is grey while nothing is captured, its menu, and opening the Rewarp window on click. A second launch brings the existing window forward if Windows allows it. |
@@ -87,7 +87,7 @@ Shared by all three binaries.
 | `pace` | Keeps a loop at a steady number of frames per second. |
 | `redraw` | Has the window drawn once for a new picture of a video. |
 | `screen` | Whether the screen slows down with our window (G-SYNC for windows), found out by a short trial. The window then draws steadily while it is in front. |
-| `health` | A line in the log now and then: memory, graphics memory, open videos, slow pictures. |
+| `health` | A line in the log now and then: memory, graphics memory, open videos, slow pictures. A graphics driver that does not answer holds nothing up. |
 | `win_ffi::startup` | The entry behind "Start with Windows". Setup and the window manage the Run entry. The window reads Windows’ approval and opens Startup Apps if it is disabled there. The recorder has no startup task. Setup also removes the task that versions up to 2.5.1 used. |
 | `ui_kit` | Shared UI: theme tokens, fonts, icons, button, dialog, toggle, tick box, and `media` (progress line, icon button, level slider). |
 | `audio::mic_meter` | Live level for "Test microphone"; closes itself when nobody reads it. |
