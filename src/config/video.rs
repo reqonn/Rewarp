@@ -42,13 +42,13 @@ impl Resolution {
     }
 
     /// The size that is really recorded from a source of the given size.
-    pub fn resolved_dimensions(self, source: (u32, u32)) -> (u32, u32) {
+    pub fn size_for(self, source: (u32, u32)) -> (u32, u32) {
         self.dimensions().unwrap_or_else(|| encodable(source))
     }
 
     /// Pixels in one frame, with Native counted as Full HD.
     pub(super) fn assumed_pixels(self) -> u64 {
-        pixels(self.resolved_dimensions(FULL_HD))
+        pixels(self.size_for(FULL_HD))
     }
 }
 
@@ -74,14 +74,14 @@ pub(super) fn pixel_rate(resolution: Resolution, fps: FrameRate) -> u64 {
 /// The ready-made quality tiles. Only a shortcut for picking a resolution and
 /// a frame rate, so never saved itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VideoQuality {
+pub enum QualityTile {
     Fhd60,
     Hd60,
     Qhd60,
     Uhd60,
 }
 
-impl VideoQuality {
+impl QualityTile {
     /// Smallest picture first, the order of the tiles.
     pub const ALL: [Self; 4] = [Self::Hd60, Self::Fhd60, Self::Qhd60, Self::Uhd60];
 
@@ -241,17 +241,17 @@ mod tests {
 
     #[test]
     fn native_follows_the_source_with_even_sides() {
-        let native = |w, h| Resolution::Native.resolved_dimensions((w, h));
+        let native = |w, h| Resolution::Native.size_for((w, h));
         assert_eq!(native(1366, 767), (1366, 766));
         assert_eq!(native(1, 1), (2, 2));
         assert_eq!(native(0, 1080), (1920, 1080));
-        assert_eq!(Resolution::P720.resolved_dimensions((9, 9)), (1280, 720));
+        assert_eq!(Resolution::P720.size_for((9, 9)), (1280, 720));
         assert!(Resolution::Native.is_native() && !Resolution::K4.is_native());
     }
 
     #[test]
     fn tiles_describe_what_they_set() {
-        let tiles = VideoQuality::ALL.map(|q| (q.title().0, q.pixel_rate()));
+        let tiles = QualityTile::ALL.map(|q| (q.title().0, q.pixel_rate()));
         assert_eq!(
             tiles,
             [
@@ -261,7 +261,7 @@ mod tests {
                 ("4K", 497_664_000),
             ]
         );
-        assert!(VideoQuality::ALL.iter().all(|q| q.title().1 == "60 fps"));
+        assert!(QualityTile::ALL.iter().all(|q| q.title().1 == "60 fps"));
     }
 
     #[test]
@@ -306,7 +306,7 @@ mod tests {
             ["30 fps", "60 fps", "120 fps"]
         );
         assert_eq!(
-            FrameRate::ALL.map(FrameRate::compact_label),
+            FrameRate::ALL.map(FrameRate::tight_label),
             ["30fps", "60fps", "120fps"]
         );
         assert_eq!(

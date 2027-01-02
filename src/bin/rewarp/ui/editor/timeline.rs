@@ -348,7 +348,7 @@ fn bars(ui: &Ui, e: &mut Editor, a: &Axis, room: Rect, body: Rect, end: f32) {
             Rect::from_min_size(track.min + Vec2::new(2.0, a), Vec2::new(4.0, size * len))
         };
         let resp = ui.interact(r.expand(6.0), Id::new(id), Sense::drag());
-        let c = if resp.dragged() || resp.hovered() { color::TEXT_DIM } else { color::line() };
+        let c = if resp.dragged() || resp.hovered() { color::text_dim() } else { color::line() };
         ui.painter().rect_filled(r, Rounding::same(2.0), c);
         let d = resp.drag_delta();
         if resp.dragged() { (if across { d.x } else { d.y }) / len } else { 0.0 }
@@ -382,13 +382,13 @@ fn ruler(ui: &Ui, a: &Axis, r: Rect, total: f64) {
         let k = if t <= total + 0.001 { 1.0 } else { 0.4 };
         if i % 5 == 0 {
             let label = if step < 1.0 { clock(t) } else { format!("{}:{:02}", t.round() as u64 / 60, t.round() as u64 % 60) };
-            let g = ui.painter().layout_no_wrap(label, text::label(), color::TEXT_MUTED.gamma_multiply(k));
+            let g = ui.painter().layout_no_wrap(label, text::label(), color::text_muted().gamma_multiply(k));
             // The first one does not reach out of view.
             let lx = (x - g.size().x / 2.0).max(a.r.left() + 4.0);
-            ui.painter().galley(Pos2::new(lx, r.top() + 7.0), g, color::TEXT_MUTED);
-            ui.painter().vline(x, (base - 9.0)..=base, Stroke::new(1.0_f32, color::TEXT_MUTED.gamma_multiply(k)));
+            ui.painter().galley(Pos2::new(lx, r.top() + 7.0), g, color::text_muted());
+            ui.painter().vline(x, (base - 9.0)..=base, Stroke::new(1.0_f32, color::text_muted().gamma_multiply(k)));
         } else {
-            ui.painter().vline(x, (base - 5.0)..=base, Stroke::new(1.0_f32, color::TEXT_DIM.gamma_multiply(k)));
+            ui.painter().vline(x, (base - 5.0)..=base, Stroke::new(1.0_f32, color::text_dim().gamma_multiply(k)));
         }
     }
 }

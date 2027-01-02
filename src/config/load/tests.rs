@@ -1,6 +1,6 @@
 use super::*;
 use crate::config::{
-    ClipLength, FrameRate, GameProfile, Resolution, TrashedFolder, TrashedSubfolder,
+    FrameRate, GameProfile, ReplayLength, Resolution, TrashedFolder, TrashedSubfolder,
 };
 use crate::test_dir::TestDir;
 use std::fs::File;
@@ -52,7 +52,7 @@ fn full_settings(dir: &Path) -> AppConfig {
             }],
             with_clips: true,
         }], ..Default::default() }, replay: crate::config::ReplaySettings {
-            length: ClipLength::Custom(90),
+            length: ReplayLength::Custom(90),
             ..Default::default()
         }, window: crate::config::WindowSettings {
             x: Some(-8),
@@ -60,7 +60,7 @@ fn full_settings(dir: &Path) -> AppConfig {
             ..Default::default()
         }, games: crate::config::GameSettings { profiles: vec![GameProfile {
             game: "Ελλάδα \"2\"".into(),
-            clip_length: Some(ClipLength::Custom(45)),
+            clip_length: Some(ReplayLength::Custom(45)),
             resolution: Some(Resolution::Native),
             fps: None,
             post_buffer: Some(5),
@@ -71,7 +71,7 @@ fn full_settings(dir: &Path) -> AppConfig {
 fn everything_comes_back_from_either_file() {
     let dir = TestDir::new("cfg-round");
     let cfg = full_settings(&dir);
-    cfg.save_to_dir(&dir).unwrap();
+    cfg.write_to(&dir).unwrap();
     assert_eq!(load_quietly(&dir), (cfg.clone(), None));
     fs::remove_file(dir.join(MAIN_FILE)).unwrap();
     assert_eq!(load_quietly(&dir), (cfg, None));
@@ -119,11 +119,8 @@ fn a_lone_damaged_file_is_set_aside() {
         assert!(backups[0].starts_with(&format!("{name}.bad.")));
         assert_eq!(text_of(&dir, &backups[0]), BROKEN);
         let warning = warning.unwrap();
-        assert!(warning.starts_with(&format!("{name} failed to parse (")));
-        let end = format!(
-            "); backed up to {} and reset to defaults.",
-            dir.join(&backups[0]).display()
-        );
+        assert!(warning.starts_with(&format!("{name} is damaged (")));
+        let end = format!("), so the settings are back to their defaults. The old file is now {}", dir.join(&backups[0]).display());
         assert!(warning.ends_with(&end), "{warning}");
         assert_eq!(load_quietly(&dir), (AppConfig::default(), None));
     }
@@ -164,7 +161,26 @@ fn a_locked_main_file_is_covered_by_the_spare() {
     let (cfg, warning) = load_quietly(&dir);
     drop(held);
     assert_eq!((cfg.sound.mic.volume, warning), (2, None));
-    assert_eq!(load_quietly(&dir).0.sound.mic.volume, 1);
+    // What was in it may be newer, so the first save keeps a copy.
+    cfg.write_to(&dir).unwrap();
+    let kept: Vec<_> = names_with(&dir, ".kept.").into_iter().filter(|name| name.starts_with(MAIN_FILE)).collect();
+    assert_eq!(kept.iter().map(|name| text_of(&dir, name)).collect::<Vec<_>>(), ["sound.mic.volume = 1"]);
+}
+
+#[test]
+fn a_file_that_is_free_again_soon_is_waited_for() {
+    let dir = TestDir::new("cfg-lockshort");
+    put(&dir, MAIN_FILE, "sound.mic.volume = 1");
+    put(&dir, SPARE_FILE, r#"{"sound":{"mic":{"volume":2}}}"#);
+    let held = lock(&dir, MAIN_FILE);
+    let cfg = thread::scope(|scope| {
+        scope.spawn(move || {
+            thread::sleep(std::time::Duration::from_millis(120));
+            drop(held);
+        });
+        load_quietly(&dir).0
+    });
+    assert_eq!(cfg.sound.mic.volume, 1);
 }
 
 #[test]
@@ -181,14 +197,14 @@ fn locked_files_are_never_lost() {
         assert!(warning
             .unwrap()
             .starts_with(&format!("{name} could not be read")));
-        assert!(cfg.save_to_dir(&dir).is_err());
+        assert!(cfg.write_to(&dir).is_err());
         drop(held);
         assert_eq!(names_with(&dir, ""), [name]);
         assert_eq!(text_of(&dir, name), text);
 
         // Once it is free again, a save goes through but keeps a copy.
-        cfg.save_to_dir(&dir).unwrap();
-        cfg.save_to_dir(&dir).unwrap();
+        cfg.write_to(&dir).unwrap();
+        cfg.write_to(&dir).unwrap();
         let kept = names_with(&dir, ".kept.");
         assert_eq!(kept.len(), 1);
         assert_eq!(text_of(&dir, &kept[0]), text);
@@ -212,11 +228,11 @@ fn a_locked_spare_also_protects_a_damaged_main_file() {
 fn the_warning_is_handed_out_once() {
     let dir = TestDir::new("cfg-warning");
     put(&dir, MAIN_FILE, BROKEN);
-    AppConfig::load_from_dir(&dir);
+    AppConfig::read_from(&dir);
     assert!(AppConfig::last_load_failed());
-    assert!(AppConfig::take_last_load_warning().is_some());
+    assert!(AppConfig::take_load_warning().is_some());
     assert!(!AppConfig::last_load_failed());
-    assert_eq!(AppConfig::take_last_load_warning(), None);
+    assert_eq!(AppConfig::take_load_warning(), None);
 }
 
 #[test]

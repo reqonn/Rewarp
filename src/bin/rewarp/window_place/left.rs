@@ -2,7 +2,7 @@
 
 use super::{PxRect, MIN_SIZE};
 use rewarp::config::WindowSettings;
-use rewarp::win_ffi;
+use rewarp::win32;
 
 /// Smaller than any size the window can have, so it is not a real one.
 const PLAUSIBLE_CLIENT: (i32, i32) = (800, 520);
@@ -23,10 +23,10 @@ impl Left {
     /// Looks where the window is. The caller knows that it is not in full
     /// screen. Nothing changes while it is minimized.
     pub fn look(&mut self) {
-        let restored = win_ffi::own_restored_rect();
+        let restored = win32::own_restored_rect();
         let place = restored.or_else(|| {
-            let (left, top, ..) = win_ffi::own_window_rect()?;
-            let (width, height) = win_ffi::own_client_size()?;
+            let (left, top, ..) = win32::our_window_rect()?;
+            let (width, height) = win32::our_inner_size()?;
             Some((left, top, width, height))
         });
         let Some((left, top, width, height)) = place else { return };

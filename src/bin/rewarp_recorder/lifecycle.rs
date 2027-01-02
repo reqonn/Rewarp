@@ -7,9 +7,11 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use rewarp::held::lock;
 use rewarp::log;
+use windows::Win32::Foundation::{HANDLE, WAIT_TIMEOUT};
 use windows::Win32::System::Threading::{
-    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+    GetCurrentThread, SetThreadPriority, WaitForSingleObject, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL,
 };
 
 use super::core::{hold, Core};
@@ -18,6 +20,8 @@ const FIRST_WAIT: Duration = Duration::from_millis(250);
 const LONGEST_WAIT: Duration = Duration::from_secs(5);
 /// Something that ran this long is not in a crash loop.
 const RAN_WELL: Duration = Duration::from_secs(60);
+/// So often it is looked whether something that is saved gets on.
+const GETS_ON_WITHIN: Duration = Duration::from_secs(2);
 
 /// One waiting worker per signal. A change during work is remembered, and
 /// several changes need only one fresh look.
@@ -34,7 +38,7 @@ impl Signal {
     }
 
     pub(super) fn wait(&self, timeout: Option<Duration>) {
-        let pending = hold(&self.0);
+        let pending = lock(&self.0);
         let mut pending = match timeout {
             Some(limit) => self.1.wait_timeout_while(pending, limit, |p| !*p)
                 .unwrap_or_else(|e| e.into_inner()).0,
@@ -76,7 +80,7 @@ impl Pulse {
     /// In every round of its own.
     pub(super) fn beat(&self) {
         if self.missed.swap(0, Ordering::AcqRel) >= self.most {
-            log::info("daemon", &format!("{} goes on again", self.name));
+            log::info("recorder", &format!("{} goes on again", self.name));
         }
     }
 
@@ -84,7 +88,7 @@ impl Pulse {
     pub(super) fn look(&self) -> bool {
         let is_stuck = self.missed.fetch_add(1, Ordering::AcqRel) + 1 == self.most;
         if is_stuck {
-            log::warn("daemon", &format!("{} is busy for two minutes now or stuck", self.name));
+            log::warn("recorder", &format!("{} is busy for two minutes now or stuck", self.name));
         }
         is_stuck
     }
@@ -138,7 +142,7 @@ pub(super) fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> Option<
     thread::Builder::new()
         .name(name.to_owned())
         .spawn(work)
-        .inspect_err(|e| log::error("daemon", &format!("no thread for '{name}': {e}")))
+        .inspect_err(|e| log::error("recorder", &format!("no thread for '{name}': {e}")))
         .ok()
 }
 
@@ -159,7 +163,7 @@ impl Background {
 
     /// Waits until nothing runs. False when that took too long.
     pub(super) fn wait_idle(&self, at_most: Duration) -> bool {
-        let waited = self.changed.wait_timeout_while(hold(&self.running), at_most, |n| *n > 0);
+        let waited = self.changed.wait_timeout_while(lock(&self.running), at_most, |n| *n > 0);
         *waited.unwrap_or_else(|poisoned| poisoned.into_inner()).0 == 0
     }
 }
@@ -203,12 +207,34 @@ pub(super) fn go_on_in_background(
         // SAFETY: changes only this thread's own priority. The game goes first.
         let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
         if let Err(e) = catching(|| job(&shared)) {
-            hold(&shared).push_event(failed(&e));
+            hold(&shared).note_event(failed(&e));
         }
     });
-    if let Err(e) = spawned {
-        hold(core).push_event(failed(&e.to_string()));
+    match spawned {
+        Ok(saving) => help_when_held_up(saving, GETS_ON_WITHIN),
+        Err(e) => hold(core).note_event(failed(&e.to_string())),
     }
+}
+
+/// Some games take the whole processor. What is saved behind them gets a turn only
+/// every few seconds, so when it hardly got on, it counts as much as the game.
+fn help_when_held_up(saving: JoinHandle<()>, looks_every: Duration) {
+    use std::os::windows::io::AsRawHandle;
+    // Without this thread it only takes longer.
+    let _ = spawn("help saving", move || {
+        let thread = HANDLE(saving.as_raw_handle());
+        let mut had = Duration::ZERO;
+        // SAFETY: `saving` keeps the handle open.
+        while unsafe { WaitForSingleObject(thread, looks_every.as_millis() as u32) } == WAIT_TIMEOUT {
+            let has = rewarp::win32::thread_time(thread);
+            if has.saturating_sub(had) < looks_every / 10 {
+                // Each time anew: whoever had a lock just then gives way again after it.
+                // SAFETY: as above.
+                let _ = unsafe { SetThreadPriority(thread, THREAD_PRIORITY_NORMAL) };
+            }
+            had = has;
+        }
+    });
 }
 
 /// Runs `work` again whenever it ends or panics before the stop. A graphics
@@ -253,12 +279,12 @@ fn doubled(wait: Duration, longest: Duration) -> Duration {
 
 /// Let a clip include the seconds after the key, unless shutdown needs it now.
 pub(super) fn wait_for_more(core: &Core, how_long: Duration) {
-    let _waited = END.1.wait_timeout_while(hold(&END.0), how_long, |_| !hold(core).shutting_down);
+    let _waited = END.1.wait_timeout_while(lock(&END.0), how_long, |_| !hold(core).shutting_down);
 }
 
 /// Sleeps, but not past a stop. False if there was one.
 pub(super) fn sleep_unless_stopped(stop: &AtomicBool, how_long: Duration) -> bool {
-    let _waited = END.1.wait_timeout_while(hold(&END.0), how_long, |_| !stopped(stop));
+    let _waited = END.1.wait_timeout_while(lock(&END.0), how_long, |_| !stopped(stop));
     !stopped(stop)
 }
 
@@ -269,8 +295,7 @@ pub(super) fn join_all(threads: Vec<JoinHandle<()>>, at_most: Duration) -> bool 
     let mut all = true;
     for handle in threads {
         use std::os::windows::io::AsRawHandle;
-        use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
-        use windows::Win32::System::Threading::WaitForSingleObject;
+        use windows::Win32::Foundation::WAIT_OBJECT_0;
 
         let left = end.saturating_duration_since(Instant::now()).as_millis() as u32;
         // SAFETY: the JoinHandle keeps the thread handle alive during the wait.
@@ -291,7 +316,7 @@ pub(super) fn finish_saves(core: &Core, at_most: Duration) -> bool {
     let (background, recording) = {
         let mut c = hold(core);
         c.shutting_down = true;
-        let recording = hold(&c.packet_sink).recording_spooler.take();
+        let recording = hold(&c.intake).being_recorded.take();
         (c.background.clone(), recording.map(|recording| (recording, c.background.begin())))
     };
     if let Some((recording, work)) = recording {
@@ -309,7 +334,7 @@ pub(super) fn finish_saves(core: &Core, at_most: Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::super::core::TICKS_PER_SEC;
-    use super::super::recording::{save_interrupted, stop_recording_locked, toggle_recording};
+    use super::super::recording::{end_recording, save_interrupted, toggle_recording};
     use super::super::requests::finish_recording;
     use super::super::testing::{one_at_a_time, record_secs, TestCore};
     use super::*;
@@ -331,11 +356,11 @@ mod tests {
         in_background(&core.arc(), "test", str::to_owned, |core| {
             wait_for_more(core, Duration::from_secs(60));
             thread::sleep(Duration::from_millis(50));
-            hold(core).clip_flash_counter += 1;
+            hold(core).clip_flashes += 1;
             Ok(())
         });
         assert!(finish_saves(&core.arc(), Duration::from_secs(20)));
-        assert!(core.hold().clip_flash_counter == 1 && began.elapsed() < Duration::from_secs(10));
+        assert!(core.hold().clip_flashes == 1 && began.elapsed() < Duration::from_secs(10));
     }
 
     #[test]
@@ -365,11 +390,30 @@ mod tests {
         let core = TestCore::new();
         toggle_recording(&core.arc()).unwrap();
         record_secs(&core, 1080, 0, 3);
-        let recording = stop_recording_locked(&mut core.hold());
+        let recording = end_recording(&mut core.hold());
         assert!(!finish_saves(&core.arc(), Duration::from_millis(1)), "it is not written yet");
         finish_recording(&core.arc(), recording);
         assert!(finish_saves(&core.arc(), Duration::from_secs(20)));
         assert_eq!(core.hold().snapshot().library.clips.len(), 1);
+    }
+
+    #[test]
+    fn what_hardly_gets_on_is_helped() {
+        use windows::Win32::System::Threading::GetThreadPriority;
+        // SAFETY: changes and reads only the thread's own priority.
+        let lower = || unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) }.unwrap();
+        let priority = || unsafe { GetThreadPriority(GetCurrentThread()) };
+        let (told, hears) = std::sync::mpsc::channel();
+        let held_up = thread::spawn(move || {
+            lower();
+            let end = Instant::now() + Duration::from_secs(20);
+            while priority() != THREAD_PRIORITY_NORMAL.0 && Instant::now() < end {
+                thread::sleep(Duration::from_millis(10));
+            }
+            told.send(priority()).unwrap();
+        });
+        help_when_held_up(held_up, Duration::from_millis(50));
+        assert_eq!(hears.recv().unwrap(), THREAD_PRIORITY_NORMAL.0);
     }
 
     #[test]
@@ -442,10 +486,10 @@ mod tests {
     #[test]
     fn a_crashed_save_becomes_an_event() {
         let core = TestCore::new();
-        in_background(&core.arc(), "test", |e| format!("Clip save failed: {e}"), |_| {
+        in_background(&core.arc(), "test", |e| format!("It did not work: {e}"), |_| {
             std::panic::resume_unwind(Box::new(()))
         });
         core.wait_for_saves();
-        assert_eq!(core.events()[0], "Clip save failed: The recorder had a problem");
+        assert_eq!(core.events()[0], "It did not work: The recorder had a problem");
     }
 }

@@ -7,20 +7,20 @@
 mod card;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use rewarp::audio::{play, Chime};
-use rewarp::game_detector::DetectedGame;
+use rewarp::game_finder::RunningGame;
 use rewarp::ipc::CaptureTrouble;
-use rewarp::library::duration_str;
+use rewarp::library::length_text;
 use rewarp::log;
 use rewarp::ui_kit::icons;
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
-use super::core::{hold, Core, DaemonCore};
+use super::core::{hold, Core, RecorderCore};
 use super::corner::By;
 use super::lifecycle::{catching, spawn, Claim};
 use super::saving::{Kind, Written};
@@ -48,7 +48,7 @@ pub(super) enum Switch {
 }
 
 impl Switch {
-    fn is_on(self, core: &DaemonCore) -> bool {
+    fn is_on(self, core: &RecorderCore) -> bool {
         match self {
             Self::Capture => core.config.replay.on,
             Self::Microphone => core.config.sound.mic.on,
@@ -56,7 +56,7 @@ impl Switch {
     }
 
     /// The user wants to hear about it.
-    fn is_told(self, core: &DaemonCore) -> bool {
+    fn is_told(self, core: &RecorderCore) -> bool {
         match self {
             Self::Capture => core.config.replay.say_switched,
             Self::Microphone => core.config.sound.mic.say_switched,
@@ -79,24 +79,20 @@ impl Switch {
 pub(super) enum Trouble {
     /// Nothing is captured although it should be.
     Capture(CaptureTrouble),
-    /// The save key was pressed and there is no clip. This is why.
-    NoClip(String),
     /// The recorder crashed and runs again.
     Restarted,
 }
 
 impl Trouble {
-    fn words(&self) -> (&'static str, &str) {
+    fn words(&self) -> (&'static str, &'static str) {
         match self {
             Self::Capture(why) => (CaptureTrouble::TITLE, why.why()),
-            // What helps does not fit, and the window says it.
-            Self::NoClip(why) => ("Clip not saved", why.split(". ").next().unwrap_or_default().trim_end_matches('.')),
             Self::Restarted => ("Rewarp had to start again", "The recorder had a problem"),
         }
     }
 
     /// There is nothing to say any more.
-    fn is_over(&self, core: &DaemonCore) -> bool {
+    fn is_over(&self, core: &RecorderCore) -> bool {
         matches!(self, Self::Capture(_)) && core.trouble.is_none()
     }
 }
@@ -125,7 +121,7 @@ impl Saved {
             id: clip.id?,
             title,
             line: if copied { "Copied to the clipboard".to_owned() } else { clip.game.clone() },
-            length: duration_str(clip.secs),
+            length: length_text(clip.secs),
             picture: clip.picture.clone(),
         })
     }
@@ -155,7 +151,7 @@ impl About {
     fn stays(&self) -> Duration {
         match self {
             Self::Switched(_) => STAYS_BRIEFLY,
-            Self::Trouble(Trouble::NoClip(_)) | Self::Saved(_) => STAYS_SHORT,
+            Self::Saved(_) => STAYS_SHORT,
             _ => STAYS,
         }
     }
@@ -171,7 +167,7 @@ impl About {
 
 /// Says a moment after the start that nothing is made of this game, if that is
 /// still so then.
-pub(super) fn game_started(core: &Core, game: &DetectedGame) {
+pub(super) fn game_started(core: &Core, game: &RunningGame) {
     // One is enough, whatever else starts meanwhile.
     static WAITING: AtomicBool = AtomicBool::new(false);
     if !is_wanted(&hold(core), &game.display_name) {
@@ -188,7 +184,8 @@ pub(super) fn game_started(core: &Core, game: &DetectedGame) {
     });
 }
 
-/// A hotkey has turned it on or off. Returns when the card is gone.
+/// A hotkey has turned it on or off, or it is off and something else needs it.
+/// Returns when the card is gone.
 pub(super) fn switched(core: &Core, switch: Switch) {
     let told = switch.is_told(&hold(core));
     if told {
@@ -223,24 +220,44 @@ pub(super) fn saved(core: &Core, kind: Kind, clip: &Written, count: usize, copie
     });
 }
 
-/// With a sound, which is all there can be over a game that has the screen to
-/// itself. Then the card comes later, unless it is the answer to a key.
+/// What went wrong and was not told yet.
+static WAITING: Mutex<Option<Trouble>> = Mutex::new(None);
+
+/// Whether nobody waits to tell it yet. The newest counts: that nothing is captured
+/// matters more than that Rewarp had to start again.
+fn wait_to_tell(waiting: &Mutex<Option<Trouble>>, trouble: Trouble) -> bool {
+    hold(waiting).replace(trouble).is_none()
+}
+
+/// Forgets what is over by now.
+fn is_still_to_tell(waiting: &Mutex<Option<Trouble>>, core: &Core) -> bool {
+    let mut waiting = hold(waiting);
+    *waiting = waiting.take().filter(|trouble| !trouble.is_over(&hold(core)));
+    waiting.is_some()
+}
+
+/// With a sound as well. The card comes once no game has the screen to itself.
 pub(super) fn trouble(core: &Core, trouble: Trouble) {
-    static WAITING: AtomicBool = AtomicBool::new(false);
     play(Chime::Failed);
     // The tests open no windows on their own.
-    let Some(waiting) = Claim::take(&WAITING).filter(|_| !cfg!(test)) else { return };
-    let (core, about) = (core.clone(), About::Trouble(trouble.clone()));
-    let _ = spawn("notice", move || {
-        while has_screen_to_itself() || about.shown().load(Ordering::Acquire) {
-            if matches!(trouble, Trouble::NoClip(_)) || trouble.is_over(&hold(&core)) {
-                return;
-            }
-            thread::sleep(LOOKS_EVERY);
+    if cfg!(test) || !wait_to_tell(&WAITING, trouble) {
+        return;
+    }
+    let core = core.clone();
+    let told = spawn("notice", move || loop {
+        let place = if has_screen_to_itself() { None } else { Claim::take(&CAPTURE) };
+        if let Some(claim) = place {
+            let newest = hold(&WAITING).take();
+            return newest.map_or((), |trouble| show(core, About::Trouble(trouble), in_front(), claim));
         }
-        drop(waiting);
-        open(core, about, in_front());
+        if !is_still_to_tell(&WAITING, &core) {
+            return;
+        }
+        thread::sleep(LOOKS_EVERY);
     });
+    if told.is_none() {
+        hold(&WAITING).take();
+    }
 }
 
 /// The screen of the window in front, or else of the pointer.
@@ -269,11 +286,11 @@ fn show(core: Core, about: About, by: By, claim: Claim) {
 }
 
 /// Nothing is made of this game, and the user wants to know.
-fn is_wanted(core: &DaemonCore, game: &str) -> bool {
-    may_remind(core) && core.active_game.as_deref() == Some(game)
+fn is_wanted(core: &RecorderCore, game: &str) -> bool {
+    may_remind(core) && core.game_now.as_deref() == Some(game)
 }
 
-fn may_remind(core: &DaemonCore) -> bool {
+fn may_remind(core: &RecorderCore) -> bool {
     let replay = &core.config.replay;
     replay.remind && !replay.on && !core.recording_wanted()
 }
@@ -290,7 +307,7 @@ fn window_of(core: &Core, game: &str, waits: Duration, looks_every: Duration) ->
             if !may_remind(&c) {
                 return None;
             }
-            c.active_hwnd.filter(|_| c.active_game.as_deref() == Some(game))
+            c.game_window.filter(|_| c.game_now.as_deref() == Some(game))
         };
         if now.is_some() {
             there = Instant::now();
@@ -356,14 +373,6 @@ mod tests {
     }
 
     #[test]
-    fn the_card_has_no_room_for_advice() {
-        let says = |why: &str| Trouble::NoClip(why.to_owned()).words().1.to_owned();
-        assert_eq!(says("No game detected. Start a game or choose Desktop"), "No game detected");
-        assert_eq!(says("Nothing recorded yet."), "Nothing recorded yet");
-        assert_eq!(says("The recorder had a problem"), "The recorder had a problem");
-    }
-
-    #[test]
     fn a_clip_is_told_as_what_it_is() {
         let clip = Written { id: Some(7), title: String::new(), game: "Quake".into(), secs: 90.0, file: PathBuf::new(), picture: PathBuf::new() };
         let told = |kind, count, copied| {
@@ -383,5 +392,19 @@ mod tests {
         let switched = |switch| About::Switched(switch).shown();
         assert!(std::ptr::eq(switched(Switch::Capture), About::Game(String::new()).shown()));
         assert!(!std::ptr::eq(switched(Switch::Capture), switched(Switch::Microphone)));
+        assert!(std::ptr::eq(About::Trouble(Trouble::Restarted).shown(), switched(Switch::Capture)));
+    }
+
+    #[test]
+    fn of_two_troubles_the_newest_is_told() {
+        let (core, waiting) = (TestCore::new(), Mutex::new(None));
+        assert!(wait_to_tell(&waiting, Trouble::Restarted));
+        let why = CaptureTrouble::NoEncoder;
+        core.hold().trouble = Some(why);
+        assert!(!wait_to_tell(&waiting, Trouble::Capture(why)), "one waits already");
+        assert!(is_still_to_tell(&waiting, &core.arc()));
+        assert_eq!(*hold(&waiting), Some(Trouble::Capture(why)));
+        core.hold().trouble = None;
+        assert!(!is_still_to_tell(&waiting, &core.arc()) && hold(&waiting).is_none());
     }
 }

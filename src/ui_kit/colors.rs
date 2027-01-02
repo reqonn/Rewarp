@@ -4,6 +4,7 @@
 use egui::epaint::Mesh;
 use egui::{Color32, CursorIcon, Id, Margin, Pos2, Rect, Response, Rounding, Sense, Shape, Stroke, TextEdit, Ui, UiBuilder, Vec2};
 
+use super::place;
 use super::theme::{color, radius, space, text};
 
 /// Red, green and blue.
@@ -102,51 +103,37 @@ impl Default for Mixer {
 }
 
 impl Mixer {
-    /// As wide as there is room. `now` is the colour there is, `back` what all
-    /// of it lies on, and `code` the id of the line for the code.
-    pub fn show(&mut self, ui: &mut Ui, code: Id, now: Rgb, back: Color32) -> Option<Mixed> {
+    /// As wide as there is room. `now` is the colour there is, and `code` the id of
+    /// the line for the code.
+    pub fn show(&mut self, ui: &mut Ui, code: Id, now: Rgb) -> Option<Mixed> {
         if from_hsv(self.hsv) != now {
             self.hsv = to_hsv(now, self.hsv);
         }
-        let mut dragged = self.field(ui, back);
+        let mut dragged = self.field(ui);
         ui.add_space(space::MD);
-        dragged |= self.hues(ui, back);
+        dragged |= self.hues(ui);
         ui.add_space(space::MD);
         let typed = self.code(ui, code, now).map(Mixed::Typed);
         typed.or_else(|| dragged.then(|| Mixed::Dragged(from_hsv(self.hsv))))
     }
 
     /// Strength from left to right, brightness from bottom to top.
-    fn field(&mut self, ui: &mut Ui, back: Color32) -> bool {
-        let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 104.0), Sense::click_and_drag());
+    fn field(&mut self, ui: &mut Ui) -> bool {
+        let (r, resp) = place::strip_for(ui, 104.0, Sense::click_and_drag());
         let held = held_at(ui, &resp);
         if let Some(p) = held {
             self.hsv[1] = ((p.x - r.left()) / r.width()).clamp(0.0, 1.0);
             self.hsv[2] = 1.0 - ((p.y - r.top()) / r.height()).clamp(0.0, 1.0);
         }
         let [h, s, v] = self.hsv;
-        const STEPS: u32 = 14;
-        let mut mesh = Mesh::default();
-        for y in 0..=STEPS {
-            for x in 0..=STEPS {
-                let (x, y) = (x as f32 / STEPS as f32, y as f32 / STEPS as f32);
-                mesh.colored_vertex(r.lerp_inside(Vec2::new(x, y)), solid(from_hsv([h, x, 1.0 - y])));
-            }
-        }
-        let line = STEPS + 1;
-        for n in (0..STEPS * line).filter(|n| n % line != STEPS) {
-            mesh.add_triangle(n, n + 1, n + line);
-            mesh.add_triangle(n + 1, n + line, n + line + 1);
-        }
-        ui.painter().add(Shape::mesh(mesh));
-        round_off(ui, r, 6.0, back);
+        ui.painter().add(rounded(r, radius::LG, pixel(ui), |x, y| solid(from_hsv([h, x, 1.0 - y]))));
         knob(ui, r.lerp_inside(Vec2::new(s, 1.0 - v)).clamp(r.min + Vec2::splat(6.0), r.max - Vec2::splat(6.0)), from_hsv(self.hsv));
         resp.on_hover_cursor(CursorIcon::Crosshair);
         held.is_some()
     }
 
-    fn hues(&mut self, ui: &mut Ui, back: Color32) -> bool {
-        let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 14.0), Sense::click_and_drag());
+    fn hues(&mut self, ui: &mut Ui) -> bool {
+        let (r, resp) = place::strip_for(ui, 14.0, Sense::click_and_drag());
         let held = held_at(ui, &resp);
         if let Some(p) = held {
             // The right end would be red again, as the left one.
@@ -154,19 +141,7 @@ impl Mixer {
             // Without these there would be nothing to see.
             (self.hsv[1], self.hsv[2]) = (self.hsv[1].max(0.05), self.hsv[2].max(0.05));
         }
-        let mut mesh = Mesh::default();
-        for n in 0..=36_u32 {
-            let k = n as f32 / 36.0;
-            for y in [r.top(), r.bottom()] {
-                mesh.colored_vertex(Pos2::new(r.left() + r.width() * k, y), solid(from_hsv([k, 1.0, 1.0])));
-            }
-            if n > 0 {
-                mesh.add_triangle(n * 2 - 2, n * 2 - 1, n * 2);
-                mesh.add_triangle(n * 2 - 1, n * 2, n * 2 + 1);
-            }
-        }
-        ui.painter().add(Shape::mesh(mesh));
-        round_off(ui, r, 7.0, back);
+        ui.painter().add(rounded(r, r.height() / 2.0, pixel(ui), |x, _| solid(from_hsv([x, 1.0, 1.0]))));
         let x = (r.left() + r.width() * self.hsv[0]).clamp(r.left() + 7.0, r.right() - 7.0);
         knob(ui, Pos2::new(x, r.center().y), from_hsv([self.hsv[0], 1.0, 1.0]));
         resp.on_hover_cursor(CursorIcon::PointingHand);
@@ -176,7 +151,7 @@ impl Mixer {
     /// The code of the colour, for those who have one.
     fn code(&mut self, ui: &mut Ui, id: Id, now: Rgb) -> Option<Rgb> {
         const TALL: f32 = 34.0;
-        let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), TALL), Sense::hover());
+        let r = place::strip(ui, TALL);
         ui.painter().rect_filled(r, Rounding::same(radius::MD), color::inset());
         ui.painter().circle(Pos2::new(r.left() + 17.0, r.center().y), 7.0, solid(now), Stroke::new(1.0_f32, color::card_edge_hover()));
         let mut typed = self.code.clone().unwrap_or_else(|| format!("#{:02X}{:02X}{:02X}", now[0], now[1], now[2]));
@@ -195,9 +170,56 @@ fn held_at(ui: &Ui, resp: &Response) -> Option<Pos2> {
     resp.interact_pointer_pos().filter(|_| ui.input(|i| i.pointer.primary_down()))
 }
 
-/// Covers the corners of something square with the colour it lies on.
-fn round_off(ui: &Ui, r: Rect, by: f32, back: Color32) {
-    ui.painter().rect_stroke(r.expand(by / 2.0 - 0.5), Rounding::same(by * 1.5), Stroke::new(by, back));
+fn pixel(ui: &Ui) -> f32 {
+    1.0 / ui.ctx().pixels_per_point()
+}
+
+/// A box with round corners that has another colour at every place. `color_at` is asked with
+/// the way from the left and from the top, 0 to 1. The edge fades out within a pixel.
+fn rounded(r: Rect, by: f32, pixel: f32, color_at: impl Fn(f32, f32) -> Color32) -> Shape {
+    const AROUND: u32 = 8;
+    const DOWN: u32 = 12;
+    const ACROSS: u32 = 48;
+    let by = by.min(r.height() / 2.0).min(r.width() / 2.0);
+    // Where each line begins, seen from the upper left corner, and which way is out there.
+    let corner = (0..=AROUND).map(|n| (n as f32 / AROUND as f32 * std::f32::consts::FRAC_PI_2).sin_cos());
+    let top: Vec<(Vec2, Vec2)> = corner.map(|(sin, cos)| (Vec2::new(by - by * sin, by - by * cos), Vec2::new(-sin, -cos))).collect();
+    let down = (1..DOWN).map(|n| (Vec2::new(0.0, by + (r.height() - by * 2.0) * n as f32 / DOWN as f32), Vec2::new(-1.0, 0.0)));
+    let bottom = top.iter().rev().map(|(at, out)| (Vec2::new(at.x, r.height() - at.y), Vec2::new(out.x, -out.y)));
+    let lines: Vec<(Vec2, Vec2)> = top.iter().copied().chain(down).chain(bottom).collect();
+
+    let mut mesh = Mesh::default();
+    let line = |mesh: &mut Mesh, (at, out): (Vec2, Vec2), fades: bool| {
+        let first = mesh.vertices.len() as u32;
+        let edge = at + out * pixel * if fades { 0.5 } else { -0.5 };
+        for n in 0..=ACROSS {
+            let x = edge.x + (r.width() - edge.x * 2.0) * n as f32 / ACROSS as f32;
+            let c = color_at((x / r.width()).clamp(0.0, 1.0), (edge.y / r.height()).clamp(0.0, 1.0));
+            mesh.colored_vertex(r.min + Vec2::new(x, edge.y), if fades { Color32::TRANSPARENT } else { c });
+        }
+        first
+    };
+    let between = |mesh: &mut Mesh, a: u32, b: u32, step: u32| {
+        mesh.add_triangle(a, a + step, b);
+        mesh.add_triangle(a + step, b, b + step);
+    };
+    // The box itself, and around it the same outline a pixel further out.
+    let inside: Vec<u32> = lines.iter().map(|at| line(&mut mesh, *at, false)).collect();
+    let outside: Vec<u32> = lines.iter().map(|at| line(&mut mesh, *at, true)).collect();
+    for (a, b) in inside.iter().zip(&inside[1..]) {
+        (0..ACROSS).for_each(|n| between(&mut mesh, a + n, b + n, 1));
+    }
+    for end in [0, lines.len() - 1] {
+        (0..ACROSS).for_each(|n| between(&mut mesh, inside[end] + n, outside[end] + n, 1));
+    }
+    for n in 1..lines.len() {
+        for side in [0, ACROSS] {
+            let [a, b, c, d] = [inside[n - 1], inside[n], outside[n - 1], outside[n]].map(|first| first + side);
+            mesh.add_triangle(a, b, c);
+            mesh.add_triangle(b, c, d);
+        }
+    }
+    Shape::mesh(mesh)
 }
 
 fn knob(ui: &Ui, at: Pos2, c: Rgb) {
@@ -218,5 +240,22 @@ mod tests {
         assert_eq!(read_code("#0a84FF"), Some([10, 132, 255]));
         assert_eq!(read_code("0A84FF "), Some([10, 132, 255]));
         assert!(read_code("#FFF").is_none() && read_code("#GG0000").is_none());
+    }
+
+    /// The corners were covered with something that was not wide enough, and stayed square.
+    #[test]
+    fn the_fields_have_round_corners() {
+        let r = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(200.0, 60.0));
+        for by in [12.0, 30.0] {
+            let Shape::Mesh(mesh) = rounded(r, by, 1.0, |_, _| Color32::RED) else { panic!("no mesh") };
+            assert!(mesh.is_valid());
+            let seen = |p: &&egui::epaint::Vertex| p.color != Color32::TRANSPARENT;
+            let from_corner = mesh.vertices.iter().filter(seen).map(|v| v.pos.distance(r.min));
+            let nearest = from_corner.fold(f32::MAX, f32::min);
+            let round = by * (2.0_f32.sqrt() - 1.0);
+            assert!((round - 0.1..round + 1.5).contains(&nearest), "{nearest} of {round}");
+            let bounds = mesh.calc_bounds();
+            assert!(r.expand(0.6).contains_rect(bounds) && bounds.expand(0.1).contains_rect(r), "{bounds:?}");
+        }
     }
 }

@@ -8,6 +8,7 @@
 //! is never rewritten and it takes a millisecond.
 
 use std::fs::{File, OpenOptions};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
@@ -36,7 +37,7 @@ pub struct ClipTag {
     /// the times, so that older versions still read those.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub moments: Vec<(u32, String)>,
-    /// See [`crate::library::ClipRecord::smooth`].
+    /// See [`crate::library::SavedClip::smooth`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub smooth: bool,
 }
@@ -51,8 +52,8 @@ impl ClipTag {
     }
 }
 
-impl From<&crate::library::ClipRecord> for ClipTag {
-    fn from(clip: &crate::library::ClipRecord) -> Self {
+impl From<&crate::library::SavedClip> for ClipTag {
+    fn from(clip: &crate::library::SavedClip) -> Self {
         Self {
             game: clip.game.clone(),
             title: clip.title.clone(),
@@ -124,12 +125,36 @@ pub fn read(path: &Path) -> Option<ClipTag> {
 /// Length of a clip file without the tag at its end: what stays the same when
 /// Rewarp files, renames or favourites it.
 pub fn content_len(path: &Path) -> u64 {
-    let Ok(mut f) = File::open(path) else { return 0 };
-    let len = f.metadata().map_or(0, |m| m.len());
-    match boxes(&mut f).ok().and_then(|b| b.last().copied()) {
-        Some((off, size, kind, hdr)) if off + size == len && is_ours(&mut f, off, size, kind, hdr) => off,
+    File::open(path).and_then(|mut f| len_without_tag(&mut f)).unwrap_or(0)
+}
+
+fn len_without_tag(f: &mut File) -> std::io::Result<u64> {
+    let len = f.metadata()?.len();
+    Ok(match boxes(f)?.last() {
+        Some(&(off, size, kind, hdr)) if off + size == len && is_ours(f, off, size, kind, hdr) => off,
         _ => len,
+    })
+}
+
+/// A number that tells a clip file from any other in its place, also from one of
+/// the same length. It is made of that length and of a little from all over the
+/// file, and like the length it stays the same when only the tag changes. Good
+/// for comparing within one version of Rewarp, not for keeping.
+pub fn content_mark(path: &Path) -> std::io::Result<u64> {
+    const PLACES: u64 = 16;
+    const PLACE: u64 = 4096;
+    let mut f = File::open(path)?;
+    let len = len_without_tag(&mut f)?;
+    let mut mark = DefaultHasher::new();
+    len.hash(&mut mark);
+    let mut bytes = vec![0; PLACE.min(len) as usize];
+    for n in 0..PLACES {
+        // The last one ends where the file does.
+        f.seek(SeekFrom::Start((len - bytes.len() as u64) * n / (PLACES - 1)))?;
+        f.read_exact(&mut bytes)?;
+        bytes.hash(&mut mark);
     }
+    Ok(mark.finish())
 }
 
 /// Writes (or replaces) the tag. Fails if the file is open elsewhere
@@ -176,6 +201,7 @@ pub fn write(path: &Path, tag: &ClipTag) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
 
     fn fake_mp4(path: &Path) {
         let mut b = Vec::new();
@@ -189,7 +215,8 @@ mod tests {
 
     #[test]
     fn a_box_of_any_size_ends_the_list() {
-        let path = std::env::temp_dir().join(format!("rewarp_tag_size_{}.mp4", std::process::id()));
+        let dir = TestDir::new("tag-size");
+        let path = dir.join("a.mp4");
         for size in [u64::MAX, u64::MAX - 15, 1 << 63, 17, 15] {
             let mut bytes = vec![0, 0, 0, 16];
             bytes.extend(b"ftypisom0000");
@@ -200,13 +227,39 @@ mod tests {
             std::fs::write(&path, bytes).unwrap();
             assert_eq!(boxes(&mut File::open(&path).unwrap()).unwrap().len(), 1, "{size}");
         }
-        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn another_file_of_the_same_length_is_noticed() {
+        let dir = TestDir::new("tag-mark");
+        let path = dir.join("a.mp4");
+        fake_mp4(&path);
+        let mark = content_mark(&path).unwrap();
+        write(&path, &ClipTag { title: "Ace".into(), ..Default::default() }).unwrap();
+        assert_eq!(content_mark(&path).unwrap(), mark, "only its name is new");
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[60] ^= 1;
+        std::fs::write(&path, bytes).unwrap();
+        assert_ne!(content_mark(&path).unwrap(), mark);
+        assert!(content_mark(&dir.join("gone.mp4")).is_err());
+
+        let long = vec![5_u8; 1 << 20];
+        let marks = [None, Some(0), Some(long.len() / 3), Some(long.len() - 1)].map(|changed| {
+            let mut bytes = long.clone();
+            if let Some(from) = changed {
+                // Longer than the way from one place to the next.
+                let to = (from + 70_000).min(long.len());
+                bytes[from..to].fill(6);
+            }
+            std::fs::write(&path, bytes).unwrap();
+            content_mark(&path).unwrap()
+        });
+        assert!((0..4).all(|i| (0..i).all(|k| marks[i] != marks[k])), "{marks:?}");
     }
 
     #[test]
     fn write_read_replace() {
-        let dir = std::env::temp_dir().join(format!("rewarp_tag_test_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new("tag");
         let p = dir.join("a.mp4");
         fake_mp4(&p);
         let before = std::fs::metadata(&p).unwrap().len();
@@ -236,6 +289,5 @@ mod tests {
         let txt = dir.join("b.mp4");
         std::fs::write(&txt, b"hello").unwrap();
         assert!(write(&txt, &t).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

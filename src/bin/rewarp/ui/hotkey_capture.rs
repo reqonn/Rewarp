@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, MSG, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
-use rewarp::win_ffi::{hold_hotkeys_back, shortcut_message, ESC_HOTKEY};
+use rewarp::win32::{hold_hotkeys_back, shortcut_message, ESC_HOTKEY};
 use crate::state::RewarpUiState;
 
 #[derive(Default)]
@@ -83,7 +83,7 @@ fn is_typed(event: &egui::Event) -> bool {
 fn take(ctx: &egui::Context, state: &mut RewarpUiState, combo: Option<String>, now: f64) {
     match combo {
         Some(combo) if combo == ESC_HOTKEY => state.escape_rebind(now),
-        Some(combo) => state.apply_rebind(combo, now),
+        Some(combo) => state.take_new_keys(combo, now),
         None if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key {
             key: egui::Key::Escape, pressed: true, repeat: false, ..
         }))) => state.escape_rebind(now),

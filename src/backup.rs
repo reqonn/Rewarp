@@ -4,18 +4,19 @@
 //!
 //! Backups live inside the clips folder (`<clips>/Rewarp backups/`), so they
 //! survive a Windows reinstall whenever the clips are on another drive, and
-//! travel with the clips if the folder is moved. The daemon writes an
+//! travel with the clips if the folder is moved. The recorder writes an
 //! automatic one soon after every change and cleans up old ones; ones the user
 //! makes are kept until they delete them. Restoring matches clips
-//! by their path inside the clips folder, then by file name.
+//! by their path inside the clips folder, then by file name and time or size.
 
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::config::{AppConfig, TrashedFolder};
-use crate::library::ClipLibrary;
+use crate::library::{ClipStore, SavedClip};
 
 /// Automatic backups that are kept: the newest, and one from each of these
 /// spans of days before.
@@ -117,7 +118,6 @@ fn move_backups(from: &Path, to: &Path) {
     let _ = from.parent().map(fs::remove_dir);
 }
 
-
 fn rel(clips_root: &Path, file: &str) -> String {
     Path::new(file)
         .strip_prefix(clips_root)
@@ -134,15 +134,15 @@ impl LibraryBackup {
 }
 
 /// Writes a backup now. Returns its path.
-pub fn write_backup(lib: &ClipLibrary, cfg: &AppConfig, kind: Kind, now_unix: i64) -> Result<PathBuf, String> {
+pub fn write_backup(lib: &ClipStore, cfg: &AppConfig, kind: Kind, now_unix: i64) -> Result<PathBuf, String> {
     write(&contents(lib, cfg, now_unix)?, kind)
 }
 
 /// What a backup made now has in it.
-pub fn contents(lib: &ClipLibrary, cfg: &AppConfig, now_unix: i64) -> Result<LibraryBackup, String> {
+pub fn contents(lib: &ClipStore, cfg: &AppConfig, now_unix: i64) -> Result<LibraryBackup, String> {
     let root = PathBuf::from(&cfg.library.folder);
     let clips = lib
-        .list_active_clips()?
+        .listed_clips()?
         .into_iter()
         .map(|c| BackupClip {
             rel_path: rel(&root, &c.file),
@@ -171,7 +171,7 @@ pub fn write(b: &LibraryBackup, kind: Kind) -> Result<PathBuf, String> {
     let dir = backup_dir(Path::new(&b.clips_folder));
     fs::create_dir_all(&dir).map_err(|e| format!("create backup folder: {e}"))?;
     let start = kind.prefix();
-    let name = match crate::win_ffi::local_datetime_parts(now_unix) {
+    let name = match crate::win32::local_datetime_parts(now_unix) {
         Some((y, mo, d, h, mi, _)) => format!("{start}{y:04}-{mo:02}-{d:02}_{h:02}-{mi:02}.json"),
         None => format!("{start}{now_unix}.json"),
     };
@@ -202,8 +202,7 @@ fn backups_in(dir: &Path) -> Vec<BackupFile> {
             if !name.ends_with(".json") {
                 return None;
             }
-            let written = e.metadata().ok()?.modified().ok()?;
-            let created_unix = written.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
+            let created_unix = crate::win32::written_unix(&e.metadata().ok()?)?;
             Some(BackupFile { path, kind, created_unix })
         })
         .collect();
@@ -214,7 +213,7 @@ fn backups_in(dir: &Path) -> Vec<BackupFile> {
 /// Removes the automatic backups that are not needed any more.
 fn prune(dir: &Path) {
     let automatic = backups_in(dir).into_iter().filter(|b| b.kind == Kind::Automatic).collect();
-    for old in not_needed(automatic, |b| crate::win_ffi::local_day(b.created_unix)) {
+    for old in not_needed(automatic, |b| crate::win32::local_day(b.created_unix)) {
         let _ = fs::remove_file(old.path);
     }
 }
@@ -256,36 +255,53 @@ pub fn clips_root_of(backup_file: &Path) -> Option<PathBuf> {
 
 /// Applies a backup to the library at `clips_root`: names, favourites and
 /// folders of the clips it can find. Returns (restored, not found).
-pub fn apply_backup(lib: &ClipLibrary, b: &LibraryBackup, clips_root: &Path) -> Result<(usize, usize), String> {
-    let clips = lib.list_active_clips()?;
-    let by_rel: std::collections::HashMap<String, &crate::library::ClipRecord> = clips
-        .iter()
-        .map(|c| (rel(clips_root, &c.file).to_ascii_lowercase(), c))
-        .collect();
-    let file_name = |p: &str| p.rsplit('/').next().unwrap_or(p).to_ascii_lowercase();
+pub fn apply_backup(lib: &ClipStore, b: &LibraryBackup, clips_root: &Path) -> Result<(usize, usize), String> {
+    let clips = lib.listed_clips()?;
     let mut restored = 0;
     let mut missing = 0;
-    for bc in &b.clips {
-        let hit = by_rel.get(&bc.rel_path.to_ascii_lowercase()).copied().or_else(|| {
-            let want = file_name(&bc.rel_path);
-            clips.iter().find(|c| file_name(&c.file.replace('\\', "/")) == want)
-        });
+    for (bc, hit) in b.clips.iter().zip(found_again(&b.clips, &clips, clips_root)) {
         let Some(c) = hit else {
             missing += 1;
             continue;
         };
         if c.title != bc.title && !bc.title.trim().is_empty() {
-            let _ = lib.rename_clip(c.id, &bc.title, false);
+            let _ = lib.give_title(c.id, &bc.title, false);
         }
         if c.favorite != bc.favorite {
             let _ = lib.toggle_favorite(c.id);
         }
         if c.collection != bc.collection {
-            let _ = lib.set_collection(c.id, bc.collection.as_deref());
+            let _ = lib.put_in_folder(c.id, bc.collection.as_deref());
         }
         restored += 1;
     }
     Ok((restored, missing))
+}
+
+/// For every clip of a backup the one it is now: at the same place, or else one
+/// that was moved since. That has the same file name and also the same time or
+/// size, as other videos can be called "1.mp4" too. When two could be it, none is.
+fn found_again<'a>(wanted: &[BackupClip], clips: &'a [SavedClip], root: &Path) -> Vec<Option<&'a SavedClip>> {
+    let place = |clip: &SavedClip| rel(root, &clip.file).to_ascii_lowercase();
+    let name = |path: &str| path.rsplit(['/', '\\']).next().unwrap_or(path).to_ascii_lowercase();
+    let by_place: HashMap<String, &SavedClip> = clips.iter().map(|clip| (place(clip), clip)).collect();
+    let mut found: Vec<_> = wanted.iter().map(|old| by_place.get(&old.rel_path.to_ascii_lowercase()).copied()).collect();
+    let mut taken: HashSet<i64> = found.iter().flatten().map(|clip| clip.id).collect();
+    let mut by_name: HashMap<String, Vec<&SavedClip>> = HashMap::new();
+    for clip in clips {
+        by_name.entry(name(&clip.file)).or_default().push(clip);
+    }
+    for (old, found) in wanted.iter().zip(&mut found).filter(|(_, found)| found.is_none()) {
+        let is_it = |clip: &&&SavedClip| {
+            !taken.contains(&clip.id) && (clip.made_at == old.created_unix || clip.bytes == old.size_bytes)
+        };
+        let mut same = by_name.get(&name(&old.rel_path)).into_iter().flatten().filter(is_it);
+        if let (Some(clip), None) = (same.next(), same.next()) {
+            taken.insert(clip.id);
+            *found = Some(*clip);
+        }
+    }
+    found
 }
 
 /// What restoring the newest backup would change.
@@ -302,10 +318,10 @@ pub struct Preview {
 
 /// Looks at the newest backup in `clips_root`. `None` when there is none, or
 /// when the library (`clips`) already has everything in it.
-pub fn preview_newest(clips_root: &Path, clips: &[crate::library::ClipRecord]) -> Option<Preview> {
+pub fn preview_newest(clips_root: &Path, clips: &[crate::library::SavedClip]) -> Option<Preview> {
     let path = list_backups(clips_root).into_iter().next()?.path;
     let b = read_backup(&path).ok()?;
-    let have: std::collections::HashMap<String, &crate::library::ClipRecord> =
+    let have: std::collections::HashMap<String, &crate::library::SavedClip> =
         clips.iter().map(|c| (rel(clips_root, &c.file).to_ascii_lowercase(), c)).collect();
     let changed: Vec<&BackupClip> = b
         .clips
@@ -350,10 +366,11 @@ pub fn merge_config(cfg: &mut AppConfig, b: &LibraryBackup) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
 
     #[test]
     fn only_automatic_backups_are_cleaned_up() {
-        let root = std::env::temp_dir().join(format!("rewarp_backup_kinds_{}", std::process::id()));
+        let root = TestDir::new("backup-kinds");
         let dir = backup_dir(&root);
         fs::create_dir_all(&dir).unwrap();
         for i in 0..KEEP_NEWEST + 3 {
@@ -366,7 +383,6 @@ mod tests {
         let left = list_backups(&root);
         assert_eq!(left.iter().filter(|b| b.kind == Kind::Automatic).count(), KEEP_NEWEST);
         assert_eq!(left.iter().filter(|b| b.kind == Kind::Manual).count(), KEEP_NEWEST + 3);
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -397,7 +413,7 @@ mod tests {
 
     #[test]
     fn days_are_counted_one_by_one() {
-        use crate::win_ffi::local_day;
+        use crate::win32::local_day;
         // Noon to noon, over a leap day and a new year.
         for start in [1_709_035_200_i64, 1_798_545_600] {
             for n in 0..10 {
@@ -405,6 +421,57 @@ mod tests {
             }
         }
         assert!((local_day(1_798_545_600) - 1_798_545_600 / 86_400).abs() <= 1);
+    }
+
+    #[test]
+    fn a_clip_gets_back_only_what_was_its_own() {
+        let dir = TestDir::new("backup-found");
+        let root = dir.join("clips");
+        let library = ClipStore::open(&dir.join("clips.db")).unwrap();
+        let facts = crate::clip_file::VideoFacts { duration_secs: 1.0, width: 1920, height: 1080, fps: 60, codec: "H264".into(), track_count: 1 };
+        for (place, content, made_at) in [
+            ("New/1.mp4", "clip", 10),
+            ("Other/1.mp4", "another video", 99),
+            ("A/2.mp4", "clip", 20),
+            ("B/2.mp4", "clip", 20),
+            ("Here/3.mp4", "clip", 30),
+        ] {
+            let file = root.join(place);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, content).unwrap();
+            library.add_clip(&file, &root, place, "Quake", &facts, made_at).unwrap();
+        }
+        let old = |place: &str, title: &str, created_unix| BackupClip {
+            rel_path: place.into(),
+            title: title.into(),
+            game: "Quake".into(),
+            favorite: true,
+            collection: None,
+            created_unix,
+            size_bytes: 4,
+        };
+        let backup = LibraryBackup {
+            version: VERSION,
+            created_unix: 1,
+            clips_folder: String::new(),
+            folders: vec![],
+            trashed_folders: vec![],
+            real_files: false,
+            trash_retention_days: 5,
+            // Moved since, one of two that are alike, one at its place, and one that is gone.
+            clips: vec![old("Old/1.mp4", "Ace", 10), old("Old/2.mp4", "Twice", 20), old("Here/3.mp4", "Stayed", 30), old("Gone/3.mp4", "Gone", 30)],
+        };
+        assert_eq!(apply_backup(&library, &backup, &root), Ok((2, 2)));
+        let mut now: Vec<_> = library.listed_clips().unwrap().into_iter().map(|clip| (rel(&root, &clip.file), clip.title, clip.favorite)).collect();
+        now.sort();
+        let is = |place: &str, title: &str, star| (place.to_owned(), title.to_owned(), star);
+        assert_eq!(now, [
+            is("A/2.mp4", "A/2.mp4", false),
+            is("B/2.mp4", "B/2.mp4", false),
+            is("Here/3.mp4", "Stayed", true),
+            is("New/1.mp4", "Ace", true),
+            is("Other/1.mp4", "Other/1.mp4", false),
+        ]);
     }
 
     #[test]

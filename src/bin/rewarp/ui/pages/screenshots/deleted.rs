@@ -9,7 +9,8 @@ use crate::state::RewarpUiState;
 use crate::ui::pages::tile::{self, GAP, INFO_H};
 use crate::ui::pages::trash::{restore_or_delete, Forever};
 use crate::ui::pages::widgets::{chosen_edge, forget_menu, menu_divider, menu_item, popup_menu, ItemKind};
-use crate::ui::tr_ui;
+use crate::ui::tr;
+use rewarp::ui_kit::place;
 
 /// How often the folder is looked at while the page is open.
 const LOOK: f64 = 4.0;
@@ -93,7 +94,7 @@ pub(in crate::ui::pages) fn tend(ctx: &egui::Context, state: &mut RewarpUiState,
     page.small.begin_frame(ctx);
     page.start(ctx);
     if let Some(words) = page.take(ctx) {
-        state.banner = Some((tr_ui(words).to_owned(), now));
+        state.banner = Some((tr(words).to_owned(), now));
     }
     if page.look_again(&folder, now) {
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(LOOK));
@@ -107,7 +108,7 @@ pub(in crate::ui::pages) fn tiles(ui: &mut Ui, state: &mut RewarpUiState) {
     let pic_h = tile::picture_height(w);
     let row_h = pic_h + INFO_H + GAP;
     let rows = shots.len().div_ceil(cols);
-    let (all, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), rows as f32 * row_h), Sense::hover());
+    let all = place::strip(ui, rows as f32 * row_h);
     for (n, shot) in shots.iter().enumerate() {
         let at = all.min + Vec2::new((n % cols) as f32 * (w + GAP), (n / cols) as f32 * row_h);
         let r = Rect::from_min_size(at, Vec2::new(w, pic_h + INFO_H));

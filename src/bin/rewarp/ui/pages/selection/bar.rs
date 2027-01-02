@@ -11,7 +11,7 @@ use rewarp::ui_kit::{close_button_at, icons};
 use crate::ui::helpers::glide;
 use crate::ui::pages::shell::{title_line, RAIL_W};
 use crate::ui::pages::widgets::lerp;
-use crate::ui::{toast, tr_ui};
+use crate::ui::{toast, tr};
 
 const H: f32 = 52.0;
 /// What a page leaves free below its last row, so that the bar covers no card.
@@ -105,15 +105,15 @@ impl Parts {
     fn new(ctx: &egui::Context, chosen: &Chosen, room: f32) -> Self {
         let layout = |words: &str| ctx.fonts(|f| f.layout_no_wrap(words.to_owned(), text::label(), Color32::PLACEHOLDER));
         let number = layout(&chosen.count.to_string());
-        let [one, more] = chosen.words.map(|w| layout(tr_ui(w)));
+        let [one, more] = chosen.words.map(|w| layout(tr(w)));
         // As wide as the longer ones, so that a second one moves nothing.
         let words_wide = one.size().x.max(more.size().x);
         let badge = (number.size().x + space::LG).max(BADGE_H);
-        let labels: Vec<_> = chosen.tools.iter().map(|tool| layout(tr_ui(tool.label))).collect();
+        let labels: Vec<_> = chosen.tools.iter().map(|tool| layout(tr(tool.label))).collect();
         let with_label = |g: &Arc<Galley>| space::MD + ICON + space::SM + g.size().x + space::MD;
         let widths = [badge, words_wide].into_iter().chain(labels.iter().map(with_label)).collect();
         let words = if chosen.count == 1 { one } else { more };
-        let mut parts = Self { number, words, all: layout(tr_ui("Select all")), labels: Some(labels), widths };
+        let mut parts = Self { number, words, all: layout(tr("Select all")), labels: Some(labels), widths };
         if parts.wide() > room {
             parts.labels = None;
             parts.widths[2..].fill(BUTTON_H);
@@ -151,8 +151,8 @@ impl Parts {
         let resp = ui.interact(all, id.with("all"), if chosen.all { Sense::hover() } else { Sense::click() });
         let over = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() && !chosen.all, 0.10);
         p.rect_filled(all, Rounding::same(radius::SM), lerp(color::raised(), color::hover(), over));
-        words(all.left() + space::MD, &self.all, if chosen.all { color::TEXT_DIM } else { color::TEXT });
-        if !chosen.all && resp.on_hover_text(tr_ui("Ctrl+A")).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+        words(all.left() + space::MD, &self.all, if chosen.all { color::text_dim() } else { color::TEXT });
+        if !chosen.all && resp.on_hover_text(tr("Ctrl+A")).on_hover_cursor(CursorIcon::PointingHand).clicked() {
             pressed = Some(Pressed::All);
         }
         x = divider(&p, all.right(), mid);
@@ -170,9 +170,9 @@ impl Parts {
             let tip = if let Some(labels) = &self.labels {
                 let g = &labels[n];
                 p.galley(Pos2::new(place.left() + space::MD + ICON + space::SM, mid - g.size().y / 2.0), g.clone(), ink);
-                tr_ui(tool.tip).to_owned()
+                tr(tool.tip).to_owned()
             } else {
-                format!("{}. {}", tr_ui(tool.label), tr_ui(tool.tip))
+                format!("{}. {}", tr(tool.label), tr(tool.tip))
             };
             if resp.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 pressed = Some(Pressed::Tool(n, place));
@@ -182,7 +182,7 @@ impl Parts {
 
         x = divider(&p, x - space::XS, mid);
         let close = close_button_at(ui, Pos2::new(x + BUTTON_H / 2.0, mid), BUTTON_H);
-        if close.on_hover_text(tr_ui("Clear selection (Esc)")).clicked() {
+        if close.on_hover_text(tr("Clear selection (Esc)")).clicked() {
             pressed = Some(Pressed::Clear);
         }
         pressed

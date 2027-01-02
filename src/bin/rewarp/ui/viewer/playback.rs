@@ -19,19 +19,19 @@ const HEARD_STEP: Duration = Duration::from_millis(250);
 
 /// Returns whether the clip is loaded.
 pub(super) fn update_player(state: &mut RewarpUiState, f: &ViewerFrame) -> bool {
-    let ready = state.player.decoder.as_ref().is_none_or(|d| d.preload_progress().0);
+    let ready = state.player.decoder.as_ref().is_none_or(|d| d.sound_progress().0);
     let scrubbing = end_scrub_on_release(state, f);
     scrub::update(state, f, scrubbing);
     let (front, minimized) = f.ctx.input(|i| (i.focused, i.viewport().minimized == Some(true)));
     // Neither seen nor heard, it rests, and goes on from there.
     let rests = minimized && state.player.gain() <= 0.0;
-    let (start, end) = trim_range(state, f);
+    let (start, end) = kept_range(state, f);
     let smoothness = state.smoothness_of(f.clip);
     if let Some(decoder) = &state.player.decoder {
         decoder.set_smoothness(smoothness.amount());
         decoder.set_range(start, end);
-        decoder.set_audio_gain(state.player.gain());
-        decoder.set_unfocused(!front);
+        decoder.set_volume(state.player.gain());
+        decoder.set_in_background(!front);
         decoder.set_unseen(minimized);
         decoder.set_playing(state.player.playing && !scrubbing && !rests);
     }
@@ -39,7 +39,7 @@ pub(super) fn update_player(state: &mut RewarpUiState, f: &ViewerFrame) -> bool 
     if ready && state.player.playing && f.dur > 0.2 {
         follow(state, f, scrubbing);
     }
-    let failed = state.player.decoder.as_ref().is_none_or(|d| d.open_failed());
+    let failed = state.player.fault().is_some();
     let waiting = !failed && (!ready || !state.player.has_picture());
     let again = match () {
         _ if rests || failed => None,
@@ -62,7 +62,7 @@ fn end_scrub_on_release(state: &mut RewarpUiState, f: &ViewerFrame) -> bool {
     let dragged = f.ctx.data(|d| d.get_temp::<bool>(f.scrub_id)).unwrap_or(false);
     let still = dragged && f.ctx.input(|i| i.pointer.any_down());
     if dragged && !still {
-        let let_go = (state.player.pos_secs.clamp(0.0, f.dur), f.now_secs);
+        let let_go = (state.player.at_secs.clamp(0.0, f.dur), f.now_secs);
         f.ctx.data_mut(|d| {
             d.insert_temp(f.scrub_id, false);
             d.insert_temp(hold_id(f), let_go);
@@ -75,7 +75,7 @@ fn end_scrub_on_release(state: &mut RewarpUiState, f: &ViewerFrame) -> bool {
 fn take_image(state: &mut RewarpUiState, f: &ViewerFrame) {
     let player = &mut state.player;
     let Some(decoder) = &player.decoder else { return };
-    let Some(image) = decoder.take_latest_frame(&mut player.frame_seq) else { return };
+    let Some(image) = decoder.newest_picture(&mut player.frame_number) else { return };
     let image = Arc::new(image);
     if let Some(old) = player.frame.replace(image.clone()) {
         rewarp::player::recycle(old);
@@ -85,7 +85,7 @@ fn take_image(state: &mut RewarpUiState, f: &ViewerFrame) {
 }
 
 /// What is left of the clip after trimming: from and to, in seconds.
-fn trim_range(state: &RewarpUiState, f: &ViewerFrame) -> (f32, f32) {
+fn kept_range(state: &RewarpUiState, f: &ViewerFrame) -> (f32, f32) {
     let start = state.viewer.trim.from.clamp(0.0, f.dur);
     (start, state.viewer.trim.to.clamp((start + 0.1).min(f.dur), f.dur))
 }
@@ -94,13 +94,13 @@ fn trim_range(state: &RewarpUiState, f: &ViewerFrame) -> (f32, f32) {
 /// the end of the trim range. Brings it back when it is outside of that.
 fn follow(state: &mut RewarpUiState, f: &ViewerFrame, scrubbing: bool) {
     let ViewerFrame { ctx, dur, now_secs, .. } = *f;
-    let (start, end) = trim_range(state, f);
+    let (start, end) = kept_range(state, f);
     let Some(decoder) = &state.player.decoder else { return };
-    let at = decoder.current_pos_secs().clamp(0.0, dur);
+    let at = decoder.plays_at().clamp(0.0, dur);
 
     if let Some((let_go, since)) = ctx.data(|d| d.get_temp::<(f32, f64)>(hold_id(f))) {
         if now_secs - since < HOLD_SECS && (at - let_go).abs() > 0.15 {
-            state.player.pos_secs = let_go;
+            state.player.at_secs = let_go;
             return;
         }
         ctx.data_mut(|d| d.remove_temp::<(f32, f64)>(hold_id(f)));
@@ -113,7 +113,7 @@ fn follow(state: &mut RewarpUiState, f: &ViewerFrame, scrubbing: bool) {
     let jump_id = Id::new(("trim_loop_jump", f.clip.id));
     if at >= start - 0.08 && at < end {
         ctx.data_mut(|d| d.remove_temp::<(f64, f32)>(jump_id));
-        state.player.pos_secs = at;
+        state.player.at_secs = at;
         return;
     }
     let jumped = ctx.data(|d| d.get_temp::<(f64, f32)>(jump_id));
@@ -123,6 +123,6 @@ fn follow(state: &mut RewarpUiState, f: &ViewerFrame, scrubbing: bool) {
     if !on_its_way {
         ctx.data_mut(|d| d.insert_temp(jump_id, (now_secs, start)));
         decoder.seek(start);
-        state.player.pos_secs = start;
+        state.player.at_secs = start;
     }
 }

@@ -9,12 +9,11 @@ mod settings;
 // The kept submodules take their names from here.
 use super::*;
 
-use std::sync::MutexGuard;
-
 use rewarp::backup;
+use rewarp::clip_file::VideoFacts;
+use rewarp::held::Held;
 use rewarp::ipc::{ClipChange, Request};
-use rewarp::library::{scan_external_clip_sources, ClipRecord, Layout};
-use rewarp::remuxer::Mp4Metadata;
+use rewarp::library::{clips_in_words, find_clips_of_others, Layout, SavedClip};
 
 use super::core::{hold, with_library};
 use super::games::PREFERRED_GAME_CHANGED;
@@ -24,26 +23,23 @@ pub(super) use limit::{make_room, ComingIn, Room};
 
 pub(super) type Answer = Result<Reply, String>;
 
-const STOP_RECORDING_FIRST: &str =
-    "Cannot check the encoder while a recording is on. Stop the recording first.";
-
 /// The shared state. Also works after a thread crashed while holding it; the
 /// `Result` is what the callers expect.
-pub(super) fn lock(core: &Core) -> Result<MutexGuard<'_, DaemonCore>, String> {
+pub(super) fn lock(core: &Core) -> Result<Held<'_, RecorderCore>, String> {
     Ok(hold(core))
 }
 
 /// The usual answer: it worked, and this is how things are now.
-pub(super) fn done(core: &mut DaemonCore, message: impl Into<Option<String>>) -> Answer {
+pub(super) fn done(core: &mut RecorderCore, message: impl Into<Option<String>>) -> Answer {
     Ok(Reply::with_state(core.snapshot(), message.into()))
 }
 
-fn plain(core: &mut DaemonCore) -> Answer {
+fn plain(core: &mut RecorderCore) -> Answer {
     done(core, None::<String>)
 }
 
 /// Something the user asked for was done.
-fn say(core: &mut DaemonCore, message: &str) -> Answer {
+fn say(core: &mut RecorderCore, message: &str) -> Answer {
     rewarp::log::info("request", message);
     done(core, message.to_owned())
 }
@@ -56,7 +52,7 @@ pub(super) fn finish_recording(core: &Core, recording: Option<Stopped>) {
     }
 }
 
-pub(super) fn handle_ipc_request(request: Request, core: &Core) -> Reply {
+pub(super) fn answer_request(request: Request, core: &Core) -> Reply {
     // The window writes down only the first words of what it shows.
     let answer = answer(request, core).inspect_err(|why| rewarp::log::warn("request", &format!("not done: {why}")));
     answer.unwrap_or_else(Reply::err)
@@ -86,9 +82,14 @@ fn answer(request: Request, core: &Core) -> Answer {
             plain(&mut c)
         }
         Request::Source(source) => settings::set_source(core, source),
+        Request::ClipShown(nth) => {
+            let mut c = hold(core);
+            c.show_clip = c.show_clip.filter(|clip| clip.nth != nth);
+            Ok(Reply { ok: true, ..Reply::default() })
+        }
         Request::PinGame(game) => pin_game(core, game),
         Request::SaveClip => {
-            let message = trigger_save_clip(core)?;
+            let message = save_replay(core)?;
             say(&mut hold(core), &message)
         }
         Request::Record => {
@@ -111,12 +112,6 @@ fn answer(request: Request, core: &Core) -> Answer {
             // The window knows already, and all clips are a lot to say.
             Ok(Reply { ok: true, ..Reply::default() })
         }
-        Request::MeasureEncoder => {
-            if hold(core).recording_wanted() {
-                return Err(STOP_RECORDING_FIRST.into());
-            }
-            settings::measure_encoder(core)
-        }
 
         Request::Clip { id, change: ClipChange::Star } => {
             change_clip(core, id, |c| c.library.toggle_favorite(id).map(drop))?;
@@ -134,29 +129,32 @@ fn answer(request: Request, core: &Core) -> Answer {
         }
         Request::Clip { id, change: ClipChange::Title(title) } => {
             let real_files = hold(core).config.library.real_files;
-            let renamed = with_library(core, |library| library.rename_clip(id, title.trim(), real_files));
+            let renamed = with_library(core, |library| library.give_title(id, title.trim(), real_files));
             change_clip(core, id, |c| {
-                c.push_event(format!("Renamed clip to {}", renamed?.title));
+                c.note_event(format!("Clip renamed: {}", renamed?.title));
                 Ok(())
             })?;
             say(&mut hold(core), "Clip renamed")
         }
         Request::Clip { id, change: ClipChange::ToTrash } => {
             let mut c = hold(core);
-            let now = unix_now_secs();
-            c.library.soft_delete_clip(id, now)?;
-            c.pending_undo = Some((id, now));
-            c.clips_dirty = true;
+            let now = unix_time();
+            c.library.throw_away(id, now)?;
+            c.undo_for = Some((id, now));
+            c.clips_changed = true;
             say(&mut c, "Clip deleted")
         }
         Request::Clip { id, change: ClipChange::OutOfTrash } => {
+            hold(core).room.keep(id);
+            // While one is deleted for good it waits, and a drive that sleeps takes seconds.
+            let back = with_library(core, |library| library.take_out_of_trash(&[id]));
             let mut c = hold(core);
-            c.library.undo_delete_clip(id)?;
-            c.room.keep(id);
+            // Gone for good is news for the window, too.
+            c.clips_changed = true;
             c.forget_undo(|deleted| deleted == id);
+            back?;
             // Files in the Trash are left alone, so it may not be up to date.
             c.tag_later(id);
-            c.clips_dirty = true;
             say(&mut c, "Clip restored")
         }
         Request::Clip { id, change: ClipChange::DeleteForever } => {
@@ -164,7 +162,7 @@ fn answer(request: Request, core: &Core) -> Answer {
             with_library(core, |library| library.delete_forever(id, &root))?;
             let mut c = hold(core);
             c.forget_undo(|deleted| deleted == id);
-            c.clips_dirty = true;
+            c.clips_changed = true;
             say(&mut c, "Deleted permanently")
         }
         Request::Clips { ids, change } => clips::change_many(core, &ids, &change),
@@ -173,7 +171,7 @@ fn answer(request: Request, core: &Core) -> Answer {
             let result = with_library(core, |library| library.empty_trash(&root));
             let mut c = hold(core);
             // Some may be gone even if it failed.
-            c.clips_dirty = true;
+            c.clips_changed = true;
             result?;
             c.forget_undo(|_| true);
             say(&mut c, "Trash emptied")
@@ -193,7 +191,7 @@ fn answer(request: Request, core: &Core) -> Answer {
         }
         Request::FindOtherClips => {
             let root = hold(core).config.library.folder.clone();
-            let sources = scan_external_clip_sources(Path::new(&root));
+            let sources = find_clips_of_others(Path::new(&root));
             let mut response = plain(&mut hold(core))?;
             response.found = Some(sources);
             Ok(response)
@@ -206,12 +204,12 @@ fn answer(request: Request, core: &Core) -> Answer {
 fn change_clip(
     core: &Core,
     id: i64,
-    change: impl FnOnce(&mut DaemonCore) -> Result<(), String>,
+    change: impl FnOnce(&mut RecorderCore) -> Result<(), String>,
 ) -> Result<(), String> {
     {
         let mut c = hold(core);
         change(&mut c)?;
-        c.clips_dirty = true;
+        c.clips_changed = true;
     }
     if with_library(core, |library| library.write_tag(id)).is_err() {
         hold(core).tag_later(id);
@@ -239,7 +237,7 @@ fn pin_game(core: &Core, game: Option<String>) -> Answer {
 
 fn back_up(core: &Core) -> Answer {
     let config = hold(core).config.clone();
-    let now = unix_now_secs();
+    let now = unix_time();
     with_library(core, |library| {
         backup::write_backup(library, &config, backup::Kind::Manual, now).map(drop)
     })?;
@@ -249,9 +247,9 @@ fn back_up(core: &Core) -> Answer {
     say(&mut c, "Backup saved")
 }
 
-impl DaemonCore {
+impl RecorderCore {
     fn forget_undo(&mut self, gone: impl Fn(i64) -> bool) {
-        self.pending_undo = self.pending_undo.filter(|(id, _)| !gone(*id));
+        self.undo_for = self.undo_for.filter(|(id, _)| !gone(*id));
     }
 }
 
@@ -259,13 +257,13 @@ impl DaemonCore {
 /// not be moved.
 fn file_all_away(core: &Core, root: &Path, layout: Layout) -> usize {
     let moved = with_library(core, |library| {
-        let clips = library.list_active_clips()?;
+        let clips = library.listed_clips()?;
         Ok(clips.iter().filter(|clip| library.file_away(clip.id, root, layout).is_err()).count())
     });
     let mut c = hold(core);
-    c.clips_dirty = true;
+    c.clips_changed = true;
     moved.unwrap_or_else(|e| {
-        c.push_event(format!("The clips failed to move into folders: {e}"));
+        c.note_event(format!("The clips failed to move into folders: {e}"));
         0
     })
 }
@@ -282,7 +280,7 @@ mod tests {
     use rewarp::ipc::{MadePictures, TrimEdit};
 
     fn ask(core: &TestCore, request: Request) -> Reply {
-        handle_ipc_request(request, &core.arc())
+        answer_request(request, &core.arc())
     }
 
     fn message(response: &Reply) -> &str {
@@ -332,7 +330,7 @@ mod tests {
     }
 
     /// Records four seconds and gives the clip.
-    fn recorded(core: &TestCore) -> ClipRecord {
+    fn recorded(core: &TestCore) -> SavedClip {
         toggle_recording(&core.arc()).unwrap();
         record_secs(core, 1080, 0, 4);
         toggle_recording(&core.arc()).unwrap();
@@ -341,7 +339,7 @@ mod tests {
     }
 
     fn first_two_secs(id: i64) -> TrimEdit {
-        TrimEdit { id, end_secs: 2.0, ..Default::default() }
+        TrimEdit { id, ends_at: 2.0, ..Default::default() }
     }
 
     /// The player would make it smooth a second time.
@@ -376,9 +374,9 @@ mod tests {
         std::fs::copy(&source.file, &made).unwrap();
         let pictures = MadePictures {
             path: made.to_string_lossy().into_owned(),
-            made_from: rewarp::clip_tag::content_len(Path::new(&source.file)),
+            made_from: rewarp::clip_tag::content_mark(Path::new(&source.file)).unwrap(),
         };
-        let edit = TrimEdit { id: source.id, end_secs: source.secs, pictures: Some(pictures), ..Default::default() };
+        let edit = TrimEdit { id: source.id, ends_at: source.secs, pictures: Some(pictures), ..Default::default() };
         let saved = ask(&core, Request::SaveEdit(edit.clone()));
         assert_eq!(message(&saved), "Saved as a new clip");
         let clips = saved.state.unwrap().library.clips;
@@ -425,7 +423,7 @@ mod tests {
 
     #[test]
     fn the_settings_of_the_user_are_left_alone() {
-        assert!(AppConfig::app_data_dir().starts_with(std::env::temp_dir()));
+        assert!(AppConfig::rewarp_folder().starts_with(std::env::temp_dir()));
     }
 
     #[test]
@@ -496,7 +494,7 @@ mod tests {
     fn another_graphics_card_counts_at_once() {
         let core = TestCore::new();
         let mut config = core.hold().config.clone();
-        for name in rewarp::capture::detect_hardware("").choices {
+        for name in rewarp::capture::look_at_hardware("").choices {
             config.video.gpu.clone_from(&name);
             assert!(ask(&core, Request::Settings(config.clone())).ok);
             assert_eq!(core.hold().hardware.gpu.name, name);
@@ -505,7 +503,7 @@ mod tests {
         // One that is off stays chosen, and another records.
         config.video.gpu = "Off right now".into();
         assert!(ask(&core, Request::Settings(config)).ok);
-        assert!(core.hold().hardware.has_encoder());
+        assert!(core.hold().hardware.card_encodes());
         assert_eq!(core.hold().config.video.gpu, "Off right now");
     }
 
@@ -523,7 +521,7 @@ mod tests {
         assert!(set(true, false));
         assert!(!set(false, false));
         // While one plays.
-        core.hold().active_game = Some("Quake".into());
+        core.hold().game_now = Some("Quake".into());
         assert!(!set(true, true), "the game comes first");
         assert!(set(true, false));
         assert!(!set(true, true));
@@ -540,7 +538,7 @@ mod tests {
         assert_eq!(message(&renamed), "Clip renamed");
         let snapshot = renamed.state.unwrap();
         assert_eq!(snapshot.library.clips[0].title, "b");
-        assert_eq!(snapshot.recorder.events[0].message, "Renamed clip to b");
+        assert_eq!(snapshot.recorder.events[0].message, "Clip renamed: b");
 
         let missing = ask(&core, Request::Clip { id: 99, change: ClipChange::Star });
         assert!(!missing.ok && missing.state.is_none());
@@ -567,10 +565,10 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let ids = [core.add_clip("a", 1), core.add_clip("b", 1)];
         assert!(ask(&core, Request::Clip { id: ids[0], change: ClipChange::Folder(Some("Best/Aces".into())) }).ok);
-        let game = core.hold().library.list_active_clips().unwrap()[0].game.clone();
+        let game = core.hold().library.listed_clips().unwrap()[0].game.clone();
         let folders = |layout: Layout| {
             assert_eq!(file_all_away(&core.arc(), &root, layout), 0);
-            let clips = core.hold().library.list_active_clips().unwrap();
+            let clips = core.hold().library.listed_clips().unwrap();
             ids.map(|id| {
                 let file = PathBuf::from(&clips.iter().find(|c| c.id == id).unwrap().file);
                 assert!(file.exists(), "{}", file.display());
@@ -592,7 +590,7 @@ mod tests {
         let pinned = ask(&core, Request::PinGame(Some(" Quake ".into())));
         assert_eq!(pinned.state.unwrap().capture.preferred.as_deref(), Some("Quake"));
         assert!(PREFERRED_GAME_CHANGED.swap(false, Ordering::AcqRel));
-        core.hold().manual_source = Some("Desktop".into());
+        core.hold().chosen_source = Some("Desktop".into());
         ask(&core, Request::PinGame(Some("  ".into())));
         assert!(core.hold().preferred_game.is_none());
         assert!(core.hold().records_desktop());
@@ -608,8 +606,8 @@ mod tests {
         assert!(!ask(&core, Request::SaveClip).ok);
         core.hold().config.replay.on = true;
         core.fill_buffer(20);
-        core.hold().manual_source = Some("Desktop".into());
-        assert_eq!(message(&ask(&core, Request::SaveClip)), "Saving clip...");
+        core.hold().chosen_source = Some("Desktop".into());
+        assert_eq!(message(&ask(&core, Request::SaveClip)), "Saving the clip");
         for _ in 0..100 {
             core.wait_for_saves();
             if core.hold().snapshot().library.clips.len() == 1 {
@@ -618,16 +616,6 @@ mod tests {
             thread::sleep(Duration::from_millis(50));
         }
         panic!("no clip");
-    }
-
-    #[test]
-    fn a_recording_is_not_interrupted() {
-        let _turn = one_at_a_time();
-        let core = TestCore::new();
-        assert!(ask(&core, Request::Record).ok);
-        assert_eq!(message(&ask(&core, Request::MeasureEncoder)), STOP_RECORDING_FIRST);
-        assert!(ask(&core, Request::Record).ok);
-        core.wait_for_saves();
     }
 
     #[test]

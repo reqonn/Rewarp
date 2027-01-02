@@ -29,7 +29,7 @@ pub(super) struct Stage {
     /// The video a source of some size would get, for its shape. Without it
     /// every source fills the video.
     pub(super) wanted_size: Option<Box<dyn Fn((u32, u32)) -> (u32, u32)>>,
-    pub(super) sharpen_strength: f32,
+    pub(super) sharpening: f32,
     pub(super) sharpen: Effect,
     pub(super) tone_map: Effect,
     /// In pictures of an HDR screen: how bright ordinary white is in them, and
@@ -66,14 +66,14 @@ impl Stage {
         device: ID3D11Device,
         context: ID3D11DeviceContext,
         scaling: Scaling,
-        sharpen_strength: f32,
+        sharpening: f32,
     ) -> Self {
         Self {
             pool: None,
             slots: Arc::new(Slots::new(0)),
             scaling,
             wanted_size: None,
-            sharpen_strength,
+            sharpening,
             sharpen: Effect::default(),
             tone_map: Effect::default(),
             white: 1.0,
@@ -90,6 +90,12 @@ impl Stage {
             context,
             device,
         }
+    }
+
+    /// How many pictures are on their way to the encoder, and how many can be.
+    pub(super) fn on_their_way(&self) -> (usize, usize) {
+        let room = self.pool.as_ref().map_or(0, Pool::len);
+        (room.saturating_sub(self.slots.free()), room)
     }
 
     /// (Re)builds the pool for the current sizes. On failure the old one stays.
@@ -183,7 +189,7 @@ impl Stage {
 
     /// Scaling softens the picture; without it there is nothing to repair.
     fn sharpened(&mut self, tex: &ID3D11Texture2D) -> ID3D11Texture2D {
-        let (device, size, strength) = (&self.device, self.scaling.from, self.sharpen_strength);
+        let (device, size, strength) = (&self.device, self.scaling.from, self.sharpening);
         if strength <= 0.0 || size == self.scaling.to {
             return tex.clone();
         }

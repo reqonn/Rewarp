@@ -55,7 +55,7 @@ impl SettingsFile {
         let _turn = hold(&self.writing);
         let newest = hold(&self.waiting).take();
         let Some(config) = newest else { return };
-        if let Err(e) = config.save_to_dir(&self.dir) {
+        if let Err(e) = config.write_to(&self.dir) {
             *hold(&self.error) = Some(e.to_string());
         }
     }

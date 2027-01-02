@@ -5,6 +5,7 @@ use egui::{
 };
 
 use super::icons;
+use super::place;
 use super::theme::{color, grey_button, radius, size, space, text};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,7 +115,7 @@ impl Widget for Button<'_> {
             let (fill, fg) = if self.enabled {
                 self.kind.colors(response.hovered(), grey)
             } else {
-                (grey.0, color::TEXT_DIM)
+                (grey.0, color::text_dim())
             };
             let painter = ui.painter();
             painter.rect_filled(rect, Rounding::same(radius::MD), fill);
@@ -133,7 +134,7 @@ impl Widget for Button<'_> {
                 painter.rect_stroke(
                     rect.expand(2.0),
                     Rounding::same(radius::MD + 2.0),
-                    egui::Stroke::new(1.5_f32, color::TEXT_MUTED),
+                    egui::Stroke::new(1.5_f32, color::text_muted()),
                 );
             }
         }
@@ -145,7 +146,7 @@ impl Widget for Button<'_> {
 /// is leftmost). Returns the index of the clicked button.
 pub fn right_aligned_row(ui: &mut Ui, buttons: Vec<Button<'_>>) -> Option<usize> {
     let mut clicked = None;
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    place::at_right(ui, |ui| {
         ui.spacing_mut().item_spacing.x = space::SM;
         let n = buttons.len();
         for (i, b) in buttons.into_iter().rev().enumerate() {

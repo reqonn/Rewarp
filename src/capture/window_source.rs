@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use super::inside::{Cutter, Inside, Part};
 use super::turns::Turns;
 use super::*;
-use crate::game_detector::is_window_alive;
+use crate::game_finder::window_exists;
 use windows::core::Result;
 use windows::Foundation::TimeSpan;
 use windows::Graphics::Capture::{
@@ -15,9 +15,7 @@ use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
 use windows::Win32::Foundation::POINT;
-use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
-};
+use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::System::WinRT::Direct3D11::{
     CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
 };
@@ -34,7 +32,7 @@ fn format(hdr: bool) -> DirectXPixelFormat {
 /// so long: nothing moves there.
 const STANDS_STILL: Duration = Duration::from_millis(300);
 
-pub(super) struct WgcCapture {
+pub(super) struct WindowCapture {
     session: Session,
     item: GraphicsCaptureItem,
     device: IDirect3DDevice,
@@ -59,14 +57,14 @@ struct Pool {
 }
 
 /// The capture, if there is one. A failure is in the log, once for each kind.
-fn told(made: Result<Option<WgcCapture>>) -> Option<WgcCapture> {
+fn told(made: Result<Option<WindowCapture>>) -> Option<WindowCapture> {
     made.inspect_err(|e| crate::log::warn_once("capture", &format!("window capture does not start: {e}"))).ok()?
 }
 
-impl WgcCapture {
+impl WindowCapture {
     /// `rate`: how often a second a picture is wanted. `hdr`: its screen shows it.
     pub(super) fn of_window(device: &ID3D11Device, hwnd: isize, cursor: bool, rate: u32, hdr: bool) -> Option<Self> {
-        if !supported() || !is_window_alive(hwnd) {
+        if !supported() || !window_exists(hwnd) {
             return None;
         }
         // SAFETY: a window that closed meanwhile gives an error, nothing worse.
@@ -240,7 +238,7 @@ fn in_pixels(size: SizeInt32) -> (u32, u32) {
     (size.Width.max(0) as u32, size.Height.max(0) as u32)
 }
 
-impl Drop for WgcCapture {
+impl Drop for WindowCapture {
     fn drop(&mut self) {
         // Before the session ends, which is dropped after this.
         self.give_back();
@@ -278,9 +276,7 @@ fn primary_monitor() -> HMONITOR {
 }
 
 fn monitor_exists(monitor: HMONITOR) -> bool {
-    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-    // SAFETY: `info` has its size set; a wrong handle only gives an error.
-    unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool()
+    crate::win32::screen_info(monitor).is_some()
 }
 
 #[cfg(test)]
@@ -310,7 +306,7 @@ mod tests {
         }
         .unwrap();
         std::thread::sleep(Duration::from_millis(300));
-        let mut capture = WgcCapture::of_window(&device, window.0 as isize, false, 60, false).expect("a capture");
+        let mut capture = WindowCapture::of_window(&device, window.0 as isize, false, 60, false).expect("a capture");
         capture.cutter = Some(Cutter::new(0));
         let (begun, mut larger_at, mut seen) = (Instant::now(), larger_at, Vec::new());
         while begun.elapsed().as_secs_f32() < secs {
@@ -362,10 +358,10 @@ mod tests {
     fn pictures_keep_coming_when_they_are_taken_in_turn() {
         // SAFETY: no pointers; fails harmlessly if the thread is set up already.
         let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
-        let _timer = crate::win_ffi::TimerPeriodGuard::acquire_1ms();
+        let _timer = crate::win32::FineClock::one_ms();
         let (device, _) = gpu::create_device(None).unwrap();
         for rate in [60, 120] {
-            let mut capture = WgcCapture::of_monitor(&device, None, true, rate, false).expect("a capture");
+            let mut capture = WindowCapture::of_monitor(&device, None, true, rate, false).expect("a capture");
             assert_eq!(capture.session.session.MinUpdateInterval().map(|shortest| shortest.Duration), Ok(0));
             let (mut pace, mut by_places) = (Pacer::new(rate), [(0, 0); 2]);
             for second in 0..8 {

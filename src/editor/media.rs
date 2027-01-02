@@ -6,7 +6,7 @@ use std::path::Path;
 use windows::Win32::Media::MediaFoundation::*;
 
 use super::model::Media;
-use crate::transcoder::{sound::Sound, source};
+use crate::recode::{sound::Sound, source};
 use crate::video_out::MediaFoundation;
 
 /// Loudness values per second in [`loudness`].

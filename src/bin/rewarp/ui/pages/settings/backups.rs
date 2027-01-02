@@ -4,17 +4,18 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use egui::{Align, Id, Layout, RichText, ScrollArea, Ui};
+use egui::{Id, RichText, ScrollArea, Ui};
 use rewarp::backup::{self, BackupFile, Kind};
 use rewarp::ipc::Request;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, space, text};
 use rewarp::ui_kit::{icon_button, icons, modal, Button, ConfirmDialog, DialogOutcome, Toggle};
-use rewarp::win_ffi::{format_local_datetime, local_datetime_parts, local_day, unix_now_secs};
+use rewarp::win32::{format_local_datetime, local_datetime_parts, local_day, unix_time};
 
 use super::commit;
 use super::kit::{self, card, divider, row};
 use crate::state::RewarpUiState;
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 /// The list of dates scrolls when it is longer.
 const LIST_H: f32 = 288.0;
@@ -35,41 +36,41 @@ pub(crate) struct Backups {
     delete: Option<PathBuf>,
 }
 
-pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
+pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState) {
     card(ui, "Backup", |ui| {
         let last = state.snapshot.library.backed_up_at;
         let desc = if last > 0 {
-            format!("{} {}", tr_ui("After every change. Last one:"), format_local_datetime(last))
+            format!("{} {}", tr("After every change. Last one:"), format_local_datetime(last))
         } else {
-            tr_ui("After every change.").to_owned()
+            tr("After every change.").to_owned()
         };
         row(ui, "Automatic backups", &desc, |ui| {
             if ui.add(Toggle::new(&mut state.snapshot.config.library.backups)).changed() {
-                commit(state, now);
+                commit(state);
             }
         });
         divider(ui);
-        row(ui, "Manual backup", tr_ui("Stays until you delete it."), |ui| {
-            if ui.add(Button::secondary(tr_ui("Back up now"))).clicked() {
-                state.dispatch_ipc(Request::BackUp, now);
+        row(ui, "Manual backup", tr("Stays until you delete it."), |ui| {
+            if ui.add(Button::secondary(tr("Back up now"))).clicked() {
+                state.ask_recorder(Request::BackUp);
             }
         });
     });
     let files = files(ui.ctx(), state);
     card(ui, "Restore", |ui| {
         match files.as_deref() {
-            Some([]) => kit::block(ui, |ui| kit::caption(ui, tr_ui("No backups yet."))),
+            Some([]) => kit::block(ui, |ui| kit::caption(ui, tr("No backups yet."))),
             Some(files) => choose_row(ui, state, files),
             None => {}
         }
         divider(ui);
-        row(ui, "Restore from a file", tr_ui("If your backup is somewhere else."), |ui| {
-            if ui.add(Button::secondary(tr_ui("Choose file…"))).clicked() {
+        row(ui, "Restore from a file", tr("If your backup is somewhere else."), |ui| {
+            if ui.add(Button::secondary(tr("Choose file…"))).clicked() {
                 pick(ui.ctx(), state);
             }
         });
     });
-    dialogs(ui.ctx(), state, now);
+    dialogs(ui.ctx(), state);
 }
 
 /// The backups in the clips folder, looked up on a background thread.
@@ -94,8 +95,8 @@ fn files(ctx: &egui::Context, state: &mut RewarpUiState) -> Option<Vec<BackupFil
 /// When it was made, in words for the last two days.
 fn when(f: &BackupFile, now_unix: i64) -> String {
     let day = match local_day(now_unix) - local_day(f.created_unix) {
-        0 => tr_ui("Today"),
-        1 => tr_ui("Yesterday"),
+        0 => tr("Today"),
+        1 => tr("Yesterday"),
         _ => "",
     };
     let mut words = match local_datetime_parts(f.created_unix) {
@@ -103,19 +104,19 @@ fn when(f: &BackupFile, now_unix: i64) -> String {
         _ => format_local_datetime(f.created_unix),
     };
     if f.kind == Kind::Manual {
-        words = format!("{words}  ·  {}", tr_ui("Manual"));
+        words = format!("{words}  ·  {}", tr("Manual"));
     }
     words
 }
 
 /// The dates to choose from, and what to do with the chosen one.
 fn choose_row(ui: &mut Ui, state: &mut RewarpUiState, files: &[BackupFile]) {
-    let now = unix_now_secs();
+    let now = unix_time();
     let chosen = state.pages.backups.chosen.as_ref();
     let Some(f) = files.iter().find(|f| Some(&f.path) == chosen).or(files.first()) else { return };
-    row(ui, "Restore a backup", tr_ui("Choose a day and time."), |ui| {
+    row(ui, "Restore a backup", tr("Choose a day and time."), |ui| {
         ui.spacing_mut().item_spacing.x = space::SM;
-        if ui.add(Button::secondary(tr_ui("Restore"))).clicked() {
+        if ui.add(Button::secondary(tr("Restore"))).clicked() {
             state.pages.backups.restore = Some((f.path.to_string_lossy().into_owned(), state.snapshot.config.library.real_files));
         }
         kit::dropdown(ui, "backup", &when(f, now), 240.0, 240.0, |ui| {
@@ -132,8 +133,8 @@ fn choose_row(ui: &mut Ui, state: &mut RewarpUiState, files: &[BackupFile]) {
         });
         // Automatic ones go by themselves.
         if f.kind == Kind::Manual {
-            let bin = icon_button(ui, icons::TRASH, 32.0, 15.0, color::TEXT_MUTED);
-            if bin.on_hover_text(tr_ui("Delete")).clicked() {
+            let bin = icon_button(ui, icons::TRASH, 32.0, 15.0, color::text_muted());
+            if bin.on_hover_text(tr("Delete")).clicked() {
                 state.pages.backups.delete = Some(f.path.clone());
             }
         }
@@ -146,7 +147,7 @@ fn pick(ctx: &egui::Context, state: &mut RewarpUiState) {
     state.pages.backups.picking = Some(slot.clone());
     let ctx = ctx.clone();
     std::thread::spawn(move || {
-        let p = rewarp::win_ffi::pick_backup_file_dialog(&start.to_string_lossy());
+        let p = rewarp::win32::ask_for_backup(&start.to_string_lossy());
         if let Ok(mut g) = slot.lock() {
             *g = Some(p);
         }
@@ -154,16 +155,16 @@ fn pick(ctx: &egui::Context, state: &mut RewarpUiState) {
     });
 }
 
-fn dialogs(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
+fn dialogs(ctx: &egui::Context, state: &mut RewarpUiState) {
     let answer = state.pages.backups.picking.as_ref().and_then(|s| s.lock().ok()?.take());
     if let Some(choice) = answer {
         state.pages.backups.picking = None;
         state.pages.backups.restore = choice.map(|p| (p, state.snapshot.config.library.real_files));
     }
     if let Some(path) = state.pages.backups.delete.clone() {
-        let ask = ConfirmDialog::new("delete_backup", tr_ui("Delete this backup?"), tr_ui("Your clips are not touched."))
-            .confirm(tr_ui("Delete backup"))
-            .cancel(tr_ui("Cancel"))
+        let ask = ConfirmDialog::new("delete_backup", tr("Delete this backup?"), tr("Your clips are not touched."))
+            .confirm(tr("Delete backup"))
+            .cancel(tr("Cancel"))
             .destructive()
             .show(ctx);
         if ask != DialogOutcome::Open {
@@ -178,30 +179,30 @@ fn dialogs(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
             std::thread::spawn(move || std::fs::remove_file(path));
         }
     }
-    restore_dialog(ctx, state, now);
+    restore_dialog(ctx, state);
 }
 
-fn restore_dialog(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
+fn restore_dialog(ctx: &egui::Context, state: &mut RewarpUiState) {
     let Some((path, mut real)) = state.pages.backups.restore.take() else { return };
     let (mut go, mut close) = (false, false);
     let ((), dismissed) = modal(ctx, Id::new("page_restore_dialog"), 440.0 + space::XL * 2.0, |ui| {
-        ui.label(RichText::new(tr_ui("Restore this backup?")).font(text::heading()).color(color::TEXT));
+        ui.label(RichText::new(tr("Restore this backup?")).font(text::heading()).color(color::TEXT));
         ui.add_space(space::SM);
-        ui.label(RichText::new(tr_ui("Brings back names, folders and favorites. Nothing is deleted.")).font(text::body()).color(color::TEXT_MUTED));
+        ui.label(RichText::new(tr("Brings back names, folders and favorites. Nothing is deleted.")).font(text::body()).color(color::text_muted()));
         ui.add_space(space::SM);
-        row(ui, "Create folders on your PC", tr_ui("Moves your clips into matching folders."), |ui| {
+        row(ui, "Create folders on your PC", tr("Moves your clips into matching folders."), |ui| {
             ui.add(Toggle::new(&mut real));
         });
         ui.add_space(space::MD);
         ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                go = ui.add(Button::primary(tr_ui("Restore"))).clicked();
-                close = ui.add(Button::secondary(tr_ui("Cancel"))).clicked();
+            place::at_right(ui, |ui| {
+                go = ui.add(Button::primary(tr("Restore"))).clicked();
+                close = ui.add(Button::secondary(tr("Cancel"))).clicked();
             });
         });
     });
     if go {
-        state.dispatch_ipc(Request::Restore { path, real_folders: real }, now);
+        state.ask_recorder(Request::Restore { path, real_folders: real });
     } else if !close && !dismissed {
         state.pages.backups.restore = Some((path, real));
     }

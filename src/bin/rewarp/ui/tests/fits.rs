@@ -3,7 +3,7 @@
 
 use super::rest::{with_clips, Open, PLACES};
 use super::*;
-use crate::state::SettingsCategory;
+use crate::state::SettingsTab;
 
 const SIZES: [Vec2; 3] = [Vec2::new(820.0, 540.0), Vec2::new(960.0, 600.0), Vec2::new(1280.0, 800.0)];
 
@@ -60,7 +60,7 @@ fn places(size: Vec2) -> Vec<String> {
         let open: Open = *open;
         all.push(((*name).to_owned(), Box::new(open)));
     }
-    for page in SettingsCategory::ALL {
+    for page in SettingsTab::ALL {
         for tab in 0..3 {
             all.push((format!("{page:?} {tab}"), Box::new(move |_, s| {
                 // The longest text a codec can have.
@@ -76,7 +76,7 @@ fn places(size: Vec2) -> Vec<String> {
     let mut found = Vec::new();
     for (name, open) in all {
         let (ctx, mut state) = (context(), with_clips());
-        let draw = |state: &mut RewarpUiState| ctx.run(RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| render_app(ctx, state));
+        let draw = |state: &mut RewarpUiState| ctx.run(RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| draw_window(ctx, state));
         draw(&mut state);
         open(&ctx, &mut state);
         // Windows find their size and place, and things fade in.

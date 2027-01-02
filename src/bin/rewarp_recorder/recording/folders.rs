@@ -94,58 +94,58 @@ fn write(data_dir: &Path, folders: &[PathBuf]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::TestDir;
+    use crate::test_dir::TestDir;
 
     const DETAILS: &str = r#"{"target":"Game","width":1920,"height":1080,"fps":60,"codec":"H264",
         "container":"Mp4","separate_audio":false,"started_unix":1}"#;
 
     #[test]
     fn recordings_in_an_earlier_folder_are_found() {
-        let dir = TestDir::new();
-        let [old, new, gone] = ["old", "new", "gone"].map(|name| dir.path().join(name));
+        let dir = TestDir::new("folders");
+        let [old, new, gone] = ["old", "new", "gone"].map(|name| dir.join(name));
         for folder in [&old, &new, &gone] {
             fs::create_dir_all(folder).unwrap();
         }
-        left_folder(dir.path(), &new);
-        assert!(!dir.path().join(FILE).exists(), "nothing to remember");
+        left_folder(&dir, &new);
+        assert!(!dir.join(FILE).exists(), "nothing to remember");
         for folder in [&old, &gone] {
             fs::write(folder.join(".recording_1_1.spool"), "x").unwrap();
             fs::write(folder.join(".recording_1_1.json"), DETAILS).unwrap();
-            left_folder(dir.path(), folder);
-            left_folder(dir.path(), folder);
+            left_folder(&dir, folder);
+            left_folder(&dir, folder);
         }
         fs::remove_dir_all(&gone).unwrap();
 
         let spool = old.join(".recording_1_1.spool");
-        assert_eq!(unfinished(dir.path(), &new), [spool.clone()]);
+        assert_eq!(unfinished(&dir, &new), [spool.clone()]);
         // Back in the old folder nothing is listed twice.
-        left_folder(dir.path(), &old);
-        assert_eq!(unfinished(dir.path(), &old), [spool.clone()]);
+        left_folder(&dir, &old);
+        assert_eq!(unfinished(&dir, &old), [spool.clone()]);
         // Another folder may have been chosen while this looked.
-        assert_eq!(remembered(dir.path()), [old.clone(), gone.clone()]);
-        forget(dir.path(), &[gone]);
-        assert_eq!(remembered(dir.path()), [old.clone()]);
+        assert_eq!(remembered(&dir), [old.clone(), gone.clone()]);
+        forget(&dir, &[gone]);
+        assert_eq!(remembered(&dir), [old.clone()]);
 
         fs::remove_file(spool).unwrap();
-        assert!(unfinished(dir.path(), &old).is_empty());
-        assert!(!dir.path().join(FILE).exists(), "it was saved");
+        assert!(unfinished(&dir, &old).is_empty());
+        assert!(!dir.join(FILE).exists(), "it was saved");
     }
 
     #[test]
     fn a_recording_that_runs_was_not_cut_off() {
-        use rewarp::recorder::{keep_spool, read_spool_meta, spool_dir, RecordingSpooler};
-        let dir = TestDir::new();
-        let [old, new] = ["old", "new"].map(|name| dir.path().join(name));
+        use rewarp::recorder::{keep_spool, read_spool_meta, spool_dir, RunningRecording};
+        let dir = TestDir::new("folders");
+        let [old, new] = ["old", "new"].map(|name| dir.join(name));
         fs::create_dir_all(&new).unwrap();
         let spool = spool_dir(&old).join(".recording_1_1.rec");
         fs::write(spool.with_extension("json"), DETAILS).unwrap();
-        let running = RecordingSpooler::start(spool.clone(), &read_spool_meta(&spool).unwrap()).unwrap();
-        left_folder(dir.path(), &old);
-        assert!(unfinished(dir.path(), &new).is_empty());
+        let running = RunningRecording::start(spool.clone(), &read_spool_meta(&spool).unwrap()).unwrap();
+        left_folder(&dir, &old);
+        assert!(unfinished(&dir, &new).is_empty());
         running.finish();
         let saving = keep_spool(&spool).unwrap();
-        assert!(unfinished(dir.path(), &new).is_empty());
+        assert!(unfinished(&dir, &new).is_empty());
         drop(saving);
-        assert_eq!(unfinished(dir.path(), &new), [spool], "the folder is still known");
+        assert_eq!(unfinished(&dir, &new), [spool], "the folder is still known");
     }
 }

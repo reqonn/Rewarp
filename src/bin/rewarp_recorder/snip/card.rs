@@ -13,7 +13,7 @@ use rewarp::screenshot::RawFrame;
 use rewarp::ui_kit::icons;
 use rewarp::ui_kit::theme::color;
 use rewarp::screenshot::trash;
-use rewarp::win_ffi::reveal_in_explorer;
+use rewarp::win32::reveal_in_explorer;
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER};
@@ -270,7 +270,7 @@ impl Card {
             let right = self.layout.close[0];
             let first = if words.is_empty() { [left, top, right, bottom] } else { [left, 12.0, right, 32.0] };
             self.canvas.write(self.said, &self.font, self.place(first), line, color::TEXT);
-            self.canvas.write(words, &self.thin, self.place([left, 31.0, right, 50.0]), line, color::TEXT_MUTED);
+            self.canvas.write(words, &self.thin, self.place([left, 31.0, right, 50.0]), line, color::text_muted());
         } else {
             self.canvas.write(self.said, &self.font, self.place(self.layout.words), line, color::TEXT);
         }
@@ -283,7 +283,7 @@ impl Card {
             if lit {
                 self.canvas.fill(area, 6.0 * self.scale, color::grey_button_hover(), 1.0);
             }
-            self.canvas.write(sign, &self.signs, area, line | DT_CENTER, if lit { color::TEXT } else { color::TEXT_MUTED });
+            self.canvas.write(sign, &self.signs, area, line | DT_CENTER, if lit { color::TEXT } else { color::text_muted() });
         }
     }
 
@@ -539,7 +539,7 @@ pub(super) fn edit(file: &std::path::Path) {
     let exe = std::env::current_exe().ok().map(|exe| exe.with_file_name("rewarp.exe"));
     let started = exe.map(|exe| std::process::Command::new(exe).arg(rewarp::photo::PHOTO_ARG).arg(file).spawn());
     if let Some(Ok(child)) = started {
-        rewarp::win_ffi::allow_foreground(child.id());
+        rewarp::win32::allow_foreground(child.id());
     } else {
         rewarp::log::warn("screenshot", "the photo editor did not open");
     }

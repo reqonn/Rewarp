@@ -68,8 +68,8 @@ pub(super) fn handle(state: &mut RewarpUiState, f: &ViewerFrame) -> Next {
         return if f.trashed { Next::Draw } else { Next::Stop };
     }
     let to = match (p.back, p.forward) {
-        (true, false) => f.prev_clip_id,
-        (false, true) => f.next_clip_id,
+        (true, false) => f.clip_before,
+        (false, true) => f.clip_after,
         _ => None,
     };
     if to.is_some_and(|id| request_open(state, f, id)) {
@@ -138,7 +138,7 @@ fn step_frames(state: &mut RewarpUiState, f: &ViewerFrame, frames: i32) {
     }
     let start = state.viewer.trim.from;
     let end = state.viewer.trim.to.max(start);
-    let t = (state.player.pos_secs + frames as f32 * frame_secs(f.clip.fps)).clamp(start, end);
-    state.player.pos_secs = t;
+    let t = (state.player.at_secs + frames as f32 * frame_secs(f.clip.fps)).clamp(start, end);
+    state.player.at_secs = t;
     scrub::drag(state, f, t);
 }

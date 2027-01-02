@@ -1,5 +1,6 @@
 //! Pop-up menus: their frame, their rows and the menus inside them.
 
+use rewarp::ui_kit::place;
 use super::*;
 
 /// Where the right button was let go this frame. Unlike a click it also counts
@@ -40,14 +41,8 @@ pub(crate) fn popup_menu(
         // The press that opened it may have raised what lies below.
         ctx.move_to_top(area.response.layer_id);
     }
-    let close = ctx.input(|i| i.key_pressed(egui::Key::Escape))
-        || (!opened_now
-            && ctx.input(|i| {
-                (i.pointer.primary_clicked() || i.pointer.secondary_clicked())
-                    && i.pointer
-                        .interact_pos()
-                        .is_some_and(|p| !menu_rect.contains(p) && !sub_rect.is_some_and(|r| r.contains(p)))
-            }));
+    let inside = [menu_rect, sub_rect.unwrap_or(Rect::NOTHING)];
+    let close = ctx.input(|i| i.key_pressed(egui::Key::Escape)) || (!opened_now && place::clicked_beside(ctx, &inside));
     if close {
         forget_menu(ctx, id);
     }
@@ -121,6 +116,17 @@ pub(crate) fn name_field(ui: &mut Ui, id: Id, buf: &mut String, at: Rect, first:
     resp
 }
 
+/// Gives a field the focus with all of its words chosen, so that typing
+/// replaces them.
+pub(crate) fn mark_all_words(field: &Response, words: &str) {
+    use egui::text::{CCursor, CCursorRange};
+    field.request_focus();
+    let mut state = egui::TextEdit::load_state(&field.ctx, field.id).unwrap_or_default();
+    let all = CCursorRange::two(CCursor::new(0), CCursor::new(words.chars().count()));
+    state.cursor.set_char_range(Some(all));
+    state.store(&field.ctx, field.id);
+}
+
 /// Clears a menu's "already open" flag so the next open ignores its own click.
 pub(crate) fn forget_menu(ctx: &egui::Context, id: Id) {
     ctx.data_mut(|d| {
@@ -134,7 +140,7 @@ pub(crate) fn forget_menu(ctx: &egui::Context, id: Id) {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ItemKind {
     Normal,
-    /// The main action, in the accent colour (like Medal's first item).
+    /// The main action, in the accent color.
     Primary,
     Danger,
     Disabled,
@@ -180,7 +186,7 @@ pub(crate) fn menu_star_item(ui: &mut Ui, label: &str, on: bool) -> bool {
     let (font, col) = if on {
         (FontId::new(14.0, egui::FontFamily::Proportional), color::FAVORITE)
     } else {
-        (FontId::new(14.0, egui::FontFamily::Name(icons::BOLD_FAMILY.into())), color::TEXT_MUTED)
+        (FontId::new(14.0, egui::FontFamily::Name(icons::BOLD_FAMILY.into())), color::text_muted())
     };
     ui.painter().text(at, Align2::RIGHT_CENTER, icons::FAVORITE, font, col);
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
@@ -236,7 +242,7 @@ fn is_glyph(t: &str) -> bool {
 
 fn menu_row(ui: &mut Ui, label: &str, kind: ItemKind, trailing: Option<&str>, chevron: bool, active: bool) -> egui::Response {
     let sense = if kind == ItemKind::Disabled { Sense::hover() } else { Sense::click() };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), MENU_ROW_H), sense);
+    let (rect, resp) = place::strip_for(ui, MENU_ROW_H, sense);
     if kind != ItemKind::Disabled && (resp.hovered() || active) {
         ui.painter().rect_filled(rect, Rounding::same(radius::SM), if kind == ItemKind::Danger { color::DANGER_BG } else { color::menu_hover() });
     }
@@ -244,20 +250,20 @@ fn menu_row(ui: &mut Ui, label: &str, kind: ItemKind, trailing: Option<&str>, ch
         ItemKind::Normal => color::TEXT_BRIGHT,
         ItemKind::Primary => color::accent(),
         ItemKind::Danger => color::DANGER,
-        ItemKind::Disabled => color::TEXT_DIM,
+        ItemKind::Disabled => color::text_dim(),
     };
     let edge = space::MD - 2.0;
     let right = Pos2::new(rect.right() - edge, rect.center().y);
     let mut end = if chevron { 12.0 + space::LG } else { 0.0 };
     if chevron {
-        icons::paint(ui.painter(), right - Vec2::new(5.0, 0.0), icons::FORWARD, 12.0, color::TEXT_MUTED);
+        icons::paint(ui.painter(), right - Vec2::new(5.0, 0.0), icons::FORWARD, 12.0, color::text_muted());
     } else if let Some(t) = trailing {
         let font = if is_glyph(t) { icons::font(t, 14.0) } else { text::caption() };
-        end = ui.painter().text(right, Align2::RIGHT_CENTER, t, font, color::TEXT_MUTED).width() + space::LG;
+        end = ui.painter().text(right, Align2::RIGHT_CENTER, t, font, color::text_muted()).width() + space::LG;
     }
     /// Wider than this no menu gets; a longer name is cut.
     const MOST: f32 = 360.0;
-    let label = fit(ui, tr_ui(label), text::menu(), rect.width().max(MOST) - end - edge * 2.0);
+    let label = fit(ui, tr(label), text::menu(), rect.width().max(MOST) - end - edge * 2.0);
     let words = ui.painter().text(Pos2::new(rect.left() + edge, rect.center().y), Align2::LEFT_CENTER, label, text::menu(), fg);
     let needs = (words.width() + end + edge * 2.0).ceil();
     ui.data_mut(|d| {
@@ -269,7 +275,7 @@ fn menu_row(ui: &mut Ui, label: &str, kind: ItemKind, trailing: Option<&str>, ch
 
 /// Thin divider between menu groups.
 pub(crate) fn menu_divider(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 11.0), Sense::hover());
+    let rect = place::strip(ui, 11.0);
     ui.painter().line_segment(
         [
             Pos2::new(rect.left() + 6.0, rect.center().y),
@@ -283,7 +289,7 @@ pub(crate) fn menu_divider(ui: &mut Ui) {
 const NOTE: Vec2 = Vec2::new(space::MD - 2.0, space::SM);
 
 fn note_words(ui: &Ui, words: &str, width: f32) -> std::sync::Arc<egui::Galley> {
-    ui.painter().layout(tr_ui(words).to_owned(), text::caption(), color::TEXT_DIM, width - NOTE.x * 2.0)
+    ui.painter().layout(tr(words).to_owned(), text::caption(), color::text_dim(), width - NOTE.x * 2.0)
 }
 
 /// How high [`menu_note`] is in a menu that is `width` wide.
@@ -296,17 +302,17 @@ pub(crate) fn menu_note(ui: &mut Ui, words: &str) {
     let width = ui.available_width();
     let words = note_words(ui, words, width);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, words.size().y + NOTE.y * 2.0), Sense::hover());
-    ui.painter().galley(rect.min + NOTE, words, color::TEXT_DIM);
+    ui.painter().galley(rect.min + NOTE, words, color::text_dim());
 }
 
 /// Small caption heading inside a menu ("3 clips selected").
 pub(crate) fn menu_heading(ui: &mut Ui, label: &str) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::hover());
+    let rect = place::strip(ui, 28.0);
     ui.painter().text(
         Pos2::new(rect.left() + space::MD - 2.0, rect.center().y + 1.0),
         Align2::LEFT_CENTER,
-        tr_ui(label),
+        tr(label),
         text::caption(),
-        color::TEXT_DIM,
+        color::text_dim(),
     );
 }

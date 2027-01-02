@@ -82,7 +82,7 @@ impl LiveClient {
             WinHttpReceiveResponse(req.0, std::ptr::null_mut()).map_err(|e| e.message())?;
 
             let mut status = 0_u32;
-            let mut len = std::mem::size_of::<u32>() as u32;
+            let mut len = size_of::<u32>() as u32;
             WinHttpQueryHeaders(
                 req.0,
                 WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,

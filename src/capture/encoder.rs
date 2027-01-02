@@ -2,7 +2,7 @@
 
 use super::packets::Setup;
 use super::*;
-use crate::transcoder::source::Colours;
+use crate::recode::source::Colours;
 use std::time::Duration;
 
 /// An encoder that is set up and waits for pictures.
@@ -26,7 +26,7 @@ pub(super) struct Wanted<'a> {
     pub(super) width: u32,
     pub(super) height: u32,
     pub(super) cfg: &'a AppConfig,
-    pub(super) vendor_id: u32,
+    pub(super) maker_id: u32,
     /// The card the pictures are on.
     pub(super) card: Option<LUID>,
     /// How many pixels a second its encoder manages when only speed counts;
@@ -47,8 +47,8 @@ impl Wanted<'_> {
         self.cfg.video.rate_control.by_quality()
     }
 
-    fn vendor(&self) -> GpuVendor {
-        classify_vendor(self.vendor_id)
+    fn vendor(&self) -> CardMaker {
+        maker_of(self.maker_id)
     }
 
     /// Whether the encoder may hear about the range of the colours. Intel's for AV1 opens
@@ -59,7 +59,7 @@ impl Wanted<'_> {
         if TELL_ALL.get() {
             return true;
         }
-        codec != VideoCodec::Av1 || self.vendor() != GpuVendor::Intel
+        codec != VideoCodec::Av1 || self.vendor() != CardMaker::Intel
     }
 
     /// Whether the video can say what the colours of the clip mean.
@@ -73,7 +73,7 @@ impl Wanted<'_> {
         let load = f64::from(self.width) * f64::from(self.height) * f64::from(self.fps());
         // AMD's H.264 encoder needs much longer than its HEVC one. Else there
         // is enough time up to 1440p at 60 fps, also next to a game.
-        let slow = codec == VideoCodec::H264 && self.vendor() == GpuVendor::Amd;
+        let slow = codec == VideoCodec::H264 && self.vendor() == CardMaker::Amd;
         let most = FULL_HD_60 * if slow { 1.01 } else { 1.8 };
         // The better picture takes about twice as long as what was measured,
         // and a game slows it down once more.
@@ -137,7 +137,7 @@ impl HardwareEncoder {
     }
 
     /// Opens the chosen format, or the next best one if that does not work.
-    pub(super) unsafe fn open(wanted: &Wanted, hw: &HardwareInfo, gpu: &IMFDXGIDeviceManager) -> Option<Self> {
+    pub(super) unsafe fn open(wanted: &Wanted, hw: &PcHardware, gpu: &IMFDXGIDeviceManager) -> Option<Self> {
         let found = codecs_to_try(wanted.cfg.video.codec, hw).into_iter().find_map(|codec| {
             let opened = open_encoder(codec, wanted, gpu);
             if let Err(e) = &opened {
@@ -158,16 +158,16 @@ impl HardwareEncoder {
     }
 }
 
-fn codecs_to_try(requested: VideoCodec, hw: &HardwareInfo) -> Vec<VideoCodec> {
+fn codecs_to_try(requested: VideoCodec, hw: &PcHardware) -> Vec<VideoCodec> {
     const BEST_FIRST: [VideoCodec; 3] = [VideoCodec::Av1, VideoCodec::Hevc, VideoCodec::H264];
     let from = BEST_FIRST.iter().position(|codec| *codec == requested).unwrap_or(0);
-    let mut codecs: Vec<_> = BEST_FIRST[from..].iter().map(|codec| choose_supported_codec(*codec, hw)).collect();
+    let mut codecs: Vec<_> = BEST_FIRST[from..].iter().map(|codec| closest_codec(*codec, hw)).collect();
     codecs.dedup();
     codecs
 }
 
 /// What can be encoded, coming closest to what was chosen.
-pub(super) fn choose_supported_codec(requested: VideoCodec, hw: &HardwareInfo) -> VideoCodec {
+pub(super) fn closest_codec(requested: VideoCodec, hw: &PcHardware) -> VideoCodec {
     match requested {
         VideoCodec::Av1 if hw.codecs.av1 => VideoCodec::Av1,
         VideoCodec::Av1 | VideoCodec::Hevc if hw.codecs.hevc => VideoCodec::Hevc,
@@ -197,17 +197,17 @@ unsafe fn find_encoders(codec: VideoCodec, format: GUID, wanted: &Wanted) -> Vec
         return Vec::new();
     }
     let names: &[&str] = match wanted.vendor() {
-        GpuVendor::Nvidia => &["nvidia", "nvenc"],
-        GpuVendor::Amd => &["amd", "amf"],
-        GpuVendor::Intel => &["intel", "quick sync", "qsv"],
-        GpuVendor::Unknown => &[""],
+        CardMaker::Nvidia => &["nvidia", "nvenc"],
+        CardMaker::Amd => &["amd", "amf"],
+        CardMaker::Intel => &["intel", "quick sync", "qsv"],
+        CardMaker::Unknown => &[""],
     };
     let mut found: Vec<Listed> = encoders(format, wanted.card)
         .into_iter()
         .enumerate()
         .filter(|(_, encoder)| {
             let card = encoder_vendor(encoder);
-            wanted.vendor_id == 0 || card == 0 || card == wanted.vendor_id
+            wanted.maker_id == 0 || card == 0 || card == wanted.maker_id
         })
         .map(|(place, encoder)| Listed::new(encoder, Some(EncoderId { card: wanted.card, codec, place })))
         .collect();
@@ -292,8 +292,7 @@ unsafe fn set_up(
     let (full_range, nv12) = formats.inspect_err(|_| shut_down(&mft))?;
     set_all(full_range);
 
-    let _ = mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
-    let _ = mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+    crate::mf::begin(&mft);
 
     let events = if works_alone { mft.cast().ok() } else { None };
     let mut setup = Setup::default();
@@ -325,7 +324,7 @@ unsafe fn spare_processor(mft: &IMFTransform) {
 }
 
 /// Whether the encoder can do full range colours.
-pub(super) unsafe fn encoder_reports_full_range(mft: &IMFTransform) -> bool {
+pub(super) unsafe fn says_full_range(mft: &IMFTransform) -> bool {
     (0..24).map_while(|i| mft.GetOutputAvailableType(0, i).ok()).any(|t| {
         t.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE).is_ok_and(|range| range == MFNominalRange_0_255.0 as u32)
     })
@@ -335,7 +334,7 @@ pub(super) unsafe fn encoder_reports_full_range(mft: &IMFTransform) -> bool {
 unsafe fn wants_full_range(mft: &IMFTransform, codec: VideoCodec, wanted: &Wanted) -> bool {
     match &wanted.colours {
         Some(clip) => clip.full_range(),
-        None => wanted.tells_range(codec) && encoder_reports_full_range(mft),
+        None => wanted.tells_range(codec) && says_full_range(mft),
     }
 }
 
@@ -457,7 +456,7 @@ pub(super) fn base_qp(cfg: &AppConfig) -> u32 {
 pub(super) fn most_bps(cfg: &AppConfig, width: u32, height: u32) -> u32 {
     match cfg.video.rate_control {
         RateControl::Cqp => {
-            let usual = scaled_cqp_cap_bps(width, height, cfg.video.fps.as_u32(), cfg.video.mbps);
+            let usual = most_bits_for(width, height, cfg.video.fps.as_u32(), cfg.video.mbps);
             // The best levels would only ever run into the usual limit.
             let better = f64::from(14_u32.saturating_sub(cfg.video.quality)) / 6.0;
             (f64::from(usual) * better.exp2()).min(f64::from(usual.max(MOST_BPS))) as u32
@@ -470,7 +469,7 @@ pub(super) fn most_bps(cfg: &AppConfig, width: u32, height: u32) -> u32 {
 const MOST_BPS: u32 = 220_000_000;
 
 /// 60 Mbit/s for 1080p60, growing more slowly than the picture does.
-pub(super) fn scaled_cqp_cap_bps(w: u32, h: u32, fps: u32, cfg_mbps: u32) -> u32 {
+pub(super) fn most_bits_for(w: u32, h: u32, fps: u32, cfg_mbps: u32) -> u32 {
     let size = (f64::from(w.max(640)) * f64::from(h.max(360))) / (1920.0 * 1080.0);
     let speed = f64::from(fps.max(30)) / 60.0;
     // From 60 on, twice the pictures need less than twice the bits.
@@ -510,7 +509,7 @@ unsafe fn set_quality(mft: &IMFTransform, codec: VideoCodec, wanted: &Wanted, fu
     set(&CODECAPI_AVEncMPVDefaultBPictureCount, VARIANT::from(0_u32));
     set(&CODECAPI_AVEncH264CABACEnable, VARIANT::from(true));
     // More bits where the eye notices them. AMD's encoder gets slow with it.
-    let spread = wanted.by_quality() && matches!(wanted.vendor(), GpuVendor::Nvidia | GpuVendor::Intel);
+    let spread = wanted.by_quality() && matches!(wanted.vendor(), CardMaker::Nvidia | CardMaker::Intel);
     set(&CODECAPI_AVENC_VIDEO_ENABLE_SPATIAL_AQ, VARIANT::from(u32::from(spread)));
     set(&CODECAPI_AVENC_VIDEO_OUTPUT_COLOR_NOMINAL_RANGE, VARIANT::from(u32::from(full_range)));
     set(&CODECAPI_AVEncCommonQualityVsSpeed, VARIANT::from(wanted.quality_vs_speed(codec)));
@@ -563,7 +562,7 @@ mod tests {
             for budget in [0, 200_000_000] {
                 let mut cfg = AppConfig::default();
                 cfg.video.fps = FrameRate::Custom(fps);
-                let wanted = Wanted { width, height, cfg: &cfg, vendor_id: 0, card: None, budget, eco: false, colours: None };
+                let wanted = Wanted { width, height, cfg: &cfg, maker_id: 0, card: None, budget, eco: false, colours: None };
                 // SAFETY: the manager outlives the encoder.
                 let Ok(mut encoder) = (unsafe { open_encoder(VideoCodec::H264, &wanted, &manager) }) else {
                     return; // Windows N without the media pack
@@ -607,7 +606,7 @@ mod tests {
         use VideoCodec::{Av1, Hevc, H264};
         let order = |requested, hevc, av1| {
             let codecs = hardware::Codecs { h264: true, hevc, av1 };
-            codecs_to_try(requested, &HardwareInfo { codecs, ..Default::default() })
+            codecs_to_try(requested, &PcHardware { codecs, ..Default::default() })
         };
         assert_eq!(order(Av1, true, true), [Av1, Hevc, H264]);
         assert_eq!(order(Av1, true, false), [Hevc, H264]);
@@ -619,10 +618,10 @@ mod tests {
 
     #[test]
     fn speed_counts_when_there_is_little_time() {
-        let speed = |vendor_id, codec, (width, height, fps), budget, eco| {
+        let speed = |maker_id, codec, (width, height, fps), budget, eco| {
             let mut cfg = AppConfig::default();
             cfg.video.fps = FrameRate::Custom(fps);
-            let wanted = Wanted { width, height, cfg: &cfg, vendor_id, card: None, budget, eco, colours: None };
+            let wanted = Wanted { width, height, cfg: &cfg, maker_id, card: None, budget, eco, colours: None };
             (wanted.quality_vs_speed(codec), wanted.hurries(codec))
         };
         use VideoCodec::{Hevc, H264};
@@ -657,7 +656,7 @@ mod tests {
     fn intels_av1_encoder_is_not_told_the_range() {
         use VideoCodec::{Av1, Hevc, H264};
         let cfg = AppConfig::default();
-        let wanted = |vendor_id, colours| Wanted { width: 1920, height: 1080, cfg: &cfg, vendor_id, card: None, budget: 0, eco: false, colours };
+        let wanted = |maker_id, colours| Wanted { width: 1920, height: 1080, cfg: &cfg, maker_id, card: None, budget: 0, eco: false, colours };
         // SAFETY: only makes formats and looks at them.
         let format = || unsafe { MFCreateMediaType() }.unwrap();
         let clip = |range: MFNominalRange| {

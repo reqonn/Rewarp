@@ -9,7 +9,7 @@ use super::media::sound_streams;
 use super::model::{fade_level, Part, Project};
 use crate::audio::limiter::{to_i16, Limiter, AHEAD};
 use crate::player::Stretch;
-use crate::transcoder::sound::Sound;
+use crate::recode::sound::Sound;
 
 const RATE: f64 = 48_000.0;
 /// Ramp at a cut, in samples: short enough not to be heard, long enough not

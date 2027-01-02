@@ -25,7 +25,7 @@ impl Queue {
             let s = s.clone();
             std::thread::spawn(move || {
                 if calm {
-                    rewarp::win_ffi::lower_thread_priority();
+                    rewarp::win32::lower_thread_priority();
                 }
                 while let Some(job) = next(&s) {
                     // A broken file must not end the work on all others.

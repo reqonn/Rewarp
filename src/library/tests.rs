@@ -2,10 +2,12 @@
 //! as that would fill the Recycle Bin of whoever runs them.
 
 use super::*;
+use crate::clip_file::test_files::in_parts;
 use crate::test_dir::TestDir;
+use std::io::Write;
 
-fn meta(width: u32, height: u32) -> Mp4Metadata {
-    Mp4Metadata {
+fn meta(width: u32, height: u32) -> VideoFacts {
+    VideoFacts {
         duration_secs: 12.5,
         width,
         height,
@@ -15,19 +17,19 @@ fn meta(width: u32, height: u32) -> Mp4Metadata {
     }
 }
 
-fn memory() -> ClipLibrary {
-    ClipLibrary::open(Path::new(":memory:")).unwrap()
+fn memory() -> ClipStore {
+    ClipStore::open(Path::new(":memory:")).unwrap()
 }
 
 /// Enters a clip whose file does not exist, which needs no disk.
-fn add(library: &ClipLibrary, dir: &Path, name: &str, created: i64) -> ClipRecord {
+fn add(library: &ClipStore, dir: &Path, name: &str, created: i64) -> SavedClip {
     let file = dir.join(name);
-    let clip = library.register_clip(&file, dir, name, "Hades", &meta(1920, 1080), created);
+    let clip = library.add_clip(&file, dir, name, "Hades", &meta(1920, 1080), created);
     clip.unwrap()
 }
 
-fn sample(width: u32, height: u32, duration_secs: f32) -> ClipRecord {
-    ClipRecord {
+fn sample(width: u32, height: u32, duration_secs: f32) -> SavedClip {
+    SavedClip {
         file: "a.mp4".to_string(),
         picture: String::new(),
         secs: duration_secs,
@@ -59,7 +61,7 @@ fn texts_of_a_clip() {
         (0, 0, "unknown"),
         (0, 1080, "unknown"),
     ] {
-        assert_eq!(sample(width, height, 0.0).resolution_badge(), badge);
+        assert_eq!(sample(width, height, 0.0).size_badge(), badge);
     }
     for (secs, text) in [
         (0.0, "0:00"),
@@ -68,8 +70,10 @@ fn texts_of_a_clip() {
         (3661.0, "61:01"),
         (-5.0, "0:00"),
     ] {
-        assert_eq!(sample(0, 0, secs).duration_str(), text);
+        assert_eq!(sample(0, 0, secs).length_text(), text);
     }
+    assert!(sample(1920, 1080, 0.0).is_readable() && sample(0, 0, 0.1).is_readable());
+    assert!(!sample(0, 0, 0.0).is_readable());
     for (age, text) in [
         (-9, "Just now"),
         (59, "Just now"),
@@ -79,7 +83,7 @@ fn texts_of_a_clip() {
         (86_399, "23h ago"),
         (86_400, "1d ago"),
     ] {
-        assert_eq!(sample(0, 0, 0.0).relative_time(age), text);
+        assert_eq!(sample(0, 0, 0.0).time_ago(age), text);
     }
 }
 
@@ -98,16 +102,16 @@ fn lists_newest_first_without_the_trash() {
         )
         .unwrap();
     let listed: Vec<i64> = library
-        .list_active_clips()
+        .listed_clips()
         .unwrap()
         .iter()
         .map(|c| c.id)
         .collect();
     assert_eq!(listed, [ids[2], ids[1], ids[0]]);
     assert_eq!(library.clips("", []).unwrap().len(), 4);
-    assert!(library.get_by_id(ids[3]).unwrap().is_some());
+    assert!(library.clip_by_id(ids[3]).unwrap().is_some());
     library.forget(ids[3]).unwrap();
-    assert_eq!(library.get_by_id(ids[3]), Ok(None));
+    assert_eq!(library.clip_by_id(ids[3]), Ok(None));
     assert_eq!(library.clip(ids[3]), Err(NOT_FOUND.to_string()));
 }
 
@@ -118,7 +122,7 @@ fn registering_again_keeps_what_the_user_added() {
     let file = dir.join("a.mkv");
     fs::write(&file, "12345").unwrap();
     let first = library
-        .register_clip(&file, &dir, "Old", "Hades", &meta(1920, 1080), 1)
+        .add_clip(&file, &dir, "Old", "Hades", &meta(1920, 1080), 1)
         .unwrap();
     assert_eq!((first.bytes, first.picture.as_str()), (5, ""));
     assert_eq!(library.toggle_favorite(first.id), Ok(true));
@@ -132,14 +136,14 @@ fn registering_again_keeps_what_the_user_added() {
         .unwrap();
 
     let again = library
-        .register_clip(&file, &dir, "New", "Rust", &meta(1280, 720), 2)
+        .add_clip(&file, &dir, "New", "Rust", &meta(1280, 720), 2)
         .unwrap();
     assert_eq!((again.id, again.favorite, again.smooth), (first.id, true, true));
     assert_eq!(again.collection.as_deref(), Some("A/B"));
     assert_eq!(again.marks, [8400, 1200].map(Mark::plain));
     assert_eq!((again.title.as_str(), again.game.as_str()), ("New", "Rust"));
     assert_eq!((again.width, again.made_at), (1280, 2));
-    assert_eq!(library.list_active_clips().unwrap(), [again]);
+    assert_eq!(library.listed_clips().unwrap(), [again]);
 }
 
 #[test]
@@ -152,12 +156,12 @@ fn changes_single_things() {
     assert_eq!(library.toggle_favorite(99), Err(NOT_FOUND.to_string()));
 
     library
-        .update_clip_after_edit(clip.id, &meta(640, 360), 77)
+        .clip_was_edited(clip.id, &meta(640, 360), 77)
         .unwrap();
     library
         .replace_file(clip.id, Path::new("b.mp4"), Path::new("b.jpg"))
         .unwrap();
-    let expected = ClipRecord {
+    let expected = SavedClip {
         bytes: 77,
         file: "b.mp4".to_string(),
         picture: "b.jpg".to_string(),
@@ -165,8 +169,8 @@ fn changes_single_things() {
         height: 360,
         ..clip
     };
-    assert_eq!(library.get_by_path("b.mp4"), Ok(Some(expected)));
-    assert_eq!(library.get_by_path("B.mp4"), Ok(None));
+    assert_eq!(library.clip_by_file("b.mp4"), Ok(Some(expected)));
+    assert_eq!(library.clip_by_file("B.mp4"), Ok(None));
 }
 
 #[test]
@@ -174,7 +178,7 @@ fn damaged_entries_do_not_hide_the_rest() {
     let dir = TestDir::new("library-odd");
     let library = memory();
     let odd = library
-        .register_clip(&dir.join("a"), &dir, "", "", &meta(u32::MAX, 8), 1)
+        .add_clip(&dir.join("a"), &dir, "", "", &meta(u32::MAX, 8), 1)
         .unwrap();
     assert_eq!((odd.width, odd.height), (0, 0));
     let stored: i64 = library
@@ -194,7 +198,7 @@ fn damaged_entries_do_not_hide_the_rest() {
             [odd.id],
         )
         .unwrap();
-    let listed = library.list_active_clips().unwrap();
+    let listed = library.listed_clips().unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!((listed[0].bytes, listed[0].fps), (0, 0));
     assert_eq!(listed[0].marks, [1200, 8400].map(Mark::plain));
@@ -229,7 +233,7 @@ fn upgrades_an_old_database() {
     let path = dir.join("clips.db");
     drop(old_database(&path));
     for _ in 0..2 {
-        let library = ClipLibrary::open(&path).unwrap();
+        let library = ClipStore::open(&path).unwrap();
         let clip = library.clip(7).unwrap();
         assert_eq!((clip.title.as_str(), clip.favorite, clip.smooth), ("Ace", true, false));
         library.set_bookmarks(7, &[1, 2].map(Mark::plain)).unwrap();
@@ -244,14 +248,13 @@ fn a_failed_upgrade_changes_nothing() {
     let path = dir.join("clips.db");
     // A table where an index should go makes the last step fail.
     let conn = old_database(&path);
-    conn.execute_batch("CREATE TABLE idx_clips_prune (x)")
-        .unwrap();
-    let error = ClipLibrary::open(&path).err().unwrap();
-    assert!(error.starts_with("init schema: "), "{error}");
+    conn.execute_batch("CREATE TABLE clips_by_time (x)").unwrap();
+    let error = ClipStore::open(&path).err().unwrap();
+    assert!(error.starts_with("bring the list of clips up to date: "), "{error}");
     assert_eq!(missing(&conn), ["bookmarks", "smooth"]);
-    conn.execute_batch("DROP TABLE idx_clips_prune").unwrap();
+    conn.execute_batch("DROP TABLE clips_by_time").unwrap();
     assert_eq!(
-        ClipLibrary::open(&path).unwrap().clip(7).unwrap().title,
+        ClipStore::open(&path).unwrap().clip(7).unwrap().title,
         "Ace"
     );
 }
@@ -263,10 +266,10 @@ fn a_clip_that_was_moved_meanwhile_stays_on_the_list() {
     let moved = Path::new("C:/clips/Hades/a.mp4");
     library.replace_file(clip.id, moved, Path::new("")).unwrap();
     assert!(!library.forget_lost(&clip), "it has another file now");
-    let now = library.get_by_id(clip.id).unwrap().unwrap();
+    let now = library.clip_by_id(clip.id).unwrap().unwrap();
     assert_eq!(Path::new(&now.file), moved);
     assert!(library.forget_lost(&now));
-    assert!(library.list_active_clips().unwrap().is_empty());
+    assert!(library.listed_clips().unwrap().is_empty());
 }
 
 #[test]
@@ -274,18 +277,18 @@ fn a_damaged_database_is_an_error() {
     let dir = TestDir::new("library-damaged");
     let path = dir.join("clips.db");
     fs::write(&path, "this is no database ".repeat(400)).unwrap();
-    let error = ClipLibrary::open(&path).err().unwrap();
-    assert!(error.starts_with("init schema: "), "{error}");
+    let error = ClipStore::open(&path).err().unwrap();
+    assert!(error.starts_with("bring the list of clips up to date: "), "{error}");
     // It must be possible to set the file aside now.
     fs::rename(&path, dir.join("damaged.db")).unwrap();
 
-    let library = ClipLibrary::open(&path).unwrap();
+    let library = ClipStore::open(&path).unwrap();
     (0..200).for_each(|n| drop(add(&library, &dir, &format!("{n}.mp4"), n)));
     drop(library);
     let mut bytes = fs::read(&path).unwrap();
     bytes[4096..].fill(0x5a);
     fs::write(&path, bytes).unwrap();
-    assert!(ClipLibrary::open(&path).is_err());
+    assert!(ClipStore::open(&path).is_err());
 }
 
 #[test]
@@ -293,17 +296,17 @@ fn several_can_open_at_once() {
     let dir = TestDir::new("library-many");
     let path = dir.join("new").join("clips.db");
     std::thread::scope(|scope| {
-        let open = || ClipLibrary::open(&path).map(|library| library.clips("", []));
+        let open = || ClipStore::open(&path).map(|library| library.clips("", []));
         let threads: Vec<_> = (0..8).map(|_| scope.spawn(open)).collect();
         for thread in threads {
             assert_eq!(thread.join().unwrap(), Ok(Ok(Vec::new())));
         }
     });
     // Opening waits for nobody once the database is set up.
-    let writer = ClipLibrary::open(&path).unwrap();
+    let writer = ClipStore::open(&path).unwrap();
     writer.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
     let started = Instant::now();
-    assert!(ClipLibrary::open(&path).is_ok());
+    assert!(ClipStore::open(&path).is_ok());
     assert!(started.elapsed() < BUSY_WAIT);
 }
 
@@ -322,13 +325,13 @@ fn reads_a_copy_of_a_real_library() {
         rows.unwrap().collect::<Result<Vec<_>, _>>().unwrap()
     };
     let before = dump();
-    let library = ClipLibrary::open(&path).unwrap();
+    let library = ClipStore::open(&path).unwrap();
     assert_eq!(dump(), before, "opening must not change anything");
-    let active = library.list_active_clips().unwrap();
-    let deleted = library.list_deleted_clips().unwrap();
+    let active = library.listed_clips().unwrap();
+    let deleted = library.clips_in_trash().unwrap();
     assert_eq!(active.len() + deleted.len(), before.len());
     for clip in active.iter().chain(&deleted) {
-        assert_eq!(library.get_by_id(clip.id).unwrap().unwrap().file, clip.file);
+        assert_eq!(library.clip_by_id(clip.id).unwrap().unwrap().file, clip.file);
     }
     let first = active.first().expect("a clip").id;
     library.toggle_favorite(first).unwrap();
@@ -345,7 +348,7 @@ fn put(file: &Path, inside: &[u8]) {
 }
 
 /// The name of the file, the title and the folder of every clip.
-fn listed(library: &ClipLibrary) -> Vec<(String, String, Option<String>)> {
+fn listed(library: &ClipStore) -> Vec<(String, String, Option<String>)> {
     let mut all: Vec<_> = library.clips("", []).unwrap().into_iter().map(|c| (c.file, c.title, c.collection)).collect();
     all.sort();
     all
@@ -359,25 +362,25 @@ fn a_clips_folder_that_was_moved_keeps_every_clip() {
     let mut ids = Vec::new();
     for (name, at) in [("Hades/a.mp4", 5), ("Hades/b.mkv", 6), ("c.mp4", 7)] {
         put(&old.join(name), name.as_bytes());
-        let clip = library.register_clip(&old.join(name), &old, name, "Hades", &meta(1920, 1080), at).unwrap();
-        library.set_collection(clip.id, Some("Best")).unwrap();
+        let clip = library.add_clip(&old.join(name), &old, name, "Hades", &meta(1920, 1080), at).unwrap();
+        library.put_in_folder(clip.id, Some("Best")).unwrap();
         ids.push(clip.id);
     }
     library.write_tag(ids[0]).unwrap();
-    library.soft_delete_clip(ids[2], 50).unwrap();
+    library.throw_away(ids[2], 50).unwrap();
     fs::create_dir_all(old.join(PICTURES)).unwrap();
-    fs::write(thumb_path_for(&old, &old.join("c.mp4")), "picture").unwrap();
-    library.replace_file(ids[2], &old.join("c.mp4"), &thumb_path_for(&old, &old.join("c.mp4"))).unwrap();
+    fs::write(picture_for(&old, &old.join("c.mp4")), "picture").unwrap();
+    library.replace_file(ids[2], &old.join("c.mp4"), &picture_for(&old, &old.join("c.mp4"))).unwrap();
 
     fs::rename(&old, &new).unwrap();
     library.sync_folder(&new, Layout::ByGame).unwrap();
-    let file = |id: i64| library.get_by_id(id).unwrap().unwrap().file;
+    let file = |id: i64| library.clip_by_id(id).unwrap().unwrap().file;
     for (id, name) in ids.iter().zip(["Hades/a.mp4", "Hades/b.mkv", "c.mp4"]) {
         assert_eq!(Path::new(&file(*id)), new.join(name));
     }
     assert_eq!(listed(&library).len(), 3, "none is there twice");
-    assert_eq!(library.list_deleted_clips().unwrap()[0].id, ids[2], "what was deleted stays deleted");
-    assert!(thumb_path_for(&new, &new.join("c.mp4")).exists(), "its picture came along");
+    assert_eq!(library.clips_in_trash().unwrap()[0].id, ids[2], "what was deleted stays deleted");
+    assert!(picture_for(&new, &new.join("c.mp4")).exists(), "its picture came along");
 }
 
 #[test]
@@ -395,13 +398,40 @@ fn a_clip_that_was_copied_first_is_there_once_when_the_old_one_is_gone() {
     library.sync_folder(&new, Layout::Together).unwrap();
     assert_eq!(listed(&library).len(), 4, "both are there");
 
+    let files = || listed(&library).into_iter().map(|(file, ..)| PathBuf::from(file)).collect::<Vec<_>>();
+    fs::remove_file(old.join("a.mp4")).unwrap();
+    library.sync_folder(&new, Layout::Together).unwrap();
+    assert_eq!(files(), [new.join("a.mp4"), new.join("b.mp4"), old.join("b.mp4")]);
     fs::remove_dir_all(&old).unwrap();
     library.sync_folder(&new, Layout::Together).unwrap();
-    let left = listed(&library).into_iter().map(|(file, ..)| file);
-    let wanted = [old.join("b.mp4"), new.join("a.mp4"), new.join("b.mp4")];
-    let mut wanted = wanted.map(|file| file.to_string_lossy().into_owned()).to_vec();
-    wanted.sort();
-    assert_eq!(left.collect::<Vec<_>>(), wanted);
+    assert_eq!(files(), [new.join("a.mp4"), new.join("b.mp4")]);
+}
+
+/// OBS records into the clips folder while the library looks for new clips.
+#[test]
+fn a_clip_is_read_once_it_is_finished() {
+    let dir = TestDir::new("unfinished");
+    let root: &Path = &dir;
+    let whole = in_parts(&[(0, &[100, 20]), (2, &[30; 58])]);
+    let (first, rest) = whole.split_at(whole.len() / 2);
+    let mut writer = fs::File::create(root.join("game.mp4")).unwrap();
+    writer.write_all(first).unwrap();
+    put(&root.join("words.mp4"), b"no video at all");
+    let library = memory();
+    library.sync_folder(root, Layout::Together).unwrap();
+    let game = || library.clip_by_file(&root.join("game.mp4").to_string_lossy()).unwrap().unwrap();
+    assert!(!game().is_readable(), "it has no length yet");
+
+    let mut seen = Unread::new();
+    assert_eq!(library.read_finished(root, &mut seen), Ok(0));
+    assert_eq!(seen.len(), 1, "the words were read, and are not read again");
+    writer.write_all(rest).unwrap();
+    assert_eq!(library.read_finished(root, &mut seen), Ok(0), "it may go on");
+    drop(writer);
+    assert_eq!(library.read_finished(root, &mut seen), Ok(1));
+    let clip = game();
+    assert_eq!((clip.secs, clip.width, clip.fps, clip.bytes), (1.0, 640, 60, whole.len() as u64));
+    assert_eq!(library.read_finished(root, &mut seen), Ok(0));
 }
 
 /// It would be deleted for good a few days later, in the place it was put.
@@ -414,17 +444,17 @@ fn a_deleted_clip_that_somebody_moves_is_wanted_again() {
         put(&root.join(name), name.as_bytes());
     }
     library.sync_folder(root, Layout::ByGame).unwrap();
-    for clip in library.list_active_clips().unwrap() {
+    for clip in library.listed_clips().unwrap() {
         library.write_tag(clip.id).unwrap();
-        library.soft_delete_clip(clip.id, 50).unwrap();
+        library.throw_away(clip.id, 50).unwrap();
     }
     fs::create_dir_all(root.join("Keep")).unwrap();
     for (old, new) in [("Hades/a.mp4", "Keep/a.mp4"), ("Hades/b.mp4", "Hades/good one.mp4"), ("Hades/c.mp4", "c.mp4")] {
         fs::rename(root.join(old), root.join(new)).unwrap();
     }
     library.sync_folder(root, Layout::ByGame).unwrap();
-    assert!(library.list_deleted_clips().unwrap().is_empty());
-    let mut left: Vec<_> = library.list_active_clips().unwrap().into_iter().map(|c| c.file).collect();
+    assert!(library.clips_in_trash().unwrap().is_empty());
+    let mut left: Vec<_> = library.listed_clips().unwrap().into_iter().map(|c| c.file).collect();
     left.sort();
     let wanted = [root.join("Hades/good one.mp4"), root.join("Keep/a.mp4"), root.join("c.mp4")];
     assert!(left.iter().zip(&wanted).all(|(a, b)| Path::new(a) == b) && left.len() == 3, "{left:?}");
@@ -439,9 +469,9 @@ fn a_deleted_clip_comes_along_only_with_the_whole_folder() {
     for (name, is_deleted) in [("a.mp4", true), ("b.mp4", false), ("c.mp4", true), ("d.mp4", false), ("e.mp4", true)] {
         let file = old.join("Hades").join(name);
         put(&file, name.as_bytes());
-        let clip = library.register_clip(&file, &old, name, "Hades", &meta(1920, 1080), 5).unwrap();
+        let clip = library.add_clip(&file, &old, name, "Hades", &meta(1920, 1080), 5).unwrap();
         if is_deleted {
-            library.soft_delete_clip(clip.id, 50).unwrap();
+            library.throw_away(clip.id, 50).unwrap();
         }
     }
     let cases = [
@@ -457,8 +487,8 @@ fn a_deleted_clip_comes_along_only_with_the_whole_folder() {
         }
         library.sync_folder(&dir.join(case), Layout::ByGame).unwrap();
         let taken = new.join(names.last().unwrap());
-        let in_trash = library.list_deleted_clips().unwrap().iter().any(|clip| Path::new(&clip.file) == taken);
-        let on_list = library.list_active_clips().unwrap().iter().any(|clip| Path::new(&clip.file) == taken);
+        let in_trash = library.clips_in_trash().unwrap().iter().any(|clip| Path::new(&clip.file) == taken);
+        let on_list = library.listed_clips().unwrap().iter().any(|clip| Path::new(&clip.file) == taken);
         assert_eq!((in_trash, on_list), (is_deleted, !is_deleted), "{case}");
     }
 }
@@ -472,13 +502,13 @@ fn another_video_at_the_place_of_a_deleted_clip_is_a_new_one() {
     put(&file, b"clip");
     library.sync_folder(root, Layout::Together).unwrap();
     let deleted = library.clips("", []).unwrap()[0].id;
-    library.soft_delete_clip(deleted, 50).unwrap();
+    library.throw_away(deleted, 50).unwrap();
     library.sync_folder(root, Layout::Together).unwrap();
-    assert_eq!(library.list_deleted_clips().unwrap().len(), 1, "it is the clip");
+    assert_eq!(library.clips_in_trash().unwrap().len(), 1, "it is the clip");
 
     put(&file, b"another video");
     library.sync_folder(root, Layout::Together).unwrap();
-    assert!(library.list_deleted_clips().unwrap().is_empty());
+    assert!(library.clips_in_trash().unwrap().is_empty());
     assert_eq!(listed(&library).len(), 1);
 }
 
@@ -495,7 +525,36 @@ fn the_list_changed_when_a_clip_has_another_place() {
     fs::rename(root.join("Hades/a.mp4"), root.join("Quake/a.mp4")).unwrap();
     let seen = look();
     assert_eq!((seen.gone, seen.moved), (0, 1));
-    assert!(Path::new(&library.list_active_clips().unwrap()[0].file) == root.join("Quake/a.mp4"));
+    assert!(Path::new(&library.listed_clips().unwrap()[0].file) == root.join("Quake/a.mp4"));
+}
+
+/// The clips folder was another one once. What is left of it on the list goes
+/// with its files, but not with a drive that is only unplugged.
+#[test]
+fn clips_from_an_earlier_folder_go_with_their_files() {
+    let dir = TestDir::new("earlier_folder");
+    let (before, root) = (dir.join("before"), dir.join("now"));
+    let library = memory();
+    put(&before.join("a.mp4"), b"one");
+    put(&before.join("b.mp4"), b"another");
+    put(&root.join("c.mp4"), b"the third");
+    library.sync_folder(&before, Layout::Together).unwrap();
+    let unplugged = ('D'..='Z').map(|d| PathBuf::from(format!(r"{d}:\"))).find(|d| !d.exists()).unwrap();
+    library.add_clip(&unplugged.join("Clips").join("d.mp4"), &before, "d", "Hades", &meta(1920, 1080), 5).unwrap();
+    let titles = || listed(&library).into_iter().map(|(_, title, _)| title).collect::<HashSet<_>>();
+    let are = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<HashSet<_>>();
+
+    library.sync_folder(&root, Layout::Together).unwrap();
+    assert_eq!(titles(), are(&["a", "b", "c", "d"]));
+    fs::remove_file(before.join("a.mp4")).unwrap();
+    // Asked for all the time, this leaves them alone.
+    library.prune_missing(&root, Layout::Together, Some(&mut HashSet::new())).unwrap();
+    assert_eq!(titles().len(), 4);
+    library.sync_folder(&root, Layout::Together).unwrap();
+    assert_eq!(titles(), are(&["b", "c", "d"]));
+    fs::remove_dir_all(&before).unwrap();
+    library.sync_folder(&root, Layout::Together).unwrap();
+    assert_eq!(titles(), are(&["c", "d"]));
 }
 
 #[test]
@@ -521,7 +580,7 @@ fn a_deleted_clip_is_not_put_back_from_a_copy() {
     let file = root.join("a.mp4");
     put(&file, b"clip");
     library.sync_folder(root, Layout::Together).unwrap();
-    library.soft_delete_clip(library.clips("", []).unwrap()[0].id, 50).unwrap();
+    library.throw_away(library.clips("", []).unwrap()[0].id, 50).unwrap();
     fs::rename(&file, root.join("a.mp4.bak")).unwrap();
     library.sync_folder(root, Layout::Together).unwrap();
     assert!(root.join("a.mp4.bak").exists() && !file.exists() && listed(&library).is_empty());
@@ -582,7 +641,7 @@ fn from_a_library_sorted_by_game_the_folders_of_the_app_are_kept() {
     crate::clip_tag::write(&file, &tag).unwrap();
     let library = memory();
     library.sync_folder(root, Layout::AsInApp).unwrap();
-    let found = library.list_active_clips().unwrap().remove(0);
+    let found = library.listed_clips().unwrap().remove(0);
     assert_eq!((found.collection.as_deref(), found.smooth), (Some("Aces"), true));
 }
 
@@ -597,12 +656,12 @@ fn hidden_recordings_move_beside_the_clips() {
         fs::write(file, "video").unwrap();
     }
     let library = memory();
-    let clip = library.register_clip(&hidden.join("a.mp4"), root, "a", "Hades", &meta(1920, 1080), 5).unwrap();
+    let clip = library.add_clip(&hidden.join("a.mp4"), root, "a", "Hades", &meta(1920, 1080), 5).unwrap();
     library.bring_out_recordings(root);
     // The name was taken, and the clip that has it is not touched.
-    let moved = library.get_by_id(clip.id).unwrap().unwrap();
+    let moved = library.clip_by_id(clip.id).unwrap().unwrap();
     assert_eq!(Path::new(&moved.file), root.join("Hades").join("a_2.mp4"));
     assert!(["a.mp4", "a_2.mp4", "b.mp4"].iter().all(|f| root.join("Hades").join(f).is_file()));
-    let left: Vec<_> = scan_media_files(&crate::recorder::recording_folder(root));
+    let left: Vec<_> = videos_below(&crate::recorder::recording_folder(root));
     assert!(left.is_empty() && !root.join(".rewarp").exists());
 }

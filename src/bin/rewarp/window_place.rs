@@ -18,7 +18,6 @@ const DEFAULT_SIZE: [f32; 2] = [1280.0, 800.0];
 const GRAB_HEIGHT: f32 = 46.0;
 const GRAB_WIDTH: f32 = 40.0;
 
-
 /// A rectangle in physical pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PxRect {
@@ -209,7 +208,6 @@ fn can_be_grabbed(rect: PxRect, scale: f32, monitors: &[Monitor]) -> bool {
         width >= enough.0 && height >= enough.1
     })
 }
-
 
 #[cfg(test)]
 mod tests;

@@ -1,9 +1,9 @@
 //! The storage limit in the settings, which can delete clips.
 
-use rewarp::library::ClipRecord;
+use rewarp::library::SavedClip;
 
 use super::*;
-use crate::state::SettingsCategory;
+use crate::state::SettingsTab;
 
 const DELETE: &str = "Delete oldest clips automatically";
 const ASKS: &str = "Delete your oldest clips now?";
@@ -23,7 +23,7 @@ fn storage(limit_gb: u32, delete_oldest: bool) -> (egui::Context, RewarpUiState)
     let settings = &mut state.snapshot.config.library;
     (settings.limit_gb, settings.delete_oldest) = (limit_gb, delete_oldest);
     state.link.counted_folder.clone_from(&settings.folder);
-    state.open_settings(SettingsCategory::Storage, 0);
+    state.open_settings(SettingsTab::Storage, 0);
     for _ in 0..4 {
         frame(&ctx, &mut state, vec![]);
     }
@@ -108,7 +108,7 @@ fn one_that_came_back_from_the_trash_is_not_the_oldest() {
     let (id, oldest) = (thrown.id, library.clips.last().unwrap().id);
     library.trash = vec![thrown];
     // The recorder has not answered yet.
-    state.change_clips(vec![id], rewarp::ipc::ClipChange::OutOfTrash, 0.0);
+    state.change_clips(vec![id], rewarp::ipc::ClipChange::OutOfTrash);
     switch(&ctx, &mut state, "200 GB");
     click(&ctx, &mut state, "Delete clips");
     assert_eq!(told(&state), [(200, true, vec![oldest])]);
@@ -124,7 +124,7 @@ fn a_question_stays_the_same_until_it_is_answered() {
     assert!(place(&ctx, &mut state, &about(202, 5)).is_some());
     // An import has ended.
     let library = &mut state.snapshot.library;
-    let new = ClipRecord { id: 99, bytes: 9 * GB, made_at: i64::MAX, ..library.clips[0].clone() };
+    let new = SavedClip { id: 99, bytes: 9 * GB, made_at: i64::MAX, ..library.clips[0].clone() };
     library.clips.insert(0, new);
     library.used_bytes += 9 * GB;
     assert!(place(&ctx, &mut state, &about(202, 5)).is_some(), "not under the pointer");
@@ -141,7 +141,7 @@ fn a_question_stays_the_same_until_it_is_answered() {
 fn the_size_belongs_to_the_folder_it_was_counted_in() {
     let (ctx, mut state) = storage(200, false);
     // Not answered yet, so the size is still that of the folder before.
-    state.dispatch_ipc(Request::MoveLibrary { to: "D:/another".into() }, 0.0);
+    state.ask_recorder(Request::MoveLibrary { to: "D:/another".into() });
     state.sent();
     switch(&ctx, &mut state, "200 GB");
     click(&ctx, &mut state, "Delete clips");
@@ -153,7 +153,7 @@ fn nothing_is_asked_when_nothing_goes() {
     let (ctx, mut state) = storage(300, false);
     switch(&ctx, &mut state, "300 GB");
     assert_eq!(told(&state), [(300, true, vec![])]);
-    let changes: [(fn(&mut ClipRecord), &str); 2] = [
+    let changes: [(fn(&mut SavedClip), &str); 2] = [
         (|clip| clip.favorite = true, "favorites are never deleted"),
         (|clip| clip.file = "D:/before/a.mp4".into(), "these are in another folder"),
     ];

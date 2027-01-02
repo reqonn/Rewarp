@@ -10,6 +10,7 @@ use rewarp::editor::media::PEAKS_PER_SEC;
 use rewarp::editor::model::MIN_LEN;
 use rewarp::editor::{Part, Project};
 use rewarp::ui_kit::icons;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::track::{self, Tint};
 use rewarp::ui_kit::theme::{color, radius, text};
 
@@ -465,7 +466,7 @@ fn draw_part(ui: &mut Ui, e: &mut Editor, p: &Project, part: &Part, r: Rect, dim
         let Some(tex) = e.strips.picture(ui.ctx(), m, at.min(part.end)) else { continue };
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(t.width() / tile, 1.0));
         let (l, last) = (if k == 0 { radius::SM } else { 0.0 }, if t.right() >= r.right() - 0.5 { radius::SM } else { 0.0 });
-        crate::art::paint_rounded_image(&painter, tex.id(), t, Rounding {
+        crate::drawing::paint_rounded(&painter, tex.id(), t, Rounding {
             nw: l,
             ne: last,
             sw: l,
@@ -507,12 +508,12 @@ fn track_part(ui: &mut Ui, e: &mut Editor, a: &Axis, p: &Project, part: &Part, a
         (part.source_at(at), volume * part.level(at))
     });
     let painter = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
-    let label = tag(ui, &painter, r, if heard { icons::AUDIO } else { icons::MUTED }, crate::ui::tr_ui(name), tint.ink);
+    let label = tag(ui, &painter, r, if heard { icons::AUDIO } else { icons::MUTED }, crate::ui::tr(name), tint.ink);
     // The name switches this track off and on.
     if let Some(label) = label {
         let on = own > 0.0;
-        let tip = crate::ui::tr_ui(if on { "Mute" } else { "Unmute" });
-        let mute = ui.interact(label, Id::new(("editor_track_mute", part.id, row.index)), Sense::click());
+        let tip = crate::ui::tr(if on { "Mute" } else { "Unmute" });
+        let mute = place::clickable(ui, label, ("editor_track_mute", part.id, row.index));
         if mute.hovered() {
             painter.rect_stroke(label, Rounding::same(5.0), Stroke::new(1.0_f32, tint.ink.gamma_multiply(0.7)));
         }
@@ -656,7 +657,7 @@ pub(super) fn items(ui: &mut Ui, e: &mut Editor, a: &Axis, y: f32, titles: bool,
             });
             let painter = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
             let icon = if !heard { icons::MUTED } else if m.of_clip { icons::AUDIO } else { icons::MUSIC };
-            tag(ui, &painter, r, icon, if own.is_some() { crate::ui::tr_ui(&m.name) } else { &m.name }, tint.ink);
+            tag(ui, &painter, r, icon, if own.is_some() { crate::ui::tr(&m.name) } else { &m.name }, tint.ink);
         }
         if on {
             selected(ui, r);

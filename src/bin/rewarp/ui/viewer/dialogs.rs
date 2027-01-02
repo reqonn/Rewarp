@@ -9,11 +9,11 @@ pub(super) fn render_trim_replace_confirm(state: &mut RewarpUiState, f: &ViewerF
     }
     let outcome = rewarp::ui_kit::ConfirmDialog::new(
         "clip_trim_replace",
-        tr_ui("Replace the original clip?"),
-        tr_ui("The clip is overwritten with your edited version. This can't be undone."),
+        tr("Replace the original clip?"),
+        tr("The clip is overwritten with your edited version. This can't be undone."),
     )
-    .confirm(tr_ui("Replace"))
-    .cancel(tr_ui("Cancel"))
+    .confirm(tr("Replace"))
+    .cancel(tr("Cancel"))
     .destructive()
     .show(f.ctx);
     match outcome {
@@ -32,11 +32,11 @@ pub(super) fn render_discard_prompt(state: &mut RewarpUiState, f: &ViewerFrame) 
     if let Some(leaving) = state.viewer.ask_discard {
         let outcome = rewarp::ui_kit::ConfirmDialog::new(
             "clip_edit_discard",
-            &tr_ui("Discard your trim?"),
-            &tr_ui("The trimmed clip hasn't been saved."),
+            &tr("Discard your trim?"),
+            &tr("The trimmed clip hasn't been saved."),
         )
-        .confirm(&tr_ui("Discard"))
-        .cancel(&tr_ui("Keep editing"))
+        .confirm(&tr("Discard"))
+        .cancel(&tr("Keep editing"))
         .destructive()
         .show(ctx);
         match outcome {
@@ -44,7 +44,7 @@ pub(super) fn render_discard_prompt(state: &mut RewarpUiState, f: &ViewerFrame) 
                 state.viewer.ask_discard = None;
                 let gone_on = matches!(leaving, Leaving::ForClip(id) if open_other_clip(ctx, state, id, f.now_secs));
                 if !gone_on {
-                    state.close_clip_modal();
+                    state.close_viewer();
                 }
                 if leaving == Leaving::Window {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);

@@ -234,13 +234,13 @@ impl Notice {
             }
             about @ (About::Game(_) | About::Switched(_)) => {
                 let (icon, words) = about.switch().map_or_else(Default::default, |switch| switch.says(self.on));
-                paint.canvas.write(icon, &paint.signs, sign, middle, if self.on { color::accent() } else { color::TEXT_MUTED });
+                paint.canvas.write(icon, &paint.signs, sign, middle, if self.on { color::accent() } else { color::text_muted() });
                 (words, if let About::Game(game) = about { game.as_str() } else { "" })
             }
         };
         let Paint { canvas, font, thin, small_signs, .. } = paint;
         canvas.write(words, font, title, left, color::TEXT);
-        canvas.write(below, thin, line, left, color::TEXT_MUTED);
+        canvas.write(below, thin, line, left, color::text_muted());
         if !self.on && matches!(self.about, About::Game(_)) {
             let back = if self.under == Some(Part::TurnOn) { color::accent_hover() } else { color::accent() };
             canvas.fill(turn_on, 9.0 * scale, back, 1.0);
@@ -253,7 +253,7 @@ impl Notice {
         if lit {
             canvas.fill(close, 8.0 * scale, color::grey_button_hover(), 1.0);
         }
-        canvas.write(icons::CLOSE, small_signs, close, middle, if lit { color::TEXT } else { color::TEXT_MUTED });
+        canvas.write(icons::CLOSE, small_signs, close, middle, if lit { color::TEXT } else { color::text_muted() });
     }
 
     fn redraw(&mut self) {
@@ -299,22 +299,12 @@ impl Notice {
         if let Some(newer) = newer.filter(|newer| *newer != self.about) {
             self.about = newer;
             self.ends = Instant::now() + self.about.stays();
-            self.paint.take_picture(&self.about);
-            self.redraw();
+            self.paint_anew();
         }
     }
 
-    /// Stays with the game when that goes to another window or screen.
-    fn follow(&mut self) {
-        let of_game = matches!(self.about, About::Game(_) | About::Trouble(Trouble::Capture(_)));
-        let game = of_game.then(|| hold(&self.core).active_hwnd).flatten();
-        if let Some(window) = game {
-            self.place.follow(By::Window(window));
-        }
-        self.place.look();
-        if self.place.scale() == self.paint.scale {
-            return;
-        }
+    /// For something else to show, or another scale.
+    fn paint_anew(&mut self) {
         match Paint::new(&self.about, self.place.scale()) {
             Ok(paint) => {
                 self.place.resize(paint.size());
@@ -322,6 +312,19 @@ impl Notice {
                 self.redraw();
             }
             Err(e) => log::warn_once("notice", &e),
+        }
+    }
+
+    /// Stays with the game when that goes to another window or screen.
+    fn follow(&mut self) {
+        let of_game = matches!(self.about, About::Game(_) | About::Trouble(Trouble::Capture(_)));
+        let game = of_game.then(|| hold(&self.core).game_window).flatten();
+        if let Some(window) = game {
+            self.place.follow(By::Window(window));
+        }
+        self.place.look();
+        if self.place.scale() != self.paint.scale {
+            self.paint_anew();
         }
     }
 
@@ -462,12 +465,14 @@ mod tests {
     use std::sync::atomic::AtomicBool;
     use std::thread;
 
-    use rewarp::ipc::CaptureTrouble;
+    use rewarp::ipc::{CaptureTrouble, Request};
 
-    use super::super::super::core::DaemonCore;
-    use super::super::super::testing::{game, TestCore, TestDir};
+    use super::super::super::core::RecorderCore;
+    use super::super::super::requests::answer_request;
+    use super::super::super::testing::{game, TestCore};
     use super::super::{Saved, Switch};
     use super::*;
+    use crate::test_dir::TestDir;
 
     const AWAY: POINT = POINT { x: -50, y: 0 };
 
@@ -516,7 +521,7 @@ mod tests {
     #[test]
     fn it_goes_when_there_is_nothing_to_say_any_more() {
         let core = TestCore::new();
-        for settle in [(|c: &mut DaemonCore| c.forget_game()) as fn(&mut DaemonCore), |c| c.config.replay.remind = false] {
+        for settle in [(|c: &mut RecorderCore| c.forget_game()) as fn(&mut RecorderCore), |c| c.config.replay.remind = false] {
             off(&core);
             core.hold().config.replay.remind = true;
             let mut n = reminder(&core);
@@ -575,7 +580,13 @@ mod tests {
         let mut n = notice(&core, About::Saved(clip(7)));
         n.click(middle(&n, SAVED.sign));
         assert!(n.motion.is_leaving());
-        assert_eq!(core.hold().snapshot().news.show_clip.map(|wish| wish.id), Some(7));
+        let asked = core.hold().snapshot().news.show_clip.unwrap();
+        assert_eq!(asked.id, 7);
+        // For one window only.
+        for (shown, left) in [(asked.nth + 1, true), (asked.nth, false)] {
+            assert!(answer_request(Request::ClipShown(shown), &core.arc()).ok);
+            assert_eq!(core.hold().snapshot().news.show_clip.is_some(), left);
+        }
     }
 
     #[test]
@@ -592,10 +603,10 @@ mod tests {
 
     #[test]
     fn the_picture_of_the_clip_is_on_it() {
-        let (core, dir) = (TestCore::new(), TestDir::new());
-        let picture = dir.path().join("a.png");
+        let (core, dir) = (TestCore::new(), TestDir::new("notice"));
+        let picture = dir.join("a.png");
         image::RgbaImage::from_pixel(64, 36, image::Rgba([200, 100, 50, 255])).save(&picture).unwrap();
-        for (picture, colour) in [(picture, Color32::from_rgb(200, 100, 50)), (dir.path().join("none"), color::inset())] {
+        for (picture, colour) in [(picture, Color32::from_rgb(200, 100, 50)), (dir.join("none"), color::inset())] {
             let mut n = notice(&core, About::Saved(Saved { picture, ..clip(1) }));
             n.compose();
             let at = (30 * n.paint.canvas.whole().right as usize + 20) * 4;
@@ -644,8 +655,7 @@ mod tests {
             let room = n.paint.area(points);
             assert!(n.paint.canvas.measure(words, font).0 <= room.right - room.left, "{words} at {}", n.paint.scale);
         };
-        let no_clip = super::super::super::saving::WHY_NO_CLIP.map(|why| Trouble::NoClip(why.to_owned()));
-        let trouble = CaptureTrouble::ALL.map(Trouble::Capture).into_iter().chain(no_clip).chain([Trouble::Restarted]);
+        let trouble = CaptureTrouble::ALL.map(Trouble::Capture).into_iter().chain([Trouble::Restarted]);
         let trouble: Vec<_> = trouble.map(About::Trouble).collect();
         for scale in [1.0, 1.25, 1.5, 2.0] {
             let scaled = |about: &About| Notice { paint: Paint::new(about, scale).unwrap(), ..notice(&core, about.clone()) };
@@ -708,7 +718,7 @@ mod tests {
             ("saved_15", saved(), 1.5, None, false),
             ("saved_15_lit", saved(), 1.5, Some(Part::Clip), false),
             ("trouble", About::Trouble(Trouble::Capture(CaptureTrouble::NoEncoder)), 1.0, None, true),
-            ("trouble_15", About::Trouble(Trouble::NoClip("No game detected".into())), 1.5, None, true),
+            ("trouble_15", About::Trouble(Trouble::Restarted), 1.5, None, true),
         ] {
             let paint = Paint::new(&about, scale).unwrap();
             let mut n = Notice { under, on, paint, ..notice(&core, about) };
@@ -727,7 +737,7 @@ mod tests {
         let core = TestCore::new();
         off(&core);
         let window = std::env::var("REWARP_GAME_WINDOW").ok().and_then(|hwnd| hwnd.parse().ok());
-        core.hold().active_hwnd = window;
+        core.hold().game_window = window;
         let at = window.map_or(By::Point(POINT::default()), By::Window);
         static RUNS: [AtomicBool; 3] = [const { AtomicBool::new(false) }; 3];
         let cards: Vec<_> = [About::Game("Quake".into()), About::Switched(Switch::Capture), About::Saved(clip(1))]

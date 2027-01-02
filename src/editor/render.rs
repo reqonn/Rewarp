@@ -13,8 +13,8 @@ use super::canvas::{cut, cut_memory, Canvas, Drawn};
 use super::mix::Mixer;
 use super::model::{Look, Media, Part, Placed, Project};
 use crate::config::VideoCodec;
-use crate::transcoder::film::{can_blur, Film, Moment, Wanted};
-use crate::transcoder::source::{self, Info, Picker, Pixels};
+use crate::recode::film::{can_blur, Film, Moment, Wanted};
+use crate::recode::source::{self, Info, Picker, Pixels};
 use crate::video_out::{attempts, cpu, Backend, Gpu, MediaFoundation, Rate, Settings, VideoOut};
 
 pub const CANCELLED: &str = "Cancelled";
@@ -135,12 +135,15 @@ pub(super) fn make(project: &Project, out: &Path, o: Options, progress: &AtomicU
             };
             match job.run(&temp) {
                 Ok(bytes) => {
-                    std::fs::rename(&temp, out).map_err(|e| format!("save result: {e}"))?;
+                    // Also stopped right at the end there is no new file.
+                    let stopped = cancel.load(Ordering::Acquire).then(|| Err(CANCELLED.to_owned()));
+                    let named = stopped.unwrap_or_else(|| crate::clip_file::finish_file(&temp, out).map_err(|e| format!("save result: {e}")));
+                    named.inspect_err(|_| _ = std::fs::remove_file(&temp))?;
                     progress.store(100, Ordering::Release);
                     return Ok(Rendered { bytes, blur_is_missing: job.blur_is_missing.get() });
                 }
                 Err(fail) => {
-                    let full = out.parent().and_then(crate::library::free_disk_space_bytes).is_some_and(|b| b < 64 << 20);
+                    let full = out.parent().and_then(crate::library::room_on_drive).is_some_and(|b| b < 64 << 20);
                     let _ = std::fs::remove_file(&temp);
                     if cancel.load(Ordering::Acquire) {
                         return Err(CANCELLED.to_owned().into());
@@ -236,7 +239,7 @@ impl Job<'_> {
             fps: f64::from(fps),
             codec: self.codec,
             rate: Rate::Quality(self.o.quality),
-            audio_bps: 192_000,
+            sound_bps: 192_000,
             secs: total,
             tune: None,
         };

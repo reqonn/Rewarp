@@ -10,7 +10,7 @@ use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL, S
 use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
 
 use crate::mf::Com;
-use crate::win_ffi::to_wide_null;
+use crate::win32::to_wide_null;
 
 pub const DEFAULT_OUTPUT: &str = "Default System Output";
 pub const DEFAULT_INPUT: &str = "Default Input Device";
@@ -38,11 +38,11 @@ impl Way {
 }
 
 /// Names for the settings, "default" first.
-pub fn enumerate_output_devices() -> Vec<String> {
+pub fn list_speakers() -> Vec<String> {
     names(Way::Out)
 }
 
-pub fn enumerate_input_devices() -> Vec<String> {
+pub fn list_microphones() -> Vec<String> {
     names(Way::In)
 }
 

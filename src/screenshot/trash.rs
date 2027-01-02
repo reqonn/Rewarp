@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 use crate::editor::media::is_picture;
 use crate::screenshot::unique_screenshot_path;
 use crate::screenshot::original;
-use crate::win_ffi::{move_new, move_to_recycle_bin};
+use crate::win32::{move_new, move_to_recycle_bin};
 
 const FOLDER: &str = "Trash";
 

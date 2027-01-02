@@ -10,7 +10,7 @@ use rewarp::auto_clip::live_client::LiveClient;
 use rewarp::auto_clip::matches::{MatchWatch, Turn};
 use rewarp::auto_clip::{gsi, gsi_files, words, AutoGame, Combiner, Highlight};
 use rewarp::config::{AutoClipSettings, AutoKeep};
-use rewarp::win_ffi::qpc_now_100ns;
+use rewarp::win32::now_100ns;
 use serde_json::Value;
 
 use super::*;
@@ -34,7 +34,7 @@ struct Wanted {
     words: bool,
 }
 
-fn wanted(core: &Arc<Mutex<DaemonCore>>) -> Option<Wanted> {
+fn wanted(core: &Arc<Mutex<RecorderCore>>) -> Option<Wanted> {
     let g = core.lock().ok()?;
     let c = &g.config;
     let game = g.recorded_game();
@@ -44,11 +44,11 @@ fn wanted(core: &Arc<Mutex<DaemonCore>>) -> Option<Wanted> {
         recording: g.is_recording(),
         tail_ms: u64::from(tail.min(15)) * 1000,
         game: game.and_then(AutoGame::of),
-        words: g.capture_active && game.is_some_and(words::reads),
+        words: g.captures && game.is_some_and(words::reads),
     })
 }
 
-pub(super) fn run_auto_clips_loop(core: &Arc<Mutex<DaemonCore>>, stop: &AtomicBool) {
+pub(super) fn run_auto_clips_loop(core: &Arc<Mutex<RecorderCore>>, stop: &AtomicBool) {
     use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
     // SAFETY: changes this thread only.
     let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
@@ -71,7 +71,7 @@ struct Auto {
 
 impl Auto {
     /// One look at the games. Returns how long to wait until the next.
-    fn step(&mut self, core: &Arc<Mutex<DaemonCore>>, now_ms: u64) -> Duration {
+    fn step(&mut self, core: &Arc<Mutex<RecorderCore>>, now_ms: u64) -> Duration {
         let Some(w) = wanted(core) else { return IDLE_TICK };
         let on = w.auto.on;
         self.valve.sync(on && w.auto.cs2, on && w.auto.dota2);
@@ -106,7 +106,7 @@ impl Auto {
             for (by, h, clip) in reported.chain(seen) {
                 rewarp::log::info("auto_clip", &format!("{by}: {}", h.title()));
                 if let Ok(mut g) = core.lock() {
-                    g.add_moment(qpc_now_100ns(), h);
+                    g.add_moment(now_100ns(), h);
                 }
                 if clip {
                     self.combiner.push(h, now_ms);
@@ -129,7 +129,7 @@ impl Auto {
         }
     }
 
-    fn record_match(&mut self, core: &Arc<Mutex<DaemonCore>>, playing: Option<AutoGame>, recording: bool, now_ms: u64) {
+    fn record_match(&mut self, core: &Arc<Mutex<RecorderCore>>, playing: Option<AutoGame>, recording: bool, now_ms: u64) {
         match self.watch.update(playing, recording, now_ms) {
             Some(Turn::Start) => {
                 if let Err(e) = start_recording(core) {
@@ -144,23 +144,23 @@ impl Auto {
 }
 
 /// Saves the replay buffer like the clip key does, named after `h`.
-fn save_auto_clip(core: &Arc<Mutex<DaemonCore>>, h: Highlight) {
+fn save_auto_clip(core: &Arc<Mutex<RecorderCore>>, h: Highlight) {
     let ready = core.lock().is_ok_and(|mut g| {
         let ok = g.config.replay.on && (g.has_capture_source() || g.has_recent_footage());
         if ok {
-            g.clip_flash_counter += 1;
+            g.clip_flashes += 1;
         }
         ok
     });
     if !ready {
         return;
     }
-    if SAVE_IN_FLIGHT.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+    if SAVING.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
         // The user saved this moment with the key already.
         rewarp::log::info("auto_clip", "skipped: a clip is being saved");
         return;
     }
-    let guard = SaveInFlightGuard;
+    let guard = SavingClaim;
     play(Chime::Clip);
     let title = h.title().to_owned();
     let core = core.clone();
@@ -168,7 +168,7 @@ fn save_auto_clip(core: &Arc<Mutex<DaemonCore>>, h: Highlight) {
         let _guard = guard;
         if let Err(e) = save_clip_named(&core, Some(title)) {
             if let Ok(mut g) = core.lock() {
-                g.push_event(format!("Clip not saved: {e}"));
+                g.note_event(format!("Clip not saved: {e}"));
             }
         }
     });
@@ -379,10 +379,10 @@ mod tests {
         assert!(core.hold().is_recording());
         {
             let c = core.hold();
-            let sink = c.packet_sink.lock().unwrap();
-            let spooler = sink.recording_spooler.as_ref().unwrap();
+            let sink = c.intake.lock().unwrap();
+            let spooler = sink.being_recorded.as_ref().unwrap();
             spooler.begin_stream(format(1080));
-            video(qpc_now_100ns() - 10_000_000, 6).into_iter().for_each(|picture| spooler.push(picture));
+            video(now_100ns() - 10_000_000, 6).into_iter().for_each(|picture| spooler.push(picture));
         }
         post(address, "live", 1, 1);
         auto.step(&core.arc(), 200);

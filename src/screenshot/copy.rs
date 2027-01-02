@@ -19,7 +19,7 @@ use windows::Win32::Graphics::Dxgi::DXGI_ERROR_WAS_STILL_DRAWING;
 use super::{RawFrame, BYTES_PER_PIXEL};
 use crate::gpu::texture_desc;
 use crate::read_text::built_in::Area;
-use crate::win_ffi::UrgentThread;
+use crate::win32::UrgentThread;
 
 /// Waits for the card, reads the picture and gives it. `None` if the card does
 /// not get to it.

@@ -2,7 +2,7 @@ use super::spooler::QUEUE_LEN;
 use super::writer::{is_almost_full, Item};
 use super::*;
 use crate::config::{ContainerFormat, VideoCodec};
-use crate::ring_buffer::{FootagePart, StreamFormat};
+use crate::replay_buffer::{FootagePart, StreamFormat};
 use crate::test_dir::TestDir;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -36,7 +36,7 @@ pub(super) fn meta() -> SpoolMeta {
 }
 
 /// `len` includes the few bytes that make it look like H.264.
-pub(super) fn frame(n: i64, is_key: bool, len: usize) -> EncodedPacket {
+pub(super) fn frame(n: i64, is_key: bool, len: usize) -> MediaPacket {
     let mut data = match is_key {
         true => vec![
             0, 0, 0, 1, 0x67, 66, 0, 31, 0, 0, 0, 1, 0x68, 206, 0, 0, 0, 1, 0x65,
@@ -44,19 +44,19 @@ pub(super) fn frame(n: i64, is_key: bool, len: usize) -> EncodedPacket {
         false => vec![0, 0, 0, 1, 0x41],
     };
     data.resize(len.max(data.len()), n as u8 | 1);
-    EncodedPacket {
-        track: PacketTrack::Video,
-        pts_100ns: n * FRAME,
-        dts_100ns: n * FRAME,
-        duration_100ns: FRAME,
-        is_idr_keyframe: is_key,
+    MediaPacket {
+        track: MediaTrack::Video,
+        at_100ns: n * FRAME,
+        decode_at_100ns: n * FRAME,
+        lasts_100ns: FRAME,
+        is_key,
         data: data.into(),
     }
 }
 
-fn sound(n: i64) -> EncodedPacket {
-    EncodedPacket {
-        track: PacketTrack::MicAudio,
+fn sound(n: i64) -> MediaPacket {
+    MediaPacket {
+        track: MediaTrack::MicAudio,
         ..frame(n, false, 8)
     }
 }
@@ -112,12 +112,12 @@ const OLD_SPOOL: &[u8] = &[
     4, 3,1,0,0,0,0,0,0, 3,1,0,0,0,0,0,0, 16,0,0,0,0,0,0,0, 0, 1,0,0,0, 14,
 ];
 
-const OLD_TRACKS: [PacketTrack; 5] = [
-    PacketTrack::Video,
-    PacketTrack::GameAudio,
-    PacketTrack::MicAudio,
-    PacketTrack::AppAudio(0),
-    PacketTrack::AppAudio(1),
+const OLD_TRACKS: [MediaTrack; 5] = [
+    MediaTrack::Video,
+    MediaTrack::GameAudio,
+    MediaTrack::MicAudio,
+    MediaTrack::AppAudio(0),
+    MediaTrack::AppAudio(1),
 ];
 
 #[test]
@@ -132,16 +132,16 @@ fn an_old_spool_is_read() {
     let key = &packets[0];
     assert_eq!(
         (
-            key.pts_100ns,
-            key.dts_100ns,
-            key.duration_100ns,
-            key.is_idr_keyframe
+            key.at_100ns,
+            key.decode_at_100ns,
+            key.lasts_100ns,
+            key.is_key
         ),
         (0x0102, -2, 20_000_000, true)
     );
     assert_eq!(&*key.data.read().unwrap(), [0, 0, 1, 0x65, 9]);
     for (n, sound) in packets[1..].iter().enumerate() {
-        assert_eq!((sound.pts_100ns, sound.duration_100ns), (0x0103, 16));
+        assert_eq!((sound.at_100ns, sound.lasts_100ns), (0x0103, 16));
         assert_eq!(&*sound.data.read().unwrap(), [11 + n as u8]);
     }
 }
@@ -149,16 +149,16 @@ fn an_old_spool_is_read() {
 #[test]
 fn a_new_spool_has_the_same_bytes() {
     let dir = TestDir::new("new-spool");
-    let spooler = RecordingSpooler::start(new_spool(&dir), &meta()).unwrap();
+    let spooler = RunningRecording::start(new_spool(&dir), &meta()).unwrap();
     spooler.begin_stream(HD);
     for (n, track) in OLD_TRACKS.into_iter().enumerate() {
         let is_key = n == 0;
-        spooler.push(EncodedPacket {
+        spooler.push(MediaPacket {
             track,
-            pts_100ns: if is_key { 0x0102 } else { 0x0103 },
-            dts_100ns: if is_key { -2 } else { 0x0103 },
-            duration_100ns: if is_key { 20_000_000 } else { 16 },
-            is_idr_keyframe: is_key,
+            at_100ns: if is_key { 0x0102 } else { 0x0103 },
+            decode_at_100ns: if is_key { -2 } else { 0x0103 },
+            lasts_100ns: if is_key { 20_000_000 } else { 16 },
+            is_key,
             data: match is_key {
                 true => vec![0, 0, 1, 0x65, 9].into(),
                 false => vec![10 + n as u8].into(),
@@ -251,7 +251,7 @@ fn unknown_records_are_skipped() {
     let parts = read_bytes(&dir, &bytes);
     assert_eq!((parts.len(), parts[0].packets.len()), (1, 2));
     assert_eq!(parts[0].format, meta().format());
-    assert!(parts[0].packets[1].is_idr_keyframe);
+    assert!(parts[0].packets[1].is_key);
 }
 
 #[test]
@@ -275,7 +275,7 @@ fn garbage_never_panics() {
 #[test]
 fn a_missing_spool_is_an_error() {
     let error = read_spool_parts(Path::new("Z:/nowhere.spool"), &meta()).unwrap_err();
-    assert!(error.starts_with("open spool failed: "));
+    assert!(error.starts_with("open the recording: "));
 }
 
 // ---- which parts ----
@@ -314,7 +314,7 @@ fn parts_of_a_second_are_kept() {
 #[test]
 fn a_recording_starts_with_its_first_key_frame() {
     let dir = TestDir::new("first-key");
-    let spooler = RecordingSpooler::start(new_spool(&dir), &meta()).unwrap();
+    let spooler = RunningRecording::start(new_spool(&dir), &meta()).unwrap();
     spooler.push(frame(0, false, 9));
     for n in 0..100 {
         spooler.push(sound(n));
@@ -322,7 +322,7 @@ fn a_recording_starts_with_its_first_key_frame() {
     // Empty records would look like damage and hide what follows.
     let mut empty = sound(95);
     empty.data = vec![].into();
-    empty.duration_100ns = 0;
+    empty.lasts_100ns = 0;
     spooler.push(frame(90, true, 30));
     spooler.push(empty);
     for n in 91..200 {
@@ -346,7 +346,7 @@ fn a_recording_starts_with_its_first_key_frame() {
 #[test]
 fn only_the_last_sound_before_the_start_is_held() {
     let dir = TestDir::new("held-sound");
-    let spooler = RecordingSpooler::start(new_spool(&dir), &meta()).unwrap();
+    let spooler = RunningRecording::start(new_spool(&dir), &meta()).unwrap();
     for n in 0..100 {
         spooler.push(sound(n));
     }
@@ -359,7 +359,7 @@ fn only_the_last_sound_before_the_start_is_held() {
 #[test]
 fn a_dropped_recording_is_found_again() {
     let dir = TestDir::new("dropped");
-    let spooler = RecordingSpooler::start(new_spool(&dir), &meta()).unwrap();
+    let spooler = RunningRecording::start(new_spool(&dir), &meta()).unwrap();
     for n in 0..125 {
         spooler.push(frame(n, n == 0, 500));
     }
@@ -397,7 +397,7 @@ fn a_recording_without_details_is_kept_aside() {
     // Something in the way of the details: better no recording than one that
     // a crash would lose.
     fs::create_dir(dir.join(".recording_3_1.json")).unwrap();
-    assert!(RecordingSpooler::start(dir.join(".recording_3_1.spool"), &meta()).is_err());
+    assert!(RunningRecording::start(dir.join(".recording_3_1.spool"), &meta()).is_err());
     assert!(!dir.join(".recording_3_1.spool").exists());
 }
 
@@ -407,7 +407,7 @@ fn a_recording_does_not_touch_another_of_its_name() {
     for ending in ["spool", LIVE] {
         let dir = TestDir::new(&format!("same-name-{ending}"));
         let spool = new_spool(&dir).with_extension(ending);
-        let first = RecordingSpooler::start(spool.clone(), &meta()).unwrap();
+        let first = RunningRecording::start(spool.clone(), &meta()).unwrap();
         let files = || {
             let list = fs::read_dir(spool_dir(&dir)).unwrap().map(|entry| entry.unwrap().path());
             let mut all: Vec<_> = list.map(|file| (file.clone(), fs::read(file).unwrap())).collect();
@@ -417,7 +417,7 @@ fn a_recording_does_not_touch_another_of_its_name() {
         first.finish();
         let before = files();
         let other = SpoolMeta { target: "Another game".into(), ..meta() };
-        assert!(RecordingSpooler::start(spool, &other).is_err(), "{ending}");
+        assert!(RunningRecording::start(spool, &other).is_err(), "{ending}");
         assert!(!before.is_empty() && files() == before, "{ending}");
     }
 }
@@ -425,7 +425,7 @@ fn a_recording_does_not_touch_another_of_its_name() {
 #[test]
 fn a_running_recording_is_on_the_disk_after_two_seconds() {
     let dir = TestDir::new("running");
-    let spooler = RecordingSpooler::start(new_spool(&dir), &meta()).unwrap();
+    let spooler = RunningRecording::start(new_spool(&dir), &meta()).unwrap();
     for n in 0..125 {
         spooler.push(frame(n, n == 0, 50));
     }
@@ -443,7 +443,7 @@ fn nobody_takes_away_a_recording_in_use() {
     for ending in ["spool", LIVE] {
         let dir = TestDir::new(&format!("in-use-{ending}"));
         let spool = new_spool(&dir).with_extension(ending);
-        let spooler = RecordingSpooler::start(spool.clone(), &meta()).unwrap();
+        let spooler = RunningRecording::start(spool.clone(), &meta()).unwrap();
         let is_kept = || is_in_use(&spool) && fs::remove_file(&spool).is_err() && fs::rename(&spool, dir.join("x")).is_err();
         assert!(is_kept() && File::open(&spool).is_ok(), "{ending}");
         spooler.finish();
@@ -462,7 +462,7 @@ fn nobody_takes_away_a_recording_in_use() {
 #[test]
 fn bookmarks_are_beside_the_recording_at_once() {
     let dir = TestDir::new("marks");
-    let spooler = RecordingSpooler::start(new_spool(&dir), &meta()).unwrap();
+    let spooler = RunningRecording::start(new_spool(&dir), &meta()).unwrap();
     let mark = |clock_100ns, what: Option<&str>| SpoolMark { clock_100ns, lead_100ns: 5, what: what.map(str::to_owned) };
     spooler.mark(mark(1, None));
     spooler.mark(mark(2, Some("kill")));
@@ -481,7 +481,7 @@ fn bookmarks_are_beside_the_recording_at_once() {
 #[test]
 fn a_format_change_makes_two_parts() {
     let dir = TestDir::new("format-change");
-    let spooler = RecordingSpooler::start(new_spool(&dir), &meta()).unwrap();
+    let spooler = RunningRecording::start(new_spool(&dir), &meta()).unwrap();
     for n in 0..125 {
         spooler.push_patiently(frame(n, n == 0, 300));
     }
@@ -496,15 +496,15 @@ fn a_format_change_makes_two_parts() {
         .collect();
     assert_eq!(sizes, [(1920, 125), (1280, 190)]);
     for packet in &parts[1].packets {
-        let n = packet.pts_100ns / FRAME;
+        let n = packet.at_100ns / FRAME;
         let data = packet.data.read().unwrap();
         assert_eq!((data.len(), data[8_999]), (9_000, n as u8 | 1));
     }
 }
 
-fn stuck_spooler() -> (RecordingSpooler, Receiver<Item>) {
+fn stuck_spooler() -> (RunningRecording, Receiver<Item>) {
     let (sender, receiver) = sync_channel(QUEUE_LEN);
-    let spooler = RecordingSpooler::with_queue(PathBuf::new(), sender, None, Default::default());
+    let spooler = RunningRecording::with_queue(PathBuf::new(), sender, None, Default::default());
     (spooler, receiver)
 }
 
@@ -526,14 +526,14 @@ fn after_a_lost_picture_video_waits_for_a_key_frame() {
     let arrived: Vec<_> = queue
         .try_iter()
         .map(|item| match item {
-            Item::Packet(packet) => (packet.track, packet.pts_100ns / FRAME),
+            Item::Packet(packet) => (packet.track, packet.at_100ns / FRAME),
             Item::Format(_) | Item::Mark(_) => panic!("only packets were sent"),
         })
         .collect();
-    let video = PacketTrack::Video;
+    let video = MediaTrack::Video;
     assert_eq!(
         arrived,
-        [(PacketTrack::MicAudio, 2), (video, 3), (video, 4)]
+        [(MediaTrack::MicAudio, 2), (video, 3), (video, 4)]
     );
     assert_eq!(spooler.lost.load(std::sync::atomic::Ordering::Relaxed), 3);
 }
@@ -544,7 +544,7 @@ fn a_disk_that_cannot_be_written_is_reported() {
     let path = dir.join("read-only.spool");
     fs::write(&path, "").unwrap();
     let read_only = File::open(&path).unwrap();
-    let spooler = RecordingSpooler::with_file(path.clone(), read_only).unwrap();
+    let spooler = RunningRecording::with_file(path.clone(), read_only).unwrap();
     // More than the write buffer holds.
     spooler.push(frame(0, true, 1_000_000));
     let start = Instant::now();
@@ -566,7 +566,7 @@ fn room_for_a_second_copy_is_kept_free() {
 
     let (sender, _queue) = sync_channel(1);
     let full = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let spooler = RecordingSpooler::with_queue(PathBuf::new(), sender, None, full);
+    let spooler = RunningRecording::with_queue(PathBuf::new(), sender, None, full);
     assert_eq!(spooler.trouble(), Some("the disk is almost full"));
 }
 
@@ -584,7 +584,7 @@ fn a_new_format_never_waits_and_comes_before_its_pictures() {
     spooler.push(frame(3, true, 9));
     let arrived: Vec<_> = queue.try_iter().collect();
     assert!(matches!(arrived[0], Item::Format(HD)));
-    assert!(matches!(&arrived[1], Item::Packet(p) if p.pts_100ns == 3 * FRAME));
+    assert!(matches!(&arrived[1], Item::Packet(p) if p.at_100ns == 3 * FRAME));
     assert_eq!(arrived.len(), 2);
 }
 
@@ -593,11 +593,11 @@ fn a_spool_that_cannot_be_created_is_an_error() {
     let dir = TestDir::new("no-create");
     let file = dir.join("file");
     fs::write(&file, "").unwrap();
-    let start = |path| RecordingSpooler::start(path, &meta()).err().unwrap();
-    assert!(start(file.join("x.spool")).starts_with("create_dir_all failed: "));
+    let start = |path| RunningRecording::start(path, &meta()).err().unwrap();
+    assert!(start(file.join("x.spool")).starts_with("create folder: "));
     let folder = dir.join("folder.spool");
     fs::create_dir(&folder).unwrap();
-    assert!(start(folder).starts_with("create spool file failed: "));
+    assert!(start(folder).starts_with("create the recording: "));
 }
 
 // ---- the check ----
@@ -619,7 +619,7 @@ fn short_or_unplayable_recordings_are_noticed() {
 #[test]
 fn the_spooler_can_move_to_another_thread() {
     fn is_send<T: Send>() {}
-    is_send::<RecordingSpooler>();
+    is_send::<RunningRecording>();
 }
 
 #[test]

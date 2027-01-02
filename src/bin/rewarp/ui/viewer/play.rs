@@ -18,7 +18,7 @@ pub(super) fn toggle(state: &mut RewarpUiState) {
 pub(super) fn send_volume(state: &RewarpUiState) {
     let player = &state.player;
     if let Some(decoder) = &player.decoder {
-        decoder.set_audio_gain(if player.muted { 0.0 } else { player.volume });
+        decoder.set_volume(if player.muted { 0.0 } else { player.volume });
     }
 }
 

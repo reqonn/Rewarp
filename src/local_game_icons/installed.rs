@@ -15,7 +15,7 @@
 //! Runs on the UI's icon worker thread; the registry list is cached.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use image::RgbaImage;
@@ -27,7 +27,7 @@ use windows::Win32::System::Registry::{
 };
 
 use super::{extract_file_icon, normalize_game_name};
-use crate::win_ffi::{reg_number, reg_string};
+use crate::win32::{reg_number, reg_string};
 
 /// How long the parsed registry list is reused.
 const INDEX_TTL: Duration = Duration::from_secs(5 * 60);
@@ -106,19 +106,12 @@ pub(super) fn installed_program_icon(game_name: &str, size: i32) -> Option<RgbaI
 }
 
 fn cached_programs() -> Arc<Vec<Program>> {
-    static INDEX: OnceLock<Mutex<Option<(Instant, Arc<Vec<Program>>)>>> = OnceLock::new();
-    let mut slot = INDEX
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    match slot.as_ref() {
-        Some((at, list)) if at.elapsed() < INDEX_TTL => list.clone(),
-        _ => {
-            let list = Arc::new(read_programs());
-            *slot = Some((Instant::now(), list.clone()));
-            list
-        }
-    }
+    static LAST: Mutex<Option<(Instant, Arc<Vec<Program>>)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let current = last.take().filter(|(read, _)| read.elapsed() < INDEX_TTL);
+    let (read, programs) = current.unwrap_or_else(|| (Instant::now(), Arc::new(read_programs())));
+    *last = Some((read, programs.clone()));
+    programs
 }
 
 /// Programs whose name matches, best first: exact matches, then names that
@@ -362,6 +355,7 @@ fn subkey_names(hive: HKEY, path: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
 
     fn program(name: &str, icon: Option<&str>, dir: Option<&Path>) -> Program {
         Program {
@@ -442,7 +436,7 @@ mod tests {
 
     #[test]
     fn launcher_display_icon_loses_to_game_exe() {
-        let root = std::env::temp_dir().join(format!("rewarp_icon_test_{}", std::process::id()));
+        let root = TestDir::new("installed");
         let live = root.join("VALORANT").join("live");
         std::fs::create_dir_all(live.join("ShooterGame")).unwrap();
         std::fs::write(live.join("VALORANT.exe"), b"").unwrap();
@@ -471,7 +465,6 @@ mod tests {
                 (PathBuf::from(r"C:\Games\x\game.ico"), 0)
             ]
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

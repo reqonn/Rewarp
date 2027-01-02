@@ -6,7 +6,8 @@ use super::*;
 use crate::state::{Made, Making};
 use crate::ui::pages::widgets::{segmented_in, typed_stepper, Typed};
 use rewarp::config::Smoothness;
-use rewarp::transcoder::{preview_compress, CompressCodec, CompressOptions, CompressPreview, CompressSource};
+use rewarp::recode::{preview_compress, CompressCodec, CompressOptions, CompressPreview, CompressSource};
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{icons, Button};
 
@@ -24,20 +25,20 @@ const CONTROL_W: f32 = 246.0;
 const MORE: &str = "compress_more";
 
 /// Size in MB the clip (or what is left of it after trimming) has now.
-fn size_now_mb(clip: &ClipRecord, secs: f32) -> f64 {
+fn size_now_mb(clip: &SavedClip, secs: f32) -> f64 {
     let part = (secs / clip.secs.max(0.1)).clamp(0.0, 1.0);
     clip.bytes as f64 * f64::from(part) / MB
 }
 
 /// The choices saved from last time, for a limit of `mb`. The copy is as smooth
 /// as the clip is shown.
-pub(crate) fn saved_options(state: &RewarpUiState, clip: &ClipRecord, mb: u32) -> CompressOptions {
+pub(crate) fn saved_options(state: &RewarpUiState, clip: &SavedClip, mb: u32) -> CompressOptions {
     let c = &state.snapshot.config;
     CompressOptions { max_mb: mb, height: c.sharing.height, fps: c.sharing.fps, codec: CompressCodec::Auto, smooth: state.smoothness_of(clip) }
 }
 
 /// How the result will look. `silent`: the clip has no sound that needs room too.
-fn plan(clip: &ClipRecord, secs: f32, silent: bool, o: CompressOptions) -> CompressPreview {
+fn plan(clip: &SavedClip, secs: f32, silent: bool, o: CompressOptions) -> CompressPreview {
     let source = CompressSource {
         width: clip.width.max(2),
         height: clip.height.max(2),
@@ -52,13 +53,13 @@ fn plan(clip: &ClipRecord, secs: f32, silent: bool, o: CompressOptions) -> Compr
 /// The clip fits as it is. Then only a smaller picture or frame rate that was
 /// chosen is worth doing, a smoother one, or a clip Discord may not play (HEVC
 /// and AV1).
-fn is_pointless(clip: &ClipRecord, now_mb: f64, o: &CompressOptions) -> bool {
+fn is_pointless(clip: &SavedClip, now_mb: f64, o: &CompressOptions) -> bool {
     let smaller = (1..clip.width.min(clip.height)).contains(&o.height) || (1..clip.fps).contains(&o.fps);
     f64::from(o.max_mb) >= now_mb && !smaller && o.smooth == Smoothness::Off && clip.codec == "H.264"
 }
 
 /// Whether compressing the clip to this size does something and can work.
-pub(crate) fn is_possible(clip: &ClipRecord, secs: f32, silent: bool, o: &CompressOptions) -> bool {
+pub(crate) fn is_possible(clip: &SavedClip, secs: f32, silent: bool, o: &CompressOptions) -> bool {
     !is_pointless(clip, size_now_mb(clip, secs), o) && plan(clip, secs, silent, *o).fits
 }
 
@@ -69,8 +70,8 @@ fn under_way(state: &RewarpUiState) -> Option<&Making> {
 /// Label of the button: "Compress", or how far it is.
 pub(super) fn label(state: &RewarpUiState) -> String {
     match under_way(state) {
-        Some(making) => format!("{} {}%", tr_ui(making.word()), making.percent()),
-        None => tr_ui("Compress").to_owned(),
+        Some(making) => format!("{} {}%", tr(making.word()), making.percent()),
+        None => tr("Compress").to_owned(),
     }
 }
 
@@ -79,7 +80,7 @@ pub(super) fn button(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, sh
     let busy = under_way(state).is_some();
     let name = label(state);
     let b = Button::secondary(if short && !busy { "" } else { &name }).icon(if busy { icons::CLOSE } else { icons::COMPRESS });
-    let tip = tr_ui(match busy {
+    let tip = tr(match busy {
         true => "Click to stop",
         false if f.has_edits => "Make a smaller copy with your changes",
         false => "Make a smaller copy to share",
@@ -88,7 +89,7 @@ pub(super) fn button(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, sh
     let at = resp.rect;
     if resp.on_hover_text(tip).clicked() {
         if busy {
-            state.cancel_export(f.now_secs);
+            state.stop_making(f.now_secs);
         } else {
             state.viewer.compress_open = !state.viewer.compress_open;
             return;
@@ -139,10 +140,10 @@ fn card(ctx: &egui::Context, state: &mut RewarpUiState, f: &ViewerFrame, anchor:
                     ui.set_width(CARD_W - space::LG * 2.0);
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(tr_ui("Compress to")).font(text::title()).color(color::TEXT));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let size = format!("{} {}", tr_ui("Now"), show_mb(now_mb));
-                            ui.label(RichText::new(size).font(text::body()).color(color::TEXT_DIM));
+                        ui.label(RichText::new(tr("Compress to")).font(text::title()).color(color::TEXT));
+                        place::at_right(ui, |ui| {
+                            let size = format!("{} {}", tr("Now"), show_mb(now_mb));
+                            ui.label(RichText::new(size).font(text::body()).color(color::text_dim()));
                         });
                     });
                     ui.add_space(space::MD);
@@ -156,7 +157,7 @@ fn card(ctx: &egui::Context, state: &mut RewarpUiState, f: &ViewerFrame, anchor:
                     result_line(ui, &p, pointless);
                     ui.add_space(space::MD);
                     let can = !pointless && p.fits;
-                    let b = Button::accent(tr_ui("Compress and copy")).full_width().enabled(can);
+                    let b = Button::accent(tr("Compress and copy")).full_width().enabled(can);
                     go = ui.add(b).clicked() && can;
                 });
         });
@@ -167,18 +168,14 @@ fn card(ctx: &egui::Context, state: &mut RewarpUiState, f: &ViewerFrame, anchor:
         c.sharing.mb = o.max_mb;
         c.sharing.height = o.height;
         c.sharing.fps = o.fps;
-        state.push_config_update(f.now_secs);
+        state.send_settings();
     }
     if go {
         state.viewer.compress_open = false;
         begin(state, f, o);
         return;
     }
-    let outside = ctx.input(|i| {
-        i.pointer.any_click()
-            && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p) && !anchor.contains(p))
-    });
-    if outside {
+    if place::clicked_beside(ctx, &[area.response.rect, anchor]) {
         state.viewer.compress_open = false;
     }
 }
@@ -201,10 +198,10 @@ fn tiles(ui: &mut Ui, now_mb: f64, mb: &mut u32) {
             if on {
                 p.rect_filled(r, Rounding::same(radius::MD), color::accent_soft());
             }
-            let fg = if on { color::accent() } else if fits { color::TEXT_DIM } else { color::TEXT };
-            let quiet = if fits { color::TEXT_DIM } else { color::TEXT_MUTED };
+            let fg = if on { color::accent() } else if fits { color::text_dim() } else { color::TEXT };
+            let quiet = if fits { color::text_dim() } else { color::text_muted() };
             p.text(r.center() - Vec2::new(0.0, 9.0), egui::Align2::CENTER_CENTER, format!("{size} MB"), text::label(), fg);
-            p.text(r.center() + Vec2::new(0.0, 10.0), egui::Align2::CENTER_CENTER, tr_ui(use_for), FontId::new(11.0, text::caption().family), quiet);
+            p.text(r.center() + Vec2::new(0.0, 10.0), egui::Align2::CENTER_CENTER, tr(use_for), FontId::new(11.0, text::caption().family), quiet);
             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 *mb = size;
             }
@@ -214,8 +211,8 @@ fn tiles(ui: &mut Ui, now_mb: f64, mb: &mut u32) {
 
 /// A name on the left; returns the place for its control on the right.
 fn option_row(ui: &mut Ui, name: &str, width: f32) -> Rect {
-    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::hover());
-    ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, tr_ui(name), text::body(), color::TEXT_MUTED);
+    let r = place::strip(ui, ROW_H);
+    ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, tr(name), text::body(), color::text_muted());
     Rect::from_min_max(Pos2::new(r.right() - width, r.top()), r.max)
 }
 
@@ -239,14 +236,14 @@ fn custom_size(ui: &mut Ui, mb: &mut u32) {
 
 /// "More options": picture size and frame rate. Out of the way until
 /// somebody wants them, and open again next time.
-fn more_options(ui: &mut Ui, clip: &ClipRecord, o: &mut CompressOptions) {
+fn more_options(ui: &mut Ui, clip: &SavedClip, o: &mut CompressOptions) {
     let changed = o.height != 0 || o.fps != 0;
     let id = Id::new(MORE);
     let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(changed);
     ui.add_space(space::XS);
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::click());
-    let fg = if resp.hovered() { color::TEXT } else { color::TEXT_MUTED };
-    ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, tr_ui("More options"), text::body(), fg);
+    let (r, resp) = place::strip_for(ui, ROW_H, Sense::click());
+    let fg = if resp.hovered() { color::TEXT } else { color::text_muted() };
+    ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, tr("More options"), text::body(), fg);
     icons::paint(ui.painter(), Pos2::new(r.right() - 8.0, r.center().y), if open { icons::CHEVRON_UP } else { icons::CHEVRON_DOWN }, 12.0, fg);
     if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
         ui.data_mut(|d| d.insert_temp(id, !open));
@@ -278,15 +275,15 @@ fn more_options(ui: &mut Ui, clip: &ClipRecord, o: &mut CompressOptions) {
 /// What you get, as an estimate: "About 1080p 60fps · 19.6 MB" and how good
 /// that looks. Hectic clips may get a smaller picture.
 fn result_line(ui: &mut Ui, p: &CompressPreview, pointless: bool) {
-    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::hover());
+    let r = place::strip(ui, 40.0);
     ui.painter().rect_filled(r, Rounding::same(radius::MD), color::inset());
     let left = Pos2::new(r.left() + space::MD, r.center().y);
     if pointless || !p.fits {
         let why = if pointless { "This clip is already smaller than that." } else { "This clip is too long for that size." };
-        ui.painter().text(left, egui::Align2::LEFT_CENTER, tr_ui(why), text::body(), color::TEXT_MUTED);
+        ui.painter().text(left, egui::Align2::LEFT_CENTER, tr(why), text::body(), color::text_muted());
         return;
     }
-    let line = format!("{} {}p {}fps  \u{b7}  {}", tr_ui("About"), p.width.min(p.height), p.fps, show_mb(p.mb));
+    let line = format!("{} {}p {}fps  \u{b7}  {}", tr("About"), p.width.min(p.height), p.fps, show_mb(p.mb));
     ui.painter().text(left, egui::Align2::LEFT_CENTER, line, text::label(), color::TEXT);
     let (word, bars) = match p.quality {
         q if q >= 0.9 => ("Like the original", 4),
@@ -302,7 +299,7 @@ fn result_line(ui: &mut Ui, p: &CompressPreview, pointless: bool) {
         ui.painter().rect_filled(b, Rounding::same(1.0), if i < bars { fg } else { color::hover() });
         x -= 5.0;
     }
-    ui.painter().text(Pos2::new(x - space::XS, r.center().y), egui::Align2::RIGHT_CENTER, tr_ui(word), text::body(), color::TEXT_MUTED);
+    ui.painter().text(Pos2::new(x - space::XS, r.center().y), egui::Align2::RIGHT_CENTER, tr(word), text::body(), color::text_muted());
 }
 
 #[cfg(test)]
@@ -312,10 +309,10 @@ mod tests {
     /// A small HEVC clip can be made into one that Discord plays on a PC.
     #[test]
     fn small_clips_can_be_made_playable() {
-        let clip = ClipRecord { codec: "HEVC".into(), ..crate::ui::viewer::tests::clip(1) };
+        let clip = SavedClip { codec: "HEVC".into(), ..crate::ui::viewer::tests::clip(1) };
         let to = |max_mb, height, fps| CompressOptions { max_mb, height, fps, codec: CompressCodec::Auto, smooth: Smoothness::Off };
         assert!(!is_pointless(&clip, 8.0, &to(20, 0, 0)));
-        let clip = ClipRecord { codec: "H.264".into(), ..clip };
+        let clip = SavedClip { codec: "H.264".into(), ..clip };
         let (height, fps) = (clip.width.min(clip.height), clip.fps);
         assert!(is_pointless(&clip, 8.0, &to(20, 0, 0)));
         assert!(is_pointless(&clip, 8.0, &to(20, height, fps)));
@@ -327,7 +324,7 @@ mod tests {
 
     #[test]
     fn only_sizes_that_can_work_are_offered() {
-        let clip = ClipRecord { codec: "H.264".into(), secs: 1800.0, bytes: 4_000 << 20, ..crate::ui::viewer::tests::clip(1) };
+        let clip = SavedClip { codec: "H.264".into(), secs: 1800.0, bytes: 4_000 << 20, ..crate::ui::viewer::tests::clip(1) };
         let to = |max_mb| CompressOptions { max_mb, height: 0, fps: 0, codec: CompressCodec::Auto, smooth: Smoothness::Off };
         assert!(!is_possible(&clip, 1800.0, false, &to(20)), "half an hour in 20 MB");
         assert!(is_possible(&clip, 1800.0, true, &to(20)), "its sound alone would have filled them");

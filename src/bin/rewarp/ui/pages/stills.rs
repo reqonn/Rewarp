@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
 use egui::{ColorImage, Context, Pos2, Rect, TextureHandle, TextureOptions};
-use rewarp::library::ClipRecord;
+use rewarp::library::SavedClip;
 
 /// The clip, how large its file is (another one after a cut), and the size of
 /// the picture in steps.
@@ -22,7 +22,7 @@ pub(super) struct Poster {
 impl Poster {
     /// A sharp still of a clip (the library's thumbnail is too small for a big
     /// tile and looks blurry). `None` until there is one.
-    pub(super) fn of_clip(&mut self, ctx: &Context, clip: &ClipRecord, want_w: u32) -> Option<TextureHandle> {
+    pub(super) fn of_clip(&mut self, ctx: &Context, clip: &SavedClip, want_w: u32) -> Option<TextureHandle> {
         let key = (clip.id, clip.bytes, want_w / 256);
         if self.key != Some(key) {
             let (path, at) = (clip.file.clone(), still_at(clip));
@@ -61,7 +61,7 @@ impl Poster {
     }
 }
 
-fn still_at(clip: &ClipRecord) -> f32 {
+fn still_at(clip: &SavedClip) -> f32 {
     (clip.secs * 0.25).clamp(0.0, 3.0)
 }
 

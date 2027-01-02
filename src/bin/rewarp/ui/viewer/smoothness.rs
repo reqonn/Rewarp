@@ -13,7 +13,7 @@ const MENU_H: f32 = 28.0 + Smoothness::ALL.len() as f32 * 36.0 + 12.0;
 const FOR_ALL_H: f32 = 11.0 + 36.0;
 
 /// What there is to know about it for this clip.
-fn note(state: &RewarpUiState, clip: &ClipRecord) -> Option<&'static str> {
+fn note(state: &RewarpUiState, clip: &SavedClip) -> Option<&'static str> {
     if clip.smooth {
         return Some("This clip already has it.");
     }
@@ -31,7 +31,7 @@ pub(super) fn button(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, re
     let look = state.smoothness_of(f.clip);
     let on = look != Smoothness::Off;
     let tint = if on { color::accent() } else { Color32::WHITE };
-    let resp = icon_at(ui, "smoothness", rect, icons::SMOOTH, tint).on_hover_text(tr_ui("Smoothness"));
+    let resp = icon_at(ui, "smoothness", rect, icons::SMOOTH, tint).on_hover_text(tr("Smoothness"));
 
     let note = note(state, f.clip);
     let pick = !f.clip.smooth;
@@ -48,7 +48,7 @@ pub(super) fn button(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, re
             if widgets::menu_item(ui, "Use for all clips", ItemKind::Normal, None) {
                 state.viewer.smoothness = None;
                 state.snapshot.config.app.smoothness = look;
-                state.push_config_update(f.now_secs);
+                state.send_settings();
                 picked = true;
             }
         }

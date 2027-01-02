@@ -11,7 +11,7 @@ use super::worker::sample_of;
 use super::*;
 use crate::config::{FrameRate, VideoSettings};
 use crate::mf::MediaFoundation;
-use crate::transcoder::source::{Frame, Info, Pixels, Source as Clip};
+use crate::recode::source::{Frame, Info, Pixels, Source as Clip};
 use crate::turn::Turn;
 use crate::video_out::Gpu;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12;
@@ -81,7 +81,7 @@ struct Maker<'a> {
     given: usize,
     made: usize,
     ended: bool,
-    packets: VecDeque<EncodedPacket>,
+    packets: VecDeque<MediaPacket>,
     /// Pictures inside the encoder, oldest first, and those it is done with.
     inside: VecDeque<ID3D11Texture2D>,
     free: Vec<ID3D11Texture2D>,
@@ -122,7 +122,7 @@ impl<'a> Maker<'a> {
             width: size.0,
             height: size.1,
             cfg: &cfg,
-            vendor_id: gpu::vendor_of(&device),
+            maker_id: gpu::vendor_of(&device),
             card: gpu::card_of(&device),
             budget: 0,
             eco: false,
@@ -153,17 +153,17 @@ impl<'a> Maker<'a> {
         })
     }
 
-    fn run(mut self, first: EncodedPacket, each: &mut dyn FnMut(&[u8], bool) -> Result<(), String>) -> Result<(), String> {
+    fn run(mut self, first: MediaPacket, each: &mut dyn FnMut(&[u8], bool) -> Result<(), String>) -> Result<(), String> {
         let mut next = Some(first);
         while let Some(packet) = next {
-            each(&packet.data.read()?, packet.is_idr_keyframe)?;
+            each(&packet.data.read()?, packet.is_key)?;
             next = self.next()?;
         }
         Ok(())
     }
 
     /// The next packet; `None` after the last picture.
-    fn next(&mut self) -> Result<Option<EncodedPacket>, String> {
+    fn next(&mut self) -> Result<Option<MediaPacket>, String> {
         let all = self.what.times.len();
         let mut moved = Instant::now();
         while self.packets.is_empty() && self.made < all {
@@ -192,7 +192,7 @@ impl<'a> Maker<'a> {
         };
         let picture = self.picture(&frame)?;
         let rel_pts = self.given as i64 * self.duration;
-        let job = EncodeJob { tex: picture.clone(), slot: None, rel_pts, abs_pts: rel_pts, duration: self.duration };
+        let job = ToEncode { tex: picture.clone(), slot: None, rel_pts, abs_pts: rel_pts, duration: self.duration };
         // SAFETY: plain calls into Media Foundation; the picture is on the encoder's card.
         unsafe { sample_of(&job).and_then(|sample| self.encoder.mft.ProcessInput(0, &sample, 0)) }
             .map_err(|e| format!("encode: {e}"))?;
@@ -270,10 +270,10 @@ fn find(clip: &mut Clip, what: &Again, number: usize) -> Result<Frame, String> {
     let next = what.times.get(number + 1).or(number.checked_sub(1).map(|before| &what.times[before]));
     let reach = next.map_or(REACH, |next| (next.abs_diff(time) as i64 / 2).min(REACH)).max(1);
     while let Some(frame) = clip.next()? {
-        if frame.pts_100ns < time - reach {
+        if frame.at_100ns < time - reach {
             continue;
         }
-        if frame.pts_100ns > time + reach {
+        if frame.at_100ns > time + reach {
             return Err("a picture is missing".to_owned());
         }
         return Ok(frame);

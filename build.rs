@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const COPYRIGHT: &str = "Copyright 2026 reqonn and contributors. Parts by BioBuch. GPL-3.0-only";
+const COPYRIGHT: &str = "Copyright 2026 reqonn and contributors. GPL-3.0-only";
 const COMMENTS: &str = "Open-source game clipper (GPL-3.0)";
 
 /// Each binary with the description Windows shows for it.

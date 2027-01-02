@@ -29,10 +29,10 @@ pub const WINDOW_TITLE: &str = "Rewarp Photo";
 /// Whether it is. An installer would end it, and what is not saved is gone.
 pub fn window_is_open() -> bool {
     use windows::{core::PCWSTR, Win32::UI::WindowsAndMessaging::FindWindowW};
-    let title = crate::win_ffi::to_wide_null(WINDOW_TITLE);
+    let title = crate::win32::to_wide_null(WINDOW_TITLE);
     // SAFETY: a plain call; the title lives until it returns.
     let window = unsafe { FindWindowW(None, PCWSTR(title.as_ptr())) };
-    window.is_ok_and(|window| crate::win_ffi::is_hwnd_process_exe(window, "rewarp.exe"))
+    window.is_ok_and(|window| crate::win32::window_belongs_to(window, "rewarp.exe"))
 }
 
 /// Gives back the memory of what was kept to draw faster. For when a picture is

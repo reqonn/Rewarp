@@ -182,7 +182,7 @@ mod tests {
     #[test]
     #[ignore = "looks at the windows that are open"]
     fn pictures_of_windows_have_the_size_windows_tells() {
-        crate::win_ffi::enable_per_monitor_dpi_awareness();
+        crate::win32::enable_per_monitor_dpi_awareness();
         let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
         let mut all = Vec::<isize>::new();
         unsafe { EnumWindows(Some(note), LPARAM(&raw mut all as isize)).unwrap() };

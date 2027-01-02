@@ -7,6 +7,7 @@ use crate::state::Made;
 use rewarp::ipc::ClipChange;
 use super::helpers::glide;
 use super::*;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{close_button_at, icons};
 
@@ -25,6 +26,8 @@ enum Kind {
     Working(Made, u32),
     /// An edit becomes a clip, percent.
     Saving(u32),
+    /// A clip cannot be replaced while it is open.
+    Waiting,
     /// A recording is about to start.
     Counting,
     /// Clips are on their way into the cloud storage.
@@ -48,7 +51,7 @@ impl Toast {
     }
 }
 
-/// Messages are plain strings (many come from the daemon); the ones that
+/// Messages are plain strings (many come from the recorder); the ones that
 /// report a failure all start alike. What a clip or folder is called says
 /// nothing about that.
 fn is_problem(msg: &str) -> bool {
@@ -94,7 +97,7 @@ fn said(ctx: &egui::Context, state: &mut RewarpUiState, undo: Option<i64>, now: 
         log_problem(ctx, msg, *at);
     }
     let links = state.uploads.said(msg).map(<[i64]>::to_vec).unwrap_or_default();
-    Some(Toast { undo: undo.filter(|_| deleted), links, ..Toast::new(tr_ui(msg), kind) })
+    Some(Toast { undo: undo.filter(|_| deleted), links, ..Toast::new(tr(msg), kind) })
 }
 
 fn current(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -> Option<Toast> {
@@ -105,27 +108,30 @@ fn current(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -> Option<T
     if said.as_ref().is_some_and(|toast| toast.kind == Kind::Problem) {
         return said;
     }
+    if state.saving_waits() {
+        return Some(Toast::new(tr("Close the clip to finish saving it"), Kind::Waiting));
+    }
     if let Some(making) = &state.waiting.making {
         ctx.request_repaint_after(std::time::Duration::from_millis(80));
-        return Some(Toast::new(tr_ui(making.word()), Kind::Working(making.what, making.percent())));
+        return Some(Toast::new(tr(making.word()), Kind::Working(making.what, making.percent())));
     }
     if let Some(job) = &state.editor_save {
         let pct = job.progress.load(std::sync::atomic::Ordering::Acquire).min(100);
         ctx.request_repaint_after(std::time::Duration::from_millis(80));
-        return Some(Toast::new(tr_ui("Saving your edit"), Kind::Saving(pct)));
+        return Some(Toast::new(tr("Saving your edit"), Kind::Saving(pct)));
     }
     let left = state.snapshot.recording.countdown;
     if left > 0 && !state.snapshot.recording.on {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
-        return Some(Toast::new(format!("{} {left}", tr_ui("Recording starts in")), Kind::Counting));
+        return Some(Toast::new(format!("{} {left}", tr("Recording starts in")), Kind::Counting));
     }
     if said.is_some() {
         return said;
     }
     if let Some(id) = undo {
-        return Some(Toast { undo: Some(id), ..Toast::new(tr_ui("Clip deleted"), Kind::Deleted) });
+        return Some(Toast { undo: Some(id), ..Toast::new(tr("Clip deleted"), Kind::Deleted) });
     }
-    state.waiting.export.as_ref().map(|_| Toast::new(tr_ui("Copying clips to folder"), Kind::Copying))
+    state.waiting.export.as_ref().map(|_| Toast::new(tr("Copying clips to folder"), Kind::Copying))
 }
 
 const HIDDEN_UNDO: &str = "toast_hidden_undo";
@@ -208,20 +214,20 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
     let Some(toast) = live.clone().or(before) else { return };
     ctx.data_mut(|d| d.insert_temp(last_id, toast.clone()));
     if live.as_ref().is_some_and(|t| t.undo.is_some()) && ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Z)) && !ctx.wants_keyboard_input() {
-        undo(state, &toast, now);
+        undo(state, &toast);
     }
 
     let screen = ctx.screen_rect();
     let ease = 1.0 - (1.0 - shown) * (1.0 - shown);
     let label = ctx.fonts(|f| f.layout_no_wrap(toast.text.clone(), text::label(), color::TEXT));
     let action = match toast.kind {
-        Kind::Working(..) | Kind::Saving(_) => Some(tr_ui("Stop")),
-        Kind::Counting => Some(tr_ui("Cancel")),
-        _ if toast.undo.is_some() => Some(tr_ui("Undo")),
+        Kind::Working(..) | Kind::Saving(_) | Kind::Waiting => Some(tr("Stop")),
+        Kind::Counting => Some(tr("Cancel")),
+        _ if toast.undo.is_some() => Some(tr("Undo")),
         _ => match toast.links.len() {
             0 => None,
-            1 => Some(tr_ui("Copy link")),
-            _ => Some(tr_ui("Copy links")),
+            1 => Some(tr("Copy link")),
+            _ => Some(tr("Copy links")),
         },
     };
     let action_g = action.map(|a| ctx.fonts(|f| f.layout_no_wrap(a.to_owned(), text::label(), color::TEXT)));
@@ -230,7 +236,8 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
     let pct_room = if matches!(toast.kind, Kind::Working(..) | Kind::Saving(_)) { space::SM + pct_w } else { 0.0 };
     let action_w = action_g.as_ref().map_or(0.0, |g| space::MD + 1.0 + space::SM + g.size().x + space::MD * 2.0);
     let pad = space::LG;
-    let close_w = if matches!(toast.kind, Kind::Working(..) | Kind::Saving(_) | Kind::Counting | Kind::Copying) { 0.0 } else { space::XS + BTN_H };
+    let stays = matches!(toast.kind, Kind::Working(..) | Kind::Saving(_) | Kind::Waiting | Kind::Counting | Kind::Copying);
+    let close_w = if stays { 0.0 } else { space::XS + BTN_H };
     let w = pad + ICON + space::SM + label.size().x + pct_room + action_w + close_w + if close_w > 0.0 || action_w > 0.0 { space::SM } else { space::LG };
     let w = w.min(screen.width() - space::XL * 2.0);
     // Measured from the window's edges, so it stays put while the window is
@@ -243,7 +250,7 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
         Vec2::new(w, H),
     );
 
-    let area = egui::Area::new(Id::new("status_toast")).order(Order::Tooltip).constrain(false).fixed_pos(rect.min);
+    let area = egui::Area::new(Id::new("toast")).order(Order::Tooltip).constrain(false).fixed_pos(rect.min);
     area.show(ctx, |ui| {
         ui.set_opacity(ease);
         // Takes the clicks that would go to what is below it.
@@ -255,14 +262,14 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
 
         let (icon, fg) = match toast.kind {
             Kind::Done => (icons::CHECK, color::accent()),
-            Kind::Deleted => (icons::TRASH, color::TEXT_MUTED),
+            Kind::Deleted => (icons::TRASH, color::text_muted()),
             Kind::Problem => (icons::WARNING, color::WARNING),
             Kind::Counting => (icons::RECORDING, color::DANGER),
-            Kind::Saving(_) | Kind::Working(Made::Clip, _) => (icons::CLIPS, color::accent()),
+            Kind::Saving(_) | Kind::Waiting | Kind::Working(Made::Clip, _) => (icons::CLIPS, color::accent()),
             Kind::Working(Made::Smaller, _) => (icons::COMPRESS, color::accent()),
             Kind::Working(Made::Smoother, _) => (icons::COPY, color::accent()),
-            Kind::Uploading => (icons::CLOUD_UP, color::TEXT_MUTED),
-            Kind::Copying => (icons::COPY, color::TEXT_MUTED),
+            Kind::Uploading => (icons::CLOUD_UP, color::text_muted()),
+            Kind::Copying => (icons::COPY, color::text_muted()),
         };
         icons::paint(&p, Pos2::new(rect.left() + pad + ICON / 2.0, mid), icon, ICON, fg);
         let x = rect.left() + pad + ICON + space::SM;
@@ -270,7 +277,7 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
         let room = Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(rect.right() - action_w - close_w - space::SM, rect.bottom()));
         p.with_clip_rect(room).galley(Pos2::new(x, mid - label.size().y / 2.0), label, color::TEXT);
         if let Kind::Working(_, pct) | Kind::Saving(pct) = toast.kind {
-            p.text(Pos2::new(text_end, mid), egui::Align2::RIGHT_CENTER, format!("{pct}%"), text::label(), color::TEXT_MUTED);
+            p.text(Pos2::new(text_end, mid), egui::Align2::RIGHT_CENTER, format!("{pct}%"), text::label(), color::text_muted());
         }
 
         let mut right = rect.right() - space::SM;
@@ -287,31 +294,31 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
         if let Some(g) = action_g {
             let r = Rect::from_min_max(Pos2::new(right - g.size().x - space::MD * 2.0, mid - BTN_H / 2.0), Pos2::new(right, mid + BTN_H / 2.0));
             p.vline(r.left() - space::SM, (mid - 10.0)..=(mid + 10.0), Stroke::new(1.0_f32, color::menu_divider()));
-            let resp = ui.interact(r, Id::new("toast_action"), Sense::click());
+            let resp = place::clickable(ui, r, "toast_action");
             if resp.hovered() {
                 p.rect_filled(r, Rounding::same(radius::SM), color::hover());
             }
             p.galley(r.center() - g.size() / 2.0, g, color::TEXT);
             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && live.is_some() {
                 match toast.kind {
-                    Kind::Working(..) => state.cancel_export(now),
+                    Kind::Working(..) | Kind::Waiting => state.stop_making(now),
                     Kind::Saving(_) => {
                         if let Some(job) = &state.editor_save {
                             job.stop();
                         }
                     }
-                    Kind::Counting => state.dispatch_ipc(Request::Record, now),
+                    Kind::Counting => state.ask_recorder(Request::Record),
                     _ if !toast.links.is_empty() => state.copy_cloud_links(&toast.links),
-                    _ => undo(state, &toast, now),
+                    _ => undo(state, &toast),
                 }
             }
         }
     });
 }
 
-fn undo(state: &mut RewarpUiState, toast: &Toast, now: f64) {
+fn undo(state: &mut RewarpUiState, toast: &Toast) {
     if let Some(id) = toast.undo {
-        state.dispatch_ipc(Request::Clip { id, change: ClipChange::OutOfTrash }, now);
+        state.ask_recorder(Request::Clip { id, change: ClipChange::OutOfTrash });
         state.banner = None;
     }
 }
@@ -352,7 +359,7 @@ mod tests {
             let _ = ctx.run(egui::RawInput::default(), |ctx| toast = current(ctx, &mut state, 1.0));
             toast.unwrap().kind
         };
-        let busy = "Save already in progress";
+        let busy = "The last clip is still being saved";
         assert!(kind(busy, Some(busy)) == Kind::Problem);
         assert!(kind(busy, None) == Kind::Done && kind("Clip renamed", Some(busy)) == Kind::Done);
     }
@@ -376,7 +383,7 @@ mod tests {
     #[test]
     fn failures_are_told_from_successes() {
         assert!(is_problem("Could not compress: disk full"));
-        assert!(is_problem("Copied 3 clips, 1 failed"));
+        assert!(is_problem("3 clips copied, 1 failed"));
         for msg in ["Hotkey already in use", "This picture cannot be read", "The clipboard is in use"] {
             assert!(is_problem(msg), "{msg}");
         }

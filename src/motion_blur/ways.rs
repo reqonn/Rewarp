@@ -25,7 +25,19 @@ impl Care {
             Self::Full => 1280,
         }
     }
+
+    /// An exposure is made of about this many pictures, even where more fall into
+    /// it. Enough for all of them in a video with 120 a second.
+    pub(super) fn pictures(self) -> f64 {
+        match self {
+            Self::Light | Self::Quick => FEWEST,
+            Self::Full => 8.0,
+        }
+    }
 }
+
+/// The least that [`Care::pictures`] is.
+pub(super) const FEWEST: f64 = 4.0;
 
 /// The smallest one is at most this much on its short side.
 const SMALLEST: u32 = 45;

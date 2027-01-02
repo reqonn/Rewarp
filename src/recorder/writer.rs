@@ -4,7 +4,7 @@
 use super::files::{update_spool_meta, write_spool_meta};
 use super::live_file::LiveFile;
 use super::{SpoolMark, SpoolMeta, HEADER_LEN, KINDS, KIND_FORMAT, LOG, MOST_DATA};
-use crate::ring_buffer::{EncodedPacket, StreamFormat};
+use crate::replay_buffer::{MediaPacket, StreamFormat};
 use crate::{library, log};
 use std::collections::VecDeque;
 use std::fs::File;
@@ -22,7 +22,7 @@ const MOST_HELD_SOUND: usize = 64;
 const SPARE_DISK_SPACE: u64 = 1024 * 1024 * 1024;
 
 pub(super) enum Item {
-    Packet(EncodedPacket),
+    Packet(MediaPacket),
     Format(StreamFormat),
     Mark(SpoolMark),
 }
@@ -36,7 +36,7 @@ pub(super) struct SpoolWriter {
     written: u64,
     /// Whether the first key frame has come.
     started: bool,
-    held_sound: VecDeque<EncodedPacket>,
+    held_sound: VecDeque<MediaPacket>,
     last_save: Instant,
     unsaved: bool,
     /// The recording is an MP4 already while it runs.
@@ -86,9 +86,9 @@ impl SpoolWriter {
         }
     }
 
-    fn packet(&mut self, packet: EncodedPacket) -> Result<(), String> {
+    fn packet(&mut self, packet: MediaPacket) -> Result<(), String> {
         if self.started {
-            return self.write_packet(&packet);
+            return self.put_packet(&packet);
         }
         if packet.opens_video() {
             return self.start_with(&packet);
@@ -129,24 +129,24 @@ impl SpoolWriter {
 
     /// The encoder needs longer than the sound, so the first sound arrives
     /// before the picture it belongs to.
-    fn start_with(&mut self, key_frame: &EncodedPacket) -> Result<(), String> {
+    fn start_with(&mut self, key_frame: &MediaPacket) -> Result<(), String> {
         self.started = true;
         if self.live.is_some() {
             // The clip begins with this picture.
-            self.write_packet(key_frame)?;
+            self.put_packet(key_frame)?;
         }
         for sound in std::mem::take(&mut self.held_sound) {
-            if sound.pts_100ns >= key_frame.pts_100ns {
-                self.write_packet(&sound)?;
+            if sound.at_100ns >= key_frame.at_100ns {
+                self.put_packet(&sound)?;
             }
         }
         match self.live {
             Some(_) => Ok(()),
-            None => self.write_packet(key_frame),
+            None => self.put_packet(key_frame),
         }
     }
 
-    fn write_packet(&mut self, packet: &EncodedPacket) -> Result<(), String> {
+    fn put_packet(&mut self, packet: &MediaPacket) -> Result<(), String> {
         // An empty record looks like damage to the reader, which would give up
         // everything after it. So does one that is too long.
         if packet.data.is_empty() {
@@ -159,14 +159,14 @@ impl SpoolWriter {
         let Some(&(kind, _)) = KINDS.iter().find(|(_, track)| *track == packet.track) else {
             return Ok(());
         };
-        let times = [packet.pts_100ns, packet.dts_100ns, packet.duration_100ns];
+        let times = [packet.at_100ns, packet.decode_at_100ns, packet.lasts_100ns];
         let data = packet.data.read()?;
         if let Some(live) = &mut self.live {
             self.unsaved = true;
             self.written = live.packet(&mut self.file, self.written, packet, kind, &data)?;
             return Ok(());
         }
-        self.write_record(kind, times, packet.is_idr_keyframe, &data)
+        self.write_record(kind, times, packet.is_key, &data)
     }
 
     fn format(&mut self, format: StreamFormat) -> Result<(), String> {
@@ -196,7 +196,7 @@ impl SpoolWriter {
             flushed
                 .and_then(|()| self.file.get_ref().sync_data())
                 .and_then(|()| self.live.as_mut().map_or(Ok(()), LiveFile::save))
-                .map_err(|e| format!("save spool failed: {e}"))?;
+                .map_err(|e| format!("save the recording: {e}"))?;
             self.unsaved = false;
         }
         self.last_save = Instant::now();
@@ -204,7 +204,7 @@ impl SpoolWriter {
     }
 
     fn check_space(&self) {
-        let free = library::free_disk_space_bytes(self.spool.parent().unwrap_or(Path::new("")));
+        let free = library::room_on_drive(self.spool.parent().unwrap_or(Path::new("")));
         // Also when the recording is an MP4 already: it may still become one that
         // is saved from its packets.
         let written = self.written + self.live.as_ref().map_or(0, LiveFile::room_for_sound);
@@ -231,7 +231,7 @@ pub(super) fn put_record(
     header[26..].copy_from_slice(&(data.len() as u32).to_le_bytes());
 
     let result = file.write_all(&header);
-    result.and_then(|()| file.write_all(data)).map_err(|e| format!("write spool failed: {e}"))?;
+    result.and_then(|()| file.write_all(data)).map_err(|e| format!("write the recording: {e}"))?;
     Ok((HEADER_LEN + data.len()) as u64)
 }
 

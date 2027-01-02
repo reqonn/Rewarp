@@ -1,14 +1,15 @@
 //! Around the picture: the bar at the top and the tools on the left.
 
-use egui::{Align2, CursorIcon, Id, Key, Pos2, Rect, RichText, Rounding, Sense, Stroke, Ui, Vec2};
+use egui::{Align2, CursorIcon, Key, Pos2, Rect, RichText, Rounding, Stroke, Ui, Vec2};
 use rewarp::photo::Kind;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 use rewarp::ui_kit::{self, icons, Button};
 
 use super::{PhotoEditor, Tool};
 use crate::state::RewarpUiState;
 use crate::ui::pages::{page_bar, widgets};
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 pub(super) struct Entry {
     pub(super) tool: Tool,
@@ -84,18 +85,18 @@ pub(super) fn tools(ui: &mut Ui, e: &mut PhotoEditor, places: &Places) {
             ui.painter().hline(rail.shrink(space::MD).x_range(), at.y - APART / 2.0 - 1.0, Stroke::new(1.0_f32, color::line()));
         }
         let r = Rect::from_min_size(at + Vec2::splat(1.0), Vec2::new(wide - 2.0, tall - 4.0));
-        let resp = ui.interact(r, Id::new(("photo_tool", n)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let resp = place::clickable(ui, r, ("photo_tool", n)).on_hover_cursor(CursorIcon::PointingHand);
         let on = e.tool == tool.tool || e.tool == Tool::Draw(Kind::Oval) && tool.tool == Tool::Draw(Kind::Box);
         let lit = ui.ctx().animate_bool_with_time(resp.id, on || resp.hovered(), 0.10);
         let fill = if on { color::grey_button() } else { color::hover() };
         ui.painter().rect_filled(r, Rounding::same(radius::MD), fill.gamma_multiply(lit));
-        let ink = if on || resp.hovered() { color::TEXT_BRIGHT } else { color::TEXT_MUTED };
+        let ink = if on || resp.hovered() { color::TEXT_BRIGHT } else { color::text_muted() };
         icons::paint(ui.painter(), Pos2::new(r.center().x, r.center().y - 8.0), tool.icon, 19.0, ink);
-        ui.painter().text(Pos2::new(r.center().x, r.center().y + 14.0), Align2::CENTER_CENTER, widgets::fit(ui, tr_ui(tool.name), text::caption(), r.width() - 2.0), text::caption(), ink);
+        ui.painter().text(Pos2::new(r.center().x, r.center().y + 14.0), Align2::CENTER_CENTER, widgets::fit(ui, tr(tool.name), text::caption(), r.width() - 2.0), text::caption(), ink);
         let clicked = resp.clicked();
         // Emojis have no tool of their own.
         let says = if tool.tool == Tool::Draw(Kind::Text) { "Text and emoji" } else { tool.name };
-        resp.on_hover_text(format!("{} ({:?})", tr_ui(says), tool.key));
+        resp.on_hover_text(format!("{} ({:?})", tr(says), tool.key));
         if clicked {
             e.choose(tool.tool);
             if tool.tool == Tool::Draw(Kind::Image) {
@@ -109,14 +110,14 @@ pub(super) fn tools(ui: &mut Ui, e: &mut PhotoEditor, places: &Places) {
 pub(super) fn top(ui: &mut Ui, e: &mut PhotoEditor, state: &mut RewarpUiState, r: Rect) -> bool {
     let (mut left, back) = page_bar::left(ui, state, r, "Back");
     let tool = |ui: &mut Ui, icon: &str, tip: &str, on: bool| {
-        let ink = if on { color::TEXT } else { color::TEXT_DIM };
-        ui_kit::icon_button(ui, icon, 34.0, 17.0, ink).on_hover_text(tr_ui(tip)).clicked() && on
+        let ink = if on { color::TEXT } else { color::text_dim() };
+        ui_kit::icon_button(ui, icon, 34.0, 17.0, ink).on_hover_text(tr(tip)).clicked() && on
     };
     let name = widgets::fit(&left, &e.name, text::title(), (r.width() * 0.22).min(260.0));
     left.label(RichText::new(name).font(text::title()).color(color::TEXT));
     if let Some(note) = e.goal.note() {
         left.add_space(space::SM);
-        left.label(RichText::new(tr_ui(note)).font(text::body()).color(color::TEXT_MUTED));
+        left.label(RichText::new(tr(note)).font(text::body()).color(color::text_muted()));
     }
     left.add_space(space::MD);
     if tool(&mut left, icons::UNDO, "Undo", !e.saving && e.h.can_undo()) {
@@ -129,13 +130,13 @@ pub(super) fn top(ui: &mut Ui, e: &mut PhotoEditor, state: &mut RewarpUiState, r
 
     let mut s = page_bar::right(ui, state, r, left_end);
     let free = e.file.is_some() && !e.saving;
-    if s.add(Button::accent(tr_ui("Save")).enabled(free && e.is_changed())).clicked() {
+    if s.add(Button::accent(tr("Save")).enabled(free && e.is_changed())).clicked() {
         e.save(false);
     }
-    if e.goal.is_file() && s.add(Button::secondary(tr_ui("Save as copy")).enabled(free)).clicked() {
+    if e.goal.is_file() && s.add(Button::secondary(tr("Save as copy")).enabled(free)).clicked() {
         e.save(true);
     }
-    if s.add(Button::secondary(tr_ui("Copy")).icon(icons::COPY).enabled(free)).clicked() {
+    if s.add(Button::secondary(tr("Copy")).icon(icons::COPY).enabled(free)).clicked() {
         e.copy();
     }
     let rest = Rect::from_min_max(Pos2::new(left_end + space::SM, r.top() + 6.0), Pos2::new(s.cursor().right() - space::SM, r.bottom()));

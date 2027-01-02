@@ -6,7 +6,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::win_ffi::{hide_path, move_new, move_to_recycle_bin};
+use crate::win32::{hide_path, move_new, move_to_recycle_bin};
 
 pub(super) const FOLDER: &str = ".originals";
 

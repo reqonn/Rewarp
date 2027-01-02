@@ -6,11 +6,10 @@ use rewarp::ui_kit::colors::solid;
 use rewarp::ui_kit::theme::{color, text};
 
 use super::{erase, held, width_of, zoom, PhotoEditor, Tool};
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 /// Around the picture.
 pub(super) const MARGIN: f32 = 24.0;
-
 
 /// How closely one looks, and where.
 #[derive(Clone, Copy)]
@@ -104,7 +103,7 @@ pub(super) fn room(stage: Rect) -> Rect {
 
 pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor, stage: Rect) {
     let Some(texture) = e.texture.clone() else {
-        ui.painter().text(stage.center(), Align2::CENTER_CENTER, tr_ui("Loading..."), text::body(), color::TEXT_DIM);
+        ui.painter().text(stage.center(), Align2::CENTER_CENTER, tr("Loading..."), text::body(), color::text_dim());
         return;
     };
     let room = room(stage);

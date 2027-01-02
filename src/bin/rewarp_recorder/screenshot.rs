@@ -13,7 +13,7 @@ use rewarp::screenshot::copy::FrameSender;
 use rewarp::screenshot::{capture_gdi, local_time_now, screenshot_file_name, RawFrame};
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
-use super::core::{hold, Core, DaemonCore, DESKTOP};
+use super::core::{hold, Core, RecorderCore, DESKTOP};
 use super::lifecycle::{catching, Claim};
 use super::snip;
 
@@ -56,14 +56,14 @@ pub(super) fn take_screenshot(core: &Core, then: fn(&Core, RawFrame, PathBuf)) -
 
 fn tell_failure(core: &Core, error: &str) {
     play(Chime::Failed);
-    hold(core).push_event(format!("Screenshot failed: {error}"));
+    hold(core).note_event(format!("Screenshot failed: {error}"));
 }
 
 pub(super) fn shoot(core: &Core) -> Result<(RawFrame, PathBuf), String> {
     let (game, hwnd, dir, capturing) = {
         let c = hold(core);
         let game = c.recorded_game();
-        let hwnd = c.active_hwnd.filter(|_| game.is_some());
+        let hwnd = c.game_window.filter(|_| game.is_some());
         let dir = snip::folder_for(&c.config);
         (game.unwrap_or(DESKTOP).to_owned(), hwnd, dir, capture_shows_all(&c))
     };
@@ -87,7 +87,7 @@ pub(super) fn shoot(core: &Core) -> Result<(RawFrame, PathBuf), String> {
     let mut c = hold(core);
     if c.config.screenshots.save {
         c.last_screenshot = Some(path.clone());
-        c.push_event(format!("Screenshot saved: {name}"));
+        c.note_event(format!("Screenshot saved: {name}"));
     }
     drop(c);
     play(Chime::Screenshot);
@@ -95,8 +95,8 @@ pub(super) fn shoot(core: &Core) -> Result<(RawFrame, PathBuf), String> {
 }
 
 /// While a marked area is recorded, the capture has only that part.
-fn capture_shows_all(core: &DaemonCore) -> bool {
-    core.capture_active && core.area.is_none()
+fn capture_shows_all(core: &RecorderCore) -> bool {
+    core.captures && core.area.is_none()
 }
 
 /// The next captured picture. `None` when the capture cannot give one or
@@ -134,7 +134,7 @@ mod tests {
         {
             let mut c = core.hold();
             c.track_game(&game(1, "Quake"));
-            c.capture_active = true;
+            c.captures = true;
         }
         let capture = answer_one();
         let name = take_screenshot(&core.arc(), |_, _, _| {}).recv().unwrap().unwrap();
@@ -153,7 +153,7 @@ mod tests {
         let core = TestCore::new();
         let mut c = core.hold();
         assert!(!capture_shows_all(&c));
-        c.capture_active = true;
+        c.captures = true;
         assert!(capture_shows_all(&c));
         c.begin_area(ScreenArea { screen: "A".into(), rect: [0, 0, 64, 64] }).unwrap();
         assert!(!capture_shows_all(&c));
@@ -165,7 +165,7 @@ mod tests {
     fn a_failure_is_told() {
         let _turn = one_at_a_time();
         let core = TestCore::new();
-        core.hold().capture_active = true;
+        core.hold().captures = true;
         std::fs::write(core.clips_folder(), "a file is in the way").unwrap();
         let capture = answer_one();
         let error = take_screenshot(&core.arc(), |_, _, _| {}).recv().unwrap().unwrap_err();

@@ -3,7 +3,7 @@
 
 use std::cell::Cell;
 
-use super::qpc_now_100ns;
+use super::now_100ns;
 
 /// What it was, and how long in units of 100 ns.
 pub(super) type Lap = (&'static str, i64);
@@ -17,7 +17,7 @@ thread_local! {
 
 /// The time since the last call went into `what`.
 pub fn lap(what: &'static str) {
-    lap_at(what, qpc_now_100ns());
+    lap_at(what, now_100ns());
 }
 
 fn lap_at(what: &'static str, now: i64) {

@@ -34,7 +34,7 @@ struct Company<'a> {
 
 impl Company<'_> {
     fn of(&self, program: u32) -> &[u32] {
-        self.playing.iter().find(|s| s.root_pid == program).map_or(&[], |s| &s.brings)
+        self.playing.iter().find(|s| s.main_pid == program).map_or(&[], |s| &s.brings)
     }
 
     /// What the game has started is a part of it.
@@ -113,7 +113,7 @@ impl Plan {
     /// The desktop has none, and its sound is all there is to record.
     pub(super) fn new(playing: &[SessionScan], cfg: &AppConfig, the_game: Option<u32>) -> Self {
         let company = Company { playing, the_game };
-        let mut roots: Vec<(u32, &str)> = playing.iter().map(|s| (s.root_pid, s.exe_name.as_str())).collect();
+        let mut roots: Vec<(u32, &str)> = playing.iter().map(|s| (s.main_pid, s.exe_name.as_str())).collect();
         roots.retain(|(pid, _)| !company.is_part_of_the_game(*pid));
         roots.sort_unstable();
         roots.dedup();
@@ -203,18 +203,18 @@ pub(super) fn elsewhere(
         with_the_rest.any(|(app, _)| is_app(exe, &app.app))
     };
     let is_meant = |s: &&SessionScan| {
-        let is_game = the_game == Some(s.root_pid);
-        let is_on = if is_game { sound.records_game() } else { is_listed(&s.exe_name) && !company.is_part_of_the_game(s.root_pid) };
+        let is_game = the_game == Some(s.main_pid);
+        let is_on = if is_game { sound.records_game() } else { is_listed(&s.exe_name) && !company.is_part_of_the_game(s.main_pid) };
         is_on && !sound.left_out.iter().any(|out| is_app(&s.exe_name, out))
     };
-    let mut programs: Vec<u32> = playing.iter().filter(is_meant).map(|s| s.root_pid).collect();
+    let mut programs: Vec<u32> = playing.iter().filter(is_meant).map(|s| s.main_pid).collect();
     programs.sort_unstable();
     programs.dedup();
     // A mixer plays what it gets on its own devices on a real one. It would be
     // heard twice.
     let comes_back = |other: &str| is_virtual(other) && !is_virtual(device);
     programs.retain(|pid| {
-        let sounds = |here: bool| playing.iter().filter(move |s| s.root_pid == *pid && !s.device.is_empty() && (s.device == device) == here);
+        let sounds = |here: bool| playing.iter().filter(move |s| s.main_pid == *pid && !s.device.is_empty() && (s.device == device) == here);
         let is_heard = sounds(true).any(|s| s.active);
         let plays_there = || sounds(false).any(|s| s.active && !comes_back(&s.device));
         if !so_far.contains(pid) {

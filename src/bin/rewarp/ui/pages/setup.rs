@@ -3,13 +3,14 @@
 //! sign-in. The page bodies are in `settings::setup_pages`.
 
 use egui::{Align, Align2, Id, Layout, Order, Pos2, Rect, RichText, Rounding, Sense, Ui, UiBuilder, Vec2};
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, space, text};
 use rewarp::ui_kit::Button;
 
 use super::settings::setup_pages as pages;
 use super::{page_bar, topbar};
 use crate::state::RewarpUiState;
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 struct Step {
     /// Short name on the progress line.
@@ -92,16 +93,16 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now_
             page.add_space(space::XXL);
             let s = &STEPS[step];
             page.vertical_centered(|ui| {
-                ui.label(RichText::new(tr_ui(s.title)).font(text::heading()).color(color::TEXT));
+                ui.label(RichText::new(tr(s.title)).font(text::heading()).color(color::TEXT));
                 ui.add_space(space::XS + 2.0);
-                ui.label(RichText::new(tr_ui(s.hint)).font(text::body()).color(color::TEXT_MUTED));
+                ui.label(RichText::new(tr(s.hint)).font(text::body()).color(color::text_muted()));
             });
             page.add_space(space::XL);
             page.push_id(step, |ui| (s.body)(ui, state, now_secs));
 
             let foot = Rect::from_min_max(Pos2::new(col.left(), col.bottom() - 36.0), col.max);
-            let mut foot = ui.new_child(UiBuilder::new().max_rect(foot).layout(Layout::right_to_left(Align::Center)));
-            footer(&mut foot, state, step, now_secs);
+            let mut foot = ui.new_child(UiBuilder::new().max_rect(foot).layout(place::from_right()));
+            footer(&mut foot, state, step);
         });
     if state.first_run.step != step {
         // Or a double-click would leave out a step.
@@ -122,44 +123,44 @@ fn bar(ui: &mut Ui, state: &mut RewarpUiState, r: Rect) {
 fn progress(ui: &mut Ui, state: &mut RewarpUiState, step: usize) {
     let gap = space::SM;
     let n = STEPS.len() as f32;
-    let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::hover());
+    let row = place::strip(ui, 30.0);
     let w = (row.width() - gap * (n - 1.0)) / n;
     for (i, s) in STEPS.iter().enumerate() {
         let r = Rect::from_min_size(Pos2::new(row.left() + i as f32 * (w + gap), row.top()), Vec2::new(w, row.height()));
-        let resp = ui.interact(r, Id::new(("page_setup_step", i)), Sense::click());
+        let resp = place::clickable(ui, r, ("page_setup_step", i));
         let back = i < step;
         let bar = Rect::from_min_size(r.min, Vec2::new(w, 4.0));
         ui.painter().rect_filled(bar, Rounding::same(2.0), if i <= step { color::accent() } else { color::raised() });
         let fg = if i == step || (back && resp.hovered()) {
             color::TEXT
         } else if back {
-            color::TEXT_MUTED
+            color::text_muted()
         } else {
-            color::TEXT_DIM
+            color::text_dim()
         };
-        ui.painter().text(Pos2::new(r.center().x, r.bottom()), Align2::CENTER_BOTTOM, tr_ui(s.name), text::label(), fg);
+        ui.painter().text(Pos2::new(r.center().x, r.bottom()), Align2::CENTER_BOTTOM, tr(s.name), text::label(), fg);
         if back && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             go_to(state, i);
         }
     }
 }
 
-fn footer(ui: &mut Ui, state: &mut RewarpUiState, step: usize, now_secs: f64) {
+fn footer(ui: &mut Ui, state: &mut RewarpUiState, step: usize) {
     ui.spacing_mut().item_spacing.x = space::SM;
     let last = step + 1 == STEPS.len();
-    if ui.add(Button::primary(tr_ui(if last { "Start using Rewarp" } else { "Continue" }))).clicked() {
+    if ui.add(Button::primary(tr(if last { "Start using Rewarp" } else { "Continue" }))).clicked() {
         if last {
-            finish(state, now_secs);
+            finish(state);
         } else {
             go_to(state, step + 1);
         }
     }
-    if step > 0 && ui.add(Button::secondary(tr_ui("Back"))).clicked() {
+    if step > 0 && ui.add(Button::secondary(tr("Back"))).clicked() {
         go_to(state, step - 1);
     }
     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-        if !last && ui.add(Button::ghost(tr_ui("Skip setup"))).clicked() {
-            finish(state, now_secs);
+        if !last && ui.add(Button::ghost(tr("Skip setup"))).clicked() {
+            finish(state);
         }
     });
 }
@@ -170,9 +171,9 @@ fn go_to(state: &mut RewarpUiState, step: usize) {
     state.first_run.step = step;
 }
 
-fn finish(state: &mut RewarpUiState, now_secs: f64) {
+fn finish(state: &mut RewarpUiState) {
     go_to(state, 0);
     state.first_run.again = false;
     state.snapshot.config.app.welcomed = true;
-    state.push_config_update(now_secs);
+    state.send_settings();
 }

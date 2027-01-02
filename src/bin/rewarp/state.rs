@@ -2,9 +2,10 @@
 //! screen, and the work going on in the background.
 //!
 //! The window thread must never wait. Everything slow runs on another thread
-//! and hands its result over a channel, which `poll_background_ipc` empties
+//! and hands its result over a channel, which `take_in_results` empties
 //! once per frame.
 
+mod faults;
 mod jobs;
 mod making;
 mod nav;
@@ -14,11 +15,12 @@ mod player;
 mod recorder;
 #[cfg(test)]
 mod tests;
+mod unsaved;
 mod uploads;
 mod viewer;
 
 use std::cmp::Ordering;
-// `player.rs` takes `Path`, `thread`, `ColorImage` and `VideoDecoder` from here.
+// `player.rs` takes `Path`, `thread`, `ColorImage` and `ClipPlayer` from here.
 use std::path::Path;
 
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -27,16 +29,17 @@ use std::sync::{Arc, OnceLock};
 use egui::{ColorImage, TextureHandle};
 use rewarp::config::{AppConfig, Hotkey};
 use rewarp::ipc::{RecorderState, Request};
-use rewarp::library::ClipRecord;
-use rewarp::player::VideoDecoder;
+use rewarp::library::SavedClip;
+use rewarp::player::ClipPlayer;
 use rewarp::updater::ReleaseInfo;
 
+pub use faults::LOOK_AGAIN;
 pub use parts::*;
 pub use player::Player;
 pub use uploads::{Mark as CloudMark, Uploads, UPLOADING};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum NavTab {
+pub enum MainPage {
     Home,
     AllClips,
     Projects,
@@ -60,7 +63,7 @@ impl RewarpUiState {
     }
 }
 
-impl NavTab {
+impl MainPage {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Home => "home",
@@ -73,15 +76,17 @@ impl NavTab {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SortOrder {
+/// Which clip comes first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClipSort {
     Newest,
     Oldest,
     Longest,
 }
 
-impl SortOrder {
-    pub const ALL: [SortOrder; 3] = [Self::Newest, Self::Oldest, Self::Longest];
+impl ClipSort {
+    /// As the menu lists them.
+    pub const ALL: [Self; 3] = [Self::Newest, Self::Oldest, Self::Longest];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -91,7 +96,7 @@ impl SortOrder {
         }
     }
 
-    pub fn compare(self, a: &ClipRecord, b: &ClipRecord) -> Ordering {
+    pub fn compare(self, a: &SavedClip, b: &SavedClip) -> Ordering {
         // The id settles equal dates, so the order never jumps between frames.
         let newest = || (b.made_at, b.id).cmp(&(a.made_at, a.id));
         match self {
@@ -107,7 +112,7 @@ impl SortOrder {
 
 /// The `Debug` names are matched against a developer switch: do not rename.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SettingsCategory {
+pub enum SettingsTab {
     Capture,
     Clipping,
     Screenshots,
@@ -121,31 +126,28 @@ pub enum SettingsCategory {
     About,
 }
 
-impl SettingsCategory {
-    pub const ALL: [Self; 11] = [
-        Self::Capture,
-        Self::Clipping,
-        Self::Screenshots,
-        Self::Audio,
-        Self::Hotkeys,
-        Self::Games,
-        Self::Storage,
-        Self::Cloud,
-        Self::General,
-        Self::Appearance,
-        Self::About,
-    ];
+impl SettingsTab {
+    /// From top to bottom.
+    pub const ALL: [Self; 11] = {
+        use SettingsTab::*;
+        [Capture, Clipping, Screenshots, Audio, Hotkeys, Games, Storage, Cloud, General, Appearance, About]
+    };
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum UpdateStatus {
-    Idle,
-    Checking,
-    UpToDate,
-    Available(ReleaseInfo),
-    Downloading(ReleaseInfo),
-    Error(ReleaseInfo, String),
-    CheckFailed(String),
+/// What is known about a newer version, and how far getting it has come.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateStep {
+    NotAsked,
+    Asking,
+    /// Why nobody answered.
+    NoAnswer(String),
+    /// This is the newest version.
+    Newest,
+    /// There is one to install.
+    Ready(ReleaseInfo),
+    Loading(ReleaseInfo),
+    /// Why it was not installed.
+    Failed(ReleaseInfo, String),
 }
 
 /// Lets background threads wake the sleeping window. It knows the window only
@@ -185,7 +187,7 @@ pub struct RewarpUiState {
     pub photo: Option<Box<crate::ui::photo::PhotoEditor>>,
     /// It was left with its Back button.
     pub photo_back: bool,
-    /// This window is for one screenshot, see `connect_and_init`.
+    /// This window is for one screenshot, see `connected`.
     pub only_photo: bool,
     pub editor_save: Option<crate::ui::editor::SaveJob>,
     pub rename: RenameDialog,
@@ -200,19 +202,21 @@ pub struct RewarpUiState {
     /// What the recorder said last when it did not do something.
     pub refused: Option<String>,
     /// Result of "show in Explorer".
-    pub reveal_tx: Sender<bool>,
+    pub explorer_done: Sender<bool>,
 
     // Private helpers, each next to its code.
     waker: Waker,
     recorder: recorder::RecorderLink,
-    reveal_rx: Receiver<bool>,
+    explorer_results: Receiver<bool>,
     history: nav::History,
     thumbs: pictures::ThumbLoader,
+    faults: faults::Faults,
     icons: pictures::IconLoader,
     window_icon: pictures::WindowIcon,
     updates: jobs::Updates,
     export: making::ExportJobs,
-    audio_tracks: Option<viewer::AudioTracks>,
+    sound_tracks: Option<viewer::AudioTracks>,
+    unsaved: unsaved::Unsaved,
     #[cfg(test)]
     outbox: Option<tests::FakeRecorder>,
 }
@@ -226,7 +230,7 @@ impl RewarpUiState {
         recorder: recorder::RecorderLink,
         waker: Waker,
     ) -> Self {
-        let (reveal_tx, reveal_rx) = channel();
+        let (explorer_done, explorer_results) = channel();
         Self {
             link: Link {
                 up: answered,
@@ -257,18 +261,20 @@ impl RewarpUiState {
             uploads: Uploads::new(waker.clone()),
             banner: None,
             refused: None,
-            reveal_tx,
+            explorer_done,
 
             thumbs: pictures::ThumbLoader::new(waker.clone()),
+            faults: Default::default(),
             icons: pictures::IconLoader::new(waker.clone()),
             window_icon: Default::default(),
             waker,
             recorder,
-            reveal_rx,
-            history: nav::History::new(NavTab::Home),
+            explorer_results,
+            history: nav::History::new(MainPage::Home),
             updates: jobs::Updates::new(),
             export: Default::default(),
-            audio_tracks: None,
+            sound_tracks: None,
+            unsaved: Default::default(),
             #[cfg(test)]
             outbox: None,
         }
@@ -279,23 +285,24 @@ impl RewarpUiState {
         self.banner = Some((text.into(), at));
     }
 
-    pub fn should_show_bulk_action_bar(&self, modal_blocking: bool) -> bool {
-        !modal_blocking && !self.marked.ids.is_empty()
+    pub fn shows_selection_bar(&self, behind_dialog: bool) -> bool {
+        !behind_dialog && !self.marked.ids.is_empty()
     }
 
     /// Looks in the library first, then in the Trash.
-    pub fn any_clip(&self, id: i64) -> Option<&ClipRecord> {
-        let snapshot = &self.snapshot;
-        let mut all = snapshot.library.clips.iter().chain(&snapshot.library.trash);
-        all.find(|clip| clip.id == id)
+    pub fn any_clip(&self, id: i64) -> Option<&SavedClip> {
+        let library = &self.snapshot.library;
+        library.clip(id).or_else(|| library.trashed(id))
     }
 
-    pub fn used_storage_gb(&self) -> f32 {
+    pub fn used_gb(&self) -> f32 {
         (self.snapshot.library.used_bytes as f64 / (1u64 << 30) as f64) as f32
     }
 
-    pub fn is_eco_active(&self) -> bool {
-        rewarp::capture::is_eco_active(&self.snapshot.config, &self.snapshot.hardware)
+    /// On a weak computer there is less to look at.
+    pub fn saves_power(&self) -> bool {
+        let now = &self.snapshot;
+        rewarp::capture::saves_power(&now.config, &now.hardware)
     }
 
     pub fn hotkey_taken(&self, combo: &str) -> bool {
@@ -307,8 +314,8 @@ impl RewarpUiState {
 
     /// Stores the pressed combination in the hotkey that waits for one. It goes
     /// on waiting when Windows or another hotkey needs that combination.
-    pub fn apply_rebind(&mut self, combo: String, now_secs: f64) {
-        if rewarp::win_ffi::is_windows_shortcut(&combo) {
+    pub fn take_new_keys(&mut self, combo: String, now_secs: f64) {
+        if rewarp::win32::is_windows_shortcut(&combo) {
             if self.settings.rebind.is_some() {
                 self.banner = Some((TAKEN_BY_WINDOWS.to_owned(), now_secs));
             }
@@ -317,15 +324,15 @@ impl RewarpUiState {
         let Some(hotkey) = self.settings.rebind.take() else { return };
         // Only one of the two would work.
         let keys = &self.snapshot.config.keys;
-        let pressed = rewarp::win_ffi::parse_hotkey_combo(&combo);
-        let has = |other: Hotkey| rewarp::win_ffi::parse_hotkey_combo(&keys[other]) == pressed;
+        let pressed = rewarp::win32::keys_of_text(&combo);
+        let has = |other: Hotkey| rewarp::win32::keys_of_text(&keys[other]) == pressed;
         if pressed.is_some() && Hotkey::ALL.into_iter().any(|other| other != hotkey && has(other)) {
             self.settings.rebind = Some(hotkey);
             self.banner = Some(("Hotkey already in use".to_owned(), now_secs));
             return;
         }
         self.snapshot.config.keys.set(hotkey, combo);
-        self.push_config_update(now_secs);
+        self.send_settings();
     }
 
     /// Esc while a hotkey is set: in the pop-outs of the top bar everything
@@ -334,21 +341,21 @@ impl RewarpUiState {
         if self.pages.clips_open || self.pages.record_open {
             self.settings.rebind = None;
         } else {
-            self.apply_rebind("None".to_owned(), now_secs);
+            self.take_new_keys("None".to_owned(), now_secs);
         }
     }
 
     /// The folder picker blocks this window on purpose, like any file dialog.
     pub fn pick_clips_folder(&mut self, now_secs: f64) {
         let current = &self.snapshot.config.library.folder;
-        if let Some(path) = rewarp::win_ffi::pick_folder_dialog(current) {
+        if let Some(path) = rewarp::win32::ask_for_folder(current) {
             self.use_clips_folder(path, now_secs);
         }
     }
 
     /// Any but those of Rewarp itself, where it removes old files.
     fn use_clips_folder(&mut self, path: String, now_secs: f64) {
-        if rewarp::library::is_inside(&AppConfig::app_data_dir(), Path::new(&path)) {
+        if rewarp::library::is_inside(&AppConfig::rewarp_folder(), Path::new(&path)) {
             self.banner = Some(("Can't use this folder. Choose another one.".to_owned(), now_secs));
             return;
         }
@@ -357,16 +364,16 @@ impl RewarpUiState {
             // Without it the recorder says that the folder is not there.
             let _ = std::fs::create_dir_all(&folder);
         }
-        self.dispatch_ipc(Request::MoveLibrary { to: folder.to_string_lossy().into_owned() }, now_secs);
+        self.ask_recorder(Request::MoveLibrary { to: folder.to_string_lossy().into_owned() });
     }
 
-    pub fn format_relative_unix(unix_secs: i64) -> String {
-        relative_time(rewarp::win_ffi::unix_now_secs().saturating_sub(unix_secs))
+    pub fn ago_text(unix_secs: i64) -> String {
+        time_ago(rewarp::win32::unix_time().saturating_sub(unix_secs))
     }
 }
 
 /// Rounded down; a time in the future counts as now.
-fn relative_time(secs_ago: i64) -> String {
+fn time_ago(secs_ago: i64) -> String {
     match secs_ago {
         ..=59 => "Just now".to_owned(),
         60..=3599 => format!("{}m ago", secs_ago / 60),

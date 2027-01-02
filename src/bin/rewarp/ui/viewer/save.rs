@@ -10,14 +10,14 @@ pub(super) fn reset(state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLayout)
     state.viewer.trim.to = f.dur;
     state.viewer.muted_tracks.clear();
     state.viewer.smoothness = None;
-    crate::ui::pages::push_edit_state(state, l.audio_tracks().len());
+    crate::ui::pages::push_edit_state(state, l.sound_tracks().len());
     f.ctx.request_repaint();
 }
 
 /// The number of tracks for the muted list. While the tracks are not known yet
 /// it still covers every muted one: an edit is never dropped in silence.
 fn track_count(state: &RewarpUiState, l: &ModalLayout) -> usize {
-    match l.audio_tracks().len() {
+    match l.sound_tracks().len() {
         0 => state.viewer.muted_tracks.iter().max().map_or(0, |t| t + 1),
         n => n,
     }
@@ -35,37 +35,37 @@ pub(super) fn save_edits(state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLa
     let tracks = track_count(state, l);
     let edit = TrimEdit {
         id: f.clip.id,
-        start_secs: state.viewer.trim.from,
-        end_secs: state.viewer.trim.to,
+        starts_at: state.viewer.trim.from,
+        ends_at: state.viewer.trim.to,
         overwrite,
-        muted_audio_tracks: state.effective_muted_tracks(tracks),
-        track_volumes: state.active_stem_gains_vec(tracks),
+        silent_tracks: state.tracks_muted_now(tracks),
+        volumes: state.muted_as_volumes(tracks),
         smoothness: state.viewer.smoothness,
         ..Default::default()
     };
     if state.was_made_smoother(f.clip) {
         if state.start_smooth_save(f.clip, edit, f.now_secs) {
-            state.close_clip_modal();
+            state.close_viewer();
         }
         return;
     }
     if overwrite {
         release_file(state, f.clip);
     }
-    state.dispatch_ipc(Request::SaveEdit(edit), f.now_secs);
-    state.close_clip_modal();
+    state.ask_recorder(Request::SaveEdit(edit));
+    state.close_viewer();
 }
 
 /// Lets go of the clip's file, which takes a moment. The recorder waits until it
 /// is free before it puts the new one in its place.
-fn release_file(state: &mut RewarpUiState, clip: &ClipRecord) {
+fn release_file(state: &mut RewarpUiState, clip: &SavedClip) {
     if let Some(decoder) = state.player.decoder.take() {
         decoder.end();
     }
     state.player.texture = None;
     state.viewer.film.clear();
     state.viewer.scrub.clear();
-    state.invalidate_thumb_cache(&clip.picture);
+    state.read_thumbnail_again(&clip.picture);
 }
 
 pub(super) fn copy(state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLayout) {
@@ -81,10 +81,10 @@ pub(super) fn copy(state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLayout) 
         clip_id: f.clip.id,
         src: f.clip.file.clone().into(),
         dir: std::env::temp_dir(),
-        unix_secs: rewarp::win_ffi::unix_now_secs(),
+        unix_secs: rewarp::win32::unix_time(),
         range: state.viewer.trim.range(),
-        muted: state.effective_muted_tracks(tracks),
-        volumes: state.active_stem_gains_vec(tracks),
+        muted: state.tracks_muted_now(tracks),
+        volumes: state.muted_as_volumes(tracks),
     };
     let trim = if f.is_trimmed(state) { state.hand_out_trim() } else { None };
     let ctx = f.ctx.clone();

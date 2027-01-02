@@ -13,12 +13,7 @@ pub(super) fn part(ui: &mut Ui, name: &str, rect: Rect, opacity: f32) -> Ui {
 
 /// Draws the window view and returns what was chosen in it.
 pub(super) fn render(state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLayout) -> Option<Action> {
-    let area = egui::Area::new(Id::new("clip_modal_overlay"))
-        .order(Order::Foreground)
-        .fixed_pos(l.bar.min)
-        .constrain(false)
-        .fade_in(false);
-    let chosen = area.show(f.ctx, |ui| contents(ui, state, f, l)).inner;
+    let chosen = sheet(l.bar.min).show(f.ctx, |ui| contents(ui, state, f, l)).inner;
     let chosen = chosen.or(pages::show_clip_menu(f.ctx, state, f.now_secs));
     // The clip menu may have taken the clip away already.
     chosen.filter(|_| state.viewer.clip == Some(f.clip.id))

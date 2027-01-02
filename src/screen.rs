@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, IDXGIOutput};
 
 use crate::log;
-use crate::win_ffi::{self, OurScreen};
+use crate::win32::{self, OurScreen};
 
 const LOOK_EVERY: Duration = Duration::from_millis(500);
 /// A screen that keeps up is looked at again after this long.
@@ -132,14 +132,14 @@ impl Default for Watcher {
 impl Watcher {
     /// Whether the window has to draw steadily now.
     fn look(&mut self) -> bool {
-        let screen = win_ffi::our_screen();
+        let screen = win32::our_screen();
         SET_TO.store(screen.as_ref().map_or(0, |s| s.hz), Ordering::Relaxed);
         let drawn = DRAWN.load(Ordering::Relaxed);
         let rests = drawn.wrapping_sub(std::mem::replace(&mut self.drawn, drawn)) <= 1;
         let Some(screen) = screen.filter(|s| s.in_front) else { return false };
         // Steady drawing takes power, and a laptop may slow its screen down
         // itself to save some.
-        if win_ffi::is_on_battery_or_power_saver() {
+        if win32::is_on_battery_or_power_saver() {
             return false;
         }
         let place = (screen.name.clone(), screen.hz);
@@ -196,7 +196,7 @@ fn pictures_per_sec(output: &IDXGIOutput) -> Option<f32> {
     let next = || {
         // SAFETY: a call on a live object.
         unsafe { output.WaitForVBlank() }.ok()?;
-        Some(win_ffi::qpc_now_100ns())
+        Some(win32::now_100ns())
     };
     let times: Vec<i64> = std::iter::repeat_with(next).take(PICTURES as usize + 1).collect::<Option<_>>()?;
     per_sec(&times)
@@ -294,7 +294,7 @@ mod tests {
     #[test]
     #[ignore = "needs a screen that is on"]
     fn this_screen_shows_what_it_is_set_to() {
-        for screen in win_ffi::monitors() {
+        for screen in win32::monitors() {
             let real = output_of(screen.handle).and_then(|output| pictures_per_sec(&output));
             println!("{} ({:?}): {real:?} pictures per second", screen.name, screen.model);
         }

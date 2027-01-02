@@ -448,7 +448,7 @@ impl Bar {
                 if lit {
                     on.fill(place, 7.0 * self.scale, color::grey_button(), 1.0);
                 }
-                let ink = if lit || button.is_chosen(look) { color::TEXT } else { color::TEXT_MUTED };
+                let ink = if lit || button.is_chosen(look) { color::TEXT } else { color::text_muted() };
                 if let Button::Wait(secs) = button {
                     let words = seconds(secs);
                     on.write(&words, &self.font, RECT { left: place.left + self.px(12.0), ..place }, DT_LEFT | HOW, ink);
@@ -469,7 +469,7 @@ impl Bar {
     /// What lies behind a button. Gives the ink for what is written on it.
     fn back(&self, on: &mut Canvas, place: RECT, chosen: bool, lit: bool) -> Color32 {
         if !chosen && !lit {
-            return color::TEXT_MUTED;
+            return color::text_muted();
         }
         on.fill(place, 7.0 * self.scale, if chosen { color::grey_button_hover() } else { color::grey_button() }, 1.0);
         color::TEXT
@@ -477,7 +477,7 @@ impl Bar {
 
     fn button(&self, on: &mut Canvas, button: Button, place: RECT, look: Look, lit: bool) {
         if button == Button::Grip {
-            return on.write(icons::GRIP, &self.bold_icons, place, DT_CENTER | HOW, if lit { color::TEXT } else { color::TEXT_MUTED });
+            return on.write(icons::GRIP, &self.bold_icons, place, DT_CENTER | HOW, if lit { color::TEXT } else { color::text_muted() });
         }
         if button == Button::New {
             on.fill(place, 9.0 * self.scale, if lit { color::accent_hover() } else { color::accent() }, 1.0);

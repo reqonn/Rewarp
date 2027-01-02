@@ -41,7 +41,7 @@ fn start(ctx: &Context) -> Readers {
     let (tx, done) = channel();
     let ctx = ctx.clone();
     let read = move |job: Job| {
-        rewarp::win_ffi::lower_thread_priority();
+        rewarp::win32::lower_thread_priority();
         let picture = rewarp::screenshot::small::of(&job.0);
         let picture = picture.map(|p| ColorImage::from_rgba_unmultiplied([p.width() as usize, p.height() as usize], p.as_raw()));
         if tx.send((job, picture)).is_ok() {

@@ -1,6 +1,7 @@
 //! The arrows to the previous and next clip at the window's edges.
 
 use super::*;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::radius;
 
 const SIZE: Vec2 = Vec2::new(36.0, 52.0);
@@ -15,7 +16,7 @@ pub(super) fn places(screen: Rect) -> [Rect; 2] {
 
 /// Draws both and returns the clip whose arrow was clicked.
 pub(super) fn show(ui: &mut Ui, f: &ViewerFrame, screen: Rect, alpha: f32) -> Option<i64> {
-    let to = [f.prev_clip_id, f.next_clip_id];
+    let to = [f.clip_before, f.clip_after];
     let on = pair(ui, to.map(|id| id.is_some()), ["Previous clip", "Next clip"], screen, alpha)?;
     to[usize::from(on)]
 }
@@ -40,7 +41,7 @@ fn arrow(ui: &mut Ui, rect: Rect, there: bool, name: &'static str, forward: bool
     let hot = there && resp.hovered();
     let outwards = if forward { 1.0 } else { -1.0 };
 
-    let push = 2.0 * ease_out_cubic(ctx.animate_bool_with_time(id, hot, 0.12)) + swap::arrow_nudge(&ctx, forward);
+    let push = 2.0 * ease_out(ctx.animate_bool_with_time(id, hot, 0.12)) + swap::arrow_nudge(&ctx, forward);
     let edge_x = if forward { rect.right() - FROM_EDGE } else { rect.left() + FROM_EDGE };
     let middle = Pos2::new(edge_x, rect.center().y);
     let tip = middle + Vec2::new(outwards * (6.0 + push), 0.0);
@@ -55,7 +56,7 @@ fn arrow(ui: &mut Ui, rect: Rect, there: bool, name: &'static str, forward: bool
 
     if hot {
         ctx.set_cursor_icon(CursorIcon::PointingHand);
-        paint_name(ui, tr_ui(name), middle, alpha);
+        paint_name(ui, tr(name), middle, alpha);
     }
     there && resp.clicked()
 }
@@ -63,7 +64,7 @@ fn arrow(ui: &mut Ui, rect: Rect, there: bool, name: &'static str, forward: bool
 fn paint_name(ui: &Ui, name: &str, middle: Pos2, alpha: f32) {
     let ctx = ui.ctx();
     let screen = ctx.screen_rect();
-    let mut painter = ctx.layer_painter(egui::LayerId::new(Order::Tooltip, Id::new("viewer_arrow_name")));
+    let mut painter = place::over_all(ctx, "viewer_arrow_name");
     painter.multiply_opacity(alpha);
     let galley = painter.layout_no_wrap(name.to_owned(), FontId::proportional(12.5), Color32::WHITE);
     let size = galley.size() + Vec2::new(24.0, 12.0);

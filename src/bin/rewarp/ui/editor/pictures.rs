@@ -12,7 +12,7 @@ use super::{drafts, stem, Added, Editor};
 use crate::state::RewarpUiState;
 use crate::ui::pages::widgets::{forget_menu, menu_divider, menu_item, popup_menu, ItemKind};
 use crate::ui::photo::{hidden_areas, Before, Drawing, PhotoEditor, AREA, DRAWING};
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 const MENU: &str = "editor_media_menu";
 
@@ -75,7 +75,7 @@ impl Editor {
         let (rest, areas) = hidden_areas(photo);
         let ink = rest.ink().map(|a| share_of(a, rest.size));
         self.drawings.insert(path.clone(), rest);
-        let picture = |path: String, name: &str| Media::picture(path, tr_ui(name).to_owned(), photo.size.0, photo.size.1);
+        let picture = |path: String, name: &str| Media::picture(path, tr(name).to_owned(), photo.size.0, photo.size.1);
         let (drawing, blur) = (picture(path, "Drawing"), picture(file.with_file_name(AREA).to_string_lossy().into_owned(), "Blur"));
         let tall = photo.size.1.max(1) as f32;
         let areas: Vec<([f32; 4], Hides)> = areas.iter().map(|m| (share_of(m.area(), photo.size), Hides { soft: m.cover == Cover::Soft, much: m.width / tall })).collect();
@@ -174,7 +174,7 @@ pub(super) fn open_asked(ctx: &Context, e: &mut Editor, state: &mut RewarpUiStat
     let path = PathBuf::from(&m.path);
     if !path.exists() {
         let now = ctx.input(|i| i.time);
-        state.banner = Some((tr_ui("This picture cannot be read").to_owned(), now));
+        state.banner = Some((tr("This picture cannot be read").to_owned(), now));
         return;
     }
     e.preview.pause();
@@ -239,7 +239,7 @@ pub(super) fn menu(ctx: &Context, e: &mut Editor) {
     } else if edit {
         e.edit_picture = Some(media);
     } else if reveal {
-        std::thread::spawn(move || rewarp::win_ffi::reveal_in_explorer(&m.path));
+        std::thread::spawn(move || rewarp::win32::reveal_in_explorer(&m.path));
     } else if remove {
         e.h.edit("forget", |p| p.forget_media(media));
         e.h.settle();

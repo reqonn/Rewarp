@@ -1,25 +1,10 @@
 //! Without network and without starting anything.
 
 use super::*;
+use crate::test_dir::TestDir;
 use serde_json::json;
 
 const GOOD_URL: &str = "https://github.com/reqonn/Rewarp/releases/download/v3/Rewarp-Setup-x64.exe";
-
-struct TempFolder(PathBuf);
-
-impl TempFolder {
-    fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("rewarp-update-{}-{name}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-}
-
-impl Drop for TempFolder {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 fn parsed(release: Value) -> ReleaseInfo {
     parse_release(release.to_string().as_bytes())
@@ -128,7 +113,7 @@ fn strange_releases_do_no_harm() {
     assert_eq!(parse_release(b"[1]"), Ok(None));
     assert!(parse_release(b"<html>")
         .unwrap_err()
-        .starts_with("Invalid release JSON: "));
+        .starts_with("GitHub's answer cannot be read: "));
 }
 
 #[test]
@@ -151,57 +136,48 @@ fn checksum_lists_are_read() {
 
 #[test]
 fn a_download_is_checked() {
-    let dir = TempFolder::new("check");
-    let path = dir.0.join("x.exe");
+    let dir = TestDir::new("update-check");
+    let path = dir.join("x.exe");
     let check = |info: &Installer, list: Option<String>| {
         open_checked(&path, info, |_| list)
             .map(drop)
             .unwrap_err()
     };
     let mut info = Installer { url: GOOD_URL.to_owned(), ..Installer::default() };
-    assert!(check(&info, None).starts_with("Downloaded file missing: "));
+    assert!(check(&info, None).starts_with("The download is gone: "));
     fs::write(&path, "MZ").unwrap();
-    assert_eq!(check(&info, None), "Downloaded installer is incomplete");
+    assert_eq!(check(&info, None), "The download is not complete");
     fs::write(&path, vec![0; MIN_INSTALLER_BYTES]).unwrap();
-    assert_eq!(
-        check(&info, None),
-        "Downloaded file is not a valid Windows executable"
-    );
+    assert_eq!(check(&info, None), "The download is not a program");
     let mut data = b"MZ".to_vec();
     data.resize(MIN_INSTALLER_BYTES, 7);
     fs::write(&path, &data).unwrap();
-    assert!(check(&info, None).starts_with("Release has no SHA-256 checksum"));
+    assert!(check(&info, None).starts_with("This version has no checksum."));
     info.checksums = Some("https://github.com/sums".to_owned());
-    assert_eq!(
-        check(&info, None),
-        "Failed to download release checksum file"
-    );
+    assert_eq!(check(&info, None), "The checksum could not be downloaded");
     let other = format!("{} other.exe", "a".repeat(64));
-    assert!(check(&info, Some(other)).starts_with("No matching SHA-256 entry"));
+    assert!(check(&info, Some(other)).starts_with("The list of checksums has none"));
     let wrong = format!("{} Rewarp-Setup-x64.exe", "a".repeat(64));
-    assert!(check(&info, Some(wrong)).starts_with("Installer SHA-256 verification failed"));
+    assert!(check(&info, Some(wrong)).starts_with("The download is damaged or was changed"));
 
     info.sha256 = Some(sha256(&data).unwrap());
     let open = open_checked(&path, &info, |_| panic!("not needed")).unwrap();
     assert!(fs::write(&path, "swapped").is_err());
     assert!(fs::remove_file(&path).is_err());
-    assert!(fs::rename(&path, dir.0.join("y.exe")).is_err());
+    assert!(fs::rename(&path, dir.join("y.exe")).is_err());
     assert_eq!(fs::read(&path).unwrap(), data);
     drop(open);
 }
 
 #[test]
 fn an_untrusted_installer_is_not_even_fetched() {
-    let dir = TempFolder::new("untrusted");
-    let updates = dir.0.join("updates");
+    let dir = TestDir::new("update-untrusted");
+    let updates = dir.join("updates");
     let mut info = ReleaseInfo::default();
     assert_eq!(install(&info, &updates), Err(NO_INSTALLER.to_owned()));
     let url = "https://github.com.evil.example/x.exe".to_owned();
     info.installer = Some(Installer { url, ..Installer::default() });
-    assert_eq!(
-        install(&info, &updates),
-        Err("Untrusted installer download URL".to_owned())
-    );
+    assert!(install(&info, &updates).unwrap_err().starts_with("Setup is not on GitHub"));
     assert!(!updates.exists());
 }
 
@@ -213,27 +189,27 @@ fn windows_computes_the_hash() {
 
 #[test]
 fn only_downloaded_installers_are_removed() {
-    let dir = TempFolder::new("remove");
+    let dir = TestDir::new("update-remove");
     let name = download_name("3.0/..\\é");
     assert_eq!(
         name,
         format!("Rewarp-Setup-3.0_..__-{}.exe", std::process::id())
     );
-    fs::write(dir.0.join(&name), "").unwrap();
-    fs::write(dir.0.join("notes.txt"), "").unwrap();
-    fs::create_dir(dir.0.join("Rewarp-Setup-folder")).unwrap();
-    remove_downloads_in(&dir.0);
-    remove_downloads_in(&dir.0.join("missing"));
-    assert!(!dir.0.join(&name).exists());
-    assert!(dir.0.join("notes.txt").exists() && dir.0.join("Rewarp-Setup-folder").exists());
+    fs::write(dir.join(&name), "").unwrap();
+    fs::write(dir.join("notes.txt"), "").unwrap();
+    fs::create_dir(dir.join("Rewarp-Setup-folder")).unwrap();
+    remove_downloads_in(&dir);
+    remove_downloads_in(&dir.join("missing"));
+    assert!(!dir.join(&name).exists());
+    assert!(dir.join("notes.txt").exists() && dir.join("Rewarp-Setup-folder").exists());
 }
 
 #[test]
 fn a_folder_for_administrators_is_noticed() {
-    let dir = TempFolder::new("rights");
-    assert!(!needs_admin(&dir.0));
-    assert!(!needs_admin(&dir.0.join("missing")), "another problem");
-    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0, "nothing stays there");
+    let dir = TestDir::new("update-rights");
+    assert!(!needs_admin(&dir));
+    assert!(!needs_admin(&dir.join("missing")), "another problem");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0, "nothing stays there");
     // Nobody but Windows itself may write here, not even an administrator.
     let windows = std::env::var_os("SystemRoot").unwrap();
     assert!(needs_admin(&Path::new(&windows).join(r"servicing\Packages")));

@@ -3,7 +3,7 @@
 
 use egui::{Color32, ColorImage};
 
-use super::frame_pool::FrameBufferPool;
+use super::frame_pool::SpareFrames;
 
 /// The visible part of a stored picture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,7 +41,7 @@ impl<'a> Nv12<'a> {
     }
 
     /// The visible part in its full size.
-    pub(super) fn full(&self, see: Crop, pool: &FrameBufferPool) -> ColorImage {
+    pub(super) fn full(&self, see: Crop, pool: &SpareFrames) -> ColorImage {
         let [x0, y0, w, h] = [see.x, see.y, see.w, see.h].map(|v| v as usize);
         let (last_col, last_row) = ((x0 + w - 1) / 2, (y0 + h - 1) / 2);
         let mut pixels = pool.take(w * h);
@@ -63,7 +63,7 @@ impl<'a> Nv12<'a> {
 
     /// The visible part in half its size: cheaper, and smoother than leaving
     /// out every second pixel.
-    pub(super) fn half(&self, see: Crop, pool: &FrameBufferPool) -> ColorImage {
+    pub(super) fn half(&self, see: Crop, pool: &SpareFrames) -> ColorImage {
         let [x0, y0, w, h] = [see.x / 2, see.y / 2, (see.w / 2).max(1), (see.h / 2).max(1)].map(|v| v as usize);
         let mut pixels = pool.take(w * h);
         for (y, out) in pixels.chunks_exact_mut(w).enumerate() {
@@ -112,7 +112,7 @@ fn real_pitch(len: usize, w: u32, h: u32, reported: u32) -> u32 {
 }
 
 /// A picture of 4 bytes per pixel, in the order blue, green, red.
-pub(super) fn bgra_image(data: &[u8], w: u32, h: u32, stride: u32, pool: &FrameBufferPool) -> Option<ColorImage> {
+pub(super) fn bgra_image(data: &[u8], w: u32, h: u32, stride: u32, pool: &SpareFrames) -> Option<ColorImage> {
     let (w, h) = (w as usize, h as usize);
     let tight = w * 4;
     let stride = Some(stride as usize).filter(|s| *s >= tight && s * h <= data.len()).unwrap_or(tight);
@@ -155,20 +155,20 @@ mod tests {
         assert_eq!(real_pitch(data.len(), 70, 40, 70), 128);
         let see = Crop { x: 0, y: 0, w: 70, h: 40 };
         let nv12 = Nv12::new(&data, see, 70, false).unwrap();
-        let img = nv12.full(see, &FrameBufferPool::new());
+        let img = nv12.full(see, &SpareFrames::new());
         assert_eq!(img.size, [70, 40]);
         assert_eq!(img.pixels[0], Color32::from_rgb(0, 0, 0));
         assert_eq!(img.pixels[..70], img.pixels[39 * 70..]);
         assert!(img.pixels[69].r() > 220);
         let inner = Crop { x: 10, y: 4, w: 20, h: 8 };
-        assert_eq!(nv12.full(inner, &FrameBufferPool::new()).pixels[..20], img.pixels[10..30]);
+        assert_eq!(nv12.full(inner, &SpareFrames::new()).pixels[..20], img.pixels[10..30]);
     }
 
     #[test]
     fn half_size_keeps_the_picture() {
         let data = stored(64, 32, 64, 32);
         let see = Crop { x: 0, y: 0, w: 64, h: 32 };
-        let half = Nv12::new(&data, see, 64, false).unwrap().half(see, &FrameBufferPool::new());
+        let half = Nv12::new(&data, see, 64, false).unwrap().half(see, &SpareFrames::new());
         assert_eq!(half.size, [32, 16]);
         assert!(half.pixels[..32].windows(2).all(|p| p[0].r() <= p[1].r()));
     }
@@ -177,8 +177,8 @@ mod tests {
     fn short_data_is_refused() {
         let see = Crop { x: 0, y: 0, w: 64, h: 32 };
         assert!(Nv12::new(&[0; 64 * 32], see, 64, false).is_none());
-        assert!(bgra_image(&[0; 100], 64, 32, 256, &FrameBufferPool::new()).is_none());
-        let img = bgra_image(&[3, 2, 1, 0, 9, 9, 9, 9, 6, 5, 4, 0, 9, 9, 9, 9], 1, 2, 8, &FrameBufferPool::new()).unwrap();
+        assert!(bgra_image(&[0; 100], 64, 32, 256, &SpareFrames::new()).is_none());
+        let img = bgra_image(&[3, 2, 1, 0, 9, 9, 9, 9, 6, 5, 4, 0, 9, 9, 9, 9], 1, 2, 8, &SpareFrames::new()).unwrap();
         assert_eq!(img.pixels, [Color32::from_rgb(1, 2, 3), Color32::from_rgb(4, 5, 6)]);
     }
 }

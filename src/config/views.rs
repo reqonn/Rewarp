@@ -82,15 +82,15 @@ impl AppConfig {
         i64::from(self.library.trash_days.clamp(1, 90)) * SECS_PER_DAY
     }
 
-    pub fn top_bar_quality_label(&self) -> String {
-        format!("{} {}", self.video.resolution.label(), self.video.fps.compact_label())
+    pub fn quality_in_top_bar(&self) -> String {
+        format!("{} {}", self.video.resolution.label(), self.video.fps.tight_label())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{ClipLength, FrameRate, Resolution};
+    use crate::config::{FrameRate, ReplayLength, Resolution};
 
     #[test]
     fn a_replay_switched_off_stays_off() {
@@ -116,12 +116,12 @@ mod tests {
     fn a_profile_replaces_only_what_it_sets() {
         let cfg = AppConfig { games: crate::config::GameSettings { profiles: vec![GameProfile {
                 game: "Valorant".into(),
-                clip_length: Some(ClipLength::Min2),
+                clip_length: Some(ReplayLength::Min2),
                 post_buffer: Some(10),
                 ..Default::default()
             }], ..Default::default() }, ..Default::default() };
         let own = cfg.for_game(Some("valorant"));
-        assert_eq!(own.replay.length, ClipLength::Min2);
+        assert_eq!(own.replay.length, ReplayLength::Min2);
         assert_eq!(own.replay.after_secs, 10);
         assert_eq!((own.video.resolution, own.video.fps), (cfg.video.resolution, cfg.video.fps));
         assert_eq!(cfg.for_game(None), cfg);
@@ -192,9 +192,9 @@ mod tests {
     #[test]
     fn the_top_bar_names_size_and_frame_rate() {
         let mut cfg = AppConfig::default();
-        assert_eq!(cfg.top_bar_quality_label(), "1080p 60fps");
+        assert_eq!(cfg.quality_in_top_bar(), "1080p 60fps");
         cfg.video.resolution = Resolution::Native;
         cfg.video.fps = FrameRate::Fps120;
-        assert_eq!(cfg.top_bar_quality_label(), "Native 120fps");
+        assert_eq!(cfg.quality_in_top_bar(), "Native 120fps");
     }
 }

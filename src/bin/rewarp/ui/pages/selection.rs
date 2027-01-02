@@ -10,13 +10,13 @@ use rewarp::ui_kit::icons;
 use super::widgets::{self, menu_heading, menu_item, ItemKind};
 use super::{folders, library};
 use crate::state::RewarpUiState;
-use crate::ui::tr_ui;
+use crate::ui::tr;
 use bar::{Chosen, Pressed, Tool};
 
 const FOLDER_MENU_AT: &str = "page_sel_menu_at";
 
 pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now_secs: f64, blocked: bool) {
-    let shown = state.should_show_bulk_action_bar(blocked);
+    let shown = state.shows_selection_bar(blocked);
     let all_starred = shown && library::all_starred(state);
     let chosen = shown.then(|| {
         let star = if all_starred { "Unfavorite" } else { "Favorite" };
@@ -40,7 +40,7 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now_
         Some(Pressed::Tool(0, button)) => ctx.data_mut(|d| d.insert_temp(Id::new(FOLDER_MENU_AT), button.left())),
         Some(Pressed::Tool(1, _)) => {
             let ids = state.marked.ids.clone();
-            library::star_clips(state, &ids, !all_starred, now_secs);
+            library::star_clips(state, &ids, !all_starred);
         }
         Some(Pressed::Tool(2, _)) => export_selected(state),
         Some(Pressed::Tool(..)) => super::deleting::clips(state, state.marked.ids.clone(), now_secs),
@@ -82,13 +82,13 @@ fn folder_menu(ctx: &egui::Context, state: &mut RewarpUiState, bar: Rect, now_se
     if let Some(f) = &pick {
         folders::move_clips(state, &ids, f.as_deref(), now_secs);
         if f.is_none() {
-            state.banner = Some((tr_ui("Moved back to your library").to_owned(), now_secs));
+            state.banner = Some((tr("Moved back to your library").to_owned(), now_secs));
         }
         state.marked.clear();
     }
     if new_folder {
         state.pages.pending_move = ids;
-        folders::create_now(ctx, state, now_secs);
+        folders::create_now(state, now_secs);
         state.marked.clear();
     }
     if pick.is_some() || new_folder || close {
@@ -102,12 +102,12 @@ fn export_selected(state: &mut RewarpUiState) {
     let files: Vec<String> = state
         .marked.ids
         .iter()
-        .filter_map(|id| state.snapshot.library.clips.iter().find(|c| c.id == *id).map(|c| c.file.clone()))
+        .filter_map(|id| state.snapshot.library.clip(*id).map(|c| c.file.clone()))
         .collect();
     if files.is_empty() || state.waiting.export.is_some() {
         return;
     }
-    let Some(dest) = rewarp::win_ffi::pick_export_folder_dialog() else {
+    let Some(dest) = rewarp::win32::ask_where_to_export() else {
         return;
     };
     let (tx, rx) = std::sync::mpsc::channel();
@@ -131,8 +131,10 @@ fn copy_into(file: &Path, folder: &Path) -> std::io::Result<()> {
     // Half a copy must never look like a whole clip.
     let half = free(&format!("{ending}.part"));
     let copied = std::fs::copy(file, &half).and_then(|_| {
+        // All of it, also when a USB stick is pulled out right away.
+        rewarp::clip_file::flush_file(&half)?;
         let to = free(&ending);
-        rewarp::library::rights::when_free(|| rewarp::win_ffi::rename_new(&half, &to))
+        rewarp::library::rights::when_free(|| rewarp::win32::rename_new(&half, &to))
     });
     copied.inspect_err(|_| drop(std::fs::remove_file(&half)))
 }
@@ -140,11 +142,11 @@ fn copy_into(file: &Path, folder: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
 
     #[test]
     fn clips_with_the_same_name_are_all_exported() {
-        let dir = std::env::temp_dir().join(format!("rewarp_export_test_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::new("export");
         for folder in ["a", "b", "out"] {
             std::fs::create_dir_all(dir.join(folder)).unwrap();
             std::fs::write(dir.join(folder).join("Win.mp4"), folder).unwrap();
@@ -156,6 +158,5 @@ mod tests {
         assert_eq!([read("Win.mp4"), read("Win_2.mp4"), read("Win_3.mp4")], ["out", "a", "b"]);
         assert!(copy_into(&dir.join("gone.mp4"), &dir.join("out")).is_err());
         assert_eq!(std::fs::read_dir(dir.join("out")).unwrap().count(), 3, "nothing half done stays");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

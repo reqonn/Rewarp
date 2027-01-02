@@ -3,14 +3,15 @@
 
 use egui::text::{CCursor, CCursorRange};
 use egui::text_edit::TextEditState;
-use egui::{Color32, ColorImage, CursorIcon, Id, Pos2, Rect, Rounding, Sense, TextureOptions, Ui, Vec2};
+use egui::{Color32, ColorImage, CursorIcon, Id, Rect, Rounding, TextureOptions, Ui, Vec2};
 use rewarp::photo::{emoji, Kind};
 use rewarp::ui_kit::icons;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space};
 
 use super::side::WORDS;
 use super::PhotoEditor;
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 const COLUMNS: usize = 6;
 /// How large they are shown.
@@ -27,10 +28,10 @@ pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor) {
     let shown = if e.all_faces { emoji::ALL.len() } else { COLUMNS - 1 };
     let cell = Vec2::new(ui.available_width() / COLUMNS as f32, 36.0);
     let rows = (shown + 1).div_ceil(COLUMNS);
-    let (all, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), cell.y * rows as f32), Sense::hover());
+    let all = place::strip(ui, cell.y * rows as f32);
     let button = |ui: &Ui, n: usize| {
         let r = Rect::from_min_size(all.min + Vec2::new((n % COLUMNS) as f32 * cell.x, (n / COLUMNS) as f32 * cell.y), cell).shrink(1.0);
-        let resp = ui.interact(r, Id::new(("photo_emoji", n)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let resp = place::clickable(ui, r, ("photo_emoji", n)).on_hover_cursor(CursorIcon::PointingHand);
         if resp.hovered() {
             ui.painter().rect_filled(r, Rounding::same(radius::MD), color::hover());
         }
@@ -41,8 +42,7 @@ pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor) {
     for (n, name) in emoji::ALL.iter().enumerate().take(shown) {
         let (r, resp) = button(ui, place(n));
         if let Some(face) = e.faces.get(n) {
-            let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-            ui.painter().image(face.id(), Rect::from_center_size(r.center(), Vec2::splat(SIDE)), whole, Color32::WHITE);
+            ui.painter().image(face.id(), Rect::from_center_size(r.center(), Vec2::splat(SIDE)), place::WHOLE, Color32::WHITE);
         }
         if resp.clicked() {
             e.take_emoji(ui.ctx(), name);
@@ -50,8 +50,8 @@ pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor) {
     }
     let (r, resp) = button(ui, COLUMNS - 1);
     let icon = if e.all_faces { icons::CHEVRON_UP } else { icons::CHEVRON_DOWN };
-    icons::paint(ui.painter(), r.center(), icon, 14.0, if resp.hovered() { color::TEXT_BRIGHT } else { color::TEXT_MUTED });
-    if resp.on_hover_text(tr_ui(if e.all_faces { "Show fewer" } else { "Show all" })).clicked() {
+    icons::paint(ui.painter(), r.center(), icon, 14.0, if resp.hovered() { color::TEXT_BRIGHT } else { color::text_muted() });
+    if resp.on_hover_text(tr(if e.all_faces { "Show fewer" } else { "Show all" })).clicked() {
         e.all_faces = !e.all_faces;
     }
     ui.add_space(space::LG);

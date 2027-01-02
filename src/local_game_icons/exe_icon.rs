@@ -192,8 +192,8 @@ fn picture(width: u32, height: u32, pixels: &[[u8; 4]]) -> Option<RgbaImage> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::Folder;
     use super::*;
+    use crate::test_dir::TestDir;
     use std::path::PathBuf;
 
     fn windows(name: &str) -> PathBuf {
@@ -248,7 +248,7 @@ mod tests {
 
     #[test]
     fn old_icons_use_their_mask() {
-        let folder = Folder::new("mask");
+        let folder = TestDir::new("icons-mask");
         let red = [0u8, 0, 255].repeat(64);
         // The lower half (first four rows) is hidden.
         let half = [255, 255, 255, 255, 0, 0, 0, 0];
@@ -258,7 +258,7 @@ mod tests {
             ("red.ico", 24, red, [255, 0, 0, 255]),
             ("white.ico", 1, one_bit, [255, 255, 255, 255]),
         ] {
-            let file = folder.0.join(name);
+            let file = folder.join(name);
             std::fs::write(&file, icon_file(bits, &colours, half)).unwrap();
             let icon = read_icon(&file, 0, 8).unwrap();
             assert_eq!(icon.dimensions(), (8, 8));

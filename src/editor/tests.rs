@@ -660,7 +660,7 @@ fn fades_and_titles_are_smooth_over_slow_motion() {
     p.parts[0].speed = 0.25;
     let pictures = |p: &Project| {
         super::render::render(p, &out, Default::default(), &AtomicU32::new(0), &AtomicBool::new(false)).unwrap();
-        crate::remuxer::probe_mp4_frame_times(&out).len()
+        crate::clip_file::probe_mp4_frame_times(&out).len()
     };
     assert_eq!(pictures(&p), 15, "nothing moves but the clip");
     p.parts[0].fade_in = 1.0;

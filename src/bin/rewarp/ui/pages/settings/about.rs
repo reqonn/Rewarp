@@ -2,12 +2,12 @@
 
 use egui::Ui;
 use rewarp::ui_kit::Button;
-use rewarp::updater::{open_url, CURRENT_VERSION, HOME_PAGE_URL};
+use rewarp::updater::{open_url, HOME_PAGE_URL, THIS_VERSION};
 
 use super::kit::{card, divider, row};
-use crate::state::{RewarpUiState, UpdateStatus};
+use crate::state::{RewarpUiState, UpdateStep};
 use crate::ui::pages::whats_new::WhatsNew;
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 const DISCORD: &str = "https://discord.gg/jTRsPrsqxh";
 
@@ -17,36 +17,36 @@ pub(super) fn updates(ui: &mut Ui, state: &mut RewarpUiState) {
     }
     card(ui, "Updates", |ui| {
         let status = match &state.settings.update {
-            UpdateStatus::Idle => tr_ui("See if a newer version is out.").to_owned(),
-            UpdateStatus::Checking => tr_ui("Checking GitHub releases…").to_owned(),
-            UpdateStatus::UpToDate => tr_ui("You're up to date.").to_owned(),
-            UpdateStatus::Available(info) => format!("{} {}", info.tag, tr_ui("is available.")),
-            UpdateStatus::Downloading(info) => match state.update_waits_for() {
-                Some(why) => tr_ui(why).to_owned(),
-                None => format!("{} {}…", tr_ui("Downloading"), info.tag),
+            UpdateStep::NotAsked => tr("See if a newer version is out.").to_owned(),
+            UpdateStep::Asking => tr("Checking for updates…").to_owned(),
+            UpdateStep::Newest => tr("You're up to date.").to_owned(),
+            UpdateStep::Ready(info) => format!("{} {}", info.tag, tr("is available.")),
+            UpdateStep::Loading(info) => match state.update_waits_for() {
+                Some(why) => tr(why).to_owned(),
+                None => format!("{} {}…", tr("Downloading"), info.tag),
             },
-            UpdateStatus::Error(_, err) => format!("{} {err}", tr_ui("Update failed:")),
-            UpdateStatus::CheckFailed(err) => err.clone(),
+            UpdateStep::Failed(_, err) => format!("{} {err}", tr("Update failed:")),
+            UpdateStep::NoAnswer(err) => err.clone(),
         };
-        let busy = matches!(state.settings.update, UpdateStatus::Checking | UpdateStatus::Downloading(_));
+        let busy = matches!(state.settings.update, UpdateStep::Asking | UpdateStep::Loading(_));
         let offer = match &state.settings.update {
-            UpdateStatus::Available(info) | UpdateStatus::Error(info, _) => Some(info.clone()),
+            UpdateStep::Ready(info) | UpdateStep::Failed(info, _) => Some(info.clone()),
             _ => None,
         };
-        let title = format!("Rewarp v{CURRENT_VERSION}");
+        let title = format!("Rewarp v{THIS_VERSION}");
         row(ui, &title, &status, |ui| {
-            let label = if matches!(state.settings.update, UpdateStatus::Checking) { "Checking…" } else { "Check now" };
-            let btn = Button::secondary(tr_ui(label));
+            let label = if matches!(state.settings.update, UpdateStep::Asking) { "Checking…" } else { "Check now" };
+            let btn = Button::secondary(tr(label));
             if ui.add_enabled(!busy, btn).clicked() {
-                state.trigger_update_check(true);
+                state.look_for_update(true);
             }
         });
         if let Some(info) = offer {
             divider(ui);
-            let label = format!("{} {}", tr_ui("Update to"), info.tag);
-            row(ui, &label, tr_ui("Downloads the installer and restarts Rewarp."), |ui| {
-                if ui.add(Button::primary(tr_ui("Update now"))).clicked() {
-                    state.start_update_install(info.clone());
+            let label = format!("{} {}", tr("Update to"), info.tag);
+            row(ui, &label, tr("Downloads the installer and restarts Rewarp."), |ui| {
+                if ui.add(Button::primary(tr("Update now"))).clicked() {
+                    state.get_update(info.clone());
                 }
             });
         }
@@ -57,8 +57,8 @@ pub(super) fn updates(ui: &mut Ui, state: &mut RewarpUiState) {
 
 fn updates_of_the_store(ui: &mut Ui, state: &mut RewarpUiState) {
     card(ui, "Updates", |ui| {
-        row(ui, &format!("Rewarp v{CURRENT_VERSION}"), tr_ui("Updates come from the Microsoft Store."), |ui| {
-            if ui.add(Button::secondary(tr_ui("Open Store"))).clicked() {
+        row(ui, &format!("Rewarp v{THIS_VERSION}"), tr("Updates come from the Microsoft Store."), |ui| {
+            if ui.add(Button::secondary(tr("Open Store"))).clicked() {
                 rewarp::store::open_store_page();
             }
         });
@@ -68,8 +68,8 @@ fn updates_of_the_store(ui: &mut Ui, state: &mut RewarpUiState) {
 }
 
 fn whats_new_row(ui: &mut Ui, state: &mut RewarpUiState) {
-    row(ui, "What's new", tr_ui("The latest changes."), |ui| {
-        if ui.add(Button::secondary(tr_ui("Open"))).clicked() {
+    row(ui, "What's new", tr("The latest changes."), |ui| {
+        if ui.add(Button::secondary(tr("Open"))).clicked() {
             state.pages.whats_new = Some(WhatsNew::all());
         }
     });
@@ -77,15 +77,15 @@ fn whats_new_row(ui: &mut Ui, state: &mut RewarpUiState) {
 
 pub(super) fn help(ui: &mut Ui, state: &mut RewarpUiState) {
     card(ui, "Help", |ui| {
-        row(ui, "Report a problem", tr_ui("Tell us what went wrong. Your logs go with it."), |ui| {
-            if ui.add(Button::secondary(tr_ui("Report"))).clicked() {
+        row(ui, "Report a problem", tr("Tell us what went wrong. Your logs go with it."), |ui| {
+            if ui.add(Button::secondary(tr("Report"))).clicked() {
                 state.pages.send_logs = Some(crate::ui::pages::send_logs::SendLogs::asked());
             }
         });
         divider(ui);
-        row(ui, "Logs", tr_ui("Kept on this PC for 7 days."), |ui| {
-            if ui.add(Button::secondary(tr_ui("Open folder"))).clicked() {
-                rewarp::win_ffi::reveal_in_explorer(&rewarp::log::log_path().to_string_lossy());
+        row(ui, "Logs", tr("Kept on this PC for 7 days."), |ui| {
+            if ui.add(Button::secondary(tr("Open folder"))).clicked() {
+                rewarp::win32::reveal_in_explorer(&rewarp::log::log_path().to_string_lossy());
             }
         });
     });
@@ -112,8 +112,8 @@ pub(super) fn credits(ui: &mut Ui) {
 }
 
 fn link(ui: &mut Ui, title: &str, about: &str, button: &str, url: &str) {
-    row(ui, title, tr_ui(about), |ui| {
-        if ui.add(Button::secondary(tr_ui(button))).clicked() {
+    row(ui, title, tr(about), |ui| {
+        if ui.add(Button::secondary(tr(button))).clicked() {
             open_url(url);
         }
     });

@@ -120,15 +120,34 @@ impl Smoothness {
 }
 
 choices! {
-    /// The greys of the app, see `ui_kit::theme::color`. The first one is how it
-    /// has always looked.
+    /// What the app is colored in. The first one is how it has always looked.
     Theme {
         Black = "Black",
         Grey = "Gray",
         Blue = "Blue",
-        Purple = "Purple",
+        Teal = "Teal",
         Green = "Green",
+        Purple = "Purple",
+        Pink = "Pink",
         Red = "Red",
+        Custom = "Custom",
+    }
+}
+
+impl Theme {
+    /// What `ui_kit::theme::color` makes all greys of. `None`: the user's own.
+    pub const fn color(self) -> Option<[u8; 3]> {
+        Some(match self {
+            Self::Black => [0, 0, 0],
+            Self::Grey => [235, 235, 240],
+            Self::Blue => [70, 125, 250],
+            Self::Teal => [40, 205, 225],
+            Self::Green => [66, 220, 143],
+            Self::Purple => [160, 100, 250],
+            Self::Pink => [245, 100, 180],
+            Self::Red => [245, 80, 80],
+            Self::Custom => return None,
+        })
     }
 }
 

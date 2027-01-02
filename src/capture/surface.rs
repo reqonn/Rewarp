@@ -1,9 +1,9 @@
 //! Copying a screen, and scaling pictures on the graphics card.
 
-use crate::gpu::texture_desc;
+use crate::gpu::{for_processor, process, texture_desc};
 use super::*;
 use windows::core::{Error, Result, HRESULT};
-use windows::Win32::Foundation::{BOOL, E_INVALIDARG, E_NOTIMPL};
+use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL};
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709, DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_FORMAT,
     DXGI_FORMAT_NV12, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_MODE_ROTATION, DXGI_MODE_ROTATION_IDENTITY,
@@ -244,23 +244,9 @@ impl Scaler {
     /// pool picture `index` now.
     pub(super) unsafe fn draw(&self, src: &ID3D11Texture2D, index: usize) -> Result<ID3D11Texture2D> {
         let (tex, target) = self.pool.get(index).ok_or_else(|| Error::from(E_INVALIDARG))?;
-        let desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
-            ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
-            ..Default::default()
-        };
-        let mut view = None;
-        self.video.CreateVideoProcessorInputView(src, &self.shapes, &desc, Some(&mut view))?;
-
-        let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
-            Enable: BOOL(1),
-            pInputSurface: ManuallyDrop::new(view),
-            ..Default::default()
-        };
-        let drawn =
-            self.commands.VideoProcessorBlt(&self.processor, target, 0, std::slice::from_ref(&stream));
-        // Windows' struct never releases the view itself.
-        ManuallyDrop::drop(&mut stream.pInputSurface);
-        drawn.map(|()| tex.clone())
+        let from = for_processor(&self.video, &self.shapes, src, 0)?;
+        process(&self.commands, &self.processor, from, target)?;
+        Ok(tex.clone())
     }
 }
 

@@ -4,10 +4,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use crate::capture::HardwareInfo;
+use crate::capture::PcHardware;
 use crate::config::AppConfig;
-use crate::library::{ClipRecord, StorageWarning};
-use crate::win_ffi::unix_now_secs;
+use crate::library::{SavedClip, StorageWarning};
+use crate::win32::unix_time;
 
 /// Everything the window shows about the recorder.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -18,7 +18,7 @@ pub struct RecorderState {
     pub library: LibraryState,
     pub sound: SoundState,
     pub news: News,
-    pub hardware: HardwareInfo,
+    pub hardware: PcHardware,
     pub config: AppConfig,
 }
 
@@ -118,8 +118,8 @@ pub struct LibraryState {
     pub rev: u64,
     /// The lists were left out because the asker already has this version.
     pub omitted: bool,
-    pub clips: Vec<ClipRecord>,
-    pub trash: Vec<ClipRecord>,
+    pub clips: Vec<SavedClip>,
+    pub trash: Vec<SavedClip>,
     pub used_bytes: u64,
     /// Not in the answer of a recorder from before 2.5.4.
     #[serde(default)]
@@ -128,6 +128,22 @@ pub struct LibraryState {
     pub undo: Option<i64>,
     pub backed_up_at: i64,
     pub backups_rev: u32,
+}
+
+impl LibraryState {
+    /// The clip with this number, if it is not in the Trash.
+    pub fn clip(&self, id: i64) -> Option<&SavedClip> {
+        by_number(&self.clips, id)
+    }
+
+    /// The same of those in the Trash.
+    pub fn trashed(&self, id: i64) -> Option<&SavedClip> {
+        by_number(&self.trash, id)
+    }
+}
+
+fn by_number(clips: &[SavedClip], id: i64) -> Option<&SavedClip> {
+    clips.iter().find(|clip| clip.id == id)
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -165,14 +181,13 @@ impl ShowClip {
 
     pub fn now(id: i64) -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(1);
-        Self { id, asked_at: unix_now_secs(), nth: NEXT.fetch_add(1, Ordering::Relaxed) }
+        Self { id, asked_at: unix_time(), nth: NEXT.fetch_add(1, Ordering::Relaxed) }
     }
 
     pub fn is_fresh(&self) -> bool {
-        (0..Self::FRESH_SECS).contains(&unix_now_secs().saturating_sub(self.asked_at))
+        (0..Self::FRESH_SECS).contains(&unix_time().saturating_sub(self.asked_at))
     }
 }
-
 
 #[cfg(test)]
 mod tests {

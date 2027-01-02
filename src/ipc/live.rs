@@ -11,7 +11,7 @@ fn secs(n: u64) {
 }
 
 fn ask(request: &Request) -> RecorderState {
-    let answer = send_request(request).unwrap();
+    let answer = ask_and_wait(request).unwrap();
     assert!(answer.ok, "{:?}", answer.message);
     answer.state.unwrap_or_else(|| current_state().unwrap())
 }
@@ -83,7 +83,7 @@ impl Game {
         if !program.is_file() {
             std::fs::copy(&us, &program).unwrap();
         }
-        let screen = crate::win_ffi::monitors().into_iter().find(|screen| screen.main).unwrap();
+        let screen = crate::win32::monitors().into_iter().find(|screen| screen.main).unwrap();
         let mut run = Command::new(program);
         run.args(["capture::fullscreen_test::game", "--exact", "--ignored", "--nocapture"])
             .env("REWARP_TEST_GAME", how)

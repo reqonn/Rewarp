@@ -11,12 +11,12 @@ use rewarp::editor::render::{render as render_video, Options, Rendered, CANCELLE
 use rewarp::editor::Project;
 use rewarp::ipc::Request;
 use rewarp::config::{LibrarySettings, VideoCodec};
-use rewarp::library::{is_inside, ClipRecord, Layout};
+use rewarp::library::{is_inside, Layout, SavedClip};
 use rewarp::ui_kit::{ConfirmDialog, DialogOutcome};
 
 use super::Editor;
 use crate::state::RewarpUiState;
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 /// Looks like the original next to it, without getting several times as big.
 const QUALITY: u8 = 22;
@@ -66,7 +66,7 @@ pub(super) fn poll(state: &mut RewarpUiState, now: f64) {
         Ok(_) => state.banner = Some(("Your edit is in the library".to_owned(), now)),
         Err(e) if e == NOT_ADDED => {
             let name = job.out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            state.banner = Some((format!("{} {name}", tr_ui(NOT_ADDED)), now + 4.0));
+            state.banner = Some((format!("{} {name}", tr(NOT_ADDED)), now + 4.0));
         }
         Err(e) if e == CANCELLED => state.banner = Some(("Stopped".to_owned(), now)),
         // Logged where it went wrong, without the name of the clip that can be in it.
@@ -98,9 +98,9 @@ pub(in crate::ui) fn render_close_question(ctx: &egui::Context, state: &mut Rewa
     if !asks_to_close(ctx) {
         return;
     }
-    let outcome = ConfirmDialog::new(ask, tr_ui("Close without saving your edit?"), tr_ui("It is still being saved. Wait a moment, or stop it and close. The edit itself is kept."))
-        .confirm(tr_ui("Stop and close"))
-        .cancel(tr_ui("Keep saving"))
+    let outcome = ConfirmDialog::new(ask, tr("Close without saving your edit?"), tr("It is still being saved. Wait a moment, or stop it and close. The edit itself is kept."))
+        .confirm(tr("Stop and close"))
+        .cancel(tr("Keep saving"))
         .destructive()
         .show(ctx);
     // Finished while the question was up: nothing left to ask.
@@ -133,7 +133,7 @@ const NOT_ADDED: &str = "Saved, but not in the library yet:";
 /// a while.
 fn add_to_library(req: &Request) -> Result<(), String> {
     for _ in 0..15 {
-        match rewarp::ipc::send_request(req) {
+        match rewarp::ipc::ask_and_wait(req) {
             Ok(r) if r.ok => return Ok(()),
             Ok(r) => {
                 rewarp::log::warn("editor", &format!("not added to the library: {}", r.message.unwrap_or_default()));
@@ -149,7 +149,7 @@ fn add_to_library(req: &Request) -> Result<(), String> {
 /// without a game.
 fn out_path(source: &Path, clips_folder: &Path, layout: Layout) -> PathBuf {
     let stem = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "clip".to_owned());
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let secs = rewarp::win32::unix_time();
     let name = format!("{stem}_edit_{secs}.mp4");
     if rewarp::editor::media::is_picture(source) {
         return layout.dir(clips_folder, None, "Desktop").join(name);
@@ -159,17 +159,17 @@ fn out_path(source: &Path, clips_folder: &Path, layout: Layout) -> PathBuf {
 
 /// The clips an edit is made of. Of a sound that was taken off its video, and of
 /// a video that came from the PC, only the file is known.
-fn used(project: &Project, clips: &[ClipRecord]) -> Vec<i64> {
+fn used(project: &Project, clips: &[SavedClip]) -> Vec<i64> {
     let videos = project.media.iter().filter(|media| media.clip.is_none()).map(|media| &media.path);
     let files: Vec<_> = project.music.iter().map(|sound| &sound.path).chain(videos).collect();
     // The same file can be written in several ways.
-    let by_file = |clip: &&ClipRecord| files.iter().any(|file| is_inside(Path::new(&clip.file), Path::new(file)));
+    let by_file = |clip: &&SavedClip| files.iter().any(|file| is_inside(Path::new(&clip.file), Path::new(file)));
     let known = project.media.iter().filter_map(|media| media.clip);
     known.chain(clips.iter().filter(by_file).map(|clip| clip.id)).collect()
 }
 
 /// Whether the video is smooth already, so that the player adds nothing to it.
-fn is_smooth(project: &Project, clips: &[ClipRecord]) -> bool {
+fn is_smooth(project: &Project, clips: &[SavedClip]) -> bool {
     let was_smooth = |id: i64| clips.iter().any(|clip| clip.id == id && clip.smooth);
     let mut shown = project.media.iter().enumerate().filter(|(i, _)| project.uses(*i));
     project.has_blur() || shown.any(|(_, media)| media.clip.is_some_and(was_smooth))
@@ -177,7 +177,7 @@ fn is_smooth(project: &Project, clips: &[ClipRecord]) -> bool {
 
 /// The same format as the clip, so it plays wherever that does. Very wide
 /// pictures do not fit into H.264.
-pub(crate) fn format_like(clip: &ClipRecord, project: &Project) -> Options {
+pub(crate) fn format_like(clip: &SavedClip, project: &Project) -> Options {
     let (w, h) = project.canvas();
     let codec = match clip.codec.as_str() {
         "H.264" if w.max(h) <= 4096 => VideoCodec::H264,
@@ -187,7 +187,7 @@ pub(crate) fn format_like(clip: &ClipRecord, project: &Project) -> Options {
     Options { codec, quality: QUALITY, ..Options::default() }
 }
 
-fn start(ctx: &egui::Context, e: &Editor, library: &LibrarySettings, clips: &[ClipRecord]) -> SaveJob {
+fn start(ctx: &egui::Context, e: &Editor, library: &LibrarySettings, clips: &[SavedClip]) -> SaveJob {
     let (progress, cancel) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(false)));
     let (tx, rx) = mpsc::channel();
     let out = out_path(Path::new(&e.clip.file), Path::new(&library.folder), library.layout());
@@ -199,7 +199,7 @@ fn start(ctx: &egui::Context, e: &Editor, library: &LibrarySettings, clips: &[Cl
     let o = format_like(&e.clip, &project);
     std::thread::spawn(move || {
         // Games come first.
-        rewarp::win_ffi::lower_thread_priority();
+        rewarp::win32::lower_thread_priority();
         if let Some(dir) = out.parent() {
             let _ = std::fs::create_dir_all(dir);
             clean_up(dir);
@@ -236,7 +236,7 @@ mod tests {
 
     #[test]
     fn a_file_counts_as_the_clip_it_belongs_to() {
-        let clips = [1, 2, 3, 4].map(|id| ClipRecord { file: format!(r"C:\Clips\{id}.mp4"), ..clip(id) });
+        let clips = [1, 2, 3, 4].map(|id| SavedClip { file: format!(r"C:\Clips\{id}.mp4"), ..clip(id) });
         let video = |file: &str| Media::picture(file.into(), "a".into(), 320, 180);
         let mut project = Project::new(Media { clip: Some(1), ..video(r"C:\Clips\1.mp4") });
         project.add_music(r"C:\Clips\3.mp4".into(), "b".into(), 5.0, 0.0);
@@ -246,7 +246,7 @@ mod tests {
 
     #[test]
     fn what_was_made_smooth_once_is_known() {
-        let clips = [clip(1), ClipRecord { smooth: true, ..clip(2) }];
+        let clips = [clip(1), SavedClip { smooth: true, ..clip(2) }];
         let video = |id: i64| Media { clip: Some(id), still: false, ..Media::picture(format!("{id}.mp4"), "a".into(), 320, 180) };
         let mut project = Project::new(video(1));
         assert!(!is_smooth(&project, &clips));

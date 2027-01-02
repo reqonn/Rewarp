@@ -1,6 +1,6 @@
 ---
 name: Rewarp
-description: Local-only Windows 11 instant-replay clipper and gameplay recorder
+description: Clips and records games on Windows. Everything stays on the PC
 source-of-truth: src/ui_kit/theme.rs
 colors:
   bg: "#0b0b0c"
@@ -87,10 +87,16 @@ code wins; update this file in the same change.
   the main video with its sound, music. An empty track only opens while a
   video is dragged up. Selected things get a white frame with a grip at each end. Sound is
   drawn from the middle of its lane, up and down.
-- **Themes**: black, gray, blue, purple, green and red. A theme makes every grey
-  a little lighter and tints it (`color::shaded`); text, red, amber and the
-  tracks of the editor stay the same. There is no light one. The cards, menus
-  and bars the recorder draws itself take the same colours.
+- **Themes**: black, gray, blue, teal, green, purple, pink, red, and any colour of
+  the user's own. Each is made of one colour: a little of it lies behind everything,
+  and every grey takes on some of it, the rail and the top bar too. Text, red, amber
+  and the tracks of the editor stay the same. All are dark, so the white logo can
+  always be seen. The cards, menus and bars the recorder draws itself take the same
+  colours.
+- **Dragging clips**: when their folders are out of sight, they come down from the
+  top of the page for as long as a clip is held.
+- **A clip that can't be opened** says why in the place of the picture, with what
+  helps and one button for it. Its tile has a word for it in the place of the length.
 - **Settings**: eleven pages in three groups, some with tabs, each a card or two of rows
   separated by `line-soft`. Descriptions are one short sentence.
 - **First-run setup**: steps listed on the left, one step's content on the
@@ -117,7 +123,7 @@ code wins; update this file in the same change.
 - Buttons name the action: "Delete", "Discard", "Keep editing". Never "OK",
   "Yes" or "No".
 - Sentence case everywhere ("Start recording", not "Start Recording").
-- Every visible string goes through `tr_ui`. Rewarp is in English only for now.
+- Every visible string goes through `tr`. Rewarp is in English only for now.
 
 ## Don'ts
 

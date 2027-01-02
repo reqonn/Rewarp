@@ -42,11 +42,11 @@ mod remake_test;
 mod quality_test;
 
 pub use hardware::{
-    detect_hardware, detect_hardware_anew, detect_hardware_quickly, has_graphics_card, is_eco_active, Codecs, Gpu,
-    HardwareInfo,
+    has_graphics_card, look_at_hardware, look_at_hardware_anew, look_at_hardware_quickly, saves_power, Codecs, Gpu,
+    PcHardware,
 };
 pub use laps::lap;
-pub use probe::probe_encode_budget;
+pub use probe::measure_encoder_speed;
 pub(crate) use remake::{make_again, Again};
 
 // Many of these are here for the modules above, which start with `use super::*`.
@@ -54,18 +54,18 @@ pub(crate) use remake::{make_again, Again};
 mod shared {
     pub(super) use super::encoder::*;
     pub(super) use super::hardware::{
-        classify_vendor, encoder_vendor, encoders, software_h264_encoders, GpuVendor,
+        encoder_vendor, encoders, maker_of, software_h264_encoders, CardMaker,
     };
     pub(super) use super::silent_encoders::EncoderId;
     pub(super) use super::slots::{Slot, Slots};
     pub(super) use super::sources::Sources;
     pub(super) use super::surface::{desc_of, duplicate_monitor, Pool, Scaler, Scaling};
-    pub(super) use super::window_source::WgcCapture;
-    pub(super) use super::worker::{EncodeJob, EncodeThread, Quality};
+    pub(super) use super::window_source::WindowCapture;
+    pub(super) use super::worker::{EncodeThread, Quality, ToEncode};
     pub(super) use crate::config::{AppConfig, RateControl, VideoCodec};
     pub(super) use crate::gpu;
-    pub(super) use crate::ring_buffer::EncodedPacket;
-    pub(super) use crate::win_ffi::{qpc_now_100ns, HighResTimer};
+    pub(super) use crate::replay_buffer::MediaPacket;
+    pub(super) use crate::win32::{now_100ns, FineTimer};
     pub(super) use std::collections::VecDeque;
     pub(super) use std::mem::ManuallyDrop;
     pub(super) use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -94,14 +94,15 @@ use sizes::*;
 use stage::*;
 use time_grid::TimeGrid;
 
-use crate::enhance::GpuEffect;
-use crate::game_detector::{has_title_bar, is_window_alive, monitor_for_hwnd, monitor_size_of};
+use crate::card_effects::GpuEffect;
+use crate::game_finder::{has_title_bar, monitor_size_of, screen_of_window, window_exists};
 use crate::read_text::built_in::Area;
+use crate::recording_first::InTime;
 use crate::screenshot::copy::{start_copy, FrameSender};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16G16B16A16_FLOAT;
 
 // Encoder settings the `windows` crate does not name.
-const CODECAPI_AVENC_VIDEO_ENABLE_SPATIAL_AQ: GUID = GUID::from_u128(0x659cb943_15ca_448d_b99a_875619db4de4);
+pub(crate) const CODECAPI_AVENC_VIDEO_ENABLE_SPATIAL_AQ: GUID = GUID::from_u128(0x659cb943_15ca_448d_b99a_875619db4de4);
 const CODECAPI_AVENC_VIDEO_OUTPUT_COLOR_NOMINAL_RANGE: GUID =
     GUID::from_u128(0x972835ed_87b5_4e95_9500_c73958566e54);
 
@@ -130,7 +131,7 @@ pub struct Source {
 /// From pictures to packets. Made, used and dropped on one thread.
 ///
 /// Fields drop in this order: the encoder first, the device last.
-pub struct GpuCapturePipeline {
+pub struct CardCapture {
     encoding: Encoding,
     sources: Sources,
     stage: Stage,
@@ -143,27 +144,28 @@ pub struct GpuCapturePipeline {
     keeps_recorded: bool,
     grid: TimeGrid,
     losses: Losses,
-    pub active_codec: VideoCodec,
+    in_time: Option<InTime>,
+    pub codec_in_use: VideoCodec,
     pub width: u32,
     pub height: u32,
     pub fps: u32,
-    pub hdr_active: bool,
+    pub in_hdr: bool,
     /// The recorder should open a new pipeline; it also resets this.
-    pub reinit_pending: bool,
+    pub opens_anew: bool,
     /// The size of the source for the new pipeline.
-    pub reinit_dims: Option<(u32, u32)>,
+    pub size_to_open: Option<(u32, u32)>,
     /// The new pipeline should record on this card: a game has the screen to
     /// itself, and only the card that shows it can copy it.
     pub other_card: Option<String>,
-    /// What it records on, named like [`HardwareInfo::measured_as`]. Not the card
+    /// What it records on, named like [`PcHardware::measured_as`]. Not the card
     /// asked for if that is gone.
     pub recorded_on: String,
 }
 
-impl GpuCapturePipeline {
+impl CardCapture {
     /// Records on the card of `hw`. `None` only if no graphics card can be used
     /// now; try again later.
-    pub fn open(cfg: &AppConfig, hw: &HardwareInfo, source: Source) -> Option<Self> {
+    pub fn open(cfg: &AppConfig, hw: &PcHardware, source: Source) -> Option<Self> {
         // SAFETY: no pointers; fails harmlessly if the thread is set up already.
         let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
         crate::mf::keep_running();
@@ -179,9 +181,9 @@ impl GpuCapturePipeline {
         let sources = unsafe { Sources::open(&device, source.window, monitor, cfg.video.pointer, fps) };
         let white = sources.white();
 
-        let codec = choose_supported_codec(cfg.video.codec, hw);
+        let codec = closest_codec(cfg.video.codec, hw);
         let native = cfg.video.resolution.is_native();
-        let preset = cfg.video.resolution.resolved_dimensions((1920, 1080));
+        let preset = cfg.video.resolution.size_for((1920, 1080));
         let mut sizing = Sizing {
             screen: source.window.and_then(monitor_size_of),
             in_window: source.window.is_some_and(has_title_bar),
@@ -191,15 +193,15 @@ impl GpuCapturePipeline {
             longest: longest_side(codec),
         };
         // Without its window a game would have the size of the screen.
-        let is_there = source.window.is_none_or(is_window_alive);
+        let is_there = source.window.is_none_or(window_exists);
         let shown = sources.size();
         let known = source.area.map(size_of_area).or_else(|| source_size(native, &source, shown.filter(|_| is_there)));
         let from = known.unwrap_or_else(|| likely_size(native, &source, shown, preset));
         let name = sources.name();
         let (window, (in_w, in_h)) = (source.window, even(from));
 
-        let eco = is_eco_active(cfg, hw);
-        let (vendor_id, card) = (gpu::vendor_of(&device), gpu::card_of(&device));
+        let eco = saves_power(cfg, hw);
+        let (maker_id, card) = (gpu::vendor_of(&device), gpu::card_of(&device));
         let open_encoder = |sizing: Sizing| {
             let natural = match source.area {
                 Some(_) => area_video_size(native, preset, from),
@@ -212,7 +214,7 @@ impl GpuCapturePipeline {
                 "capture",
                 &format!("source={name} window={window:?} in={in_w}x{in_h} out={width}x{height} hdr={white:?}"),
             );
-            let wanted = Wanted { width, height, cfg, vendor_id, card, budget: hw.pixels_per_sec, eco, colours: None };
+            let wanted = Wanted { width, height, cfg, maker_id, card, budget: hw.pixels_per_sec, eco, colours: None };
             // SAFETY: `manager` belongs to the device the pictures are on.
             (natural, kept, unsafe { HardwareEncoder::open(&wanted, hw, &manager) })
         };
@@ -226,7 +228,7 @@ impl GpuCapturePipeline {
         }
         let (width, height) = kept.unwrap_or(natural);
         let other_size = known.is_some() && (width, height) != natural;
-        let active_codec = encoder.as_ref().map_or(codec, |e| e.codec);
+        let codec_in_use = encoder.as_ref().map_or(codec, |e| e.codec);
 
         let scaling = Scaling {
             from,
@@ -253,12 +255,12 @@ impl GpuCapturePipeline {
         let quality = Quality {
             constant: cfg.video.rate_control.by_quality(),
             qp: base_qp(cfg),
-            cap_bps: most_bps(cfg, width, height),
+            bps_limit: most_bps(cfg, width, height),
             fps,
         };
         Some(Self {
             encoding: Encoding::new(encoder, quality),
-            hdr_active: white.is_some(),
+            in_hdr: white.is_some(),
             sources,
             stage,
             _manager: manager,
@@ -268,13 +270,14 @@ impl GpuCapturePipeline {
             keeps_recorded: kept.is_some(),
             grid: TimeGrid::new(fps),
             losses: Losses::default(),
-            active_codec,
+            in_time: InTime::open(),
+            codec_in_use,
             width,
             height,
             fps,
             // Once it may have another size, it gets its own.
-            reinit_pending: other_size,
-            reinit_dims: other_size.then_some(even(from)),
+            opens_anew: other_size,
+            size_to_open: other_size.then_some(even(from)),
             other_card: None,
             recorded_on: hardware::named(&card_name, by_card),
         })
@@ -287,7 +290,7 @@ impl GpuCapturePipeline {
     }
 
     /// Whether an encoder is running, also Windows' software one.
-    pub fn has_hardware_encoder(&self) -> bool {
+    pub fn has_encoder(&self) -> bool {
         !matches!(self.encoding.state, EncoderState::Missing)
     }
 
@@ -306,8 +309,8 @@ impl GpuCapturePipeline {
     }
 
     /// The next picture becomes a key frame.
-    pub fn request_force_idr(&self) {
-        self.encoding.force_idr.store(true, Ordering::Release);
+    pub fn ask_for_key_frame(&self) {
+        self.encoding.want_key_frame.store(true, Ordering::Release);
     }
 
     /// Tells `tx` how to read the next new picture. If that cannot work `tx`
@@ -318,25 +321,25 @@ impl GpuCapturePipeline {
 
     /// The same for a part of the picture.
     pub fn request_part(&mut self, tx: FrameSender, part: Option<Area>) {
-        if self.has_hardware_encoder() && self.stage.wanted.len() < MOST_WANTED {
+        if self.has_encoder() && self.stage.wanted.len() < MOST_WANTED {
             self.stage.wanted.push((tx, part));
         }
     }
 
     /// One tick, to be called at the frame rate. The packets it returns are
     /// often from earlier ticks.
-    pub fn capture_and_encode_frame(&mut self) -> Vec<EncodedPacket> {
-        if !self.has_hardware_encoder() {
+    pub fn next_packets(&mut self) -> Vec<MediaPacket> {
+        if !self.has_encoder() {
             return Vec::new();
         }
-        let begun = qpc_now_100ns();
-        if self.window.is_some_and(|hwnd| !is_window_alive(hwnd)) {
-            self.reinit_pending = true;
+        let begun = now_100ns();
+        if self.window.is_some_and(|hwnd| !window_exists(hwnd)) {
+            self.opens_anew = true;
         }
         lap("the recorder");
         // After a hiccup the missed ticks come in a rush. Pictures taken then
         // would belong to a time that is not there yet.
-        if !self.grid.is_ahead(qpc_now_100ns()) {
+        if !self.grid.is_ahead(now_100ns()) {
             if let Some(picture) = self.next_picture() {
                 self.encode(picture);
             }
@@ -369,7 +372,7 @@ impl GpuCapturePipeline {
         }
         if let Some(card) = self.sources.other_card() {
             self.other_card = Some(card);
-            self.reinit_pending = true;
+            self.opens_anew = true;
         }
         let picture = new.flatten().or_else(|| self.stage.repeat());
         lap("repeating the picture");
@@ -380,19 +383,19 @@ impl GpuCapturePipeline {
     fn source_resized(&mut self, size: (u32, u32)) {
         let now = (self.width, self.height);
         self.natural = self.sizing.video(size);
-        self.reinit_pending = needs_new_video(self.sizing.native, now, self.natural) || self.keeps_recorded && now != self.natural;
-        self.reinit_dims = self.reinit_pending.then_some(size);
+        self.opens_anew = needs_new_video(self.sizing.native, now, self.natural) || self.keeps_recorded && now != self.natural;
+        self.size_to_open = self.opens_anew.then_some(size);
     }
 
     fn encode(&mut self, picture: Picture) {
-        let now = qpc_now_100ns();
+        let now = now_100ns();
         let before = self.grid.slot;
         let (start, rel_pts) = self.grid.place(now);
         let refused = self.encoding.refused() + std::mem::take(&mut self.stage.found_no_place);
         if let Some(what) = self.losses.count(now, self.grid.slot - before, self.grid.duration(), refused, laps::longest()) {
             crate::log::warn("capture", &what);
         }
-        let job = EncodeJob {
+        let job = ToEncode {
             tex: picture.tex,
             slot: picture.slot,
             rel_pts,
@@ -400,20 +403,24 @@ impl GpuCapturePipeline {
             duration: self.grid.duration(),
         };
         self.encoding.send(job, &self.stage, start);
+        if let Some(in_time) = &mut self.in_time {
+            let (waiting, room) = self.stage.on_their_way();
+            in_time.look(waiting, room);
+        }
     }
 }
 
 /// Whether the encoder of the card opens right now. Takes a moment.
-pub fn encoder_opens(cfg: &AppConfig, hw: &HardwareInfo) -> bool {
+pub fn encoder_opens(cfg: &AppConfig, hw: &PcHardware) -> bool {
     let _com = crate::mf::Com::start();
     crate::mf::keep_running();
     let opened = hardware::open_recording_device(&hw.gpu.name);
     let Ok((manager, device)) = opened.and_then(|(device, ..)| Ok((gpu::share_with_media_foundation(&device)?, device))) else {
         return false;
     };
-    let (width, height) = cfg.video.resolution.resolved_dimensions((1920, 1080));
-    let (vendor_id, card) = (gpu::vendor_of(&device), gpu::card_of(&device));
-    let wanted = Wanted { width, height, cfg, vendor_id, card, budget: hw.pixels_per_sec, eco: false, colours: None };
+    let (width, height) = cfg.video.resolution.size_for((1920, 1080));
+    let (maker_id, card) = (gpu::vendor_of(&device), gpu::card_of(&device));
+    let wanted = Wanted { width, height, cfg, maker_id, card, budget: hw.pixels_per_sec, eco: false, colours: None };
     // SAFETY: `manager` belongs to `device`.
     unsafe { HardwareEncoder::open(&wanted, hw, &manager) }.is_some_and(|encoder| {
         encoder.discard();
@@ -423,8 +430,8 @@ pub fn encoder_opens(cfg: &AppConfig, hw: &HardwareInfo) -> bool {
 
 fn chosen_monitor(cfg: &AppConfig, window: Option<isize>) -> Option<HMONITOR> {
     match window {
-        Some(hwnd) => monitor_for_hwnd(hwnd),
-        None => crate::win_ffi::screen_or_main(&cfg.video.screen).map(|screen| HMONITOR(screen as *mut _)),
+        Some(hwnd) => screen_of_window(hwnd),
+        None => crate::win32::screen_or_main(&cfg.video.screen).map(|screen| HMONITOR(screen as *mut _)),
     }
 }
 
@@ -436,7 +443,7 @@ struct Encoding {
     /// `None` for Windows' own.
     encoder: Option<EncoderId>,
     quality: Quality,
-    force_idr: Arc<AtomicBool>,
+    want_key_frame: Arc<AtomicBool>,
     /// Ticks since it got its first picture. `None` once it gave a packet.
     silent: Option<u32>,
 }
@@ -460,16 +467,16 @@ impl Encoding {
     fn new(encoder: Option<HardwareEncoder>, quality: Quality) -> Self {
         let id = encoder.as_ref().and_then(|e| e.id);
         let state = encoder.map_or(EncoderState::Missing, EncoderState::Waiting);
-        Self { state, encoder: id, quality, force_idr: Arc::default(), silent: Some(0) }
+        Self { state, encoder: id, quality, want_key_frame: Arc::default(), silent: Some(0) }
     }
 
-    fn send(&mut self, job: EncodeJob, stage: &Stage, start: i64) {
+    fn send(&mut self, job: ToEncode, stage: &Stage, start: i64) {
         self.state = match std::mem::replace(&mut self.state, EncoderState::Missing) {
             EncoderState::Waiting(encoder) => EncoderState::Running(EncodeThread::start(
                 encoder,
                 stage.slots.clone(),
                 stage.pool.as_ref().map_or(0, Pool::len).max(4),
-                self.force_idr.clone(),
+                self.want_key_frame.clone(),
                 Quality { ..self.quality },
                 start,
             )),
@@ -484,7 +491,7 @@ impl Encoding {
             if let Some(slot) = job.slot {
                 stage.slots.give_back(slot);
             }
-            self.force_idr.store(true, Ordering::Release);
+            self.want_key_frame.store(true, Ordering::Release);
         }
     }
 
@@ -492,7 +499,7 @@ impl Encoding {
         if let EncoderState::Running(thread) = &self.state { thread.refused() } else { 0 }
     }
 
-    fn finished(&mut self) -> Vec<EncodedPacket> {
+    fn finished(&mut self) -> Vec<MediaPacket> {
         let EncoderState::Running(thread) = &self.state else { return Vec::new() };
         let packets: Vec<_> = thread.finished().collect();
         if packets.is_empty() {
@@ -539,7 +546,7 @@ mod tests {
     fn an_encoder_that_keeps_every_picture_gives_nothing() {
         let (jobs, _kept) = mpsc::sync_channel(4);
         let (give, packets) = mpsc::channel();
-        let quality = Quality { constant: false, qp: 20, cap_bps: 0, fps: 60 };
+        let quality = Quality { constant: false, qp: 20, bps_limit: 0, fps: 60 };
         let mut encoding = Encoding::new(None, quality);
         let ticks = |encoding: &mut Encoding, n: u32| (0..n).map(|_| encoding.finished().len()).sum::<usize>();
         ticks(&mut encoding, 600);
@@ -549,8 +556,8 @@ mod tests {
         assert!(!encoding.gives_nothing());
         ticks(&mut encoding, 1);
         assert!(encoding.gives_nothing());
-        let (track, data) = (crate::ring_buffer::PacketTrack::Video, vec![0].into());
-        give.send(EncodedPacket { track, pts_100ns: 0, dts_100ns: 0, duration_100ns: 1, is_idr_keyframe: true, data }).unwrap();
+        let (track, data) = (crate::replay_buffer::MediaTrack::Video, vec![0].into());
+        give.send(MediaPacket { track, at_100ns: 0, decode_at_100ns: 0, lasts_100ns: 1, is_key: true, data }).unwrap();
         assert_eq!(ticks(&mut encoding, 600), 1);
         assert!(!encoding.gives_nothing(), "it may stop later on, but it works");
     }

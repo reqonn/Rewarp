@@ -6,6 +6,7 @@ use egui::{Color32, ColorImage, CursorIcon, Id, Mesh, Pos2, Rect, Response, Roun
 use rewarp::editor::memory::{self, Held};
 use rewarp::editor::model::ZOOM;
 use rewarp::editor::{soften, titles, Edges, Look, Part, Project, Title, BLUR_CALM, BLUR_LIGHT, BLUR_MOST, BLUR_W, MAIN};
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::replace_picture;
 use rewarp::ui_kit::theme::color;
 
@@ -112,8 +113,6 @@ impl Finder {
         self.sides.contains(v).then(|| (v - self.sides.min) / self.sides.size())
     }
 }
-
-pub(super) const WHOLE: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(1.0, 1.0) };
 
 pub(super) fn render(ui: &mut Ui, e: &mut Editor, r: Rect) {
     let area = r.shrink2(ROOM);
@@ -295,8 +294,8 @@ fn paint(ui: &mut Ui, e: &mut Editor, canvas: Rect, room: Vec2, shape: f32) {
         e.preview.set_size((size[0], size[1]));
     }
     if project.is_empty() {
-        let words = crate::ui::tr_ui("Drag a clip onto the timeline");
-        p.text(canvas.center(), egui::Align2::CENTER_CENTER, words, rewarp::ui_kit::theme::text::title(), color::TEXT_DIM);
+        let words = crate::ui::tr("Drag a clip onto the timeline");
+        p.text(canvas.center(), egui::Align2::CENTER_CENTER, words, rewarp::ui_kit::theme::text::title(), color::text_dim());
     }
     e.strips.look_ahead(ui.ctx(), &project, t);
     let bottom = project.bottom_at(t);
@@ -347,7 +346,7 @@ fn paint(ui: &mut Ui, e: &mut Editor, canvas: Rect, room: Vec2, shape: f32) {
         let known = e.title_pics.get(&title.id).is_some_and(|c| c.px == px && c.aspect == aspect && look(&c.of, title) && (busy || c.of.size == title.size));
         if !known {
             let drawn = titles::draw(title, aspect, px);
-            let ink = drawn.as_ref().map_or(WHOLE, |d| {
+            let ink = drawn.as_ref().map_or(place::WHOLE, |d| {
                 let (w, h) = (d.width as f32, d.height as f32);
                 let [x0, y0, x1, y1] = d.ink.map(|v| v as f32);
                 Rect::from_min_max(Pos2::new(x0 / w, y0 / h), Pos2::new(x1 / w, y1 / h))
@@ -360,7 +359,7 @@ fn paint(ui: &mut Ui, e: &mut Editor, canvas: Rect, room: Vec2, shape: f32) {
         }
         if let Some(c) = e.title_pics.get(&title.id) {
             if let (Some(tex), Some(f)) = (&c.tex, title_frame(canvas, title, c, ppp)) {
-                p.add(f.mesh(tex, WHOLE, Color32::WHITE.gamma_multiply(level)));
+                p.add(f.mesh(tex, place::WHOLE, Color32::WHITE.gamma_multiply(level)));
             }
         }
     }
@@ -399,7 +398,7 @@ fn main_picture(ui: &Ui, e: &mut Editor, painter: &egui::Painter, p: &Project, p
     let placed = p.place(part, shape);
     let gaps = part.turn != 0.0 || placed.to[2] < 1.0 || placed.to[3] < 1.0;
     if let Some(s) = e.soft.as_ref().filter(|_| p.edges == Edges::Blur && gaps) {
-        painter.image(s.tex.id(), canvas, WHOLE, Color32::WHITE);
+        painter.image(s.tex.id(), canvas, place::WHOLE, Color32::WHITE);
     }
     painter.add(picture_frame(p, part, canvas, shape).mesh(&tex, piece(part), Color32::WHITE));
 }

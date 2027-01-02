@@ -2,6 +2,7 @@
 //! size of the result, and the film strip with two handles.
 
 use super::*;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 
 pub(super) const INFO_H: f32 = 28.0;
@@ -34,20 +35,20 @@ pub(super) fn render_quick_trim(ui: &mut Ui, state: &mut RewarpUiState, f: &View
 fn info_row(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLayout, rect: Rect) {
     let ViewerFrame { clip, dur, .. } = *f;
     let span = (state.viewer.trim.to - state.viewer.trim.from).max(0.1);
-    let size = format_file_size((clip.bytes as f32 * (span / dur).clamp(0.0, 1.0)).round() as u64);
+    let size = file_size_text((clip.bytes as f32 * (span / dur).clamp(0.0, 1.0)).round() as u64);
     let trimmed = f.is_trimmed(state);
     let line = if trimmed {
         format!(
             "{} \u{2013} {}  \u{b7}  {span:.1}s  \u{b7}  ~{size}",
-            format_m_ss(state.viewer.trim.from),
-            format_m_ss(state.viewer.trim.to)
+            minutes_text(state.viewer.trim.from),
+            minutes_text(state.viewer.trim.to)
         )
     } else {
-        tr_ui("Drag the ends to trim").to_owned()
+        tr("Drag the ends to trim").to_owned()
     };
-    let fg = if trimmed { color::TEXT } else { color::TEXT_DIM };
+    let fg = if trimmed { color::TEXT } else { color::text_dim() };
     let mut g = ui.painter().layout_no_wrap(line, text::body(), fg);
-    if pages::audio_ticks_width(ui, l.audio_tracks(), &clip.game) + space::MD + g.size().x > rect.width() {
+    if pages::audio_ticks_width(ui, l.sound_tracks(), &clip.game) + space::MD + g.size().x > rect.width() {
         // Many tracks: the ticks matter more than the details.
         let short = if trimmed { format!("{span:.1}s") } else { String::new() };
         g = ui.painter().layout_no_wrap(short, text::body(), fg);
@@ -57,15 +58,15 @@ fn info_row(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLa
     ui.painter().galley(at, g, fg);
     let mut tracks = ui.new_child(egui::UiBuilder::new().max_rect(left).layout(Layout::left_to_right(Align::Center)));
     tracks.set_clip_rect(left.intersect(ui.clip_rect()));
-    if pages::audio_ticks_width(ui, l.audio_tracks(), &clip.game) <= left.width() {
-        pages::audio_track_ticks(&mut tracks, state, l.audio_tracks(), &clip.game);
+    if pages::audio_ticks_width(ui, l.sound_tracks(), &clip.game) <= left.width() {
+        pages::audio_track_ticks(&mut tracks, state, l.sound_tracks(), &clip.game);
         return;
     }
     egui::ScrollArea::horizontal()
         .id_salt("viewer_ticks")
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .show(&mut tracks, |ui| {
-            ui.horizontal(|ui| pages::audio_track_ticks(ui, state, l.audio_tracks(), &clip.game));
+            ui.horizontal(|ui| pages::audio_track_ticks(ui, state, l.sound_tracks(), &clip.game));
         });
 }
 
@@ -100,7 +101,7 @@ fn trim_strip(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &Modal
                 Grab::End => p.x - x_at(state.viewer.trim.to),
                 Grab::Playhead => 0.0,
             };
-            ui.data_mut(|d| d.insert_temp(grab_id, (g, offset, state.player.pos_secs)));
+            ui.data_mut(|d| d.insert_temp(grab_id, (g, offset, state.player.at_secs)));
         }
     }
     let t_at = |x: f32| ((x - inner.left()) / inner.width().max(1.0)).clamp(0.0, 1.0) * dur;
@@ -110,7 +111,7 @@ fn trim_strip(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &Modal
     if let Some(p) = resp.interact_pointer_pos() {
         if moving {
             let t = t_at(p.x - offset);
-            let t = if grab == Grab::Playhead { t } else { snap_secs_to_playhead(t, snap_to, inner.width() / dur.max(0.001)) };
+            let t = if grab == Grab::Playhead { t } else { snap_to_playhead(t, snap_to, inner.width() / dur.max(0.001)) };
             drag_to(state, f, grab, t);
         } else if resp.clicked() {
             // A plain click only seeks; trimming takes a drag.
@@ -191,7 +192,7 @@ fn drag_to(state: &mut RewarpUiState, f: &ViewerFrame, grab: Grab, t: f32) {
 
 /// The exact time above a trim end while it is dragged.
 fn time_bubble(ui: &Ui, bottom: Pos2, t: f32) {
-    let p = ui.ctx().layer_painter(egui::LayerId::new(Order::Tooltip, Id::new("trim_time_bubble")));
+    let p = place::over_all(ui.ctx(), "trim_time_bubble");
     let label = scrub::exact_time(t);
     let g = p.layout_no_wrap(label, text::label(), color::TEXT);
     let r = Rect::from_min_size(bottom - Vec2::new(g.size().x / 2.0 + 8.0, g.size().y + 8.0), g.size() + Vec2::new(16.0, 8.0));

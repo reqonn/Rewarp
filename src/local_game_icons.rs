@@ -22,7 +22,7 @@ use windows::Win32::System::Threading::{
 };
 
 use crate::config::AppConfig;
-use crate::game_detector::DetectedGame;
+use crate::game_finder::RunningGame;
 
 const ICON_SIZE: i32 = 128;
 const ASK_AGAIN: Duration = Duration::from_secs(10 * 60);
@@ -64,7 +64,7 @@ pub fn is_fetchable_game(game_name: &str) -> bool {
 
 /// Saves the game's icon in the background: that of its program, or what can be
 /// found without it.
-pub fn queue_exe_icon(game: &DetectedGame) {
+pub fn queue_exe_icon(game: &RunningGame) {
     static QUEUE: Mutex<Queue> = Mutex::new(Queue {
         recent: Vec::new(),
         jobs: None,
@@ -153,8 +153,8 @@ fn work(jobs: Receiver<Job>) {
     let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST) };
     let folder = icon_folder();
     for job in jobs {
-        let program = crate::game_detector::shown_pid(job.window)
-            .and_then(crate::game_detector::program_path);
+        let program = crate::game_finder::shown_pid(job.window)
+            .and_then(crate::game_finder::program_path);
         let file = icon_file(&folder, &job.name);
         if let Some(program) = &program {
             save_program_icon(&file, program);
@@ -269,7 +269,7 @@ fn extract_file_icon(file: &Path, index: i32, size: i32) -> Option<RgbaImage> {
 // ---- Files and names ----
 
 fn icon_folder() -> PathBuf {
-    AppConfig::app_data_dir().join("game_icons").join("local")
+    AppConfig::rewarp_folder().join("game_icons").join("local")
 }
 
 fn icon_file(folder: &Path, game_name: &str) -> PathBuf {
@@ -345,25 +345,7 @@ fn fit(icon: RgbaImage) -> RgbaImage {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// An own empty folder that is removed at the end.
-    pub(super) struct Folder(pub PathBuf);
-
-    impl Folder {
-        pub(super) fn new(name: &str) -> Self {
-            let path =
-                std::env::temp_dir().join(format!("rewarp-icons-{}-{name}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for Folder {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::test_dir::TestDir;
 
     fn windows_program(name: &str) -> PathBuf {
         PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(name)
@@ -428,16 +410,16 @@ mod tests {
 
     #[test]
     fn game_icon_is_saved_when_its_starter_is_seen() {
-        let folder = Folder::new("starter");
-        let game = folder.0.join("Game.exe");
-        let starter = folder.0.join("Game_EAC_EOS.exe");
+        let folder = TestDir::new("icons-starter");
+        let game = folder.join("Game.exe");
+        let starter = folder.join("Game_EAC_EOS.exe");
         std::fs::copy(windows_program("explorer.exe"), &game).unwrap();
         std::fs::copy(windows_program("regedit.exe"), &starter).unwrap();
         let own = extract_file_icon(&game, 0, ICON_SIZE).unwrap();
         let logo = extract_file_icon(&starter, 0, ICON_SIZE).unwrap();
         assert_ne!(own, logo);
 
-        let file = folder.0.join("icons").join("game.png");
+        let file = folder.join("icons").join("game.png");
         save_program_icon(&file, &starter);
         assert_eq!(open(&file), own);
 
@@ -458,10 +440,10 @@ mod tests {
 
     #[test]
     fn a_starter_without_its_game_saves_nothing() {
-        let folder = Folder::new("alone");
-        let file = folder.0.join("icon.png");
+        let folder = TestDir::new("icons-alone");
+        let file = folder.join("icon.png");
         for name in ["Game_EAC.exe", "start_protected_game.exe"] {
-            let starter = folder.0.join(name);
+            let starter = folder.join(name);
             std::fs::copy(windows_program("regedit.exe"), &starter).unwrap();
             save_program_icon(&file, &starter);
             assert!(!file.exists(), "{name}");
@@ -470,15 +452,15 @@ mod tests {
 
     #[test]
     fn a_browser_icon_is_never_saved() {
-        let folder = Folder::new("browser");
-        let file = folder.0.join("icon.png");
+        let folder = TestDir::new("icons-browser");
+        let file = folder.join("icon.png");
         for name in BROWSERS {
-            let program = folder.0.join(format!("{}.EXE", name.to_uppercase()));
+            let program = folder.join(format!("{}.EXE", name.to_uppercase()));
             std::fs::copy(windows_program("explorer.exe"), &program).unwrap();
             save_program_icon(&file, &program);
             assert!(!file.exists(), "{name}");
         }
-        let starter = folder.0.join("chrome_eac.exe");
+        let starter = folder.join("chrome_eac.exe");
         std::fs::copy(windows_program("regedit.exe"), &starter).unwrap();
         save_program_icon(&file, &starter);
         assert!(!file.exists());
@@ -486,8 +468,8 @@ mod tests {
 
     #[test]
     fn a_name_nobody_knows_and_no_window_give_nothing() {
-        let folder = Folder::new("unknown");
-        let file = folder.0.join("icon.png");
+        let folder = TestDir::new("icons-unknown");
+        let file = folder.join("icon.png");
         let job = Job { name: "No game is called this 7431".to_owned(), window: 0 };
         save_other_icon(&file, &job, None);
         assert!(!file.exists());

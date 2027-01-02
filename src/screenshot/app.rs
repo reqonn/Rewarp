@@ -12,7 +12,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
 
 use crate::ipc::{self, Request};
-use crate::win_ffi::{open_windows_settings, reg_set_string, reg_string};
+use crate::win32::{open_windows_settings, reg_set_string, reg_string};
 use crate::{log, store};
 
 const LINK: &str = "ms-screenclip:";
@@ -144,12 +144,12 @@ pub fn pass_on(wish: Wish) {
     let ask = || {
         // SAFETY: lets the recorder put its window in front, as we now could.
         let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
-        ipc::send_request(&request)
+        ipc::ask_and_wait(&request)
     };
     if ask().is_ok() {
         return;
     }
-    ipc::ensure_daemon_running();
+    ipc::keep_recorder_running();
     if let Err(e) = ask() {
         log::warn("screenshot", &format!("the recorder does not open the snipping tool: {e}"));
     }
@@ -158,7 +158,7 @@ pub fn pass_on(wish: Wish) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::win_ffi::{reg_delete_key, reg_delete_value};
+    use crate::win32::{reg_delete_key, reg_delete_value};
 
     #[test]
     fn only_the_link_of_windows_and_the_shortcut_count() {

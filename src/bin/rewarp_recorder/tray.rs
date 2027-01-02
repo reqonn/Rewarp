@@ -6,10 +6,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
-use rewarp::app_icon::{render_grey_icon_rgba, render_icon_rgba};
+use rewarp::app_icon::{draw_app_icon, draw_grey_app_icon};
 use rewarp::ipc::CaptureTrouble;
 use rewarp::log;
-use rewarp::win_ffi::{create_hicon_from_rgba, destroy_hicon};
+use rewarp::win32::{free_icon, icon_of_pixels};
 use windows::core::w;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -25,15 +25,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
 
-use super::core::{hold, Core, DaemonCore};
-use super::hotkeys::{self, WM_GAME_HOTKEYS, WM_REBIND_HOTKEYS, WM_RETRY_HOTKEYS};
+use super::core::{hold, Core, RecorderCore};
+use super::hotkeys::{self, WM_GAME_HOTKEYS, WM_NEW_KEYS, WM_RETRY_HOTKEYS};
 use super::lifecycle::finish_saves;
 use super::menu::{self, Action};
 use super::recording::toggle_recording;
 use super::saving::save_clip_or_say_why;
 use super::window;
 
-const WM_TRAY_ICON: u32 = WM_APP + 1;
+const WM_TRAY: u32 = WM_APP + 1;
 /// The icon has to look different now.
 const WM_STATE: u32 = WM_APP + 6;
 pub(super) const TRAY_ICON_ID: u32 = 1;
@@ -46,7 +46,7 @@ const ICON_AGAIN_MS: u32 = 5000;
 const SESSION_ENDS_WITHIN: Duration = Duration::from_secs(4);
 
 /// For the window procedure, which gets no data of ours.
-pub(super) static TRAY_CORE: OnceLock<Arc<Mutex<DaemonCore>>> = OnceLock::new();
+pub(super) static TRAY_CORE: OnceLock<Arc<Mutex<RecorderCore>>> = OnceLock::new();
 
 /// The tray window, 0 while there is none.
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
@@ -68,7 +68,7 @@ enum State {
 impl State {
     const ALL: [Self; 3] = [Self::Ready, Self::Off, Self::Trouble];
 
-    fn of(core: &DaemonCore) -> Self {
+    fn of(core: &RecorderCore) -> Self {
         match core.trouble {
             Some(_) => Self::Trouble,
             None if core.config.replay.on || core.recording_wanted() => Self::Ready,
@@ -90,7 +90,7 @@ impl State {
 }
 
 /// From the game watch, at every look.
-pub(super) fn follow(core: &DaemonCore) {
+pub(super) fn follow(core: &RecorderCore) {
     let state = State::of(core) as u8;
     if STATE.swap(state, Ordering::AcqRel) != state {
         post(WM_STATE);
@@ -123,10 +123,10 @@ pub(super) fn run(core: &Core) -> Result<(), String> {
     // SAFETY: the window is ours and belongs to this thread, as do its
     // hotkeys and messages.
     unsafe {
-        hotkeys::register_all_hotkeys(hwnd, &config);
+        hotkeys::register_keys(hwnd, &config);
     }
-    for (place, picture) in ICONS.iter().zip([render_icon_rgba(ICON_SIZE), render_grey_icon_rgba(ICON_SIZE)]) {
-        let icon = create_hicon_from_rgba(&picture, ICON_SIZE, ICON_SIZE);
+    for (place, picture) in ICONS.iter().zip([draw_app_icon(ICON_SIZE), draw_grey_app_icon(ICON_SIZE)]) {
+        let icon = icon_of_pixels(&picture, ICON_SIZE, ICON_SIZE);
         place.store(icon.map_or(0, |icon| icon.0 as isize), Ordering::Release);
     }
     add_icon(hwnd);
@@ -144,7 +144,7 @@ pub(super) fn run(core: &Core) -> Result<(), String> {
         let _ = DestroyWindow(hwnd);
     }
     for icon in ICONS.iter().map(|icon| icon.swap(0, Ordering::AcqRel)).filter(|icon| *icon != 0) {
-        destroy_hicon(HICON(icon as *mut _));
+        free_icon(HICON(icon as *mut _));
     }
     Ok(())
 }
@@ -210,7 +210,7 @@ fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
         hWnd: hwnd,
         uID: TRAY_ICON_ID,
         uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
-        uCallbackMessage: WM_TRAY_ICON,
+        uCallbackMessage: WM_TRAY,
         hIcon: icon,
         ..Default::default()
     };
@@ -267,7 +267,7 @@ unsafe extern "system" fn on_message(
     // parameters that belong to each message; they are passed on unchanged.
     unsafe {
         match message {
-            WM_TRAY_ICON => match lparam.0 as u32 {
+            WM_TRAY => match lparam.0 as u32 {
                 WM_LBUTTONUP | NIN_BALLOONUSERCLICK => window::open(),
                 WM_RBUTTONUP => {
                     if let Some(core) = core {
@@ -290,11 +290,11 @@ unsafe extern "system" fn on_message(
             }
             WM_HOTKEY => hotkeys::hotkey_message(wparam.0 as i32),
             WM_GAME_HOTKEYS => hotkeys::follow_game(hwnd),
-            WM_REBIND_HOTKEYS | WM_RETRY_HOTKEYS => {
+            WM_NEW_KEYS | WM_RETRY_HOTKEYS => {
                 if let Some(core) = core {
                     let config = hold(core).config.clone();
-                    if message == WM_REBIND_HOTKEYS {
-                        hotkeys::register_all_hotkeys(hwnd, &config);
+                    if message == WM_NEW_KEYS {
+                        hotkeys::register_keys(hwnd, &config);
                     } else {
                         hotkeys::retry_taken_hotkeys(hwnd, &config);
                     }
@@ -304,10 +304,10 @@ unsafe extern "system" fn on_message(
                 // For a new version from the Store only this program has to go.
                 let only_this = lparam.0 as u32 & ENDSESSION_CLOSEAPP != 0;
                 let why = if only_this { "has to close it, as for an update" } else { "shuts down or signs out" };
-                log::info("daemon", &format!("exit: Windows {why}"));
+                log::info("recorder", &format!("exit: Windows {why}"));
                 super::crash::ENDING.store(true, Ordering::Release);
                 if core.is_some_and(|core| !finish_saves(core, SESSION_ENDS_WITHIN)) {
-                    log::warn("daemon", "there was no time to finish saving");
+                    log::warn("recorder", "there was no time to finish saving");
                 }
                 if only_this {
                     PostQuitMessage(0);
@@ -317,7 +317,7 @@ unsafe extern "system" fn on_message(
                 // Not when the recorder destroys the window itself at the end.
                 if tray_window().is_some() {
                     let name = if message == WM_CLOSE { "WM_CLOSE" } else { "WM_DESTROY" };
-                    log::info("daemon", &format!("exit: tray window got {name}"));
+                    log::info("recorder", &format!("exit: tray window got {name}"));
                     PostQuitMessage(0);
                 }
             }
@@ -351,7 +351,7 @@ unsafe fn show_menu(hwnd: HWND, core: &Core) {
             on_thread(core, move |core| hold(core).set_replay(on));
         }
         Action::Quit => {
-            log::info("daemon", "exit: Quit chosen from the tray menu");
+            log::info("recorder", "exit: Quit chosen from the tray menu");
             window::quit();
             // SAFETY: ends the message loop of this thread.
             unsafe { PostQuitMessage(0) };
@@ -372,7 +372,7 @@ fn open_clips_folder(core: &Core) {
     let folder = hold(core).config.library.folder.clone();
     // Explorer opens Documents when the folder does not exist.
     let _ = std::fs::create_dir_all(&folder);
-    rewarp::win_ffi::open_folder(folder.as_ref());
+    rewarp::win32::open_folder(folder.as_ref());
 }
 
 #[cfg(test)]

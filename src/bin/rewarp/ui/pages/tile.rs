@@ -1,8 +1,11 @@
 //! What the cards of clips, screenshots and projects share, so that they look
 //! alike on every page: measures, corners, hovering and how deleted ones look.
 
-use egui::{Align2, Color32, Id, Painter, Pos2, Rect, Rounding, Stroke, TextureHandle, Ui, Vec2};
+use std::ops::Range;
+
+use egui::{Align2, Color32, Id, Painter, Pos2, Rangef, Rect, Rounding, Stroke, TextureHandle, Ui, Vec2};
 use rewarp::ui_kit::icons;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, text};
 
 use super::widgets;
@@ -30,6 +33,18 @@ pub(super) fn picture_height(width: f32) -> f32 {
     (width * 9.0 / 16.0).round()
 }
 
+/// Which of these rows can be seen, when the first one begins at `top`.
+pub(super) fn rows_in_sight(ui: &Ui, top: f32, height: f32, rows: usize) -> Range<usize> {
+    rows_between(ui.clip_rect().y_range(), top, height, rows)
+}
+
+fn rows_between(seen: Rangef, top: f32, height: f32, rows: usize) -> Range<usize> {
+    let down_to = |y: f32| (y - top) / height;
+    // Numbers below 0, for what is above the first row, become 0.
+    let (first, end) = (down_to(seen.min).floor() as usize, down_to(seen.max).ceil() as usize);
+    first.min(rows)..end.min(rows)
+}
+
 /// Pictures of deleted ones are darker.
 pub(super) fn tint(deleted: bool) -> Color32 {
     if deleted { Color32::from_gray(150) } else { Color32::WHITE }
@@ -37,7 +52,7 @@ pub(super) fn tint(deleted: bool) -> Color32 {
 
 /// So are their names.
 pub(super) fn name_color(deleted: bool) -> Color32 {
-    if deleted { color::TEXT_MUTED } else { color::TEXT }
+    if deleted { color::text_muted() } else { color::TEXT }
 }
 
 pub(super) fn back(p: &Painter, card: Rect) {
@@ -56,13 +71,13 @@ pub(super) fn edge(ui: &Ui, id: Id, card: Rect, over: bool) {
 /// Fills its place, what is too much is cut off. An icon until it is loaded.
 pub(super) fn picture(p: &Painter, place: Rect, texture: Option<&TextureHandle>, icon: &str, deleted: bool) {
     let Some(t) = texture else {
-        icons::paint(p, place.center(), icon, 24.0, color::TEXT_DIM);
+        icons::paint(p, place.center(), icon, 24.0, color::text_dim());
         return;
     };
     let (own, want) = (t.aspect_ratio(), place.width() / place.height());
     let cut = if own > want { Vec2::new((1.0 - want / own) / 2.0, 0.0) } else { Vec2::new(0.0, (1.0 - own / want) / 2.0) };
-    let part = Rect::from_min_max(Pos2::ZERO + cut, Pos2::new(1.0, 1.0) - cut);
-    crate::art::paint_rounded_image(p, t.id(), place, TOP, part, tint(deleted));
+    let part = Rect::from_min_max(place::WHOLE.min + cut, place::WHOLE.max - cut);
+    crate::drawing::paint_rounded(p, t.id(), place, TOP, part, tint(deleted));
 }
 
 /// How long it is, in the corner of the picture. Says where that is.
@@ -86,7 +101,7 @@ pub(super) fn cloud(p: &Painter, length: Rect, mark: CloudMark) {
     let (icon, words, ink) = match mark {
         CloudMark::There => (icons::CLOUD_DONE, String::new(), color::TEXT),
         CloudMark::Going(percent) => (icons::CLOUD_UP, format!("{percent}%"), color::TEXT),
-        CloudMark::Waiting => (icons::CLOUD_UP, String::new(), color::TEXT_MUTED),
+        CloudMark::Waiting => (icons::CLOUD_UP, String::new(), color::text_muted()),
     };
     let g = p.layout_no_wrap(words, text::caption(), ink);
     let words_w = if g.is_empty() { 0.0 } else { g.size().x + 4.0 };
@@ -102,7 +117,7 @@ pub(super) fn words(ui: &Ui, card: Rect, name: &str, line_x: f32, line: &str, de
     let name = widgets::fit(ui, name, text::title(), card.width() - PAD * 2.0);
     ui.painter().text(Pos2::new(left, top + NAME_Y), Align2::LEFT_CENTER, name, text::title(), name_color(deleted));
     let line = widgets::fit(ui, line, text::body(), card.right() - PAD - line_x);
-    ui.painter().text(Pos2::new(line_x, top + LINE_Y), Align2::LEFT_CENTER, line, text::body(), color::TEXT_DIM);
+    ui.painter().text(Pos2::new(line_x, top + LINE_Y), Align2::LEFT_CENTER, line, text::body(), color::text_dim());
 }
 
 #[cfg(test)]
@@ -113,6 +128,18 @@ mod tests {
     fn deleted_ones_are_darker() {
         assert!(tint(true).r() < tint(false).r());
         assert!(name_color(true).r() < name_color(false).r());
+    }
+
+    #[test]
+    fn only_rows_in_sight_are_drawn() {
+        let rows = |from, to, top| rows_between(Rangef::new(from, to), top, 100.0, 10);
+        assert_eq!(rows(0.0, 250.0, 0.0), 0..3);
+        // Scrolled down, and the list begins below the edge.
+        assert_eq!(rows(50.0, 350.0, -400.0), 4..8);
+        assert_eq!(rows(0.0, 250.0, 180.0), 0..1);
+        assert_eq!(rows(0.0, 250.0, 480.0), 0..0);
+        // Far past the end.
+        assert_eq!(rows(0.0, 900.0, -5000.0), 10..10);
     }
 
     #[test]

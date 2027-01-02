@@ -20,7 +20,7 @@ pub use card::ready;
 use card::{Programs, Sheet, Step, Told, GROUP};
 use clock::{pieces, Piece, Tick, CLOSE};
 pub use ways::Care;
-use ways::{level_sizes, scale_for, Levels, Search, Way};
+use ways::{level_sizes, scale_for, Levels, Search, Way, FEWEST};
 
 /// Most steps along the way.
 const STEPS: i32 = 16;
@@ -31,8 +31,6 @@ const TILE: u32 = 16;
 const APART: [i32; 3] = [9, 3, 1];
 /// Pictures kept after the one they were needed for.
 const KEPT: usize = 2;
-/// An exposure is made of about this many pictures, even where more fall into it.
-const MOST: f64 = 4.0;
 /// As many pairs of pictures are looked at to see whether one that is further off
 /// still shows the same place. Enough for both halves of an exposure.
 const PAIRS: usize = 6;
@@ -155,12 +153,15 @@ pub struct MotionBlur {
     device: ID3D11Device,
     size: (u32, u32),
     format: DXGI_FORMAT,
+    care: Care,
     /// Pixels of the picture for each one of the largest level.
     scale: u32,
     levels: Vec<(u32, u32)>,
     programs: Programs,
     search: Search,
     shots: VecDeque<Shot>,
+    /// Time of the newest picture there was, also of one that was left out.
+    seen: Option<f64>,
     /// Those before them, as far as they still say when things happened.
     past: VecDeque<Tick>,
     spare: Vec<Shot>,
@@ -186,7 +187,7 @@ pub struct MotionBlur {
 /// How long before a picture the first one is that its blur depends on, in
 /// seconds. `frame`: how long each picture of the video is there.
 pub fn reach(light: Exposure, frame: f64) -> f64 {
-    light.reach() + light.open / MOST + frame * 1.6
+    light.reach() + light.open / FEWEST + frame * 1.6
 }
 
 impl MotionBlur {
@@ -203,11 +204,13 @@ impl MotionBlur {
             device: device.clone(),
             size,
             format,
+            care,
             scale,
             programs: Programs::new(device)?,
             search: Search::new(device, &levels, care)?,
             levels,
             shots: VecDeque::new(),
+            seen: None,
             past: VecDeque::new(),
             spare: Vec::new(),
             spare_ways: Vec::new(),
@@ -235,6 +238,7 @@ impl MotionBlur {
             self.put_away(shot);
         }
         self.past.clear();
+        self.seen = None;
     }
 
     fn put_away(&mut self, mut shot: Shot) {
@@ -262,6 +266,7 @@ impl MotionBlur {
         unsafe { context.CopyResource(&shot.picture.texture, picture) };
         shot.levels.fill(&self.programs, context, &shot.picture, self.scale);
         self.shots.push_back(shot);
+        self.seen = Some(secs);
         // Early, so that the card knows the answer by the time it is needed.
         self.find_ways(context, self.shots.len().saturating_sub(2))
     }
@@ -271,17 +276,20 @@ impl MotionBlur {
         self.shots.back().map(|s| s.secs)
     }
 
-    /// Whether the picture of `secs` has to be taken in too. Where many fall
-    /// into one exposure some of them will do.
-    pub fn wants(&self, secs: f64, open: f64) -> bool {
-        self.newest().is_none_or(|last| secs - last > open / MOST * 0.9)
+    /// Whether the next picture, that of `secs`, has to be taken in too. Where many
+    /// fall into one exposure some of them will do.
+    pub fn wants(&mut self, secs: f64, open: f64) -> bool {
+        self.seen = Some(secs);
+        self.newest().is_none_or(|last| secs - last > open / self.care.pictures() * 0.9)
     }
 
-    /// The picture closest to a time, unless it is another one.
+    /// The picture closest to a time. `None`: that one is gone, or was never there.
     fn place(&self, secs: f64, open: f64) -> Option<usize> {
         let off = |s: &Shot| (s.secs - secs).abs();
         let (i, shot) = self.shots.iter().enumerate().min_by(|a, b| off(a.1).total_cmp(&off(b.1)))?;
-        (off(shot) < CLOSE.max(open / MOST)).then_some(i)
+        // It may have been left out for a longer exposure than this one.
+        let was_there = self.shots[0].secs < secs && self.seen.is_some_and(|seen| secs < seen + CLOSE);
+        (was_there || off(shot) < CLOSE.max(open / self.care.pictures())).then_some(i)
     }
 
     /// Whether the picture of `secs` needs later ones than there are so far.

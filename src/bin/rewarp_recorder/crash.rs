@@ -40,11 +40,27 @@ fn next_start(ran_for: Duration, early: u32) -> Option<String> {
 }
 
 /// True for one that was started again, and the one before may still be there.
-/// Waits first if that crashed early.
 pub(super) fn was_restarted() -> bool {
-    let early = restarts(std::env::args());
-    thread::sleep(early.map_or(Duration::ZERO, pause_before));
-    early.is_some()
+    restarts(std::env::args()).is_some()
+}
+
+/// Waits if the one before crashed early. Only as the recorder that runs: the window
+/// would start another one meanwhile, and that knows nothing of the crash. False when
+/// Setup was opened, which cannot close this one yet and starts the next by itself.
+pub(super) fn wait_for_the_next_try() -> bool {
+    let pause = restarts(std::env::args()).map_or(Duration::ZERO, pause_before);
+    if !pause.is_zero() {
+        rewarp::log::info("recorder", &format!("the one before crashed early; this one goes on in {} s", pause.as_secs()));
+    }
+    let end = Instant::now() + pause;
+    while Instant::now() < end {
+        if rewarp::ipc::is_setup_open() {
+            rewarp::log::info("recorder", "Setup is open, so this one ends");
+            return false;
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+    true
 }
 
 pub(super) fn has_crashed() -> bool {
@@ -87,7 +103,7 @@ unsafe extern "system" fn crashed(what: What) -> i32 {
             _ => "too often right after starting to try again",
         };
         // Last, because it can take a moment.
-        Crash::read(what).log("daemon", then, !ending);
+        Crash::read(what).log("recorder", then, !ending);
     }
     END
 }

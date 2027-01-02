@@ -102,6 +102,7 @@ pub fn leave_out(ctx: &Context, raw: &mut RawInput) {
 mod tests {
     use super::*;
     use egui::{Area, Rect, Sense, Vec2};
+    use rewarp::ui_kit::place;
 
     #[derive(Clone, Copy, Default, PartialEq)]
     enum Opens {
@@ -145,7 +146,7 @@ mod tests {
         fn draw(&mut self, ctx: &Context) {
             let open = self.opened > 0;
             egui::CentralPanel::default().show(ctx, |ui| {
-                let hit = |name: &str| ui.interact(ui.max_rect(), Id::new(name), Sense::click()).clicked();
+                let hit = |name: &str| place::clickable(ui, ui.max_rect(), name).clicked();
                 if open && self.opens == Opens::Page {
                     self.inside += hit("inside") as u32;
                 } else if hit("button") {

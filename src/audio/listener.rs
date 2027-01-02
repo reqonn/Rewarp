@@ -26,7 +26,7 @@ use super::gate::Gate;
 use super::stream::f32_48k;
 use super::track::length;
 use crate::mf::Com;
-use crate::win_ffi::qpc_now_100ns;
+use crate::win32::now_100ns;
 
 const RATE: usize = 48_000;
 /// How much Windows is asked to keep, in 100 ns: 1 s. Devices do.
@@ -84,7 +84,7 @@ impl Opened {
             if got == 0 {
                 break;
             }
-            let (now, flagged) = (qpc_now_100ns(), |flag: i32| flags & flag as u32 != 0);
+            let (now, flagged) = (now_100ns(), |flag: i32| flags & flag as u32 != 0);
             let missing = if self.of_program {
                 follow.by_time(began, got, now)
             } else {

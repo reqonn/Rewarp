@@ -8,13 +8,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use rewarp::config::{AppConfig, LibrarySettings};
-use rewarp::ipc::{ClipChange, RecorderState, Request, Reply, TrimEdit};
-use rewarp::library::{ClipRecord, ExternalClipSource};
-use rewarp::win_ffi::unix_now_secs;
+use rewarp::ipc::{ClipChange, NoAnswer, RecorderState, Reply, Request, TrimEdit};
+use rewarp::library::{clips_in_words, FoundFolder, SavedClip};
+use rewarp::win32::unix_time;
 
+use super::making::throw_away_pictures;
 use super::{RewarpUiState, Waker};
 
 const RESTART_RECORDER_AFTER_SECS: f64 = 10.0;
@@ -39,7 +40,7 @@ impl Outgoing {
         self.request.sets_recording() && !self.overtakes
     }
 
-    pub(super) fn answered(&self, result: Result<Reply, String>) -> Answer {
+    pub(super) fn answered(&self, result: Result<Reply, NoAnswer>) -> Answer {
         Answer {
             result,
             question: self.question,
@@ -54,7 +55,7 @@ impl Outgoing {
 }
 
 pub(super) struct Answer {
-    result: Result<Reply, String>,
+    result: Result<Reply, NoAnswer>,
     question: bool,
     /// To a request to go back to a backup.
     restores: bool,
@@ -82,7 +83,7 @@ impl Answer {
 /// start it may not run yet, and is `silent`.
 fn talk(next: impl Fn() -> Option<Outgoing>, answers: &Sender<Answer>, waker: &Waker, mut silent: bool) {
     while let Some(outgoing) = next() {
-        let result = rewarp::ipc::send_request(&outgoing.request);
+        let result = rewarp::ipc::ask_and_wait(&outgoing.request);
         let was_silent = std::mem::replace(&mut silent, result.is_err());
         if let (Err(e), false) = (&result, was_silent) {
             rewarp::log::warn("ipc", &format!("no answer from the recorder: {e}"));
@@ -137,9 +138,6 @@ pub(super) struct RecorderLink {
     /// Backups that are being restored, oldest first: the clips folder at the
     /// time each was asked for. Settings wait until they are done.
     restoring: Vec<String>,
-    /// An edit that did not become a file. Without an answer the recorder may
-    /// still be busy with it.
-    not_saved: Option<TrimEdit>,
     last_question_at: f64,
     /// The lists held here cannot be trusted: ask for them, changed or not.
     pub(super) needs_full_lists: bool,
@@ -171,7 +169,6 @@ impl RecorderLink {
             in_turn_open: Cell::new(0),
             fast_open: Cell::new(0),
             restoring: Vec::new(),
-            not_saved: None,
             last_question_at: f64::NEG_INFINITY,
             needs_full_lists: first_answer.is_none(),
             last_auto_close: first_answer.map(|s| s.news.close_window),
@@ -255,7 +252,7 @@ impl RecorderLink {
 }
 
 /// What the window shows until the recorder answers.
-pub(super) fn empty_snapshot(config: AppConfig) -> RecorderState {
+pub(super) fn blank_state(config: AppConfig) -> RecorderState {
     let mut state = RecorderState { config, ..Default::default() };
     // So that no list starts out empty.
     state.sound.outputs = vec![state.config.sound.output.clone()];
@@ -284,26 +281,26 @@ pub(super) struct Pace {
 impl RewarpUiState {
     /// `only_photo`: the window of a single screenshot. The recorder may be off
     /// on purpose then, and the main window looks for updates.
-    pub fn connect_and_init(only_photo: bool) -> Self {
+    pub fn connected(only_photo: bool) -> Self {
         let waker = Waker::default();
         let first = rewarp::ipc::current_state();
         let answered = first.is_some();
-        let start: fn() = if only_photo { || () } else { rewarp::ipc::ensure_daemon_running };
+        let start: fn() = if only_photo { || () } else { rewarp::ipc::keep_recorder_running };
         let recorder = RecorderLink::connect(first.as_ref(), waker.clone(), start);
         if !answered {
             recorder.start_in_background();
         }
         let snapshot = first.unwrap_or_else(|| {
-            empty_snapshot(AppConfig::load_from_dir(&AppConfig::app_data_dir()))
+            blank_state(AppConfig::read_from(&AppConfig::rewarp_folder()))
         });
         let mut state = Self::new(snapshot, answered, recorder, waker);
         state.only_photo = only_photo;
-        state.trigger_update_check(false);
+        state.look_for_update(false);
         state
     }
 
     /// Takes in everything the background threads have finished. Once a frame.
-    pub fn poll_background_ipc(&mut self, ctx: &egui::Context, now_secs: f64) {
+    pub fn take_in_results(&mut self, ctx: &egui::Context, now_secs: f64) {
         self.waker.attach(ctx);
 
         let mut changed = self.take_reveal_results(now_secs);
@@ -325,12 +322,12 @@ impl RewarpUiState {
         self.ask_for_news(ctx, now_secs);
     }
 
-    pub fn send_async(&self, req: Request) {
+    pub fn send_aside(&self, req: Request) {
         self.recorder.send(req);
     }
 
-    /// Shows the change at once, then sends it. The time is not needed.
-    pub fn dispatch_ipc(&mut self, req: Request, _now_secs: f64) {
+    /// Shows the change at once, then sends it.
+    pub fn ask_recorder(&mut self, req: Request) {
         let req = match req {
             // They do not know yet what the backup brings, and would undo it.
             Request::Settings(config) if !self.recorder.restoring.is_empty() => {
@@ -341,11 +338,11 @@ impl RewarpUiState {
             req => req,
         };
         self.show_change(&req);
-        self.send_async(req);
+        self.send_aside(req);
     }
 
     /// The same change to all these clips, as one request.
-    pub fn change_clips(&mut self, ids: Vec<i64>, change: ClipChange, now_secs: f64) {
+    pub fn change_clips(&mut self, ids: Vec<i64>, change: ClipChange) {
         let library = &mut self.snapshot.library;
         match ids.len() {
             0 => {}
@@ -353,7 +350,7 @@ impl RewarpUiState {
             1 => {
                 let id = ids[0];
                 if change == ClipChange::ToTrash {
-                    if let Some(clip) = library.clips.iter().find(|clip| clip.id == id).cloned() {
+                    if let Some(clip) = library.clip(id).cloned() {
                         library.trash.insert(0, clip);
                     }
                 } else if change == ClipChange::OutOfTrash {
@@ -363,9 +360,9 @@ impl RewarpUiState {
                         self.bump_clips_rev();
                     }
                 }
-                self.dispatch_ipc(Request::Clip { id, change }, now_secs);
+                self.ask_recorder(Request::Clip { id, change });
             }
-            _ => self.dispatch_ipc(Request::Clips { ids, change }, now_secs),
+            _ => self.ask_recorder(Request::Clips { ids, change }),
         }
     }
 
@@ -402,9 +399,9 @@ impl RewarpUiState {
         }
     }
 
-    pub fn push_config_update(&mut self, now_secs: f64) {
+    pub fn send_settings(&mut self) {
         let config = self.snapshot.config.clone();
-        self.dispatch_ipc(Request::Settings(config), now_secs);
+        self.ask_recorder(Request::Settings(config));
     }
 
     fn show_change(&mut self, req: &Request) {
@@ -473,7 +470,7 @@ impl RewarpUiState {
     fn show_many(&mut self, ids: &[i64], change: &ClipChange) {
         let ids: HashSet<i64> = ids.iter().copied().collect();
         let library = &mut self.snapshot.library;
-        let wanted = |clip: &ClipRecord| ids.contains(&clip.id);
+        let wanted = |clip: &SavedClip| ids.contains(&clip.id);
         match change {
             ClipChange::Star => {
                 library.clips.iter_mut().filter(|clip| wanted(clip)).for_each(|clip| clip.favorite = !clip.favorite);
@@ -542,14 +539,14 @@ impl RewarpUiState {
             snapshot.recording.countdown = countdown;
         } else {
             snapshot.recording.on = !snapshot.recording.on;
-            snapshot.recording.since = unix_now_secs();
+            snapshot.recording.since = unix_time();
         }
         if !snapshot.recording.on {
             (snapshot.recording.secs, snapshot.recording.since) = (0, 0);
         }
     }
 
-    fn change_clip(&mut self, id: i64, change: impl FnOnce(&mut ClipRecord)) {
+    fn change_clip(&mut self, id: i64, change: impl FnOnce(&mut SavedClip)) {
         if let Some(clip) = self.snapshot.library.clips.iter_mut().find(|clip| clip.id == id) {
             change(clip);
         }
@@ -600,7 +597,7 @@ impl RewarpUiState {
 
     fn take_reveal_results(&mut self, now_secs: f64) -> bool {
         let mut any = false;
-        while let Ok(opened) = self.reveal_rx.try_recv() {
+        while let Ok(opened) = self.explorer_results.try_recv() {
             any = true;
             if !opened {
                 self.show_banner("This file is not where it was".to_owned(), now_secs);
@@ -616,11 +613,9 @@ impl RewarpUiState {
         match result {
             Err(TryRecvError::Empty) => return false,
             Err(TryRecvError::Disconnected) => {}
-            Ok((copied, 0)) => {
-                self.show_banner(format!("Copied {copied} clips to folder"), now_secs);
-            }
             Ok((copied, failed)) => {
-                self.show_banner(format!("Copied {copied} clips, {failed} failed"), now_secs);
+                let told = format!("{} copied", clips_in_words(copied));
+                self.show_banner(if failed > 0 { format!("{told}, {failed} failed") } else { told }, now_secs);
             }
         }
         self.waiting.export = None;
@@ -636,25 +631,8 @@ impl RewarpUiState {
         any
     }
 
-    pub(super) fn open_again(&mut self, edit: TrimEdit) {
-        self.recorder.not_saved = Some(edit);
-    }
-
-    /// The clip opens again as it was edited, unless something else was begun.
-    fn open_unsaved_edit(&mut self, ctx: &egui::Context, now_secs: f64) {
-        let Some(edit) = self.recorder.not_saved.take() else { return };
-        let busy = self.viewer.clip.is_some() || self.editor.is_some() || self.photo.is_some();
-        let Some(clip) = self.any_clip(edit.id).filter(|_| !busy).cloned() else { return };
-        self.open_clip_modal_with_ctx(ctx, &clip, now_secs);
-        self.show_edit(edit);
-    }
-
     fn take_answer(&mut self, mut answer: Answer, now_secs: f64) {
         self.link.up = answer.result.is_ok();
-        // They are in the clip now, or of no use any more.
-        if let Some(pictures) = answer.edit.as_mut().and_then(|edit| edit.pictures.take()) {
-            thread::spawn(move || std::fs::remove_file(pictures.path));
-        }
         if answer.restores && !self.recorder.restoring.is_empty() {
             let folder_before = self.recorder.restoring.remove(0);
             let now = answer.result.as_ref().ok().and_then(|reply| reply.state.as_ref());
@@ -662,10 +640,19 @@ impl RewarpUiState {
                 self.take_restored(&folder_before, &now.config.library);
             }
         }
-        let Ok(response) = answer.result else {
-            self.recorder.needs_full_lists = true;
-            return;
+        let response = match answer.result {
+            Ok(response) => response,
+            Err(silence) => {
+                self.recorder.needs_full_lists = true;
+                if let Some(edit) = answer.edit {
+                    self.edit_without_answer(edit, &silence);
+                }
+                return;
+            }
         };
+        // They are in the clip now, or of no use any more.
+        answer.edit.iter_mut().for_each(throw_away_pictures);
+        let replaced = answer.edit.as_ref().filter(|edit| edit.overwrite).map(|edit| edit.id);
         if !response.ok && !answer.question {
             // The change is already on screen but did not happen. The recorder
             // sees no news in that, so ask for its lists explicitly.
@@ -680,7 +667,14 @@ impl RewarpUiState {
                 self.snapshot.recording = snapshot.recording;
             } else if knows_all {
                 self.take_over_snapshot(snapshot);
+                if !self.recorder.needs_full_lists {
+                    self.look_after_unanswered(now_secs);
+                }
             }
+        }
+        // The file of its picture is another one now.
+        if let Some(picture) = replaced.and_then(|id| self.any_clip(id)).map(|clip| clip.picture.clone()) {
+            self.read_thumbnail_again(&picture);
         }
         if let Some(sources) = response.found {
             self.take_external_sources(sources);
@@ -689,26 +683,15 @@ impl RewarpUiState {
             if !response.ok {
                 self.refused = Some(message.clone());
             }
-            self.take_message(message, now_secs);
+            self.show_banner(message, now_secs);
         }
     }
 
-    fn take_external_sources(&mut self, sources: Vec<ExternalClipSource>) {
+    fn take_external_sources(&mut self, sources: Vec<FoundFolder>) {
         self.import.ticked = vec![true; sources.len()];
         self.import.found = sources;
         self.import.looked = true;
         self.import.preview = None;
-    }
-
-    fn take_message(&mut self, message: String, now_secs: f64) {
-        const PICTURES_CHANGED: [&str; 3] = ["Trimmed", "Saved edits to", "Library updated:"];
-        if message == "Settings applied" {
-            return;
-        }
-        if PICTURES_CHANGED.iter().any(|part| message.contains(part)) {
-            self.forget_all_thumbnails();
-        }
-        self.show_banner(message, now_secs);
     }
 
     pub(super) fn notice_silence(&mut self, now_secs: f64) {
@@ -746,14 +729,14 @@ impl RewarpUiState {
         if now_secs - self.link.send_at < SETTINGS_SETTLE_SECS {
             ctx.request_repaint_after(Duration::from_millis(80));
         } else if let Some(config) = self.link.unsent.take() {
-            self.dispatch_ipc(Request::Settings(config), now_secs);
+            self.ask_recorder(Request::Settings(config));
         }
     }
 
     /// How long the recording goes on. The window counts by itself, as it asks
     /// the recorder too seldom for an even clock.
     pub fn recording_secs(&self) -> u64 {
-        self.snapshot.recording.secs_at(unix_now_secs())
+        self.snapshot.recording.secs_at(unix_time())
     }
 
     pub(super) fn pace(&self, sight: Sight) -> Pace {
@@ -783,7 +766,8 @@ impl RewarpUiState {
         }
     }
 
-    /// The clip whose card was clicked. Once, as the recorder says it for a while.
+    /// The clip whose card was clicked. Once, and not in the next window either: until it
+    /// is told otherwise, the recorder says it for a while.
     pub fn take_clicked_clip(&mut self) -> Option<i64> {
         let clicked = self.snapshot.news.show_clip.filter(|_| !self.only_photo)?;
         let which = Some((self.snapshot.recorder.pid, clicked.nth));
@@ -792,6 +776,7 @@ impl RewarpUiState {
             return None;
         }
         self.recorder.clip_shown = which;
+        self.send_aside(Request::ClipShown(clicked.nth));
         Some(clicked.id)
     }
 
@@ -810,7 +795,7 @@ impl RewarpUiState {
         let due = now_secs - self.recorder.last_question_at >= pace.ask_every_secs;
         if due && self.recorder.questions_open.get() == 0 {
             self.recorder.last_question_at = now_secs;
-            self.send_async(if self.recorder.needs_full_lists {
+            self.send_aside(if self.recorder.needs_full_lists {
                 Request::State
             } else {
                 // The recorder's own number, not the `clips_rev` of the window.
@@ -827,8 +812,8 @@ impl RewarpUiState {
 
 /// Until the clock shows the next second, and a little more so that it does.
 fn until_next_second() -> Duration {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    Duration::from_millis(1005 - u64::from(now.subsec_millis()))
+    let into_this_one = rewarp::win32::unix_now().subsec_millis();
+    Duration::from_millis(1005 - u64::from(into_this_one))
 }
 
 #[cfg(test)]

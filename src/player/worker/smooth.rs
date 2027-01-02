@@ -1,16 +1,28 @@
 //! Smoother pictures: tells the reader how they are to be made, and sees to it
 //! that the work for them never holds up the clip.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use super::super::effort::{Effort, Pace};
-use super::super::frame_pool::buffer_capacity_for_dims;
+use super::super::effort::{work_of, Effort, Pace};
+use super::super::frame_pool::pixels_to_hold;
 use super::super::video_reader::NO_BLUR;
 use super::Worker;
 use crate::motion_blur::{ready, Exposure};
 
-/// The same for all clips: what is too much for one is too much for the next.
-static EFFORT: Effort = Effort::new();
+/// The same for all clips: what is too much for one is too much for the next one
+/// like it. See [`kind`].
+static EFFORTS: [Effort; 4] = [const { Effort::new() }; 4];
+
+/// Twice as many pictures a second are twice the work.
+fn kind(pictures: f32) -> usize {
+    [40.0, 75.0, 150.0].iter().filter(|most| pictures > **most).count()
+}
+
+/// How far down the work is for a kind. What is too much for one with fewer
+/// pictures is too much for it as well.
+fn down_for(kind: usize) -> u8 {
+    EFFORTS[..=kind].iter().map(Effort::now).max().unwrap_or(0)
+}
 /// Pictures a second of a usual screen, which the length of an exposure is for.
 const SCREEN: u32 = 60;
 /// More of them a second would not look any smoother.
@@ -66,9 +78,12 @@ impl Smooth {
 
 impl Worker {
     pub(super) fn set_smoothness(&mut self, amount: f32) {
-        if self.gave_picture {
-            // Somebody chose it, so it is worth trying again.
-            EFFORT.start_over();
+        for effort in &EFFORTS {
+            match self.gave_picture {
+                // Somebody chose it, so it is worth trying again.
+                true => effort.start_over(),
+                false => effort.try_again(Instant::now()),
+            }
         }
         self.smooth.amount = amount;
     }
@@ -85,7 +100,7 @@ impl Worker {
             Exposure::smooth(self.smooth.amount, self.video.fps(), self.clock.rate, SCREEN, (f64::MIN, f64::MAX))
         };
         let step = self.playing.then(|| self.frame_gap());
-        let order = Order { light, size: self.smooth.size, step, effort: EFFORT.now() };
+        let order = Order { light, size: self.smooth.size, step, effort: down_for(self.kind()) };
         let before = self.smooth.order.replace(order);
         if before != Some(order) {
             self.obey(order, before);
@@ -93,7 +108,7 @@ impl Worker {
         let now = match order.light.is_none() {
             true => Smoothing::Works,
             false if self.video.cannot_blur() => Smoothing::Missing,
-            false if EFFORT.rests() => Smoothing::OnlyPaused,
+            false if order.effort >= NO_BLUR => Smoothing::OnlyPaused,
             false => Smoothing::Works,
         };
         if std::mem::replace(&mut self.smooth.told, now) != now {
@@ -103,9 +118,9 @@ impl Worker {
     }
 
     fn obey(&mut self, order: Order, before: Option<Order>) {
-        let was = self.video.effective_out_dims();
+        let (was, lit) = (self.video.size_out(), self.video.light());
         if let Some((w, h)) = order.size {
-            self.video.set_target_dims(w, h);
+            self.video.fit_into(w, h);
         }
         self.smooth.down = match order.step {
             Some(step) => self.video.play_with_shutter(order.light, f64::from(step), order.effort),
@@ -115,10 +130,11 @@ impl Worker {
             }
         };
         self.smooth.pace = Pace::default();
-        let (w, h) = self.video.effective_out_dims();
-        self.queue_max = buffer_capacity_for_dims(w, h);
+        let (w, h) = self.video.size_out();
+        self.queue_max = pixels_to_hold(w, h);
         // The picture that stands still is made again if it has to look different.
-        let differs = (w, h) != was || before.is_some_and(|before| before.light != order.light);
+        // While it played it may have been less smooth than it should be.
+        let differs = (w, h) != was || before.is_some() && self.video.light() != lit;
         if !self.playing && self.seek.is_none() && differs {
             self.seek = Some(self.position());
         }
@@ -131,29 +147,60 @@ impl Worker {
         if !working {
             return;
         }
-        let shown = self.frame_gap().max(1.0 / self.video.fps() as f32) / self.clock.rate;
-        self.smooth.pace.add(took, f64::from(shown));
-        if self.now() - pts > LATE * self.clock.rate && self.smooth.pace.too_slow() {
-            EFFORT.is_too_slow(self.smooth.down);
+        let shown = f64::from(self.frame_gap().max(1.0 / self.video.fps() as f32) / self.clock.rate);
+        let after = (pts - self.decoded) / self.clock.rate;
+        self.smooth.pace.add(work_of(took, shown), shown, f64::from(after));
+        let late = self.now() - pts > LATE * self.clock.rate;
+        if let Some(times) = self.smooth.pace.too_slow(late) {
+            EFFORTS[self.kind()].is_too_slow(self.smooth.down, self.video.less_work(times));
             self.smooth.pace = Pace::default();
         }
+    }
+
+    /// It goes on somewhere else: the way there says nothing about what follows.
+    pub(super) fn measure_anew(&mut self) {
+        self.smooth.pace = Pace::default();
+    }
+
+    fn kind(&self) -> usize {
+        kind(self.video.fps() as f32 * self.clock.rate)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::sync::{Mutex, MutexGuard, PoisonError};
     use std::thread;
-    use std::time::Instant;
 
     use egui::ColorImage;
 
     use super::*;
-    use crate::player::decoder::{How, VideoDecoder, LONGEST_JUMP};
+    use crate::player::decoder::{ClipPlayer, How, LONGEST_JUMP};
     use crate::test_card::{film, wall};
     use crate::test_dir::TestDir;
 
     const FRAME: f32 = 1.0 / 30.0;
+
+    /// All players share what was found out about the PC.
+    fn one_at_a_time() -> MutexGuard<'static, ()> {
+        static TURN: Mutex<()> = Mutex::new(());
+        let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        EFFORTS.iter().for_each(Effort::start_over);
+        turn
+    }
+
+    /// Playing faster, or with more pictures, says nothing about the others.
+    #[test]
+    fn each_frame_rate_has_steps_of_its_own() {
+        let _turn = one_at_a_time();
+        assert_eq!([24.0, 30.0, 50.0, 60.0, 120.0, 144.0, 240.0].map(kind), [0, 0, 1, 1, 2, 2, 3]);
+        EFFORTS[kind(120.0)].is_too_slow(0, 1);
+        assert_eq!([0, 1, 2, 3].map(down_for), [0, 0, 1, 1]);
+        EFFORTS[kind(60.0)].is_too_slow(0, NO_BLUR);
+        assert_eq!([0, 1, 2, 3].map(down_for), [0, NO_BLUR, NO_BLUR, NO_BLUR]);
+        EFFORTS.iter().for_each(Effort::start_over);
+    }
 
     /// A wall that goes by. `None` on machines without a real graphics card.
     fn clip(dir: &TestDir) -> Option<PathBuf> {
@@ -163,9 +210,9 @@ mod tests {
         Some(clip)
     }
 
-    fn open(clip: &std::path::Path, amount: f32) -> VideoDecoder {
+    fn open(clip: &std::path::Path, amount: f32) -> ClipPlayer {
         let how = How { most_fps: 60, sound: false, longest_jump: LONGEST_JUMP };
-        let player = VideoDecoder::open(clip, 1.5, Some(egui::Context::default()), how).unwrap();
+        let player = ClipPlayer::open(clip, 1.5, Some(egui::Context::default()), how).unwrap();
         player.set_smoothness(amount);
         player
     }
@@ -178,10 +225,10 @@ mod tests {
     }
 
     /// The next picture that comes out, with what it looks like.
-    fn next(player: &VideoDecoder, seen: &mut u64) -> Option<i32> {
+    fn next(player: &ClipPlayer, seen: &mut u64) -> Option<i32> {
         let began = Instant::now();
         while began.elapsed() < Duration::from_secs(30) {
-            if let Some(picture) = player.take_latest_frame(seen) {
+            if let Some(picture) = player.newest_picture(seen) {
                 return Some(contrast(&picture));
             }
             thread::sleep(Duration::from_millis(1));
@@ -197,6 +244,7 @@ mod tests {
 
     #[test]
     fn a_clip_plays_smoother_and_as_it_is_again() {
+        let _turn = one_at_a_time();
         let dir = TestDir::new("plays-smooth");
         let Some(clip) = clip(&dir) else { return };
         wait_until_ready();
@@ -219,6 +267,7 @@ mod tests {
     /// that stands still changes at once.
     #[test]
     fn a_still_picture_is_as_smooth_as_a_playing_one() {
+        let _turn = one_at_a_time();
         let dir = TestDir::new("still-smooth");
         let Some(clip) = clip(&dir) else { return };
         wait_until_ready();
@@ -242,18 +291,44 @@ mod tests {
         assert!(next(&player, &mut seen).unwrap() * 10 < sharp * 7);
         // And then nothing more comes.
         thread::sleep(Duration::from_millis(100));
-        assert!(player.take_latest_frame(&mut seen).is_none());
+        assert!(player.newest_picture(&mut seen).is_none());
+    }
+
+    /// What plays is sharp there, and what stands still is not.
+    #[test]
+    fn a_slow_pc_makes_it_smooth_when_it_is_paused() {
+        let dir = TestDir::new("slow-smooth");
+        let Some(clip) = clip(&dir) else { return };
+        let _turn = one_at_a_time();
+        wait_until_ready();
+        let player = open(&clip, 0.5);
+        let mut seen = 0;
+        next(&player, &mut seen).unwrap();
+        EFFORTS.iter().for_each(|effort| effort.is_too_slow(0, NO_BLUR));
+        while player.smoothing() != Smoothing::OnlyPaused {
+            next(&player, &mut seen).unwrap();
+        }
+        // What was made before comes first.
+        (0..12).for_each(|_| _ = next(&player, &mut seen).unwrap());
+        let sharp = next(&player, &mut seen).unwrap();
+        player.set_playing(false);
+        let began = Instant::now();
+        while next(&player, &mut seen).unwrap() * 10 > sharp * 8 {
+            assert!(began.elapsed() < Duration::from_secs(30), "it stays sharp");
+        }
+        EFFORTS.iter().for_each(Effort::start_over);
     }
 
     /// On a PC that needs long for every jump there is no wrong picture on the
     /// way, and it still gets there.
     #[test]
     fn a_long_jump_shows_nothing_in_between() {
+        let _turn = one_at_a_time();
         let dir = TestDir::new("jump-smooth");
         let Some(clip) = clip(&dir) else { return };
         wait_until_ready();
         let how = How { most_fps: 60, sound: false, longest_jump: Duration::ZERO };
-        let player = VideoDecoder::open(&clip, 1.5, Some(egui::Context::default()), how).unwrap();
+        let player = ClipPlayer::open(&clip, 1.5, Some(egui::Context::default()), how).unwrap();
         player.set_smoothness(0.5);
         player.set_playing(false);
         let (mut seen, mut right) = (0, 0);

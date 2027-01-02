@@ -47,7 +47,7 @@ pub(super) fn fit_picture(avail: Rect, tw: usize, th: usize, ppp: f32, stretch_1
 }
 
 /// The playhead when `t` is within 7 points of it on screen, else `t`.
-pub(super) fn snap_secs_to_playhead(t: f32, playhead: f32, px_per_sec: f32) -> f32 {
+pub(super) fn snap_to_playhead(t: f32, playhead: f32, px_per_sec: f32) -> f32 {
     if px_per_sec > 0.0 && (t - playhead).abs() * px_per_sec <= 7.0 {
         playhead
     } else {

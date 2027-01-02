@@ -1,23 +1,21 @@
 //! Turns decoded pictures into screen-ready ones on the graphics card:
 //! crop, scale, convert to RGBA, then read back into memory.
 
-use std::ffi::c_void;
-use std::mem::ManuallyDrop;
-
 use egui::{Color32, ColorImage};
-use windows::core::{Interface, Owned};
+use windows::core::Owned;
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
-use windows::Win32::Media::MediaFoundation::{IMFDXGIBuffer, IMFDXGIDeviceManager, IMFSample};
+use windows::Win32::Media::MediaFoundation::{IMFDXGIDeviceManager, IMFSample};
 use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
 
 use super::card::Card;
-use super::frame_pool::FrameBufferPool;
+use super::frame_pool::SpareFrames;
 use super::pixels::from_bgra;
 use super::processor::{fits, make_target, processor_kinds, set_up, size_before_shrinking, Blit};
-use crate::enhance::{GpuEffect, Input};
-use crate::gpu::has_own_memory;
+use crate::card_effects::{GpuEffect, Input};
+use crate::gpu::{for_processor, has_own_memory, process};
+use crate::mf::texture_of;
 use crate::motion_blur::{Care, Exposure, MotionBlur};
 
 /// Decoders cycle through a few textures. Views of this many are kept.
@@ -33,20 +31,11 @@ struct Decoded {
 
 impl Decoded {
     fn from_sample(sample: &IMFSample) -> Option<Self> {
-        let mut raw: *mut c_void = std::ptr::null_mut();
+        let (texture, part) = texture_of(sample).ok()?;
         let mut desc = D3D11_TEXTURE2D_DESC::default();
-        // SAFETY: on success `GetResource` stores a texture reference that we own.
-        unsafe {
-            let buffer: IMFDXGIBuffer = sample.GetBufferByIndex(0).ok()?.cast().ok()?;
-            buffer.GetResource(&ID3D11Texture2D::IID, &mut raw).ok()?;
-            if raw.is_null() {
-                return None;
-            }
-            let texture = ID3D11Texture2D::from_raw(raw);
-            texture.GetDesc(&mut desc);
-            let slice = buffer.GetSubresourceIndex().ok()? / desc.MipLevels.max(1);
-            Some(Self { texture, slice, desc })
-        }
+        // SAFETY: only asks.
+        unsafe { texture.GetDesc(&mut desc) };
+        Some(Self { texture, slice: part / desc.MipLevels.max(1), desc })
     }
 }
 
@@ -92,7 +81,7 @@ impl Slot {
         card: &Card,
         size: (u32, u32),
         swap: bool,
-        pool: &FrameBufferPool,
+        pool: &SpareFrames,
     ) -> Option<ColorImage> {
         if std::mem::take(&mut self.copying) {
             // After a timeout `Map` waits, or tells that the card is gone.
@@ -229,18 +218,7 @@ impl Chain {
         };
         let place = self.sources.get_mut(index)?.views.get_mut(from.slice as usize)?;
         if place.is_none() {
-            let mut desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
-                FourCC: 0,
-                ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
-                ..Default::default()
-            };
-            desc.Anonymous.Texture2D = D3D11_TEX2D_VPIV { MipSlice: 0, ArraySlice: from.slice };
-            // SAFETY: all pointers are valid for the call.
-            unsafe {
-                card.video
-                    .CreateVideoProcessorInputView(&from.texture, &self.kinds, &desc, Some(place))
-                    .ok()?;
-            }
+            *place = Some(for_processor(&card.video, &self.kinds, &from.texture, from.slice).ok()?);
         }
         place.clone()
     }
@@ -248,18 +226,7 @@ impl Chain {
     /// Makes the finished picture, still on the card. Hold that meanwhile.
     fn convert(&mut self, card: &Card, from: &Decoded) -> Option<ID3D11Texture2D> {
         let view = self.view(card, from)?;
-        let mut streams = [D3D11_VIDEO_PROCESSOR_STREAM {
-            Enable: true.into(),
-            pInputSurface: ManuallyDrop::new(Some(view)),
-            ..Default::default()
-        }];
-        // SAFETY: the stream's view lives until after the call and is released once.
-        let done = unsafe {
-            let done = card.video_context.VideoProcessorBlt(&self.processor, &self.target_view, 0, &streams);
-            ManuallyDrop::drop(&mut streams[0].pInputSurface);
-            done
-        };
-        done.ok()?;
+        process(&card.video_context, &self.processor, view, &self.target_view).ok()?;
         Some(match &self.shrink {
             Some((effect, input)) => effect.run(&card.context, input).clone(),
             None => self.target.clone(),
@@ -281,7 +248,7 @@ impl Chain {
             let care = if self.blit.quick { Care::Light } else { Care::Quick };
             self.blur = Some(MotionBlur::new(&card.device, (self.blit.out_w, self.blit.out_h), format, care)?);
         }
-        if self.blur.as_ref().is_some_and(|blur| !blur.wants(secs, open)) {
+        if self.blur.as_mut().is_some_and(|blur| !blur.wants(secs, open)) {
             return Ok(());
         }
         let _hold = card.hold();
@@ -302,7 +269,7 @@ impl Chain {
         &mut self,
         card: &Card,
         from: &Decoded,
-        pool: &FrameBufferPool,
+        pool: &SpareFrames,
         exact: bool,
     ) -> Option<ColorImage> {
         let now = self.next;
@@ -351,7 +318,7 @@ impl Blitter {
         &mut self,
         frame: &IMFSample,
         blit: &Blit,
-        pool: &FrameBufferPool,
+        pool: &SpareFrames,
         exact: bool,
     ) -> Option<ColorImage> {
         let (from, card) = (Decoded::from_sample(frame)?, self.card.clone());
@@ -391,27 +358,37 @@ impl Blitter {
     }
 
     /// Waits for a picture that was begun.
-    pub(super) fn finish(&mut self, begun: Begun, pool: &FrameBufferPool) -> Option<ColorImage> {
+    pub(super) fn finish(&mut self, begun: Begun, pool: &SpareFrames) -> Option<ColorImage> {
         let chain = self.chain.as_mut()?;
         let size = (chain.blit.out_w, chain.blit.out_h);
         chain.slots.get_mut(begun.0)?.read(&self.card, size, chain.swap, pool)
     }
 
-    /// As if the card had given up.
+    /// Gives back what only blurred pictures need, which is a lot of memory.
+    pub(super) fn end_blur(&mut self) {
+        if self.chain.as_mut().and_then(|chain| chain.blur.take()).is_some() {
+            self.free_released();
+        }
+    }
+
     #[cfg(test)]
-    pub(super) fn lose_blur(&mut self) {
-        self.chain.iter_mut().for_each(|chain| chain.blur = None);
+    pub(super) fn is_ready_to_blur(&self) -> bool {
+        self.chain.as_ref().is_some_and(|chain| chain.blur.is_some())
+    }
+
+    fn release_chain(&mut self) {
+        if self.chain.take().is_some() {
+            self.free_released();
+        }
     }
 
     /// Direct3D frees released textures only once unbound and at the next flush.
-    fn release_chain(&mut self) {
-        if self.chain.take().is_some() {
-            let _hold = self.card.hold();
-            // SAFETY: plain calls on a live object.
-            unsafe {
-                self.card.context.ClearState();
-                self.card.context.Flush();
-            }
+    fn free_released(&self) {
+        let _hold = self.card.hold();
+        // SAFETY: plain calls on a live object.
+        unsafe {
+            self.card.context.ClearState();
+            self.card.context.Flush();
         }
     }
 }
@@ -426,6 +403,7 @@ impl Drop for Blitter {
 mod tests {
     use super::super::pixels::Crop;
     use super::*;
+    use windows::core::Interface;
     use windows::Win32::Media::MediaFoundation::{MFCreateDXGISurfaceBuffer, MFCreateSample};
 
     const RED_709: [u8; 3] = [63, 102, 240];
@@ -507,7 +485,7 @@ mod tests {
     #[test]
     fn pictures_lag_by_one_unless_exact() {
         let Some(mut blitter) = Blitter::new() else { return };
-        let pool = FrameBufferPool::new();
+        let pool = SpareFrames::new();
         let greys = [[16, 128, 128], [235, 128, 128], RED_709];
         let frames = samples(&blitter.card, (128, 128), &greys);
         let shown = [[0; 3], [255; 3], [255, 0, 0]];
@@ -532,7 +510,7 @@ mod tests {
     #[test]
     fn colours_and_sizes() {
         let Some(mut blitter) = Blitter::new() else { return };
-        let pool = FrameBufferPool::new();
+        let pool = SpareFrames::new();
         let frames = samples(&blitter.card, (128, 128), &[RED_709, [81, 90, 240], [128; 3]]);
         let same = blit((128, 128), (128, 128));
         assert_colour(blitter.picture(&frames[0], &same, &pool, true), [128, 128], [255, 0, 0]);
@@ -549,7 +527,7 @@ mod tests {
     fn clips_share_the_card_from_several_threads() {
         let play = |colour: [u8; 3], want: [u8; 3]| {
             let Some(mut blitter) = Blitter::new() else { return };
-            let pool = FrameBufferPool::new();
+            let pool = SpareFrames::new();
             let frames = samples(&blitter.card, (128, 128), &[colour; 2]);
             for i in 0..40 {
                 let image = blitter.picture(&frames[i % 2], &blit((128, 128), (50, 50)), &pool, i % 5 == 0);

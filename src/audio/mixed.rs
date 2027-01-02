@@ -10,7 +10,7 @@ use super::stream::SoundStream;
 use super::track::Track;
 use super::{is_over, record_programs, Tries, DEVICE_AGAIN, PROGRAM_AGAIN};
 use crate::config::AppConfig;
-use crate::ring_buffer::PacketTrack;
+use crate::replay_buffer::MediaTrack;
 
 pub(super) struct Mixed {
     pub(super) track: Track,
@@ -32,7 +32,7 @@ struct Output {
 }
 
 impl Mixed {
-    pub(super) fn new(kind: PacketTrack) -> Self {
+    pub(super) fn new(kind: MediaTrack) -> Self {
         Self {
             track: Track::new(kind),
             route: None,
@@ -100,7 +100,7 @@ impl Mixed {
             self.close();
         }
         self.output = Output::default();
-        let playing = |pid: u32| scans.iter().any(|scan| scan.root_pid == pid && (scan.active || scan.peak > 0.0));
+        let playing = |pid: u32| scans.iter().any(|scan| scan.main_pid == pid && (scan.active || scan.peak > 0.0));
         let failed = record_programs(&mut self.track, programs, &mut self.tries, |pid| must_work && playing(pid));
         !failed.into_iter().any(playing)
     }

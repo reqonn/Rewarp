@@ -30,7 +30,7 @@ impl Viewer {
         let mut raw = RawInput { screen_rect: Some(SCREEN), time: Some(self.now), ..Default::default() };
         raw.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
         let state = &mut self.state;
-        let out = self.ctx.run(raw, |ctx| render_app(ctx, state));
+        let out = self.ctx.run(raw, |ctx| draw_window(ctx, state));
         (0..4).for_each(|_| self.frame(vec![]));
         !out.viewport_output.values().any(|v| v.commands.contains(&ViewportCommand::CancelClose))
     }
@@ -138,7 +138,7 @@ fn deleted_clips_have_no_star_and_no_menu() {
 fn a_stretched_clip_leaves_no_black_beside_it() {
     let mut v = Viewer::new();
     v.state.snapshot.config.video.fill_wide = true;
-    let old = ClipRecord { width: 1440, height: 1080, ..clip(3) };
+    let old = SavedClip { width: 1440, height: 1080, ..clip(3) };
     v.state.snapshot.library.clips[2] = old;
     v.state.clips_rev += 1;
     v.key(Key::ArrowRight);

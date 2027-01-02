@@ -1,6 +1,7 @@
 //! The picture of the clip viewer, in the window and in fullscreen, and the
 //! size the decoder is asked for.
 
+use rewarp::ui_kit::place;
 use super::*;
 
 /// The video with the player controls on top, as large as fits into `area`.
@@ -16,7 +17,11 @@ pub(super) fn render_video(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFra
     }
     paint_picture(ui, state, l, rect, VIDEO_RADIUS);
     let mut over = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-    render_player_controls_overlay(&mut over, state, f, rect, rect, l.hud_alpha);
+    if let Some(fault) = state.player.fault() {
+        broken::render(&mut over, state, f, fault, rect, VIDEO_RADIUS);
+    } else {
+        draw_controls(&mut over, state, f, rect, rect, l.controls_alpha);
+    }
 }
 
 /// Where a picture of this size goes.
@@ -29,12 +34,11 @@ pub(super) fn fit(state: &RewarpUiState, area: Rect, [w, h]: [usize; 2], ppp: f3
 pub(super) fn paint_picture(ui: &Ui, state: &RewarpUiState, l: &ModalLayout, rect: Rect, radius: f32) {
     let player = &state.player;
     let rounding = Rounding::same(radius);
-    let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-    let image = |texture| paint_rounded_image(ui.painter(), texture, rect, rounding, whole, Color32::WHITE);
+    let image = |texture| paint_rounded(ui.painter(), texture, rect, rounding, place::WHOLE, Color32::WHITE);
     if let Some(texture) = player.texture.as_ref().or(l.modal_thumb.as_ref()) {
         image(texture.id());
-    } else {
-        paint_empty_thumb_surface(ui.painter(), rect, rounding);
+    } else if player.fault().is_none() {
+        paint_missing_picture(ui.painter(), rect, rounding);
     }
     if let Some(texture) = state.viewer.scrub.overlay() {
         image(texture);
@@ -53,7 +57,7 @@ pub(super) fn prepare(ctx: &egui::Context, state: &mut RewarpUiState, rect: Rect
     // the end.
     let full = state.viewer.fullscreen;
     if full || state.frame.motion.is_none() {
-        let most = if state.is_eco_active() { 1920 } else { 3840 };
+        let most = if state.saves_power() { 1920 } else { 3840 };
         let px = |points: f32| ((points * ppp).round() as u32).clamp(64, most);
         let target = (px(rect.width()), px(rect.height()));
         let now = ctx.input(|i| i.time);
@@ -70,7 +74,7 @@ pub(super) fn prepare(ctx: &egui::Context, state: &mut RewarpUiState, rect: Rect
             state.viewer.scrub.set_size(target);
             let player = &mut state.player;
             if let Some(decoder) = player.decoder.as_ref().filter(|_| target != player.target) {
-                decoder.set_target_dims(target.0, target.1);
+                decoder.fit_into(target.0, target.1);
                 player.target = target;
             }
         } else if state.player.target != target {

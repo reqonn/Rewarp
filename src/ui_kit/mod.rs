@@ -10,6 +10,7 @@ pub mod dialog;
 pub mod fonts;
 pub mod icons;
 pub mod media;
+pub mod place;
 pub mod theme;
 pub mod tick;
 pub mod toggle;

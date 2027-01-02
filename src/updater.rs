@@ -6,19 +6,17 @@
 
 use crate::config::AppConfig;
 use crate::https::{self, Patience};
-use crate::{log, win_ffi};
+use crate::{log, win32};
 use serde_json::Value;
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use windows::core::{w, PCWSTR};
-use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::core::w;
 
 /// The version of this program.
-pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const THIS_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The project's page.
 pub const HOME_PAGE_URL: &str = "https://github.com/reqonn/Rewarp";
 /// The page with all versions, for downloading by hand.
@@ -79,9 +77,9 @@ pub fn check_latest_release() -> Result<Option<ReleaseInfo>, String> {
     let accept = "Accept: application/vnd.github+json";
     let json = https::get(LATEST_RELEASE_API, accept, Patience { secs: 8, retries: 0 })
         .inspect_err(|e| log::warn("updater", &format!("looking for updates failed: {e}")))
-        .map_err(|_| "Unable to reach GitHub Releases")?;
+        .map_err(|_| "GitHub cannot be reached")?;
     let release = parse_release(&json)?;
-    Ok(release.filter(|release| is_newer_version(&release.tag, CURRENT_VERSION)))
+    Ok(release.filter(|release| is_newer_version(&release.tag, THIS_VERSION)))
 }
 
 /// Deletes installers of earlier updates. One that still runs can't be deleted
@@ -142,24 +140,10 @@ pub fn download_installer(info: &ReleaseInfo) -> Result<CheckedInstaller, String
 /// Opens a web page in the default browser; anything but a plain `https`
 /// address is ignored, since Windows would also start programs this way.
 pub fn open_url(url: &str) {
-    let url = url.trim();
-    if !is_plain_https(url) {
-        return;
-    }
-    // A quote is not valid in an address and could end the argument in the
-    // browser's command line. Encoded it means the same.
-    let wide = win_ffi::to_wide_null(&url.replace('"', "%22"));
-    // SAFETY: `wide` ends with a zero and outlives the call; the other
-    // pointers are constants or null, which the function allows.
-    unsafe {
-        ShellExecuteW(
-            None,
-            w!("open"),
-            PCWSTR(wide.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        );
+    if is_plain_https(url.trim()) {
+        // A quote is not valid in an address and could end the argument in the
+        // browser's command line. Encoded it means the same.
+        win32::shell(w!("open"), url.trim().replace('"', "%22").as_ref());
     }
 }
 
@@ -239,7 +223,7 @@ fn page_or_default(url: Option<&str>) -> &str {
 /// Reads GitHub's answer; `None` if it doesn't describe a release.
 fn parse_release(json: &[u8]) -> Result<Option<ReleaseInfo>, String> {
     let release: Value =
-        serde_json::from_slice(json).map_err(|why| format!("Invalid release JSON: {why}"))?;
+        serde_json::from_slice(json).map_err(|why| format!("GitHub's answer cannot be read: {why}"))?;
     let Some(tag) = release["tag_name"].as_str() else {
         return Ok(None);
     };
@@ -333,20 +317,14 @@ fn file_name_in(url: &str) -> &str {
 }
 
 fn updates_dir() -> PathBuf {
-    AppConfig::app_data_dir().join("updates")
+    AppConfig::rewarp_folder().join("updates")
 }
 
 fn remove_downloads_in(dir: &Path) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let is_download = entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with(DOWNLOAD_PREFIX);
-        if is_download && entry.file_type().is_ok_and(|kind| kind.is_file()) {
-            let _ = fs::remove_file(entry.path());
+    let there = fs::read_dir(dir).into_iter().flatten().flatten();
+    for file in there.filter(|there| there.file_type().is_ok_and(|kind| kind.is_file())) {
+        if file.file_name().to_string_lossy().starts_with(DOWNLOAD_PREFIX) {
+            let _ = fs::remove_file(file.path());
         }
     }
 }
@@ -367,7 +345,7 @@ fn install(info: &ReleaseInfo, folder: &Path) -> Result<CheckedInstaller, String
     let installer = info.installer.as_ref().ok_or(NO_INSTALLER)?;
     let url = &installer.url;
     if !is_trusted(url) {
-        return Err("Untrusted installer download URL".to_owned());
+        return Err("Setup is not on GitHub, so it was not downloaded".to_owned());
     }
     let name = download_name(&info.version);
     let path = folder.join(&name);
@@ -391,9 +369,7 @@ const DOWNLOAD: Patience = Patience { secs: 6 * 3600, retries: 3 };
 
 fn download(url: &str, folder: &Path, name: &str) -> Result<(), String> {
     let failed = |why: String| {
-        format!("Installer download failed. {why}")
-            .trim_end()
-            .to_owned()
+        format!("Setup could not be downloaded. {why}").trim_end().to_owned()
     };
     fs::create_dir_all(folder).map_err(|why| failed(why.to_string()))?;
     // Removed rather than overwritten, in case it is a link to elsewhere.
@@ -442,20 +418,19 @@ fn open_checked(
         .read(true)
         .share_mode(FILE_SHARE_READ)
         .open(path)
-        .map_err(|why| format!("Downloaded file missing: {why}"))?;
+        .map_err(|why| format!("The download is gone: {why}"))?;
     let mut data = Vec::new();
     file.read_to_end(&mut data)
-        .map_err(|why| format!("Downloaded file unreadable: {why}"))?;
+        .map_err(|why| format!("The download cannot be read: {why}"))?;
     if data.len() < MIN_INSTALLER_BYTES {
-        return Err("Downloaded installer is incomplete".to_owned());
+        return Err("The download is not complete".to_owned());
     }
     if !data.starts_with(b"MZ") {
-        return Err("Downloaded file is not a valid Windows executable".to_owned());
+        return Err("The download is not a program".to_owned());
     }
     let expected = expected_sha256(installer, fetch_list)?;
     if sha256(&data)? != expected {
-        let why = "Installer SHA-256 verification failed (corrupted or tampered download)";
-        return Err(why.to_owned());
+        return Err("The download is damaged or was changed: its checksum is another one".to_owned());
     }
     Ok(file)
 }
@@ -470,15 +445,15 @@ fn expected_sha256(
     let list_url = installer
         .checksums
         .as_deref()
-        .ok_or("Release has no SHA-256 checksum; download it from the Releases page.")?;
-    let list = fetch_list(list_url).ok_or("Failed to download release checksum file")?;
+        .ok_or("This version has no checksum. Download it from the Releases page.")?;
+    let list = fetch_list(list_url).ok_or("The checksum could not be downloaded")?;
     checksum_in_list(&list, file_name_in(&installer.url))
-        .ok_or_else(|| "No matching SHA-256 entry in release checksum file".to_owned())
+        .ok_or_else(|| "The list of checksums has none for this download".to_owned())
 }
 
 /// SHA-256 in small hexadecimal digits.
 fn sha256(data: &[u8]) -> Result<String, String> {
-    crate::win_ffi::sha256(data).map(|sum| crate::win_ffi::hex(&sum))
+    crate::win32::sha256(data).map(|sum| crate::win32::hex(&sum))
 }
 
 /// The folder this program runs from.
@@ -492,7 +467,7 @@ fn own_folder() -> std::io::Result<PathBuf> {
 /// the file.
 fn launch(path: &Path, checked: File) -> Result<(), String> {
     let start = || Command::new(path).args(["/SILENT", "/NOCANCEL", "--dir"]).arg(own_folder()?).spawn();
-    start().map_err(|why| format!("Failed to launch installer: {why}"))?;
+    start().map_err(|why| format!("Setup could not be started: {why}"))?;
     drop(checked);
     Ok(())
 }

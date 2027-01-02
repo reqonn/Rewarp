@@ -28,7 +28,7 @@ pub(crate) struct FullMotion {
 /// Lies over the screen while the window changes its size.
 #[derive(Default)]
 pub(crate) struct Cover {
-    curtain: Option<(rewarp::win_ffi::Curtain, std::time::Instant)>,
+    curtain: Option<(rewarp::win32::Curtain, std::time::Instant)>,
     frames: u8,
     /// The video just arrived where it belongs in the window.
     pub(super) landed: bool,
@@ -46,7 +46,7 @@ pub(crate) fn sync_window(ctx: &egui::Context, state: &mut RewarpUiState, raw: &
         ctx.request_repaint();
     }
     if let Some(on) = state.frame.want_maximized.take().filter(|_| !state.frame.fullscreen_applied) {
-        rewarp::win_ffi::set_own_window_maximized(on);
+        rewarp::win32::set_own_window_maximized(on);
         take_size(ctx, raw);
         if let Some(v) = raw.viewports.get_mut(&raw.viewport_id) {
             v.maximized = Some(on);
@@ -59,12 +59,12 @@ pub(crate) fn sync_window(ctx: &egui::Context, state: &mut RewarpUiState, raw: &
         return;
     }
     let ppp = ctx.pixels_per_point().max(0.1);
-    let before = rewarp::win_ffi::own_client_origin();
-    let curtain = rewarp::win_ffi::Curtain::raise().map(|c| (c, std::time::Instant::now()));
+    let before = rewarp::win32::own_client_origin();
+    let curtain = rewarp::win32::Curtain::raise().map(|c| (c, std::time::Instant::now()));
     state.frame.cover = Cover { curtain, frames: 1, landed: false };
-    rewarp::win_ffi::set_active_window_borderless_fullscreen(want);
+    rewarp::win32::cover_screen(want);
     state.frame.fullscreen_applied = want;
-    let after = rewarp::win_ffi::own_client_origin();
+    let after = rewarp::win32::own_client_origin();
     take_size(ctx, raw);
     let shown = ctx.data(|d| d.get_temp::<Rect>(Id::new(swap::VIDEO_RECT)));
     if let (Some(a), Some(b), Some(r), true) = (before, after, shown, state.viewer.clip.is_some()) {
@@ -76,7 +76,7 @@ pub(crate) fn sync_window(ctx: &egui::Context, state: &mut RewarpUiState, raw: &
 
 /// Lays the coming frame out for the size the window has now.
 fn take_size(ctx: &egui::Context, raw: &mut egui::RawInput) {
-    if let Some((w, h)) = rewarp::win_ffi::own_client_size().filter(|(w, h)| *w > 0 && *h > 0) {
+    if let Some((w, h)) = rewarp::win32::our_inner_size().filter(|(w, h)| *w > 0 && *h > 0) {
         raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(w as f32, h as f32) / ctx.pixels_per_point().max(0.1)));
     }
 }
@@ -103,7 +103,7 @@ pub(super) fn step(ctx: &egui::Context, state: &mut RewarpUiState, to: Rect, now
         return (to, 1.0);
     }
     ctx.request_repaint();
-    let e = ease_out_cubic(t);
+    let e = ease_out(t);
     let at = |a: Pos2, b: Pos2| a + (b - a) * e;
     (Rect::from_min_max(at(m.from.min, to.min), at(m.from.max, to.max)), e)
 }

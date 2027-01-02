@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use egui::{Id, Key, Modifiers, Pos2, Rect, Rounding, Sense, Ui};
 use rewarp::editor::{History, Media, Part, Preview, Project, TitleStyle};
-use rewarp::library::ClipRecord;
+use rewarp::library::SavedClip;
+use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius};
 
 use crate::state::RewarpUiState;
@@ -67,7 +68,7 @@ enum Added {
 pub(crate) struct Editor {
     /// Name of the project's file.
     id: String,
-    clip: ClipRecord,
+    clip: SavedClip,
     name: String,
     h: History,
     /// Last change seen, when it was, and the last one kept on disk.
@@ -124,7 +125,7 @@ pub(crate) struct Editor {
 }
 
 /// A clip for an edit, which begins as smooth as the player shows it.
-fn media_of(state: &RewarpUiState, clip: &ClipRecord) -> Media {
+fn media_of(state: &RewarpUiState, clip: &SavedClip) -> Media {
     Media {
         path: clip.file.clone(),
         name: clip_name(clip),
@@ -141,19 +142,19 @@ fn media_of(state: &RewarpUiState, clip: &ClipRecord) -> Media {
 
 /// Names of a clip's sound tracks without the ready-made mix.
 fn separate_tracks(p: &std::path::Path) -> Vec<String> {
-    let mut names = rewarp::remuxer::probe_mp4_audio_track_names(p);
-    if names.len() >= 2 && rewarp::remuxer::is_mix_track_name(&names[0]) {
+    let mut names = rewarp::clip_file::sound_track_names(p);
+    if names.len() >= 2 && rewarp::clip_file::is_mix_name(&names[0]) {
         names.remove(0);
     }
     names
 }
 
 /// What a clip is called: its title, or its game when nobody named it.
-pub(crate) fn clip_name(clip: &ClipRecord) -> String {
+pub(crate) fn clip_name(clip: &SavedClip) -> String {
     if rewarp::library::is_auto_title(&clip.title, &clip.game) {
         crate::ui::pages::game_label(&clip.game).to_owned()
     } else {
-        crate::ui::friendly_clip_title(&clip.title, &clip.game)
+        crate::ui::shown_title(&clip.title, &clip.game)
     }
 }
 
@@ -169,18 +170,18 @@ fn stem(p: &std::path::Path) -> String {
 
 impl Editor {
     /// A new edit of a clip.
-    fn new(ctx: &egui::Context, state: &RewarpUiState, clip: &ClipRecord) -> Self {
+    fn new(ctx: &egui::Context, state: &RewarpUiState, clip: &SavedClip) -> Self {
         Self::of(ctx, clip, Project::new(media_of(state, clip)))
     }
 
     /// A new edit that begins with this.
-    fn of(ctx: &egui::Context, clip: &ClipRecord, project: Project) -> Self {
+    fn of(ctx: &egui::Context, clip: &SavedClip, project: Project) -> Self {
         let auto = rewarp::library::is_auto_title(&clip.title, &clip.game);
         let name = if auto { String::new() } else { clip_name(clip) };
         Self::open(ctx, drafts::new_id(), clip, name, project, None)
     }
 
-    fn open(ctx: &egui::Context, id: String, clip: &ClipRecord, name: String, project: Project, note: Option<&'static str>) -> Self {
+    fn open(ctx: &egui::Context, id: String, clip: &SavedClip, name: String, project: Project, note: Option<&'static str>) -> Self {
         let played = Arc::new(project.clone());
         let prefs = drafts::Prefs::load();
         Self {
@@ -462,7 +463,7 @@ impl Editor {
         self.preview.pause();
         let at = self.preview.pos();
         let id = self.h.edit("text", |p| {
-            let id = p.add_title(crate::ui::tr_ui("Text"), at);
+            let id = p.add_title(crate::ui::tr("Text"), at);
             p.titles.iter_mut().filter(|t| t.id == id).for_each(|t| (t.style, t.color) = (style, panels::color_of(style)));
             id
         });
@@ -495,7 +496,7 @@ impl Editor {
                     self.h.settle();
                     self.panel = Some(panels::Panel::Clips);
                     if failed > 0 {
-                        state.banner = Some((crate::ui::tr_ui("Some files could not be added").to_owned(), now));
+                        state.banner = Some((crate::ui::tr("Some files could not be added").to_owned(), now));
                     }
                 }
                 Ok(Added::Edited(from, m)) => {
@@ -597,13 +598,13 @@ pub(crate) fn keep_draft(state: &RewarpUiState) {
 }
 
 /// Opens the editor with a new edit of a clip.
-pub(crate) fn open(ctx: &egui::Context, state: &mut RewarpUiState, clip: &ClipRecord) {
+pub(crate) fn open(ctx: &egui::Context, state: &mut RewarpUiState, clip: &SavedClip) {
     show(state, Editor::new(ctx, state, clip));
 }
 
 /// A clip as the viewer shows it: as it was trimmed there, and without the
 /// sounds that were switched off. One that is not open there is taken whole.
-pub(crate) fn as_shown(state: &RewarpUiState, clip: &ClipRecord) -> Project {
+pub(crate) fn as_shown(state: &RewarpUiState, clip: &SavedClip) -> Project {
     let media = media_of(state, clip);
     if state.viewer.clip != Some(clip.id) {
         return Project::new(media);
@@ -615,7 +616,7 @@ pub(crate) fn as_shown(state: &RewarpUiState, clip: &ClipRecord) -> Project {
 }
 
 /// Goes on with the clip in the viewer as it is there.
-pub(crate) fn go_on_with(ctx: &egui::Context, state: &mut RewarpUiState, clip: &ClipRecord) {
+pub(crate) fn go_on_with(ctx: &egui::Context, state: &mut RewarpUiState, clip: &SavedClip) {
     let mut e = Editor::of(ctx, clip, as_shown(state, clip));
     // That is work already.
     e.saved_rev = 0;
@@ -640,7 +641,7 @@ pub(super) fn parts_of(state: &RewarpUiState) -> Vec<Part> {
 }
 
 fn show(state: &mut RewarpUiState, e: Editor) {
-    state.close_clip_modal();
+    state.close_viewer();
     state.pages.hover = None;
     state.editor = Some(Box::new(e));
 }
@@ -648,7 +649,7 @@ fn show(state: &mut RewarpUiState, e: Editor) {
 /// Goes on with a project.
 pub(crate) fn open_project(ctx: &egui::Context, state: &mut RewarpUiState, id: &str) {
     let now = ctx.input(|i| i.time);
-    let path_of = |clip: i64| state.snapshot.library.clips.iter().find(|c| c.id == clip).map(|c| c.file.clone());
+    let path_of = |clip: i64| state.snapshot.library.clip(clip).map(|c| c.file.clone());
     let Some(f) = drafts::load(id, path_of) else {
         state.banner = Some(("This project's files could not be found".to_owned(), now));
         return;
@@ -675,7 +676,7 @@ pub(crate) fn start_project(ctx: &egui::Context, state: &mut RewarpUiState, chos
 
 /// Whether a montage can be made of these clips: of the kills in one, or of
 /// several clips.
-pub(crate) fn can_be_montage<'a>(clips: impl IntoIterator<Item = &'a ClipRecord>) -> bool {
+pub(crate) fn can_be_montage<'a>(clips: impl IntoIterator<Item = &'a SavedClip>) -> bool {
     let mut clips = clips.into_iter();
     match (clips.next(), clips.next()) {
         (Some(only), None) => rewarp::auto_clip::montage::is_worth_it(&only.marks),
@@ -686,12 +687,12 @@ pub(crate) fn can_be_montage<'a>(clips: impl IntoIterator<Item = &'a ClipRecord>
 /// A new project with the best moments of these clips one after another, the
 /// oldest first. A clip without marked kills goes in whole, the one in the
 /// viewer as it was trimmed there.
-pub(crate) fn start_montage(ctx: &egui::Context, state: &mut RewarpUiState, mut clips: Vec<ClipRecord>) {
+pub(crate) fn start_montage(ctx: &egui::Context, state: &mut RewarpUiState, mut clips: Vec<SavedClip>) {
     clips.retain(|c| std::path::Path::new(&c.file).exists());
     clips.sort_by_key(|c| (c.made_at, c.id));
     let viewed = state.viewer.clip.is_some();
     let (from, to) = if viewed { kept_in_viewer(state) } else { (0.0, f64::INFINITY) };
-    let stretches = |c: &ClipRecord| {
+    let stretches = |c: &SavedClip| {
         let best = rewarp::auto_clip::montage::best_stretches(&c.marks, f64::from(c.secs));
         let kept = best.into_iter().map(|(a, b)| (a.max(from), b.min(to)));
         // Less of a moment shows nothing of it.
@@ -701,21 +702,21 @@ pub(crate) fn start_montage(ctx: &egui::Context, state: &mut RewarpUiState, mut 
     let videos = clips.iter().map(|c| (media_of(state, c), stretches(c))).collect();
     let (Some(first), Some(mut project)) = (clips.first(), Project::of_stretches(videos)) else {
         let now = ctx.input(|i| i.time);
-        state.banner = Some((crate::ui::tr_ui("The files of these clips could not be found").to_owned(), now));
+        state.banner = Some((crate::ui::tr("The files of these clips could not be found").to_owned(), now));
         return;
     };
     if viewed {
         mute_as_in_viewer(state, &mut project);
     }
-    let mut e = Editor::open(ctx, drafts::new_id(), first, crate::ui::tr_ui("Montage").to_owned(), project, None);
+    let mut e = Editor::open(ctx, drafts::new_id(), first, crate::ui::tr("Montage").to_owned(), project, None);
     // So that it is among the projects even if nothing is changed.
     e.saved_rev = 0;
     show(state, e);
 }
 
 /// For a project whose clip is no longer in the library.
-fn stand_in(m: &Media) -> ClipRecord {
-    ClipRecord {
+fn stand_in(m: &Media) -> SavedClip {
+    SavedClip {
         file: m.path.clone(),
         picture: String::new(),
         secs: m.secs as f32,
@@ -754,7 +755,7 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
         e.sel = None;
     }
     e.sync(ctx.input(|i| i.pointer.any_down()));
-    egui::CentralPanel::default().frame(egui::Frame::none().fill(color::side())).show(ctx, |ui| {
+    place::rest_of_window(ctx, |ui| {
         close |= layout(ui, &mut e, state, ui.max_rect());
     });
     menu::render(ctx, &mut e);

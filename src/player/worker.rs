@@ -1,4 +1,4 @@
-//! The playback thread behind `VideoDecoder`: commands, the play clock, keeping
+//! The playback thread behind `ClipPlayer`: commands, the play clock, keeping
 //! sound and picture together, seeking, and handing out frames on time.
 //! Must not be called from the UI thread.
 
@@ -12,9 +12,10 @@ use std::time::{Duration, Instant};
 
 use egui::ColorImage;
 
-use super::decoder::{How, Link, PlayerCmd};
-use super::video_reader::{missing_decoder, Landed, VideoReader};
-use crate::win_ffi::{display_refresh_hz, HighResTimer, TimerPeriodGuard};
+use super::decoder::{How, Link, PlayerAsk};
+use super::fault::find_fault;
+use super::video_reader::{Landed, VideoReader};
+use crate::win32::{refresh_rate, FineClock, FineTimer};
 
 mod smooth;
 mod sound;
@@ -57,11 +58,11 @@ impl Clock {
 
 struct Worker {
     path: PathBuf,
-    dur_hint: f32,
+    secs_hint: f32,
     how: How,
     link: Link,
     ctx: Option<egui::Context>,
-    cmds: Receiver<PlayerCmd>,
+    cmds: Receiver<PlayerAsk>,
     video: VideoReader,
     smooth: Smooth,
     sound: Sound,
@@ -97,28 +98,27 @@ struct Worker {
 
     display_hz: u32,
     last_hz_check: Instant,
-    timer: Option<HighResTimer>,
-    fine_timer: Option<TimerPeriodGuard>,
+    timer: Option<FineTimer>,
+    fine_timer: Option<FineClock>,
 }
 
 fn cannot_open(path: &Path, why: &str, link: &Link) {
-    let missing = missing_decoder(path);
-    let format = missing.map_or(String::new(), |format| format!(" (Windows has no decoder for {format})"));
-    crate::log::warn("player", &format!("a clip cannot be opened: {why}{format}"));
+    let fault = find_fault(path);
+    crate::log::warn("player", &format!("a clip cannot be opened: {why} ({fault:?})"));
     link.cancel.store(true, Ordering::Release);
     link.with(|g| {
-        g.preload_ready = true;
-        g.preload_progress = 1.0;
+        g.sound_ready = true;
+        g.sound_progress = 1.0;
         g.open_failed = true;
-        g.no_decoder = missing;
+        g.fault = Some(fault);
     });
 }
 
 pub(super) fn run(
     path: PathBuf,
-    dur_hint: f32,
+    secs_hint: f32,
     how: How,
-    cmds: Receiver<PlayerCmd>,
+    cmds: Receiver<PlayerAsk>,
     link: Link,
     ctx: Option<egui::Context>,
 ) {
@@ -126,7 +126,7 @@ pub(super) fn run(
         return;
     }
     let sound = if how.sound {
-        Sound::load(path.clone(), dur_hint, 0.0, link.gain_bits.clone(), link.cancel.clone())
+        Sound::load(path.clone(), secs_hint, 0.0, link.gain_bits.clone(), link.cancel.clone())
     } else {
         Sound::none()
     };
@@ -140,7 +140,7 @@ pub(super) fn run(
             return;
         }
     };
-    link.with(|g| g.native_dims = video.size());
+    link.with(|g| g.full_size = video.size());
     let now = Instant::now();
     let mut w = Worker {
         ctx,
@@ -151,7 +151,7 @@ pub(super) fn run(
         playing: true,
         opened: now,
         seek: None,
-        total: dur_hint.max(0.1),
+        total: secs_hint.max(0.1),
         queue: VecDeque::new(),
         queue_max: 0,
         eof: false,
@@ -161,18 +161,18 @@ pub(super) fn run(
         decoded: 0.0,
         shown: 0.0,
         not_before: 0.0,
-        keyframes: crate::remuxer::probe_mp4_keyframe_times(&path),
+        keyframes: crate::clip_file::key_frame_times(&path),
         caught_up: None,
         last_seek: None,
         landing: None,
         last_sync: now,
-        display_hz: display_refresh_hz(),
+        display_hz: refresh_rate(),
         last_hz_check: now,
-        timer: HighResTimer::new(),
+        timer: FineTimer::new(),
         fine_timer: None,
         how,
         path,
-        dur_hint,
+        secs_hint,
         video,
         link,
     };
@@ -199,7 +199,7 @@ impl Worker {
             if !self.decode(after, Duration::from_millis(28)) {
                 break;
             }
-            self.link.with(|g| g.preload_progress = 0.75 * i as f32 / frames as f32);
+            self.link.with(|g| g.sound_progress = 0.75 * i as f32 / frames as f32);
         }
         Continue(())
     }
@@ -212,12 +212,12 @@ impl Worker {
             self.show(first.picture, 0.0);
         }
         self.link.with(|g| {
-            g.preload_progress = 1.0;
-            g.preload_ready = true;
+            g.sound_progress = 1.0;
+            g.sound_ready = true;
         });
         self.repaint();
         if self.playing {
-            self.fine_timer = Some(TimerPeriodGuard::acquire_1ms());
+            self.fine_timer = Some(FineClock::one_ms());
         }
     }
 
@@ -248,33 +248,33 @@ impl Worker {
         Continue(())
     }
 
-    fn handle(&mut self, cmd: PlayerCmd) -> ControlFlow<()> {
+    fn handle(&mut self, cmd: PlayerAsk) -> ControlFlow<()> {
         match cmd {
-            PlayerCmd::Stop => return Break(()),
-            PlayerCmd::SetPlaying(on) if on != self.playing => {
+            PlayerAsk::End => return Break(()),
+            PlayerAsk::Play(on) if on != self.playing => {
                 self.playing = on;
                 // `play` starts the clock and the sound where the picture is.
-                self.fine_timer = on.then(TimerPeriodGuard::acquire_1ms);
+                self.fine_timer = on.then(FineClock::one_ms);
                 if !on {
                     self.sound.flush();
                     let at = self.position();
-                    self.link.with(|g| g.pos_secs = at);
+                    self.link.with(|g| g.at_secs = at);
                 }
                 self.clock.began = None;
             }
-            PlayerCmd::SetPlaying(_) => {}
-            PlayerCmd::Seek(t) => self.seek = Some(t),
-            PlayerCmd::SetTargetDims(w, h) => self.set_size((w, h)),
-            PlayerCmd::SetSmoothness(amount) => self.set_smoothness(amount),
-            PlayerCmd::SetTrackVolumes(v) => self.sound.wishes.volumes = v,
-            PlayerCmd::SetMuted(tracks) => {
+            PlayerAsk::Play(_) => {}
+            PlayerAsk::GoTo(t) => self.seek = Some(t),
+            PlayerAsk::Size(w, h) => self.set_size((w, h)),
+            PlayerAsk::Smoothness(amount) => self.set_smoothness(amount),
+            PlayerAsk::Volumes(v) => self.sound.wishes.volumes = v,
+            PlayerAsk::Mute(tracks) => {
                 self.sound.wishes.muted = tracks;
                 self.sound.requeue(self.position());
             }
-            PlayerCmd::LoadSound => {
+            PlayerAsk::Sound => {
                 let (gain, cancel) = (self.link.gain_bits.clone(), self.link.cancel.clone());
                 let (at, wishes) = (self.position(), std::mem::take(&mut self.sound.wishes));
-                self.sound = Sound::load(self.path.clone(), self.dur_hint, at, gain, cancel);
+                self.sound = Sound::load(self.path.clone(), self.secs_hint, at, gain, cancel);
                 self.sound.wishes = wishes;
             }
         }
@@ -303,8 +303,8 @@ impl Worker {
             self.total = self.total.max(self.sound.secs());
             self.last_sync = Instant::now();
             self.link.with(|g| {
-                g.audio_tracks = tracks;
-                g.audio_tracks_gen += 1;
+                g.sound_tracks = tracks;
+                g.sound_tracks_rev += 1;
             });
         }
     }
@@ -367,7 +367,7 @@ impl Worker {
         }
 
         if !self.show_due(now) {
-            self.link.with(|g| g.pos_secs = now);
+            self.link.with(|g| g.at_secs = now);
         }
         self.sound.feed(now, self.clock.rate);
 
@@ -405,13 +405,14 @@ impl Worker {
     }
 
     fn give_up(&mut self) {
-        crate::log::warn("player", "the clip gives no pictures; stopped");
+        let fault = find_fault(&self.path);
+        crate::log::warn("player", &format!("the clip gives no pictures; stopped ({fault:?})"));
         self.playing = false;
         self.eof = true;
         self.clock.began = None;
         self.fine_timer = None;
         self.sound.flush();
-        self.link.with(|g| g.open_failed = true);
+        self.link.with(|g| (g.open_failed, g.fault) = (true, Some(fault)));
         self.repaint();
     }
 
@@ -423,7 +424,7 @@ impl Worker {
     fn position(&self) -> f32 {
         match self.clock.now() {
             Some(t) => t.clamp(0.0, self.total),
-            None => self.link.with(|g| g.pos_secs).unwrap_or(0.0),
+            None => self.link.with(|g| g.at_secs).unwrap_or(0.0),
         }
     }
 
@@ -447,22 +448,23 @@ impl Worker {
         let t = t.clamp(0.0, self.total);
         self.sound.restart(t);
         self.clear_queue();
+        self.measure_anew();
         self.eof = false;
         self.missed = false;
         self.decode_errors = 0;
         self.caught_up = None;
         let link = self.link.clone();
-        let seq = link.seek_seq.load(Ordering::Acquire);
+        let seq = link.seek_count.load(Ordering::Acquire);
         if asked {
             self.last_seek = Some(Instant::now());
         }
-        let newest = asked.then_some((link.seek_seq.as_ref(), seq));
+        let newest = asked.then_some((link.seek_count.as_ref(), seq));
         self.decoded = t;
         self.not_before = if asked { 0.0 } else { t };
         self.landing = None;
-        let landed = self.video.seek_and_land(t, self.how.longest_jump, &link.pool, &link.cancel, newest);
+        let landed = self.video.jump_to(t, self.how.longest_jump, &link.pool, &link.cancel, newest);
         if landed.as_ref().is_none_or(|landed| landed.picture.is_none()) {
-            link.with(|g| g.pos_secs = t);
+            link.with(|g| g.at_secs = t);
         }
         if asked {
             self.land(landed, t, seq);
@@ -471,7 +473,7 @@ impl Worker {
             match landed.picture {
                 Some(picture) if landed.there => self.show(picture, t),
                 // The old picture stays until the first right one is there.
-                Some(picture) => link.pool.recycle_image(picture),
+                Some(picture) => link.pool.take_image_back(picture),
                 None => {}
             }
         }
@@ -511,7 +513,7 @@ impl Worker {
 
     fn decode(&mut self, after: f32, at_most: Duration) -> bool {
         let began = Instant::now();
-        match self.video.read_next_frame_paced(&self.link.pool, after, at_most, &self.link.cancel) {
+        match self.video.next_picture_in_time(&self.link.pool, after, at_most, &self.link.cancel) {
             Ok(Some((pts, picture))) => {
                 self.note_work(began.elapsed(), pts);
                 self.decode_errors = 0;
@@ -541,7 +543,7 @@ impl Worker {
     fn decode_ahead(&mut self) {
         if self.last_hz_check.elapsed() >= Duration::from_secs(2) {
             self.last_hz_check = Instant::now();
-            self.display_hz = display_refresh_hz();
+            self.display_hz = refresh_rate();
         }
         let frames = if matches!(self.queue.len(), 1 | 2) { 2 } else { 1 };
         for _ in 0..frames {
@@ -604,7 +606,7 @@ impl Worker {
         // In units of 100 ns: 0.5 to 4 ms.
         let wait = self.queue.front().map_or(20_000, |f| ((f.pts - now) * 10_000_000.0).clamp(5_000.0, 40_000.0) as i64);
         match &self.timer {
-            Some(t) => t.wait_100ns(wait),
+            Some(t) => t.wait_for(wait),
             None => thread::sleep(Duration::from_micros((wait / 10) as u64)),
         }
     }
@@ -617,7 +619,7 @@ impl Worker {
 
     fn recycle(&self, frame: Option<Frame>) {
         if let Some(Frame { picture: img, .. }) = frame {
-            self.link.pool.recycle_image(img);
+            self.link.pool.take_image_back(img);
         }
     }
 
@@ -631,7 +633,7 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::player::decoder::{VideoDecoder, LONGEST_JUMP};
+    use crate::player::decoder::{ClipPlayer, LONGEST_JUMP};
     use crate::test_card::{film, film_with_gaps};
     use crate::test_dir::TestDir;
 
@@ -657,14 +659,14 @@ mod tests {
             return;
         }
         let how = How { most_fps: 60, sound: false, longest_jump: Duration::ZERO };
-        let player = VideoDecoder::open(&clip, 1.3, Some(egui::Context::default()), how).unwrap();
+        let player = ClipPlayer::open(&clip, 1.3, Some(egui::Context::default()), how).unwrap();
         player.set_range(1.2, 1.5);
         // The 31st is as grey as this.
         let is_right = |last: Option<u8>| last.is_some_and(|grey| grey.abs_diff(120) < 4);
         let (mut seen, mut last, began) = (0, None, Instant::now());
         // Long enough for some rounds.
         while began.elapsed() < Duration::from_millis(1500) || !is_right(last) && began.elapsed() < Duration::from_secs(30) {
-            last = player.take_latest_frame(&mut seen).map(|picture| picture[(32, 32)].g()).or(last);
+            last = player.newest_picture(&mut seen).map(|picture| picture[(32, 32)].g()).or(last);
             thread::sleep(Duration::from_millis(2));
         }
         assert!(is_right(last) && !player.open_failed(), "{last:?}");
@@ -672,12 +674,12 @@ mod tests {
 
     fn go_round(clip: &Path, longest_jump: Duration) {
         let how = How { most_fps: 60, sound: false, longest_jump };
-        let player = VideoDecoder::open(clip, 1.5, Some(egui::Context::default()), how).unwrap();
+        let player = ClipPlayer::open(clip, 1.5, Some(egui::Context::default()), how).unwrap();
         player.set_range(0.81, 1.19);
         let (mut seen, mut numbers, began) = (0, Vec::new(), Instant::now());
         let rounds = |numbers: &[u32]| numbers.windows(2).filter(|w| w[1] < w[0]).count();
         while rounds(&numbers) < 3 && began.elapsed() < Duration::from_secs(20) {
-            if let Some(picture) = player.take_latest_frame(&mut seen) {
+            if let Some(picture) = player.newest_picture(&mut seen) {
                 numbers.push((u32::from(picture[(32, 32)].g()) - 14) / 5);
             }
             thread::sleep(Duration::from_millis(2));

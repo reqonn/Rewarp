@@ -12,9 +12,10 @@ pub use rename::render as render_rename;
 pub(crate) use zoom_notice::hold_zoom_notice;
 pub use zoom_notice::render as render_zoom_notice;
 
-use eframe::egui::{Align, Layout, Ui};
+use eframe::egui::Ui;
+use rewarp::ui_kit::place;
 
 /// The bottom row of a dialog; the first button added is the rightmost.
 fn button_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.horizontal(|ui| ui.with_layout(Layout::right_to_left(Align::Center), add).inner).inner
+    ui.horizontal(|ui| place::at_right(ui, add).inner).inner
 }

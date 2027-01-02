@@ -357,6 +357,7 @@ impl Strips {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
 
     #[test]
     fn the_ones_not_needed_for_longest_go_first() {
@@ -376,8 +377,7 @@ mod tests {
 
     #[test]
     fn a_picture_that_was_let_go_of_comes_back() {
-        let dir = std::env::temp_dir().join(format!("rewarp-strips-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new("strips");
         let file = dir.join("a.png");
         image::RgbaImage::from_pixel(600, 300, image::Rgba([200, 40, 90, 255])).save(&file).unwrap();
         let media = Media::picture(file.to_string_lossy().into_owned(), "a".into(), 600, 300);
@@ -402,6 +402,5 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(strips.small(&ctx, &media).map(TextureHandle::size), Some([256, 128]));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

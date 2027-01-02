@@ -4,8 +4,8 @@
 use super::limiter::to_i16;
 use super::pending::{Mixer, Pending};
 use super::stream::SoundStream;
-use crate::ring_buffer::{EncodedPacket, PacketData, PacketTrack};
-use crate::win_ffi::qpc_now_100ns;
+use crate::replay_buffer::{MediaPacket, MediaTrack, PacketData};
+use crate::win32::now_100ns;
 
 /// Bytes in a frame, and in a millisecond, of 48 kHz, stereo, 16 bit.
 const FRAME: usize = 4;
@@ -20,7 +20,7 @@ pub(super) struct Track {
 }
 
 impl Track {
-    pub(super) fn new(kind: PacketTrack) -> Self {
+    pub(super) fn new(kind: MediaTrack) -> Self {
         Self { streams: Vec::new(), clock: Clock::new(kind), mixer: Mixer::default() }
     }
 
@@ -39,7 +39,7 @@ impl Track {
     }
 
     /// What was heard since the last call.
-    pub(super) fn read(&mut self, volume_pct: impl Fn(&SoundStream) -> u32) -> Option<EncodedPacket> {
+    pub(super) fn read(&mut self, volume_pct: impl Fn(&SoundStream) -> u32) -> Option<MediaPacket> {
         if self.streams.is_empty() {
             return None;
         }
@@ -48,11 +48,11 @@ impl Track {
             s.read_to_pending(gain);
         }
         let mut pending: Vec<_> = self.streams.iter_mut().map(|s| &mut s.pending).collect();
-        put_together(&mut self.mixer, &mut self.clock, &mut pending, qpc_now_100ns())
+        put_together(&mut self.mixer, &mut self.clock, &mut pending, now_100ns())
     }
 }
 
-fn put_together(mixer: &mut Mixer, clock: &mut Clock, pending: &mut [&mut Pending], now: i64) -> Option<EncodedPacket> {
+fn put_together(mixer: &mut Mixer, clock: &mut Clock, pending: &mut [&mut Pending], now: i64) -> Option<MediaPacket> {
     let (mixed, ended) = mixer.mix(pending, now);
     let packet = clock.stamp(&mixed, if mixed.is_empty() { now } else { ended });
     // The last of a sound only comes once there was nothing for a while.
@@ -63,7 +63,7 @@ fn put_together(mixer: &mut Mixer, clock: &mut Clock, pending: &mut [&mut Pendin
 /// Puts sound one after the other without gaps. Its own count of samples is
 /// steadier than the moments at which Windows delivers it.
 pub(super) struct Clock {
-    kind: PacketTrack,
+    kind: MediaTrack,
     /// Where the next sound goes; 0 before the first.
     next: i64,
     /// Nothing came for a while.
@@ -72,7 +72,7 @@ pub(super) struct Clock {
 }
 
 impl Clock {
-    pub(super) fn new(kind: PacketTrack) -> Self {
+    pub(super) fn new(kind: MediaTrack) -> Self {
         Self { kind, next: 0, quiet: false, drift: Drift::default() }
     }
 
@@ -83,7 +83,7 @@ impl Clock {
 
     /// `pcm` ended at that time. Nothing at all for over 120 ms means that
     /// nothing plays: silence is filled in, up to 40 ms behind.
-    pub(super) fn stamp(&mut self, pcm: &[u8], ended: i64) -> Option<EncodedPacket> {
+    pub(super) fn stamp(&mut self, pcm: &[u8], ended: i64) -> Option<MediaPacket> {
         if pcm.is_empty() {
             self.quiet |= ended > self.next + 50 * MS_100NS;
             if self.next == 0 || ended <= self.next + 120 * MS_100NS {
@@ -132,15 +132,15 @@ impl Clock {
         Some(self.packet(pcm))
     }
 
-    fn packet(&mut self, pcm: Vec<u8>) -> EncodedPacket {
+    fn packet(&mut self, pcm: Vec<u8>) -> MediaPacket {
         let (start, duration) = (self.next, length(pcm.len() / FRAME));
         self.next += duration;
-        EncodedPacket {
+        MediaPacket {
             track: self.kind,
-            pts_100ns: start,
-            dts_100ns: start,
-            duration_100ns: duration,
-            is_idr_keyframe: false,
+            at_100ns: start,
+            decode_at_100ns: start,
+            lasts_100ns: duration,
+            is_key: false,
             data: PacketData::sound(pcm),
         }
     }
@@ -229,49 +229,49 @@ mod tests {
 
     #[test]
     fn sound_is_placed_without_gaps() {
-        let mut c = Clock::new(PacketTrack::GameAudio);
+        let mut c = Clock::new(MediaTrack::GameAudio);
         let ten_ms = vec![1; 10 * MS];
         assert!(c.stamp(&[], NOW).is_none(), "silence only counts once there was sound");
         let a = c.stamp(&ten_ms, NOW).unwrap();
-        assert_eq!((a.pts_100ns, a.duration_100ns), (NOW - 100_000, 100_000));
+        assert_eq!((a.at_100ns, a.lasts_100ns), (NOW - 100_000, 100_000));
         // Delivered 3 ms late, placed right behind.
-        assert_eq!(c.stamp(&ten_ms, NOW + 130_000).unwrap().pts_100ns, NOW);
+        assert_eq!(c.stamp(&ten_ms, NOW + 130_000).unwrap().at_100ns, NOW);
         // Too early by far: sound would run ahead of the picture.
         assert!(c.stamp(&ten_ms, NOW - 600_000).is_none());
         // After a real gap it starts over at the right time.
         let late = NOW + 50_000_000;
-        assert_eq!(c.stamp(&ten_ms, late).unwrap().pts_100ns, late - 100_000);
+        assert_eq!(c.stamp(&ten_ms, late).unwrap().at_100ns, late - 100_000);
     }
 
     #[test]
     fn silence_is_filled_in_when_nothing_plays() {
-        let mut c = Clock::new(PacketTrack::GameAudio);
+        let mut c = Clock::new(MediaTrack::GameAudio);
         c.stamp(&[1; 10 * MS], NOW);
         assert!(c.stamp(&[], NOW + 1_000_000).is_none());
         let s = c.stamp(&[], NOW + 1_300_000).unwrap();
-        assert_eq!((s.pts_100ns, s.duration_100ns), (NOW, 400_000));
+        assert_eq!((s.at_100ns, s.lasts_100ns), (NOW, 400_000));
         assert!(s.data.read().unwrap().iter().all(|b| *b == 0));
     }
 
     #[test]
     fn sound_after_silence_is_not_early() {
-        let mut c = Clock::new(PacketTrack::GameAudio);
+        let mut c = Clock::new(MediaTrack::GameAudio);
         let ten_ms = vec![1; 10 * MS];
         c.stamp(&ten_ms, NOW);
         // 100 ms of nothing: too short to be filled in while it lasts.
         assert!(c.stamp(&[], NOW + 100 * MS_100NS).is_none());
         let p = c.stamp(&ten_ms, NOW + 110 * MS_100NS).unwrap();
-        assert_eq!((p.pts_100ns, p.duration_100ns), (NOW, 110 * MS_100NS));
+        assert_eq!((p.at_100ns, p.lasts_100ns), (NOW, 110 * MS_100NS));
         let data = p.data.read().unwrap();
         assert!(data[..100 * MS].iter().all(|b| *b == 0) && data[100 * MS..].iter().all(|b| *b == 1));
         // Behind by less than that without a pause is only the delivery.
-        assert_eq!(c.stamp(&ten_ms, NOW + 180 * MS_100NS).unwrap().pts_100ns, NOW + 110 * MS_100NS);
-        assert_eq!(c.stamp(&ten_ms, NOW + 230 * MS_100NS).unwrap().duration_100ns, 110 * MS_100NS);
+        assert_eq!(c.stamp(&ten_ms, NOW + 180 * MS_100NS).unwrap().at_100ns, NOW + 110 * MS_100NS);
+        assert_eq!(c.stamp(&ten_ms, NOW + 230 * MS_100NS).unwrap().lasts_100ns, 110 * MS_100NS);
     }
 
     #[test]
     fn a_short_pause_stays_as_long_as_it_was() {
-        let (mut mixer, mut clock, mut p) = (Mixer::default(), Clock::new(PacketTrack::GameAudio), Pending::default());
+        let (mut mixer, mut clock, mut p) = (Mixer::default(), Clock::new(MediaTrack::GameAudio), Pending::default());
         let mut all = Vec::new();
         for ms in (20..=300).step_by(20) {
             let now = NOW + ms * MS_100NS;
@@ -288,14 +288,14 @@ mod tests {
 
     #[test]
     fn of_sound_that_is_late_only_what_was_filled_in_is_missing() {
-        let mut c = Clock::new(PacketTrack::MicAudio);
+        let mut c = Clock::new(MediaTrack::MicAudio);
         let loud = |ms: usize| 8_000_i16.to_le_bytes().repeat(ms * 96);
         c.stamp(&loud(10), NOW);
         // Nothing for 300 ms, and then all of it.
-        let filled: i64 = (20..300).step_by(20).filter_map(|ms| c.stamp(&[], NOW + ms * MS_100NS)).map(|p| p.duration_100ns).sum();
+        let filled: i64 = (20..300).step_by(20).filter_map(|ms| c.stamp(&[], NOW + ms * MS_100NS)).map(|p| p.lasts_100ns).sum();
         assert!(filled > 100 * MS_100NS);
         let p = c.stamp(&loud(300), NOW + 300 * MS_100NS).unwrap();
-        assert_eq!((p.pts_100ns, p.pts_100ns + p.duration_100ns), (NOW + filled, NOW + 300 * MS_100NS));
+        assert_eq!((p.at_100ns, p.at_100ns + p.lasts_100ns), (NOW + filled, NOW + 300 * MS_100NS));
         let sound = p.data.read().unwrap();
         assert!(sound.starts_with(&[0; 4]) && sound[5 * MS..] == loud(sound.len() / MS - 5));
     }
@@ -306,7 +306,7 @@ mod tests {
     /// From a device whose clock is off by `off`, delivered with some delay.
     /// Returns the sound, and how far each piece was from its time.
     fn recorded(off: f64) -> (Vec<i16>, Vec<f64>) {
-        let mut c = Clock::new(PacketTrack::MicAudio);
+        let mut c = Clock::new(MediaTrack::MicAudio);
         let wave = |i: usize| ((i as f64 * 0.05).sin() * 8_000.0) as i16;
         let (mut all, mut away) = (Vec::new(), Vec::new());
         let mut seed = 1_u32;
@@ -316,7 +316,7 @@ mod tests {
             let delay = i64::from(seed >> 24) * 300;
             let ended = NOW + ((piece + 1) as f64 * 100_000.0 * (1.0 + off)) as i64;
             let p = c.stamp(&pcm, ended + delay).expect("nothing is left out");
-            away.push((p.pts_100ns + p.duration_100ns - ended) as f64 / 10_000.0);
+            away.push((p.at_100ns + p.lasts_100ns - ended) as f64 / 10_000.0);
             all.extend(p.data.read().unwrap().as_chunks::<4>().0.iter().map(|f| i16::from_le_bytes([f[0], f[1]])));
         }
         (all, away)
@@ -352,7 +352,7 @@ mod tests {
 
     #[test]
     fn a_pause_that_was_filled_in_is_not_filled_in_twice() {
-        let mut c = Clock::new(PacketTrack::GameAudio);
+        let mut c = Clock::new(MediaTrack::GameAudio);
         c.stamp(&[1; 10 * MS], NOW);
         for ms in (16..500).step_by(16) {
             c.stamp(&[], NOW + ms * MS_100NS);
@@ -361,7 +361,7 @@ mod tests {
         let mut pcm = vec![0; 490 * MS];
         pcm.extend([1; 10 * MS]);
         let p = c.stamp(&pcm, NOW + 500 * MS_100NS).unwrap();
-        assert_eq!(p.pts_100ns + p.duration_100ns, NOW + 500 * MS_100NS);
+        assert_eq!(p.at_100ns + p.lasts_100ns, NOW + 500 * MS_100NS);
         assert!(p.data.read().unwrap().ends_with(&[1; 10 * MS]));
     }
 }

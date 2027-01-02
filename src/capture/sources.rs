@@ -14,7 +14,7 @@ use super::old_pictures::{Mark, Marker, Sorter};
 use super::screen_copy::ScreenCopy;
 use super::surface::TURNED;
 use super::*;
-use crate::game_detector::monitor_for_hwnd;
+use crate::game_finder::screen_of_window;
 use windows::core::{Result, HRESULT};
 use windows::Win32::Graphics::Dxgi::DXGI_ERROR_NOT_FOUND;
 use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
@@ -84,7 +84,7 @@ pub(super) struct Sources {
 enum Active {
     /// `whole_screen`: it shows everything on the screen, not one window.
     Window {
-        capture: WgcCapture,
+        capture: WindowCapture,
         whole_screen: bool,
     },
     Copy {
@@ -132,15 +132,15 @@ impl Sources {
         cursor: bool,
         fps: u32,
     ) -> Self {
-        let now = qpc_now_100ns();
+        let now = now_100ns();
         let light = Light::of(monitor);
         let hdr = light.white.is_some();
         let active = opening_order(window.is_some(), cursor)
             .iter()
             .find_map(|way| match way {
-                Way::Window => WgcCapture::of_window(device, window?, cursor, fps, hdr)
+                Way::Window => WindowCapture::of_window(device, window?, cursor, fps, hdr)
                     .map(|capture| Active::Window { capture, whole_screen: false }),
-                Way::Screen => WgcCapture::of_monitor(device, monitor, cursor, fps, hdr)
+                Way::Screen => WindowCapture::of_monitor(device, monitor, cursor, fps, hdr)
                     .map(|capture| Active::Window { capture, whole_screen: true }),
                 Way::Copy => ScreenCopy::open(device, monitor)
                     .ok()
@@ -197,7 +197,7 @@ impl Sources {
 
     /// Whether there is anything brighter than white in what is recorded.
     pub(super) fn has_highlights(&self) -> bool {
-        qpc_now_100ns() < self.highlights_until
+        now_100ns() < self.highlights_until
     }
 
     /// Hands the next picture to `use_it`; `None` if there is nothing new. To be
@@ -212,7 +212,7 @@ impl Sources {
         seen_any: bool,
         mut use_it: impl FnMut(&ID3D11Texture2D, Option<Part>) -> Option<T>,
     ) -> Option<T> {
-        let now = qpc_now_100ns();
+        let now = now_100ns();
         let in_front = is_in_front(self.window, GetForegroundWindow().0 as isize);
         let full = self.full_screen.check(in_front, self.asked.answer());
         if in_front && self.full_screen.ask_now(now) {
@@ -293,7 +293,7 @@ impl Sources {
 
     /// Where the recorded window is now. A game can move to another screen.
     fn screen(&self) -> Option<HMONITOR> {
-        self.window.and_then(monitor_for_hwnd).or(self.monitor)
+        self.window.and_then(screen_of_window).or(self.monitor)
     }
 
     /// Safety: as for `next`.
@@ -392,8 +392,8 @@ impl Sources {
         }
         let (device, hdr) = (&self.device, self.light.white.is_some());
         let capture = match self.window {
-            Some(hwnd) => WgcCapture::of_window(device, hwnd, self.cursor, self.fps, hdr),
-            None => WgcCapture::of_monitor(device, self.monitor, self.cursor, self.fps, hdr),
+            Some(hwnd) => WindowCapture::of_window(device, hwnd, self.cursor, self.fps, hdr),
+            None => WindowCapture::of_monitor(device, self.monitor, self.cursor, self.fps, hdr),
         };
         let Some(capture) = capture else {
             // Most likely the game is closing.

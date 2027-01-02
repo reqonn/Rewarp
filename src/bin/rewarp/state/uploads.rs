@@ -12,11 +12,11 @@ use std::time::{Duration, Instant};
 use rewarp::cloud::{self, Name, Problem, Storage, Watch};
 use rewarp::config::{AppConfig, CloudSettings};
 use rewarp::ipc::Request;
-use rewarp::library::ClipRecord;
+use rewarp::library::SavedClip;
 use serde::{Deserialize, Serialize};
 
 use super::{RewarpUiState, Waker};
-use crate::ui::tr_ui;
+use crate::ui::tr;
 
 /// Bigger ones only go when the user says so.
 const MOST_BY_ITSELF: u64 = 2 << 30;
@@ -77,12 +77,12 @@ struct Kept {
 /// Numbers of clips, and when each was made.
 type Those = BTreeMap<i64, i64>;
 
-fn is_one_of(clip: &ClipRecord, those: &Those) -> bool {
+fn is_one_of(clip: &SavedClip, those: &Those) -> bool {
     those.get(&clip.id) == Some(&clip.made_at)
 }
 
 impl Kept {
-    fn has(&self, clip: &ClipRecord, place: &str) -> bool {
+    fn has(&self, clip: &SavedClip, place: &str) -> bool {
         self.clips.get(&clip.id).is_some_and(|there| {
             there.place == place
                 && there.made_at == clip.made_at
@@ -105,8 +105,8 @@ struct Job {
 }
 
 impl Job {
-    fn new(clip: &ClipRecord, by_itself: bool) -> Self {
-        let ClipRecord { id, bytes, secs, made_at, .. } = *clip;
+    fn new(clip: &SavedClip, by_itself: bool) -> Self {
+        let SavedClip { id, bytes, secs, made_at, .. } = *clip;
         Self { clip: id, file: PathBuf::from(&clip.file), game: clip.game.clone(), bytes, secs, made_at, by_itself }
     }
 }
@@ -416,7 +416,7 @@ fn ask_for_games() -> impl Fn() -> bool {
     // The clips are only in the first answer.
     let known = AtomicU64::new(0);
     move || {
-        let answer = rewarp::ipc::send_request(&Request::StateSince(known.load(Ordering::Relaxed)));
+        let answer = rewarp::ipc::ask_and_wait(&Request::StateSince(known.load(Ordering::Relaxed)));
         answer.ok().and_then(|answer| answer.state).is_some_and(|state| {
             known.store(state.library.rev, Ordering::Relaxed);
             state.capture.playing
@@ -448,7 +448,7 @@ pub struct Uploads {
 
 impl Uploads {
     pub(super) fn new(waker: Waker) -> Self {
-        let file = AppConfig::app_data_dir().join("uploads.json");
+        let file = AppConfig::rewarp_folder().join("uploads.json");
         Self::with(waker, Some(file), Box::new(put), Box::new(ask_for_games()))
     }
 
@@ -499,7 +499,7 @@ impl Uploads {
     }
 
     /// `None`: it is not there and not on its way.
-    pub fn mark(&self, clip: &ClipRecord) -> Option<Mark> {
+    pub fn mark(&self, clip: &SavedClip) -> Option<Mark> {
         if self.place.is_empty() {
             return None;
         }
@@ -560,7 +560,7 @@ impl Uploads {
 
     /// Does something with those of these clips that are there, on a thread of
     /// its own, and tells the user how it went.
-    fn ask_about<'a>(&self, clips: impl Iterator<Item = &'a ClipRecord>, what: impl FnOnce(&Shared, &mut Storage, Vec<(i64, String)>) -> News + Send + 'static) {
+    fn ask_about<'a>(&self, clips: impl Iterator<Item = &'a SavedClip>, what: impl FnOnce(&Shared, &mut Storage, Vec<(i64, String)>) -> News + Send + 'static) {
         let there: Vec<(i64, String)> = {
             let all = self.shared.lock();
             let there = clips.filter(|clip| all.kept.has(clip, &self.place));
@@ -639,14 +639,14 @@ impl Uploads {
     /// Clips that are gone do not go there, and moved ones are where they are
     /// now. Adds those the user has wanted before, and new ones if they are to
     /// go by themselves.
-    fn look_through(&self, clips: &[ClipRecord]) {
+    fn look_through(&self, clips: &[SavedClip]) {
         let jobs: Vec<Job> = {
             let mut all = self.shared.lock();
             let all = &mut *all;
             if !all.ready {
                 return;
             }
-            let known: HashMap<(i64, i64), &ClipRecord> = clips.iter().map(|clip| ((clip.id, clip.made_at), clip)).collect();
+            let known: HashMap<(i64, i64), &SavedClip> = clips.iter().map(|clip| ((clip.id, clip.made_at), clip)).collect();
             if let Some(now) = all.now.as_mut().filter(|now| !known.contains_key(&(now.clip, now.made_at))) {
                 now.stop = Some(Stop::ForGood);
             }
@@ -658,7 +658,7 @@ impl Uploads {
                 clip.is_some()
             });
             let from = self.cloud.new_clips_from;
-            let goes = |clip: &&ClipRecord| {
+            let goes = |clip: &&SavedClip| {
                 let new = from > 0 && clip.made_at >= from && clip.bytes <= MOST_BY_ITSELF && !is_one_of(clip, &all.kept.unwanted);
                 (new || is_one_of(clip, &all.kept.wanted))
                     && !all.is_on_its_way(clip.id)
@@ -666,7 +666,7 @@ impl Uploads {
                     && all.failed.get(&clip.id).is_none_or(|at| at.elapsed() >= TRY_AGAIN)
             };
             // The oldest first.
-            let mut found: Vec<&ClipRecord> = clips.iter().filter(goes).collect();
+            let mut found: Vec<&SavedClip> = clips.iter().filter(goes).collect();
             found.sort_unstable_by_key(|clip| (clip.made_at, clip.id));
             found.into_iter().map(|clip| Job::new(clip, true)).collect()
         };
@@ -700,21 +700,21 @@ impl RewarpUiState {
         match news {
             News::There(clips) => {
                 let words = match clips.len() {
-                    1 => tr_ui("Clip uploaded").to_owned(),
-                    many => format!("{many} {}", tr_ui("clips uploaded")),
+                    1 => tr("Clip uploaded").to_owned(),
+                    many => format!("{many} {}", tr("clips uploaded")),
                 };
                 self.show_banner(words.clone(), now_secs + LONGER);
                 self.uploads.said = Some((words, clips));
             }
-            News::Failed(why) => self.show_banner(format!("{} {}", tr_ui("Could not upload:"), tr_ui(why.words())), now_secs + LONGER),
+            News::Failed(why) => self.show_banner(format!("{} {}", tr("Could not upload:"), tr(why.words())), now_secs + LONGER),
             News::Copied(1, true) => self.show_banner("Link copied", now_secs),
             News::Copied(1, false) => self.show_banner("Link copied. It works for 7 days.", now_secs),
             News::Copied(_, true) => self.show_banner("Links copied", now_secs),
             News::Copied(_, false) => self.show_banner("Links copied. They work for 7 days.", now_secs),
-            News::NoLink(why) => self.show_banner(format!("{} {}", tr_ui("Could not copy the link:"), tr_ui(why.words())), now_secs + LONGER),
+            News::NoLink(why) => self.show_banner(format!("{} {}", tr("Could not copy the link:"), tr(why.words())), now_secs + LONGER),
             News::Gone => self.show_banner("No longer in your cloud storage. Upload it again.", now_secs),
             News::Removed => self.show_banner("Removed from your cloud storage", now_secs),
-            News::NotRemoved(why) => self.show_banner(format!("{} {}", tr_ui("Could not remove:"), tr_ui(why.words())), now_secs + LONGER),
+            News::NotRemoved(why) => self.show_banner(format!("{} {}", tr("Could not remove:"), tr(why.words())), now_secs + LONGER),
         }
     }
 
@@ -739,7 +739,7 @@ impl RewarpUiState {
             }
             if links.is_empty() {
                 News::Gone
-            } else if rewarp::win_ffi::copy_text_to_clipboard(&links.join("\n")) {
+            } else if rewarp::win32::copy_text_to_clipboard(&links.join("\n")) {
                 News::Copied(links.len(), !cloud.public_address.trim().is_empty())
             } else {
                 News::NoLink(Problem::Said("Another app uses the clipboard.".into()))
@@ -747,7 +747,7 @@ impl RewarpUiState {
         });
     }
 
-    fn these<'a>(&'a self, clips: &'a [i64]) -> impl Iterator<Item = &'a ClipRecord> {
+    fn these<'a>(&'a self, clips: &'a [i64]) -> impl Iterator<Item = &'a SavedClip> {
         clips.iter().filter_map(|clip| self.any_clip(*clip))
     }
 

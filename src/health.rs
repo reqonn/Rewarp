@@ -6,7 +6,7 @@ use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::gpu::{self, CardMemory};
-use crate::{log, player, win_ffi};
+use crate::{log, player, win32};
 
 const LOOK_EVERY: Duration = Duration::from_secs(60);
 const LOOK_AT_WINDOW_EVERY: Duration = Duration::from_secs(5);
@@ -40,10 +40,10 @@ impl Use {
     fn now() -> Self {
         static ASKED: AtomicBool = AtomicBool::new(false);
         Self {
-            memory: win_ffi::private_memory_mb(),
+            memory: win32::private_memory_mb(),
             card: in_time(&ASKED, PATIENCE, gpu::memory_in_use),
-            free: win_ffi::free_memory_mb(),
-            all: win_ffi::physical_memory_bytes() >> 20,
+            free: win32::free_memory_mb(),
+            all: win32::physical_memory_bytes() >> 20,
         }
     }
 
@@ -61,7 +61,7 @@ impl Use {
 impl std::fmt::Display for Use {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let Self { memory, card, free, all } = self;
-        let (videos, kept, handles) = (player::open_videos(), player::kept_frames_mb(), win_ffi::handle_count());
+        let (videos, kept, handles) = (player::open_videos(), player::kept_frames_mb(), win32::handle_count());
         write!(f, "Rewarp uses {memory} MB ({kept} of them kept for pictures), ")?;
         match card {
             Some(CardMemory { own, borrowed, allowed, .. }) => write!(f, "{own} MB on the graphics card ({allowed} allowed) and {borrowed} MB beside it, ")?,
@@ -118,7 +118,7 @@ impl Health {
 
     /// How much of one core we used since the last line.
     fn work_since_then(&mut self) -> String {
-        let now = (Instant::now(), win_ffi::processor_time());
+        let now = (Instant::now(), win32::processor_time());
         let last = self.worked.replace(now);
         last.map_or_else(String::new, |(at, worked)| {
             let part = now.1.saturating_sub(worked).as_secs_f32() / (now.0 - at).as_secs_f32().max(1.0);
@@ -139,7 +139,7 @@ pub fn watch_the_window() {
     loop {
         std::thread::sleep(LOOK_AT_WINDOW_EVERY);
         // A picture that never ends is never counted by `frame_took`.
-        let now = win_ffi::own_window_is_stuck();
+        let now = win32::own_window_is_stuck();
         match (std::mem::replace(&mut stuck, now), now) {
             (false, true) => log::warn("window", &format!("does not react any more; {}", Use::now())),
             (true, false) => log::info("window", "reacts again"),
@@ -249,7 +249,7 @@ mod tests {
     fn windows_tells_the_numbers() {
         let now = Use::now();
         assert!(now.memory > 0 && (1..=now.all).contains(&now.free));
-        assert!(win_ffi::handle_count() > 0 && win_ffi::processor_time() > Duration::ZERO);
+        assert!(win32::handle_count() > 0 && win32::processor_time() > Duration::ZERO);
         assert!(now.to_string().starts_with("Rewarp uses "));
     }
 }

@@ -25,7 +25,6 @@ impl Slots {
         self.0.store(next | all_free(count), Ordering::Release);
     }
 
-    #[cfg(test)]
     pub(super) fn free(&self) -> usize {
         (self.0.load(Ordering::Acquire) as u32).count_ones() as usize
     }

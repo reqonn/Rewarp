@@ -1,4 +1,4 @@
-use crate::art;
+use crate::drawing;
 use crate::state::RewarpUiState;
 use eframe::egui::{pos2, vec2, Color32, Painter, Pos2, Rect, Rounding, Shape, Stroke, Ui};
 
@@ -6,13 +6,7 @@ const DESKTOP_GREY: Color32 = Color32::from_rgb(186, 196, 214);
 const WHOLE_PICTURE: Rect = Rect { min: Pos2::ZERO, max: pos2(1.0, 1.0) };
 
 /// The icon of a game, the desktop or Rewarp itself, in the middle of `rect`.
-pub fn paint_game_badge(
-    ui: &mut Ui,
-    state: &mut RewarpUiState,
-    rect: Rect,
-    game_name: &str,
-    accent: Color32,
-) {
+pub fn paint_game(ui: &mut Ui, state: &mut RewarpUiState, rect: Rect, game_name: &str) {
     let painter = ui.painter();
     let side = rect.width().min(rect.height());
     if side <= 0.0 {
@@ -29,15 +23,15 @@ pub fn paint_game_badge(
         return;
     }
     let (place, pixels) = on_whole_pixels(rect, ui.ctx().pixels_per_point());
-    match state.get_or_fetch_game_icon(ui.ctx(), game_name, pixels) {
+    match state.game_icon(ui.ctx(), game_name, pixels) {
         Some(icon) => paint_picture(painter, icon.id(), place, 0.10),
-        None => art::paint_game_badge_initial(painter, rect, game_name, accent),
+        None => drawing::paint_unknown_game(painter, rect),
     }
 }
 
 fn paint_picture(painter: &Painter, picture: eframe::egui::TextureId, place: Rect, corner: f32) {
     let rounding = Rounding::same(place.width() * corner);
-    art::paint_rounded_image(painter, picture, place, rounding, WHOLE_PICTURE, Color32::WHITE);
+    drawing::paint_rounded(painter, picture, place, rounding, WHOLE_PICTURE, Color32::WHITE);
 }
 
 /// The largest square in the middle that covers whole physical pixels, and its

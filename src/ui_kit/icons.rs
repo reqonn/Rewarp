@@ -4,6 +4,8 @@
 
 use egui::{Color32, FontFamily, FontId, Pos2, Rect, RichText};
 
+use super::place;
+
 pub use egui_phosphor::fill as glyph;
 use egui_phosphor::bold;
 
@@ -226,7 +228,7 @@ pub fn paint(painter: &egui::Painter, center: Pos2, icon: &str, size: f32, color
     if icon.starts_with("brand:") {
         let rect = Rect::from_center_size(center, egui::Vec2::splat(size));
         if let Some(tex) = brand_texture(painter.ctx(), icon) {
-            painter.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), color);
+            painter.image(tex.id(), rect, place::WHOLE, color);
         }
         return rect;
     }

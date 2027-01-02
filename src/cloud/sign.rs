@@ -1,7 +1,7 @@
 //! Signs what the storage is asked: Amazon's "Signature Version 4", which the
 //! others have taken over. The secret key itself is never sent.
 
-use crate::win_ffi::{hex, hmac_sha256, utc_datetime_parts};
+use crate::win32::{hex, hmac_sha256, utc_datetime_parts};
 
 const WAY: &str = "AWS4-HMAC-SHA256";
 
@@ -59,7 +59,7 @@ impl Signer<'_> {
         let names: Vec<&str> = headers.iter().map(|(name, _)| *name).collect();
         let Request { verb, path, query, body, .. } = what;
         let whole = format!("{verb}\n{path}\n{query}\n{lines}\n{}\n{body}", names.join(";"));
-        let text = format!("{WAY}\n{now}\n{}\n{}", self.scope(now), hex(&crate::win_ffi::sha256(whole.as_bytes())?));
+        let text = format!("{WAY}\n{now}\n{}\n{}", self.scope(now), hex(&crate::win32::sha256(whole.as_bytes())?));
         let mut key = hmac_sha256(format!("AWS4{}", self.secret).as_bytes(), &now.as_bytes()[..8])?;
         for part in [self.region, "s3", "aws4_request"] {
             key = hmac_sha256(&key, part.as_bytes())?;
@@ -126,7 +126,7 @@ mod tests {
 
     #[test]
     fn sending_a_file() {
-        let body = hex(&crate::win_ffi::sha256(b"Welcome to Amazon S3.").unwrap());
+        let body = hex(&crate::win32::sha256(b"Welcome to Amazon S3.").unwrap());
         let headers = [("x-amz-storage-class", "REDUCED_REDUNDANCY"), ("date", "Fri, 24 May 2013 00:00:00 GMT")];
         let path = format!("/{}", encode("test$file.text", true));
         let (names, signature) = signature(&Request { verb: "PUT", host: HOST, path: &path, query: "", headers: &headers, body: &body });

@@ -113,7 +113,7 @@ impl ScreenCopy {
             size: None,
             fresh: true,
             full_screen: false,
-            begun: qpc_now_100ns(),
+            begun: now_100ns(),
             pictures: 0,
             lost_at: None,
             missed_at: None,
@@ -175,7 +175,7 @@ impl ScreenCopy {
         mut use_it: impl FnMut(&ID3D11Texture2D) -> Option<T>,
     ) -> Option<T> {
         self.full_screen = full_screen;
-        let now = qpc_now_100ns();
+        let now = now_100ns();
         let mut trouble = None;
         let picture = if self.shows_old_ones(now) {
             if !self.sorter.wait_until(now + LATE) {
@@ -193,7 +193,7 @@ impl ScreenCopy {
         if picture.is_some() {
             self.retry = Retry::default();
         } else if let Some(error) = trouble {
-            let now = qpc_now_100ns();
+            let now = now_100ns();
             // Good and bad ones can take turns many times a second.
             if self.retry.failed(now) && now >= self.quiet_until {
                 self.quiet_until = now + 10_000 * MS;
@@ -228,7 +228,7 @@ impl ScreenCopy {
     ///
     /// Safety: as for `open`.
     pub(super) unsafe fn look_ahead(&mut self, until: i64, may_use: impl Fn() -> bool) {
-        let now = qpc_now_100ns();
+        let now = now_100ns();
         if !self.shows_old_ones(now) {
             return;
         }
@@ -250,7 +250,7 @@ impl ScreenCopy {
         let (mut next, mut lost) = (0, false);
         loop {
             self.sorter.sort();
-            let now = qpc_now_100ns();
+            let now = now_100ns();
             if self.copy.is_some() && self.sorter.is_done_with(self.pictures) {
                 self.lost_at = Some(now);
                 // At once: it has to be there when the game shows its next one. If
@@ -278,7 +278,7 @@ impl ScreenCopy {
             }
             // Windows ends the copy right after a picture. Whoever does not wait
             // for that at this moment never gets it.
-            let left_ms = ((until - qpc_now_100ns()) / MS).max(1) as u32;
+            let left_ms = ((until - now_100ns()) / MS).max(1) as u32;
             let (mut sorter, number) = (std::mem::take(&mut self.sorter), self.pictures + 1);
             let look = self.look(left_ms, &mut |tex| {
                 if may_use() {
@@ -290,7 +290,7 @@ impl ScreenCopy {
             match look {
                 Look::Got(()) => {
                     (self.fresh, self.pictures) = (false, number);
-                    next = qpc_now_100ns() + NEXT_AFTER;
+                    next = now_100ns() + NEXT_AFTER;
                     // It works, even if a game that stands still has nothing new.
                     (self.retry, *trouble) = (Retry::default(), None);
                 }
@@ -301,7 +301,7 @@ impl ScreenCopy {
                         *trouble = Some(error);
                     }
                     self.copy = None;
-                    self.lost_at = Some(qpc_now_100ns());
+                    self.lost_at = Some(now_100ns());
                 }
             }
         }
@@ -316,7 +316,7 @@ impl ScreenCopy {
         trouble: &mut Option<Error>,
     ) -> Option<T> {
         loop {
-            let now = qpc_now_100ns();
+            let now = now_100ns();
             if self.copy.is_none() {
                 if !self.retry.may_try(now) {
                     return None;
@@ -343,7 +343,7 @@ impl ScreenCopy {
                     self.lost_at = Some(now);
                 }
             }
-            if qpc_now_100ns() >= deadline {
+            if now_100ns() >= deadline {
                 return None;
             }
             thread::sleep(Duration::from_millis(1));
