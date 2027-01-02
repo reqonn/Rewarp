@@ -52,7 +52,7 @@ pub(super) fn mic_rows(ui: &mut Ui, state: &mut RewarpUiState) {
     });
     divider(ui);
     let dev = state.snapshot.config.sound.mic.device.clone();
-    row(ui, "Input device", tr("The microphone you talk into."), |ui| {
+    row(ui, "Input device", tr("The microphone Rewarp records."), |ui| {
         kit::dropdown(ui, "mic_device", device_name(&dev), DEVICE_DD_W, 300.0, |ui| {
             let mut picked = false;
             for d in state.snapshot.sound.inputs.clone() {

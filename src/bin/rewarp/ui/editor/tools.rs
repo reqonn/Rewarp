@@ -69,7 +69,7 @@ fn play(ui: &mut Ui, e: &mut Editor, mid: Pos2) {
 }
 
 fn view(ui: &mut Ui, e: &mut Editor, wide: bool) {
-    if parts::tool(ui, icons::FIT, "Show everything", !e.line.shows_all()).clicked() {
+    if parts::tool(ui, icons::FIT, "Zoom to fit", !e.line.shows_all()).clicked() {
         e.line.fit = true;
     }
     if parts::tool(ui, icons::ADD, "Zoom in (mouse wheel)", e.line.can_zoom(true)).clicked() {

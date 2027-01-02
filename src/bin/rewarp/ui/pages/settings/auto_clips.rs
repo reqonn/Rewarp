@@ -16,24 +16,24 @@ type Switch = (&'static str, &'static str, fn(&mut AutoClipSettings) -> &mut boo
 
 const ON: Switch = (
     "Automatic clipping",
-    "Saves kills, goals and wins for you, without a key press.",
+    "Saves kills, goals and wins automatically.",
     |auto| &mut auto.on,
 );
 
 const GAMES: [Switch; 4] = [
     ("League of Legends", "Uses the match data the game shares on your PC.", |auto| &mut auto.league),
-    ("Counter-Strike 2", "Adds a small file to the game; restart it once.", |auto| &mut auto.cs2),
-    ("Dota 2", "Adds a small file to the game; restart it once.", |auto| &mut auto.dota2),
+    ("Counter-Strike 2", "Adds a small file to the game. Restart the game once.", |auto| &mut auto.cs2),
+    ("Dota 2", "Adds a small file to the game. Restart the game once.", |auto| &mut auto.dota2),
     ("Other games", "Looks for words like Eliminated or Victory on the screen. English games only.", |auto| &mut auto.words),
 ];
 
 const MOMENTS: [Switch; 6] = [
-    ("Kills", "Every single one.", |auto| &mut auto.moments.kills),
+    ("Kills", "Every kill.", |auto| &mut auto.moments.kills),
     ("Multikills", "Two to four in a row.", |auto| &mut auto.moments.multikills),
     ("Aces and pentas", "The whole enemy team, or five in a row.", |auto| &mut auto.moments.aces),
     ("Wins and goals", "Won matches, and goals in sports games.", |auto| &mut auto.moments.wins),
     ("Rounds won", "Only in games with rounds.", |auto| &mut auto.moments.rounds),
-    ("Deaths", "The moment you die.", |auto| &mut auto.moments.deaths),
+    ("Deaths", "When you die.", |auto| &mut auto.moments.deaths),
 ];
 
 pub(super) fn auto_clips(ui: &mut Ui, state: &mut RewarpUiState) {

@@ -222,7 +222,7 @@ fn video_tab(ui: &mut Ui, e: &mut Editor, mut p: Part, still: bool) {
         ui.add_space(space::LG);
     }
     if still {
-        parts::group(ui, "Shows for", |ui| shows_for(ui, e, &p));
+        parts::group(ui, "Duration", |ui| shows_for(ui, e, &p));
     }
     parts::group(ui, "Picture", |ui| {
         let mut size = p.zoom.clamp(0.1, 4.0);

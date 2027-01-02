@@ -323,7 +323,7 @@ pub(super) fn restore(state: &mut RewarpUiState, name: &str, now_secs: f64) {
         move_clips_quiet(state, &ids, Some(&path), now_secs);
     }
     if parent(&t.name).is_some() && parent_ok.is_none() {
-        announce(state, "Folder restored to the top of your library (its old folder is gone)", now_secs);
+        announce(state, "Folder restored to your library", now_secs);
     } else {
         announce(state, "Folder restored", now_secs);
     }

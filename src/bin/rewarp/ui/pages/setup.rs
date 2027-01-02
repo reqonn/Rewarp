@@ -29,8 +29,8 @@ const STEPS: [Step; 6] = [
     },
     Step {
         name: "Clips",
-        title: "How much should a clip keep?",
-        hint: "One key saves what just happened.",
+        title: "How long should your clips be?",
+        hint: "Choose a length and your clip key.",
         body: pages::clips,
     },
     Step {
@@ -47,14 +47,14 @@ const STEPS: [Step; 6] = [
     },
     Step {
         name: "Storage",
-        title: "Where should clips go?",
-        hint: "Choose a drive with room to spare.",
+        title: "Where should your clips be saved?",
+        hint: "Choose a drive with enough space.",
         body: pages::storage,
     },
     Step {
         name: "Ready",
         title: "Ready to play",
-        hint: "Rewarp runs quietly in the background while you play.",
+        hint: "Rewarp runs in the background while you play.",
         body: pages::finish,
     },
 ];

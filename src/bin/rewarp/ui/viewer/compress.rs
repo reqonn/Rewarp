@@ -13,7 +13,7 @@ use rewarp::ui_kit::{icons, Button};
 
 /// Sizes to pick from, and what they are good for. The first two are what
 /// Discord allows for free and with Nitro Basic.
-pub(crate) const SIZES: [(u32, &str); 4] = [(20, "Discord"), (50, "Nitro Basic"), (100, "Sharp"), (250, "Flawless")];
+pub(crate) const SIZES: [(u32, &str); 4] = [(20, "Discord"), (50, "Nitro Basic"), (100, "High quality"), (250, "Best quality")];
 const CUSTOM: std::ops::RangeInclusive<u32> = 5..=1000;
 /// Bytes in a megabyte as shown everywhere in the app (and by Windows).
 const MB: f64 = 1_048_576.0;

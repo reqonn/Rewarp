@@ -89,7 +89,7 @@ impl TypedGame {
 }
 
 pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState) {
-    card(ui, "", |ui| list(ui, state, GameList::Added, "Added games", "For games Rewarp doesn't find by itself."));
+    card(ui, "", |ui| list(ui, state, GameList::Added, "Added games", "Games Rewarp doesn't detect automatically."));
     card(ui, "", |ui| list(ui, state, GameList::Ignored, "Ignored apps", "These are never recorded as a game."));
     kit::caption(ui, tr("Rewarp only looks at window names. It never touches the game itself."));
 }
