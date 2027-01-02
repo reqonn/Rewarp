@@ -96,6 +96,9 @@ const CAP_GAP: f32 = 4.0;
 
 /// Splits a hotkey like "Ctrl+Shift+C" into its keys.
 fn keys(combo: &str) -> Vec<String> {
+    if combo == "+" {
+        return vec![combo.to_owned()];
+    }
     combo
         .split('+')
         .map(|k| k.trim().to_uppercase())
@@ -109,14 +112,14 @@ fn cap_width(ui: &Ui, key: &str) -> f32 {
 }
 
 /// Width [`keycap`] will use for a hotkey (one cap per key).
-pub(super) fn keycap_width(ui: &Ui, combo: &str) -> f32 {
+pub(in crate::ui) fn keycap_width(ui: &Ui, combo: &str) -> f32 {
     let ks = keys(combo);
     ks.iter().map(|k| cap_width(ui, k)).sum::<f32>() + CAP_GAP * ks.len().saturating_sub(1) as f32
 }
 
 /// Draws a hotkey as separate flat key caps ("CTRL" "SHIFT" "C"), starting
 /// at `left_center`. Returns the area covered.
-pub(super) fn keycap(ui: &Ui, left_center: Pos2, combo: &str) -> Rect {
+pub(in crate::ui) fn keycap(ui: &Ui, left_center: Pos2, combo: &str) -> Rect {
     let mut x = left_center.x;
     let top = left_center.y - CAP_H / 2.0;
     let start = x;
