@@ -7,6 +7,7 @@ use eframe::egui::{
     self, pos2, text::LayoutJob, vec2, Align, Align2, Area, Color32, Id, Order, Painter, Pos2,
     Rect, Rounding, Sense, TextureHandle,
 };
+use rewarp::ipc::{why_no_recorder, NoRecorder};
 use rewarp::ui_kit::theme::{color, space, text};
 use std::time::Duration;
 
@@ -56,7 +57,7 @@ fn paint_column(painter: &Painter, column: Rect, logo: Option<&TextureHandle>, w
     y = drawn.bottom() + space::XS;
 
     let mut job = LayoutJob::simple(
-        status_line(waited, rewarp::ipc::is_of_another_copy()).to_owned(),
+        status_line(waited, why_no_recorder()).to_owned(),
         text::caption(),
         color::TEXT_MUTED,
         COLUMN.x,
@@ -71,16 +72,15 @@ fn paint_column(painter: &Painter, column: Rect, logo: Option<&TextureHandle>, w
     painter.with_clip_rect(track).rect_filled(band(track, waited), 2.0, color::TEXT_MUTED);
 }
 
-fn status_line(waited: f64, another_copy: bool) -> &'static str {
-    if another_copy {
-        tr_ui("Another Rewarp is already running. Quit it from its tray icon.")
-    } else if waited <= SLOW_AFTER {
-        tr_ui("Getting the recorder ready…")
-    } else if waited <= GIVE_UP_AFTER {
-        tr_ui("This takes longer than usual…")
-    } else {
-        tr_ui("The recorder does not start. Restarting the PC may help.")
-    }
+fn status_line(waited: f64, trouble: Option<NoRecorder>) -> &'static str {
+    tr_ui(match trouble {
+        Some(NoRecorder::OfAnotherCopy) => "Another Rewarp is already running. Quit it from its tray icon.",
+        Some(NoRecorder::Missing) => "The recorder is missing. Your antivirus may have removed it. Install Rewarp again.",
+        Some(NoRecorder::Blocked) => "Windows does not let the recorder start. Your antivirus may be blocking it.",
+        None if waited <= SLOW_AFTER => "Getting the recorder ready…",
+        None if waited <= GIVE_UP_AFTER => "This takes longer than usual…",
+        None => "The recorder does not start. Restarting the PC may help.",
+    })
 }
 
 /// The moving part of the track, partly outside of it at both ends.
@@ -100,12 +100,34 @@ mod tests {
 
     #[test]
     fn line_by_waiting_time() {
-        assert!(status_line(0.0, false).starts_with("Getting"));
-        assert!(status_line(15.0, false).starts_with("Getting"));
-        assert!(status_line(15.1, false).starts_with("This takes"));
-        assert!(status_line(30.1, false).starts_with("The recorder"));
-        // Restarting the PC would not help then.
-        assert!([1.0, 40.0].iter().all(|waited| status_line(*waited, true).starts_with("Another")));
+        assert!(status_line(0.0, None).starts_with("Getting"));
+        assert!(status_line(15.0, None).starts_with("Getting"));
+        assert!(status_line(15.1, None).starts_with("This takes"));
+        assert!(status_line(30.1, None).starts_with("The recorder does"));
+        // Restarting the PC would not help then, and nobody has to wait for it.
+        for (trouble, start) in [
+            (NoRecorder::OfAnotherCopy, "Another"),
+            (NoRecorder::Missing, "The recorder is missing"),
+            (NoRecorder::Blocked, "Windows"),
+        ] {
+            assert!([1.0, 40.0].iter().all(|waited| status_line(*waited, Some(trouble)).starts_with(start)));
+        }
+    }
+
+    #[test]
+    fn every_line_has_room_above_the_track() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(rewarp::ui_kit::fonts::definitions());
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            use NoRecorder::{Blocked, Missing, OfAnotherCopy};
+            for trouble in [None, Some(OfAnotherCopy), Some(Missing), Some(Blocked)] {
+                for waited in [0.0, 20.0, 40.0] {
+                    let words = status_line(waited, trouble).to_owned();
+                    let drawn = ctx.fonts(|fonts| fonts.layout(words, text::caption(), color::TEXT, COLUMN.x));
+                    assert!(drawn.rows.len() <= 2, "{} rows: {}", drawn.rows.len(), drawn.text());
+                }
+            }
+        });
     }
 
     #[test]

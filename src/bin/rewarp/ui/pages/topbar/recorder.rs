@@ -1,5 +1,7 @@
 //! The Recorder button: what is being recorded, and choosing a game.
 
+use rewarp::ipc::{why_no_recorder, NoRecorder};
+
 use super::*;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -14,7 +16,8 @@ pub(super) enum RecState {
 pub(super) fn recorder_status(state: &RewarpUiState) -> (String, RecState) {
     let snap = &state.snapshot;
     if !state.link.works() {
-        (tr_ui("Recorder starting…").to_owned(), RecState::Connecting)
+        let (words, looks) = without_recorder(why_no_recorder());
+        (tr_ui(words).to_owned(), looks)
     } else if snap.recording.on {
         let s = state.recording_secs();
         (format!("{} {:02}:{:02}", tr_ui("Recording"), s / 60, s % 60), RecState::Recording)
@@ -26,6 +29,15 @@ pub(super) fn recorder_status(state: &RewarpUiState) -> (String, RecState) {
         (tr_ui("Capturing desktop").to_owned(), RecState::Game)
     } else {
         (tr_ui("No game detected").to_owned(), RecState::Waiting)
+    }
+}
+
+fn without_recorder(why: Option<NoRecorder>) -> (&'static str, RecState) {
+    match why {
+        None => ("Recorder starting…", RecState::Connecting),
+        Some(NoRecorder::OfAnotherCopy) => ("Another Rewarp is running", RecState::Off),
+        Some(NoRecorder::Missing) => ("Recorder missing", RecState::Off),
+        Some(NoRecorder::Blocked) => ("Recorder blocked", RecState::Off),
     }
 }
 
@@ -180,6 +192,9 @@ mod tests {
         assert_eq!(says(&state), "Recording 01:05");
         state.link.lost = true;
         assert_eq!(says(&state), "Recorder starting…");
+        // It never will, so it does not say so.
+        let trouble = [NoRecorder::OfAnotherCopy, NoRecorder::Missing, NoRecorder::Blocked];
+        assert!(trouble.iter().all(|why| without_recorder(Some(*why)).1 == RecState::Off));
     }
 
     #[test]
