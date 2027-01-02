@@ -114,6 +114,21 @@ impl Canvas {
 
     /// Fills `area` with soft round corners.
     pub fn fill(&mut self, area: RECT, radius: f32, color: Color32, opacity: f32) {
+        self.paint(area, radius, |_, _| ([color.b(), color.g(), color.r()], opacity));
+    }
+
+    /// Draws a picture of just the size of `area`, with soft round corners. It has four bytes for
+    /// each pixel, blue first.
+    pub fn picture(&mut self, area: RECT, radius: f32, bgra: &[u8]) {
+        let width = (area.right - area.left) as usize;
+        self.paint(area, radius, |x, y| {
+            let at = (y * width + x) * 4;
+            ([bgra[at], bgra[at + 1], bgra[at + 2]], 1.0)
+        });
+    }
+
+    /// `what` tells the color of a place in `area`, blue first, and how much of it there is.
+    fn paint(&mut self, area: RECT, radius: f32, what: impl Fn(usize, usize) -> ([u8; 3], f32)) {
         let (width, height) = (self.width, self.height);
         let half = ((area.right - area.left) as f32 / 2.0, (area.bottom - area.top) as f32 / 2.0);
         let middle = (area.left as f32 + half.0, area.top as f32 + half.1);
@@ -124,9 +139,10 @@ impl Canvas {
                 let dx = ((x as f32 + 0.5 - middle.0).abs() - half.0 + radius).max(0.0);
                 let dy = ((y as f32 + 0.5 - middle.1).abs() - half.1 + radius).max(0.0);
                 let covered = if radius > 0.0 { (radius + 0.5 - dx.hypot(dy)).clamp(0.0, 1.0) } else { 1.0 };
+                let (color, opacity) = what((x - area.left) as usize, (y - area.top) as usize);
                 let much = covered * opacity;
                 let at = (y as usize * width as usize + x as usize) * 4;
-                for (old, new) in pixels[at..at + 3].iter_mut().zip([color.b(), color.g(), color.r()]) {
+                for (old, new) in pixels[at..at + 3].iter_mut().zip(color) {
                     *old = (f32::from(*old) * (1.0 - much) + f32::from(new) * much).round() as u8;
                 }
             }

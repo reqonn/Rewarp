@@ -11,7 +11,7 @@ use rewarp::canvas::{Canvas, Font};
 use rewarp::log;
 use rewarp::screenshot::RawFrame;
 use rewarp::ui_kit::icons;
-use rewarp::ui_kit::theme::color;
+use rewarp::ui_kit::theme::{color, radius};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER};
@@ -142,14 +142,10 @@ impl Paint {
 
     /// The picture of the clip and how long it is, as in the library. `lit`: a click plays it.
     fn clip(&mut self, place: RECT, length: &str, lit: bool) {
-        self.canvas.fill(place, 0.0, color::inset(), 1.0);
-        let wide = self.canvas.whole().right as usize;
-        if let Some(picture) = &self.picture {
-            let pixels = self.canvas.pixels();
-            for (y, row) in picture.bgra.chunks_exact(picture.width as usize * 4).enumerate() {
-                let to = ((place.top as usize + y) * wide + place.left as usize) * 4;
-                pixels[to..to + row.len()].copy_from_slice(row);
-            }
+        let round = radius::SM * self.scale;
+        match &self.picture {
+            Some(picture) => self.canvas.picture(place, round, &picture.bgra),
+            None => self.canvas.fill(place, round, color::inset(), 1.0),
         }
         let middle = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
         let px = |points: f32| (points * self.scale).round() as i32;
