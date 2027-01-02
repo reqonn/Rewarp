@@ -229,7 +229,7 @@ fn write_clip(core: &Core, job: &ClipJob, parts: &[FootagePart], now: i64) {
         }
     }
     if let Some(clip) = newest {
-        notice::saved(core, Kind::Clip, &clip, written, false);
+        notice::saved(core, Kind::Clip, &clip, written, None);
     }
     if written > 1 {
         hold(core).note_event(format!(

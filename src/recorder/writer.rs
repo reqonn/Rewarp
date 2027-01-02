@@ -79,6 +79,9 @@ impl SpoolWriter {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return self.end(),
             }
+            if self.live.as_ref().is_some_and(LiveFile::is_over) {
+                self.almost_full.store(true, Ordering::Relaxed);
+            }
             if self.last_save.elapsed() >= SAVE_EVERY {
                 self.save()?;
                 self.check_space();
@@ -203,12 +206,14 @@ impl SpoolWriter {
         Ok(())
     }
 
-    fn check_space(&self) {
-        let free = library::room_on_drive(self.spool.parent().unwrap_or(Path::new("")));
-        // Also when the recording is an MP4 already: it may still become one that
-        // is saved from its packets.
-        let written = self.written + self.live.as_ref().map_or(0, LiveFile::room_for_sound);
-        if free.is_some_and(|free| is_almost_full(free, written)) {
+    /// The recording has to stop while it can still be saved.
+    fn check_space(&mut self) {
+        let Some(free) = library::room_on_drive(self.spool.parent().unwrap_or(Path::new(""))) else { return };
+        let has_to_stop = match &mut self.live {
+            Some(live) => live.has_to_stop(free, self.written),
+            None => is_almost_full(free, self.written),
+        };
+        if has_to_stop {
             self.almost_full.store(true, Ordering::Relaxed);
         }
     }
@@ -235,7 +240,7 @@ pub(super) fn put_record(
     Ok((HEADER_LEN + data.len()) as u64)
 }
 
-/// Saving writes everything a second time, while the spool is still there.
-pub(super) fn is_almost_full(free: u64, written: u64) -> bool {
-    free < written.saturating_add(SPARE_DISK_SPACE)
+/// `again`: what saving will write a second time, while the spool is still there.
+pub(super) fn is_almost_full(free: u64, again: u64) -> bool {
+    free < again.saturating_add(SPARE_DISK_SPACE)
 }

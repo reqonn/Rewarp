@@ -15,7 +15,7 @@ use rewarp::recorder::{
 use crate::core::{hold, Bookmark, Core, TICKS_PER_SEC};
 use crate::lifecycle::{catching, go_on_in_background, stopped};
 use crate::requests::make_room;
-use crate::notice;
+use crate::notice::{self, Note};
 use crate::saving::{move_in, tell_trouble, write_part, ClipJob, Kind, Written};
 
 use super::{unfinished, Stopped};
@@ -35,7 +35,7 @@ pub(crate) fn finish_in_background(core: &Core, recording: Stopped) {
         let mut c = hold(core);
         std::mem::take(&mut c.area_recorded) && c.config.screenshots.copy
     };
-    let Stopped { spooler, work } = recording;
+    let Stopped { spooler, work, game_closed } = recording;
     go_on_in_background(core, work, "save recording", failed, move |core| {
         let spool = spooler.finish();
         let marks = hold(core).bookmarks.iter().copied().collect();
@@ -43,7 +43,8 @@ pub(crate) fn finish_in_background(core: &Core, recording: Stopped) {
         let saved = saved.inspect_err(|_| tell_trouble(core, "Recording not saved"))?;
         let copied = saved.as_ref().filter(|_| copy).map(|clip| copy_file_to_clipboard(&clip.file.to_string_lossy()));
         if let Some(clip) = &saved {
-            notice::saved(core, Kind::Recording, clip, 1, copied == Some(true));
+            let note = if copied == Some(true) { Some(Note::Copied) } else { game_closed.then_some(Note::GameClosed) };
+            notice::saved(core, Kind::Recording, clip, 1, note);
         }
         let mut c = hold(core);
         match saved {

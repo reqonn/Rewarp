@@ -97,6 +97,23 @@ impl Trouble {
     }
 }
 
+/// What is said of a clip or recording, where else the name of the game is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Note {
+    Copied,
+    /// It ended by itself.
+    GameClosed,
+}
+
+impl Note {
+    fn words(self) -> &'static str {
+        match self {
+            Self::Copied => "Copied to the clipboard",
+            Self::GameClosed => "The game was closed",
+        }
+    }
+}
+
 /// A clip or recording that is in the library now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Saved {
@@ -111,7 +128,7 @@ struct Saved {
 
 impl Saved {
     /// The newest of `count` files that one press of a key has made.
-    fn new(kind: Kind, clip: &Written, count: usize, copied: bool) -> Option<Self> {
+    fn new(kind: Kind, clip: &Written, count: usize, note: Option<Note>) -> Option<Self> {
         let title = match (kind, count) {
             (Kind::Recording, _) => "Recording saved".to_owned(),
             (Kind::Clip, ..=1) => "Clip saved".to_owned(),
@@ -120,7 +137,7 @@ impl Saved {
         Some(Self {
             id: clip.id?,
             title,
-            line: if copied { "Copied to the clipboard".to_owned() } else { clip.game.clone() },
+            line: note.map_or_else(|| clip.game.clone(), |note| note.words().to_owned()),
             length: length_text(clip.secs),
             picture: clip.picture.clone(),
         })
@@ -201,12 +218,12 @@ fn newest_clip() -> Option<About> {
 }
 
 /// One press of a key has made `count` files, and `clip` is the newest.
-pub(super) fn saved(core: &Core, kind: Kind, clip: &Written, count: usize, copied: bool) {
+pub(super) fn saved(core: &Core, kind: Kind, clip: &Written, count: usize, note: Option<Note>) {
     // The tests open no windows on their own.
     if cfg!(test) || !hold(core).config.replay.say_saved {
         return;
     }
-    let Some(clip) = Saved::new(kind, clip, count, copied) else { return };
+    let Some(clip) = Saved::new(kind, clip, count, note) else { return };
     *hold(&NEWEST) = Some(clip);
     let core = core.clone();
     let _ = spawn("notice", move || {
@@ -375,16 +392,17 @@ mod tests {
     #[test]
     fn a_clip_is_told_as_what_it_is() {
         let clip = Written { id: Some(7), title: String::new(), game: "Quake".into(), secs: 90.0, file: PathBuf::new(), picture: PathBuf::new() };
-        let told = |kind, count, copied| {
-            let saved = Saved::new(kind, &clip, count, copied).unwrap();
+        let told = |kind, count, note| {
+            let saved = Saved::new(kind, &clip, count, note).unwrap();
             assert_eq!((saved.id, saved.length.as_str()), (7, "1:30"));
             (saved.title, saved.line)
         };
         let says = |title: &str, line: &str| (title.to_owned(), line.to_owned());
-        assert_eq!(told(Kind::Clip, 1, false), says("Clip saved", "Quake"));
-        assert_eq!(told(Kind::Clip, 2, false), says("2 clips saved", "Quake"));
-        assert_eq!(told(Kind::Recording, 1, true), says("Recording saved", "Copied to the clipboard"));
-        assert!(Saved::new(Kind::Clip, &Written { id: None, ..clip }, 1, false).is_none(), "nothing could open it");
+        assert_eq!(told(Kind::Clip, 1, None), says("Clip saved", "Quake"));
+        assert_eq!(told(Kind::Clip, 2, None), says("2 clips saved", "Quake"));
+        assert_eq!(told(Kind::Recording, 1, Some(Note::Copied)), says("Recording saved", "Copied to the clipboard"));
+        assert_eq!(told(Kind::Recording, 1, Some(Note::GameClosed)), says("Recording saved", "The game was closed"));
+        assert!(Saved::new(Kind::Clip, &Written { id: None, ..clip }, 1, None).is_none(), "nothing could open it");
     }
 
     #[test]
