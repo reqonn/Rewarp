@@ -21,9 +21,9 @@ pub(super) fn trim(core: &Core, edit: &TrimEdit) -> Answer {
     let now = unix_time();
     let same_sound = edit.silent_tracks.is_empty() && edit.silences.is_empty();
     let kind = if same_sound && edit.cuts.is_empty() && edit.pictures.is_none() {
-        ("trim", "Trim")
+        ("trim", rewarp::library::TRIMMED)
     } else {
-        ("edited", "Edited")
+        ("edited", rewarp::library::EDITED)
     };
     let to = target(&from, edit.overwrite, kind.0, now);
     let goes = edit.overwrite && to != from;
@@ -78,7 +78,7 @@ pub(super) fn trim(core: &Core, edit: &TrimEdit) -> Answer {
         return done(&mut g, "Edit saved".to_owned());
     }
 
-    let title = format!("{} ({})", source.title, kind.1);
+    let title = format!("{} {}", source.title, kind.1);
     // Made here, so that the core is not locked for it.
     rewarp::library::ensure_thumbnail(&to, &rewarp::library::picture_for(&root, &to), meta.duration_secs);
     let mut g = lock(core)?;
