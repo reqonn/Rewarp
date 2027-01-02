@@ -17,7 +17,11 @@ pub(super) fn render_video(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFra
     }
     paint_picture(ui, state, l, rect, VIDEO_RADIUS);
     let mut over = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-    draw_controls(&mut over, state, f, rect, rect, l.controls_alpha);
+    if let Some(fault) = state.player.fault() {
+        broken::render(&mut over, state, f, fault, rect, VIDEO_RADIUS);
+    } else {
+        draw_controls(&mut over, state, f, rect, rect, l.controls_alpha);
+    }
 }
 
 /// Where a picture of this size goes.
@@ -33,7 +37,7 @@ pub(super) fn paint_picture(ui: &Ui, state: &RewarpUiState, l: &ModalLayout, rec
     let image = |texture| paint_rounded(ui.painter(), texture, rect, rounding, place::WHOLE, Color32::WHITE);
     if let Some(texture) = player.texture.as_ref().or(l.modal_thumb.as_ref()) {
         image(texture.id());
-    } else {
+    } else if player.fault().is_none() {
         paint_missing_picture(ui.painter(), rect, rounding);
     }
     if let Some(texture) = state.viewer.scrub.overlay() {

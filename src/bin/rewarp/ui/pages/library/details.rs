@@ -21,7 +21,7 @@ pub(in crate::ui) fn render_details(ctx: &egui::Context, state: &mut RewarpUiSta
     // To the nearest hundred, as nobody needs the rest.
     let bitrate = crate::ui::format_kbps((bitrate / 100_000.0).round() as u32 * 100);
     let when = rewarp::win32::format_local_datetime(clip.made_at);
-    let mut rows: Vec<(&str, String)> = vec![("Length", length_of(&clip))];
+    let mut rows: Vec<(&str, String)> = vec![(if clip.is_readable() { "Length" } else { "Problem" }, length_of(state, &clip))];
     if clip.is_readable() {
         rows.extend([
             ("Resolution", format!("{} \u{d7} {}", clip.width, clip.height)),

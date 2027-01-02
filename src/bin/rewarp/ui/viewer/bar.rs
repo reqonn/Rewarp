@@ -70,11 +70,11 @@ fn more_menu(state: &mut RewarpUiState, f: &ViewerFrame, button: &Response) -> O
     let pos = Pos2::new(button.rect.right() - WIDTH, button.rect.bottom() + 4.0);
     let mut chosen = None;
     menus::attached(state, f, menus::ViewerMenu::More, button, pos, WIDTH, |ui, state| {
-        if widgets::menu_item(ui, "Open in editor", widgets::ItemKind::Primary, None) {
+        if !f.is_broken && widgets::menu_item(ui, "Open in editor", widgets::ItemKind::Primary, None) {
             chosen = Some(Action::Edit);
             return true;
         }
-        if crate::ui::editor::can_be_montage([f.clip]) && widgets::menu_item(ui, "Make a montage", widgets::ItemKind::Normal, None) {
+        if !f.is_broken && crate::ui::editor::can_be_montage([f.clip]) && widgets::menu_item(ui, "Make a montage", widgets::ItemKind::Normal, None) {
             chosen = Some(Action::Montage);
             return true;
         }
@@ -103,7 +103,7 @@ pub(super) fn details(ui: &mut Ui, state: &mut RewarpUiState, game: &str, about:
 /// `Valorant  ·  19h ago  ·  1080p 60fps  ·  41.7 MB`
 pub(super) fn details_text(clip: &SavedClip, unix_now: i64) -> String {
     let age = clip.time_ago(unix_now);
-    let mut quality = clip.size_badge();
+    let mut quality = if clip.is_readable() { clip.size_badge() } else { String::new() };
     if clip.fps > 0 {
         quality.push_str(&format!(" {}fps", clip.fps));
     }

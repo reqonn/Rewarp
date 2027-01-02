@@ -54,7 +54,7 @@ pub(crate) use helpers::tr;
 use rewarp::ipc::Request;
 use rewarp::library::SavedClip;
 use rewarp::ui_kit::theme::color;
-use viewer::{file_size_text, format_kbps};
+use viewer::{file_size_text, format_kbps, Advice};
 use window_buttons::{window_button, WindowButton};
 
 use layers::Layers;

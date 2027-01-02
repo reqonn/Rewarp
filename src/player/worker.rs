@@ -12,8 +12,9 @@ use std::time::{Duration, Instant};
 
 use egui::ColorImage;
 
-use super::decoder::{How, Link, PlayerAsk, Trouble};
-use super::video_reader::{missing_decoder, Landed, VideoReader};
+use super::decoder::{How, Link, PlayerAsk};
+use super::fault::find_fault;
+use super::video_reader::{Landed, VideoReader};
 use crate::win32::{refresh_rate, FineClock, FineTimer};
 
 mod smooth;
@@ -102,17 +103,14 @@ struct Worker {
 }
 
 fn cannot_open(path: &Path, why: &str, link: &Link) {
-    let (trouble, more) = match missing_decoder(path) {
-        Some(format) => (Some(Trouble::NoDecoder(format)), format!(" (Windows has no decoder for {format})")),
-        None => (path.try_exists().is_ok_and(|there| !there).then_some(Trouble::NoFile), String::new()),
-    };
-    crate::log::warn("player", &format!("a clip cannot be opened: {why}{more}"));
+    let fault = find_fault(path);
+    crate::log::warn("player", &format!("a clip cannot be opened: {why} ({fault:?})"));
     link.cancel.store(true, Ordering::Release);
     link.with(|g| {
         g.sound_ready = true;
         g.sound_progress = 1.0;
         g.open_failed = true;
-        g.trouble = trouble;
+        g.fault = Some(fault);
     });
 }
 
@@ -407,13 +405,14 @@ impl Worker {
     }
 
     fn give_up(&mut self) {
-        crate::log::warn("player", "the clip gives no pictures; stopped");
+        let fault = find_fault(&self.path);
+        crate::log::warn("player", &format!("the clip gives no pictures; stopped ({fault:?})"));
         self.playing = false;
         self.eof = true;
         self.clock.began = None;
         self.fine_timer = None;
         self.sound.flush();
-        self.link.with(|g| g.open_failed = true);
+        self.link.with(|g| (g.open_failed, g.fault) = (true, Some(fault)));
         self.repaint();
     }
 

@@ -394,6 +394,12 @@ pub fn open_store_page() {
     win32::shell(w!("open"), STORE_PAGE.as_ref());
 }
 
+/// Where the Store has what Windows needs to play clips of a format, "HEVC" or "AV1".
+pub fn open_decoder_page(format: &str) {
+    let product = if format == "AV1" { "9MVZQVXJBQ9V" } else { "9NMZLZ57R3T7" };
+    win32::shell(w!("open"), format!("ms-windows-store://pdp/?productid={product}").as_ref());
+}
+
 /// The entry of the package in Windows' list, as named in its manifest.
 fn startup_task() -> windows::core::Result<StartupTask> {
     StartupTask::GetAsync(h!("RewarpStartup"))?.get()

@@ -3,8 +3,10 @@
 use super::*;
 use crate::ui::pages::trash::Forever;
 use egui::{Event, Modifiers, PointerButton, RawInput};
+use rewarp::player::ClipPlayer;
 
 mod bars;
+mod broken;
 mod keys;
 mod numbers;
 mod pointer;
@@ -45,11 +47,16 @@ struct Viewer {
 impl Viewer {
     /// Clips 1, 2, 3 with 2 open, past the opening animation.
     fn new() -> Self {
+        Self::with(|state| state.player.open_with = ClipPlayer::open_nothing)
+    }
+
+    fn with(prepare: impl FnOnce(&mut RewarpUiState)) -> Self {
         let mut state = RewarpUiState::for_tests();
         // Without the blurred picture behind the viewer.
         state.snapshot.config.video.eco = rewarp::config::EcoMode::On;
         state.snapshot.config.app.autoplay = true;
         state.snapshot.library.clips = vec![clip(1), clip(2), clip(3)];
+        prepare(&mut state);
         let mut v = Self { ctx: crate::ui::tests::context(), state, now: 10.0, toggles: 0, out: Default::default() };
         v.state.open_clip(&v.ctx, &clip(2), v.now);
         for _ in 0..4 {

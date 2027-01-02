@@ -224,13 +224,13 @@ pub(super) fn clip_grid(
     }
 }
 
-/// How long a clip is, or that nothing could be read from its file.
-pub(in crate::ui) fn length_of(clip: &SavedClip) -> String {
+/// How long a clip is, or what is wrong with its file.
+pub(in crate::ui) fn length_of(state: &mut RewarpUiState, clip: &SavedClip) -> String {
     if clip.is_readable() {
-        clip.length_text()
-    } else {
-        tr("Can't be opened").to_owned()
+        return clip.length_text();
     }
+    // Known in a moment.
+    state.fault_of(clip).map_or("\u{2026}".to_owned(), |fault| tr(crate::ui::Advice::on(fault).short).to_owned())
 }
 
 /// The name shown for a clip's game: "Unknown" when it is not known.

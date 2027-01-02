@@ -5,6 +5,7 @@
 //! and hands its result over a channel, which `take_in_results` empties
 //! once per frame.
 
+mod faults;
 mod jobs;
 mod making;
 mod nav;
@@ -32,6 +33,7 @@ use rewarp::library::SavedClip;
 use rewarp::player::ClipPlayer;
 use rewarp::updater::ReleaseInfo;
 
+pub use faults::LOOK_AGAIN;
 pub use parts::*;
 pub use player::Player;
 pub use uploads::{Mark as CloudMark, Uploads, UPLOADING};
@@ -208,6 +210,7 @@ pub struct RewarpUiState {
     explorer_results: Receiver<bool>,
     history: nav::History,
     thumbs: pictures::ThumbLoader,
+    faults: faults::Faults,
     icons: pictures::IconLoader,
     window_icon: pictures::WindowIcon,
     updates: jobs::Updates,
@@ -261,6 +264,7 @@ impl RewarpUiState {
             explorer_done,
 
             thumbs: pictures::ThumbLoader::new(waker.clone()),
+            faults: Default::default(),
             icons: pictures::IconLoader::new(waker.clone()),
             window_icon: Default::default(),
             waker,

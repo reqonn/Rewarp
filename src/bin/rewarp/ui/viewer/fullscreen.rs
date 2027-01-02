@@ -45,7 +45,11 @@ pub(super) fn render(state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLayout
         video::paint_picture(ui, state, l, rect, VIDEO_RADIUS * (1.0 - settled));
 
         let alpha = l.controls_alpha * settled;
-        draw_controls(ui, state, f, visible, rect, alpha);
+        if let Some(fault) = state.player.fault() {
+            broken::render(ui, state, f, fault, rect, 0.0);
+        } else {
+            draw_controls(ui, state, f, visible, rect, alpha);
+        }
         if alpha > 0.01 && !f.modal_blocked {
             actions::nav_chevrons(ui, state, f, visible, alpha);
         }

@@ -19,6 +19,7 @@ pub use import::*;
 pub use marks::Mark;
 pub use names::*;
 pub use room::StorageWarning;
+pub use sync::Unread;
 pub use trash::Deletable;
 
 // Some of these are here for the submodules, which import all of this file.

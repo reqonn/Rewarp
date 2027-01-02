@@ -20,6 +20,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rewarp::audio::{play, Chime};
+use rewarp::clip_file::finish_file;
 use rewarp::config::{ScreenshotCard, SnipBar};
 use rewarp::library::StorageWarning;
 use rewarp::screenshot::app::Wish;
@@ -430,7 +431,10 @@ fn move_to(file: &Path, dir: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let to = unique_screenshot_path(dir, &file.file_name().unwrap_or_default().to_string_lossy());
     if std::fs::rename(file, &to).is_err() {
-        std::fs::copy(file, &to).map_err(|e| e.to_string())?;
+        // Under another name until all of it is there.
+        let half = to.with_extension("tmp");
+        let copied = std::fs::copy(file, &half).and_then(|_| finish_file(&half, &to));
+        copied.inspect_err(|_| drop(std::fs::remove_file(&half))).map_err(|e| e.to_string())?;
         let _ = std::fs::remove_file(file);
     }
     Ok(to)

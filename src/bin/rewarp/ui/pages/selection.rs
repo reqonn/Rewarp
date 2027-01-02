@@ -131,6 +131,8 @@ fn copy_into(file: &Path, folder: &Path) -> std::io::Result<()> {
     // Half a copy must never look like a whole clip.
     let half = free(&format!("{ending}.part"));
     let copied = std::fs::copy(file, &half).and_then(|_| {
+        // All of it, also when a USB stick is pulled out right away.
+        rewarp::clip_file::flush_file(&half)?;
         let to = free(&ending);
         rewarp::library::rights::when_free(|| rewarp::win32::rename_new(&half, &to))
     });

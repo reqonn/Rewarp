@@ -2,9 +2,11 @@
 //! and the picture it gave last.
 
 use rewarp::config::Smoothness;
-use rewarp::player::Smoothing;
+use rewarp::player::{Fault, Smoothing};
 
 use super::*;
+
+type OpenClip = fn(&Path, f32, Option<egui::Context>) -> Result<ClipPlayer, String>;
 
 pub struct Player {
     pub decoder: Option<ClipPlayer>,
@@ -22,6 +24,8 @@ pub struct Player {
     // These stay from clip to clip.
     pub volume: f32,
     pub muted: bool,
+    /// Tests have no clips that could be opened.
+    pub open_with: OpenClip,
 }
 
 impl Default for Player {
@@ -37,6 +41,7 @@ impl Default for Player {
             speed: 1.0,
             volume: 0.85,
             muted: false,
+            open_with: ClipPlayer::open_clip,
         }
     }
 }
@@ -58,6 +63,12 @@ impl Player {
     /// What became of the smoothness, for the clip that is open.
     pub fn smoothing(&self) -> Smoothing {
         self.decoder.as_ref().map_or(Smoothing::Works, |decoder| decoder.smoothing())
+    }
+
+    /// Why the open clip cannot be played. `None` while it may.
+    pub fn fault(&self) -> Option<Fault> {
+        let Some(decoder) = &self.decoder else { return Some(Fault::Damaged) };
+        decoder.open_failed().then(|| decoder.fault().unwrap_or(Fault::Damaged))
     }
 
     /// The picture is as large as it was asked for.
@@ -83,7 +94,7 @@ impl Player {
         self.close();
         let file = Path::new(&clip.file);
         self.playing = play;
-        self.decoder = ClipPlayer::open_clip(file, clip.secs, Some(ctx.clone())).ok();
+        self.decoder = (self.open_with)(file, clip.secs, Some(ctx.clone())).ok();
         if let Some(decoder) = &self.decoder {
             decoder.set_smoothness(smoothness.amount());
             decoder.set_volume(self.gain());
@@ -95,7 +106,7 @@ impl Player {
         if let Some(old) = self.decoder.take() {
             old.end();
         }
-        let (volume, muted) = (self.volume, self.muted);
-        *self = Self { volume, muted, ..Self::default() };
+        let Self { volume, muted, open_with, .. } = *self;
+        *self = Self { volume, muted, open_with, ..Self::default() };
     }
 }

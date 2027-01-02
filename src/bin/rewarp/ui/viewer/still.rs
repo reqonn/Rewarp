@@ -104,7 +104,7 @@ pub(crate) fn show(
     let ([top, screen], ppp) = (page_bar::split(ctx), ctx.pixels_per_point());
     let size = Vec2::new(about.size.0.max(1) as f32, about.size.1.max(1) as f32) / ppp;
     // Never larger than it is.
-    let places = layout::Places::new(screen, size, ppp, true, 1.0);
+    let places = layout::Places::new(screen, size, ppp, false, 1.0);
 
     let by_key = if about.blocked || still.typing.is_some() || still.menu.is_some() { None } else { key(ctx) };
     let area = egui::Area::new(Id::new("still_overlay")).order(Order::Foreground).fixed_pos(top.min).constrain(false).fade_in(false);

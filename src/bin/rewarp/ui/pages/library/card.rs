@@ -110,7 +110,7 @@ pub(in crate::ui) fn clip_card(
         p.rect_filled(thumb, round, Color32::from_black_alpha(dim));
     }
 
-    let length = tile::duration(&p, thumb, length_of(clip));
+    let length = tile::duration(&p, thumb, length_of(state, clip));
     if let Some(mark) = state.uploads.mark(clip).filter(|_| !trash) {
         tile::cloud(&p, length, mark);
     }

@@ -2,7 +2,9 @@
 //! as that would fill the Recycle Bin of whoever runs them.
 
 use super::*;
+use crate::clip_file::test_files::in_parts;
 use crate::test_dir::TestDir;
+use std::io::Write;
 
 fn meta(width: u32, height: u32) -> VideoFacts {
     VideoFacts {
@@ -403,6 +405,33 @@ fn a_clip_that_was_copied_first_is_there_once_when_the_old_one_is_gone() {
     fs::remove_dir_all(&old).unwrap();
     library.sync_folder(&new, Layout::Together).unwrap();
     assert_eq!(files(), [new.join("a.mp4"), new.join("b.mp4")]);
+}
+
+/// OBS records into the clips folder while the library looks for new clips.
+#[test]
+fn a_clip_is_read_once_it_is_finished() {
+    let dir = TestDir::new("unfinished");
+    let root: &Path = &dir;
+    let whole = in_parts(&[(0, &[100, 20]), (2, &[30; 58])]);
+    let (first, rest) = whole.split_at(whole.len() / 2);
+    let mut writer = fs::File::create(root.join("game.mp4")).unwrap();
+    writer.write_all(first).unwrap();
+    put(&root.join("words.mp4"), b"no video at all");
+    let library = memory();
+    library.sync_folder(root, Layout::Together).unwrap();
+    let game = || library.clip_by_file(&root.join("game.mp4").to_string_lossy()).unwrap().unwrap();
+    assert!(!game().is_readable(), "it has no length yet");
+
+    let mut seen = Unread::new();
+    assert_eq!(library.read_finished(root, &mut seen), Ok(0));
+    assert_eq!(seen.len(), 1, "the words were read, and are not read again");
+    writer.write_all(rest).unwrap();
+    assert_eq!(library.read_finished(root, &mut seen), Ok(0), "it may go on");
+    drop(writer);
+    assert_eq!(library.read_finished(root, &mut seen), Ok(1));
+    let clip = game();
+    assert_eq!((clip.secs, clip.width, clip.fps, clip.bytes), (1.0, 640, 60, whole.len() as u64));
+    assert_eq!(library.read_finished(root, &mut seen), Ok(0));
 }
 
 /// It would be deleted for good a few days later, in the place it was put.

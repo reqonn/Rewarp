@@ -77,7 +77,7 @@ pub(super) fn wait_until(mut done: impl FnMut() -> bool) {
     }
 }
 
-fn clip(id: i64, created_at_unix: i64, duration_secs: f32) -> SavedClip {
+pub(super) fn clip(id: i64, created_at_unix: i64, duration_secs: f32) -> SavedClip {
     SavedClip {
         file: String::new(),
         picture: String::new(),

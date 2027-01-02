@@ -140,8 +140,7 @@ impl Job<'_> {
             return Err(CANCELLED.to_owned());
         }
         let size = fs::metadata(&temp.0).map_err(|e| format!("read result: {e}"))?.len();
-        let _ = fs::remove_file(self.out);
-        fs::rename(&temp.0, self.out).map_err(|e| format!("save result: {e}"))?;
+        crate::clip_file::finish_file(&temp.0, self.out).map_err(|e| format!("save result: {e}"))?;
         self.progress.store(100, Ordering::Release);
         let not_smooth = smooth && (smoother.gpu.is_none() || smoother.failed.get());
         Ok(Compressed { path: self.out.to_path_buf(), bytes: size, not_smooth })

@@ -25,6 +25,7 @@ mod mp4_boxes;
 mod mp4_mux;
 mod mp4_parse;
 mod once;
+mod parts;
 pub(crate) mod mp4_stream;
 mod pcm;
 mod pieces;
@@ -45,7 +46,7 @@ pub use edit::{
 pub use mp4_mux::save_mp4;
 pub use mp4_parse::{
     key_frame_times, probe_mp4_frame_times, read_video_facts,
-    sound_track_names, VideoFacts,
+    sound_track_names, what_it_lacks, Lacks, VideoFacts,
 };
 pub use sound::can_be_heard;
 pub use sound_group::group_sounds;
@@ -149,6 +150,22 @@ fn refuse_existing(target: &Path) -> Result<(), String> {
 /// Returns only when the bytes are on the disk itself, so a power cut cannot take them.
 fn flush_to_disk(w: BufWriter<File>) -> io::Result<()> {
     w.into_inner().map_err(|e| e.into_error())?.sync_all()
+}
+
+/// The same for a file that somebody else wrote.
+pub fn flush_file(path: &Path) -> io::Result<()> {
+    match File::options().write(true).open(path) {
+        // A copy of a file that nobody may change. It gets there a little later by itself.
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(()),
+        file => file?.sync_all(),
+    }
+}
+
+/// Gives a finished video its name, in the place of a file that has it. All of it is on the
+/// disk before, so a power cut cannot leave an empty video.
+pub fn finish_file(temp: &Path, target: &Path) -> io::Result<()> {
+    flush_file(temp)?;
+    crate::library::rights::when_free(|| fs::rename(temp, target))
 }
 
 /// A file that disappears again unless it is renamed, also when the code in between panics.

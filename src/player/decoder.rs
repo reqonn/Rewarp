@@ -12,6 +12,7 @@ use std::time::Duration;
 use egui::ColorImage;
 
 use super::audio_decode::TrackName;
+use super::fault::Fault;
 use super::frame_pool::SpareFrames;
 use super::room::{call_off, Guest};
 use super::worker::Smoothing;
@@ -53,15 +54,6 @@ pub(super) enum PlayerAsk {
     End,
 }
 
-/// Why a clip cannot be opened, where that is known.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Trouble {
-    /// Its file was deleted, or the drive is unplugged.
-    NoFile,
-    /// Windows has no decoder for this format: "HEVC" or "AV1".
-    NoDecoder(&'static str),
-}
-
 /// What the worker tells the window.
 #[derive(Default)]
 pub(super) struct PlayerNews {
@@ -73,7 +65,7 @@ pub(super) struct PlayerNews {
     pub(super) sound_ready: bool,
     pub(super) landed_seq: u64,
     pub(super) open_failed: bool,
-    pub(super) trouble: Option<Trouble>,
+    pub(super) fault: Option<Fault>,
     pub(super) smoothing: Smoothing,
     pub(super) sound_progress: f32,
     pub(super) sound_tracks: Vec<TrackName>,
@@ -157,6 +149,15 @@ impl ClipPlayer {
     /// once it is loud enough to be heard.
     pub fn open_preview(path: &Path, secs_hint: f32, ctx: egui::Context) -> Result<Self, String> {
         Self::open(path, secs_hint, Some(ctx), How { most_fps: PREVIEW_FPS, sound: false, longest_jump: LONGEST_JUMP })
+    }
+
+    /// One that is ready and never shows anything, for tests of the window. Fits where
+    /// `open_clip` does.
+    pub fn open_nothing(_file: &Path, _secs: f32, _ctx: Option<egui::Context>) -> Result<Self, String> {
+        Self::start(false, |asks, link| {
+            link.with(|news| (news.sound_ready, news.sound_progress) = (true, 1.0));
+            while asks.recv().is_ok_and(|ask| !matches!(ask, PlayerAsk::End)) {}
+        })
     }
 
     pub(super) fn open(path: &Path, secs: f32, ctx: Option<egui::Context>, how: How) -> Result<Self, String> {
@@ -288,8 +289,8 @@ impl ClipPlayer {
     }
 
     /// Why the clip cannot be opened.
-    pub fn trouble(&self) -> Option<Trouble> {
-        self.link.with(|s| s.trouble).unwrap_or(None)
+    pub fn fault(&self) -> Option<Fault> {
+        self.link.with(|s| s.fault).unwrap_or(None)
     }
 
     /// Whether the clip is ready to play, and how far loading is (0 to 1).
@@ -347,6 +348,7 @@ fn store_f32(bits: &AtomicU32, value: f32, min: f32, max: f32) {
 mod tests {
     use super::*;
     use egui::Color32;
+    use std::path::PathBuf;
 
     fn picture(shade: u8) -> ColorImage {
         ColorImage::new([2, 2], Color32::from_gray(shade))
@@ -374,11 +376,13 @@ mod tests {
 
     #[test]
     fn a_missing_file_counts_as_failed() {
-        let missing = Path::new("Z:/no/such/clip.mp4");
-        let mut decoder = ClipPlayer::open_clip(missing, 1.0, None).unwrap();
-        decoder.thread.take().unwrap().join().unwrap();
-        assert!(decoder.open_failed());
-        assert_eq!((decoder.sound_progress(), decoder.trouble()), ((true, 1.0), Some(Trouble::NoFile)));
+        let dir = crate::test_dir::TestDir::new("no-clip");
+        for (missing, fault) in [(dir.join("clip.mp4"), Fault::Gone), (PathBuf::from("Q:/no/such/clip.mp4"), Fault::NoDrive)] {
+            let mut decoder = ClipPlayer::open_clip(&missing, 1.0, None).unwrap();
+            decoder.thread.take().unwrap().join().unwrap();
+            assert!(decoder.open_failed());
+            assert_eq!((decoder.sound_progress(), decoder.fault()), ((true, 1.0), Some(fault)));
+        }
     }
 
     #[test]

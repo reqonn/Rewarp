@@ -15,7 +15,7 @@ const SIDE: f32 = 52.0;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Places {
     pub dock: Rect,
-    /// The trim panel; not for clips in the Trash.
+    /// The trim panel; not for clips in the Trash, and not without a picture.
     pub trim: Option<Rect>,
     pub row: Rect,
     pub video: Rect,
@@ -24,13 +24,13 @@ pub(super) struct Places {
 impl Places {
     /// `screen` is what the window has below the bar, `clip` the clip's size in
     /// points, `most` how much larger it may be shown.
-    pub(super) fn new(screen: Rect, clip: Vec2, ppp: f32, trashed: bool, most: f32) -> Self {
-        let trim_h = if trashed { 0.0 } else { trim::PANEL_H + DOCK_GAP };
+    pub(super) fn new(screen: Rect, clip: Vec2, ppp: f32, can_trim: bool, most: f32) -> Self {
+        let trim_h = if can_trim { trim::PANEL_H + DOCK_GAP } else { 0.0 };
         let dock_h = trim_h + ROW_H + 2.0 * DOCK_MARGIN.y;
         let dock = Rect::from_min_max(Pos2::new(screen.left(), screen.bottom() - dock_h), screen.max);
         let inner = dock.shrink2(DOCK_MARGIN);
         let row = Rect::from_min_max(Pos2::new(inner.left(), inner.bottom() - ROW_H), inner.max);
-        let trim = (!trashed).then(|| Rect::from_min_size(inner.min, Vec2::new(inner.width(), trim::PANEL_H)));
+        let trim = can_trim.then(|| Rect::from_min_size(inner.min, Vec2::new(inner.width(), trim::PANEL_H)));
 
         let room = Vec2::new(
             (screen.width() - 2.0 * SIDE).max(200.0),
@@ -79,7 +79,7 @@ impl ModalLayout {
         if progress < 1.0 {
             f.ctx.request_repaint();
         }
-        let places = Places::new(screen, clip_pixels(state, f.clip) / ppp, ppp, f.trashed, 1.6);
+        let places = Places::new(screen, clip_pixels(state, f.clip) / ppp, ppp, !f.trashed && !f.is_broken, 1.6);
         Self {
             bar,
             screen,

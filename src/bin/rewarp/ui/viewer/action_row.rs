@@ -92,7 +92,8 @@ pub(super) fn render(
         trash_buttons(&mut left, &mut right, state, f)
     } else {
         let step = Widths::measured(ui).step(row.width());
-        let chosen = clip_buttons(&mut left, state, f, l, step);
+        // Of one that cannot be opened there is nothing to copy or to edit.
+        let chosen = if f.is_broken { None } else { clip_buttons(&mut left, state, f, l, step) };
         chosen.or(edit_buttons(&mut right, state, f, l, step))
     };
     crate::ui::toast::keep_between(f.ctx, l.places.dock, l.places.row, &left, &right);

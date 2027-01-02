@@ -8,6 +8,7 @@ pub(in crate::ui) mod actions;
 mod arrows;
 mod backdrop;
 mod bar;
+mod broken;
 pub(crate) mod compress;
 mod controls;
 mod copy_job;
@@ -39,6 +40,7 @@ mod video;
 mod window;
 
 pub(in crate::ui) use actions::*;
+pub(in crate::ui) use broken::Advice;
 use controls::*;
 use fit::{fit_picture, snap_to_playhead};
 use layout::ModalLayout;
@@ -59,6 +61,8 @@ struct ViewerFrame<'a> {
     /// look.
     has_edits: bool,
     trashed: bool,
+    /// Its file cannot be opened.
+    is_broken: bool,
     modal_blocked: bool,
     scrub_id: Id,
 }
@@ -120,6 +124,7 @@ pub(in crate::ui) fn draw_viewer(ctx: &egui::Context, state: &mut RewarpUiState,
         clip_after: around.next,
         has_edits: is_trimmed(state, dur) || !state.viewer.muted_tracks.is_empty() || state.was_made_smoother(&clip),
         trashed,
+        is_broken: state.player.fault().is_some(),
         modal_blocked: state.viewer.ask_discard.is_some()
             || state.viewer.trim.ask_replace.is_some()
             || state.pages.forever.is_some()
@@ -138,7 +143,7 @@ pub(in crate::ui) fn draw_viewer(ctx: &egui::Context, state: &mut RewarpUiState,
     if backdrop::prepare(state, &f) == backdrop::Picture::Awaited {
         return;
     }
-    if !trashed {
+    if !trashed && !f.is_broken {
         let mut film = std::mem::take(&mut state.viewer.film);
         film.update(&f);
         state.viewer.film = film;

@@ -10,6 +10,7 @@ mod blitter;
 mod card;
 mod decoder;
 mod effort;
+mod fault;
 mod filmstrip;
 mod frame_pool;
 mod pixels;
@@ -24,12 +25,15 @@ mod worker;
 #[cfg(test)]
 mod dev_checks;
 #[cfg(test)]
+mod odd_files_test;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod turned_test;
 
 pub use audio_decode::{TrackName, TrackSound, whole_sound};
-pub use decoder::{ClipPlayer, Trouble};
+pub use decoder::ClipPlayer;
+pub use fault::{find_fault, Fault};
 pub use filmstrip::Filmstrip;
 pub use frame_pool::{free_frames, kept_frames_mb, recycle};
 pub(crate) use effort::Effort;

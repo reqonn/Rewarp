@@ -4,7 +4,7 @@
 //! an original is deleted only when moving, after its copy is complete.
 
 use super::*;
-use crate::clip_file::mix_group_at;
+use crate::clip_file::{flush_file, mix_group_at};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::env;
@@ -411,7 +411,7 @@ fn copy_whole(file: &Path, target: &Path) -> io::Result<()> {
         // Its recorder is probably still writing it.
         return Err(io::Error::other("the file changed while it was copied"));
     }
-    Ok(())
+    flush_file(target)
 }
 
 /// Second half of a move between drives. The original goes only once its copy

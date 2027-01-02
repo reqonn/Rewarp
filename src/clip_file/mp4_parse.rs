@@ -2,19 +2,20 @@
 //! from the file: tables end where their data ends, and all sums stop at their limits.
 
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use super::mkv_read::{self, MkvHead};
 use super::mp4_boxes::boxed;
+use super::parts::add_parts;
 use super::{FileSample, NO_PICTURES};
 
 /// A recording of a whole day with every sound track stays below this.
 const MAX_MOOV: u64 = 512 << 20;
 /// With one shared size the count is all there is, so it needs a limit of its own.
-const MAX_SAME_SIZE_SAMPLES: u32 = 2_000_000;
+pub(super) const MAX_SAME_SIZE_SAMPLES: u32 = 2_000_000;
 /// Uncompressed sound: eight channels of 64 bits at most.
-const MAX_PLAIN_SAMPLE: u32 = 64;
+pub(super) const MAX_PLAIN_SAMPLE: u32 = 64;
 /// So many samples of uncompressed sound become one, as in an AAC packet.
 const PLAIN_PACKET: u32 = 1024;
 
@@ -33,6 +34,8 @@ pub struct VideoFacts {
 pub(super) type Matrix = [u8; 36];
 
 pub(super) struct FileTrack {
+    /// What the file calls it.
+    pub id: u32,
     pub is_video: bool,
     pub width: u32,
     pub height: u32,
@@ -44,7 +47,10 @@ pub(super) struct FileTrack {
     pub setup_box: Vec<u8>,
     pub codec_name: String,
     pub track_title: String,
+    /// Those that are really there.
     pub samples: Vec<FileSample>,
+    /// The file ends before this track does.
+    pub is_cut: bool,
 }
 
 /// Everything known about a file, whether it is MP4 or MKV.
@@ -70,7 +76,7 @@ pub(super) fn be32(data: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_be_bytes(*data.get(at..)?.first_chunk()?))
 }
 
-fn be64(data: &[u8], at: usize) -> Option<u64> {
+pub(super) fn be64(data: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_be_bytes(*data.get(at..)?.first_chunk()?))
 }
 
@@ -100,7 +106,7 @@ pub(super) fn boxes(data: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
     })
 }
 
-fn find<'a>(data: &'a [u8], wanted: &[u8; 4]) -> Option<&'a [u8]> {
+pub(super) fn find<'a>(data: &'a [u8], wanted: &[u8; 4]) -> Option<&'a [u8]> {
     boxes(data).find(|(tag, _)| tag == wanted).map(|(_, contents)| contents)
 }
 
@@ -112,7 +118,14 @@ pub(super) fn read_movie(file: &mut File) -> Result<Movie, String> {
         let tracks = MkvHead::read(file)?.tracks(file)?;
         return Ok(Movie { tracks, timescale: 1, duration: 0 });
     }
-    parse_moov(&read_moov(file)?)
+    let moov = read_moov(file)?;
+    let mut movie = parse_moov(&moov)?;
+    add_parts(file, &moov, &mut movie.tracks).map_err(cannot_read)?;
+    let len = file.metadata().map_err(cannot_read)?.len();
+    for track in &mut movie.tracks {
+        track.keep_what_is_there(len);
+    }
+    Ok(movie)
 }
 
 fn open_movie(path: &Path) -> Result<Movie, String> {
@@ -123,28 +136,107 @@ fn open(path: &Path) -> Result<File, String> {
     File::open(path).map_err(|e| format!("open the clip: {e}"))
 }
 
+fn cannot_read(e: io::Error) -> String {
+    format!("read the clip: {e}")
+}
+
+/// A box of the file itself.
+pub(super) struct Place {
+    pub tag: [u8; 4],
+    /// Where it begins.
+    pub at: u64,
+    header: u64,
+    size: u64,
+}
+
+/// The boxes of the file itself, one behind the other. Ends at the first impossible one, which
+/// is also the one a file was cut off in.
+pub(super) struct TopBoxes<'a> {
+    file: &'a mut File,
+    pos: u64,
+    len: u64,
+}
+
+impl<'a> TopBoxes<'a> {
+    pub fn new(file: &'a mut File) -> io::Result<Self> {
+        let len = file.metadata()?.len();
+        Ok(Self { file, pos: 0, len })
+    }
+
+    pub fn next(&mut self) -> io::Result<Option<Place>> {
+        let at = self.pos;
+        let head = self.bytes(at, 16)?;
+        let Some((tag, header, size)) = box_extent(&head, self.len.saturating_sub(at)) else { return Ok(None) };
+        self.pos += size;
+        Ok(Some(Place { tag, at, header, size }))
+    }
+
+    /// What is in a box. More than `most` bytes cannot be right.
+    pub fn read(&mut self, place: &Place, most: u64) -> io::Result<Vec<u8>> {
+        if place.size > most {
+            return Err(io::Error::other("its index is too large to be right"));
+        }
+        self.bytes(place.at + place.header, place.size - place.header)
+    }
+
+    fn bytes(&mut self, at: u64, count: u64) -> io::Result<Vec<u8>> {
+        self.file.seek(SeekFrom::Start(at))?;
+        let mut bytes = Vec::new();
+        self.file.by_ref().take(count).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+}
+
 /// The contents of `moov`, wherever it is at top level.
 fn read_moov(file: &mut File) -> Result<Vec<u8>, String> {
-    let failed = |e: std::io::Error| format!("read the clip: {e}");
-    let len = file.metadata().map_err(failed)?.len();
-    let mut pos = 0;
-    while pos < len {
-        file.seek(SeekFrom::Start(pos)).map_err(failed)?;
-        let mut head = Vec::new();
-        file.by_ref().take(16).read_to_end(&mut head).map_err(failed)?;
-        let Some((tag, header, size)) = box_extent(&head, len - pos) else { break };
-        if tag == *b"moov" {
-            if size > MAX_MOOV {
-                return Err("The clip's index is too large to be right".into());
-            }
-            file.seek(SeekFrom::Start(pos + header)).map_err(failed)?;
-            let mut moov = Vec::new();
-            file.by_ref().take(size - header).read_to_end(&mut moov).map_err(failed)?;
-            return Ok(moov);
+    let mut top = TopBoxes::new(file).map_err(cannot_read)?;
+    while let Some(place) = top.next().map_err(cannot_read)? {
+        if place.tag == *b"moov" {
+            return top.read(&place, MAX_MOOV).map_err(cannot_read);
         }
-        pos += size;
     }
     Err("The clip was never finished".into())
+}
+
+/// What a file lacks that gives no pictures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lacks {
+    /// It is a file of another kind.
+    Format,
+    /// The list of all pictures, which is written last.
+    Index,
+    /// There is only sound.
+    Video,
+    /// The list is there, but nothing of what is on it.
+    Pictures,
+    /// All is there as far as its tables tell.
+    Nothing,
+}
+
+/// The first box of an MP4 is one of these.
+const FIRST_BOXES: [&[u8; 4]; 9] = [b"ftyp", b"moov", b"mdat", b"free", b"skip", b"wide", b"styp", b"moof", b"uuid"];
+
+pub fn what_it_lacks(path: &Path) -> io::Result<Lacks> {
+    let mut file = File::open(path)?;
+    let is_mkv = mkv_read::is_mkv(&mut file);
+    if !is_mkv {
+        let head = TopBoxes::new(&mut file)?.bytes(0, 8)?;
+        if !FIRST_BOXES.iter().any(|tag| head.get(4..) == Some(&tag[..])) {
+            return Ok(Lacks::Format);
+        }
+        if read_moov(&mut file).is_err() {
+            return Ok(Lacks::Index);
+        }
+    }
+    Ok(match read_movie(&mut file) {
+        Ok(movie) => match movie.video() {
+            Some(video) if !video.samples.is_empty() => Lacks::Nothing,
+            Some(_) => Lacks::Pictures,
+            None => Lacks::Video,
+        },
+        Err(_) if is_mkv => Lacks::Pictures,
+        Err(_) => Lacks::Nothing,
+    })
 }
 
 fn parse_moov(moov: &[u8]) -> Result<Movie, String> {
@@ -185,6 +277,7 @@ fn parse_trak(trak: &[u8]) -> Option<FileTrack> {
         find(mdia, b"mdhd").and_then(read_times).unwrap_or((90_000, 0));
     let (width, height) = picture_size(trak, stsd);
     Some(FileTrack {
+        id: track_id(trak).unwrap_or(0),
         is_video,
         width,
         height,
@@ -195,7 +288,13 @@ fn parse_trak(trak: &[u8]) -> Option<FileTrack> {
         codec_name: codec_name(stsd),
         track_title: track_title(hdlr),
         samples,
+        is_cut: false,
     })
+}
+
+fn track_id(trak: &[u8]) -> Option<u32> {
+    let tkhd = find(trak, b"tkhd")?;
+    be32(tkhd, if *tkhd.first()? == 1 { 20 } else { 12 })
 }
 
 pub(super) fn track_title(hdlr: &[u8]) -> String {
@@ -306,7 +405,7 @@ fn plain_sound(stbl: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// One by one, an hour of this sound would be 170 million samples.
-fn plain_packets(
+pub(super) fn plain_packets(
     (size, mut left): (u32, u32),
     chunks: impl Iterator<Item = (u64, u32)>,
 ) -> Vec<FileSample> {
@@ -385,23 +484,27 @@ pub(super) fn start_times(samples: &[FileSample]) -> Vec<u64> {
     times
 }
 
-/// Without the samples that lie beyond the end of the file. A hole in the middle counts
-/// towards the sample before it, so that everything behind it keeps its time.
-pub(super) fn present_samples(samples: &[FileSample], file_len: u64) -> Vec<FileSample> {
-    let mut present: Vec<FileSample> = Vec::with_capacity(samples.len());
-    let mut hole = 0u32;
-    for sample in samples {
-        if sample.offset.saturating_add(u64::from(sample.size)) > file_len {
-            hole = hole.saturating_add(sample.lasts);
-            continue;
+impl FileTrack {
+    /// Leaves out the samples that lie beyond the end of the file. A hole in the middle counts
+    /// towards the sample before it, so that everything behind it keeps its time.
+    fn keep_what_is_there(&mut self, file_len: u64) {
+        let all = self.samples.len();
+        let mut hole = 0u32;
+        let mut present = Vec::with_capacity(all);
+        for sample in self.samples.drain(..) {
+            if sample.offset.saturating_add(u64::from(sample.size)) > file_len {
+                hole = hole.saturating_add(sample.lasts);
+                continue;
+            }
+            if let Some(before) = present.last_mut() {
+                let before: &mut FileSample = before;
+                before.lasts = before.lasts.saturating_add(hole);
+            }
+            hole = 0;
+            present.push(sample);
         }
-        if let Some(before) = present.last_mut() {
-            before.lasts = before.lasts.saturating_add(hole);
-        }
-        hole = 0;
-        present.push(sample.clone());
+        (self.is_cut, self.samples) = (present.len() < all, present);
     }
-    present
 }
 
 /// When each sample is shown, in ticks, and whether it is a key frame. In decode order.
@@ -426,7 +529,7 @@ pub fn read_video_facts(path: &Path) -> Result<VideoFacts, String> {
         }
     }
     let movie = read_movie(&mut file)?;
-    let video = movie.video().ok_or(NO_PICTURES)?;
+    let video = movie.video().filter(|video| !video.samples.is_empty()).ok_or(NO_PICTURES)?;
     warn_if_lengths_differ(path, video);
     let duration = track_seconds(video, &movie);
     let (width, height) = shown_size(video);
@@ -470,6 +573,7 @@ fn frames_ticks(track: &FileTrack) -> u64 {
 
 fn track_seconds(video: &FileTrack, movie: &Movie) -> f64 {
     match (video.media_ticks, frames_ticks(video)) {
+        (_, frames) if video.is_cut => seconds(frames, video.timescale),
         (0, 0) => seconds(movie.duration, movie.timescale),
         (0, frames) => seconds(frames, video.timescale),
         (header, _) => seconds(header, video.timescale),
@@ -478,7 +582,7 @@ fn track_seconds(video: &FileTrack, movie: &Movie) -> f64 {
 
 fn frame_rate(video: &FileTrack, duration: f64) -> u32 {
     let count = video.samples.len();
-    let rate = if video.media_ticks == 0 && count >= 2 {
+    let rate = if (video.media_ticks == 0 || video.is_cut) && count >= 2 {
         let mut durations: Vec<u32> = video.samples.iter().map(|s| s.lasts).collect();
         let (_, median, _) = durations.select_nth_unstable(count / 2);
         f64::from(video.timescale) / f64::from((*median).max(1))
@@ -706,18 +810,28 @@ mod unit {
 
     #[test]
     fn samples_beyond_the_end_are_left_out() {
-        let sample = |i: u64| FileSample {
-            offset: i * 10,
-            size: 10,
-            lasts: 100,
-            shown_later: 0,
-            is_key: true,
+        let there = |offsets: [u64; 5], file_len: u64| {
+            let sample = |offset| FileSample { offset, size: 10, lasts: 100, shown_later: 0, is_key: true };
+            let mut track = FileTrack {
+                id: 1,
+                is_video: true,
+                width: 0,
+                height: 0,
+                turned: None,
+                timescale: 1,
+                media_ticks: 500,
+                setup_box: Vec::new(),
+                codec_name: String::new(),
+                track_title: String::new(),
+                samples: offsets.map(sample).to_vec(),
+                is_cut: false,
+            };
+            track.keep_what_is_there(file_len);
+            let lengths: Vec<_> = track.samples.iter().map(|s| s.lasts).collect();
+            (track.is_cut, lengths)
         };
-        let mut list: Vec<_> = (0..5).map(sample).collect();
-        assert_eq!(present_samples(&list, 35).len(), 3);
-        assert_eq!(present_samples(&list, 35)[2].lasts, 100);
-        list[2].offset = u64::MAX;
-        let present = present_samples(&list, 1000);
-        assert_eq!((present.len(), present[1].lasts), (4, 200));
+        assert_eq!(there([0, 10, 20, 30, 40], 50), (false, vec![100; 5]));
+        assert_eq!(there([0, 10, 20, 30, 40], 35), (true, vec![100; 3]));
+        assert_eq!(there([0, 10, u64::MAX, 30, 40], 1000), (true, vec![100, 200, 100, 100]));
     }
 }

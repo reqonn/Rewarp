@@ -4,6 +4,7 @@ use super::*;
 use crate::clip_file::put_back;
 use crate::clip_tag::{self, ClipTag};
 use std::collections::HashMap;
+use std::time::SystemTime;
 
 /// What became of the clips on the list.
 pub struct Looked {
@@ -18,6 +19,10 @@ pub struct Looked {
 impl Looked {
     const NOTHING: Self = Self { gone: 0, moved: 0, present: Vec::new() };
 }
+
+/// How large the files of clips were that could not be read, and when they were
+/// changed last. By the numbers of the clips.
+pub type Unread = HashMap<i64, (u64, SystemTime)>;
 
 impl ClipStore {
     /// Removes clips whose file is gone. With `seen_missing`, only those that
@@ -241,7 +246,7 @@ impl ClipStore {
         let mut secs = clip.secs;
         if unknown || cut_short {
             let size = fs::metadata(file).map_or(0, |m| m.len());
-            match read_video_facts(file) {
+            match facts_of(file) {
                 Ok(meta) => {
                     secs = meta.duration_secs;
                     let _ = self.clip_was_edited(clip.id, &meta, size);
@@ -259,10 +264,28 @@ impl ClipStore {
         }
     }
 
+    /// Reads clips that could not be read when they were found, as another program
+    /// was still writing them. Each only once as long as its file stays as it is:
+    /// `seen` knows that. Returns how many can be read now.
+    pub fn read_finished(&self, root: &Path, seen: &mut Unread) -> Result<usize, String> {
+        let unread = self.clips("WHERE deleted_at_unix IS NULL AND duration_secs <= 0 AND width = 0", [])?;
+        let mut read = 0;
+        for clip in unread.iter().filter(|clip| is_inside(root, Path::new(&clip.file))) {
+            let file = Path::new(&clip.file);
+            let Ok(now) = fs::metadata(file).and_then(|m| Ok((m.len(), m.modified()?))) else { continue };
+            if seen.get(&clip.id) != Some(&now) && !rights::is_being_written(file) {
+                seen.insert(clip.id, now);
+                self.complete(clip, root);
+                read += usize::from(self.clip(clip.id)?.is_readable());
+            }
+        }
+        Ok(read)
+    }
+
     /// Enters a file that was not made by this Rewarp.
     fn add_found(&self, file: &Path, root: &Path, layout: Layout) -> Result<(), String> {
         let on_disk = fs::metadata(file).ok();
-        let meta = read_video_facts(file).unwrap_or_else(|e| {
+        let meta = facts_of(file).unwrap_or_else(|e| {
             warn_unreadable(file, on_disk.as_ref().map_or(0, |m| m.len()), &e);
             let kind = file.extension().unwrap_or_default().to_string_lossy().to_ascii_uppercase();
             VideoFacts { duration_secs: 0.0, width: 0, height: 0, fps: 0, codec: kind, track_count: 0 }
@@ -329,6 +352,14 @@ fn is_same_clip(clip: &SavedClip, file: &Path) -> bool {
 pub(super) fn is_another(clip: &SavedClip) -> bool {
     let file = Path::new(&clip.file);
     clip.bytes > 0 && fs::File::open(file).is_ok() && !is_same_clip(clip, file)
+}
+
+/// What is in a file. Nothing is known yet about one that somebody still writes.
+fn facts_of(file: &Path) -> Result<VideoFacts, String> {
+    if rights::is_being_written(file) {
+        return Err("another program is still writing it".to_owned());
+    }
+    read_video_facts(file)
 }
 
 fn warn_unreadable(file: &Path, bytes: u64, why: &str) {

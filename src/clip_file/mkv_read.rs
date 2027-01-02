@@ -18,8 +18,8 @@ const MAX_HEADER: u64 = 4 * 1024 * 1024;
 
 pub(super) fn is_mkv(file: &mut File) -> bool {
     let mut head = [0_u8; 4];
-    let ok = file.read_exact(&mut head).is_ok() && head == [0x1A, 0x45, 0xDF, 0xA3];
-    ok & file.seek(SeekFrom::Start(0)).is_ok()
+    let ok = file.seek(SeekFrom::Start(0)).is_ok() && file.read_exact(&mut head).is_ok();
+    ok && head == [0x1A, 0x45, 0xDF, 0xA3] && file.seek(SeekFrom::Start(0)).is_ok()
 }
 
 /// What an MKV says about itself at the start.
@@ -27,6 +27,7 @@ pub(super) fn is_mkv(file: &mut File) -> bool {
 pub(super) struct MkvHead {
     /// Nanoseconds per time step.
     tick_ns: u64,
+    /// `None` too where the end of the file is missing: that has to be counted.
     pub duration_secs: Option<f64>,
     tracks: Vec<Track>,
     /// Where the packets start.
@@ -173,10 +174,14 @@ impl MkvHead {
         let mut r = BufReader::new(file);
         let mut head = Self { tick_ns: 1_000_000, ..Self::default() };
         let mut at = 0_u64;
+        let mut is_cut = false;
         while let Some((id, size, head_len)) = element(&mut r) {
             match id {
                 // The segment: go on inside it.
-                0x1853_8067 => at += head_len,
+                0x1853_8067 => {
+                    at += head_len;
+                    is_cut = size.is_some_and(|size| at.saturating_add(size) > len);
+                }
                 0x1F43_B675 => {
                     head.body = at;
                     break;
@@ -200,6 +205,7 @@ impl MkvHead {
         if head.tracks.is_empty() {
             return Err("No tracks in MKV".to_owned());
         }
+        head.duration_secs = head.duration_secs.filter(|_| !is_cut);
         Ok(head)
     }
 
@@ -299,6 +305,7 @@ impl MkvHead {
             VideoCodec::Av1 => b"av1C",
         };
         let mut out = vec![FileTrack {
+            id: video.num as u32,
             is_video: true,
             width: video.width,
             height: video.height,
@@ -309,6 +316,7 @@ impl MkvHead {
             codec_name: codec.short_name().to_owned(),
             track_title: String::new(),
             samples: self.video_samples(video, &frames, start),
+            is_cut: false,
         }];
         for t in self.tracks.iter().filter(|t| t.kind == 2) {
             let blocks = blocks.remove(&t.num).unwrap_or_default();
@@ -401,6 +409,7 @@ impl MkvHead {
             at += duration;
         }
         Ok(FileTrack {
+            id: t.num as u32,
             is_video: false,
             width: 0,
             height: 0,
@@ -411,6 +420,7 @@ impl MkvHead {
             codec_name: String::new(),
             track_title: t.name.clone(),
             samples,
+            is_cut: false,
         })
     }
 }

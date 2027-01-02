@@ -316,6 +316,9 @@ fn reset_takes_the_edits_back() {
 #[test]
 fn the_controls_hide_with_the_cursor_and_the_viewer_rests() {
     let mut v = Viewer::new();
+    // It waits for nothing any more.
+    let picture = egui::ColorImage::new([16, 9], Color32::GRAY);
+    v.state.player.texture = Some(v.ctx.load_texture("picture", picture, Default::default()));
     v.frame(vec![Event::PointerMoved(ON_VIDEO)]);
     assert!(v.find(icons::PAUSE).is_some());
     for _ in 0..30 {
@@ -388,14 +391,6 @@ fn from_home_the_arrows_keep_to_the_newest_first() {
     // In the library they follow what is chosen there.
     state.browsing.page = crate::state::MainPage::AllClips;
     assert_eq!(neighbours::neighbours(state, 1, false), (Some(3), Some(2)));
-}
-
-#[test]
-fn a_broken_clip_says_so() {
-    let mut v = Viewer::new();
-    v.state.player.decoder = None;
-    v.frame(vec![]);
-    assert!(v.find("This clip could not be opened").is_some());
 }
 
 #[test]

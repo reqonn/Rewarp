@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use rewarp::backup::{self, Kind, LibraryBackup};
 use rewarp::clip_tag::{self, ClipTag};
-use rewarp::library::{clips_in_words, is_inside, is_told_by_file, rights, Layout, StorageWarning};
+use rewarp::library::{clips_in_words, is_inside, is_told_by_file, rights, Layout, StorageWarning, Unread};
 
 use super::*;
 
@@ -48,7 +48,7 @@ pub(super) fn run_upkeep(core: &Arc<Mutex<RecorderCore>>, stop: &AtomicBool) {
     }
     let mut backups = Backups::default();
     let mut look_for_changes = Every::new(Duration::from_secs(15));
-    let mut seen_missing = std::collections::HashSet::new();
+    let (mut seen_missing, mut unread) = (std::collections::HashSet::new(), Unread::new());
     let (mut missing, mut tags) = (Every::new(LOOK_FOR_MISSING), Every::new(CHECK_TAGS));
     let (mut to_check, mut mended, mut checked) = (Vec::<i64>::new(), 0, PathBuf::new());
     let (mut room, mut warned) = (Every::new(LOOK_FOR_ROOM), std::collections::HashSet::new());
@@ -60,6 +60,7 @@ pub(super) fn run_upkeep(core: &Arc<Mutex<RecorderCore>>, stop: &AtomicBool) {
             let layout = cfg.library.layout();
             if missing.is_due() {
                 remove_missing(core, &lib, (&root, layout), &mut seen_missing);
+                read_finished(core, &lib, &root, &mut unread);
             }
             if room.is_due() {
                 warn_of_no_room(core, &lib, &cfg, &mut warned);
@@ -137,6 +138,15 @@ fn remove_missing(
         if found.gone > 0 {
             g.note_event(format!("No longer in your clips folder: {}", clips_in_words(found.gone)));
         }
+    }
+}
+
+/// Clips that another program was still writing when they were found.
+fn read_finished(core: &Core, lib: &ClipStore, root: &Path, seen: &mut Unread) {
+    let read = lib.read_finished(root, seen).unwrap_or_default();
+    if read > 0 {
+        rewarp::log::info("library", &format!("{read} clips can be read now"));
+        hold(core).clips_changed = true;
     }
 }
 

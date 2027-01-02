@@ -5,7 +5,7 @@ use std::path::Path;
 use super::aac::silent_aac_packet;
 use super::edit::ClipEdit;
 use super::mp4_boxes::{is_uncompressed, SOUND_RATE};
-use super::mp4_parse::{boxes, present_samples, seconds, start_times, FileTrack};
+use super::mp4_parse::{boxes, seconds, start_times, FileTrack};
 use super::remade_sound::{Layer, RemadeSound};
 use super::{is_mix_name, FileSample, MIX_NAME};
 use crate::player::TrackSound;
@@ -83,17 +83,16 @@ impl<'a> SoundPlan<'a> {
     pub fn copies(
         &self,
         pieces: &[(f64, f64)],
-        source_len: u64,
     ) -> Result<Vec<SoundCopy<'a>>, String> {
         let mut copies = Vec::new();
         if let Some(mix) = self.mix.filter(|_| !self.mix_changes()) {
-            copies.push(SoundCopy::new(mix, &[], pieces, source_len)?);
+            copies.push(SoundCopy::new(mix, &[], pieces)?);
         }
         if !self.only_track_changes() {
             for (index, track) in self.separate.iter().enumerate() {
                 if !self.is_muted(index) {
                     let muted = self.muted_parts(index);
-                    copies.push(SoundCopy::new(track, &muted, pieces, source_len)?);
+                    copies.push(SoundCopy::new(track, &muted, pieces)?);
                 }
             }
         }
@@ -162,10 +161,8 @@ impl<'a> SoundCopy<'a> {
         track: &'a FileTrack,
         muted_parts: &[(f64, f64)],
         pieces: &[(f64, f64)],
-        source_len: u64,
     ) -> Result<Self, String> {
-        let packets = present_samples(&track.samples, source_len);
-        let packets = choose_packets(&packets, track.timescale, muted_parts, pieces);
+        let packets = choose_packets(&track.samples, track.timescale, muted_parts, pieces);
         let silence = if packets.iter().any(|p| p.muted) {
             Some(Silence::for_track(track).ok_or(NO_SILENCE)?)
         } else {

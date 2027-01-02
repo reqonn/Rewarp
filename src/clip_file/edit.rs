@@ -13,7 +13,7 @@ use super::decoder_setup::{KeyHead, Setup};
 use super::edit_sound::{shown_name, Silence, SoundCopy, SoundPlan, NO_SILENCE};
 use super::mp4_boxes::with_pasp;
 use super::mp4_mux::{ClipFile, ClipTrack, SoundInFile};
-use super::mp4_parse::{present_samples, read_movie, read_video_facts, FileTrack, VideoFacts};
+use super::mp4_parse::{read_movie, read_video_facts, FileTrack, VideoFacts};
 use super::pieces::{Frames, Piece};
 use super::remade_sound::RemadeSound;
 use super::sound::write_sound;
@@ -275,8 +275,7 @@ fn write_edit(
 ) -> Result<Vec<(f64, f64)>, String> {
     let movie = read_movie(&mut source)?;
     let video = movie.video().ok_or(NO_PICTURES)?;
-    let frames = present_samples(&video.samples, source_len);
-    let frames = Frames::new(&frames, video.timescale);
+    let frames = Frames::new(&video.samples, video.timescale);
 
     let file = File::create(temp).map_err(|e| format!("create the new clip: {e}"))?;
     let mut writer = EditWriter {
@@ -300,7 +299,7 @@ fn write_edit(
 
     // Everything that can fail about the sound comes first, before gigabytes are copied.
     let plan = SoundPlan::new(movie.tracks.iter().filter(|t| !t.is_video).collect(), spec);
-    let copies = plan.copies(&pieces, source_len)?;
+    let copies = plan.copies(&pieces)?;
     let remade = plan.remake(src, &pieces)?;
 
     let pictures = match spec.pictures {
@@ -462,18 +461,16 @@ impl EditWriter<'_> {
     fn copy_pictures(&mut self, of: &Path) -> Result<ClipTrack, String> {
         let failed = |e: std::io::Error| format!("read new pictures: {e}");
         let mut file = File::open(of).map_err(failed)?;
-        let len = file.metadata().map_err(failed)?.len();
         let movie = read_movie(&mut file)?;
         let video = movie.video().ok_or("read new pictures: there are none")?;
-        let frames = present_samples(&video.samples, len);
         // They may replace those of a clip, so half of them are not enough.
-        if frames.is_empty() || frames.len() < video.samples.len() {
+        if video.samples.is_empty() || video.is_cut {
             return Err("read new pictures: some are missing".into());
         }
         let mut from = BufReader::with_capacity(WRITE_BUFFER, file);
         let mut at = from.seek(SeekFrom::Start(0)).map_err(failed)?;
-        let mut samples = Vec::with_capacity(frames.len());
-        for frame in frames {
+        let mut samples = Vec::with_capacity(video.samples.len());
+        for frame in &video.samples {
             check_cancelled(self.spec)?;
             from.seek_relative(frame.offset as i64 - at as i64).map_err(failed)?;
             let written = self.out.copy(&mut from, frame.size, frame.lasts)?;

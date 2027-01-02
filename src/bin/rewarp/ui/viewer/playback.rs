@@ -39,7 +39,7 @@ pub(super) fn update_player(state: &mut RewarpUiState, f: &ViewerFrame) -> bool 
     if ready && state.player.playing && f.dur > 0.2 {
         follow(state, f, scrubbing);
     }
-    let failed = state.player.decoder.as_ref().is_none_or(|d| d.open_failed());
+    let failed = state.player.fault().is_some();
     let waiting = !failed && (!ready || !state.player.has_picture());
     let again = match () {
         _ if rests || failed => None,
