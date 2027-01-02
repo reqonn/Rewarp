@@ -27,8 +27,8 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW,
-    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
-    EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, GWL_STYLE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    GetWindowDisplayAffinity, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsIconic, IsWindow, IsWindowVisible,
+    IsZoomed, EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, GWL_STYLE, WDA_NONE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
     WS_CAPTION, WS_EX_TOOLWINDOW,
 };
 
@@ -277,6 +277,13 @@ pub fn is_window_alive(hwnd: isize) -> bool {
     unsafe { IsWindow(HWND(hwnd as *mut c_void)) }.as_bool()
 }
 
+/// Whether a program keeps its window out of all recordings. They show black there.
+pub fn is_kept_out_of_recordings(hwnd: isize) -> bool {
+    let mut wish = 0;
+    // SAFETY: made for handles that may be gone; `wish` outlives the call.
+    unsafe { GetWindowDisplayAffinity(HWND(hwnd as *mut c_void), &mut wish) }.is_ok() && wish != WDA_NONE.0
+}
+
 /// Not a game that fills the screen.
 pub fn has_title_bar(hwnd: isize) -> bool {
     // SAFETY: only reads; a window that is gone has no style.
@@ -344,6 +351,7 @@ mod tests {
         assert!(!is_window_alive(0));
         assert!(monitor_for_hwnd(0).is_none());
         assert_eq!(monitor_size_of(0), None);
+        assert!(!is_kept_out_of_recordings(0));
     }
 
     #[test]

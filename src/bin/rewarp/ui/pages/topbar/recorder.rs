@@ -1,6 +1,6 @@
 //! The Recorder button: what is being recorded, and choosing a game.
 
-use rewarp::ipc::{why_no_recorder, NoRecorder};
+use rewarp::ipc::{why_no_recorder, CaptureTrouble, NoRecorder};
 
 use super::*;
 
@@ -8,6 +8,7 @@ use super::*;
 pub(super) enum RecState {
     Connecting,
     Off,
+    Trouble,
     Waiting,
     Game,
     Recording,
@@ -18,6 +19,8 @@ pub(super) fn recorder_status(state: &RewarpUiState) -> (String, RecState) {
     if !state.link.works() {
         let (words, looks) = without_recorder(why_no_recorder());
         (tr_ui(words).to_owned(), looks)
+    } else if snap.capture.trouble.is_some() {
+        (tr_ui(CaptureTrouble::TITLE).to_owned(), RecState::Trouble)
     } else if snap.recording.on {
         let s = state.recording_secs();
         (format!("{} {:02}:{:02}", tr_ui("Recording"), s / 60, s % 60), RecState::Recording)
@@ -47,7 +50,7 @@ pub(super) fn recorder_button(ui: &mut Ui, state: &mut RewarpUiState, room: Room
     // White only while something is captured.
     let fg = match st {
         RecState::Recording => color::DANGER,
-        RecState::Game => color::TEXT,
+        RecState::Game | RecState::Trouble => color::TEXT,
         RecState::Off | RecState::Waiting | RecState::Connecting => color::TEXT_MUTED,
     };
     let g = ui.painter().layout_no_wrap(label, text::nav(), fg);
@@ -56,6 +59,9 @@ pub(super) fn recorder_button(ui: &mut Ui, state: &mut RewarpUiState, room: Room
     match st {
         RecState::Off => {
             icons::paint(ui.painter(), mark, icons::VIDEO_OFF, 18.0, fg);
+        }
+        RecState::Trouble => {
+            icons::paint(ui.painter(), mark, icons::WARNING, 18.0, color::WARNING);
         }
         RecState::Connecting => {
             icons::paint(ui.painter(), mark, icons::VIDEO, 18.0, fg);
@@ -110,7 +116,9 @@ pub(super) fn recorder_popout(ctx: &egui::Context, state: &mut RewarpUiState, an
         let (bx, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 72.0), Sense::hover());
         let box_resp = ui.interact(bx, id.with("status"), Sense::click());
         ui.painter().rect_filled(bx, Rounding::same(radius::SM), if leads_on && box_resp.hovered() { color::SURFACE } else { color::INSET });
+        let trouble = state.snapshot.capture.trouble;
         let (title, sub) = match &game {
+            _ if trouble.is_some() => (tr_ui(CaptureTrouble::TITLE).to_owned(), tr_ui(trouble.map_or("", CaptureTrouble::why)).to_owned()),
             _ if !on => (tr_ui("Capture is disabled").to_owned(), tr_ui("Turn on instant replay to make clips").to_owned()),
             None if desktop => (tr_ui("Capturing desktop").to_owned(), tr_ui("Ready. Press your clip key any time.").to_owned()),
             Some(g) => (g.clone(), tr_ui("Ready. Press your clip key any time.").to_owned()),
@@ -120,7 +128,9 @@ pub(super) fn recorder_popout(ctx: &egui::Context, state: &mut RewarpUiState, an
             ),
         };
         let icon_c = Pos2::new(bx.center().x, bx.top() + 20.0);
-        if !on {
+        if trouble.is_some() {
+            icons::paint(ui.painter(), icon_c, icons::WARNING, 18.0, color::WARNING);
+        } else if !on {
             icons::paint(ui.painter(), icon_c, icons::VIDEO_OFF, 18.0, color::TEXT_DIM);
         } else if let Some(g) = &game {
             let r = Rect::from_center_size(icon_c, Vec2::splat(20.0));
@@ -187,6 +197,9 @@ mod tests {
         assert_eq!(says(&state), "Rust");
         (state.snapshot.recording.on, state.snapshot.recording.secs) = (true, 65);
         assert_eq!(says(&state), "Recording 01:05");
+        state.snapshot.capture.trouble = Some(CaptureTrouble::NoEncoder);
+        assert_eq!(says(&state), "Capture isn't working");
+        state.snapshot.capture.trouble = None;
         // One late answer.
         state.link.up = false;
         assert_eq!(says(&state), "Recording 01:05");

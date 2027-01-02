@@ -197,11 +197,7 @@ fn run(action: Hotkey, core: &'static Arc<Mutex<DaemonCore>>, at: i64) {
         }
     };
     match action {
-        Hotkey::SaveClip => {
-            if let Err(e) = trigger_save_clip(core) {
-                with_core(&|g| g.push_event(format!("Clip not saved: {e}")));
-            }
-        }
+        Hotkey::SaveClip => save_clip_or_say_why(core),
         Hotkey::Microphone => with_core(&|g| {
             let on = !g.config.sound.mic.on;
             g.set_microphone(on);

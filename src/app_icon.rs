@@ -38,6 +38,16 @@ fn add_mark(row: &mut [f32], y: f32) {
 
 /// The logo on its dark tile, `size` pixels wide, as RGBA.
 pub fn render_icon_rgba(size: u32) -> Vec<u8> {
+    render([236.0, 239.0], size)
+}
+
+/// The same in grey, for when nothing is recorded.
+pub fn render_grey_icon_rgba(size: u32) -> Vec<u8> {
+    render([102.0, 110.0], size)
+}
+
+/// `ink`: red and green of the logo, and blue.
+fn render(ink: [f32; 2], size: u32) -> Vec<u8> {
     const SAMPLES: usize = 16;
     let size = size.max(1) as usize;
     let mut rgba = Vec::with_capacity(size * size * 4);
@@ -53,10 +63,10 @@ pub fn render_icon_rgba(size: u32) -> Vec<u8> {
             add_span(&mut tile, inset, 64.0 - inset);
             add_mark(&mut mark, y);
         }
-        for (&alpha, &ink) in tile.iter().zip(&mark) {
-            let t = if alpha > 0.0 { ink / alpha } else { 0.0 };
-            let rg = (12.0 + 224.0 * t).round() as u8;
-            let b = (13.0 + 226.0 * t).round() as u8;
+        for (&alpha, &mark) in tile.iter().zip(&mark) {
+            let t = if alpha > 0.0 { mark / alpha } else { 0.0 };
+            let rg = (12.0 + (ink[0] - 12.0) * t).round() as u8;
+            let b = (13.0 + (ink[1] - 13.0) * t).round() as u8;
             let a = (255.0 * alpha / SAMPLES as f32).round() as u8;
             rgba.extend_from_slice(&[rg, rg, b, a]);
         }
@@ -129,6 +139,8 @@ mod tests {
         assert!(icon[(5, 7)][0] < 64);
         assert_eq!(icon[(7, 7)].0, [236, 236, 239, 255]);
         assert_eq!(icon[(10, 6)].0, [12, 12, 13, 255]);
+        let grey = RgbaImage::from_raw(16, 16, render_grey_icon_rgba(16)).unwrap();
+        assert_eq!([grey[(2, 7)].0, grey[(10, 6)].0], [[102, 102, 110, 255], [12, 12, 13, 255]]);
     }
 
     // cargo test --lib app_icon::tests::write_logo_previews -- --ignored

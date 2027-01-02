@@ -349,7 +349,8 @@ impl GpuCapturePipeline {
         packets
     }
 
-    fn has_seen_picture(&self) -> bool {
+    /// Whether the game or the screen has given a picture so far.
+    pub fn has_seen_picture(&self) -> bool {
         self.stage.seen_any
     }
 

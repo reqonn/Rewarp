@@ -3,10 +3,17 @@
 
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 
+use rewarp::game_detector::{is_kept_out_of_recordings, window_in_front};
+use rewarp::ipc::CaptureTrouble;
+
+use super::notice::Trouble;
 use super::*;
 
+mod silence;
 #[cfg(test)]
 mod size_test;
+
+use silence::{Seen, Silence};
 
 /// Set when a recording starts; the capture loop forwards it to the encoder.
 pub(super) static FORCE_IDR_REQUEST: AtomicBool = AtomicBool::new(false);
@@ -259,6 +266,9 @@ struct Capture {
     buffer: Option<(u32, Room)>,
     last_video: Instant,
     stall_limit: Duration,
+    silence: Silence,
+    /// The game keeps its window out of all recordings.
+    forbidden: bool,
     pace: Pacer,
 }
 
@@ -278,7 +288,12 @@ impl Drop for Over {
 pub(super) fn run_capture_loop(core: &Arc<Mutex<DaemonCore>>, stop: &Arc<AtomicBool>) {
     rewarp::win_ffi::boost_current_thread_priority();
     rewarp::log::info("capture", "video capture thread priority=ABOVE_NORMAL");
-    let Ok(sink) = core.lock().map(|g| g.packet_sink.clone()) else { return };
+    let begun = core.lock().map(|mut g| {
+        // That of a capture that crashed.
+        g.trouble = None;
+        g.packet_sink.clone()
+    });
+    let Ok(sink) = begun else { return };
     let (packets, received) = sync_channel::<SinkMsg>(256);
     let sink_thread = thread::spawn({
         let sink = sink.clone();
@@ -332,6 +347,7 @@ pub(super) fn run_capture_loop(core: &Arc<Mutex<DaemonCore>>, stop: &Arc<AtomicB
                 fast_clock.get_or_insert_with(rewarp::win_ffi::TimerPeriodGuard::acquire_1ms);
                 if refreshed {
                     capture.fit_buffer(&live.cfg);
+                    capture.forbidden = live.window.is_some_and(is_kept_out_of_recordings);
                 }
                 rewarp::capture::lap("the settings");
                 capture.tick(live);
@@ -366,6 +382,8 @@ impl Capture {
             buffer: None,
             last_video: Instant::now(),
             stall_limit: STALLED,
+            silence: Silence::default(),
+            forbidden: false,
             pace: Pacer::new(60),
         }
     }
@@ -374,6 +392,7 @@ impl Capture {
     /// a while.
     fn rest(&mut self, live: &Live) -> Option<Duration> {
         self.follow_recording(live);
+        self.tell(Seen::Works);
         let stopped = self.pipeline.take().is_some();
         if stopped {
             self.pace.restart();
@@ -439,10 +458,41 @@ impl Capture {
         self.encode_frame();
         self.follow_size(live);
         self.restart_if_stalled();
+        self.tell(self.seen(live));
         self.pace.set_fps(self.pipeline.as_ref().map_or(live.cfg.video.fps.as_u32(), |p| p.fps));
         rewarp::capture::lap("the recorder");
         self.pace.wait();
         rewarp::capture::lap("the clock");
+    }
+
+    /// How the capture looks right now.
+    fn seen(&self, live: &Live) -> Seen {
+        if self.silence.is_video_coming(Instant::now()) {
+            return if self.forbidden { Seen::Fails(CaptureTrouble::Forbidden) } else { Seen::Works };
+        }
+        let without_picture = |p: &GpuCapturePipeline| p.has_hardware_encoder() && !p.has_seen_picture();
+        if !self.pipeline.as_ref().is_some_and(without_picture) {
+            Seen::Fails(CaptureTrouble::NoEncoder)
+        } else if live.window.is_some_and(|hwnd| hwnd != window_in_front()) {
+            Seen::Hidden
+        } else {
+            Seen::Fails(CaptureTrouble::NoPicture)
+        }
+    }
+
+    /// Tells the user when the capture does not work for a while.
+    fn tell(&mut self, seen: Seen) {
+        let now = Instant::now();
+        if !self.silence.look(seen, now) {
+            return;
+        }
+        let trouble = self.silence.trouble();
+        hold(&self.core).trouble = trouble;
+        let Some(why) = trouble else { return rewarp::log::info("capture", "the capture works again") };
+        rewarp::log::warn("capture", &format!("nothing has been captured for a while: {}", why.why()));
+        if self.silence.is_news(now) {
+            notice::trouble(&self.core, Trouble::Capture(why));
+        }
     }
 
     /// The screen that is recorded, if it is not a window. Looked up once a
@@ -481,6 +531,7 @@ impl Capture {
         let packets = pipeline.capture_and_encode_frame();
         if !packets.is_empty() {
             self.last_video = Instant::now();
+            self.silence.video_came(self.last_video);
             self.stall_limit = STALLED;
             if self.packets.try_send(SinkMsg::Packets(packets)).is_err() {
                 // Frames are missing now; nothing plays until the next key one.

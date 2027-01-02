@@ -133,6 +133,9 @@ fn main() {
     }
 
     let threads = Threads::start(&core, &stop);
+    if crash::has_crashed() {
+        notice::trouble(&core, notice::Trouble::Restarted);
+    }
     if let Some(film) = film {
         snip::film_now(&core, film);
     }
