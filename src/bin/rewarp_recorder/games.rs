@@ -14,7 +14,7 @@ use rewarp::log;
 use rewarp::win_ffi::is_rewarp_ui_open;
 
 use super::core::{hold, Core, DaemonCore, DESKTOP};
-use super::lifecycle::{stopped, GAME_CHANGE};
+use super::lifecycle::{stopped, GAME_CHANGE, GAME_WATCH, UPKEEP};
 use super::recording::{end_recording_in_trouble, stop_recording_locked};
 use super::requests::finish_recording;
 use super::{notice, tray, window};
@@ -35,6 +35,8 @@ const MISSES_TO_UNPIN: u32 = 2;
 pub(super) fn run_foreground_poll_loop(core: &Core, stop: &AtomicBool) {
     let mut watch = GameWatch::default();
     while !stopped(stop) {
+        GAME_WATCH.beat();
+        UPKEEP.look();
         let pin_changed = PREFERRED_GAME_CHANGED.swap(false, Ordering::AcqRel);
         end_recording_in_trouble(core);
         watch.look(core, pin_changed);

@@ -2,7 +2,7 @@
 
 use std::any::Any;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -54,6 +54,40 @@ pub(super) fn source_changed() {
     STATUS_CHANGE.wake();
     VIDEO_CHANGE.wake();
     AUDIO_CHANGE.wake();
+}
+
+/// Tells another loop, and so the log, when this one is stuck. It counts the rounds of the other
+/// one and not the time, which goes on while the PC sleeps.
+pub(super) struct Pulse {
+    name: &'static str,
+    /// Two minutes, in rounds of the other loop.
+    most: u32,
+    missed: AtomicU32,
+}
+
+pub(super) static UPKEEP: Pulse = Pulse::new("upkeep", 340);
+pub(super) static GAME_WATCH: Pulse = Pulse::new("game watch", 24);
+
+impl Pulse {
+    const fn new(name: &'static str, most: u32) -> Self {
+        Self { name, most, missed: AtomicU32::new(0) }
+    }
+
+    /// In every round of its own.
+    pub(super) fn beat(&self) {
+        if self.missed.swap(0, Ordering::AcqRel) >= self.most {
+            log::info("daemon", &format!("{} goes on again", self.name));
+        }
+    }
+
+    /// In every round of the other loop. True when it has just been too long.
+    pub(super) fn look(&self) -> bool {
+        let is_stuck = self.missed.fetch_add(1, Ordering::AcqRel) + 1 == self.most;
+        if is_stuck {
+            log::warn("daemon", &format!("{} is busy for two minutes now or stuck", self.name));
+        }
+        is_stuck
+    }
 }
 
 static END: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
@@ -280,6 +314,15 @@ mod tests {
     use super::super::testing::{one_at_a_time, record_secs, TestCore};
     use super::*;
     use rewarp::recorder::leftover_spools;
+
+    #[test]
+    fn a_loop_that_is_stuck_is_told_once() {
+        let pulse = Pulse::new("test", 3);
+        pulse.beat();
+        assert_eq!([(); 5].map(|()| pulse.look()), [false, false, true, false, false]);
+        pulse.beat();
+        assert_eq!([(); 3].map(|()| pulse.look()), [false, false, true], "once more");
+    }
 
     #[test]
     fn signing_out_waits_for_a_clip_but_not_for_more_of_it() {

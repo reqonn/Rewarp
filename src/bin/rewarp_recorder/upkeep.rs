@@ -89,6 +89,8 @@ pub(super) fn run_upkeep(core: &Arc<Mutex<DaemonCore>>, stop: &AtomicBool) {
             format!("; {kept} MB of it are the replay")
         });
         tell_taken.look();
+        UPKEEP.beat();
+        GAME_WATCH.look();
         sleep_unless_stopped(stop, TICK);
     }
 }
