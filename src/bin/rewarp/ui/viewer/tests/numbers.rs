@@ -73,10 +73,12 @@ fn a_matching_picture_is_not_scaled_at_any_display_scale() {
 }
 
 #[test]
-fn times_snap_to_the_playhead_within_seven_pixels() {
-    assert_eq!(snap_to_playhead(5.0, 5.05, 100.0), 5.05);
-    assert_eq!(snap_to_playhead(5.0, 5.1, 100.0), 5.0);
-    assert_eq!(snap_to_playhead(5.0, 5.05, 0.0), 5.0);
+fn times_snap_to_what_is_within_seven_pixels() {
+    assert_eq!(snap(5.0, [5.05], 100.0), 5.05);
+    assert_eq!(snap(5.0, [5.1], 100.0), 5.0);
+    assert_eq!(snap(5.0, [5.05], 0.0), 5.0);
+    assert_eq!(snap(5.0, [4.94, 5.02, 5.06], 100.0), 5.02, "the nearest one");
+    assert_eq!(snap(5.0, [], 100.0), 5.0);
 }
 
 #[test]

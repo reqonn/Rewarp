@@ -46,8 +46,8 @@ pub struct SpoolMark {
     pub clock_100ns: i64,
     /// How far before that the mark goes.
     pub lead_100ns: i64,
-    /// What the game reported, as `Highlight::id` writes it. A newer version may
-    /// know more of them.
+    /// What there is, as `MarkKind::id` writes it. A newer version may know more of
+    /// them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub what: Option<String>,
 }

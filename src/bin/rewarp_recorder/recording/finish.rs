@@ -178,6 +178,7 @@ mod tests {
     use super::*;
     use crate::testing::{format, video, TestCore};
     use rewarp::config::ContainerFormat;
+    use rewarp::library::MarkKind;
     use rewarp::recorder::{leftover_spools, spool_dir, RunningRecording, SpoolMeta};
 
     /// A spool with a part of each length, in changing formats.
@@ -254,7 +255,7 @@ mod tests {
         let core = TestCore::new();
         let spool = make_ready(&core);
         let ready = std::fs::read(&spool).unwrap();
-        let marks = vec![Bookmark { clock_100ns: 5 * TICKS_PER_SEC, lead_100ns: 0, what: None }];
+        let marks = vec![Bookmark { clock_100ns: 5 * TICKS_PER_SEC, lead_100ns: 0, what: MarkKind::Key }];
         let clip = save_spool(&core.arc(), &spool, None, marks).unwrap().unwrap();
         assert_eq!(std::fs::read(&clip.file).unwrap()[..ready.len() / 2], ready[..ready.len() / 2]);
         assert_eq!(std::fs::read_dir(spool_dir(&core.clips_folder())).unwrap().count(), 0);

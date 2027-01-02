@@ -12,12 +12,13 @@ use std::time::{Duration, Instant};
 use rewarp::audio::{play, Chime};
 use rewarp::config::AppConfig;
 use rewarp::game_finder::{describe_window, window_in_front};
-use rewarp::library::StorageWarning;
+use rewarp::library::{MarkKind, StorageWarning};
 use rewarp::log;
 use rewarp::replay_buffer::{useful_parts, Footage, FootagePart};
 use rewarp::win32::{now_100ns, unix_time};
 
 use super::audio_loop::wait_for_sound;
+use super::capture_loop::FORCE_IDR_REQUEST;
 use super::core::{hold, Core, PacketIntake, RecorderCore, TICKS_PER_SEC};
 use super::lifecycle::{go_on_in_background, in_background, wait_for_more};
 use super::notice;
@@ -34,6 +35,10 @@ const BUSY: &str = "The last clip is still being saved";
 const TURNED_OFF: &str = "Capture is disabled. Turn on instant replay to save clips";
 const NO_SOURCE: &str = "No game detected. Start a game or choose Desktop";
 const NO_FOOTAGE_YET: &str = "Nothing recorded yet. Try again in a few seconds.";
+const NOTHING_NEW: &str = "Nothing new since your last clip";
+/// A clip that begins where the last one ends is at least this long. The key was only
+/// pressed twice otherwise.
+const LEAST_NEW: i64 = 2 * TICKS_PER_SEC;
 const FOOTAGE_WAIT: Duration = Duration::from_secs(3);
 const FOOTAGE_LOOK_EVERY: Duration = Duration::from_millis(35);
 
@@ -61,6 +66,8 @@ impl Drop for SavingClaim {
 struct Wanted {
     game: String,
     live: AppConfig,
+    /// It begins no earlier than here.
+    since: Option<i64>,
     /// What there was when the key was pressed, and when the clip ends.
     so_far: Option<(Footage, i64)>,
 }
@@ -69,7 +76,7 @@ impl Wanted {
     fn now(c: &mut RecorderCore) -> Self {
         let game = c.clip_source();
         let live = c.clip_config(&game);
-        Self { game, live, so_far: None }
+        Self { game, live, since: c.clips_begin_after(), so_far: None }
     }
 }
 
@@ -90,7 +97,7 @@ pub(super) fn save_clip_or_say_why(core: &Core) {
 /// Answers at once, the rest happens in the background.
 pub(super) fn save_replay(core: &Core) -> Result<String, String> {
     let claim = SavingClaim::claim().ok_or(BUSY)?;
-    let (extra_secs, mut wanted, sink, work) = {
+    let (extra_secs, ends, mut wanted, sink, work) = {
         let mut c = hold(core);
         if c.shutting_down {
             return Err("The recorder is closing".into());
@@ -103,13 +110,16 @@ pub(super) fn save_replay(core: &Core) -> Result<String, String> {
             log::info("game", &format!("none to save a clip of; in front is {}", describe_window(window_in_front())));
             return Err(NO_SOURCE.into());
         }
-        c.clip_flashes += 1;
         let wanted = Wanted::now(&mut c);
         let extra_secs = wanted.live.replay.after_secs.min(MAX_POST_CLIP_SECS);
+        let ends = now_100ns() + i64::from(extra_secs) * TICKS_PER_SEC;
+        if wanted.since.is_some_and(|since| ends - since < LEAST_NEW) {
+            return Err(NOTHING_NEW.into());
+        }
+        c.clip_flashes += 1;
         // From here on Windows is not signed out without it.
-        (extra_secs, wanted, c.intake.clone(), c.background.begin())
+        (extra_secs, ends, wanted, c.intake.clone(), c.background.begin())
     };
-    let ends = now_100ns() + i64::from(extra_secs) * TICKS_PER_SEC;
     wanted.so_far = Some((hold(&sink).replay_buffer.footage(), ends));
     play(Chime::Clip);
     go_on_in_background(core, work, "collect clip", not_saved, move |core| {
@@ -136,7 +146,12 @@ pub(super) fn save_clip_named(core: &Core, title: Option<String>) -> Result<(), 
 }
 
 fn save_wanted(core: &Core, wanted: Wanted, title: Option<String>) -> Result<(), String> {
-    let Wanted { game, live, so_far } = wanted;
+    let Wanted { game, live, since, so_far } = wanted;
+    if live.replay.no_overlap {
+        // The next clip can only begin with a key frame.
+        FORCE_IDR_REQUEST.store(true, Ordering::Release);
+    }
+    let ends = so_far.as_ref().map_or_else(now_100ns, |(_, ends)| *ends);
     let (job, sink) = {
         let c = hold(core);
         let job = ClipJob {
@@ -147,18 +162,22 @@ fn save_wanted(core: &Core, wanted: Wanted, title: Option<String>) -> Result<(),
             layout: c.config.library.layout(),
             container: live.video.container,
             separate_audio: live.sound.app_names(),
-            marks: c.bookmarks.iter().copied().collect(),
+            // One that begins where the last one ends has no need to show that.
+            marks: c.bookmarks.iter().filter(|mark| since.is_none() || mark.what != MarkKind::ClipSaved).copied().collect(),
         };
         (job, c.intake.clone())
     };
     wait_for_sound();
     let parts = match so_far {
-        Some((so_far, ends)) => footage_with(&sink, &live, so_far, ends)?,
-        None => collect_footage(&sink, live.replay_secs(), FOOTAGE_WAIT)?,
+        Some((so_far, ends)) => footage_with(&sink, &live, since, so_far, ends)?,
+        None => collect_footage(&sink, live.replay_secs(), since, FOOTAGE_WAIT)?,
     };
+    hold(core).clip_ends(ends);
     let now = unix_time();
     in_background(core, "save clip", not_saved, move |core| {
-        write_clip(core, &job, &parts, now);
+        if !write_clip(core, &job, &parts, now) {
+            hold(core).clip_was_lost(ends);
+        }
         Ok(())
     });
     Ok(())
@@ -170,27 +189,33 @@ fn save_wanted(core: &Core, wanted: Wanted, title: Option<String>) -> Result<(),
 fn footage_with(
     sink: &Arc<Mutex<PacketIntake>>,
     live: &AppConfig,
+    since: Option<i64>,
     so_far: Footage,
     ends: i64,
 ) -> Result<Vec<FootagePart>, String> {
     let window = live.replay_secs();
     let later = hold(sink).replay_buffer.footage();
-    let parts = useful_parts(so_far.with_later(later).until(ends).parts(window));
-    if parts.is_empty() { collect_footage(sink, window, FOOTAGE_WAIT) } else { Ok(parts) }
+    let parts = useful_parts(so_far.with_later(later).until(ends).parts_since(window, since));
+    if parts.is_empty() { collect_footage(sink, window, since, FOOTAGE_WAIT) } else { Ok(parts) }
 }
 
 /// Waits a little for the first key frame of a capture that just began.
-fn collect_footage(sink: &Arc<Mutex<PacketIntake>>, window_secs: u32, wait: Duration) -> Result<Vec<FootagePart>, String> {
+fn collect_footage(
+    sink: &Arc<Mutex<PacketIntake>>,
+    window_secs: u32,
+    since: Option<i64>,
+    wait: Duration,
+) -> Result<Vec<FootagePart>, String> {
     let give_up = Instant::now() + wait;
     loop {
         // Only the list is copied under the lock; the capture needs it.
         let footage = hold(sink).replay_buffer.footage();
-        let parts = useful_parts(footage.parts(window_secs));
+        let parts = useful_parts(footage.parts_since(window_secs, since));
         if !parts.is_empty() {
             return Ok(parts);
         }
         if Instant::now() >= give_up {
-            return Err(NO_FOOTAGE_YET.into());
+            return Err(if since.is_some() { NOTHING_NEW } else { NO_FOOTAGE_YET }.into());
         }
         thread::sleep(FOOTAGE_LOOK_EVERY);
     }
@@ -204,8 +229,9 @@ pub(super) fn tell_trouble(core: &Core, what: &str) {
     super::tray::notify(what, advice);
 }
 
-/// Writes each part as a file. One that fails does not stop the others.
-fn write_clip(core: &Core, job: &ClipJob, parts: &[FootagePart], now: i64) {
+/// Writes each part as a file. One that fails does not stop the others. False if
+/// none of them could be written.
+fn write_clip(core: &Core, job: &ClipJob, parts: &[FootagePart], now: i64) -> bool {
     let newest_end = parts.iter().map(|part| part.end_100ns).max().unwrap_or(0);
     let mut new_clips = Vec::new();
     let mut written = 0;
@@ -240,6 +266,7 @@ fn write_clip(core: &Core, job: &ClipJob, parts: &[FootagePart], now: i64) {
     if written > 0 {
         make_room(core, &new_clips);
     }
+    written > 0
 }
 
 #[cfg(test)]
@@ -283,6 +310,65 @@ mod tests {
         assert!(Path::new(&clip.file).starts_with(core.clips_folder().join("Quake")));
         assert!(core.events()[0].starts_with("Saved clip: Quake Clip "));
         assert!(!SAVING.load(Ordering::Acquire));
+    }
+
+    /// A clip after one that was saved four seconds ago.
+    fn the_next_clip(apart: bool) -> rewarp::library::SavedClip {
+        let core = TestCore::new();
+        core.hold().config.replay.no_overlap = apart;
+        core.hold().track_game(&game(1, "Quake"));
+        core.fill_buffer(10);
+        core.hold().clip_ends(now_100ns() - 4 * TICKS_PER_SEC);
+        save_replay(&core.arc()).unwrap();
+        core.wait_for_saves();
+        let clip = core.hold().snapshot().library.clips.remove(0);
+        clip
+    }
+
+    #[test]
+    fn a_clip_shows_where_the_last_one_ends_or_begins_there() {
+        let _turn = one_at_a_time();
+        let clip = the_next_clip(false);
+        assert_eq!((clip.secs, clip.marks.len(), clip.marks[0].what), (10.0, 1, MarkKind::ClipSaved));
+        assert!((5900..6500).contains(&clip.marks[0].ms), "{:?}", clip.marks);
+        let clip = the_next_clip(true);
+        assert_eq!((clip.secs, clip.marks.len()), (4.0, 0));
+    }
+
+    #[test]
+    fn without_overlap_the_second_of_two_presses_saves_nothing() {
+        let _turn = one_at_a_time();
+        let core = TestCore::new();
+        core.hold().track_game(&game(1, "Quake"));
+        core.fill_buffer(4);
+        save_replay(&core.arc()).unwrap();
+        core.wait_for_saves();
+        core.hold().config.replay.no_overlap = true;
+        assert_eq!(save_replay(&core.arc()).unwrap_err(), NOTHING_NEW);
+        core.hold().config.replay.no_overlap = false;
+        save_replay(&core.arc()).unwrap();
+        core.wait_for_saves();
+        assert_eq!(core.hold().snapshot().library.clips.len(), 2);
+    }
+
+    /// Its footage is not in any clip yet.
+    #[test]
+    fn a_clip_that_was_not_saved_takes_nothing_from_the_next_one() {
+        let _turn = one_at_a_time();
+        let core = TestCore::new();
+        core.hold().config.replay.no_overlap = true;
+        core.hold().track_game(&game(1, "Quake"));
+        core.fill_buffer(4);
+        // No folder can be made there.
+        std::fs::write(core.clips_folder(), "").unwrap();
+        save_replay(&core.arc()).unwrap();
+        core.wait_for_saves();
+        assert!(core.hold().snapshot().library.clips.is_empty());
+        assert_eq!(core.hold().clips_begin_after(), None);
+        std::fs::remove_file(core.clips_folder()).unwrap();
+        save_replay(&core.arc()).unwrap();
+        core.wait_for_saves();
+        assert_eq!(core.hold().snapshot().library.clips[0].secs, 4.0);
     }
 
     #[test]
@@ -466,12 +552,12 @@ mod tests {
         core.fill_buffer(10);
         let (sink, live) = { let c = core.hold(); (c.intake.clone(), c.config.clone()) };
         let copy = || hold(&sink).replay_buffer.footage();
-        let parts = footage_with(&sink, &live, copy(), i64::MAX).unwrap();
+        let parts = footage_with(&sink, &live, None, copy(), i64::MAX).unwrap();
         assert_eq!((parts.len(), parts[0].secs().round()), (1, 10.0));
         // Pictures go on while the sound is waited for. The clip does not.
         let (so_far, pressed) = (copy(), hold(&sink).replay_buffer.video_end_100ns().unwrap());
         core.push_second(pressed);
-        let parts = footage_with(&sink, &live, so_far, pressed).unwrap();
+        let parts = footage_with(&sink, &live, None, so_far, pressed).unwrap();
         assert_eq!((parts.len(), parts[0].secs().round(), parts[0].end_100ns), (1, 10.0, pressed));
     }
 
@@ -487,7 +573,7 @@ mod tests {
             let so_far = copy();
             hold(&sink).replay_buffer.set_room(secs, 64 << 20);
             core.push_second(end());
-            let parts = footage_with(&sink, &live, so_far, i64::MAX).unwrap();
+            let parts = footage_with(&sink, &live, None, so_far, i64::MAX).unwrap();
             assert!(copy().parts(60)[0].secs() < f64::from(secs) + 2.0);
             let had = if secs == 20 { 29.0 } else { 21.0 };
             assert_eq!(parts.len(), 1);
@@ -498,7 +584,7 @@ mod tests {
         let later = end() + 2 * TICKS_PER_SEC;
         hold(&sink).replay_buffer.clear();
         core.push_second(later);
-        let parts = footage_with(&sink, &live, so_far, i64::MAX).unwrap();
+        let parts = footage_with(&sink, &live, None, so_far, i64::MAX).unwrap();
         assert_eq!((parts.len(), parts[0].secs().round()), (1, had.round() + 3.0));
     }
 

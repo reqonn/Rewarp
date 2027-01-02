@@ -12,6 +12,9 @@ const LONGEST_STILL: i64 = 10 * SECOND;
 /// Frame durations are rounded, so 30 frames can be a hair short of a second.
 pub(crate) const ROUNDING: i64 = SECOND / 1000;
 
+/// A key frame that was asked for comes a few pictures later.
+const KEY_FRAME_COMES: i64 = SECOND / 4;
+
 const USEFUL_LEN: i64 = 3 * SECOND;
 const MOST_USEFUL_PARTS: usize = 3;
 
@@ -157,7 +160,14 @@ impl Footage {
 
     /// The last `window_secs` of recorded time, oldest part first.
     pub fn parts(self, window_secs: u32) -> Vec<FootagePart> {
-        self.cut(Some(i64::from(window_secs.max(1)) * SECOND))
+        self.parts_since(window_secs, None)
+    }
+
+    /// The same without what was before `since`. It can only begin with a key frame,
+    /// so the encoder should be asked for one at that moment; without it there is up
+    /// to a second more.
+    pub fn parts_since(self, window_secs: u32, since: Option<i64>) -> Vec<FootagePart> {
+        self.cut(Some((i64::from(window_secs.max(1)) * SECOND, since)))
     }
 
     /// This footage and what came after it. `later` was copied from the same
@@ -195,11 +205,11 @@ impl Footage {
         self.cut(None)
     }
 
-    fn cut(self, window: Option<i64>) -> Vec<FootagePart> {
+    fn cut(self, window: Option<(i64, Option<i64>)>) -> Vec<FootagePart> {
         let mut drafts = self.join(self.stretches());
         let gaps = self.find_gaps(&drafts);
-        if let Some(window) = window {
-            self.keep_window(&mut drafts, &gaps, window);
+        if let Some((window, since)) = window {
+            self.keep_window(&mut drafts, &gaps, window, since);
         }
         self.fill(drafts, &gaps)
     }
@@ -273,11 +283,13 @@ impl Footage {
         gaps.squeeze(ends.max().unwrap_or(0))
     }
 
-    fn keep_window(&self, drafts: &mut Vec<Draft>, gaps: &Gaps, window: i64) {
+    fn keep_window(&self, drafts: &mut Vec<Draft>, gaps: &Gaps, window: i64, since: Option<i64>) {
         let newest = drafts.iter().map(|draft| self.end_of(draft, gaps)).max();
         let Some(window_start) = newest.map(|end| end.saturating_sub(window)) else {
             return;
         };
+        let since = since.map(|time| gaps.squeeze(time).saturating_add(KEY_FRAME_COMES));
+        let window_start = since.map_or(window_start, |since| since.max(window_start));
         drafts.retain(|draft| self.end_of(draft, gaps) > window_start);
         for draft in drafts {
             let start = draft.video.iter().rposition(|&i| {
