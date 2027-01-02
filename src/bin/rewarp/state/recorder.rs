@@ -145,6 +145,8 @@ pub(super) struct RecorderLink {
     pub(super) needs_full_lists: bool,
     /// `None` until the recorder has answered once.
     last_auto_close: Option<u64>,
+    /// The last clip that was opened because of its card: which recorder said so, and which time.
+    clip_shown: Option<(u32, u32)>,
     start_recorder: fn(),
     starting: Arc<AtomicBool>,
     last_start_at: f64,
@@ -173,6 +175,7 @@ impl RecorderLink {
             last_question_at: f64::NEG_INFINITY,
             needs_full_lists: first_answer.is_none(),
             last_auto_close: first_answer.map(|s| s.news.close_window),
+            clip_shown: None,
             start_recorder,
             starting: Arc::default(),
             last_start_at: 0.0,
@@ -774,6 +777,23 @@ impl RewarpUiState {
             ask_every_secs,
             repaint_ms,
         }
+    }
+
+    /// The clip whose card was clicked. Once, as the recorder says it for a while.
+    pub fn take_clicked_clip(&mut self) -> Option<i64> {
+        let clicked = self.snapshot.news.show_clip.filter(|_| !self.only_photo)?;
+        let which = Some((self.snapshot.recorder.pid, clicked.nth));
+        // The list can be older than the clip.
+        if self.recorder.clip_shown == which || self.any_clip(clicked.id).is_none() {
+            return None;
+        }
+        self.recorder.clip_shown = which;
+        Some(clicked.id)
+    }
+
+    /// Asks the recorder in the next frame, as the window was just opened or came to the front.
+    pub fn ask_soon(&mut self) {
+        self.recorder.last_question_at = f64::NEG_INFINITY;
     }
 
     fn ask_for_news(&mut self, ctx: &egui::Context, now_secs: f64) {

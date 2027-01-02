@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
-use rewarp::ipc::{AboutRecorder, CaptureState, LibraryState, News, RecorderState, RecordingState, SoundState};
+use rewarp::ipc::{AboutRecorder, CaptureState, LibraryState, News, RecorderState, RecordingState, ShowClip, SoundState};
 use rewarp::log;
 use rewarp::win_ffi::{current_process_ram_mb, unix_now_secs};
 
@@ -64,6 +64,7 @@ impl DaemonCore {
                 clips_saved: self.clip_flash_counter,
                 close_window: self.auto_close_ui_counter,
                 screenshot: self.last_screenshot.as_ref().map(|file| file.display().to_string()),
+                show_clip: self.show_clip.filter(ShowClip::is_fresh),
             },
             hardware: self.hardware.clone(),
             config: self.config.clone(),

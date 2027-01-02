@@ -1,10 +1,13 @@
 //! What the recorder tells the window about itself, in groups by topic.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use serde::{Deserialize, Serialize};
 
 use crate::capture::HardwareInfo;
 use crate::config::AppConfig;
 use crate::library::{ClipRecord, StorageWarning};
+use crate::win_ffi::unix_now_secs;
 
 /// Everything the window shows about the recorder.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -142,5 +145,44 @@ pub struct News {
     /// The window is to close because a game started.
     pub close_window: u64,
     pub screenshot: Option<String>,
+    #[serde(default)]
+    pub show_clip: Option<ShowClip>,
 }
 
+/// A clip that was asked for outside of the window, by a click on its card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShowClip {
+    pub id: i64,
+    /// When, in Unix seconds.
+    asked_at: i64,
+    /// Another one for each time.
+    pub nth: u32,
+}
+
+impl ShowClip {
+    /// So long the window may need to start. After that it means nothing any more.
+    const FRESH_SECS: i64 = 20;
+
+    pub fn now(id: i64) -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(1);
+        Self { id, asked_at: unix_now_secs(), nth: NEXT.fetch_add(1, Ordering::Relaxed) }
+    }
+
+    pub fn is_fresh(&self) -> bool {
+        (0..Self::FRESH_SECS).contains(&unix_now_secs().saturating_sub(self.asked_at))
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_click_on_a_card_counts_for_a_while() {
+        let (first, second) = (ShowClip::now(1), ShowClip::now(1));
+        assert!(first.is_fresh() && first.nth != second.nth);
+        assert!(!ShowClip { asked_at: first.asked_at - ShowClip::FRESH_SECS, ..first }.is_fresh());
+        assert!(!ShowClip { asked_at: first.asked_at + 60, ..first }.is_fresh(), "the clock was set back");
+    }
+}

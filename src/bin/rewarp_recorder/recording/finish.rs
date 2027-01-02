@@ -15,6 +15,7 @@ use rewarp::recorder::{
 use crate::core::{hold, Bookmark, Core, TICKS_PER_SEC};
 use crate::lifecycle::{catching, go_on_in_background, stopped};
 use crate::requests::make_room;
+use crate::notice;
 use crate::saving::{move_in, tell_trouble, write_part, ClipJob, Kind, Written};
 
 use super::{unfinished, Stopped};
@@ -41,6 +42,9 @@ pub(crate) fn finish_in_background(core: &Core, recording: Stopped) {
         let saved = save_spool(core, &spool, None, marks);
         let saved = saved.inspect_err(|_| tell_trouble(core, "Recording not saved"))?;
         let copied = saved.as_ref().filter(|_| copy).map(|clip| copy_file_to_clipboard(&clip.file.to_string_lossy()));
+        if let Some(clip) = &saved {
+            notice::saved(core, Kind::Recording, clip, 1, copied == Some(true));
+        }
         let mut c = hold(core);
         match saved {
             Some(clip) => {

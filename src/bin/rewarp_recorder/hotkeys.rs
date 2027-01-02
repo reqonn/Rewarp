@@ -7,6 +7,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetMessageTime;
 use rewarp::config::Hotkey;
 use rewarp::win_ffi::hotkey_display_label;
 
+use super::notice::Switch;
 use super::*;
 
 pub(super) const WM_REBIND_HOTKEYS: u32 = WM_APP + 3;
@@ -198,11 +199,14 @@ fn run(action: Hotkey, core: &'static Arc<Mutex<DaemonCore>>, at: i64) {
     };
     match action {
         Hotkey::SaveClip => save_clip_or_say_why(core),
-        Hotkey::Microphone => with_core(&|g| {
-            let on = !g.config.sound.mic.on;
-            g.set_microphone(on);
-            g.push_event(if on { "Microphone unmuted" } else { "Microphone muted" });
-        }),
+        Hotkey::Microphone => {
+            with_core(&|g| {
+                let on = !g.config.sound.mic.on;
+                g.set_microphone(on);
+                g.push_event(if on { "Microphone unmuted" } else { "Microphone muted" });
+            });
+            notice::switched(core, Switch::Microphone);
+        }
         Hotkey::Bookmark => {
             with_core(&|g| g.add_bookmark(at));
             play(Chime::Bookmark);
@@ -214,7 +218,7 @@ fn run(action: Hotkey, core: &'static Arc<Mutex<DaemonCore>>, at: i64) {
         Hotkey::Replay => {
             with_core(&|g| g.set_replay(!g.config.replay.on));
             play(Chime::Clip);
-            notice::switched(core);
+            notice::switched(core, Switch::Capture);
         }
         Hotkey::PushToTalk => {}
     }

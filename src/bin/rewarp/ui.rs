@@ -65,6 +65,8 @@ pub fn render_app(ctx: &egui::Context, state: &mut RewarpUiState) {
     // Not in the window for a single picture, or both would upload.
     state.poll_uploads(now);
 
+    viewer::open_clicked(ctx, state, now);
+
     let captured = hotkey_capture::run(ctx, state, now);
     if !captured {
         keys::fullscreen_keys(ctx, state);

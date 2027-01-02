@@ -71,6 +71,20 @@ pub(in crate::ui) fn open_other_clip(ctx: &egui::Context, state: &mut RewarpUiSt
     true
 }
 
+/// Shows the clip whose card was clicked outside of the window. What is being edited stays.
+pub(in crate::ui) fn open_clicked(ctx: &egui::Context, state: &mut RewarpUiState, now_secs: f64) {
+    let Some(id) = state.take_clicked_clip() else { return };
+    if state.editor.is_some() || state.photo.is_some() || state.viewer.clip == Some(id) {
+        return;
+    }
+    if has_unsaved_trim(state) {
+        state.viewer.ask_discard = Some(Leaving::ForClip(id));
+    } else if let Some(clip) = state.any_clip(id).cloned() {
+        state.viewer.list = None;
+        state.open_clip_modal_with_ctx(ctx, &clip, now_secs);
+    }
+}
+
 fn open_keeping_fullscreen(ctx: &egui::Context, state: &mut RewarpUiState, clip: &ClipRecord, now_secs: f64) {
     let fullscreen = state.viewer.fullscreen;
     state.open_clip_modal_with_ctx(ctx, clip, now_secs);

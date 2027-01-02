@@ -5,12 +5,22 @@
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 
+use rewarp::ipc::ShowClip;
+
+use super::core::{hold, Core};
 use super::lifecycle::{spawn, Claim};
+
+/// Opens it with this clip, which it learns with the next answer.
+pub(super) fn open_clip(core: &Core, id: i64) {
+    hold(core).show_clip = Some(ShowClip::now(id));
+    open();
+}
 
 /// A click opens the existing window or starts one off the tray thread.
 pub(super) fn open() {
     static OPENING: AtomicBool = AtomicBool::new(false);
-    let Some(opening) = Claim::take(&OPENING) else { return };
+    // The tests open no windows.
+    let Some(opening) = Claim::take(&OPENING).filter(|_| !cfg!(test)) else { return };
     let _ = spawn("open window", move || {
         let _opening = opening;
         if !rewarp::win_ffi::show_existing_window() {

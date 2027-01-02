@@ -51,7 +51,11 @@ pub(crate) struct Written {
     /// `None` when the file is there but could not be put into the library.
     pub(crate) id: Option<i64>,
     pub(crate) title: String,
+    pub(crate) game: String,
+    pub(crate) secs: f32,
     pub(crate) file: PathBuf,
+    /// Its small picture, if one could be made.
+    pub(crate) picture: PathBuf,
 }
 
 /// Writes one file and puts it into the library. Slow; call without locks.
@@ -114,7 +118,8 @@ pub(crate) fn move_in(
 
 fn enter(core: &Core, job: &ClipJob, part: &FootagePart, path: PathBuf, meta: &Mp4Metadata, created_unix: i64) -> Written {
     // Made here because reading a picture out of the video takes a while.
-    ensure_thumbnail(&path, &thumb_path_for(&job.root, &path), meta.duration_secs);
+    let picture = thumb_path_for(&job.root, &path);
+    ensure_thumbnail(&path, &picture, meta.duration_secs);
     let title = job
         .title
         .clone()
@@ -126,7 +131,7 @@ fn enter(core: &Core, job: &ClipJob, part: &FootagePart, path: PathBuf, meta: &M
             hold(core).tag_later(id);
         }
     }
-    Written { id, title, file: path }
+    Written { id, title, game: job.game.clone(), secs: meta.duration_secs, file: path, picture }
 }
 
 fn make_file(job: &ClipJob, part: &FootagePart, created_unix: i64) -> Result<(PathBuf, Mp4Metadata), String> {

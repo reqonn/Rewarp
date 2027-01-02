@@ -227,6 +227,9 @@ impl App {
         }
         let front = ctx.input(|i| i.focused);
         let came = front && !std::mem::replace(&mut self.was_front, front);
+        if came {
+            self.state.ask_soon();
+        }
         if (came || self.frame == 1) && !self.for_photo && self.script.is_none() && ui::go_to::is_wanted() {
             self.state.navigate(crate::state::NavTab::Screenshots);
         }
