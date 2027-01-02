@@ -39,7 +39,7 @@ pub(super) fn record_shortcut(ui: &mut Ui, state: &mut RewarpUiState, now_secs: 
     let combo = state.snapshot.config.keys.record.clone();
     let active = state.snapshot.recording.on;
     let (label, fg) = if active {
-        let s = state.snapshot.recording.secs;
+        let s = state.recording_secs();
         (format!("{} · {:02}:{:02}", tr_ui("Stop"), s / 60, s % 60), color::DANGER)
     } else if state.snapshot.recording.countdown > 0 {
         (format!("{} {}", tr_ui("Starting in"), state.snapshot.recording.countdown), color::TEXT)
@@ -268,7 +268,7 @@ pub(super) fn quality_popout(ctx: &egui::Context, state: &mut RewarpUiState, anc
 /// a stop square and the elapsed time.
 pub(super) fn record_button(ui: &mut Ui, state: &mut RewarpUiState, active: bool, now_secs: f64) {
     let (label, fg) = if active {
-        let s = state.snapshot.recording.secs;
+        let s = state.recording_secs();
         (format!("{}  \u{b7}  {:02}:{:02}", tr_ui("Stop recording"), s / 60, s % 60), Color32::WHITE)
     } else if state.snapshot.recording.countdown > 0 {
         (format!("{} {}", tr_ui("Starting in"), state.snapshot.recording.countdown), color::TEXT)

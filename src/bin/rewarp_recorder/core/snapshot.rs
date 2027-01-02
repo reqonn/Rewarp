@@ -72,8 +72,12 @@ impl DaemonCore {
     fn recording_state(&self) -> RecordingState {
         let on = self.is_recording();
         let countdown = if let Phase::Countdown { left, .. } = self.phase { left } else { 0 };
-        let secs = if on { self.recording_secs() } else { 0 };
-        RecordingState { on, secs, countdown, target: self.recording_target.clone() }
+        let (secs, since) = if on {
+            (self.recording_secs(), self.recording_started_at_secs.load(Ordering::Relaxed) as i64)
+        } else {
+            (0, 0)
+        };
+        RecordingState { on, secs, since, countdown, target: self.recording_target.clone() }
     }
 
     pub(in super::super) fn recording_secs(&self) -> u64 {
@@ -175,9 +179,10 @@ mod tests {
         let core = TestCore::new();
         let mut c = core.hold();
         c.recording_started_at_secs.store(unix_now_secs() as u64 - 5, Ordering::Relaxed);
-        assert_eq!(c.snapshot().recording.secs, 0);
+        assert_eq!((c.snapshot().recording.secs, c.snapshot().recording.since), (0, 0));
         c.recording_active.store(true, Ordering::Relaxed);
-        assert!(c.snapshot().recording.secs >= 5);
+        let recording = c.snapshot().recording;
+        assert!(recording.secs >= 5 && recording.secs_at(recording.since + 7) == 7);
         c.phase = Phase::Countdown { id: 1, left: 3 };
         assert_eq!(c.snapshot().recording.countdown, 3);
     }

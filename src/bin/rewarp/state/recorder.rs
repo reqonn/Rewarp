@@ -8,11 +8,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rewarp::config::{AppConfig, LibrarySettings};
 use rewarp::ipc::{ClipChange, RecorderState, Request, Reply, TrimEdit};
 use rewarp::library::{ClipRecord, ExternalClipSource};
+use rewarp::win_ffi::unix_now_secs;
 
 use super::{RewarpUiState, Waker};
 
@@ -258,6 +259,16 @@ pub(super) fn empty_snapshot(config: AppConfig) -> RecorderState {
     state.sound.inputs = vec![state.config.sound.mic.device.clone()];
     state.recorder.version = env!("CARGO_PKG_VERSION").to_owned();
     state
+}
+
+/// How much of the window can be seen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Sight {
+    Front,
+    /// Another window is the one in use. This one may still be seen, as on a
+    /// second screen.
+    Behind,
+    Minimized,
 }
 
 /// How often to ask the recorder, and when to draw again at the latest.
@@ -528,9 +539,10 @@ impl RewarpUiState {
             snapshot.recording.countdown = countdown;
         } else {
             snapshot.recording.on = !snapshot.recording.on;
+            snapshot.recording.since = unix_now_secs();
         }
         if !snapshot.recording.on {
-            snapshot.recording.secs = 0;
+            (snapshot.recording.secs, snapshot.recording.since) = (0, 0);
         }
     }
 
@@ -731,18 +743,29 @@ impl RewarpUiState {
         }
     }
 
-    pub(super) fn pace(&self, in_background: bool) -> Pace {
+    /// How long the recording goes on. The window counts by itself, as it asks
+    /// the recorder too seldom for an even clock.
+    pub fn recording_secs(&self) -> u64 {
+        self.snapshot.recording.secs_at(unix_now_secs())
+    }
+
+    pub(super) fn pace(&self, sight: Sight) -> Pace {
         let snapshot = &self.snapshot;
         let (ask_every_secs, repaint_ms) = if self.only_photo {
             // It only follows the settings.
             (1.5, 1500)
         } else if !self.link.up {
             (0.25, 120)
-        } else if in_background {
+        } else if sight == Sight::Minimized {
             (1.5, 1500)
+        } else if snapshot.recording.countdown > 0 {
+            (0.25, 250)
+        } else if sight == Sight::Behind {
+            // The clock beside a game goes on with each second.
+            if snapshot.recording.on { (0.9, 1000) } else { (1.5, 1500) }
         } else if snapshot.recording.on {
             (0.25, 150)
-        } else if snapshot.recording.countdown > 0 || self.waiting.compress.is_some() {
+        } else if self.waiting.compress.is_some() {
             (0.25, 1000)
         } else {
             (1.0, 1000)
@@ -754,8 +777,12 @@ impl RewarpUiState {
     }
 
     fn ask_for_news(&mut self, ctx: &egui::Context, now_secs: f64) {
-        let in_background = ctx.input(|i| i.viewport().minimized == Some(true) || !i.focused);
-        let pace = self.pace(in_background);
+        let sight = ctx.input(|i| match (i.viewport().minimized, i.focused) {
+            (Some(true), _) => Sight::Minimized,
+            (_, false) => Sight::Behind,
+            (_, true) => Sight::Front,
+        });
+        let pace = self.pace(sight);
         let due = now_secs - self.recorder.last_question_at >= pace.ask_every_secs;
         if due && self.recorder.questions_open.get() == 0 {
             self.recorder.last_question_at = now_secs;
@@ -766,8 +793,18 @@ impl RewarpUiState {
                 Request::StateSince(self.snapshot.library.rev)
             });
         }
-        ctx.request_repaint_after(Duration::from_millis(pace.repaint_ms));
+        let mut wait = Duration::from_millis(pace.repaint_ms);
+        if self.snapshot.recording.on && sight != Sight::Minimized {
+            wait = wait.min(until_next_second());
+        }
+        ctx.request_repaint_after(wait);
     }
+}
+
+/// Until the clock shows the next second, and a little more so that it does.
+fn until_next_second() -> Duration {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    Duration::from_millis(1005 - u64::from(now.subsec_millis()))
 }
 
 #[cfg(test)]
