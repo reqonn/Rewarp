@@ -72,13 +72,41 @@ const PAGES: [Page; 2] = [
 const NOT_IN_THE_STORE: &str = "Rewarp Snipping Tool";
 
 /// Newest first. Only what somebody notices.
-const NEWS: [News; 34] = [
+const NEWS: [News; 38] = [
     News {
-        version: "2.6.2",
-        icon: icons::COMPRESS,
-        title: "Compress",
-        text: "Compressed clips look better and play in Discord.",
+        version: "2.7.0",
+        icon: icons::MOTION_BLUR,
+        title: "Motion blur",
+        text: "Makes your clips look smoother. In the player and the video editor.",
         at: Some(Place::Page(MainPage::AllClips)),
+    },
+    News {
+        version: "2.7.0",
+        icon: icons::COLORS,
+        title: "Themes",
+        text: "Eight themes, or pick your own colors, in Appearance settings.",
+        at: Some(Place::Settings(SettingsTab::Appearance)),
+    },
+    News {
+        version: "2.7.0",
+        icon: icons::TRIM,
+        title: "No overlapping clips",
+        text: "A new clip starts where the last one ended. Turn it on in Clips settings.",
+        at: Some(Place::Settings(SettingsTab::Clipping)),
+    },
+    News {
+        version: "2.7.0",
+        icon: icons::PROJECTS,
+        title: "Video editor",
+        text: "New shortcuts, and drag the timeline with the right mouse button.",
+        at: Some(Place::Page(MainPage::Projects)),
+    },
+    News {
+        version: "2.7.0",
+        icon: icons::RECORDING,
+        title: "Better recording",
+        text: "Fewer dropped frames in heavy games, and fixes for full screen games.",
+        at: None,
     },
     News {
         version: "2.6.0",

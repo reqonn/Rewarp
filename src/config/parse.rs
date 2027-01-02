@@ -129,7 +129,7 @@ mod tests {
         assert_eq!(cfg, expected);
     }
 
-    /// Until 2.6.2 a clip could go on after the key.
+    /// Until 2.6.0 a clip could go on after the key.
     #[test]
     fn seconds_after_the_key_are_forgotten() {
         let old = "[replay]\nafter_secs = 10\nlength = \"Min2\"\n[[games.profiles]]\ngame = \"Quake\"\npost_buffer = 5";
