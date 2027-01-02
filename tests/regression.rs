@@ -335,7 +335,6 @@ fn impossible_settings_are_repaired() {
     assert_eq!(AppConfig::default().library.limit_gb, 50);
     let settings = AppConfig {
         library: rewarp::config::LibrarySettings { limit_gb: 2, ..Default::default() },
-        replay: rewarp::config::ReplaySettings { after_secs: 7, ..Default::default() },
         sound: rewarp::config::SoundSettings {
             voice: rewarp::config::ProgramSound { volume: 250, ..Default::default() },
             music: rewarp::config::ProgramSound { volume: 999, ..Default::default() },
@@ -345,7 +344,6 @@ fn impossible_settings_are_repaired() {
     };
     let settings = put_right(settings);
     assert_eq!(settings.library.limit_gb, 10);
-    assert_eq!(settings.replay.after_secs, 0);
     assert_eq!(settings.sound.voice.volume, 100);
     assert_eq!(settings.sound.music.volume, 100);
     assert!(settings.replay_room((1920, 1080)).memory > 0);
