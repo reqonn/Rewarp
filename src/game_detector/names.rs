@@ -19,6 +19,8 @@ enum Kind {
 fn kind_of(class: &str) -> Option<Kind> {
     Some(match class.to_ascii_lowercase().as_str() {
         "#32770" | "progman" | "workerw" | "shell_traywnd" | "shell_secondarytraywnd" => Kind::Desktop,
+        // "Run" as Windows 11 has it now.
+        "shelluxframewindowclass" => Kind::Desktop,
         // Unreal and Unity, then Valorant and League, Source, old Roblox.
         "unrealwindow" | "unitywndclass" => Kind::Engine,
         "riotwindowclass" | "valve001" | "windowsclient" => Kind::Engine,
@@ -351,7 +353,7 @@ mod tests {
     #[test]
     fn the_shell_and_dialogs_are_never_games() {
         let custom = list(&["setup.exe"]);
-        for (title, class) in [("", "UnrealWindow"), ("Setup", "Progman"), ("Setup", "#32770")] {
+        for (title, class) in [("", "UnrealWindow"), ("Setup", "Progman"), ("Setup", "#32770"), ("Setup", "ShellUXFrameWindowClass")] {
             let look = judge_look(title, class, true, &custom, &[]);
             assert_eq!(look, Verdict::Never);
             assert_eq!(judge_program(look, Some("setup.exe"), &custom, &[]), None);
@@ -469,7 +471,9 @@ mod tests {
         for (title, fullscreen) in [("Sign in to Steam", false), ("Friends List", false), ("Steam Big Picture Mode", true)] {
             let look = judge_look(title, "SDL_app", fullscreen, &[], &[]);
             assert!(matches!(look, Verdict::Game(_)), "{title}");
-            assert_eq!(judge_program(look.clone(), STEAM, &[], &[]), None, "{title}");
+            for exe in [STEAM, Some("steam.exe"), Some("GameOverlayUI.exe"), Some("gameoverlayui64.exe")] {
+                assert_eq!(judge_program(look.clone(), exe, &[], &[]), None, "{title} of {exe:?}");
+            }
             assert!(judge_program(look, Some("hollow_knight.exe"), &[], &[]).is_some());
         }
         // Unless the user says so, by the program or by the title.
