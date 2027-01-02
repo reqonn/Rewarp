@@ -87,7 +87,11 @@ $env:REWARP_DEV_INPUT = $Script
 $env:REWARP_DEV_ZOOM = if ($Zoom) { "1" } else { "" }
 $env:REWARP_DEV_TRIM = if ($Trim) { "1" } else { "" }
 $env:REWARP_DEV_HUD = if ($Hud) { "1" } else { "" }
-Start-Process $exe -WindowStyle Normal
+# A debug build is a console program: without this a terminal window would open.
+$start = New-Object Diagnostics.ProcessStartInfo $exe
+$start.UseShellExecute = $false
+$start.CreateNoWindow = $true
+[void][Diagnostics.Process]::Start($start)
 Start-Sleep -Seconds $Wait
 
 & (Join-Path $PSScriptRoot "screenshot.ps1") -Out $Out -ProcessPath $exe
