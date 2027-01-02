@@ -4,9 +4,10 @@
 
 use std::path::Path;
 
-use super::source::{Info, Pixels, Source};
+use super::film::{Film, Wanted};
+use super::source::{Info, Pixels};
 use crate::config::VideoCodec;
-use crate::video_out::{Backend, Gpu, Rate, Settings, Tune, VideoOut};
+use crate::video_out::{Backend, Rate, Settings, Tune, VideoOut};
 
 /// Length of a piece in seconds, and where the pieces are in the clip.
 const PIECE: f64 = 1.0;
@@ -20,7 +21,7 @@ const RANGE: (f64, f64) = (0.25, 1.6);
 
 /// How much more (above 1) or less the clip needs than a usual one. Only with
 /// NVIDIA's encoder: others mean something else by the same quality.
-pub(super) fn measure(path: &Path, info: &Info, gpu: &Gpu, (start, end): (f64, f64), temp: &Path, stop: &dyn Fn() -> bool) -> Result<f64, String> {
+pub(super) fn measure(path: &Path, info: &Info, wanted: Wanted, (start, end): (f64, f64), temp: &Path, stop: &dyn Fn() -> bool) -> Result<f64, String> {
     let short = f64::from(info.width.min(info.height).max(16));
     let k = (1080.0 / short).min(1.0);
     let even = |v: u32| ((f64::from(v) * k / 2.0).round() as u32 * 2).max(16);
@@ -39,21 +40,20 @@ pub(super) fn measure(path: &Path, info: &Info, gpu: &Gpu, (start, end): (f64, f
             secs: piece,
             tune: Some(Tune::small_file(VideoCodec::H264)),
         };
-        let mut src = Source::open(path, info, Some(gpu), from)?;
-        let mut out = VideoOut::open(temp, settings, Backend::Nvenc, Some(gpu))?;
+        let mut src = Film::open(path, info, wanted, from)?;
+        let mut out = VideoOut::open(temp, settings, Backend::Nvenc, wanted.gpu)?;
         let mut first = None;
         while let Some(f) = src.next()? {
             if stop() {
                 return Err("stopped".to_owned());
             }
-            let at = f.pts_100ns as f64 / 1e7;
-            if at < from {
+            if f.secs < from {
                 continue;
             }
-            if at >= from + piece {
+            if f.secs >= from + piece {
                 break;
             }
-            let time = f.pts_100ns - *first.get_or_insert(f.pts_100ns);
+            let time = f.pts_100ns() - *first.get_or_insert(f.pts_100ns());
             match src.pixels(&f)? {
                 Pixels::Texture(t, slice, pic) => out.push_texture(&t, slice, pic, time)?,
                 Pixels::Memory(data, w, h) => out.push_nv12(&data, w as usize, w, h, time)?,

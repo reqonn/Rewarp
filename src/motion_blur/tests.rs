@@ -159,7 +159,8 @@ fn what_passes_has_clean_edges() {
 fn several_pictures_make_one_when_it_goes_fast() {
     let mut lab = Lab::new();
     for n in 0..7 {
-        assert_eq!(lab.blur.needs_more(3.0, Exposure::of(3.0)), n < 6, "{n}");
+        let needs = |spare| lab.blur.needs_more(3.0, Exposure::of(3.0), spare);
+        assert_eq!((needs(0), needs(1)), (n < 6, true), "{n}");
         lab.take(f64::from(n), &sharp(n, 0));
     }
     let (made, right) = (lab.picture(3.0, 3.0), truth(3, 0, 3.0));

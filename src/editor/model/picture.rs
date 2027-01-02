@@ -3,11 +3,6 @@
 use super::*;
 use crate::motion_blur::Exposure;
 
-/// So many pictures the shutter is open for at most.
-const LONGEST: f64 = 4.0;
-/// Over so many pictures to each side uneven movement is made even.
-const EVEN: f64 = 3.0;
-
 impl Project {
     /// Width of the finished picture by its height.
     pub fn aspect(&self) -> f32 {
@@ -129,7 +124,7 @@ impl Project {
         self.all_parts().any(|p| !self.shutter(p, self.top_fps()).is_none())
     }
 
-    /// Whether the videos do not all have the same motion blur.
+    /// Whether some videos are smoother than others.
     pub fn blurs_differ(&self) -> bool {
         let mut all = self.all_parts().filter(|p| !self.media[p.media].still).map(|p| p.blur);
         let first = all.next();
@@ -140,17 +135,10 @@ impl Project {
     /// file. `fps`: of the video that is made of it.
     pub fn shutter(&self, part: &Part, fps: u32) -> Exposure {
         let m = &self.media[part.media];
-        if m.still || part.blur.is_nan() || part.blur <= 0.0 {
+        if m.still {
             return Exposure::NONE;
         }
-        // Slowed down, each picture of the file is shown several times, and the
-        // blur still reaches to the next one. With more than 60 pictures a second
-        // it is as long as with 60, so it looks even smoother and not sharper.
-        let own = 1.0 / f64::from(if m.fps == 0 { 60 } else { m.fps });
-        let shown = f64::from(part.speed) / f64::from(fps.clamp(1, 60));
-        let usual = own.max(shown);
-        let (from, to) = self.uncut_around(part);
-        Exposure { open: f64::from(part.blur.min(1.0)) * LONGEST * usual, even: EVEN * usual, usual, from, to }
+        Exposure::smooth(part.blur, m.fps, part.speed, fps, self.uncut_around(part))
     }
 
     /// Part `i` goes on where the one before it ends, in the same way: it was

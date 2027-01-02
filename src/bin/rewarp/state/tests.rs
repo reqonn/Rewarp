@@ -2,14 +2,15 @@
 //! the network, the settings folder or the clipboard.
 
 use std::thread;
-use rewarp::config::{AppConfig, Hotkey};
+use rewarp::config::{AppConfig, Hotkey, Smoothness};
 use rewarp::library::Mark;
 use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant};
 
-use rewarp::ipc::{ClipChange, Reply, TrimEdit};
+use rewarp::ipc::{ClipChange, MadePictures, Reply, TrimEdit};
 
-use super::jobs::{Compressed, Muting, RunningExport, Starter};
+use super::jobs::Starter;
+use super::making::{Copied, Finished, Muting, RunningExport};
 use super::recorder::{empty_snapshot, Answer, Outgoing, Pace, RecorderLink};
 use super::*;
 
@@ -83,6 +84,7 @@ fn clip(id: i64, created_at_unix: i64, duration_secs: f32) -> ClipRecord {
         bytes: 1,
         made_at: created_at_unix,
         marks: vec![Mark::plain(1500)],
+        smooth: false,
         id,
         title: format!("Clip {id}"),
         game: "Some Game".into(),
@@ -592,9 +594,7 @@ fn an_edit_that_was_not_saved_opens_again() {
         end_secs: 9.0,
         overwrite: true,
         muted_audio_tracks: vec![1],
-        cut_ranges: vec![],
-        audio_mute_ranges: vec![],
-        track_volumes: vec![],
+        ..Default::default()
     };
     let answered = |ok: bool, busy_with: Option<i64>| {
         let (mut state, recorder) = test_state();
@@ -731,7 +731,7 @@ fn the_pace_follows_the_table() {
         repaint_ms,
     };
     assert_eq!(state.pace(false), pace(1.0, 1000));
-    state.waiting.compress = Some(Arc::default());
+    state.waiting.making = Some(making(Made::Smaller));
     assert_eq!(state.pace(false), pace(0.25, 1000));
     state.snapshot.recording.on = true;
     assert_eq!(state.pace(false), pace(0.25, 150));
@@ -763,6 +763,7 @@ fn opening_a_clip_starts_fresh() {
     assert_eq!(state.viewer.trim.to, 0.5);
     assert_eq!(state.open_clip_marks(), [Mark::plain(1500)]);
     state.viewer.muted_tracks = vec![0, 3];
+    state.viewer.smoothness = Some(Smoothness::Extra);
     state.viewer.ask_discard = Some(Leaving::Clip);
     state.reset_viewer_for(&second, 6.0);
     assert_eq!((state.viewer.opened_at, state.viewer.clip_since), (5.0, 6.0));
@@ -771,6 +772,7 @@ fn opening_a_clip_starts_fresh() {
         (8.0, "Clip 2")
     );
     assert!(state.viewer.muted_tracks.is_empty() && state.viewer.ask_discard.is_none());
+    assert_eq!(state.smoothness_of(&second), Smoothness::Off);
     state.viewer.clip = None;
     assert!(state.open_clip_marks().is_empty());
 }
@@ -791,7 +793,11 @@ fn muted_tracks_beyond_the_count_are_left_out() {
     );
 }
 
-fn running_export(state: &mut RewarpUiState) -> Sender<Result<Compressed, String>> {
+fn making(what: Made) -> Making {
+    Making { what, done: Arc::default() }
+}
+
+fn running_export(state: &mut RewarpUiState) -> Sender<Result<Finished, String>> {
     let (tx, result) = channel();
     let trim = state.hand_out_trim();
     state.export.running = Some(RunningExport {
@@ -799,39 +805,175 @@ fn running_export(state: &mut RewarpUiState) -> Sender<Result<Compressed, String
         cancel: Arc::default(),
         result,
     });
-    state.waiting.compress = Some(Arc::default());
+    state.waiting.making = Some(making(Made::Smaller));
     tx
 }
 
 #[test]
-fn compress_results_are_told() {
+fn files_that_were_made_are_told() {
     let (mut state, _recorder) = test_state();
-    let done = |on_clipboard| {
-        Ok(Compressed {
+    let done = |on_clipboard, not_smooth| {
+        Ok(Finished::Copy(Copied {
             path: "out.mp4".into(),
             bytes: 19_084_083,
             on_clipboard,
-        })
+            not_smooth,
+        }))
     };
+    let stopped = || Err("Cancelled".to_owned());
+    let failed = || Err("disk full".to_owned());
+    let rough = "Copied without smoothness. Your graphics card can't make it.";
     let expected = [
-        (
-            done(true),
-            "Ready: 18.2 MB, copied. Paste it with Ctrl+V",
-            12.5,
-        ),
-        (done(false), "Saved 18.2 MB to out.mp4", 12.5),
-        (Err("Cancelled".to_owned()), "Stopped", 12.0),
-        (
-            Err("disk full".to_owned()),
-            "Could not compress: disk full",
-            12.0,
-        ),
+        (Made::Smaller, done(true, false), "Ready: 18.2 MB, copied. Paste it with Ctrl+V", 12.5),
+        (Made::Smaller, done(true, true), rough, 12.5),
+        (Made::Smaller, done(false, false), "Saved 18.2 MB to out.mp4", 12.5),
+        (Made::Smaller, stopped(), "Stopped", 12.0),
+        (Made::Smaller, failed(), "Could not compress: disk full", 12.0),
+        (Made::Smoother, done(true, false), "Clip copied. Paste it anywhere with Ctrl+V", 12.5),
+        (Made::Smoother, done(true, true), rough, 12.5),
+        (Made::Smoother, done(false, false), "Saved 18.2 MB to out.mp4", 12.5),
+        (Made::Smoother, stopped(), "Stopped", 12.0),
+        (Made::Smoother, failed(), "Could not copy the clip: disk full", 12.0),
+        (Made::Clip, stopped(), "Stopped", 12.0),
+        (Made::Clip, failed(), "Could not save the clip: disk full", 12.0),
     ];
-    for (result, text, until) in expected {
+    for (what, result, text, until) in expected {
         running_export(&mut state).send(result).unwrap();
-        state.take_compressed(10.0);
+        state.waiting.making = Some(making(what));
+        state.take_made_file(10.0);
         assert_eq!(state.banner, Some((text.to_owned(), until)));
-        assert!(state.waiting.compress.is_none() && state.export.running.is_none());
+        assert!(state.waiting.making.is_none() && state.export.running.is_none());
+    }
+}
+
+/// How a clip is shown in the player is how it is copied.
+#[test]
+fn clips_are_as_smooth_as_was_chosen() {
+    let (mut state, _recorder) = test_state();
+    let plain = clip(7, 1, 20.0);
+    let done = ClipRecord { smooth: true, ..plain.clone() };
+    assert_eq!(state.smoothness_of(&plain), Smoothness::Off);
+    state.snapshot.config.app.smoothness = Smoothness::Cinematic;
+    assert_eq!(state.smoothness_of(&plain), Smoothness::Cinematic);
+    assert_eq!(state.smoothness_of(&done), Smoothness::Off, "it was made smooth already");
+    assert!(!state.was_made_smoother(&plain), "every clip is shown like that");
+
+    let whole = crate::ui::editor::as_shown(&state, &plain);
+    assert_eq!((whole.total(), whole.has_blur()), (20.0, true));
+    assert!(!crate::ui::editor::as_shown(&state, &done).has_blur());
+    state.reset_viewer_for(&plain, 1.0);
+    (state.viewer.trim.from, state.viewer.trim.to, state.viewer.muted_tracks) = (3.0, 9.0, vec![1]);
+    let part = crate::ui::editor::as_shown(&state, &plain);
+    assert_eq!(part.total(), 6.0);
+    assert_eq!((part.parts[0].sound(0), part.parts[0].sound(1)), (Some(1.0), Some(0.0)));
+    // What was trimmed is another clip.
+    let other = crate::ui::editor::as_shown(&state, &clip(8, 1, 20.0));
+    assert_eq!(other.total(), 20.0);
+
+    // Chosen in the viewer, it is only for the clip in there.
+    let looks = |state: &RewarpUiState| [7, 8].map(|id| state.smoothness_of(&clip(id, 1, 20.0)));
+    state.viewer.smoothness = Some(Smoothness::Off);
+    assert_eq!(looks(&state), [Smoothness::Off, Smoothness::Cinematic]);
+    assert!(!state.was_made_smoother(&plain), "it is as it was recorded");
+    state.viewer.smoothness = Some(Smoothness::Subtle);
+    assert_eq!(looks(&state), [Smoothness::Subtle, Smoothness::Cinematic]);
+    assert!(state.was_made_smoother(&plain) && !state.was_made_smoother(&done));
+}
+
+/// An edit of clip 7 that is smoother, while its pictures are being made.
+fn saving_smoother(overwrite: bool) -> (RewarpUiState, FakeRecorder, Sender<Result<Finished, String>>) {
+    let (mut state, recorder) = test_state();
+    state.snapshot.library.clips = vec![clip(7, 1, 20.0), clip(8, 1, 20.0)];
+    state.reset_viewer_for(&clip(7, 1, 20.0), 1.0);
+    (state.viewer.trim.from, state.viewer.muted_tracks) = (3.0, vec![1]);
+    state.viewer.smoothness = Some(Smoothness::Cinematic);
+    let made = running_export(&mut state);
+    state.export.running.as_mut().unwrap().trim.as_mut().unwrap().overwrite = overwrite;
+    state.waiting.making = Some(making(Made::Clip));
+    state.close_clip_modal();
+    (state, recorder, made)
+}
+
+fn is_as_it_was_left(state: &RewarpUiState) -> bool {
+    let viewer = &state.viewer;
+    viewer.clip == Some(7) && viewer.trim.from == 3.0 && viewer.muted_tracks == [1] && viewer.smoothness == Some(Smoothness::Cinematic)
+}
+
+#[test]
+fn a_smoother_clip_is_saved_by_the_recorder() {
+    let ctx = egui::Context::default();
+    let file = std::env::temp_dir().join(format!("rewarp_pictures_{}.mp4", std::process::id()));
+    for ok in [true, false] {
+        let (mut state, recorder, made) = saving_smoother(true);
+        assert!(state.unfinished().save);
+        let pictures = MadePictures { path: file.to_string_lossy().into_owned(), made_from: 5 };
+        std::fs::write(&pictures.path, "").unwrap();
+        // It was opened again, and the recorder is just starting.
+        state.reset_viewer_for(&clip(7, 1, 20.0), 2.0);
+        state.link.up = false;
+        made.send(Ok(Finished::Pictures(pictures.clone()))).unwrap();
+        state.take_made_file(3.0);
+        state.take_made_file(3.1);
+        assert!(recorder.requests.try_recv().is_err() && state.unfinished().save);
+        assert_eq!(state.viewer.clip, Some(7));
+
+        state.link.up = true;
+        state.take_made_file(3.2);
+        assert_eq!((state.viewer.clip, state.unfinished().save), (None, false), "its file has to be free");
+        let sent = recorder.next();
+        let Request::SaveEdit(edit) = &sent.request else { panic!("{:?}", sent.request) };
+        assert_eq!((edit.id, edit.start_secs, edit.overwrite), (7, 3.0, true));
+        assert_eq!(edit.pictures.as_ref(), Some(&pictures));
+        recorder.answer(&sent, Reply { ok, message: Some("The clip is in use".into()), ..Default::default() });
+        state.poll_background_ipc(&ctx, 3.3);
+        wait_until(|| !Path::new(&pictures.path).exists());
+        assert_eq!(is_as_it_was_left(&state), !ok);
+    }
+}
+
+#[test]
+fn a_smoother_clip_that_was_not_saved_opens_again() {
+    let ctx = egui::Context::default();
+    let (mut state, recorder, made) = saving_smoother(false);
+    made.send(Err("disk full".to_owned())).unwrap();
+    state.poll_background_ipc(&ctx, 2.0);
+    assert!(is_as_it_was_left(&state));
+    assert_eq!(banner(&state), "Could not save the clip: disk full");
+
+    // "Stop" takes back that it was closed for saving, also right at the end.
+    let (mut state, _recorder, made) = saving_smoother(false);
+    state.cancel_export(2.0);
+    drop(made);
+    state.poll_background_ipc(&ctx, 2.0);
+    assert!(is_as_it_was_left(&state) && !state.unfinished().save);
+    let (mut state, recorder_2, made) = saving_smoother(false);
+    state.link.up = false;
+    made.send(Ok(Finished::Pictures(MadePictures { path: "gone.mp4".into(), made_from: 5 }))).unwrap();
+    state.take_made_file(2.0);
+    state.cancel_export(2.1);
+    state.link.up = true;
+    state.poll_background_ipc(&ctx, 2.2);
+    assert!(is_as_it_was_left(&state) && banner(&state) == "Stopped");
+    for recorder in [recorder, recorder_2] {
+        assert!(recorder.requests.try_iter().all(|sent| sent.request.is_question()), "nothing was saved");
+    }
+}
+
+/// One file is made at a time.
+#[test]
+fn a_second_copy_waits_for_the_first() {
+    let (mut state, _recorder) = test_state();
+    let under_way = [
+        (Made::Smaller, "Already compressing a clip"),
+        (Made::Smoother, "Already copying a clip"),
+        (Made::Clip, "Already saving a clip"),
+    ];
+    for (what, text) in under_way {
+        let _thread = running_export(&mut state);
+        state.waiting.making = Some(making(what));
+        state.start_smooth_copy(&clip(7, 1, 20.0), false, 1.0);
+        assert_eq!(banner(&state), text);
+        assert!(!state.start_smooth_save(&clip(7, 1, 20.0), TrimEdit::default(), 1.0));
     }
 }
 
@@ -859,11 +1001,11 @@ fn only_a_trim_that_got_somewhere_goes_without_a_question() {
         state.take_edited_copy(1.0);
         assert_eq!(crate::ui::has_unsaved_trim(&state), asks);
     }
-    let done = Ok(Compressed { path: "out.mp4".into(), bytes: 1, on_clipboard: true });
+    let done = Ok(Finished::Copy(Copied { path: "out.mp4".into(), bytes: 1, on_clipboard: true, not_smooth: false }));
     for (result, asks) in [(done, false), (Err("disk full".to_owned()), true)] {
         trimmed(&mut state);
         running_export(&mut state).send(result).unwrap();
-        state.take_compressed(1.0);
+        state.take_made_file(1.0);
         assert_eq!(crate::ui::has_unsaved_trim(&state), asks);
     }
     trimmed(&mut state);
@@ -877,7 +1019,7 @@ fn only_a_trim_that_got_somewhere_goes_without_a_question() {
     state.viewer.trim.from = 5.0;
     state.hand_out_trim();
     compressing.send(Err("disk full".to_owned())).unwrap();
-    state.take_compressed(1.0);
+    state.take_made_file(1.0);
     assert!(!crate::ui::has_unsaved_trim(&state) && state.viewer.trim.from == 5.0);
 }
 
@@ -944,7 +1086,7 @@ fn stopping_a_compress_job_forgets_it() {
     state.cancel_export(1.0);
     assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
     assert_eq!(banner(&state), "Stopped");
-    assert!(state.waiting.compress.is_none());
+    assert!(state.waiting.making.is_none());
 }
 
 #[test]

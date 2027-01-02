@@ -3,14 +3,16 @@
 //! begins with the next one before the last is fetched: so neither waits for the
 //! other, and weak cards keep up as well.
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use egui::ColorImage;
 
 use super::super::blitter::{Begun, Blitter};
 use super::super::frame_pool::FrameBufferPool;
-use super::{is_long, Next, Read, VideoReader, MOST_EMPTY};
+use super::{is_long, Landed, Next, Read, VideoReader, MOST_EMPTY};
 use crate::motion_blur::{reach, Exposure};
 
 /// Times are rounded: a picture this much earlier, in seconds, is meant too.
@@ -35,6 +37,8 @@ pub(super) struct Shutter {
     begun: Option<(Ahead, Begun)>,
     /// One was handed out since the last jump.
     runs: bool,
+    /// The last one that was read since then.
+    newest: Option<f32>,
     /// The graphics card cannot do it.
     broken: bool,
 }
@@ -55,7 +59,7 @@ impl Ahead {
 
 impl Default for Shutter {
     fn default() -> Self {
-        Self { light: Exposure::NONE, step: None, quick: false, ahead: VecDeque::new(), begun: None, runs: false, broken: false }
+        Self { light: Exposure::NONE, step: None, quick: false, ahead: VecDeque::new(), begun: None, runs: false, newest: None, broken: false }
     }
 }
 
@@ -77,7 +81,7 @@ impl Shutter {
 
     pub(super) fn forget(&mut self) {
         self.ahead.clear();
-        (self.begun, self.runs) = (None, false);
+        (self.begun, self.runs, self.newest) = (None, false, None);
     }
 }
 
@@ -88,6 +92,11 @@ fn at_most(pixels: f64, (w, h): (u32, u32)) -> (u32, u32) {
 }
 
 impl VideoReader {
+    /// They stay sharp whatever is asked for.
+    pub(in crate::player) fn cannot_blur(&self) -> bool {
+        self.shutter.broken
+    }
+
     /// Pictures from `next_frame_at` get as blurred as if a camera had made
     /// them. Needs the graphics card; without it they stay sharp.
     pub(in crate::player) fn set_shutter(&mut self, light: Exposure) {
@@ -135,18 +144,44 @@ impl VideoReader {
         Some(self.upright(stored, pool))
     }
 
+    /// Like `land`, but as blurred as those that follow, and with no picture
+    /// before the right one. `None` also when it cannot be done.
+    pub(super) fn land_blurred(&mut self, secs: f32, deadline: Instant, pool: &FrameBufferPool, stop: &dyn Fn() -> bool) -> Option<Landed> {
+        // Each call gets at least one picture further.
+        let asked = Cell::new(0);
+        let is_over = || stop() || asked.replace(asked.get() + 1) > 0 && Instant::now() >= deadline;
+        let mut found = self.begin(secs, secs, &is_over, false, &mut false);
+        if found.is_none() && !self.shutter.broken && !stop() {
+            let last = self.shutter.newest?;
+            if Instant::now() >= deadline {
+                return Some(Landed { pts: last.min(secs), picture: None, there: false });
+            }
+            // Nothing more comes, so the last one is the right one.
+            self.seek(last);
+            found = self.begin(last, last, stop, false, &mut false);
+        }
+        let (Ahead { pts, .. }, begun) = found?;
+        let Some(stored) = self.blitter.as_mut()?.finish(begun, pool) else {
+            self.no_blur("the card does not hand the pictures out", None);
+            return None;
+        };
+        self.shutter.runs = true;
+        Some(Landed { pts, picture: Some(self.upright(stored, pool)), there: true })
+    }
+
     /// Like `next_frame_for`.
     pub(super) fn next_blurred_for(&mut self, min_pts: f32, wanted: f32, pool: &FrameBufferPool, stop: &AtomicBool) -> Option<Next> {
+        let is_over = || stop.load(Ordering::Acquire);
         let mut passed = false;
         let before = self.shutter.begun.take();
         let begun = before.filter(|(one, _)| {
             passed = one.pts + 2.0 * CLOSE < min_pts && !one.is_there(min_pts, wanted);
             !passed
         });
-        if let Some((Ahead { pts, .. }, begun)) = begun.or_else(|| self.begin(min_pts, wanted, stop, false, &mut passed)) {
+        if let Some((Ahead { pts, .. }, begun)) = begun.or_else(|| self.begin(min_pts, wanted, &is_over, false, &mut passed)) {
             // After a jump the first picture is wanted as soon as possible.
             if let Some(step) = self.shutter.step.filter(|_| std::mem::replace(&mut self.shutter.runs, true)) {
-                self.shutter.begun = self.begin(pts + step, f32::INFINITY, stop, true, &mut false);
+                self.shutter.begun = self.begin(pts + step, f32::INFINITY, &is_over, true, &mut false);
             }
             if let Some(stored) = self.blitter.as_mut()?.finish(begun, pool) {
                 return Some(Next { pts, picture: self.upright(stored, pool), passed });
@@ -161,11 +196,11 @@ impl VideoReader {
     /// `min_pts`, or with the one that is on the screen at `wanted`. `None`:
     /// there is none, or the card cannot do it. `busy`: one that was begun is
     /// still to be fetched. `passed`: others came before it.
-    fn begin(&mut self, min_pts: f32, wanted: f32, stop: &AtomicBool, busy: bool, passed: &mut bool) -> Option<(Ahead, Begun)> {
+    fn begin(&mut self, min_pts: f32, wanted: f32, stop: &dyn Fn() -> bool, busy: bool, passed: &mut bool) -> Option<(Ahead, Begun)> {
         let light = self.shutter.light;
         let reach = reach(light, 1.0 / f64::from(self.format.fps)) as f32;
         let (mut empty, mut over) = (0, false);
-        while empty < MOST_EMPTY && !stop.load(Ordering::Acquire) {
+        while empty < MOST_EMPTY && !stop() {
             while self.shutter.ahead.pop_front_if(|a| a.pts + CLOSE < min_pts && !a.is_there(min_pts, wanted)).is_some() {
                 *passed = true;
             }
@@ -184,6 +219,7 @@ impl VideoReader {
             match self.read() {
                 Read::Frame(pts, frame) => {
                     let one = Ahead { pts, until: self.end_of(&frame) };
+                    self.shutter.newest = Some(pts);
                     if pts + reach < min_pts && !one.is_there(min_pts, wanted) {
                         *passed = true;
                         continue;

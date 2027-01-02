@@ -11,7 +11,7 @@ use crate::window_place::{self, Left, PxRect, Settled, StartPlace};
 use crate::{dev, ui, Role};
 use eframe::egui::{self, ViewportCommand};
 use idle::{Idle, IdleStep};
-use rewarp::config::{AppConfig, WindowSettings};
+use rewarp::config::{AppConfig, Smoothness, WindowSettings};
 use rewarp::health::{self, Frames};
 use rewarp::ipc::Request;
 use rewarp::{player, screen, win_ffi};
@@ -168,6 +168,10 @@ impl App {
 
         let mut state = RewarpUiState::connect_and_init(photo.is_some());
         dev::boot_mark("recorder answered");
+        if photo.is_none() && state.snapshot.config.app.smoothness != Smoothness::Off {
+            // So that it does not take a moment when the first clip is opened.
+            rewarp::motion_blur::ready();
+        }
         if let Some(path) = &photo {
             state.photo = Some(Box::new(ui::photo::PhotoEditor::open_file(ctx, path.clone())));
         }

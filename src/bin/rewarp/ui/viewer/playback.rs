@@ -26,7 +26,9 @@ pub(super) fn update_player(state: &mut RewarpUiState, f: &ViewerFrame) -> bool 
     // Neither seen nor heard, it rests, and goes on from there.
     let rests = minimized && state.player.gain() <= 0.0;
     let (start, end) = trim_range(state, f);
+    let smoothness = state.smoothness_of(f.clip);
     if let Some(decoder) = &state.player.decoder {
+        decoder.set_smoothness(smoothness.amount());
         decoder.set_range(start, end);
         decoder.set_audio_gain(state.player.gain());
         decoder.set_unfocused(!front);

@@ -1,6 +1,6 @@
-//! The pictures of a clip on their way into the finished video, with motion blur
-//! where the edit has some. A blurred picture is made of the ones around it, so
-//! the clip is read a little ahead then.
+//! The pictures of a clip on their way into another video, smoother where that is
+//! wanted. Such a picture is made of the ones around it, so the clip is read a
+//! little ahead then.
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -8,13 +8,17 @@ use std::path::Path;
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
+use super::source::{Frame, Info, Pixels, Source};
 use crate::motion_blur::{reach, Care, Exposure, MotionBlur};
-use crate::transcoder::source::{Frame, Info, Pixels, Source};
 use crate::video_out::{gpu::Converter, Gpu, PictureIn};
+
+/// So many pictures more than needed are read ahead: the card works on them while
+/// those before are saved, and neither waits for the other.
+const SPARE: usize = 3;
 
 /// How the pictures are wanted.
 #[derive(Clone, Copy)]
-pub(super) struct Wanted<'a> {
+pub(crate) struct Wanted<'a> {
     /// Where they are decoded and handed out as textures. `None`: in memory.
     pub gpu: Option<&'a Gpu>,
     /// What makes the motion blur, which nothing but a graphics card can.
@@ -24,14 +28,20 @@ pub(super) struct Wanted<'a> {
 }
 
 /// A moment of the clip that has a picture.
-pub(super) struct Moment {
+pub(crate) struct Moment {
     /// In seconds of the clip.
     pub secs: f64,
     /// `None`: it was taken in for the blur.
     frame: Option<Frame>,
 }
 
-pub(super) struct Film {
+impl Moment {
+    pub fn pts_100ns(&self) -> i64 {
+        (self.secs * 1e7).round() as i64
+    }
+}
+
+pub(crate) struct Film {
     src: Source,
     shutter: Option<Shutter>,
     /// Read already, but of another size than those that still wait.
@@ -47,7 +57,7 @@ fn motion_blur(gpu: &Gpu, size: (u32, u32)) -> Result<MotionBlur, String> {
 }
 
 /// Whether the graphics card can make motion blur at all.
-pub(super) fn can_blur(gpu: &Gpu) -> bool {
+pub(crate) fn can_blur(gpu: &Gpu) -> bool {
     motion_blur(gpu, (64, 64)).map_err(|e| crate::log::warn("editor", &format!("no motion blur: {e}"))).is_ok()
 }
 
@@ -188,7 +198,7 @@ impl Shutter {
     }
 
     fn needs_more(&self, secs: f64) -> bool {
-        !self.over && !self.is_before(secs) && self.blur.as_ref().is_none_or(|b| b.needs_more(secs, self.light))
+        !self.over && !self.is_before(secs) && self.blur.as_ref().is_none_or(|b| b.needs_more(secs, self.light, SPARE))
     }
 
     fn fits(&self, pixels: &Pixels) -> bool {
@@ -258,4 +268,4 @@ impl Shutter {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

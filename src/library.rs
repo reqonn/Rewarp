@@ -38,7 +38,7 @@ const NOT_FOUND: &str = "Clip not found";
 
 /// Every column of the table with its type, in the order [`read_clip`] reads
 /// them. All statements that name them one by one are made from this.
-const COLUMNS: [(&str, &str); 16] = [
+const COLUMNS: [(&str, &str); 17] = [
     ("id", "INTEGER PRIMARY KEY AUTOINCREMENT"),
     // What is known about the file. [`FILE_COLUMNS`] says where this ends.
     ("file_path", "TEXT NOT NULL UNIQUE"),
@@ -57,6 +57,7 @@ const COLUMNS: [(&str, &str); 16] = [
     ("collection", "TEXT"),
     ("bookmarks", "TEXT"),
     ("deleted_at_unix", "INTEGER"),
+    ("smooth", "INTEGER NOT NULL DEFAULT 0"),
 ];
 const FILE_COLUMNS: std::ops::Range<usize> = 1..12;
 
@@ -118,6 +119,10 @@ pub struct ClipRecord {
     pub collection: Option<String>,
     #[serde(rename = "bookmarks_ms", default)]
     pub marks: Vec<Mark>,
+    /// Its pictures were made smoother already; doing it again would only
+    /// smear them.
+    #[serde(default)]
+    pub smooth: bool,
 }
 
 impl ClipRecord {
@@ -349,6 +354,11 @@ impl ClipLibrary {
             params![id, marks::to_text(marks)],
         )
     }
+
+    /// Notes that the pictures of a clip were made smoother.
+    pub fn set_smooth(&self, id: i64) -> Result<(), String> {
+        self.change("UPDATE clips SET smooth = 1 WHERE id = ?1", [id])
+    }
 }
 
 // ---- Setting up ----------------------------------------------------------
@@ -391,16 +401,14 @@ fn is_current(conn: &Connection) -> rusqlite::Result<bool> {
         [],
         |row| row.get(0),
     )?;
-    Ok(parts == 3 && has_bookmarks(conn)?)
+    Ok(parts == 3 && missing_columns(conn)?.is_empty())
 }
 
-/// Versions before bookmarks made the table without a place for them.
-fn has_bookmarks(conn: &Connection) -> rusqlite::Result<bool> {
-    conn.query_row(
-        "SELECT count(*) > 0 FROM pragma_table_info('clips') WHERE name = 'bookmarks'",
-        [],
-        |row| row.get(0),
-    )
+/// What the versions that made the table had no column for yet.
+fn missing_columns(conn: &Connection) -> rusqlite::Result<Vec<(&'static str, &'static str)>> {
+    let mut query = conn.prepare("SELECT name FROM pragma_table_info('clips')")?;
+    let there: HashSet<String> = query.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
+    Ok(COLUMNS.into_iter().filter(|(name, _)| !there.contains(*name)).collect())
 }
 
 /// All or nothing: if any step fails the database stays as it was. Holding the
@@ -408,8 +416,8 @@ fn has_bookmarks(conn: &Connection) -> rusqlite::Result<bool> {
 fn set_up_tables(conn: &mut Connection) -> rusqlite::Result<()> {
     let change = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     change.execute_batch(&create_table())?;
-    if !has_bookmarks(&change)? {
-        change.execute_batch("ALTER TABLE clips ADD COLUMN bookmarks TEXT")?;
+    for (name, kind) in missing_columns(&change)? {
+        change.execute_batch(&format!("ALTER TABLE clips ADD COLUMN {name} {kind}"))?;
     }
     change.execute_batch(CREATE_INDEXES)?;
     change.commit()
@@ -452,6 +460,7 @@ fn read_clip(row: &Row) -> rusqlite::Result<ClipRecord> {
         codec: row.get(9)?,
         favorite: row.get(12)?,
         collection: row.get(13)?,
+        smooth: row.get(16)?,
     })
 }
 

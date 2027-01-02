@@ -4,13 +4,14 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use egui::ColorImage;
 
+use super::effort::{Effort, Pace};
 use super::frame_pool::FrameBufferPool;
 use super::room::{call_off, wait_for_room, Guest};
 use super::video_reader::{VideoReader, NO_BLUR};
@@ -18,9 +19,6 @@ use crate::motion_blur::Exposure;
 
 /// Frames read ahead.
 const AHEAD: usize = 6;
-/// A picture this much too late, in seconds of playback, means that making them
-/// takes too long.
-const LATE: f64 = 0.12;
 /// Least seconds of the clip from one picture to the next.
 const SHORTEST: f64 = 0.0005;
 
@@ -37,32 +35,6 @@ pub(crate) struct Job {
     pub size: (u32, u32),
     /// What a camera's shutter would let in for each of them.
     pub light: Exposure,
-}
-
-/// How many steps down the work for motion blur is, while it plays. It goes
-/// down where a PC takes too long, until there is none left.
-#[derive(Default)]
-pub(crate) struct Effort(AtomicU8);
-
-impl Effort {
-    /// It only shows while paused.
-    pub(crate) fn rests(&self) -> bool {
-        self.now() >= NO_BLUR
-    }
-
-    /// Something changed that makes it worth trying again.
-    pub(crate) fn start_over(&self) {
-        self.0.store(0, Ordering::Release);
-    }
-
-    fn now(&self) -> u8 {
-        self.0.load(Ordering::Acquire)
-    }
-
-    /// This one was too slow. Two that play at once can both find that out.
-    fn is_too_slow(&self, step: u8) {
-        self.0.fetch_max(step + 1, Ordering::AcqRel);
-    }
 }
 
 #[derive(Default)]
@@ -152,33 +124,6 @@ impl Drop for Reel {
     }
 }
 
-/// How long the pictures of a job take to make and to show.
-#[derive(Default)]
-struct Pace {
-    count: u32,
-    made: Duration,
-    shown: f64,
-}
-
-impl Pace {
-    /// The first ones take longer: the way from the key frame is part of them.
-    const FIRST: u32 = 4;
-    const ENOUGH: u32 = 16;
-
-    fn add(&mut self, made: Duration, shown: f64) {
-        self.count += 1;
-        if self.count > Self::FIRST {
-            self.made += made;
-            self.shown += shown;
-        }
-    }
-
-    /// Whether they can never be there in time.
-    fn too_slow(&self) -> bool {
-        self.count >= Self::ENOUGH && self.made.as_secs_f64() > self.shown
-    }
-}
-
 /// Sets the size and the shutter for a job. Gives the step the work for motion
 /// blur is on, or `None` when the pictures are sharp.
 fn adjust(r: &mut VideoReader, job: &Job, effort: &Effort) -> Option<u8> {
@@ -246,14 +191,12 @@ fn work(s: &Shared) {
         let pts = f64::from(pts);
         at = pts + step;
         pace.add(made, (at - before) / speed);
-        if let Some(asked) = g.asked.filter(|asked| asked - pts > LATE * speed) {
+        if let Some(asked) = g.asked.filter(|asked| Pace::is_late((asked - pts) / speed)) {
             // What is over by now is not worth making any more.
             at = at.max(asked);
             if let Some(down) = blurred.filter(|_| pace.too_slow()) {
                 s.effort.is_too_slow(down);
                 (blurred, pace) = (adjust(r, j, &s.effort), Pace::default());
-                let now = if blurred.is_some() { "plays in a smaller size" } else { "only shows while paused" };
-                crate::log::info("player", &format!("motion blur took too long and {now} from now on"));
             }
         }
         g.frames.push_back((pts, img));
@@ -262,19 +205,9 @@ fn work(s: &Shared) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::time::Duration;
 
-    #[test]
-    fn two_at_once_go_down_one_step() {
-        let effort = Effort::default();
-        effort.is_too_slow(1);
-        effort.is_too_slow(1);
-        assert!(effort.now() == 2 && !effort.rests());
-        effort.is_too_slow(2);
-        assert!(effort.rests());
-        effort.start_over();
-        assert!(effort.now() == 0 && !effort.rests());
-    }
+    use super::*;
 
     /// Where pictures are missing it began long before the place to begin at.
     #[test]
@@ -297,18 +230,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_slow_start_does_not_count_as_too_slow() {
-        let run = |first: u64, others: u64| {
-            let mut pace = Pace::default();
-            pace.add(Duration::from_millis(first), 1.0 / 60.0);
-            (0..30).for_each(|_| pace.add(Duration::from_millis(others), 1.0 / 60.0));
-            pace.too_slow()
-        };
-        assert!(!run(900, 9) && run(20, 25));
-        // Nobody can tell after a few pictures.
-        let mut pace = Pace::default();
-        (0..8).for_each(|_| pace.add(Duration::from_millis(50), 1.0 / 60.0));
-        assert!(!pace.too_slow());
-    }
 }

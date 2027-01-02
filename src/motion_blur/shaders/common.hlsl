@@ -43,6 +43,8 @@ static const int BLOCK = 4;
 // As many pixels of the picture, each way, are looked at together where they are
 // alike. The same as the threads in a group.
 static const int GROUP = 8;
+// Traces are not longer than this, in pixels.
+static const float FURTHEST = 512.0;
 
 int2 size_of(Texture2D<float4> t) {
     uint w, h;

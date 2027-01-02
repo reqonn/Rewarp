@@ -6,6 +6,7 @@
 //! once per frame.
 
 mod jobs;
+mod making;
 mod nav;
 mod parts;
 mod pictures;
@@ -208,7 +209,7 @@ pub struct RewarpUiState {
     icons: pictures::IconLoader,
     window_icon: pictures::WindowIcon,
     updates: jobs::Updates,
-    export: jobs::ExportJobs,
+    export: making::ExportJobs,
     audio_tracks: Option<viewer::AudioTracks>,
     #[cfg(test)]
     outbox: Option<tests::FakeRecorder>,

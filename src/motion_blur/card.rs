@@ -1,7 +1,7 @@
 //! What the motion blur needs of the graphics card: pictures that programs read
 //! and write, and the programs.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread;
 
@@ -84,6 +84,43 @@ impl Sheet {
     }
 }
 
+/// The only value of a sheet of exact numbers, on its way to the processor.
+pub(super) struct Answer(ID3D11Texture2D);
+
+impl Answer {
+    pub fn new(device: &ID3D11Device) -> Result<Self, String> {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            ..texture_desc((1, 1), DXGI_FORMAT_R16G16B16A16_FLOAT)
+        };
+        let mut texture = None;
+        // SAFETY: a valid description and a place for the answer.
+        unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture)) }.map_err(told)?;
+        Ok(Self(texture.ok_or("no texture")?))
+    }
+
+    /// The card hands it over as soon as it knows it.
+    pub fn ask(&self, context: &ID3D11DeviceContext, sheet: &Sheet) {
+        // SAFETY: both are of one card and have one value of 8 bytes.
+        unsafe { context.CopyResource(&self.0, &sheet.texture) };
+    }
+
+    /// Waits for it, if it is not there yet.
+    pub fn read(&self, context: &ID3D11DeviceContext) -> Result<[f32; 4], String> {
+        let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+        // SAFETY: the 8 bytes are read before the memory is let go of again.
+        let halves = unsafe {
+            context.Map(&self.0, 0, D3D11_MAP_READ, 0, Some(&mut map)).map_err(told)?;
+            let halves = map.pData.cast::<[u16; 4]>().read();
+            context.Unmap(&self.0, 0);
+            halves
+        };
+        Ok(halves.map(number))
+    }
+}
+
 /// A number in 16 bits, as the card has them.
 fn number(half: u16) -> f32 {
     let (sign, most, rest) = (u32::from(half >> 15), u32::from(half >> 10 & 31), u32::from(half & 1023));
@@ -116,10 +153,10 @@ pub(super) enum Step {
     Even,
     ExposeFirst,
     Expose,
-    /// Makes the picture right away, where there is only one exposure.
-    ExposeAlone,
     Add,
     Develop,
+    /// Where there is only one exposure.
+    DevelopAlone,
 }
 
 const COMMON: &str = include_str!("shaders/common.hlsl");
@@ -128,6 +165,8 @@ const TRUST: &str = include_str!("shaders/trust.hlsl");
 const BEND: &str = include_str!("shaders/bend.hlsl");
 const PASSES: &str = include_str!("shaders/passes.hlsl");
 const EXPOSE: &str = include_str!("shaders/expose.hlsl");
+const SOFTEN: &str = include_str!("shaders/soften.hlsl");
+const DEVELOP: &str = include_str!("shaders/develop.hlsl");
 
 /// What comes in front of each, and the program itself.
 const CODE: [(&[&str], &str); 25] = [
@@ -153,22 +192,37 @@ const CODE: [(&[&str], &str); 25] = [
     (&[PASSES], include_str!("shaders/even.hlsl")),
     (&["#define FIRST\n", PASSES], EXPOSE),
     (&[PASSES], EXPOSE),
-    (&["#define ALONE\n", PASSES], EXPOSE),
-    (&[], include_str!("shaders/add.hlsl")),
-    (&[], include_str!("shaders/develop.hlsl")),
+    (&[SOFTEN], include_str!("shaders/add.hlsl")),
+    (&[], DEVELOP),
+    (&["#define ALONE\n", SOFTEN], DEVELOP),
 ];
 
 type Compiled = Vec<Arc<[u8]>>;
 
+static COMPILED: OnceLock<Result<Compiled, String>> = OnceLock::new();
+
 /// Made once; it takes the processor a moment.
 fn compiled() -> Result<&'static Compiled, String> {
-    static DONE: OnceLock<Result<Compiled, String>> = OnceLock::new();
-    DONE.get_or_init(compile).as_ref().map_err(Clone::clone)
+    COMPILED.get_or_init(|| compile(false)).as_ref().map_err(Clone::clone)
 }
 
-fn compile() -> Result<Compiled, String> {
+/// Whether the programs are there. If not they are made in the background, for
+/// whoever cannot wait for them.
+pub fn ready() -> bool {
+    static BEGUN: AtomicBool = AtomicBool::new(false);
+    if COMPILED.get().is_none() && !BEGUN.swap(true, Ordering::AcqRel) {
+        thread::spawn(|| COMPILED.get_or_init(|| compile(true)).is_ok());
+    }
+    COMPILED.get().is_some()
+}
+
+/// `quietly`: nobody waits for it, so games come first.
+fn compile(quietly: bool) -> Result<Compiled, String> {
     let next = AtomicUsize::new(0);
     let work = || {
+        if quietly {
+            crate::win_ffi::lower_thread_priority();
+        }
         let mut made = Vec::new();
         loop {
             let n = next.fetch_add(1, Ordering::Relaxed);
@@ -192,8 +246,6 @@ pub(super) struct Programs {
     all: Vec<ID3D11ComputeShader>,
     told: ID3D11Buffer,
     between: ID3D11SamplerState,
-    /// Where the processor can read a single value.
-    answer: ID3D11Texture2D,
 }
 
 impl Programs {
@@ -215,40 +267,13 @@ impl Programs {
             made.ok_or_else(|| "no program".to_owned())
         });
         let all = all.collect::<Result<_, String>>()?;
-        let (mut told_buffer, mut between, mut answer) = (None, None, None);
-        let desc = D3D11_TEXTURE2D_DESC {
-            Usage: D3D11_USAGE_STAGING,
-            BindFlags: 0,
-            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-            ..texture_desc((1, 1), DXGI_FORMAT_R16G16B16A16_FLOAT)
-        };
+        let (mut told_buffer, mut between) = (None, None);
         // SAFETY: as above.
         unsafe {
             device.CreateBuffer(&buffer, None, Some(&mut told_buffer)).map_err(told)?;
             device.CreateSamplerState(&sampler, Some(&mut between)).map_err(told)?;
-            device.CreateTexture2D(&desc, None, Some(&mut answer)).map_err(told)?;
         }
-        Ok(Self {
-            all,
-            told: told_buffer.ok_or("no buffer")?,
-            between: between.ok_or("no sampler")?,
-            answer: answer.ok_or("no texture")?,
-        })
-    }
-
-    /// Waits for the only value of a sheet of exact numbers.
-    pub fn read(&self, context: &ID3D11DeviceContext, sheet: &Sheet) -> Result<[f32; 4], String> {
-        let mut map = D3D11_MAPPED_SUBRESOURCE::default();
-        // SAFETY: both have one value of 8 bytes, which is read before the memory
-        // is let go of again.
-        let halves = unsafe {
-            context.CopyResource(&self.answer, &sheet.texture);
-            context.Map(&self.answer, 0, D3D11_MAP_READ, 0, Some(&mut map)).map_err(told)?;
-            let halves = map.pData.cast::<[u16; 4]>().read();
-            context.Unmap(&self.answer, 0);
-            halves
-        };
-        Ok(halves.map(number))
+        Ok(Self { all, told: told_buffer.ok_or("no buffer")?, between: between.ok_or("no sampler")? })
     }
 
     /// Sets all values of a sheet to 0.

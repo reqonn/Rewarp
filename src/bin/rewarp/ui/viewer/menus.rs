@@ -7,6 +7,7 @@ use crate::ui::pages::widgets;
 pub(super) enum ViewerMenu {
     More,
     Speed,
+    Smoothness,
 }
 
 /// The open menu, with the opening of the clip it belongs to: going to another
@@ -42,9 +43,14 @@ pub(super) fn close(ctx: &egui::Context, state: &RewarpUiState) {
     set_open(ctx, state, None);
 }
 
+/// A menu of the bar over the picture, which has to stay as long.
+pub(super) fn holds_the_bar(ctx: &egui::Context, state: &RewarpUiState) -> bool {
+    [ViewerMenu::Speed, ViewerMenu::Smoothness].into_iter().any(|menu| is_open(ctx, state, menu))
+}
+
 pub(super) fn any_open(ctx: &egui::Context, state: &RewarpUiState) -> bool {
     state.viewer.compress_open
-        || is_open(ctx, state, ViewerMenu::Speed)
+        || holds_the_bar(ctx, state)
         || (!state.viewer.fullscreen && is_open(ctx, state, ViewerMenu::More))
 }
 

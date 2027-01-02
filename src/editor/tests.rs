@@ -12,6 +12,7 @@ fn media(path: &str, secs: f64) -> Media {
         still: false,
         upright: false,
         clip: None,
+        blur: 0.0,
     }
 }
 
@@ -432,6 +433,7 @@ fn titles_stay_with_their_moment() {
         still: false,
         upright: false,
         clip: None,
+        blur: 0.0,
     };
     let mut p = Project::new(m("a"));
     p.add_title("x", 50.0);

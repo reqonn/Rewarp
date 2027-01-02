@@ -141,6 +141,11 @@ impl VideoReader {
         self.format.turn.size((self.format.see.w, self.format.see.h))
     }
 
+    /// Pictures a second, as the file gives them.
+    pub(super) fn fps(&self) -> u32 {
+        self.format.fps
+    }
+
     /// Frames are wanted to fit into this size.
     pub(super) fn set_target_dims(&mut self, w: u32, h: u32) {
         if w >= 64 && h >= 64 {
@@ -269,6 +274,11 @@ impl VideoReader {
         at_most: Duration,
         cancel: &AtomicBool,
     ) -> Result<Option<(f32, ColorImage)>, ()> {
+        if self.shutter.opens() || self.shutter.holds(min_pts) {
+            // Each of them takes the card a while, so it is never an earlier one.
+            let next = self.next_frame_at(min_pts, pool, cancel);
+            return Ok(next.map(|(pts, picture)| (pts.max(min_pts), picture)));
+        }
         let deadline = Instant::now() + at_most;
         let mut passed: Option<(f32, IMFSample)> = None;
         let mut empty = 0;
@@ -381,6 +391,13 @@ impl VideoReader {
     /// is the one it got to, and the next call goes on from there.
     pub(super) fn land(&mut self, secs: f32, at_most: Duration, pool: &FrameBufferPool, stop: impl Fn() -> bool) -> Option<Landed> {
         let deadline = Instant::now() + at_most;
+        if self.shutter.opens() {
+            let landed = self.land_blurred(secs, deadline, pool, &stop);
+            if landed.is_some() || !self.cannot_blur() {
+                return landed;
+            }
+            self.seek(secs);
+        }
         let mut closest: Option<(f32, IMFSample)> = None;
         let (mut empty, mut late) = (0, false);
         while empty < MOST_EMPTY && !late {
@@ -391,7 +408,7 @@ impl VideoReader {
                 Read::Frame(pts, frame) => {
                     if self.lasts_until(secs, &frame) {
                         if let Some(picture) = self.picture(&frame, pool, true) {
-                            return Some(Landed { pts, picture, there: true });
+                            return Some(Landed { pts, picture: Some(picture), there: true });
                         }
                         empty += 1;
                     }
@@ -404,7 +421,7 @@ impl VideoReader {
         }
         // Where nothing more comes, the last one is the right one.
         let (pts, frame) = closest?;
-        Some(Landed { pts, picture: self.picture(&frame, pool, true)?, there: !late })
+        Some(Landed { pts, picture: Some(self.picture(&frame, pool, true)?), there: !late })
     }
 }
 
@@ -423,7 +440,8 @@ pub(super) struct Next {
 /// Where a jump got to.
 pub(super) struct Landed {
     pub(super) pts: f32,
-    pub(super) picture: ColorImage,
+    /// `None`: there is nothing to show on the way.
+    pub(super) picture: Option<ColorImage>,
     /// It is the frame it was looking for.
     pub(super) there: bool,
 }

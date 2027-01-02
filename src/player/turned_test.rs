@@ -108,7 +108,7 @@ fn check(open: fn(&Path) -> Result<VideoReader, String>, gpu: Option<&Gpu>) {
             let wanted = (size.0 / part, size.1 / part);
             reader.set_target_dims(wanted.0, wanted.1);
             assert_eq!(reader.effective_out_dims(), wanted);
-            let picture = reader.seek_and_land(0.2, Duration::from_secs(9), &pool, &stop, None).unwrap().picture;
+            let picture = reader.seek_and_land(0.2, Duration::from_secs(9), &pool, &stop, None).unwrap().picture.unwrap();
             assert_eq!(picture.size, [wanted.0 as usize, wanted.1 as usize]);
             assert_eq!(corners(picture.size, |x, y| picture[(x, y)]), shown, "in the viewer, {degrees}");
         }

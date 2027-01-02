@@ -127,6 +127,41 @@ fn page(x: i32, y: i32, t: f32) -> Colour {
     })
 }
 
+/// A dark arm with lighter plates on it, from its shoulder to its hand. `tilt`: how
+/// far it is turned.
+fn arm(x: f32, y: f32, shoulder: (f32, f32), tilt: f32, plates: Colour) -> Option<Colour> {
+    let (sin, cos) = tilt.sin_cos();
+    let (x, y) = (x - shoulder.0, y - shoulder.1);
+    let (along, across) = (x * cos + y * sin, y * cos - x * sin);
+    let wide = if along > 200.0 { 34.0 } else { 20.0 + along * 0.03 };
+    if !(0.0..260.0).contains(&along) || across.abs() > wide {
+        return None;
+    }
+    let (along, across) = (along as i32, across.floor() as i32);
+    let plate = (168..192).contains(&along) || along > 206 && (along - 206) % 22 < 14 && across.rem_euclid(17) < 11;
+    Some(if plate { plates } else { mix([0.02, 0.03, 0.08], [0.06, 0.09, 0.16], wall(along, across)) })
+}
+
+/// A figure that swings its arms past each other, in front of the sky and a fence.
+/// The camera stands still, and so does a number.
+fn swing(x: i32, y: i32, t: f32) -> Colour {
+    if (440..520).contains(&x) && (470..500).contains(&y) && letter(x, y, 5) {
+        return grey(1.0);
+    }
+    let (fx, fy) = (x as f32, y as f32);
+    let front = arm(fx, fy, (560.0, 420.0), 3.9 - (t - 3.0) * 0.16, [0.85, 0.5, 0.15]);
+    let behind = || arm(fx, fy, (640.0, 250.0 + t * 2.0), 3.1 + (t - 3.0) * 0.05, [0.75, 0.42, 0.12]);
+    let body = || ((fx - 660.0).abs() < 70.0 && fy > 200.0).then(|| mix([0.1, 0.2, 0.55], [0.15, 0.3, 0.7], wall(x / 2, y / 2)));
+    front.or_else(behind).or_else(body).unwrap_or_else(|| {
+        if (430..450).contains(&y) || y > 440 && x.rem_euclid(90) < 12 {
+            return mix([0.5, 0.52, 0.6], [0.6, 0.6, 0.66], wall(x, y));
+        }
+        // Clouds.
+        let cloud = ((fx * 0.013).sin() + (fy * 0.021 + fx * 0.004).sin()) * 0.5;
+        mix([0.25, 0.62, 0.9], [0.5, 0.88, 0.97], (cloud * 4.0).clamp(0.0, 1.0))
+    })
+}
+
 /// How far some places are off on average, in thousandths, and how many in a
 /// thousand are far off.
 #[derive(Debug, Default)]
@@ -149,9 +184,9 @@ impl Off {
 /// The picture in the middle of seven through a shutter that is open for two of them:
 /// how far what stands still is off, and then the rest. `REWARP_DUMP_DIR`: where the
 /// picture goes to.
-fn off(name: &str, at: fn(i32, i32, f32) -> Colour, still: fn(i32, i32) -> bool) -> [Off; 2] {
+fn off(name: &str, care: Care, at: fn(i32, i32, f32) -> Colour, still: fn(i32, i32) -> bool) -> [Off; 2] {
     let (device, context) = software_device();
-    let mut blur = MotionBlur::new(&device, SIZE, DXGI_FORMAT_R8G8B8A8_UNORM, Care::Full).unwrap();
+    let mut blur = MotionBlur::new(&device, SIZE, DXGI_FORMAT_R8G8B8A8_UNORM, care).unwrap();
     let places = |every: i32| (0..SIZE.1 as i32 / every).flat_map(move |y| (0..SIZE.0 as i32 / every).map(move |x| (x * every, y * every)));
     for n in 0..7 {
         let colour = |(x, y)| at(x, y, n as f32).map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
@@ -176,6 +211,13 @@ fn off(name: &str, at: fn(i32, i32, f32) -> Colour, still: fn(i32, i32) -> bool)
         }
         sum.map(f32::sqrt)
     };
+    if let Ok(dir) = std::env::var("REWARP_DUMP_DIR") {
+        for (kind, t) in [("right", None), ("sharp", Some(3.0))] {
+            let colour = |(x, y)| t.map_or_else(|| right(x, y), |t| at(x, y, t)).map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+            let pixels = places(1).map(colour).flat_map(|[r, g, b]| [r, g, b, 255]).collect();
+            image::RgbaImage::from_raw(SIZE.0, SIZE.1, pixels).unwrap().save(format!("{dir}/scene_{name}_{kind}.png")).unwrap();
+        }
+    }
     let mut all = [Off::default(), Off::default()];
     for (x, y) in places(EVERY) {
         let [r, g, b, _] = made[(y * SIZE.0 as i32 + x) as usize];
@@ -187,15 +229,23 @@ fn off(name: &str, at: fn(i32, i32, f32) -> Colour, still: fn(i32, i32) -> bool)
 /// Sharp it is 25 off, and 63 in a thousand are far off.
 #[test]
 fn a_turn_leaves_soft_traces_and_the_score_stays() {
-    let [still, moves] = off("game", game, |x, y| score(x, y).is_some());
+    let [still, moves] = off("game", Care::Full, game, |x, y| score(x, y).is_some());
     assert!(still.mean < 2.0 && still.far == 0.0, "{still:?}");
     assert!(moves.mean < 6.5 && moves.far < 10.0, "{moves:?}");
+}
+
+/// Sharp it is 6 off, and 21 in a thousand are far off.
+#[test]
+fn arms_that_swing_past_each_other_leave_soft_traces() {
+    let [still, moves] = off("swing", Care::Quick, swing, |x, y| (440..520).contains(&x) && (470..500).contains(&y));
+    assert!(still.mean < 1.5 && still.far == 0.0, "{still:?}");
+    assert!(moves.mean < 3.2 && moves.far < 7.0, "{moves:?}");
 }
 
 #[test]
 fn bars_beside_a_game_stay_black() {
     let at = |x, y, t| if beside(x) { grey(0.0) } else { game(x, y, t) };
-    let [still, moves] = off("bars", at, |x, y| beside(x) || score(x, y).is_some());
+    let [still, moves] = off("bars", Care::Full, at, |x, y| beside(x) || score(x, y).is_some());
     assert!(still.mean < 1.0 && still.far < 6.0, "{still:?}");
     assert!(moves.mean < 7.5 && moves.far < 12.0, "{moves:?}");
 }
@@ -203,7 +253,7 @@ fn bars_beside_a_game_stay_black() {
 /// Sharp it is 67 off, and 186 in a thousand are far off.
 #[test]
 fn a_page_scrolls_under_its_menus() {
-    let [still, moves] = off("page", page, |x, y| menu(x, y).is_some());
+    let [still, moves] = off("page", Care::Full, page, |x, y| menu(x, y).is_some());
     assert!(still.mean < 1.0 && still.far == 0.0, "{still:?}");
     assert!(moves.mean < 8.5 && moves.far < 12.0, "{moves:?}");
 }

@@ -114,8 +114,9 @@ fn clip_buttons(
     step: Step,
 ) -> Option<Action> {
     let word = |s| if step == Step::Icons { "" } else { tr_ui(s) };
-    let copy = Button::secondary(word("Copy")).icon(icons::COPY).enabled(state.waiting.copy.is_none());
-    if ui.add(copy).on_hover_text(tr_ui("Copy the video, ready to paste")).clicked() {
+    let copy = Button::secondary(word("Copy")).icon(icons::COPY).enabled(!state.is_copying());
+    let about_copy = if f.has_edits { "Copy the video with your changes" } else { "Copy the video, ready to paste" };
+    if ui.add(copy).on_hover_text(tr_ui(about_copy)).clicked() {
         save::copy(state, f, l);
     }
     let edit = ui.add(Button::secondary(word("Edit")).icon(icons::TRIM));

@@ -59,6 +59,8 @@ pub const TRIM: &str = glyph::SCISSORS;
 pub const AUDIO: &str = glyph::SPEAKER_HIGH;
 pub const MUTED: &str = glyph::SPEAKER_SLASH;
 pub const SPEED: &str = glyph::GAUGE;
+/// How smooth clips look.
+pub const SMOOTH: &str = bold::WIND;
 pub const MIC: &str = glyph::MICROPHONE;
 pub const EXPORT: &str = glyph::EXPORT;
 pub const COMPRESS: &str = glyph::FILE_ARCHIVE;
@@ -117,7 +119,7 @@ pub const SHOWN: &str = glyph::EYE;
 pub const HIDDEN: &str = glyph::EYE_SLASH;
 pub const PICK: &str = glyph::EYEDROPPER;
 
-const LINE_ICONS: [&str; 27] = [LINK, FLIP, AREA, ARROW, LINE, SQUARE, CIRCLE, SNAP, DETACH, UNDO, REDO, TURN, FIT, TEXT, FRAME, CLOSE, ADD, MINUS, MORE, GRIP, CHECK, CHEVRON_DOWN, CHEVRON_UP, BACK, FORWARD, GO, SEARCH];
+const LINE_ICONS: [&str; 28] = [SMOOTH, LINK, FLIP, AREA, ARROW, LINE, SQUARE, CIRCLE, SNAP, DETACH, UNDO, REDO, TURN, FIT, TEXT, FRAME, CLOSE, ADD, MINUS, MORE, GRIP, CHECK, CHEVRON_DOWN, CHEVRON_UP, BACK, FORWARD, GO, SEARCH];
 
 /// The font an icon must be drawn with.
 pub fn font(icon: &str, size: f32) -> FontId {

@@ -36,6 +36,7 @@ pub fn video(path: &Path, name: &str) -> Result<Media, String> {
         still: false,
         upright: false,
         clip: None,
+        blur: 0.0,
     })
 }
 

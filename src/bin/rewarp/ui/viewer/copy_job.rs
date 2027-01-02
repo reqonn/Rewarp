@@ -48,11 +48,9 @@ impl CopyJob {
         let spec = ClipEditSpec {
             start_secs: self.range.0,
             end_secs: self.range.1,
-            cut_ranges: &[],
             muted_audio_tracks: &self.muted,
-            audio_mute_ranges: &[],
             track_volumes: &self.volumes,
-            cancel: None,
+            ..Default::default()
         };
         // A panic becomes a message too, instead of a button that stays grey.
         let written = catch_unwind(AssertUnwindSafe(|| write(&self.src, &part, &spec)))

@@ -18,7 +18,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 
-use crate::config::{AppConfig, WindowSettings};
+use crate::config::{AppConfig, Smoothness, WindowSettings};
 use crate::library::ExternalClipSource;
 
 pub const RECORDER_EXE: &str = "rewarp-recorder.exe";
@@ -41,7 +41,7 @@ pub fn pipe_name() -> &'static str {
 
 /// The changes the clip editor wants made to a clip. Times are in seconds,
 /// audio tracks are counted from 0.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TrimEdit {
     pub id: i64,
     pub start_secs: f32,
@@ -53,6 +53,21 @@ pub struct TrimEdit {
     pub audio_mute_ranges: Vec<(usize, f32, f32)>,
     /// (track, volume)
     pub track_volumes: Vec<(usize, f32)>,
+    /// How much smoother it is to look, if that was chosen for this clip.
+    #[serde(default)]
+    pub smoothness: Option<Smoothness>,
+    /// The smoother pictures. The window makes them, the recorder puts them in.
+    #[serde(default)]
+    pub pictures: Option<MadePictures>,
+}
+
+/// A video with the pictures of what is kept of a clip.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MadePictures {
+    /// The window removes it when the recorder has answered.
+    pub path: String,
+    /// How long the clip was then, from [`crate::clip_tag::content_len`].
+    pub made_from: u64,
 }
 
 /// Something the window wants from the recorder.
@@ -89,13 +104,16 @@ pub enum Request {
     /// The same change to many clips, answered once.
     Clips { ids: Vec<i64>, change: ClipChange },
     SaveEdit(TrimEdit),
-    /// A file of the editor. The clips in it are `used`.
+    /// A file of the editor. The clips in it are `used`, and `smooth` is what
+    /// becomes of [`crate::library::ClipRecord::smooth`].
     AddEdited {
         path: String,
         source_id: i64,
         title: String,
         #[serde(default)]
         used: Vec<i64>,
+        #[serde(default)]
+        smooth: bool,
     },
     EmptyTrash,
 
@@ -220,7 +238,7 @@ mod tests {
         assert_eq!(json(&serde_json::from_str(&there_and_back).unwrap()), there_and_back);
         // From a window that was open during an update.
         let old = r#"{"cmd":"AddEdited","payload":{"path":"a","source_id":1,"title":""}}"#;
-        assert!(matches!(serde_json::from_str(old).unwrap(), Request::AddEdited { used, .. } if used.is_empty()));
+        assert!(matches!(serde_json::from_str(old).unwrap(), Request::AddEdited { used, smooth: false, .. } if used.is_empty()));
     }
 
     #[test]

@@ -139,9 +139,9 @@ fn buttons_lose_their_words_in_two_steps() {
 #[test]
 fn the_bar_beside_upright_clips_keeps_what_matters() {
     let all = BarPlan::new(600.0, 70.0, 36.0);
-    assert!(all.fullscreen && all.sound && all.speed && all.time && all.slider);
+    assert!(all.fullscreen && all.sound && all.speed && all.smoothness && all.time && all.slider);
     let narrow = BarPlan::new(168.0, 70.0, 36.0);
-    assert!(narrow.fullscreen && narrow.sound && narrow.speed && !narrow.time && !narrow.slider);
+    assert!(narrow.fullscreen && narrow.sound && narrow.speed && !narrow.smoothness && !narrow.time && !narrow.slider);
     let tiny = BarPlan::new(60.0, 70.0, 36.0);
     assert!(!tiny.fullscreen && !tiny.sound);
 }

@@ -2,6 +2,7 @@
 //! the playhead, on tabs at the very edge.
 
 use egui::{Id, Margin, Rect, Rounding, TextEdit, Ui, Vec2};
+use rewarp::config::Smoothness;
 use rewarp::editor::model::ZOOM;
 use rewarp::editor::{Lettering, Look, Music, Part, Title};
 use rewarp::ui_kit::theme::{color, radius, space, text};
@@ -159,12 +160,11 @@ fn put(e: &mut Editor, p: &Part) {
     });
 }
 
-/// Amounts of motion blur with a button of their own.
-const BLURS: [(f32, &str); 4] = [(0.0, "Off"), (0.25, "Low"), (0.5, "Medium"), (1.0, "High")];
-
-/// Blurs what moves as a camera does, so that it looks smooth.
-fn motion_blur(ui: &mut Ui, e: &mut Editor, p: &mut Part) {
-    if let Some(much) = parts::pills(ui, "motion_blur", &BLURS, Some(p.blur), 4) {
+/// How smooth it looks: the same choice as in the player, and everything
+/// between.
+fn smoothness(ui: &mut Ui, e: &mut Editor, p: &mut Part) {
+    let looks = Smoothness::ALL.map(|look| (look.amount(), look.label()));
+    if let Some(much) = parts::pills(ui, "smoothness", &looks, Some(p.blur), 3) {
         p.blur = much;
         put(e, p);
         e.h.settle();
@@ -178,7 +178,7 @@ fn motion_blur(ui: &mut Ui, e: &mut Editor, p: &mut Part) {
         }
     }
     if e.h.now().blurs_differ() && ui.add(Button::secondary(tr_ui("Use for all clips")).full_width()).clicked() {
-        e.h.edit("motion blur", |x| x.blur_all(p.blur));
+        e.h.edit("smoothness", |x| x.blur_all(p.blur));
         e.h.settle();
     }
     if p.blur > 0.0 && e.preview.blur_rests() {
@@ -208,7 +208,7 @@ fn video_tab(ui: &mut Ui, e: &mut Editor, mut p: Part, still: bool) {
     };
     if !still {
         parts::group(ui, "Speed", |ui| speed(ui, e));
-        parts::group(ui, "Motion blur", |ui| motion_blur(ui, e, &mut p));
+        parts::group(ui, "Smoothness", |ui| smoothness(ui, e, &mut p));
     }
     if let Some(how) = p.hides {
         super::hidden::settings(ui, e, &p, how);
@@ -242,12 +242,13 @@ fn video_tab(ui: &mut Ui, e: &mut Editor, mut p: Part, still: bool) {
         }
     });
     let drawn = e.is_drawn(&p);
-    let fresh = p.speed == 1.0 && p.blur == 0.0 && !e.picture_moved(&p) && (drawn || p.crop.is_none());
+    let begun = e.h.now().media[p.media].blur;
+    let fresh = p.speed == 1.0 && p.blur == begun && !e.picture_moved(&p) && (drawn || p.crop.is_none());
     if reset(ui, fresh) {
         e.h.edit("reset", |x| {
             x.set_speed(id, 1.0);
             if let Some(x) = x.any_mut(id) {
-                x.blur = 0.0;
+                x.blur = begun;
                 x.crop = x.crop.filter(|_| drawn);
             }
         });

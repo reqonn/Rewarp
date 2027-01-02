@@ -97,6 +97,7 @@ pub(super) struct BarPlan {
     pub fullscreen: bool,
     pub sound: bool,
     pub speed: bool,
+    pub smoothness: bool,
     pub time: bool,
     pub slider: bool,
 }
@@ -113,6 +114,7 @@ impl BarPlan {
             fullscreen: fits(GAP + BUTTON),
             sound: fits(GAP + BUTTON),
             speed: fits(GAP + speed_w),
+            smoothness: fits(GAP + BUTTON),
             time: fits(GAP + 4.0 + time_w),
             slider: fits(GAP + SLIDER.x),
         }
@@ -136,14 +138,14 @@ fn buttons(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, bar: Rect) {
     let mut x = bar.left() + PAD;
     let play = slot(x, square);
     let icon = if state.player.playing { icons::PAUSE } else { icons::PLAY };
-    icon_at(ui, "play", play, icon);
+    icon_at(ui, "play", play, icon, Color32::WHITE);
     let visible = play.intersect(ui.clip_rect());
     toggle_for_presses(ui, state, f, |p| visible.contains(p));
     x += BUTTON + GAP;
 
     if plan.sound {
         let icon = if play::is_silent(state) { icons::MUTED } else { icons::AUDIO };
-        if icon_at(ui, "sound", slot(x, square), icon).clicked() {
+        if icon_at(ui, "sound", slot(x, square), icon, Color32::WHITE).clicked() {
             play::toggle_sound(state);
         }
         x += BUTTON + GAP;
@@ -168,12 +170,17 @@ fn buttons(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, bar: Rect) {
         right -= GAP;
     }
     if plan.speed {
-        speed::button(ui, state, f, slot(right - speed_w, Vec2::new(speed_w, BUTTON)));
+        right -= speed_w;
+        speed::button(ui, state, f, slot(right, Vec2::new(speed_w, BUTTON)));
+        right -= GAP;
+    }
+    if plan.smoothness {
+        smoothness::button(ui, state, f, slot(right - BUTTON, square));
     }
 }
 
-fn icon_at(ui: &mut Ui, name: &str, at: Rect, icon: &str) -> Response {
-    ui_kit::icon_button(&mut window::part(ui, name, at, 1.0), icon, BUTTON, ICON, Color32::WHITE)
+pub(super) fn icon_at(ui: &mut Ui, name: &str, at: Rect, icon: &str, tint: Color32) -> Response {
+    ui_kit::icon_button(&mut window::part(ui, name, at, 1.0), icon, BUTTON, ICON, tint)
 }
 
 fn fullscreen_button(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, at: Rect) {
@@ -182,7 +189,7 @@ fn fullscreen_button(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, at
     } else {
         (icons::FULLSCREEN, "Fullscreen (F)")
     };
-    if icon_at(ui, "fullscreen", at, icon).on_hover_text(tr_ui(tip)).clicked() {
+    if icon_at(ui, "fullscreen", at, icon, Color32::WHITE).on_hover_text(tr_ui(tip)).clicked() {
         fullscreen::toggle(state, f);
     }
 }

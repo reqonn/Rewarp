@@ -50,6 +50,7 @@ fn about_work(ctx: &egui::Context, state: &mut RewarpUiState) {
         (now.export, "Close Rewarp while it copies your clips?", "The clips that are not copied yet will be missing in the folder."),
         (now.compress, "Close Rewarp while it compresses your clip?", "The compressed clip will not be saved."),
         (now.copy, "Close Rewarp while it copies your edited clip?", "The edited clip will not be ready to paste."),
+        (now.save, "Close Rewarp while it saves your clip?", "Your changes to the clip will not be saved."),
         (now.upload, "Close Rewarp while it uploads?", "The upload starts over when you open Rewarp again."),
     ];
     let work: Vec<_> = work.into_iter().filter(|(goes_on, ..)| *goes_on).collect();

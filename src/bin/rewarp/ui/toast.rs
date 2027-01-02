@@ -3,6 +3,7 @@
 //! on its middle line. It is always in the middle at the bottom; what a view
 //! has there tells it with [`keep_to`], so that it covers no button.
 
+use crate::state::Made;
 use rewarp::ipc::ClipChange;
 use super::helpers::glide;
 use super::*;
@@ -20,8 +21,8 @@ enum Kind {
     Done,
     Deleted,
     Problem,
-    /// Percent.
-    Working(u32),
+    /// A file is made of a clip, percent.
+    Working(Made, u32),
     /// An edit becomes a clip, percent.
     Saving(u32),
     /// A recording is about to start.
@@ -104,10 +105,9 @@ fn current(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -> Option<T
     if said.as_ref().is_some_and(|toast| toast.kind == Kind::Problem) {
         return said;
     }
-    if let Some(p) = &state.waiting.compress {
-        let pct = p.load(std::sync::atomic::Ordering::Acquire).min(100);
+    if let Some(making) = &state.waiting.making {
         ctx.request_repaint_after(std::time::Duration::from_millis(80));
-        return Some(Toast::new(tr_ui("Compressing"), Kind::Working(pct)));
+        return Some(Toast::new(tr_ui(making.word()), Kind::Working(making.what, making.percent())));
     }
     if let Some(job) = &state.editor_save {
         let pct = job.progress.load(std::sync::atomic::Ordering::Acquire).min(100);
@@ -215,7 +215,7 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
     let ease = 1.0 - (1.0 - shown) * (1.0 - shown);
     let label = ctx.fonts(|f| f.layout_no_wrap(toast.text.clone(), text::label(), color::TEXT));
     let action = match toast.kind {
-        Kind::Working(_) | Kind::Saving(_) => Some(tr_ui("Stop")),
+        Kind::Working(..) | Kind::Saving(_) => Some(tr_ui("Stop")),
         Kind::Counting => Some(tr_ui("Cancel")),
         _ if toast.undo.is_some() => Some(tr_ui("Undo")),
         _ => match toast.links.len() {
@@ -227,10 +227,10 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
     let action_g = action.map(|a| ctx.fonts(|f| f.layout_no_wrap(a.to_owned(), text::label(), color::TEXT)));
     // "100%" so the card keeps its width while counting.
     let pct_w = ctx.fonts(|f| f.layout_no_wrap("100%".to_owned(), text::label(), color::TEXT)).size().x;
-    let pct_room = if matches!(toast.kind, Kind::Working(_) | Kind::Saving(_)) { space::SM + pct_w } else { 0.0 };
+    let pct_room = if matches!(toast.kind, Kind::Working(..) | Kind::Saving(_)) { space::SM + pct_w } else { 0.0 };
     let action_w = action_g.as_ref().map_or(0.0, |g| space::MD + 1.0 + space::SM + g.size().x + space::MD * 2.0);
     let pad = space::LG;
-    let close_w = if matches!(toast.kind, Kind::Working(_) | Kind::Saving(_) | Kind::Counting | Kind::Copying) { 0.0 } else { space::XS + BTN_H };
+    let close_w = if matches!(toast.kind, Kind::Working(..) | Kind::Saving(_) | Kind::Counting | Kind::Copying) { 0.0 } else { space::XS + BTN_H };
     let w = pad + ICON + space::SM + label.size().x + pct_room + action_w + close_w + if close_w > 0.0 || action_w > 0.0 { space::SM } else { space::LG };
     let w = w.min(screen.width() - space::XL * 2.0);
     // Measured from the window's edges, so it stays put while the window is
@@ -250,7 +250,7 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
         ui.allocate_rect(rect, Sense::click_and_drag());
         let mid = rect.center().y;
         let p = ui.painter().clone();
-        let filled = if let Kind::Working(pct) | Kind::Saving(pct) = toast.kind { pct as f32 / 100.0 } else { 0.0 };
+        let filled = if let Kind::Working(_, pct) | Kind::Saving(pct) = toast.kind { pct as f32 / 100.0 } else { 0.0 };
         paint_card(&p, rect, filled);
 
         let (icon, fg) = match toast.kind {
@@ -258,8 +258,9 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
             Kind::Deleted => (icons::TRASH, color::TEXT_MUTED),
             Kind::Problem => (icons::WARNING, color::WARNING),
             Kind::Counting => (icons::RECORDING, color::DANGER),
-            Kind::Saving(_) => (icons::CLIPS, color::ACCENT_DEFAULT),
-            Kind::Working(_) => (icons::COMPRESS, color::ACCENT_DEFAULT),
+            Kind::Saving(_) | Kind::Working(Made::Clip, _) => (icons::CLIPS, color::ACCENT_DEFAULT),
+            Kind::Working(Made::Smaller, _) => (icons::COMPRESS, color::ACCENT_DEFAULT),
+            Kind::Working(Made::Smoother, _) => (icons::COPY, color::ACCENT_DEFAULT),
             Kind::Uploading => (icons::CLOUD_UP, color::TEXT_MUTED),
             Kind::Copying => (icons::COPY, color::TEXT_MUTED),
         };
@@ -268,7 +269,7 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
         let text_end = x + label.size().x + pct_room;
         let room = Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(rect.right() - action_w - close_w - space::SM, rect.bottom()));
         p.with_clip_rect(room).galley(Pos2::new(x, mid - label.size().y / 2.0), label, color::TEXT);
-        if let Kind::Working(pct) | Kind::Saving(pct) = toast.kind {
+        if let Kind::Working(_, pct) | Kind::Saving(pct) = toast.kind {
             p.text(Pos2::new(text_end, mid), egui::Align2::RIGHT_CENTER, format!("{pct}%"), text::label(), color::TEXT_MUTED);
         }
 
@@ -293,7 +294,7 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
             p.galley(r.center() - g.size() / 2.0, g, color::TEXT);
             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && live.is_some() {
                 match toast.kind {
-                    Kind::Working(_) => state.cancel_export(now),
+                    Kind::Working(..) => state.cancel_export(now),
                     Kind::Saving(_) => {
                         if let Some(job) = &state.editor_save {
                             job.stop();
@@ -318,6 +319,7 @@ fn undo(state: &mut RewarpUiState, toast: &Toast, now: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::Making;
 
     #[test]
     fn it_goes_where_no_button_is() {
@@ -359,7 +361,7 @@ mod tests {
     fn a_failure_does_not_wait_for_what_is_under_way() {
         let ctx = egui::Context::default();
         let mut state = RewarpUiState::for_tests();
-        state.waiting.compress = Some(std::sync::Arc::new(40.into()));
+        state.waiting.making = Some(Making { what: Made::Smoother, done: std::sync::Arc::new(40.into()) });
         let mut kind = |msg: &str, now: f64| {
             state.banner = Some((msg.to_owned(), 0.0));
             let mut toast = None;
@@ -367,8 +369,8 @@ mod tests {
             toast.unwrap().kind
         };
         assert!(kind("Could not rename the clip", 1.0) == Kind::Problem);
-        assert!(kind("Could not rename the clip", 1.0 + STAY_SECS) == Kind::Working(40));
-        assert!(kind("Clip saved", 1.0) == Kind::Working(40));
+        assert!(kind("Could not rename the clip", 1.0 + STAY_SECS) == Kind::Working(Made::Smoother, 40));
+        assert!(kind("Clip saved", 1.0) == Kind::Working(Made::Smoother, 40));
     }
 
     #[test]

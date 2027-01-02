@@ -2,12 +2,14 @@
 
 use super::*;
 use copy_job::CopyJob;
+use rewarp::config::Smoothness;
 use rewarp::ipc::TrimEdit;
 
 pub(super) fn reset(state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLayout) {
     state.viewer.trim.from = 0.0;
     state.viewer.trim.to = f.dur;
     state.viewer.muted_tracks.clear();
+    state.viewer.smoothness = None;
     crate::ui::pages::push_edit_state(state, l.audio_tracks().len());
     f.ctx.request_repaint();
 }
@@ -37,10 +39,16 @@ pub(super) fn save_edits(state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLa
         end_secs: state.viewer.trim.to,
         overwrite,
         muted_audio_tracks: state.effective_muted_tracks(tracks),
-        cut_ranges: Vec::new(),
-        audio_mute_ranges: Vec::new(),
         track_volumes: state.active_stem_gains_vec(tracks),
+        smoothness: state.viewer.smoothness,
+        ..Default::default()
     };
+    if state.was_made_smoother(f.clip) {
+        if state.start_smooth_save(f.clip, edit, f.now_secs) {
+            state.close_clip_modal();
+        }
+        return;
+    }
     if overwrite {
         release_file(state, f.clip);
     }
@@ -61,6 +69,9 @@ fn release_file(state: &mut RewarpUiState, clip: &ClipRecord) {
 }
 
 pub(super) fn copy(state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLayout) {
+    if state.smoothness_of(f.clip) != Smoothness::Off {
+        return state.start_smooth_copy(f.clip, f.is_trimmed(state), f.now_secs);
+    }
     if !f.has_edits {
         crate::ui::pages::copy_clip(state, f.clip, f.now_secs);
         return;

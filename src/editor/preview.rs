@@ -731,6 +731,7 @@ mod bench {
             still: false,
             upright: false,
             clip: None,
+            blur: 0.0,
         };
         let mut project = Project::new(media);
         project.parts[0].blur = std::env::var("REWARP_TEST_BLUR").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);

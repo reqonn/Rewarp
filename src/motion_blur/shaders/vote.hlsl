@@ -13,9 +13,12 @@ RWTexture2D<float4> BestBack : register(u1);
 // `camera.hlsl`.
 static const float FASTER[2] = { 0.0, 1.2 };
 
+// As many proposals are looked at together: nearly always all of them.
+static const uint THREADS = 512;
+
 // The way in the middle of the picture, how much speaks for it, and how much
 // faster the edges are.
-groupshared float4 best[64];
+groupshared float4 best[THREADS];
 
 // Where a block is, from the middle in halves of the width.
 float2 place(uint i, uint2 grid) {
@@ -43,12 +46,12 @@ void tell(uint i, float2 way) {
     BestBack[uint2(i, 0)] = float4(-way, 0.0, 0.0);
 }
 
-[numthreads(64, 1, 1)]
+[numthreads(THREADS, 1, 1)]
 void main(uint thread : SV_GroupIndex) {
     uint2 grid = uint2(Source);
     uint count = grid.x * grid.y * 2, i, k;
     float4 own = 0.0;
-    [loop] for (i = thread; i < count; i += 64) {
+    [loop] for (i = thread; i < count; i += THREADS) {
         float4 one = found(i, grid);
         if (one.w <= 0.0) continue;
         [loop] for (int n = 0; n < 2; n++) {
@@ -68,7 +71,7 @@ void main(uint thread : SV_GroupIndex) {
     best[thread] = own;
     GroupMemoryBarrierWithGroupSync();
     if (thread != 0) return;
-    [loop] for (k = 1; k < 64; k++) if (best[k].z > own.z) own = best[k];
+    [loop] for (k = 1; k < min(count, THREADS); k++) if (best[k].z > own.z) own = best[k];
     float2 faster = own.xy * own.w;
     float high = float(grid.y) / grid.x;
     tell(0, own.xy);

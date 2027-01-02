@@ -26,6 +26,7 @@ mod playback;
 mod progress;
 mod save;
 pub(crate) mod scrub;
+mod smoothness;
 mod speed;
 mod status;
 pub(crate) mod still;
@@ -54,7 +55,8 @@ struct ViewerFrame<'a> {
     now_secs: f64,
     prev_clip_id: Option<i64>,
     next_clip_id: Option<i64>,
-    /// Something in the clip could be saved: a trim, or sounds left out.
+    /// Something in the clip could be saved: a trim, sounds left out, or a smoother
+    /// look.
     has_edits: bool,
     trashed: bool,
     modal_blocked: bool,
@@ -87,7 +89,8 @@ fn secs_of(clip: &ClipRecord) -> f32 {
 }
 
 /// Whether the open clip has a trim that would be lost now. Sounds that are
-/// switched off do not count: that is also how a clip is only watched.
+/// switched off and a smoother look do not count: that is also how a clip is only
+/// watched.
 pub(crate) fn has_unsaved_trim(state: &RewarpUiState) -> bool {
     let clip = state.viewer.clip.and_then(|id| state.any_clip(id));
     clip.is_some_and(|clip| would_lose_trim(state, secs_of(clip)))
@@ -110,7 +113,7 @@ pub(in crate::ui) fn render_clip_modal(ctx: &egui::Context, state: &mut RewarpUi
         now_secs,
         prev_clip_id: around.prev,
         next_clip_id: around.next,
-        has_edits: is_trimmed(state, dur) || !state.viewer.muted_tracks.is_empty(),
+        has_edits: is_trimmed(state, dur) || !state.viewer.muted_tracks.is_empty() || state.was_made_smoother(&clip),
         trashed,
         modal_blocked: state.viewer.ask_discard.is_some()
             || state.viewer.trim.ask_replace.is_some()

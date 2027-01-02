@@ -3,7 +3,7 @@
 
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext};
 
-use super::card::{Programs, Sheet, Step, Told};
+use super::card::{Answer, Programs, Sheet, Step, Told};
 
 /// How closely the ways are looked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,12 +71,19 @@ pub(super) struct Way {
     pub moves: Sheet,
     pub bend: Sheet,
     pub judged: Sheet,
+    /// The last one for the processor.
+    pub answer: Answer,
 }
 
 impl Way {
     /// `size`: of the largest level.
     pub fn new(device: &ID3D11Device, size: (u32, u32)) -> Result<Self, String> {
-        Ok(Self { moves: Sheet::exact(device, size)?, bend: Sheet::exact(device, (TERMS, 1))?, judged: Sheet::exact(device, (1, 1))? })
+        Ok(Self {
+            moves: Sheet::exact(device, size)?,
+            bend: Sheet::exact(device, (TERMS, 1))?,
+            judged: Sheet::exact(device, (1, 1))?,
+            answer: Answer::new(device)?,
+        })
     }
 }
 

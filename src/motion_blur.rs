@@ -10,12 +10,13 @@
 use std::collections::VecDeque;
 
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D};
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_R10G10B10A2_UNORM};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16_SNORM};
 
 mod card;
 mod clock;
 mod ways;
 
+pub use card::ready;
 use card::{Programs, Sheet, Step, Told, GROUP};
 use clock::{pieces, Piece, Tick, CLOSE};
 pub use ways::Care;
@@ -35,6 +36,13 @@ const MOST: f64 = 4.0;
 /// As many pairs of pictures are looked at to see whether one that is further off
 /// still shows the same place. Enough for both halves of an exposure.
 const PAIRS: usize = 6;
+/// So many pictures the shutter is open for with the most smoothness there is.
+const LONGEST: f64 = 4.0;
+/// Over so many pictures to each side uneven movement is made even.
+const EVEN: f64 = 3.0;
+/// With more pictures a second than this it is open as long as with this many:
+/// that looks even smoother, and not sharper.
+const PLENTY: u32 = 60;
 
 /// What the shutter lets in for each picture of a video.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -58,6 +66,20 @@ impl Exposure {
     /// Open for so long, over the whole video.
     pub const fn of(open: f64) -> Self {
         Self { open, even: 0.0, usual: 1.0, from: f64::MIN, to: f64::MAX }
+    }
+
+    /// For this much smoothness, from 0 to 1. `fps`: pictures a second of the
+    /// video, `shown`: of what it is played in or saved as. It plays at this
+    /// `speed`, and without a cut from one moment of it to the other.
+    pub fn smooth(amount: f32, fps: u32, speed: f32, shown: u32, (from, to): (f64, f64)) -> Self {
+        if amount.is_nan() || amount <= 0.0 {
+            return Self::NONE;
+        }
+        // Slowed down, each picture is shown several times, and the exposure still
+        // reaches to the next one.
+        let own = 1.0 / f64::from(if fps == 0 { PLENTY } else { fps });
+        let usual = own.max(f64::from(speed) / f64::from(shown.clamp(1, PLENTY)));
+        Self { open: f64::from(amount.min(1.0)) * LONGEST * usual, even: EVEN * usual, usual, from, to }
     }
 
     /// How far before and after a picture others are needed for it.
@@ -153,9 +175,11 @@ pub struct MotionBlur {
     even: Sheet,
     /// The light of a short piece of the way.
     exposed: Sheet,
-    /// The light of one exposure and the sums so far. Only there when several
-    /// pictures were added to one.
-    sums: Option<[Sheet; 3]>,
+    /// The light of one exposure, and what moves the furthest over each pixel.
+    light: Sheet,
+    trace: Sheet,
+    /// Only there when several pictures were added to one.
+    sums: Option<[Sheet; 2]>,
     done: Sheet,
 }
 
@@ -194,6 +218,8 @@ impl MotionBlur {
             places: Sheet::small(device, size)?,
             even: Sheet::small(device, parts_of(size, GROUP))?,
             exposed: Sheet::new(device, size, DXGI_FORMAT_R10G10B10A2_UNORM)?,
+            light: exact(size)?,
+            trace: Sheet::new(device, size, DXGI_FORMAT_R16G16_SNORM)?,
             sums: None,
             done: Sheet::new(device, size, format)?,
         })
@@ -236,7 +262,8 @@ impl MotionBlur {
         unsafe { context.CopyResource(&shot.picture.texture, picture) };
         shot.levels.fill(&self.programs, context, &shot.picture, self.scale);
         self.shots.push_back(shot);
-        Ok(())
+        // Early, so that the card knows the answer by the time it is needed.
+        self.find_ways(context, self.shots.len().saturating_sub(2))
     }
 
     /// Time of the newest picture taken in.
@@ -258,9 +285,12 @@ impl MotionBlur {
     }
 
     /// Whether the picture of `secs` needs later ones than there are so far.
-    pub fn needs_more(&self, secs: f64, light: Exposure) -> bool {
+    /// `spare`: so many after those should be there too. The card works on them
+    /// already, so its answers are there by the time they are needed.
+    pub fn needs_more(&self, secs: f64, light: Exposure, spare: usize) -> bool {
         // One that reaches beyond the end, and that it can move towards.
-        !self.shots.iter().any(|s| s.secs > secs + CLOSE && s.secs >= secs + light.reach() - CLOSE)
+        let will_do = |s: &&Shot| s.secs > secs + CLOSE && s.secs >= secs + light.reach() - CLOSE;
+        self.shots.iter().filter(will_do).count() <= spare
     }
 
     /// All that is known about when things happened around a picture. Before the
@@ -300,22 +330,24 @@ impl MotionBlur {
             }
             self.get_to_know(context, p)?;
         }
+        let lit = [&self.light, &self.trace, &self.even].map(Some);
         if let [one] = pieces[..] {
-            self.expose(context, &one, Step::ExposeAlone, &self.done)?;
+            self.expose(context, &one)?;
+            self.programs.run(context, Step::DevelopAlone, &Told::default(), &lit, &[&self.done]);
         } else {
             if self.sums.is_none() {
                 let sheet = || Sheet::exact(&self.device, self.size);
-                self.sums = Some([sheet()?, sheet()?, sheet()?]);
+                self.sums = Some([sheet()?, sheet()?]);
             }
-            let [light, sums @ ..] = self.sums.as_ref().ok_or("no sums")?;
+            let sums = self.sums.as_ref().ok_or("no sums")?;
             for (n, p) in pieces.iter().enumerate() {
-                self.expose(context, p, Step::Expose, light)?;
+                self.expose(context, p)?;
                 // Nothing comes in from beyond a cut.
                 let pairs = at.min(p.shot)..at.max(p.shot);
                 let judged: Vec<_> = pairs.take(PAIRS).map(|i| self.shots[i].next.as_ref().map(|ways| &ways[0].judged)).collect();
                 let told = Told { share: p.share, below: judged.len() as i32, ..Told::default() };
                 let so_far = (n > 0).then_some(&sums[1 - n % 2]);
-                self.programs.run(context, Step::Add, &told, &[&[Some(light), so_far][..], &judged].concat(), &[&sums[n % 2]]);
+                self.programs.run(context, Step::Add, &told, &[&lit[..], &[so_far], &judged].concat(), &[&sums[n % 2]]);
             }
             self.programs.run(context, Step::Develop, &Told::default(), &[Some(&sums[(pieces.len() - 1) % 2])], &[&self.done]);
         }
@@ -344,15 +376,17 @@ impl MotionBlur {
         };
         let (a, b) = (&self.shots[first].levels, &self.shots[first + 1].levels);
         self.search.both(&self.programs, context, a, b, &ways);
+        ways[0].answer.ask(context, &ways[0].judged);
         self.shots[first].next = Some(ways);
         Ok(())
     }
 
-    /// Asks the card how far everything went from picture `first` to the next.
+    /// How far everything went from picture `first` to the next. Waits for the card
+    /// if it has only just begun to look for that.
     fn measure(&mut self, context: &ID3D11DeviceContext, first: usize) -> Result<(), String> {
         let Some(shot) = self.shots.get_mut(first) else { return Ok(()) };
         if let (None, Some(ways)) = (shot.sure, &shot.next) {
-            let [together, far, agree, _] = self.programs.read(context, &ways[0].judged)?;
+            let [together, far, agree, _] = ways[0].answer.read(context)?;
             let sure = if together > 0.5 { ((agree - 0.1) / 0.1).clamp(0.0, 1.0) } else { 0.0 };
             let wide = f64::from(self.size.0.max(self.size.1));
             shot.far = (sure > 0.2).then(|| f64::from(far) * f64::from(self.scale) * 1920.0 / wide);
@@ -425,18 +459,19 @@ impl MotionBlur {
         run(Step::Settle, &told, &[&read[..], &passes].concat(), &[&to.places, &to.special]);
     }
 
-    /// Collects the light of a piece with the last of the programs.
-    fn expose(&self, context: &ID3D11DeviceContext, p: &Piece, last: Step, to: &Sheet) -> Result<(), String> {
+    /// Collects the light of a piece.
+    fn expose(&self, context: &ID3D11DeviceContext, p: &Piece) -> Result<(), String> {
         let shot = &self.shots[p.shot];
         let known = shot.known.as_ref().ok_or("nothing is known about that picture")?;
         let told = Told { from: p.from, to: p.to, at: p.at, rates: p.rates, most: STEPS, ..known.told };
-        let run = |step, read: &[Option<&Sheet>], write: &Sheet| self.programs.run(context, step, &told, read, &[write]);
+        let run = |step, read: &[Option<&Sheet>], write: &[&Sheet]| self.programs.run(context, step, &told, read, write);
         let ([middle, kind], [first, second, camera]) = (&known.common, &known.around);
-        run(Step::Even, &[middle, kind, &known.special, first, second, camera].map(Some), &self.even);
+        run(Step::Even, &[middle, kind, &known.special, first, second, camera].map(Some), &[&self.even]);
         let around = [&known.ways, &known.places, first, second, camera, &self.even].map(Some);
-        let with = |first| [&[Some(first)][..], &around].concat();
-        run(Step::ExposeFirst, &with(&shot.picture), &self.exposed);
-        run(last, &with(&self.exposed), to);
+        let (later, earlier) = (self.shots.get(p.shot + 1), p.shot.checked_sub(1).map(|i| &self.shots[i]));
+        let pictures = [Some(shot), later, earlier].map(|s| s.map(|s| &s.picture));
+        run(Step::ExposeFirst, &[&[Some(&shot.picture)][..], &around].concat(), &[&self.exposed]);
+        run(Step::Expose, &[&[Some(&self.exposed)][..], &around, &pictures].concat(), &[&self.light, &self.trace]);
         Ok(())
     }
 }

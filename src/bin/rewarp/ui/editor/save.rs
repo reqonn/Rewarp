@@ -74,7 +74,7 @@ pub(super) fn poll(state: &mut RewarpUiState, now: f64) {
     }
 }
 
-const NO_BLUR: &str = "Saved without motion blur. Your graphics card can't make it.";
+const NO_BLUR: &str = "Saved without smoothness. Your graphics card can't make it.";
 
 /// Closing the window would end a running save. Keeps it open and asks.
 pub(in crate::ui) fn hold_close(ctx: &egui::Context, state: &RewarpUiState) -> bool {
@@ -168,6 +168,25 @@ fn used(project: &Project, clips: &[ClipRecord]) -> Vec<i64> {
     known.chain(clips.iter().filter(by_file).map(|clip| clip.id)).collect()
 }
 
+/// Whether the video is smooth already, so that the player adds nothing to it.
+fn is_smooth(project: &Project, clips: &[ClipRecord]) -> bool {
+    let was_smooth = |id: i64| clips.iter().any(|clip| clip.id == id && clip.smooth);
+    let mut shown = project.media.iter().enumerate().filter(|(i, _)| project.uses(*i));
+    project.has_blur() || shown.any(|(_, media)| media.clip.is_some_and(was_smooth))
+}
+
+/// The same format as the clip, so it plays wherever that does. Very wide
+/// pictures do not fit into H.264.
+pub(crate) fn format_like(clip: &ClipRecord, project: &Project) -> Options {
+    let (w, h) = project.canvas();
+    let codec = match clip.codec.as_str() {
+        "H.264" if w.max(h) <= 4096 => VideoCodec::H264,
+        "AV1" => VideoCodec::Av1,
+        _ => VideoCodec::Hevc,
+    };
+    Options { codec, quality: QUALITY, ..Options::default() }
+}
+
 fn start(ctx: &egui::Context, e: &Editor, library: &LibrarySettings, clips: &[ClipRecord]) -> SaveJob {
     let (progress, cancel) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(false)));
     let (tx, rx) = mpsc::channel();
@@ -176,17 +195,8 @@ fn start(ctx: &egui::Context, e: &Editor, library: &LibrarySettings, clips: &[Cl
     let title = e.name.trim().to_owned();
     let job = SaveJob { progress: progress.clone(), cancel: cancel.clone(), rx, out: out.clone() };
     let (project, ctx) = (e.h.now().clone(), ctx.clone());
-    let used = used(&project, clips);
-    let add = Request::AddEdited { path: out.to_string_lossy().into_owned(), source_id: e.clip.id, title, used };
-    // The same format as the clip, so it plays wherever that does. Very wide
-    // pictures do not fit into H.264.
-    let (w, h) = project.canvas();
-    let codec = match e.clip.codec.as_str() {
-        "H.264" if w.max(h) <= 4096 => VideoCodec::H264,
-        "AV1" => VideoCodec::Av1,
-        _ => VideoCodec::Hevc,
-    };
-    let o = Options { codec, quality: QUALITY, ..Options::default() };
+    let (used, smooth, source_id) = (used(&project, clips), is_smooth(&project, clips), e.clip.id);
+    let o = format_like(&e.clip, &project);
     std::thread::spawn(move || {
         // Games come first.
         rewarp::win_ffi::lower_thread_priority();
@@ -194,9 +204,13 @@ fn start(ctx: &egui::Context, e: &Editor, library: &LibrarySettings, clips: &[Cl
             let _ = std::fs::create_dir_all(dir);
             clean_up(dir);
         }
-        let r = render_video(&project, &out, o, &progress, &cancel);
-        let r = r.and_then(|n| add_to_library(&add).map(|()| n));
-        let _ = tx.send(r);
+        let made = render_video(&project, &out, o, &progress, &cancel).and_then(|made| {
+            let path = out.to_string_lossy().into_owned();
+            let smooth = smooth && !made.blur_is_missing;
+            add_to_library(&Request::AddEdited { path, source_id, title, used, smooth })?;
+            Ok(made)
+        });
+        let _ = tx.send(made);
         ctx.request_repaint();
     });
     job
@@ -228,6 +242,20 @@ mod tests {
         project.add_music(r"C:\Clips\3.mp4".into(), "b".into(), 5.0, 0.0);
         project.media.push(video("c:/clips/4.mp4"));
         assert_eq!(used(&project, &clips), [1, 3, 4]);
+    }
+
+    #[test]
+    fn what_was_made_smooth_once_is_known() {
+        let clips = [clip(1), ClipRecord { smooth: true, ..clip(2) }];
+        let video = |id: i64| Media { clip: Some(id), still: false, ..Media::picture(format!("{id}.mp4"), "a".into(), 320, 180) };
+        let mut project = Project::new(video(1));
+        assert!(!is_smooth(&project, &clips));
+        let later = project.import(video(2));
+        assert!(!is_smooth(&project, &clips), "only imported");
+        project.add_media(project.media[later].clone(), 1);
+        assert!(is_smooth(&project, &clips), "a smooth clip is in it");
+        project = Project::new(Media { blur: 0.5, ..video(1) });
+        assert!(is_smooth(&project, &clips), "made smooth in the editor");
     }
 
     #[test]

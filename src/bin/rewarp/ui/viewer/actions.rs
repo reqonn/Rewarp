@@ -29,7 +29,7 @@ impl Action {
                 request_open(state, f, id);
             }
             Action::Copy => save::copy(state, f, l),
-            Action::Compress(mb) => compress::begin(state, f, compress::saved_options(state, mb)),
+            Action::Compress(mb) => compress::begin(state, f, compress::saved_options(state, f.clip, mb)),
             Action::Edit if f.has_edits => crate::ui::editor::go_on_with(f.ctx, state, f.clip),
             Action::Edit => crate::ui::editor::open(f.ctx, state, f.clip),
             Action::Montage => crate::ui::editor::start_montage(f.ctx, state, vec![f.clip.clone()]),

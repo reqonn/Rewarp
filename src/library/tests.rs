@@ -34,6 +34,7 @@ fn sample(width: u32, height: u32, duration_secs: f32) -> ClipRecord {
         bytes: 1,
         made_at: 0,
         marks: Vec::new(),
+        smooth: false,
         id: 1,
         title: String::new(),
         game: String::new(),
@@ -121,6 +122,7 @@ fn registering_again_keeps_what_the_user_added() {
         .unwrap();
     assert_eq!((first.bytes, first.picture.as_str()), (5, ""));
     assert_eq!(library.toggle_favorite(first.id), Ok(true));
+    library.set_smooth(first.id).unwrap();
     library.set_bookmarks(first.id, &[8400, 1200].map(Mark::plain)).unwrap();
     library
         .change(
@@ -132,7 +134,7 @@ fn registering_again_keeps_what_the_user_added() {
     let again = library
         .register_clip(&file, &dir, "New", "Rust", &meta(1280, 720), 2)
         .unwrap();
-    assert_eq!((again.id, again.favorite), (first.id, true));
+    assert_eq!((again.id, again.favorite, again.smooth), (first.id, true, true));
     assert_eq!(again.collection.as_deref(), Some("A/B"));
     assert_eq!(again.marks, [8400, 1200].map(Mark::plain));
     assert_eq!((again.title.as_str(), again.game.as_str()), ("New", "Rust"));
@@ -198,13 +200,21 @@ fn damaged_entries_do_not_hide_the_rest() {
     assert_eq!(listed[0].marks, [1200, 8400].map(Mark::plain));
 }
 
-/// A database from before bookmarks, with one clip in it.
+/// The names of the columns a database does not have.
+fn missing(conn: &Connection) -> Vec<&'static str> {
+    missing_columns(conn).unwrap().into_iter().map(|(name, _)| name).collect()
+}
+
+/// A database from before there were bookmarks, with one clip in it.
 fn old_database(path: &Path) -> Connection {
     let conn = Connection::open(path).unwrap();
-    let table = create_table();
-    assert!(table.contains("bookmarks TEXT, "));
-    conn.execute_batch(&table.replace("bookmarks TEXT, ", "")).unwrap();
-    assert!(!has_bookmarks(&conn).unwrap());
+    let mut table = create_table();
+    for later in ["bookmarks TEXT, ", ", smooth INTEGER NOT NULL DEFAULT 0"] {
+        assert!(table.contains(later));
+        table = table.replace(later, "");
+    }
+    conn.execute_batch(&table).unwrap();
+    assert_eq!(missing(&conn), ["bookmarks", "smooth"]);
     conn.execute_batch(
         "INSERT INTO clips VALUES
          (7, 'a.mp4', '', 'Ace', 'Hades', 3.5, 1920, 1080, 60, 'H.264', 9, 1, 1, 'A', NULL)",
@@ -221,7 +231,7 @@ fn upgrades_an_old_database() {
     for _ in 0..2 {
         let library = ClipLibrary::open(&path).unwrap();
         let clip = library.clip(7).unwrap();
-        assert_eq!((clip.title.as_str(), clip.favorite), ("Ace", true));
+        assert_eq!((clip.title.as_str(), clip.favorite, clip.smooth), ("Ace", true, false));
         library.set_bookmarks(7, &[1, 2].map(Mark::plain)).unwrap();
         assert_eq!(library.clip(7).unwrap().marks, [1, 2].map(Mark::plain));
         assert!(is_current(&library.conn).unwrap());
@@ -238,7 +248,7 @@ fn a_failed_upgrade_changes_nothing() {
         .unwrap();
     let error = ClipLibrary::open(&path).err().unwrap();
     assert!(error.starts_with("init schema: "), "{error}");
-    assert!(!has_bookmarks(&conn).unwrap());
+    assert_eq!(missing(&conn), ["bookmarks", "smooth"]);
     conn.execute_batch("DROP TABLE idx_clips_prune").unwrap();
     assert_eq!(
         ClipLibrary::open(&path).unwrap().clip(7).unwrap().title,
@@ -568,11 +578,12 @@ fn from_a_library_sorted_by_game_the_folders_of_the_app_are_kept() {
     let root: &Path = &dir;
     let file = root.join("Hades").join("a.mp4");
     put(&file, b"clip");
-    let tag = crate::clip_tag::ClipTag { game: "Hades".into(), title: "Ace".into(), collection: Some("Aces".into()), ..Default::default() };
+    let tag = crate::clip_tag::ClipTag { game: "Hades".into(), title: "Ace".into(), collection: Some("Aces".into()), smooth: true, ..Default::default() };
     crate::clip_tag::write(&file, &tag).unwrap();
     let library = memory();
     library.sync_folder(root, Layout::AsInApp).unwrap();
-    assert_eq!(library.list_active_clips().unwrap()[0].collection.as_deref(), Some("Aces"));
+    let found = library.list_active_clips().unwrap().remove(0);
+    assert_eq!((found.collection.as_deref(), found.smooth), (Some("Aces"), true));
 }
 
 #[test]
