@@ -1,14 +1,15 @@
 //! The hidden window with the tray icon. It also receives the hotkeys, so
 //! nothing here may wait: slow actions get a thread.
 
-use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
-use rewarp::app_icon::render_icon_rgba;
+use rewarp::app_icon::{render_grey_icon_rgba, render_icon_rgba};
+use rewarp::ipc::CaptureTrouble;
 use rewarp::log;
-use rewarp::win_ffi::{create_hicon_from_rgba, destroy_hicon, to_wide_null};
+use rewarp::win_ffi::{create_hicon_from_rgba, destroy_hicon};
 use windows::core::w;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -29,10 +30,12 @@ use super::hotkeys::{self, WM_GAME_HOTKEYS, WM_REBIND_HOTKEYS, WM_RETRY_HOTKEYS}
 use super::lifecycle::finish_saves;
 use super::menu::{self, Action};
 use super::recording::toggle_recording;
-use super::saving::trigger_save_clip;
+use super::saving::save_clip_or_say_why;
 use super::window;
 
 const WM_TRAY_ICON: u32 = WM_APP + 1;
+/// The icon has to look different now.
+const WM_STATE: u32 = WM_APP + 6;
 pub(super) const TRAY_ICON_ID: u32 = 1;
 const ICON_SIZE: u32 = 64;
 /// The timer that tries again to add the icon.
@@ -47,10 +50,52 @@ pub(super) static TRAY_CORE: OnceLock<Arc<Mutex<DaemonCore>>> = OnceLock::new();
 
 /// The tray window, 0 while there is none.
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
-/// The drawn icon, 0 when Windows' own is used.
-static ICON: AtomicIsize = AtomicIsize::new(0);
+/// The drawn icons, in white and in grey. 0 where Windows' own is used.
+static ICONS: [AtomicIsize; 2] = [const { AtomicIsize::new(0) }; 2];
+/// A `State`.
+static STATE: AtomicU8 = AtomicU8::new(0);
 /// What Explorer broadcasts after it was started again.
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+
+/// What the icon says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    Ready,
+    Off,
+    Trouble,
+}
+
+impl State {
+    const ALL: [Self; 3] = [Self::Ready, Self::Off, Self::Trouble];
+
+    fn of(core: &DaemonCore) -> Self {
+        match core.trouble {
+            Some(_) => Self::Trouble,
+            None if core.config.replay.on || core.recording_wanted() => Self::Ready,
+            None => Self::Off,
+        }
+    }
+
+    fn now() -> Self {
+        Self::ALL[usize::from(STATE.load(Ordering::Acquire))]
+    }
+
+    fn tip(self) -> String {
+        match self {
+            Self::Ready => "Rewarp".to_owned(),
+            Self::Off => "Rewarp: Capture is disabled".to_owned(),
+            Self::Trouble => format!("Rewarp: {}", CaptureTrouble::TITLE),
+        }
+    }
+}
+
+/// From the game watch, at every look.
+pub(super) fn follow(core: &DaemonCore) {
+    let state = State::of(core) as u8;
+    if STATE.swap(state, Ordering::AcqRel) != state {
+        post(WM_STATE);
+    }
+}
 
 pub(super) fn tray_window() -> Option<HWND> {
     match WINDOW.load(Ordering::Acquire) {
@@ -80,8 +125,9 @@ pub(super) fn run(core: &Core) -> Result<(), String> {
     unsafe {
         hotkeys::register_all_hotkeys(hwnd, &config);
     }
-    if let Some(icon) = create_hicon_from_rgba(&render_icon_rgba(ICON_SIZE), ICON_SIZE, ICON_SIZE) {
-        ICON.store(icon.0 as isize, Ordering::Release);
+    for (place, picture) in ICONS.iter().zip([render_icon_rgba(ICON_SIZE), render_grey_icon_rgba(ICON_SIZE)]) {
+        let icon = create_hicon_from_rgba(&picture, ICON_SIZE, ICON_SIZE);
+        place.store(icon.map_or(0, |icon| icon.0 as isize), Ordering::Release);
     }
     add_icon(hwnd);
     // A shutdown asked for before the window was there could not be posted.
@@ -97,8 +143,7 @@ pub(super) fn run(core: &Core) -> Result<(), String> {
         let _ = Shell_NotifyIconW(NIM_DELETE, &icon_data(hwnd));
         let _ = DestroyWindow(hwnd);
     }
-    let icon = ICON.swap(0, Ordering::AcqRel);
-    if icon != 0 {
+    for icon in ICONS.iter().map(|icon| icon.swap(0, Ordering::AcqRel)).filter(|icon| *icon != 0) {
         destroy_hicon(HICON(icon as *mut _));
     }
     Ok(())
@@ -154,7 +199,8 @@ fn run_messages() {
 }
 
 fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
-    let icon = match ICON.load(Ordering::Acquire) {
+    let state = State::now();
+    let icon = match ICONS[usize::from(state != State::Ready)].load(Ordering::Acquire) {
         // SAFETY: loads an icon that is part of Windows.
         0 => unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap_or_default(),
         icon => HICON(icon as *mut _),
@@ -168,8 +214,7 @@ fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
         hIcon: icon,
         ..Default::default()
     };
-    let tip = to_wide_null("Rewarp");
-    data.szTip[..tip.len()].copy_from_slice(&tip);
+    fill(&mut data.szTip, &state.tip());
     data
 }
 
@@ -240,6 +285,9 @@ unsafe extern "system" fn on_message(
                 return LRESULT(1);
             }
             WM_TIMER if wparam.0 == ICON_TIMER => add_icon(hwnd),
+            WM_STATE => {
+                let _ = Shell_NotifyIconW(NIM_MODIFY, &icon_data(hwnd));
+            }
             WM_HOTKEY => hotkeys::hotkey_message(wparam.0 as i32),
             WM_GAME_HOTKEYS => hotkeys::follow_game(hwnd),
             WM_REBIND_HOTKEYS | WM_RETRY_HOTKEYS => {
@@ -291,11 +339,7 @@ unsafe fn show_menu(hwnd: HWND, core: &Core) {
     match action {
         Action::Open => window::open(),
         Action::Folder => on_thread(core, open_clips_folder),
-        Action::SaveClip => on_thread(core, |core| {
-            if let Err(e) = trigger_save_clip(core) {
-                hold(core).push_event(format!("Clip not saved: {e}"));
-            }
-        }),
+        Action::SaveClip => on_thread(core, save_clip_or_say_why),
         Action::Record => on_thread(core, |core| {
             // A failed start is an event already.
             if let Err(e) = toggle_recording(core) {
@@ -351,9 +395,21 @@ mod tests {
     }
 
     #[test]
-    fn the_icon_has_its_tooltip() {
-        let data = icon_data(HWND::default());
-        assert_eq!(String::from_utf16_lossy(&data.szTip[..7]), "Rewarp\0");
-        assert_eq!((data.uID, data.uCallbackMessage), (TRAY_ICON_ID, WM_APP + 1));
+    fn the_icon_says_whether_the_capture_works() {
+        let core = super::super::testing::TestCore::new();
+        let says = || {
+            follow(&core.hold());
+            let data = icon_data(HWND::default());
+            assert_eq!((data.uID, data.uCallbackMessage), (TRAY_ICON_ID, WM_APP + 1));
+            let tip = String::from_utf16_lossy(&data.szTip);
+            tip.trim_end_matches('\0').to_owned()
+        };
+        assert_eq!(says(), "Rewarp");
+        core.hold().config.replay.switch(false);
+        assert_eq!(says(), "Rewarp: Capture is disabled");
+        core.hold().trouble = Some(CaptureTrouble::NoEncoder);
+        assert_eq!(says(), "Rewarp: Capture isn't working");
+        (core.hold().trouble, core.hold().config.replay.on) = (None, true);
+        assert_eq!(says(), "Rewarp");
     }
 }

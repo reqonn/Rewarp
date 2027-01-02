@@ -17,7 +17,7 @@ use super::core::{hold, Core, DaemonCore, DESKTOP};
 use super::lifecycle::{stopped, GAME_CHANGE};
 use super::recording::{end_recording_in_trouble, stop_recording_locked};
 use super::requests::finish_recording;
-use super::{notice, window};
+use super::{notice, tray, window};
 
 /// The user pinned another game or none.
 pub(super) static PREFERRED_GAME_CHANGED: AtomicBool = AtomicBool::new(false);
@@ -38,6 +38,7 @@ pub(super) fn run_foreground_poll_loop(core: &Core, stop: &AtomicBool) {
         let pin_changed = PREFERRED_GAME_CHANGED.swap(false, Ordering::AcqRel);
         end_recording_in_trouble(core);
         watch.look(core, pin_changed);
+        tray::follow(&hold(core));
         GAME_CHANGE.wait(Some(LOOK_EVERY));
     }
 }

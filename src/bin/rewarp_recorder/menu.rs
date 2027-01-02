@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 
+use rewarp::ipc::CaptureTrouble;
 use rewarp::ui_kit::theme::color;
 use rewarp::win_ffi::hotkey_hint;
 use windows::Win32::Foundation::{COLORREF, RECT, SIZE};
@@ -72,7 +73,9 @@ impl Status {
         let cfg = &g.config;
         let recording = g.recording_active.load(Ordering::Relaxed);
         let desktop = g.records_desktop();
-        let (text, light) = if recording {
+        let (text, light) = if g.trouble.is_some() {
+            (CaptureTrouble::TITLE.to_owned(), color::WARNING)
+        } else if recording {
             let start = g.recording_started_at_secs.load(Ordering::Relaxed) as i64;
             let secs = (unix_now_secs() - start).max(0);
             (format!("Recording {:02}:{:02}", secs / 60, secs % 60), color::RECORD)

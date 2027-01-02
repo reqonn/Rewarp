@@ -1,15 +1,17 @@
 //! A small card that says whether the capture is on: when a game starts while
-//! it is disabled, and when the hotkey has turned it on or off. It goes by
-//! itself and never takes the keyboard. The settings can turn off both.
+//! it is disabled, and when the hotkey has turned it on or off. The settings can
+//! turn off both. Another one says what went wrong, which nobody would see in a
+//! game. They go by themselves and never take the keyboard.
 
 use std::cell::RefCell;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use rewarp::audio::{play, Chime};
 use rewarp::canvas::{Canvas, Font, Rgb};
 use rewarp::game_detector::DetectedGame;
+use rewarp::ipc::CaptureTrouble;
 use rewarp::log;
 use rewarp::ui_kit::icons;
 use windows::core::w;
@@ -30,6 +32,8 @@ use super::snip::{forget_quit, has_screen_to_itself};
 const WAITS: Duration = Duration::from_secs(3);
 const LOOKS_EVERY: Duration = Duration::from_millis(500);
 const STAYS: Duration = Duration::from_secs(8);
+/// An answer to a key that was pressed.
+const STAYS_SHORT: Duration = Duration::from_secs(5);
 /// After a change, or while the pointer is on it.
 const STAYS_AFTER: Duration = Duration::from_secs(2);
 const TICK_MS: u32 = 100;
@@ -41,24 +45,58 @@ const MUTED: Rgb = [160, 160, 168];
 const LIME: Rgb = [182, 240, 60];
 const LIME_LIT: Rgb = [199, 250, 94];
 const ON_LIME: Rgb = [12, 12, 13];
+const AMBER: Rgb = [245, 166, 35];
 
 /// Where everything is, in points: left, top, right, bottom.
 struct Layout {
     size: (f32, f32),
     sign: [f32; 4],
     title: [f32; 4],
+    /// Below the title.
+    line: [f32; 4],
 }
 
 /// With the name of the game, a button and an x.
-const REMINDER: Layout = Layout { size: (324.0, 62.0), sign: [14.0, 0.0, 38.0, 62.0], title: [50.0, 11.0, 192.0, 32.0] };
-const NAME: [f32; 4] = [50.0, 31.0, 192.0, 50.0];
+const REMINDER: Layout =
+    Layout { size: (324.0, 62.0), sign: [14.0, 0.0, 38.0, 62.0], title: [50.0, 11.0, 192.0, 32.0], line: [50.0, 31.0, 192.0, 50.0] };
 const TURN_ON: [f32; 4] = [198.0, 15.0, 276.0, 47.0];
 const CLOSE: [f32; 4] = [284.0, 15.0, 316.0, 47.0];
 
-const SWITCHED: Layout = Layout { size: (206.0, 50.0), sign: [14.0, 0.0, 38.0, 50.0], title: [50.0, 0.0, 192.0, 50.0] };
+/// With an x.
+const TROUBLE: Layout =
+    Layout { size: (324.0, 62.0), sign: [14.0, 0.0, 38.0, 62.0], title: [50.0, 11.0, 278.0, 32.0], line: [50.0, 31.0, 278.0, 50.0] };
+
+const SWITCHED: Layout = Layout { size: (206.0, 50.0), sign: [14.0, 0.0, 38.0, 50.0], title: [50.0, 0.0, 192.0, 50.0], line: [0.0; 4] };
 
 /// One of them says what the capture does, whatever it was opened for.
 static SHOWN: AtomicBool = AtomicBool::new(false);
+
+/// Something went wrong.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Trouble {
+    /// Nothing is captured although it should be.
+    Capture(CaptureTrouble),
+    /// The save key was pressed and there is no clip. This is why.
+    NoClip(String),
+    /// The recorder crashed and runs again.
+    Restarted,
+}
+
+impl Trouble {
+    fn words(&self) -> (&'static str, &str) {
+        match self {
+            Self::Capture(why) => (CaptureTrouble::TITLE, why.why()),
+            // What helps does not fit, and the window says it.
+            Self::NoClip(why) => ("Clip not saved", why.split(". ").next().unwrap_or_default().trim_end_matches('.')),
+            Self::Restarted => ("Rewarp had to start again", "The recorder had a problem"),
+        }
+    }
+
+    /// There is nothing to say any more.
+    fn is_over(&self, core: &DaemonCore) -> bool {
+        matches!(self, Self::Capture(_)) && core.trouble.is_none()
+    }
+}
 
 /// Why it is there.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +105,7 @@ enum About {
     Game(String),
     /// The hotkey has turned the capture on or off.
     Hotkey,
+    Trouble(Trouble),
 }
 
 impl About {
@@ -74,6 +113,15 @@ impl About {
         match self {
             Self::Game(_) => &REMINDER,
             Self::Hotkey => &SWITCHED,
+            Self::Trouble(_) => &TROUBLE,
+        }
+    }
+
+    fn stays(&self) -> Duration {
+        match self {
+            Self::Hotkey => STAYS_AFTER,
+            Self::Trouble(Trouble::NoClip(_)) => STAYS_SHORT,
+            _ => STAYS,
         }
     }
 }
@@ -106,9 +154,36 @@ pub(super) fn game_started(core: &Core, game: &DetectedGame) {
 /// The hotkey has turned the capture on or off. Returns when the card is gone.
 pub(super) fn switched(core: &Core) {
     if hold(core).config.replay.say_switched {
-        // SAFETY: only asks.
-        let front = unsafe { GetForegroundWindow() }.0 as isize;
-        open(core.clone(), About::Hotkey, if front == 0 { By::Point(pointer()) } else { By::Window(front) });
+        open(core.clone(), About::Hotkey, in_front());
+    }
+}
+
+/// With a sound, which is all there can be over a game that has the screen to
+/// itself. Then the card comes later, unless it is the answer to a key.
+pub(super) fn trouble(core: &Core, trouble: Trouble) {
+    static WAITING: AtomicBool = AtomicBool::new(false);
+    play(Chime::Failed);
+    // The tests open no windows on their own.
+    let Some(waiting) = Claim::take(&WAITING).filter(|_| !cfg!(test)) else { return };
+    let core = core.clone();
+    let _ = spawn("notice", move || {
+        while has_screen_to_itself() || SHOWN.load(Ordering::Acquire) {
+            if matches!(trouble, Trouble::NoClip(_)) || trouble.is_over(&hold(&core)) {
+                return;
+            }
+            thread::sleep(LOOKS_EVERY);
+        }
+        drop(waiting);
+        open(core, About::Trouble(trouble), in_front());
+    });
+}
+
+/// The screen of the window in front, or else of the pointer.
+fn in_front() -> By {
+    // SAFETY: only asks.
+    match unsafe { GetForegroundWindow() }.0 as isize {
+        0 => By::Point(pointer()),
+        front => By::Window(front),
     }
 }
 
@@ -223,7 +298,7 @@ impl Notice {
             paint,
             hwnd: HWND::default(),
             motion: Motion::new(),
-            ends: Instant::now() + if about == About::Hotkey { STAYS_AFTER } else { STAYS },
+            ends: Instant::now() + about.stays(),
             under: None,
             claim: None,
             core,
@@ -236,27 +311,34 @@ impl Notice {
             let a = self.paint.area(points);
             (a.left..a.right).contains(&p.x) && (a.top..a.bottom).contains(&p.y)
         };
-        if self.about == About::Hotkey {
-            None
-        } else if on(CLOSE) {
-            Some(Part::Close)
-        } else {
-            (!self.on && on(TURN_ON)).then_some(Part::TurnOn)
+        match &self.about {
+            About::Hotkey => None,
+            _ if on(CLOSE) => Some(Part::Close),
+            About::Game(_) => (!self.on && on(TURN_ON)).then_some(Part::TurnOn),
+            About::Trouble(_) => None,
         }
     }
 
     fn compose(&mut self) {
         let (left, middle) = (DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         let layout = self.about.layout();
-        let [sign, title, name, turn_on, close] = [layout.sign, layout.title, NAME, TURN_ON, CLOSE].map(|points| self.paint.area(points));
+        let [sign, title, line, turn_on, close] = [layout.sign, layout.title, layout.line, TURN_ON, CLOSE].map(|points| self.paint.area(points));
         let Paint { scale, canvas, font, thin, signs, small_signs, .. } = &mut self.paint;
         canvas.fill(canvas.whole(), 0.0, BACK, 1.0);
-        let (icon, ink, words) = if self.on { (icons::VIDEO, LIME, "Capture is on") } else { (icons::VIDEO_OFF, MUTED, "Capture is disabled") };
+        let (icon, ink, words, below) = match &self.about {
+            About::Trouble(trouble) => (icons::WARNING, AMBER, trouble.words().0, trouble.words().1),
+            about => {
+                let (icon, ink, words) = if self.on { (icons::VIDEO, LIME, "Capture is on") } else { (icons::VIDEO_OFF, MUTED, "Capture is disabled") };
+                (icon, ink, words, if let About::Game(game) = about { game.as_str() } else { "" })
+            }
+        };
         canvas.write(icon, signs, sign, middle, ink);
         canvas.write(words, font, title, left, TEXT);
-        let About::Game(game) = &self.about else { return };
-        canvas.write(game, thin, name, left, MUTED);
-        if !self.on {
+        if self.about == About::Hotkey {
+            return;
+        }
+        canvas.write(below, thin, line, left, MUTED);
+        if !self.on && matches!(self.about, About::Game(_)) {
             let back = if self.under == Some(Part::TurnOn) { LIME_LIT } else { LIME };
             canvas.fill(turn_on, 9.0 * *scale, back, 1.0);
             canvas.write("Turn on", font, turn_on, middle, ON_LIME);
@@ -305,7 +387,8 @@ impl Notice {
 
     /// Stays with the game when that goes to another window or screen.
     fn follow(&mut self) {
-        let game = matches!(self.about, About::Game(_)).then(|| hold(&self.core).active_hwnd).flatten();
+        let of_game = matches!(self.about, About::Game(_) | About::Trouble(Trouble::Capture(_)));
+        let game = of_game.then(|| hold(&self.core).active_hwnd).flatten();
         if let Some(window) = game {
             self.place.follow(By::Window(window));
         }
@@ -332,12 +415,17 @@ impl Notice {
         }
         let (on, settled) = {
             let c = hold(&self.core);
-            (c.config.replay.on, matches!(&self.about, About::Game(game) if !is_wanted(&c, game)))
+            let on = c.config.replay.on;
+            match &self.about {
+                About::Game(game) => (on, !on && !is_wanted(&c, game)),
+                About::Hotkey => (on, false),
+                About::Trouble(trouble) => (self.on, trouble.is_over(&c)),
+            }
         };
         if on != self.on && !self.motion.is_leaving() {
             self.say(on);
         }
-        if !on && settled || Instant::now() >= self.ends {
+        if settled || Instant::now() >= self.ends {
             self.leave();
         }
         let under = self.at(pointer);
@@ -401,7 +489,7 @@ fn with_notice<T>(job: impl FnOnce(&mut Notice) -> T) -> Option<T> {
 fn show(core: Core, about: About, by: By, claim: Claim) -> Result<(), String> {
     let room = Room::find(by).or_else(|| Room::find(By::Point(pointer()))).ok_or("there is no screen")?;
     // Without the capture nothing is recorded, so the reminder can be in pictures of the screen.
-    let window = if about == About::Hotkey { sheet::open } else { sheet::open_plain };
+    let window = if matches!(about, About::Game(_)) { sheet::open_plain } else { sheet::open };
     let mut notice = Notice::new(core, about, by, room)?;
     forget_quit();
     let hwnd = window(w!("RewarpNotice"), Some(on_message)).map_err(|e| e.to_string())?;
@@ -571,6 +659,37 @@ mod tests {
     }
 
     #[test]
+    fn trouble_goes_when_it_is_over() {
+        let core = TestCore::new();
+        let why = CaptureTrouble::NoPicture;
+        core.hold().trouble = Some(why);
+        let mut n = notice(&core, About::Trouble(Trouble::Capture(why)));
+        n.look(AWAY);
+        // Turning the capture off is no news for it.
+        core.hold().config.replay.switch(false);
+        n.look(AWAY);
+        assert!(!n.motion.is_leaving() && n.at(middle(&n, TURN_ON)).is_none());
+        core.hold().trouble = None;
+        n.look(AWAY);
+        assert!(n.motion.is_leaving());
+
+        // The others are told, whatever comes after.
+        let mut n = notice(&core, About::Trouble(Trouble::Restarted));
+        n.look(AWAY);
+        assert!(!n.motion.is_leaving());
+        n.click(middle(&n, CLOSE));
+        assert!(n.motion.is_leaving());
+    }
+
+    #[test]
+    fn the_card_has_no_room_for_advice() {
+        let says = |why: &str| Trouble::NoClip(why.to_owned()).words().1.to_owned();
+        assert_eq!(says("No game detected. Start a game or choose Desktop"), "No game detected");
+        assert_eq!(says("Nothing recorded yet."), "Nothing recorded yet");
+        assert_eq!(says("The recorder had a problem"), "The recorder had a problem");
+    }
+
+    #[test]
     fn there_is_only_one_at_a_time() {
         let core = TestCore::new();
         static OTHER: AtomicBool = AtomicBool::new(false);
@@ -594,6 +713,15 @@ mod tests {
                 assert!(wide("Capture is disabled") <= title.right - title.left, "{scale}");
                 let button = n.paint.area(TURN_ON);
                 assert!(wide("Turn on") + (16.0 * scale) as i32 <= button.right - button.left, "{scale}");
+            }
+            let no_clip = super::super::saving::WHY_NO_CLIP.map(|why| Trouble::NoClip(why.to_owned()));
+            for trouble in CaptureTrouble::ALL.map(Trouble::Capture).into_iter().chain(no_clip).chain([Trouble::Restarted]) {
+                let (title, line) = trouble.words();
+                let mut n = notice(&core, About::Trouble(trouble.clone()));
+                n.paint = Paint::new(TROUBLE.size, scale).unwrap();
+                let room = n.paint.area(TROUBLE.line);
+                assert!(n.paint.canvas.measure(title, &n.paint.font).0 <= room.right - room.left, "{title}");
+                assert!(n.paint.canvas.measure(line, &n.paint.thin).0 <= room.right - room.left, "{line}");
             }
         }
     }
@@ -627,6 +755,8 @@ mod tests {
             ("switched_off", About::Hotkey, 1.0, None, false),
             ("switched_off_15", About::Hotkey, 1.5, None, false),
             ("switched_on_15", About::Hotkey, 1.5, None, true),
+            ("trouble", About::Trouble(Trouble::Capture(CaptureTrouble::NoEncoder)), 1.0, None, true),
+            ("trouble_15", About::Trouble(Trouble::NoClip("No game detected".into())), 1.5, None, true),
         ] {
             let size = about.layout().size;
             let mut n = notice(&core, about);

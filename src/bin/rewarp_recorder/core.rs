@@ -16,7 +16,7 @@ use rewarp::auto_clip::Highlight;
 use rewarp::capture::HardwareInfo;
 use rewarp::config::{AppConfig, ClipLength, VideoCodec};
 use rewarp::game_detector::DetectedGame;
-use rewarp::ipc::Event;
+use rewarp::ipc::{CaptureTrouble, Event};
 use rewarp::library::{ClipLibrary, ClipRecord};
 use rewarp::recorder::{RecordingSpooler, SpoolMark};
 use rewarp::ring_buffer::{CompressedRingBuffer, StreamFormat};
@@ -147,6 +147,8 @@ pub(super) struct DaemonCore {
     pub(super) packet_sink: Arc<Mutex<PacketSink>>,
     pub(super) ring_buffer_bytes: Arc<AtomicU64>,
     pub(super) capture_active: bool,
+    /// Nothing has come for a while although it should.
+    pub(super) trouble: Option<CaptureTrouble>,
     pub(super) capture_dims: (u32, u32),
     /// What the capture really runs on when it should be `hardware.measured_as()`.
     pub(super) recorded_on: String,
@@ -250,6 +252,7 @@ impl DaemonCore {
             packet_sink: Arc::new(Mutex::new(sink)),
             ring_buffer_bytes,
             capture_active: false,
+            trouble: None,
             capture_dims: (0, 0),
             recorded_on: String::new(),
             card_is_back: 0,

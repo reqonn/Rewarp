@@ -18,19 +18,19 @@ keeps running if the daemon restarts.
 |---|---|
 | `main` | Start-up, the message loop and shutdown. |
 | `core` | `DaemonCore`, the state behind the lock, and the snapshot sent to the UI. Settings are written in the background, always through `save_settings`. |
-| `capture_loop`, `audio_loop` | Feed picture and sound into the replay buffer. Both take what to record from `Live`, which looks at the core now and then without waiting for it. |
+| `capture_loop`, `audio_loop` | Feed picture and sound into the replay buffer. Both take what to record from `Live`, which looks at the core now and then without waiting for it. When nothing comes for a while although it should, `capture_loop::silence` notices (`DaemonCore::trouble`), and the card, the tray icon and the window say so. |
 | `saving`, `recording`, `screenshot` | Write a clip, a full recording or a still. |
 | `snip` + `snip/` | The screenshot key: `overlay` freezes the screen to mark an area or window (`choice`), with the `bar`, which starts at the top and can be moved, then it is copied, saved and shown in a `card`, or recorded by `filming` (`DaemonCore::begin_area`: the capture cuts that part out). The quick key takes everything at once (`screenshot`). Win+Shift+S and Print Screen open it when Rewarp is the default app for `ms-screenclip` (`screenshot::app` in the library). The Start menu entry (`--snipping-tool`) opens the same bar with New first (`tool`). Both have a second style with menus, Minimal (`SnipBar`). Without a running recorder the program is only this tool (`snip::alone`) and ends with it; recording a part of the screen turns it into the recorder. |
 | `screen_words` | Only with `auto-clips`. Reads the middle of the picture now and then for words like "ELIMINATED" (`auto_clip::words`, `read_text::built_in`). |
 | `requests` + `requests/` | Answers each `Request` from the UI: `clips`, `edits`, `settings`. |
 | `upkeep` | Every few seconds, whether a window is open or not: missing files, details in clip files, the backup shortly after every change, the Trash. Uses its own database connection; slow library work belongs here, never under the core lock. |
 | `games` | Reacts to foreground and pin changes, with a periodic check for closed windows. |
-| `notice` | The card that says whether capture is on: when a game starts while it is disabled, and after the hotkey. |
+| `notice` | The cards that say whether capture is on, when a game starts while it is disabled and after the hotkey, and what went wrong (`Trouble`): nothing is captured, there was nothing to save, the recorder crashed. |
 | `sheet`, `corner` | Small floating windows drawn by us, for `notice` and `snip`; the place of the cards in the lower right corner, one above the other, on the screen of the game. |
 | `lifecycle` | Wakes idle capture, audio and Discord workers on source or settings changes. Shutdown releases all waits. |
 | `hotkeys` | Registers the hotkeys with Windows (in games also with Shift and Ctrl held) and says when another program has one. The keyboard is never read; the window chooses hotkeys from its own messages. |
 | `talk_key` | Push to talk: looks at that one key, only while it is on and the microphone is recorded. |
-| `tray`, `menu`, `window` | The tray icon and its menu, and opening the Rewarp window on click. A second launch brings the existing window forward if Windows allows it. |
+| `tray`, `menu`, `window` | The tray icon, which is grey while nothing is captured, its menu, and opening the Rewarp window on click. A second launch brings the existing window forward if Windows allows it. |
 | `hardware`, `discord` | Encoder checks, Discord status. |
 | `auto_clips` | Automatic clips, only built with Cargo feature `auto-clips`: asks League for its events, takes the game state CS2 and Dota 2 post to `127.0.0.1:3721`, and saves a clip after a kill. |
 | `crash` | Starts the recorder again when all of it crashes; single threads are restarted by `supervised` in `main`. |

@@ -20,6 +20,7 @@ use rewarp::win_ffi::{qpc_now_100ns, unix_now_secs};
 use super::audio_loop::wait_for_sound;
 use super::core::{hold, Core, DaemonCore, PacketSink, TICKS_PER_SEC};
 use super::lifecycle::{go_on_in_background, in_background, wait_for_more};
+use super::notice::{self, Trouble};
 use super::requests::make_room;
 
 pub(super) use names::next_number;
@@ -29,7 +30,12 @@ pub(super) use write::{free_space_near, move_in, write_part, ClipJob, Kind, Writ
 pub(super) const KEEP_FOOTAGE_SECS: i64 = 120;
 
 const MAX_POST_CLIP_SECS: u32 = 15;
+const BUSY: &str = "Save already in progress";
+const TURNED_OFF: &str = "Capture is disabled. Turn on instant replay to save clips";
+const NO_SOURCE: &str = "No game detected. Start a game or choose Desktop";
 const NO_FOOTAGE_YET: &str = "Nothing recorded yet. Try again in a few seconds.";
+#[cfg(test)]
+pub(super) const WHY_NO_CLIP: [&str; 3] = [TURNED_OFF, NO_SOURCE, NO_FOOTAGE_YET];
 const FOOTAGE_WAIT: Duration = Duration::from_secs(3);
 const FOOTAGE_LOOK_EVERY: Duration = Duration::from_millis(35);
 
@@ -69,21 +75,31 @@ impl Wanted {
     }
 }
 
-/// The save key: answers at once, the rest happens in the background.
+/// The save key and the menu of the tray, where nobody sees an answer.
+pub(super) fn save_clip_or_say_why(core: &Core) {
+    let Err(why) = trigger_save_clip(core) else { return };
+    hold(core).push_event(format!("Clip not saved: {why}"));
+    // One is on its way then.
+    if why != BUSY {
+        notice::trouble(core, Trouble::NoClip(why));
+    }
+}
+
+/// Answers at once, the rest happens in the background.
 pub(super) fn trigger_save_clip(core: &Core) -> Result<String, String> {
-    let claim = SaveInFlightGuard::claim().ok_or("Save already in progress")?;
+    let claim = SaveInFlightGuard::claim().ok_or(BUSY)?;
     let (extra_secs, mut wanted, sink, work) = {
         let mut c = hold(core);
         if c.shutting_down {
             return Err("The recorder is closing".into());
         }
         if !c.config.replay.on {
-            return Err("Capture is disabled. Turn on instant replay to save clips".into());
+            return Err(TURNED_OFF.into());
         }
         if !c.has_capture_source() && !c.has_recent_footage() {
             drop(c);
             log::info("game", &format!("none to save a clip of; in front is {}", describe_window(window_in_front())));
-            return Err("No game detected. Start a game or choose Desktop".into());
+            return Err(NO_SOURCE.into());
         }
         c.clip_flash_counter += 1;
         let wanted = Wanted::now(&mut c);
@@ -100,7 +116,7 @@ pub(super) fn trigger_save_clip(core: &Core) -> Result<String, String> {
             hold(core).push_event(format!("Capturing {extra_secs}s post-clip..."));
             wait_for_more(core, Duration::from_secs(extra_secs.into()));
         }
-        save_wanted(core, wanted, None).inspect_err(|_| play(Chime::Failed))
+        save_wanted(core, wanted, None).inspect_err(|why| notice::trouble(core, Trouble::NoClip(why.clone())))
     });
     Ok(if extra_secs > 0 {
         format!("Saving clip in {extra_secs}s...")

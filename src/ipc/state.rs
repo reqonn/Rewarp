@@ -56,6 +56,35 @@ pub struct CaptureState {
     pub playing: bool,
     /// Memory in use for the last seconds.
     pub held_bytes: usize,
+    /// Nothing has come for a while although something should.
+    #[serde(default)]
+    pub trouble: Option<CaptureTrouble>,
+}
+
+/// Why nothing is captured although it should be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CaptureTrouble {
+    /// The graphics card cannot be used now, or has no encoder to spare.
+    NoEncoder,
+    /// Nothing comes from the game or the screen.
+    NoPicture,
+    /// The game keeps its window out of all recordings.
+    Forbidden,
+}
+
+impl CaptureTrouble {
+    pub const ALL: [Self; 3] = [Self::NoEncoder, Self::NoPicture, Self::Forbidden];
+    /// What to call any of them, in English.
+    pub const TITLE: &'static str = "Capture isn't working";
+
+    /// In English, and short enough for a card.
+    pub fn why(self) -> &'static str {
+        match self {
+            Self::NoEncoder => "The graphics card is not ready",
+            Self::NoPicture => "There is no picture to record",
+            Self::Forbidden => "This game doesn't allow it",
+        }
+    }
 }
 
 /// A recording from start to stop.
