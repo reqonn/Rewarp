@@ -12,6 +12,7 @@ mod inside;
 mod laps;
 mod light;
 mod losses;
+mod old_pictures;
 mod packets;
 mod probe;
 mod remake;
@@ -105,6 +106,8 @@ const CODECAPI_AVENC_VIDEO_OUTPUT_COLOR_NOMINAL_RANGE: GUID =
     GUID::from_u128(0x972835ed_87b5_4e95_9500_c73958566e54);
 
 const SECOND: i64 = 10_000_000;
+/// So much of a round is left alone for the clock, which wakes up early.
+const REST_OF_A_ROUND: i64 = SECOND / 400;
 /// Smaller sources are splash screens or windows being minimised.
 const MIN_SOURCE: (u32, u32) = (320, 240);
 
@@ -326,6 +329,7 @@ impl GpuCapturePipeline {
         if !self.has_hardware_encoder() {
             return Vec::new();
         }
+        let begun = qpc_now_100ns();
         if self.window.is_some_and(|hwnd| !is_window_alive(hwnd)) {
             self.reinit_pending = true;
         }
@@ -339,6 +343,9 @@ impl GpuCapturePipeline {
         }
         let packets = self.encoding.finished();
         lap("the encoder");
+        // SAFETY: as in `next_picture`.
+        unsafe { self.sources.look_ahead(begun + self.grid.duration() - REST_OF_A_ROUND) };
+        lap("looking for the next picture");
         packets
     }
 

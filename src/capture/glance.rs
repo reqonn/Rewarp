@@ -20,6 +20,7 @@ pub(super) struct Seen {
 pub(super) struct Glance {
     points: Option<Points>,
     in_flight: bool,
+    last: i64,
 }
 
 struct Points {
@@ -29,6 +30,17 @@ struct Points {
 }
 
 impl Glance {
+    /// The same as `start`, unless the last one was less than `every` ago.
+    ///
+    /// Safety: as for `start`.
+    pub(super) unsafe fn start_after(&mut self, every: i64, device: &ID3D11Device, tex: &ID3D11Texture2D) {
+        let now = qpc_now_100ns();
+        if now - self.last >= every {
+            self.last = now;
+            self.start(device, tex);
+        }
+    }
+
     /// Safety: `tex` must be on `device`.
     pub(super) unsafe fn start(&mut self, device: &ID3D11Device, tex: &ID3D11Texture2D) {
         let desc = desc_of(tex);

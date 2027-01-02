@@ -21,15 +21,37 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::*;
 
+mod opengl;
+
 const SECS: u64 = 9;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Mode {
     /// Real exclusive full screen: nothing of Windows in between.
     Exclusive,
+    /// The same with pictures in the format of Windows' own ones.
+    ExclusiveBgra,
     /// What Windows makes of it by default on Windows 10 and 11.
     Optimized,
     Borderless,
+    /// Covers the screen and waits for it; the driver does the rest.
+    OpenGl,
+    /// Does not wait for the screen: as fast as it can, and about 70 pictures a
+    /// second.
+    FastOpenGl,
+    SlowOpenGl,
+}
+
+/// Never black, and a little different each time without flashing. Red and blue
+/// tell which of 1024 pictures it is.
+fn colour_of(frame: u32) -> [f32; 4] {
+    [(50 + frame % 32) as f32 / 255.0, 76.0 / 255.0, (51 + frame / 32 % 32) as f32 / 255.0, 1.0]
+}
+
+/// The number of a picture with this colour in the middle, if it is of the game.
+fn number_of([blue, green, red, _]: [u8; 4]) -> Option<u32> {
+    let (red, blue) = (u32::from(red).checked_sub(50)?, u32::from(blue).checked_sub(51)?);
+    (red < 32 && blue < 32 && green.abs_diff(76) < 2).then_some(blue * 32 + red)
 }
 
 pub(super) fn see_real_pixels() {
@@ -52,6 +74,7 @@ fn game() {
     unsafe {
         let module = GetModuleHandleW(None).unwrap();
         let class = WNDCLASSW {
+            style: CS_OWNDC,
             lpfnWndProc: Some(on_message),
             hInstance: module.into(),
             lpszClassName: w!("RewarpTestGame"),
@@ -73,6 +96,15 @@ fn game() {
         let _ = SetForegroundWindow(window);
         let _ = AttachThreadInput(me, other, false);
 
+        let secs = if number("GS") > 0 { number("GS") as u64 } else { SECS };
+        if how.ends_with("OpenGl") {
+            let pause = Duration::from_millis(if how == "SlowOpenGl" { 14 } else { 0 });
+            opengl::play(window, how == "OpenGl", pause, Instant::now() + Duration::from_secs(secs));
+            let _ = DestroyWindow(window);
+            let _ = SetForegroundWindow(before);
+            return;
+        }
+
         // Only the card of a screen can have it to itself.
         let (mut device, mut context) = gpu::create_device(None).unwrap();
         if let Some(card) = hardware::other_card_showing(&device, screen_at(RECT { left: x, top: y, right: x + width, bottom: y + height })) {
@@ -84,7 +116,7 @@ fn game() {
             BufferDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_MODE_DESC {
                 Width: width as u32,
                 Height: height as u32,
-                Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM,
+                Format: if how.ends_with("Bgra") { DXGI_FORMAT_B8G8R8A8_UNORM } else { windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM },
                 ..Default::default()
             },
             SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
@@ -103,7 +135,7 @@ fn game() {
             println!("  game: buffers: {:?}", chain.ResizeBuffers(0, 0, 0, desc.BufferDesc.Format, Default::default()));
         }
         let start = Instant::now();
-        let end = start + Duration::from_secs(if number("GS") > 0 { number("GS") as u64 } else { SECS });
+        let end = start + Duration::from_secs(secs);
         let mut away = std::env::var_os("REWARP_TEST_AWAY").map(|_| false);
         let (mut frame, mut msg, mut exclusive) = (0_u32, MSG::default(), 0);
         let (mut last, mut longest, mut slow) = (Instant::now(), 0, 0);
@@ -125,10 +157,7 @@ fn game() {
             let back: ID3D11Texture2D = chain.GetBuffer(0).unwrap();
             let mut view = None;
             device.CreateRenderTargetView(&back, None, Some(&mut view)).unwrap();
-            // Never black, and a little different each time without flashing.
-            let wave = (frame % 64).min(64 - frame % 64);
-            let colour = [(50 + wave) as f32 / 255.0, 0.3, 0.2, 1.0];
-            context.ClearRenderTargetView(view.as_ref().unwrap(), &colour);
+            context.ClearRenderTargetView(view.as_ref().unwrap(), &colour_of(frame));
             drop((view, back));
             let _ = chain.Present(1, DXGI_PRESENT(0));
             frame += 1;
@@ -166,7 +195,7 @@ fn start_game(mode: Mode, area: RECT) -> (Game, HWND) {
         .env("GY", area.top.to_string())
         .env("GW", (area.right - area.left).to_string())
         .env("GH", (area.bottom - area.top).to_string());
-    if mode == Mode::Exclusive {
+    if matches!(mode, Mode::Exclusive | Mode::ExclusiveBgra) {
         // The tick "Disable fullscreen optimizations", for this run only.
         run.env("__COMPAT_LAYER", "DISABLEDXMAXIMIZEDWINDOWEDMODE");
     }
@@ -327,7 +356,8 @@ fn ways() {
 }
 
 /// The real thing, at the pace of a recording. Most pictures must be new ones
-/// and none black, whatever kind of full screen it is.
+/// and none black, whatever kind of full screen it is. `REWARP_TEST_MODE=OpenGl`
+/// plays only that one.
 #[test]
 #[ignore]
 fn every_kind_of_full_screen_is_recorded() {
@@ -336,46 +366,73 @@ fn every_kind_of_full_screen_is_recorded() {
         let _ = RoInitialize(RO_INIT_MULTITHREADED);
         let (device, context) = gpu::create_device(None).unwrap();
         let _timer = crate::win_ffi::TimerPeriodGuard::acquire_1ms();
-        let kinds = [(Mode::Exclusive, true), (Mode::Exclusive, false), (Mode::Optimized, true), (Mode::Borderless, true)];
-        for (mode, cursor) in kinds {
-            println!("{mode:?}, with the mouse pointer: {cursor}");
+        let look = |tex: &ID3D11Texture2D| {
+            let mut seen = Seen::default();
+            seen.look(&device, &context, tex);
+            seen
+        };
+        // Whether the desktop is recorded and not the game, whether the pointer is
+        // shown, and how many of a hundred pictures must be new.
+        let kinds = [
+            (Mode::Exclusive, false, true, 85),
+            (Mode::Exclusive, false, false, 85),
+            (Mode::ExclusiveBgra, false, true, 95),
+            (Mode::ExclusiveBgra, true, true, 95),
+            (Mode::ExclusiveBgra, true, false, 95),
+            (Mode::OpenGl, false, true, 95),
+            (Mode::FastOpenGl, false, true, 95),
+            (Mode::SlowOpenGl, false, true, 70),
+            (Mode::Optimized, false, true, 95),
+            (Mode::Optimized, true, false, 95),
+            (Mode::Borderless, false, true, 95),
+        ];
+        let only = std::env::var("REWARP_TEST_MODE").ok();
+        let fps = std::env::var("REWARP_TEST_FPS").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+        let mut bad = Vec::new();
+        for (mode, desktop, cursor, least) in kinds {
+            if only.as_ref().is_some_and(|only| *only != format!("{mode:?}")) {
+                continue;
+            }
+            println!("{mode:?}, recorded as the desktop: {desktop}, with the mouse pointer: {cursor}");
             let (_game, window) = start_game(mode, screen_to_test());
             let window = window.0 as isize;
             let monitor = crate::game_detector::monitor_for_hwnd(window);
-            let mut sources = Sources::open(&device, Some(window), monitor, cursor, 60);
-            let mut pace = crate::pace::Pacer::new(60);
-            let (start, mut way, mut blacks, mut slowest) = (Instant::now(), "", Vec::new(), 0);
-            let mut tick = |seen: &mut Seen| {
-                let (before, call) = (seen.black, Instant::now());
-                let got = sources.next(true, |t, _| Some(seen.look(&device, &context, t)));
-                slowest = slowest.max(call.elapsed().as_millis());
+            let mut sources = Sources::open(&device, Some(window).filter(|_| !desktop), monitor, cursor, fps);
+            let mut pace = crate::pace::Pacer::new(fps);
+            let (start, mut way, mut slowest) = (Instant::now(), "", 0);
+            let mut round = || {
+                let begun = qpc_now_100ns();
+                let got = sources.next(true, |tex, _| Some(look(tex)));
+                slowest = slowest.max((qpc_now_100ns() - begun) / 10_000);
                 if way != sources.name() {
                     way = sources.name();
                     println!("  at {} ms: {way}", start.elapsed().as_millis());
                 }
-                if seen.black > before {
-                    blacks.push(start.elapsed().as_millis());
-                }
+                sources.look_ahead(begun + SECOND / i64::from(fps) - REST_OF_A_ROUND);
                 pace.wait();
-                got.is_some()
+                got
             };
-            // Switching may take a moment.
-            (0..60).for_each(|_| {
-                tick(&mut Seen::default());
+            // Finding out how to record it takes a moment.
+            (0..fps).for_each(|_| {
+                round();
             });
-            let mut seen = Seen::default();
-            let (mut repeats, mut most) = (0, 0);
-            for _ in 0..240 {
-                repeats = if tick(&mut seen) { 0 } else { repeats + 1 };
-                most = most.max(repeats);
+            let all: Vec<Option<Seen>> = (0..4 * fps).map(|_| round()).collect();
+            let (mut new, mut black, mut foreign, mut back, mut last) = (0, 0, 0, 0, None);
+            for seen in all.iter().flatten() {
+                (new, black, foreign) = (new + 1, black + seen.black, foreign + seen.foreign);
+                let number = seen.colours.iter().next().and_then(|colour| number_of(*colour));
+                // They count to 1024 and start again.
+                back += u32::from(last.zip(number).is_some_and(|(last, now): (u32, u32)| (now + 1024 - last) % 1024 > 512));
+                last = number.or(last);
             }
-            println!("  black at {blacks:?} ms; the slowest call took {slowest} ms; Windows says {:?}", SHQueryUserNotificationState());
-            let in_front = GetForegroundWindow().0 as isize == window;
-            println!("  {}: {} of 240 new, {} black, {most} repeats in a row at most, in front: {in_front}", sources.name(), seen.pictures, seen.black);
-            assert!(seen.pictures >= if mode == Mode::Exclusive { 100 } else { 200 }, "only {} pictures", seen.pictures);
-            assert_eq!(seen.foreign, 0);
-            assert!(seen.black <= 2, "{} black pictures", seen.black);
+            let in_a_row = all.split(Option::is_some).map(<[_]>::len).max().unwrap_or(0);
+            println!("  {way}: {new} of {} new, {black} black, {back} older than the one before; at most {in_a_row} repeats in a row, the slowest call took {slowest} ms", all.len());
+            assert!(GetForegroundWindow().0 as isize == window, "something else took the focus, so this says nothing: run it again");
+            if new * 100 < all.len() * least || black > 2 || back > 0 || foreign > 0 {
+                bad.push(format!("{mode:?}: {new} new, {black} black, {back} old"));
+            }
         }
+        assert!(bad.is_empty(), "{bad:?}");
     }
 }
 
@@ -392,14 +449,16 @@ fn leaving_full_screen_shows_no_desktop() {
         let window = window.0 as isize;
         let monitor = crate::game_detector::monitor_for_hwnd(window);
         let mut sources = Sources::open(&device, Some(window), monitor, true, 60);
+        let _timer = crate::win_ffi::TimerPeriodGuard::acquire_1ms();
+        let mut pace = crate::pace::Pacer::new(60);
         let start = Instant::now();
         let (mut other, mut late) = (0, 0);
         while start.elapsed() < Duration::from_millis(6800) {
-            let mut seen = Seen::default();
+            let (mut seen, begun) = (Seen::default(), qpc_now_100ns());
             sources.next(true, |t, _| Some(seen.look(&device, &context, t)));
+            sources.look_ahead(begun + SECOND / 60 - REST_OF_A_ROUND);
             for c in seen.colours {
-                // BGRA: the game's green and blue never change.
-                let is_game = c[0].abs_diff(51) < 4 && c[1].abs_diff(76) < 4;
+                let is_game = number_of(c).is_some();
                 let is_black = c[..3].iter().all(|v| *v < 8);
                 if !is_game && !is_black {
                     other += 1;
@@ -407,7 +466,7 @@ fn leaving_full_screen_shows_no_desktop() {
                 }
                 late += u32::from(is_game && start.elapsed() > Duration::from_millis(5800));
             }
-            std::thread::sleep(Duration::from_millis(16));
+            pace.wait();
         }
         println!("  {other} pictures of something else, {late} of the game after coming back");
         assert_eq!(other, 0);
