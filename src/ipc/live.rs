@@ -63,6 +63,36 @@ fn records_and_saves() {
     assert!(clips.iter().all(|c| (c.width, c.height) == (clips[0].width, clips[0].height)));
 }
 
+/// Clips right after each other, first without an overlap, then with one.
+#[test]
+#[ignore = "needs a recorder made for it"]
+fn clips_without_overlap() {
+    assert!(crate::scripted::alone(), "this would drive the installed recorder");
+    let mut settings = wait_for("the measurement", |s| s.hardware.pixels_per_sec > 0 && s.capture.running).config;
+    settings.replay.no_overlap = true;
+    ask(&Request::Settings(settings.clone()));
+    let save = |count: usize| {
+        ask(&Request::SaveClip);
+        let state = wait_for("the clip", |s| s.library.clips.len() == count);
+        let clip = state.library.clips.iter().max_by_key(|clip| clip.id).unwrap().clone();
+        println!("clip {count}: {:.2} s, {:?}", clip.secs, clip.marks);
+        clip
+    };
+    secs(8);
+    assert!(save(1).secs > 6.0);
+    secs(6);
+    let second = save(2);
+    assert!(second.marks.is_empty());
+    settings.replay.no_overlap = false;
+    ask(&Request::Settings(settings));
+    secs(4);
+    let all = save(3);
+    let [one, two] = all.marks[..] else { panic!("{:?}", all.marks) };
+    let between = (two.secs() - one.secs()) as f32;
+    println!("{:.3} s are in no clip", between - second.secs);
+    assert!((between - second.secs).abs() < 0.3, "{between} {}", second.secs);
+}
+
 fn tell(state: &RecorderState) {
     for clip in &state.library.clips {
         println!("{:.2} s {}x{} {} fps {}", clip.secs, clip.width, clip.height, clip.fps, clip.file);
