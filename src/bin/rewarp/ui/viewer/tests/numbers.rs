@@ -4,6 +4,7 @@ use super::*;
 use crate::ui::viewer::action_row::{Step, Widths};
 use crate::ui::viewer::controls::BarPlan;
 use crate::ui::viewer::layout::Places;
+use rewarp::library::MarkKind;
 
 fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Rect {
     Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1))
@@ -84,7 +85,12 @@ fn times_snap_to_what_is_within_seven_pixels() {
 #[test]
 fn a_click_near_a_bookmark_lands_on_it() {
     let line = rect(0.0, 10.0, 100.0, 10.0);
-    let target = |x, marks: &[f32]| progress::seek_target(x, line, 2.0, 10.0, marks);
+    let target = |x, marks: &[f32]| {
+        let marks: Vec<progress::Place> = marks.iter().map(|t| (*t, MarkKind::ClipSaved)).collect();
+        let (t, what) = progress::seek_target(x, line, 2.0, 10.0, &marks);
+        assert_eq!(what == MarkKind::ClipSaved, marks.iter().any(|mark| mark.0 == t), "it says what is there");
+        t
+    };
     assert_eq!(target(50.0, &[]), 7.0);
     assert_eq!(target(50.0, &[7.5, 6.8]), 6.8);
     assert_eq!(target(50.0, &[8.0]), 7.0);
