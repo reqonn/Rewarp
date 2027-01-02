@@ -168,6 +168,7 @@ impl App {
 
         let mut state = RewarpUiState::connect_and_init(photo.is_some());
         dev::boot_mark("recorder answered");
+        ui::follow_theme(ctx, &state.snapshot.config.app);
         if photo.is_none() && state.snapshot.config.app.smoothness != Smoothness::Off {
             // So that it does not take a moment when the first clip is opened.
             rewarp::motion_blur::ready();
@@ -361,6 +362,7 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         rewarp::limits::follow(&self.state.snapshot.config.limits);
+        ui::follow_theme(ctx, &self.state.snapshot.config.app);
         dev::frame_mark(ctx, frame);
         self.watch_frames(ctx, frame);
         if let Some(mark) = FRAME_MARKS.get(self.frame as usize) {

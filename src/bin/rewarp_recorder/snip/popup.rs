@@ -1,17 +1,13 @@
 //! The little menu of the card: plain words on a floating sheet.
 
-use rewarp::canvas::{Canvas, Font, Rgb};
+use rewarp::canvas::{Canvas, Font};
+use rewarp::ui_kit::theme::color;
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER};
 use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, WNDPROC};
 
 use super::super::sheet::{self, Motion, Sheet};
-
-const BACK: Rgb = [36, 36, 40];
-const HOVER: Rgb = [58, 58, 64];
-const TEXT: Rgb = [236, 236, 239];
-const RED: Rgb = [255, 92, 92];
 
 const ROW_H: f32 = 34.0;
 const EDGE: f32 = 5.0;
@@ -79,14 +75,14 @@ impl Popup {
 
     fn compose(&mut self) {
         let whole = self.canvas.whole();
-        self.canvas.fill(whole, 0.0, BACK, 1.0);
+        self.canvas.fill(whole, 0.0, color::hover(), 1.0);
         for (n, (choice, words)) in ROWS.into_iter().enumerate() {
             let row = self.row(n);
             if self.under == Some(choice) {
-                self.canvas.fill(row, 7.0 * self.scale, HOVER, 1.0);
+                self.canvas.fill(row, 7.0 * self.scale, color::grey_button_hover(), 1.0);
             }
             let place = RECT { left: row.left + (12.0 * self.scale) as i32, ..row };
-            let ink = if choice == Choice::Delete { RED } else { TEXT };
+            let ink = if choice == Choice::Delete { color::DANGER } else { color::TEXT };
             self.canvas.write(words, &self.font, place, DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX, ink);
         }
         self.sheet.take(&mut self.canvas);

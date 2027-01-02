@@ -12,7 +12,7 @@ pub(super) fn bell_button(ui: &mut Ui, state: &mut RewarpUiState) -> Rect {
     if has_update || warning.is_some() {
         let at = rect.center() + Vec2::new(7.0, -7.0);
         // A gap around it, so it reads as a dot and not as part of the bell.
-        ui.painter().circle_filled(at, 5.5, if open || resp.hovered() { color::SURFACE } else { color::SIDE });
+        ui.painter().circle_filled(at, 5.5, if open || resp.hovered() { color::surface() } else { color::side() });
         ui.painter().circle_filled(at, 3.5, if has_update { color::DANGER } else { color::WARNING });
     }
     let tip = match warning {
@@ -32,7 +32,7 @@ pub(super) fn bell_button(ui: &mut Ui, state: &mut RewarpUiState) -> Rect {
 
 fn storage_warning(ui: &mut Ui, state: &mut RewarpUiState, warning: StorageWarning) {
     egui::Frame::none()
-        .fill(color::INSET)
+        .fill(color::inset())
         .rounding(Rounding::same(radius::SM))
         .inner_margin(egui::Margin::same(space::MD))
         .show(ui, |ui| {
@@ -69,7 +69,7 @@ pub(super) fn updates_popout(ctx: &egui::Context, state: &mut RewarpUiState, anc
             _ => (tr_ui("You're up to date").to_owned(), format!("Rewarp {current}")),
         };
         egui::Frame::none()
-            .fill(color::INSET)
+            .fill(color::inset())
             .rounding(Rounding::same(radius::SM))
             .inner_margin(egui::Margin::same(space::MD))
             .show(ui, |ui| {

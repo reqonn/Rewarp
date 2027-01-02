@@ -66,8 +66,8 @@ fn menu_frame(ui: &mut Ui, width: f32, build: impl FnOnce(&mut Ui)) {
     // A submenu is built while its parent is.
     let outer = ui.data_mut(|d| d.remove_temp::<f32>(key));
     egui::Frame::none()
-        .fill(color::MENU)
-        .stroke(Stroke::new(1.0_f32, color::MENU_EDGE))
+        .fill(color::menu())
+        .stroke(Stroke::new(1.0_f32, color::menu_edge()))
         .rounding(Rounding::same(radius::MD))
         .inner_margin(Margin::symmetric(space::XS + 1.0, space::XS + 2.0))
         .shadow(egui::epaint::Shadow {
@@ -238,11 +238,11 @@ fn menu_row(ui: &mut Ui, label: &str, kind: ItemKind, trailing: Option<&str>, ch
     let sense = if kind == ItemKind::Disabled { Sense::hover() } else { Sense::click() };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), MENU_ROW_H), sense);
     if kind != ItemKind::Disabled && (resp.hovered() || active) {
-        ui.painter().rect_filled(rect, Rounding::same(radius::SM), if kind == ItemKind::Danger { color::DANGER_BG } else { color::MENU_HOVER });
+        ui.painter().rect_filled(rect, Rounding::same(radius::SM), if kind == ItemKind::Danger { color::DANGER_BG } else { color::menu_hover() });
     }
     let fg = match kind {
         ItemKind::Normal => color::TEXT_BRIGHT,
-        ItemKind::Primary => color::ACCENT_DEFAULT,
+        ItemKind::Primary => color::accent(),
         ItemKind::Danger => color::DANGER,
         ItemKind::Disabled => color::TEXT_DIM,
     };
@@ -275,7 +275,7 @@ pub(crate) fn menu_divider(ui: &mut Ui) {
             Pos2::new(rect.left() + 6.0, rect.center().y),
             Pos2::new(rect.right() - 6.0, rect.center().y),
         ],
-        Stroke::new(1.0_f32, color::MENU_DIVIDER),
+        Stroke::new(1.0_f32, color::menu_divider()),
     );
 }
 

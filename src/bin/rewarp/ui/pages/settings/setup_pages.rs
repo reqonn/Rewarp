@@ -18,7 +18,7 @@ use crate::ui::tr_ui;
 /// Untitled group of rows.
 fn panel(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     egui::Frame::none()
-        .fill(color::SURFACE)
+        .fill(color::surface())
         .rounding(Rounding::same(radius::LG))
         .inner_margin(Margin::symmetric(space::XL, space::XS))
         .show(ui, |ui| {
@@ -116,7 +116,7 @@ fn key_to_remember(ui: &mut Ui, state: &RewarpUiState) {
     let key = rewarp::win_ffi::hotkey_display_label(&cfg.keys.save_clip);
     let len = tr_ui(cfg.replay.length.settings_label()).to_owned();
     let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 92.0), Sense::hover());
-    ui.painter().rect_filled(r, Rounding::same(radius::LG), color::SURFACE);
+    ui.painter().rect_filled(r, Rounding::same(radius::LG), color::surface());
     let w = widgets::keycap_width(ui, &key);
     widgets::keycap(ui, Pos2::new(r.center().x - w * 0.5, r.top() + 34.0), &key);
     ui.painter().text(

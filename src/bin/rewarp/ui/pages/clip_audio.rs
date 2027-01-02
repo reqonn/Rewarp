@@ -46,7 +46,7 @@ pub(in crate::ui) fn track_ticks(ui: &mut Ui, state: &mut RewarpUiState, tracks:
         let resp = ui.interact(rect, Id::new(("page_audio_tick", tr.track_idx)), Sense::click());
         let p = ui.painter();
         if resp.hovered() {
-            p.rect_filled(rect, Rounding::same(radius::SM), color::RAISED);
+            p.rect_filled(rect, Rounding::same(radius::SM), color::raised());
         }
         let tick = paint_tick(p, Pos2::new(rect.left() + 14.0, rect.center().y), on);
         let fg = if on { color::TEXT } else { color::TEXT_DIM };

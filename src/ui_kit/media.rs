@@ -46,7 +46,7 @@ pub fn progress_line(p: &Painter, left: f32, right: f32, y: f32, frac: f32, acti
     let track = Rect::from_min_max(Pos2::new(left, y - h / 2.0), Pos2::new(right, y + h / 2.0));
     let x = left + (right - left) * frac.clamp(0.0, 1.0);
     p.rect_filled(track, Rounding::ZERO, Color32::from_white_alpha(60));
-    p.rect_filled(Rect::from_min_max(track.min, Pos2::new(x, track.bottom())), Rounding::ZERO, color::ACCENT_DEFAULT);
+    p.rect_filled(Rect::from_min_max(track.min, Pos2::new(x, track.bottom())), Rounding::ZERO, color::accent());
     if active > 0.01 {
         p.circle_filled(Pos2::new(x, y), KNOB_R * active, Color32::WHITE);
     }

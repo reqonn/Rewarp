@@ -46,7 +46,7 @@ pub(super) fn output_device_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64
 pub(super) fn mic_rows(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     row(ui, "Record microphone", tr_ui("Adds your voice to your clips."), |ui| {
         let mut on = state.snapshot.config.sound.mic.on;
-        if ui.add(Toggle::new(&mut on, color::ACCENT_DEFAULT)).changed() {
+        if ui.add(Toggle::new(&mut on)).changed() {
             state.dispatch_ipc(Request::Microphone(on), now);
         }
     });
@@ -100,13 +100,13 @@ pub(super) fn microphone(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         mic_rows(ui, state, now);
         divider(ui);
         row(ui, "Reduce background noise", tr_ui("Removes fan, keyboard and other background noise."), |ui| {
-            if ui.add(Toggle::new(&mut state.snapshot.config.sound.mic.noise_reduction, color::ACCENT_DEFAULT)).changed() {
+            if ui.add(Toggle::new(&mut state.snapshot.config.sound.mic.noise_reduction)).changed() {
                 commit(state, now);
             }
         });
         divider(ui);
         row(ui, "Push to talk", tr_ui("Only records while you hold the key."), |ui| {
-            if ui.add(Toggle::new(&mut state.snapshot.config.sound.mic.push_to_talk, color::ACCENT_DEFAULT)).changed() {
+            if ui.add(Toggle::new(&mut state.snapshot.config.sound.mic.push_to_talk)).changed() {
                 commit(state, now);
             }
         });
@@ -121,7 +121,7 @@ pub(super) fn microphone(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 
 pub(super) fn sounds_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     row(ui, "Play sounds", tr_ui("When you clip, record or mute your mic."), |ui| {
-        if ui.add(Toggle::new(&mut state.snapshot.config.app.sounds, color::ACCENT_DEFAULT)).changed() {
+        if ui.add(Toggle::new(&mut state.snapshot.config.app.sounds)).changed() {
             commit(state, now);
         }
     });
@@ -204,7 +204,7 @@ fn choose_own(ctx: &egui::Context, state: &mut RewarpUiState, sound: UiSound) {
 fn one_sound(ui: &mut Ui, state: &mut RewarpUiState, sound: UiSound, now: f64) {
     let off = &mut state.snapshot.config.app.sounds_off;
     let mut heard = !off.contains(&sound);
-    if ui.add(Toggle::new(&mut heard, color::ACCENT_DEFAULT)).changed() {
+    if ui.add(Toggle::new(&mut heard)).changed() {
         off.retain(|s| *s != sound);
         if !heard {
             off.push(sound);

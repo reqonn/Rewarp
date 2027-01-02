@@ -213,7 +213,7 @@ impl Picker {
             }
             let on = self.kind == kind;
             let (resp, at) = side_row(ui, Id::new(("picker_kind", kind)), tr_ui(name), None, on);
-            icons::paint(ui.painter(), at, icon, 15.0, if on { color::ACCENT_DEFAULT } else { color::TEXT_MUTED });
+            icons::paint(ui.painter(), at, icon, 15.0, if on { color::accent() } else { color::TEXT_MUTED });
             if resp.clicked() && !on {
                 (self.kind, self.game) = (kind, None);
             }
@@ -230,7 +230,7 @@ impl Picker {
                 let on = self.game.as_ref() == game.map(|g| &g.0);
                 let count = game.map_or(all, |g| g.1);
                 let (resp, at) = side_row(ui, Id::new(("picker_game", row)), name, Some(count), on);
-                let ink = if on { color::ACCENT_DEFAULT } else { color::TEXT_MUTED };
+                let ink = if on { color::accent() } else { color::TEXT_MUTED };
                 match game {
                     Some(g) => {
                         crate::ui::paint_game_badge(ui, state, Rect::from_center_size(at, Vec2::splat(18.0)), &g.0, ink);
@@ -316,7 +316,7 @@ impl Picker {
             p.rect_filled(at, round, Color32::from_black_alpha(150));
             p.text(at.center(), Align2::CENTER_CENTER, tr_ui("Imported"), text::label(), color::TEXT);
         } else if on {
-            p.rect_stroke(at.shrink(1.0), round, Stroke::new(2.0_f32, color::ACCENT_DEFAULT));
+            p.rect_stroke(at.shrink(1.0), round, Stroke::new(2.0_f32, color::accent()));
             rewarp::ui_kit::paint_tick(&p, at.right_top() + Vec2::new(-16.0, 16.0), true);
         }
         let name = widgets::fit(ui, name, text::body(), at.width());
@@ -337,7 +337,7 @@ fn side_row(ui: &mut Ui, id: Id, name: &str, count: Option<usize>, on: bool) -> 
     let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::hover());
     let resp = ui.interact(r, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     if on || resp.hovered() {
-        ui.painter().rect_filled(r.shrink2(Vec2::new(0.0, 1.0)), Rounding::same(radius::SM), if on { color::ACCENT_SOFT } else { color::HOVER });
+        ui.painter().rect_filled(r.shrink2(Vec2::new(0.0, 1.0)), Rounding::same(radius::SM), if on { color::accent_soft() } else { color::hover() });
     }
     let fg = if on || resp.hovered() { color::TEXT } else { color::TEXT_MUTED };
     let mut right = r.right() - 10.0;
@@ -362,7 +362,7 @@ pub(in crate::ui) fn picture(ui: &Ui, at: Rect, tex: Option<&TextureHandle>, sec
             crate::art::paint_rounded_image(p, t.id(), at, round, uv, Color32::WHITE);
         }
         None => {
-            p.rect_filled(at, round, color::SURFACE);
+            p.rect_filled(at, round, color::surface());
         }
     }
     let Some(secs) = secs else { return };
@@ -374,7 +374,7 @@ pub(in crate::ui) fn picture(ui: &Ui, at: Rect, tex: Option<&TextureHandle>, sec
 }
 
 fn search(ui: &mut Ui, r: Rect, find: &mut String) {
-    ui.painter().rect_filled(r, Rounding::same(radius::MD), color::INSET);
+    ui.painter().rect_filled(r, Rounding::same(radius::MD), color::inset());
     icons::paint(ui.painter(), Pos2::new(r.left() + 17.0, r.center().y), icons::SEARCH, 13.0, color::TEXT_DIM);
     let row = ui.fonts(|f| f.row_height(&text::body()));
     let field = Rect::from_center_size(Pos2::new(r.center().x + 11.0, r.center().y), Vec2::new(r.width() - 42.0, row));

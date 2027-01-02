@@ -125,8 +125,8 @@ fn card(ctx: &egui::Context, state: &mut RewarpUiState, f: &ViewerFrame, anchor:
         .constrain(true)
         .show(ctx, |ui| {
             egui::Frame::none()
-                .fill(color::MENU)
-                .stroke(Stroke::new(1.0_f32, color::MENU_EDGE))
+                .fill(color::menu())
+                .stroke(Stroke::new(1.0_f32, color::menu_edge()))
                 .rounding(Rounding::same(radius::LG))
                 .inner_margin(Margin::same(space::LG))
                 .shadow(Shadow {
@@ -197,11 +197,11 @@ fn tiles(ui: &mut Ui, now_mb: f64, mb: &mut u32) {
             let fits = f64::from(size) >= now_mb;
             let (r, resp) = ui.allocate_exact_size(Vec2::new(w, TILE_H), Sense::click());
             let p = ui.painter();
-            p.rect_filled(r, Rounding::same(radius::MD), if resp.hovered() { color::MENU_HOVER } else { color::RAISED });
+            p.rect_filled(r, Rounding::same(radius::MD), if resp.hovered() { color::menu_hover() } else { color::raised() });
             if on {
-                p.rect_filled(r, Rounding::same(radius::MD), color::ACCENT_SOFT);
+                p.rect_filled(r, Rounding::same(radius::MD), color::accent_soft());
             }
-            let fg = if on { color::ACCENT_DEFAULT } else if fits { color::TEXT_DIM } else { color::TEXT };
+            let fg = if on { color::accent() } else if fits { color::TEXT_DIM } else { color::TEXT };
             let quiet = if fits { color::TEXT_DIM } else { color::TEXT_MUTED };
             p.text(r.center() - Vec2::new(0.0, 9.0), egui::Align2::CENTER_CENTER, format!("{size} MB"), text::label(), fg);
             p.text(r.center() + Vec2::new(0.0, 10.0), egui::Align2::CENTER_CENTER, tr_ui(use_for), FontId::new(11.0, text::caption().family), quiet);
@@ -279,7 +279,7 @@ fn more_options(ui: &mut Ui, clip: &ClipRecord, o: &mut CompressOptions) {
 /// that looks. Hectic clips may get a smaller picture.
 fn result_line(ui: &mut Ui, p: &CompressPreview, pointless: bool) {
     let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::hover());
-    ui.painter().rect_filled(r, Rounding::same(radius::MD), color::INSET);
+    ui.painter().rect_filled(r, Rounding::same(radius::MD), color::inset());
     let left = Pos2::new(r.left() + space::MD, r.center().y);
     if pointless || !p.fits {
         let why = if pointless { "This clip is already smaller than that." } else { "This clip is too long for that size." };
@@ -294,12 +294,12 @@ fn result_line(ui: &mut Ui, p: &CompressPreview, pointless: bool) {
         q if q >= 0.45 => ("Good", 2),
         _ => ("Soft", 1),
     };
-    let fg = if bars == 1 { color::WARNING } else { color::ACCENT_DEFAULT };
+    let fg = if bars == 1 { color::WARNING } else { color::accent() };
     let mut x = r.right() - space::MD;
     for i in (0..4).rev() {
         let h = 5.0 + i as f32 * 3.0;
         let b = Rect::from_min_max(Pos2::new(x - 3.0, r.center().y + 7.0 - h), Pos2::new(x, r.center().y + 7.0));
-        ui.painter().rect_filled(b, Rounding::same(1.0), if i < bars { fg } else { color::HOVER });
+        ui.painter().rect_filled(b, Rounding::same(1.0), if i < bars { fg } else { color::hover() });
         x -= 5.0;
     }
     ui.painter().text(Pos2::new(x - space::XS, r.center().y), egui::Align2::RIGHT_CENTER, tr_ui(word), text::body(), color::TEXT_MUTED);

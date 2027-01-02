@@ -74,7 +74,7 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now_
         .constrain(false)
         .show(ctx, |ui| {
             let bg = ui.allocate_rect(screen, Sense::click_and_drag());
-            ui.painter().rect_filled(screen, Rounding::ZERO, color::BG);
+            ui.painter().rect_filled(screen, Rounding::ZERO, color::bg());
             if bg.drag_started() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
             }
@@ -129,7 +129,7 @@ fn progress(ui: &mut Ui, state: &mut RewarpUiState, step: usize) {
         let resp = ui.interact(r, Id::new(("page_setup_step", i)), Sense::click());
         let back = i < step;
         let bar = Rect::from_min_size(r.min, Vec2::new(w, 4.0));
-        ui.painter().rect_filled(bar, Rounding::same(2.0), if i <= step { color::ACCENT_DEFAULT } else { color::RAISED });
+        ui.painter().rect_filled(bar, Rounding::same(2.0), if i <= step { color::accent() } else { color::raised() });
         let fg = if i == step || (back && resp.hovered()) {
             color::TEXT
         } else if back {

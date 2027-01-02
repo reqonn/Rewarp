@@ -33,7 +33,7 @@ pub fn window_ctrl_button(ui: &mut Ui, kind: WindowButton) -> Response {
     }
     let hovered = response.hovered();
     if hovered {
-        let back = if kind == WindowButton::Close { CLOSE_RED } else { color::HOVER };
+        let back = if kind == WindowButton::Close { CLOSE_RED } else { color::hover() };
         ui.painter().rect_filled(rect, radius::MD, back);
     }
     let ink = if hovered { color::TEXT_BRIGHT } else { color::TEXT_MUTED };

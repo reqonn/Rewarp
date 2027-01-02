@@ -7,7 +7,7 @@ use rewarp::config::{
     fits_encode_budget, ClipLength, ContainerFormat,
     FrameRate, RateControl, ReplaySettings, Resolution, SharpenLevel, Smoothness, VideoCodec, VideoQuality, VideoSettings, recommended_mbps, MBPS_RANGE, QP_RANGE,
 };
-use rewarp::ui_kit::theme::{color, space};
+use rewarp::ui_kit::theme::space;
 use rewarp::ui_kit::Toggle;
 
 use super::kit::{self, card, divider, row};
@@ -410,7 +410,7 @@ pub(super) fn clips(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 pub(super) fn pointer(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "", |ui| {
         row(ui, "Show mouse cursor", tr_ui("Only for desktop recordings."), |ui| {
-            if ui.add(Toggle::new(&mut state.snapshot.config.video.pointer, color::ACCENT_DEFAULT)).changed() {
+            if ui.add(Toggle::new(&mut state.snapshot.config.video.pointer)).changed() {
                 commit(state, now);
             }
         });
@@ -479,7 +479,7 @@ pub(super) fn full_recording(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 pub(super) fn player(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     card(ui, "Playback", |ui| {
         row(ui, "Play clips when opened", tr_ui("When off, clips open paused."), |ui| {
-            if ui.add(Toggle::new(&mut state.snapshot.config.app.autoplay, color::ACCENT_DEFAULT)).changed() {
+            if ui.add(Toggle::new(&mut state.snapshot.config.app.autoplay)).changed() {
                 commit(state, now);
             }
         });

@@ -6,6 +6,7 @@ use crate::ui::viewer::tests::clip;
 use eframe::egui::{Event, FullOutput, Modifiers, PointerButton, RawInput, Shape};
 use rewarp::ipc::{ClipChange, Request};
 
+mod appearance;
 mod choosing;
 mod cloud;
 mod fits;

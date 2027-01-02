@@ -95,7 +95,7 @@ fn content(ui: &mut Ui, state: &mut RewarpUiState, adding: bool) -> Action {
 fn message_box(ui: &mut Ui, title: &str, below: Option<&str>) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 92.0), Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, radius::MD, color::INSET);
+    painter.rect_filled(rect, radius::MD, color::inset());
     let shift = if below.is_some() { 10.0 } else { 0.0 };
     let middle = rect.center();
     let line = |y: f32, text: &str, font, ink| {
@@ -110,7 +110,7 @@ fn message_box(ui: &mut Ui, title: &str, below: Option<&str>) {
 fn bottom_row(ui: &mut Ui, state: &mut RewarpUiState, adding: bool) -> Action {
     let count: usize = ticked(state).map(|s| s.clip_count).sum();
     ui.horizontal(|ui| {
-        ui.add(Toggle::new(&mut state.import.move_files, color::ACCENT_DEFAULT));
+        ui.add(Toggle::new(&mut state.import.move_files));
         let label = RichText::new(tr_ui("Move instead of copy")).font(text::body());
         ui.label(label.color(color::TEXT_MUTED));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

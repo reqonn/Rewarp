@@ -117,11 +117,12 @@ pub enum SettingsCategory {
     Storage,
     Cloud,
     General,
+    Appearance,
     About,
 }
 
 impl SettingsCategory {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Capture,
         Self::Clipping,
         Self::Screenshots,
@@ -131,6 +132,7 @@ impl SettingsCategory {
         Self::Storage,
         Self::Cloud,
         Self::General,
+        Self::Appearance,
         Self::About,
     ];
 }

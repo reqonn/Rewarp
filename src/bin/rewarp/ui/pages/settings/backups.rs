@@ -44,7 +44,7 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             tr_ui("After every change.").to_owned()
         };
         row(ui, "Automatic backups", &desc, |ui| {
-            if ui.add(Toggle::new(&mut state.snapshot.config.library.backups, color::ACCENT_DEFAULT)).changed() {
+            if ui.add(Toggle::new(&mut state.snapshot.config.library.backups)).changed() {
                 commit(state, now);
             }
         });
@@ -190,7 +190,7 @@ fn restore_dialog(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) {
         ui.label(RichText::new(tr_ui("Brings back names, folders and favorites. Nothing is deleted.")).font(text::body()).color(color::TEXT_MUTED));
         ui.add_space(space::SM);
         row(ui, "Create folders on your PC", tr_ui("Moves your clips into matching folders."), |ui| {
-            ui.add(Toggle::new(&mut real, color::ACCENT_DEFAULT));
+            ui.add(Toggle::new(&mut real));
         });
         ui.add_space(space::MD);
         ui.horizontal(|ui| {

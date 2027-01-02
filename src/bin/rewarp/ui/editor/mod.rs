@@ -754,7 +754,7 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
         e.sel = None;
     }
     e.sync(ctx.input(|i| i.pointer.any_down()));
-    egui::CentralPanel::default().frame(egui::Frame::none().fill(color::SIDE)).show(ctx, |ui| {
+    egui::CentralPanel::default().frame(egui::Frame::none().fill(color::side())).show(ctx, |ui| {
         close |= layout(ui, &mut e, state, ui.max_rect());
     });
     menu::render(ctx, &mut e);
@@ -812,7 +812,7 @@ fn layout(ui: &mut Ui, e: &mut Editor, state: &mut RewarpUiState, all: Rect) -> 
     let mut left = all.left() + RAIL_W;
     if e.panel.is_some() {
         let r = cut(left, y0, left + panel_w, y1);
-        ui.painter().rect_filled(r, round, color::BG);
+        ui.painter().rect_filled(r, round, color::bg());
         panels::render(ui, e, state, r);
         left += panel_w + GAP;
     }
@@ -822,7 +822,7 @@ fn layout(ui: &mut Ui, e: &mut Editor, state: &mut RewarpUiState, all: Rect) -> 
     let side = cut(all.right() - tabs_w - side_w, y0, all.right() - tabs_w, y1);
     inspect::tabs(ui, e, cut(side.right(), y0, all.right(), y1));
     if open {
-        ui.painter().rect_filled(side, round, color::BG);
+        ui.painter().rect_filled(side, round, color::bg());
         inspect::render(ui, e, side);
     }
     let middle = cut(left, y0, side.left() - GAP, y1);
@@ -834,10 +834,10 @@ fn layout(ui: &mut Ui, e: &mut Editor, state: &mut RewarpUiState, all: Rect) -> 
 
     // The buttons and the tracks are two things.
     let bar = below.with_max_y(below.top() + tools::H);
-    ui.painter().rect_filled(bar, round, color::SURFACE);
+    ui.painter().rect_filled(bar, round, color::surface());
     tools::render(ui, e, bar);
     let tracks = below.with_min_y(bar.bottom() + GAP - 2.0);
-    ui.painter().rect_filled(tracks, round, color::BG);
+    ui.painter().rect_filled(tracks, round, color::bg());
     timeline::render(ui, e, tracks);
     let g = ui.interact(grip, Id::new("editor_divider"), Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeVertical);
     if g.dragged() {
@@ -848,7 +848,7 @@ fn layout(ui: &mut Ui, e: &mut Editor, state: &mut RewarpUiState, all: Rect) -> 
     // The handle grows under the pointer.
     let near = ui.ctx().animate_bool_with_time(g.id, g.hovered() || g.dragged(), 0.12);
     let mark = Rect::from_center_size(grip.center(), egui::Vec2::new(44.0 + 52.0 * near, 4.0));
-    ui.painter().rect_filled(mark, Rounding::same(2.0), crate::ui::pages::widgets::lerp(color::GREY_BUTTON_HOVER, color::TEXT, near));
+    ui.painter().rect_filled(mark, Rounding::same(2.0), crate::ui::pages::widgets::lerp(color::grey_button_hover(), color::TEXT, near));
     // Messages sit over the video, above the play buttons.
     super::toast::keep_to(ui.ctx(), super::toast::Place { middle: middle.center().x, bottom: y1 - GAP, gap: Rect::NOTHING });
     close

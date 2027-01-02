@@ -151,9 +151,9 @@ pub(super) fn back_arrow(ui: &mut Ui, enabled: bool) -> egui::Response {
 fn nav_arrow(ui: &mut Ui, icon: &str, enabled: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(32.0, CHIP_H), Sense::click());
     if enabled && resp.hovered() {
-        ui.painter().rect_filled(rect, Rounding::same(radius::MD), color::HOVER);
+        ui.painter().rect_filled(rect, Rounding::same(radius::MD), color::hover());
     }
-    let fg = if enabled { color::TEXT_MUTED } else { color::HOVER };
+    let fg = if enabled { color::TEXT_MUTED } else { color::hover() };
     icons::paint(ui.painter(), rect.center(), icon, 16.0, fg);
     if enabled {
         resp.on_hover_cursor(CursorIcon::PointingHand)
@@ -169,7 +169,7 @@ fn chip(ui: &mut Ui, width: f32, open: bool) -> (Rect, egui::Response) {
     // Soft fill on hover or while its pop-out is open; no outline.
     let t = ui.ctx().animate_bool_with_time(resp.id, open || resp.hovered(), 0.10);
     if t > 0.0 {
-        ui.painter().rect_filled(rect, Rounding::same(radius::MD), widgets::lerp(color::SIDE, color::SURFACE, t));
+        ui.painter().rect_filled(rect, Rounding::same(radius::MD), widgets::lerp(color::side(), color::surface(), t));
     }
     (rect, resp.on_hover_cursor(CursorIcon::PointingHand))
 }
@@ -224,9 +224,9 @@ fn search_box(ui: &mut Ui, state: &mut RewarpUiState, width: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, CHIP_H), Sense::hover());
     let id = Id::new("page_search");
     let focused = ui.memory(|m| m.has_focus(id));
-    ui.painter().rect_filled(rect, Rounding::same(radius::MD), if focused { color::RAISED } else { color::SURFACE });
+    ui.painter().rect_filled(rect, Rounding::same(radius::MD), if focused { color::raised() } else { color::surface() });
     if focused {
-        ui.painter().rect_stroke(rect, Rounding::same(radius::MD), Stroke::new(1.0_f32, color::LINE));
+        ui.painter().rect_stroke(rect, Rounding::same(radius::MD), Stroke::new(1.0_f32, color::line()));
     }
     icons::paint(ui.painter(), Pos2::new(rect.left() + 16.0, rect.center().y), icons::SEARCH, 14.0, color::TEXT_DIM);
     let pictures = state.browsing.page == NavTab::Screenshots;

@@ -2,7 +2,7 @@
 //! what goes there by itself and what is on its way.
 
 use egui::{Sense, Ui, Vec2};
-use rewarp::ui_kit::theme::{color, size};
+use rewarp::ui_kit::theme::size;
 use rewarp::ui_kit::{paint_tick, Button, Toggle};
 
 use super::commit;
@@ -32,7 +32,7 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         row(ui, "Automatic upload", tr_ui("Uploads new clips while Rewarp is open and no game is running."), |ui| {
             let from = &mut state.snapshot.config.cloud.new_clips_from;
             let mut on = *from > 0;
-            if ui.add(Toggle::new(&mut on, color::ACCENT_DEFAULT)).changed() {
+            if ui.add(Toggle::new(&mut on)).changed() {
                 *from = if on { rewarp::win_ffi::unix_now_secs() } else { 0 };
                 commit(state, now);
             }

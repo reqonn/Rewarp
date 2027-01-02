@@ -9,7 +9,7 @@ use super::theme::{color, grey_button, radius, size, space, text};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonKind {
-    /// Lime, for saving your work. At most one on screen.
+    /// In the accent colour, for saving your work. At most one on screen.
     Accent,
     /// The main action on a screen or dialog. White, at most one per view.
     Primary,
@@ -27,8 +27,8 @@ impl ButtonKind {
         match (self, hovered) {
             (Self::Primary, false) => (color::PRIMARY, color::ON_PRIMARY),
             (Self::Primary, true) => (color::PRIMARY_HOVER, color::ON_PRIMARY),
-            (Self::Accent, false) => (color::ACCENT_DEFAULT, color::ON_PRIMARY),
-            (Self::Accent, true) => (color::ACCENT_HOVER, color::ON_PRIMARY),
+            (Self::Accent, false) => (color::accent(), color::on_accent()),
+            (Self::Accent, true) => (color::accent_hover(), color::on_accent()),
             (Self::Secondary | Self::Ghost, false) => (grey.0, color::TEXT),
             (Self::Secondary | Self::Ghost, true) => (grey.1, color::TEXT),
             (Self::Danger, false) => (color::DANGER_BG, color::DANGER),
@@ -54,7 +54,7 @@ impl<'a> Button<'a> {
     pub fn primary(label: &'a str) -> Self {
         Self::new(label, ButtonKind::Primary)
     }
-    /// Lime: the one button that saves your work.
+    /// In the accent colour: the one button that saves your work.
     pub fn accent(label: &'a str) -> Self {
         Self::new(label, ButtonKind::Accent)
     }
@@ -180,8 +180,8 @@ mod tests {
 
     #[test]
     fn hovering_makes_lighter_everywhere() {
-        let greys = [(color::RAISED, color::HOVER), (color::GREY_BUTTON, color::GREY_BUTTON_HOVER)];
-        for under in [color::SIDE, color::BG, color::SURFACE, color::MENU, color::POPOVER] {
+        let greys = [(color::raised(), color::hover()), (color::grey_button(), color::grey_button_hover())];
+        for under in [color::side(), color::bg(), color::surface(), color::menu(), color::popover()] {
             for grey in greys {
                 for kind in [ButtonKind::Secondary, ButtonKind::Ghost] {
                     let (rest, hover) = (kind.colors(false, grey).0, kind.colors(true, grey).0);
@@ -189,6 +189,6 @@ mod tests {
                 }
             }
         }
-        assert!(color::GREY_BUTTON.g() >= color::POPOVER.g() + 8);
+        assert!(color::grey_button().g() >= color::popover().g() + 8);
     }
 }

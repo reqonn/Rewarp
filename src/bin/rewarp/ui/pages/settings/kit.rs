@@ -42,7 +42,7 @@ pub(super) fn page_header(ui: &mut Ui, icon: &str, title: &str, desc: &str) {
     let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), TILE), Sense::hover());
     let tile = Rect::from_min_size(r.min, Vec2::splat(TILE));
     let p = ui.painter();
-    p.rect_filled(tile, Rounding::same(radius::LG), color::RAISED);
+    p.rect_filled(tile, Rounding::same(radius::LG), color::raised());
     icons::paint(p, tile.center(), icon, 21.0, color::TEXT);
     let x = tile.right() + space::LG;
     p.text(Pos2::new(x, r.top() + 1.0), Align2::LEFT_TOP, tr_ui(title), text::heading(), color::TEXT);
@@ -55,7 +55,7 @@ pub(super) fn page_header(ui: &mut Ui, icon: &str, title: &str, desc: &str) {
 pub(super) fn tabs(ui: &mut Ui, names: &[&str], current: usize) -> Option<usize> {
     const H: f32 = 38.0;
     let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), H), Sense::hover());
-    ui.painter().hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0_f32, color::LINE_SOFT));
+    ui.painter().hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0_f32, color::line_soft()));
     let mut picked = None;
     let mut x = r.left();
     for (i, name) in names.iter().enumerate() {
@@ -94,7 +94,7 @@ pub(super) fn section_header(ui: &mut Ui, icon: &str, title: &str) {
 /// title ("") when the tab already says it.
 pub(super) fn card(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
     egui::Frame::none()
-        .fill(color::SURFACE)
+        .fill(color::surface())
         .rounding(Rounding::same(radius::LG))
         .inner_margin(Margin {
             left: space::XL,
@@ -125,7 +125,7 @@ fn hairline(ui: &mut Ui, bleed: f32) {
     ui.painter().hline(
         (r.left() - bleed)..=(r.right() + bleed),
         r.center().y,
-        Stroke::new(1.0_f32, color::LINE_SOFT),
+        Stroke::new(1.0_f32, color::line_soft()),
     );
 }
 
@@ -250,7 +250,7 @@ pub(super) fn dropdown_button(ui: &mut Ui, id: Id, label: &str, width: f32) -> (
         open = !open;
         set_dropdown_open(ui, id, open);
     }
-    let fill = if open || resp.hovered() { color::HOVER } else { color::RAISED };
+    let fill = if open || resp.hovered() { color::hover() } else { color::raised() };
     let p = ui.painter();
     p.rect_filled(rect, Rounding::same(radius::MD), fill);
     let shown = cw::fit(ui, label, text::body(), width - beside);
@@ -336,7 +336,7 @@ pub(super) fn option(ui: &mut Ui, label: &str, selected: bool) -> bool {
 pub(super) fn app_option(ui: &mut Ui, icon: f32, name: &str, detail: &str, selected: bool, lit: bool, picture: impl FnOnce(&mut Ui, Rect)) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::click());
     if lit || resp.hovered() {
-        ui.painter().rect_filled(rect, Rounding::same(radius::SM), color::MENU_HOVER);
+        ui.painter().rect_filled(rect, Rounding::same(radius::SM), color::menu_hover());
     }
     let y = rect.center().y;
     let at = Rect::from_center_size(Pos2::new(rect.left() + space::SM + icon / 2.0, y), Vec2::splat(icon));
@@ -388,7 +388,7 @@ pub(in crate::ui) fn slider(ui: &mut Ui, id_salt: &str, value: &mut f32, range: 
     let t = ((*value - min) / (max - min)).clamp(0.0, 1.0);
     let x = track.left() + track.width() * t;
     let p = ui.painter();
-    p.rect_filled(track, Rounding::same(2.0), color::HOVER);
+    p.rect_filled(track, Rounding::same(2.0), color::hover());
     p.rect_filled(
         Rect::from_min_max(track.min, Pos2::new(x, track.bottom())),
         Rounding::same(2.0),
@@ -443,7 +443,7 @@ pub(super) fn hotkey_field(ui: &mut Ui, combo: &str, rebinding: bool) -> Respons
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 40.0), Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     let hovered = resp.hovered();
-    let fill = if rebinding || hovered { color::BG } else { color::INSET };
+    let fill = if rebinding || hovered { color::bg() } else { color::inset() };
     ui.painter().rect_filled(rect, Rounding::same(radius::MD), fill);
     let left = Pos2::new(rect.left() + space::SM, rect.center().y);
     if rebinding {
@@ -489,7 +489,7 @@ pub(super) fn hotkey_field(ui: &mut Ui, combo: &str, rebinding: bool) -> Respons
 /// Single-line text input on a dark field.
 pub(in crate::ui) fn text_field(ui: &mut Ui, value: &mut String, hint: &str, width: f32, password: bool) -> Response {
     egui::Frame::none()
-        .fill(color::BG)
+        .fill(color::bg())
         .rounding(Rounding::same(radius::MD))
         .inner_margin(Margin::symmetric(space::LG, 11.0))
         .show(ui, |ui| {
@@ -513,7 +513,7 @@ pub(super) fn chip(ui: &mut Ui, label: &str) -> bool {
     let w = (galley.size().x + space::MD * 2.0 + 16.0).min(280.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr_ui("Remove"));
-    let fill = if resp.hovered() { color::HOVER } else { color::RAISED };
+    let fill = if resp.hovered() { color::hover() } else { color::raised() };
     ui.painter().rect_filled(rect, Rounding::same(15.0), fill);
     let shown = cw::fit(ui, label, text::body(), w - space::MD * 2.0 - 16.0);
     ui.painter().text(
@@ -557,11 +557,11 @@ impl ChoiceTile<'_> {
         let hovered = resp.hovered();
         let round = Rounding::same(radius::LG);
         let p = ui.painter();
-        p.rect_filled(rect, round, if self.selected { color::GREY_BUTTON } else if hovered { color::HOVER } else { color::RAISED });
+        p.rect_filled(rect, round, if self.selected { color::grey_button() } else if hovered { color::hover() } else { color::raised() });
         if self.selected {
             let c = Pos2::new(rect.right() - space::MD - 6.0, rect.top() + space::MD + 8.0);
-            p.circle_filled(c, 9.0, color::ACCENT_DEFAULT);
-            icons::paint(p, c, icons::CHECK, 11.0, color::ON_PRIMARY);
+            p.circle_filled(c, 9.0, color::accent());
+            icons::paint(p, c, icons::CHECK, 11.0, color::on_accent());
         }
         let (fg, quiet) = (color::TEXT, color::TEXT_MUTED);
         let x = rect.left() + space::LG;
@@ -571,7 +571,7 @@ impl ChoiceTile<'_> {
         p.text(Pos2::new(x, t.bottom() + 1.0), Align2::LEFT_TOP, self.detail, text::label(), quiet);
         let note = match self.warning {
             Some(w) => Some((w, color::WARNING)),
-            None => self.recommended.then_some(("Recommended", color::ACCENT_DEFAULT)),
+            None => self.recommended.then_some(("Recommended", color::accent())),
         };
         if let Some((note, colour)) = note {
             let note = p.layout(tr_ui(note).to_owned(), text::caption(), colour, wrap);
@@ -586,15 +586,15 @@ pub(super) fn small_tile(ui: &mut Ui, size: Vec2, label: &str, selected: bool) -
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     let fill = if selected {
-        color::ACCENT_SOFT
+        color::accent_soft()
     } else if resp.hovered() {
-        color::HOVER
+        color::hover()
     } else {
-        color::SURFACE
+        color::surface()
     };
-    ui.painter().rect_filled(rect, Rounding::same(radius::MD), color::SURFACE);
+    ui.painter().rect_filled(rect, Rounding::same(radius::MD), color::surface());
     ui.painter().rect_filled(rect, Rounding::same(radius::MD), fill);
-    let fg = if selected { color::ACCENT_DEFAULT } else { color::TEXT_MUTED };
+    let fg = if selected { color::accent() } else { color::TEXT_MUTED };
     let shown = cw::fit(ui, label, label_font(), size.x - space::SM);
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, shown, label_font(), fg);
     resp
@@ -604,10 +604,10 @@ pub(super) fn small_tile(ui: &mut Ui, size: Vec2, label: &str, selected: bool) -
 pub(super) fn level_bar(ui: &mut Ui, size: Vec2, level: f32) {
     let (r, _) = ui.allocate_exact_size(size, Sense::hover());
     let round = Rounding::same(size.y * 0.5);
-    ui.painter().rect_filled(r, round, color::RAISED);
+    ui.painter().rect_filled(r, round, color::raised());
     if level > 0.02 {
         let w = (size.x * level.clamp(0.0, 1.0)).max(size.y);
-        ui.painter().rect_filled(Rect::from_min_size(r.min, Vec2::new(w, size.y)), round, color::ACCENT_DEFAULT);
+        ui.painter().rect_filled(Rect::from_min_size(r.min, Vec2::new(w, size.y)), round, color::accent());
     }
 }
 

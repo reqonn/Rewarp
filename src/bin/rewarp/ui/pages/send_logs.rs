@@ -73,7 +73,7 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now:
 
         ui.label(RichText::new(tr_ui("What happened?")).font(text::label()).color(color::TEXT));
         ui.add_space(space::SM);
-        egui::Frame::none().fill(color::INSET).rounding(Rounding::same(radius::MD)).inner_margin(10.0).show(ui, |ui| {
+        egui::Frame::none().fill(color::inset()).rounding(Rounding::same(radius::MD)).inner_margin(10.0).show(ui, |ui| {
             let edit = egui::TextEdit::multiline(&mut dialog.note)
                 .frame(false)
                 .font(text::body())
@@ -137,7 +137,7 @@ pub(super) fn head(ui: &mut Ui, icon: &str, title: &str, under: &str) {
     let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 48.0), Sense::hover());
     let tile = Rect::from_min_size(r.min, Vec2::splat(48.0));
     let p = ui.painter();
-    p.rect_filled(tile, Rounding::same(radius::LG), color::HOVER);
+    p.rect_filled(tile, Rounding::same(radius::LG), color::hover());
     icons::paint(p, tile.center(), icon, 20.0, color::TEXT);
     let x = tile.right() + space::MD;
     p.text(Pos2::new(x, r.top() + 1.0), Align2::LEFT_TOP, title, text::heading(), color::TEXT);

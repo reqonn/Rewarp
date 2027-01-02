@@ -24,7 +24,7 @@ pub(super) struct Bar {
 
 /// Draws all but the words. Star and menu are left out without `favorite`.
 pub(super) fn frame(ui: &mut Ui, state: &mut RewarpUiState, at: Rect, favorite: Option<bool>) -> Bar {
-    ui.painter().rect_filled(at, Rounding::ZERO, color::SIDE);
+    ui.painter().rect_filled(at, Rounding::ZERO, color::side());
     page_bar::drag(ui, state, at);
     let (left, back) = page_bar::left(ui, state, at, "Back");
     let from = left.cursor().left();

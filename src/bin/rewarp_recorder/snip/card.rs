@@ -7,10 +7,11 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 
-use rewarp::canvas::{Canvas, Font, Rgb};
+use rewarp::canvas::{Canvas, Font};
 use rewarp::config::ScreenshotCard;
 use rewarp::screenshot::RawFrame;
 use rewarp::ui_kit::icons;
+use rewarp::ui_kit::theme::color;
 use rewarp::screenshot::trash;
 use rewarp::win_ffi::reveal_in_explorer;
 use windows::core::w;
@@ -34,13 +35,6 @@ const STAYS_IN_TROUBLE: Duration = Duration::from_secs(8);
 const STAYS_AFTER: Duration = Duration::from_secs(2);
 /// The menu goes when the pointer has been away from it for this long.
 const MENU_STAYS: Duration = Duration::from_millis(700);
-
-const BACK: Rgb = [30, 30, 33];
-const INSET: Rgb = [10, 10, 11];
-const HOVER: Rgb = [60, 60, 66];
-const TEXT: Rgb = [236, 236, 239];
-const MUTED: Rgb = [160, 160, 168];
-
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Part {
@@ -265,9 +259,9 @@ impl Card {
 
     pub(super) fn compose(&mut self) {
         let whole = self.canvas.whole();
-        self.canvas.fill(whole, 0.0, BACK, 1.0);
+        self.canvas.fill(whole, 0.0, color::popover(), 1.0);
         let picture = self.area(Part::Picture);
-        self.canvas.fill(picture, self.layout.round * self.scale, INSET, 1.0);
+        self.canvas.fill(picture, self.layout.round * self.scale, color::inset(), 1.0);
         self.small_picture(picture);
         let line = DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
         if let Some(words) = &self.words {
@@ -275,10 +269,10 @@ impl Card {
             let [left, top, _, bottom] = self.layout.words;
             let right = self.layout.close[0];
             let first = if words.is_empty() { [left, top, right, bottom] } else { [left, 12.0, right, 32.0] };
-            self.canvas.write(self.said, &self.font, self.place(first), line, TEXT);
-            self.canvas.write(words, &self.thin, self.place([left, 31.0, right, 50.0]), line, MUTED);
+            self.canvas.write(self.said, &self.font, self.place(first), line, color::TEXT);
+            self.canvas.write(words, &self.thin, self.place([left, 31.0, right, 50.0]), line, color::TEXT_MUTED);
         } else {
-            self.canvas.write(self.said, &self.font, self.place(self.layout.words), line, TEXT);
+            self.canvas.write(self.said, &self.font, self.place(self.layout.words), line, color::TEXT);
         }
         for (part, sign) in [(Part::More, icons::MORE), (Part::Close, icons::CLOSE)] {
             if part == Part::More && self.words.is_some() {
@@ -287,9 +281,9 @@ impl Card {
             let area = self.area(part);
             let lit = self.under == Some(part) || (part == Part::More && self.popup.is_some());
             if lit {
-                self.canvas.fill(area, 6.0 * self.scale, HOVER, 1.0);
+                self.canvas.fill(area, 6.0 * self.scale, color::grey_button_hover(), 1.0);
             }
-            self.canvas.write(sign, &self.signs, area, line | DT_CENTER, if lit { TEXT } else { MUTED });
+            self.canvas.write(sign, &self.signs, area, line | DT_CENTER, if lit { color::TEXT } else { color::TEXT_MUTED });
         }
     }
 
@@ -702,7 +696,7 @@ mod tests {
         c.compose();
         let at = |x: usize, y: usize| (y * 290 + x) * 4;
         assert_eq!(c.canvas.pixels()[at(145, 80)], 200);
-        assert_eq!(c.canvas.pixels()[at(20, 80)], INSET[2]);
+        assert_eq!(c.canvas.pixels()[at(20, 80)], color::inset().b());
     }
 
     #[test]

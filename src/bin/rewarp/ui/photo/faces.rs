@@ -32,7 +32,7 @@ pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor) {
         let r = Rect::from_min_size(all.min + Vec2::new((n % COLUMNS) as f32 * cell.x, (n / COLUMNS) as f32 * cell.y), cell).shrink(1.0);
         let resp = ui.interact(r, Id::new(("photo_emoji", n)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         if resp.hovered() {
-            ui.painter().rect_filled(r, Rounding::same(radius::MD), color::HOVER);
+            ui.painter().rect_filled(r, Rounding::same(radius::MD), color::hover());
         }
         (r, resp)
     };

@@ -7,12 +7,11 @@ use super::theme::{color, size};
 #[must_use = "add the toggle with `ui.add(...)`"]
 pub struct Toggle<'a> {
     on: &'a mut bool,
-    accent: Color32,
 }
 
 impl<'a> Toggle<'a> {
-    pub fn new(on: &'a mut bool, accent: Color32) -> Self {
-        Self { on, accent }
+    pub fn new(on: &'a mut bool) -> Self {
+        Self { on }
     }
 }
 
@@ -29,9 +28,8 @@ impl Widget for Toggle<'_> {
 
         if ui.is_rect_visible(rect) {
             let t = ui.ctx().animate_bool_with_time(response.id, on, 0.12);
-            let track = lerp(color::HOVER, self.accent, t);
-            let on_knob = super::theme::contrasting_text(self.accent);
-            let knob = lerp(Color32::from_rgb(138, 138, 146), on_knob, t);
+            let track = lerp(color::hover(), color::accent(), t);
+            let knob = lerp(Color32::from_rgb(138, 138, 146), color::on_accent(), t);
             let r = rect.height() / 2.0;
             let painter = ui.painter();
             painter.rect_filled(rect, Rounding::same(r), track);

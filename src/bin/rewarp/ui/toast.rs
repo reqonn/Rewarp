@@ -181,12 +181,12 @@ pub(in crate::ui) fn paint_card(p: &egui::Painter, card: Rect, filled: f32) {
     let round = Rounding::same(radius::LG);
     let shadow = Shadow { offset: Vec2::new(0.0, 8.0), blur: 28.0, spread: 0.0, color: Color32::from_black_alpha(140) };
     p.add(shadow.as_shape(card, round));
-    p.rect_filled(card, round, color::MENU);
+    p.rect_filled(card, round, color::menu());
     if filled > 0.0 {
         let done = Rect::from_min_size(card.min, Vec2::new(card.width() * filled, card.height()));
-        p.with_clip_rect(done).rect_filled(card, round, color::ACCENT_SOFT);
+        p.with_clip_rect(done).rect_filled(card, round, color::accent_soft());
     }
-    p.rect_stroke(card, round, Stroke::new(1.0_f32, color::MENU_EDGE));
+    p.rect_stroke(card, round, Stroke::new(1.0_f32, color::menu_edge()));
 }
 
 /// No Undo for this clip: it was deleted as one of many.
@@ -254,13 +254,13 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
         paint_card(&p, rect, filled);
 
         let (icon, fg) = match toast.kind {
-            Kind::Done => (icons::CHECK, color::ACCENT_DEFAULT),
+            Kind::Done => (icons::CHECK, color::accent()),
             Kind::Deleted => (icons::TRASH, color::TEXT_MUTED),
             Kind::Problem => (icons::WARNING, color::WARNING),
             Kind::Counting => (icons::RECORDING, color::DANGER),
-            Kind::Saving(_) | Kind::Working(Made::Clip, _) => (icons::CLIPS, color::ACCENT_DEFAULT),
-            Kind::Working(Made::Smaller, _) => (icons::COMPRESS, color::ACCENT_DEFAULT),
-            Kind::Working(Made::Smoother, _) => (icons::COPY, color::ACCENT_DEFAULT),
+            Kind::Saving(_) | Kind::Working(Made::Clip, _) => (icons::CLIPS, color::accent()),
+            Kind::Working(Made::Smaller, _) => (icons::COMPRESS, color::accent()),
+            Kind::Working(Made::Smoother, _) => (icons::COPY, color::accent()),
             Kind::Uploading => (icons::CLOUD_UP, color::TEXT_MUTED),
             Kind::Copying => (icons::COPY, color::TEXT_MUTED),
         };
@@ -286,10 +286,10 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
         }
         if let Some(g) = action_g {
             let r = Rect::from_min_max(Pos2::new(right - g.size().x - space::MD * 2.0, mid - BTN_H / 2.0), Pos2::new(right, mid + BTN_H / 2.0));
-            p.vline(r.left() - space::SM, (mid - 10.0)..=(mid + 10.0), Stroke::new(1.0_f32, color::MENU_DIVIDER));
+            p.vline(r.left() - space::SM, (mid - 10.0)..=(mid + 10.0), Stroke::new(1.0_f32, color::menu_divider()));
             let resp = ui.interact(r, Id::new("toast_action"), Sense::click());
             if resp.hovered() {
-                p.rect_filled(r, Rounding::same(radius::SM), color::HOVER);
+                p.rect_filled(r, Rounding::same(radius::SM), color::hover());
             }
             p.galley(r.center() - g.size() / 2.0, g, color::TEXT);
             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && live.is_some() {

@@ -7,7 +7,7 @@
 use super::paths::default_clips_folder;
 use super::{
     ScreenshotCard, SnipBar, AutoKeep, ClipLength, ContainerFormat, EcoMode,
-    FrameRate, Hotkey, RateControl, Resolution, SharpenLevel, Smoothness, UiSound, VideoCodec,
+    FrameRate, Hotkey, RateControl, Resolution, SharpenLevel, Smoothness, Theme, UiSound, VideoCodec, LIME,
 };
 use serde::{Deserialize, Serialize};
 
@@ -303,6 +303,9 @@ group! {
         /// How clips look in the player, and what is made of them there. The
         /// clips themselves stay as they were recorded.
         smoothness: Smoothness = Smoothness::Off,
+        theme: Theme = Theme::Black,
+        /// Of switches that are on, ticks and the main button: red, green, blue.
+        accent: [u8; 3] = LIME,
         sounds: bool = true,
         sound_volume: u32 = 100,
         /// Sounds the user has turned off one by one.

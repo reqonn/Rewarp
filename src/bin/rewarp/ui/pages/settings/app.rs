@@ -149,7 +149,7 @@ pub(super) fn limit_rows(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     storage_limit_row(ui, state.used_storage_gb(), &mut gb);
     divider(ui);
     row(ui, "Delete oldest clips automatically", tr_ui("When the limit is reached. Favorites stay."), |ui| {
-        ui.add(Toggle::new(&mut delete_oldest, color::ACCENT_DEFAULT));
+        ui.add(Toggle::new(&mut delete_oldest));
     });
     if (gb, delete_oldest) != shown {
         state.pages.new_limit = Some(NewLimit { gb, delete_oldest, asked: None });
@@ -271,7 +271,7 @@ pub(super) fn start_with_windows_row(ui: &mut Ui, state: &mut RewarpUiState, now
     row(ui, "Start with Windows", tr_ui(about), |ui| {
         let mut on = startup.on.unwrap_or_default();
         let ready = startup.on.is_some() && !startup.changing && !rewarp::scripted::alone();
-        if ui.add_enabled(ready, Toggle::new(&mut on, color::ACCENT_DEFAULT)).changed() {
+        if ui.add_enabled(ready, Toggle::new(&mut on)).changed() {
             startup.ask(ui.ctx(), Some(on));
         }
     });
@@ -287,7 +287,7 @@ fn startup_settings_open_only_when_enabling_did_not_take_effect() {
 
 pub(super) fn discord_row(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
     row(ui, "Show activity on Discord", tr_ui("Shows the game you're playing."), |ui| {
-        if ui.add(Toggle::new(&mut state.snapshot.config.app.discord, color::ACCENT_DEFAULT)).changed() {
+        if ui.add(Toggle::new(&mut state.snapshot.config.app.discord)).changed() {
             commit(state, now);
         }
     });
@@ -327,13 +327,13 @@ fn drive(ui: &mut Ui, state: &mut RewarpUiState) {
     let part = |bytes: u64| if total > 0 { bar.width() * (bytes as f64 / total as f64) as f32 } else { 0.0 };
     // A few clips on a big drive stay visible.
     let a = if mine > 0 && total > 0 { part(mine).max(8.0) } else { 0.0 };
-    ui.painter().rect_filled(bar, round, color::HOVER);
+    ui.painter().rect_filled(bar, round, color::hover());
     ui.painter().rect_filled(bar.with_max_x((bar.left() + a + part(others)).min(bar.right())), round, color::TEXT_DIM);
-    ui.painter().rect_filled(bar.with_max_x(bar.left() + a), round, color::ACCENT_DEFAULT);
+    ui.painter().rect_filled(bar.with_max_x(bar.left() + a), round, color::accent());
     ui.add_space(space::MD);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = space::XXL;
-        for (label, bytes, c) in [("Rewarp", mine, color::ACCENT_DEFAULT), ("Other files", others, color::TEXT_DIM), ("Free", free, color::HOVER)] {
+        for (label, bytes, c) in [("Rewarp", mine, color::accent()), ("Other files", others, color::TEXT_DIM), ("Free", free, color::hover())] {
             let size = if found.is_some() || label == "Rewarp" { gb(bytes) } else { "–".to_owned() };
             let g = ui.painter().layout_no_wrap(format!("{}  {size}", tr_ui(label)), kit::desc_font(), color::TEXT_MUTED);
             let (r, _) = ui.allocate_exact_size(Vec2::new(g.size().x + 16.0, 18.0), egui::Sense::hover());
@@ -357,7 +357,7 @@ pub(super) fn general(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
             "Close window while gaming",
             tr_ui("It comes back when you quit the game."),
             |ui| {
-                if ui.add(Toggle::new(&mut state.snapshot.config.app.close_for_games, color::ACCENT_DEFAULT)).changed() {
+                if ui.add(Toggle::new(&mut state.snapshot.config.app.close_for_games)).changed() {
                     commit(state, now);
                 }
             },
@@ -374,7 +374,7 @@ pub(super) fn notifications(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         let config = &mut state.snapshot.config;
         let mut changed = false;
         let mut switch = |ui: &mut Ui, name, about, on| {
-            row(ui, name, tr_ui(about), |ui| changed |= ui.add(Toggle::new(on, color::ACCENT_DEFAULT)).changed());
+            row(ui, name, tr_ui(about), |ui| changed |= ui.add(Toggle::new(on)).changed());
         };
         switch(ui, "Reminder when capture is disabled", "Appears when you start a game.", &mut config.replay.remind);
         divider(ui);

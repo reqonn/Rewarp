@@ -9,7 +9,7 @@ use rewarp::ui_kit::theme::color;
 
 /// The place of a thumbnail that is missing or still being read.
 pub fn paint_empty_thumb_surface(painter: &Painter, rect: Rect, rounding: Rounding) {
-    painter.rect_filled(rect, rounding, color::SURFACE);
+    painter.rect_filled(rect, rounding, color::surface());
     icons::paint(
         painter,
         rect.center(),

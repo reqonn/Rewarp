@@ -157,7 +157,7 @@ fn wave(r: Rect) -> Vec<Pos2> {
 fn kind(ui: &mut Ui, whole: bool, name: &str, width: f32, on: bool) -> bool {
     let (r, _) = ui.allocate_exact_size(Vec2::new(width, 86.0), Sense::hover());
     let resp = ui.interact(r, Id::new(("photo_eraser", whole)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-    let fill = if on { color::GREY_BUTTON_HOVER } else if resp.hovered() { color::GREY_BUTTON } else { color::HOVER };
+    let fill = if on { color::grey_button_hover() } else if resp.hovered() { color::grey_button() } else { color::hover() };
     let p = ui.painter();
     p.rect_filled(r, Rounding::same(radius::MD), fill);
     let ink = if on || resp.hovered() { color::TEXT_BRIGHT } else { color::TEXT_MUTED };
@@ -188,13 +188,13 @@ fn kind(ui: &mut Ui, whole: bool, name: &str, width: f32, on: bool) -> bool {
 fn preview(ui: &mut Ui, e: &PhotoEditor) {
     let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 88.0), Sense::hover());
     let p = ui.painter().with_clip_rect(r);
-    p.rect_filled(r, Rounding::same(radius::MD), color::INSET);
+    p.rect_filled(r, Rounding::same(radius::MD), color::inset());
     let across = r.shrink2(Vec2::new(20.0, 26.0));
     for l in wave(across).windows(2) {
         p.line_segment([l[0], l[1]], Stroke::new(5.0_f32, color::TEXT));
     }
     let wide = e.eraser_width() * e.view.percent() / ui.ctx().pixels_per_point();
-    p.circle(r.center(), (wide / 2.0).max(1.5), color::INSET, Stroke::new(1.5_f32, Color32::WHITE));
+    p.circle(r.center(), (wide / 2.0).max(1.5), color::inset(), Stroke::new(1.5_f32, Color32::WHITE));
 }
 
 /// Dots from small to large.
@@ -206,7 +206,7 @@ fn ready(ui: &mut Ui, e: &mut PhotoEditor) {
         let resp = ui.interact(r, Id::new(("photo_eraser_size", n)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         let on = (e.eraser.thick - thick).abs() < 0.01;
         if on || resp.hovered() {
-            ui.painter().rect_filled(r, Rounding::same(radius::MD), if on { color::GREY_BUTTON_HOVER } else { color::HOVER });
+            ui.painter().rect_filled(r, Rounding::same(radius::MD), if on { color::grey_button_hover() } else { color::hover() });
         }
         ui.painter().circle_filled(r.center(), 3.0 + n as f32 * 2.3, if on { color::TEXT_BRIGHT } else { color::TEXT_MUTED });
         if resp.clicked() {

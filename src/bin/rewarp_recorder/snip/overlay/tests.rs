@@ -1,6 +1,8 @@
 use super::*;
 
 const SIZE: (i32, i32) = (900, 320);
+/// `color::PRIMARY`, blue first.
+const EDGE: [u8; 3] = [239, 236, 236];
 
 fn overlay() -> Overlay {
     let whole = RECT { left: 0, top: 0, right: SIZE.0, bottom: SIZE.1 };
@@ -22,7 +24,7 @@ fn only_the_marked_area_is_bright() {
     let whole = o.ready.whole();
     o.compose(whole);
     assert_eq!(shade(&mut o, 150, 140), [200; 3]);
-    assert_eq!(shade(&mut o, 100, 100), [219, 214, 214]);
+    assert_eq!(shade(&mut o, 100, 100), EDGE);
     assert_eq!(shade(&mut o, 50, 50), [120; 3]);
 }
 
@@ -33,7 +35,7 @@ fn a_window_that_can_be_clicked_has_a_thin_frame() {
     let mut o = overlay();
     o.choice = Choice::new(whole, &[window], vec![whole], POINT { x: 200, y: 200 });
     o.compose(whole);
-    assert_eq!((shade(&mut o, 100, 200), shade(&mut o, 200, 200)), ([219, 214, 214], [120; 3]));
+    assert_eq!((shade(&mut o, 100, 200), shade(&mut o, 200, 200)), (EDGE, [120; 3]));
     assert_eq!(o.touched(), Some(window));
     // Not with the pointer on the bar, or while a menu is open.
     let photo = place_of(&o, Button::Photo);

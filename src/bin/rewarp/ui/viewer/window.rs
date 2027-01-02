@@ -82,8 +82,8 @@ fn show_clip(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalL
 
 fn render_dock(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLayout, dock: Rect) -> Option<Action> {
     let slide = dock.min - l.places.dock.min;
-    ui.painter().rect_filled(dock, 0.0, color::SURFACE);
-    ui.painter().hline(dock.x_range(), dock.top(), Stroke::new(1.0_f32, color::LINE));
+    ui.painter().rect_filled(dock, 0.0, color::surface());
+    ui.painter().hline(dock.x_range(), dock.top(), Stroke::new(1.0_f32, color::line()));
     if let Some(panel) = l.places.trim {
         trim::render_quick_trim(ui, state, f, l, panel.translate(slide));
     }

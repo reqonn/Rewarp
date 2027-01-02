@@ -70,7 +70,7 @@ pub(super) fn places(all: Rect) -> Places {
 
 pub(super) fn tools(ui: &mut Ui, e: &mut PhotoEditor, places: &Places) {
     let rail = places.rail;
-    ui.painter().rect_filled(rail, Rounding::same(radius::LG), color::SURFACE);
+    ui.painter().rect_filled(rail, Rounding::same(radius::LG), color::surface());
     let edge = 6.0;
     const APART: f32 = 13.0;
     let rows = TOOLS.len().div_ceil(2);
@@ -81,13 +81,13 @@ pub(super) fn tools(ui: &mut Ui, e: &mut PhotoEditor, places: &Places) {
         let above = GROUPS.iter().filter(|g| n >= **g).count() as f32;
         let at = rail.min + Vec2::new(edge + (place % 2) as f32 * wide, edge + (place / 2) as f32 * tall + above * APART);
         if GROUPS.contains(&n) {
-            ui.painter().hline(rail.shrink(space::MD).x_range(), at.y - APART / 2.0 - 1.0, Stroke::new(1.0_f32, color::LINE));
+            ui.painter().hline(rail.shrink(space::MD).x_range(), at.y - APART / 2.0 - 1.0, Stroke::new(1.0_f32, color::line()));
         }
         let r = Rect::from_min_size(at + Vec2::splat(1.0), Vec2::new(wide - 2.0, tall - 4.0));
         let resp = ui.interact(r, Id::new(("photo_tool", n)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         let on = e.tool == tool.tool || e.tool == Tool::Draw(Kind::Oval) && tool.tool == Tool::Draw(Kind::Box);
         let lit = ui.ctx().animate_bool_with_time(resp.id, on || resp.hovered(), 0.10);
-        let fill = if on { color::GREY_BUTTON } else { color::HOVER };
+        let fill = if on { color::grey_button() } else { color::hover() };
         ui.painter().rect_filled(r, Rounding::same(radius::MD), fill.gamma_multiply(lit));
         let ink = if on || resp.hovered() { color::TEXT_BRIGHT } else { color::TEXT_MUTED };
         icons::paint(ui.painter(), Pos2::new(r.center().x, r.center().y - 8.0), tool.icon, 19.0, ink);

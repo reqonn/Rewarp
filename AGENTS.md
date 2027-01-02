@@ -40,6 +40,8 @@ and a whole-file format buries the real change. Format only what you touch.
    kit first, then use it.
 2. **Theme tokens only.** Colours, spacing, radii and font sizes come from
    `ui_kit::theme`. No new `Color32::from_rgb(..)` or magic numbers in screens.
+   The user chooses the theme and the accent colour, so the greys and the
+   accent are functions (`color::surface()`): never keep one in a constant.
 3. **Icons by name.** Use `ui_kit::icons::SETTINGS`, not raw glyphs, so an icon
    can be swapped in one place.
 4. **Every confirmation is a `ConfirmDialog`.** Title is a question, buttons
@@ -48,10 +50,11 @@ and a whole-file format buries the real change. Format only what you touch.
    one card style); numeric −/+ pills use `pages::widgets::stepper`.
 5. **One look everywhere.** Menus use `pages::widgets::popup_menu` /
    `menu_item` / `submenu`; pop-outs use `widgets::popout`; dropdowns use
-   `widgets::dropdown`; every "x" is `ui_kit::close_button`. Hover must be visibly lighter (`color::HOVER` or
-   `MENU_HOVER` on dark fills). No white outlines; tone-on-tone panels.
-6. **Green means "chosen" or "go".** Lime (`ACCENT_DEFAULT`, `ACCENT_SOFT`
-   behind it) is for switches that are on, ticks, the chosen tile or filter,
+   `widgets::dropdown`; every "x" is `ui_kit::close_button`. Hover must be visibly lighter (`color::hover()` or
+   `menu_hover()` on dark fills). No white outlines; tone-on-tone panels.
+6. **The accent means "chosen" or "go".** It (`color::accent()`, lime until the
+   user takes another, with `accent_soft()` behind it and `on_accent()` for words
+   on it) is for switches that are on, ticks, the chosen tile or filter,
    the icon of the open tool, the first entry of a menu and the main action of
    a screen (`Button::accent`, one at a time). Sliders, handles and frames are
    white. Timeline tracks have their own colours (`theme::track`); red (`DANGER`) only for destructive actions

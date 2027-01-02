@@ -53,9 +53,9 @@ fn row(ui: &mut Ui, n: usize, source: &ExternalClipSource, on: bool, open: bool)
     let response = ui.interact(rect, Id::new("import_row").with(n), Sense::click());
     // Also lit while the pointer is on the button inside of it.
     let back = match (response.contains_pointer(), on) {
-        (true, _) => color::HOVER,
-        (false, true) => color::RAISED,
-        (false, false) => color::SURFACE,
+        (true, _) => color::hover(),
+        (false, true) => color::raised(),
+        (false, false) => color::surface(),
     };
     let painter = ui.painter();
     painter.rect_filled(rect, radius::MD, back);
@@ -99,7 +99,7 @@ fn preview(ui: &mut Ui, source: &ExternalClipSource) {
     let height = lines as f32 * FILE_HEIGHT + 2.0 * space::SM;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, radius::MD, color::INSET);
+    painter.rect_filled(rect, radius::MD, color::inset());
 
     let (left, right) = (rect.left() + space::MD, rect.right() - space::MD);
     let line = |n: usize| rect.top() + space::SM + (n as f32 + 0.5) * FILE_HEIGHT;

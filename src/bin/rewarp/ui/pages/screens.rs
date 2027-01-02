@@ -144,9 +144,9 @@ fn row(ui: &mut Ui, state: &mut RewarpUiState, id: Id, game: Option<&str>, icon:
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::hover());
     let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     let lit = ui.ctx().animate_bool_with_time(id, resp.hovered() || on, 0.10);
-    let fill = if on { color::GREY_BUTTON } else { color::HOVER_VEIL };
+    let fill = if on { color::grey_button() } else { color::HOVER_VEIL };
     ui.painter().rect_filled(rect, Rounding::same(radius::SM), fill.gamma_multiply(lit));
-    let ink = if on { color::ACCENT_DEFAULT } else { color::TEXT };
+    let ink = if on { color::accent() } else { color::TEXT };
     let middle = Pos2::new(rect.left() + 20.0, rect.center().y);
     match game {
         Some(game) => paint_game_badge(ui, state, Rect::from_center_size(middle, Vec2::splat(18.0)), game, color::TEXT_DIM),
@@ -159,7 +159,7 @@ fn row(ui: &mut Ui, state: &mut RewarpUiState, id: Id, game: Option<&str>, icon:
     let words = ui.painter().text(at, Align2::LEFT_CENTER, label, text::label(), ink);
     ui.painter().text(Pos2::new(words.right() + space::SM, at.y), Align2::LEFT_CENTER, about, text::caption(), color::TEXT_DIM);
     if on {
-        icons::paint(ui.painter(), Pos2::new(rect.right() - 16.0, rect.center().y), icons::CHECK, 14.0, color::ACCENT_DEFAULT);
+        icons::paint(ui.painter(), Pos2::new(rect.right() - 16.0, rect.center().y), icons::CHECK, 14.0, color::accent());
     }
     resp.clicked() && !on
 }

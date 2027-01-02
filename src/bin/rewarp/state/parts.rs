@@ -280,6 +280,9 @@ pub struct SettingsPage {
     pub find_profile: String,
     /// A sound file the user chose, once it was read.
     pub own_sound: Option<Receiver<Result<rewarp::config::OwnSound, String>>>,
+    /// The field for an accent color of one's own, and whether that is open.
+    pub mixer: rewarp::ui_kit::colors::Mixer,
+    pub mixing: bool,
     pub update: UpdateStatus,
 }
 
@@ -297,6 +300,8 @@ impl Default for SettingsPage {
             open_profile: None,
             find_profile: String::new(),
             own_sound: None,
+            mixer: Default::default(),
+            mixing: false,
             update: UpdateStatus::Idle,
         }
     }

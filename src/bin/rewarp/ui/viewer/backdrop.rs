@@ -110,7 +110,7 @@ pub(super) fn paint(ui: &Ui, picture: Option<&egui::TextureHandle>, screen: Rect
         return;
     };
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-    painter.rect_filled(screen.with_max_y(screen.top() + top), 0.0, color::SIDE.gamma_multiply(opened));
+    painter.rect_filled(screen.with_max_y(screen.top() + top), 0.0, color::side().gamma_multiply(opened));
     paint_rounded_image(painter, tex.id(), screen, round, uv, white_a((255.0 * opened) as u8));
     painter.rect_filled(screen, round, veil(150.0));
 }

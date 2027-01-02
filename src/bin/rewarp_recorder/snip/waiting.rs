@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use rewarp::canvas::{Canvas, Font};
+use rewarp::ui_kit::theme::color;
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER};
@@ -83,8 +84,8 @@ impl Number {
         if number != self.shown {
             self.shown = number;
             let whole = self.canvas.whole();
-            self.canvas.fill(whole, 0.0, [30, 30, 33], 1.0);
-            self.canvas.write(&number.to_string(), &self.font, whole, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX, [236, 236, 239]);
+            self.canvas.fill(whole, 0.0, color::popover(), 1.0);
+            self.canvas.write(&number.to_string(), &self.font, whole, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX, color::TEXT);
             self.sheet.take(&mut self.canvas);
         } else if !moves {
             return false;

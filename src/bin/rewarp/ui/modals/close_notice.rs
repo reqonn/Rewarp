@@ -91,7 +91,7 @@ fn content(ui: &mut Ui, recording: bool, never_again: &mut bool) -> Choice {
     ui.label(RichText::new(body).font(text::body()).color(color::TEXT_MUTED));
     ui.add_space(space::LG);
     ui.horizontal(|ui| {
-        ui.add(Toggle::new(never_again, color::ACCENT_DEFAULT));
+        ui.add(Toggle::new(never_again));
         let label = RichText::new(tr_ui("Don't show this again")).font(text::body());
         ui.label(label.color(color::TEXT_MUTED));
     });

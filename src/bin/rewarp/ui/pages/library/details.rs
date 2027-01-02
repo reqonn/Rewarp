@@ -53,11 +53,11 @@ pub(in crate::ui) fn render_details(ctx: &egui::Context, state: &mut RewarpUiSta
         let list_h = rows.len() as f32 * ROW_H;
         let (list, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), list_h), Sense::hover());
         let p = ui.painter();
-        p.rect_filled(list, Rounding::same(radius::MD), color::INSET);
+        p.rect_filled(list, Rounding::same(radius::MD), color::inset());
         for (i, (k, v)) in rows.iter().enumerate() {
             let r = Rect::from_min_size(Pos2::new(list.left(), list.top() + i as f32 * ROW_H), Vec2::new(list.width(), ROW_H));
             if i > 0 {
-                p.line_segment([Pos2::new(r.left() + space::MD, r.top()), Pos2::new(r.right() - space::MD, r.top())], Stroke::new(1.0_f32, color::LINE_SOFT));
+                p.line_segment([Pos2::new(r.left() + space::MD, r.top()), Pos2::new(r.right() - space::MD, r.top())], Stroke::new(1.0_f32, color::line_soft()));
             }
             p.text(Pos2::new(r.left() + space::MD, r.center().y), Align2::LEFT_CENTER, tr_ui(k), text::body(), color::TEXT_MUTED);
             let v = widgets::fit(ui, v, text::body(), r.width() - 140.0);
@@ -67,7 +67,7 @@ pub(in crate::ui) fn render_details(ctx: &egui::Context, state: &mut RewarpUiSta
 
         // Where the file is, with a copy button.
         egui::Frame::none()
-            .fill(color::INSET)
+            .fill(color::inset())
             .rounding(Rounding::same(radius::MD))
             .inner_margin(egui::Margin::symmetric(space::MD, space::SM + 2.0))
             .show(ui, |ui| {

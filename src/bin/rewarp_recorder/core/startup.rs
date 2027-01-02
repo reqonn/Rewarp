@@ -7,6 +7,7 @@ use rewarp::audio::{enumerate_input_devices, enumerate_output_devices, full_name
 use rewarp::capture::{detect_hardware, detect_hardware_quickly};
 use rewarp::config::{AppConfig, VideoCodec};
 use rewarp::library::{rights::when_free, ClipLibrary};
+use rewarp::ui_kit::theme::color;
 use rewarp::{audio::gate, log, report};
 
 use super::{DaemonCore, DESKTOP};
@@ -20,6 +21,7 @@ impl DaemonCore {
         let mut config = AppConfig::load_from_dir(&data_dir);
         gate::set_mic_on(config.sound.mic.on);
         set_sounds(&config);
+        color::follow(&config.app);
 
         // Without AV1 there is nothing to wait for; `watch_hardware` looks closely later.
         let look = if config.video.codec == VideoCodec::Av1 { detect_hardware } else { detect_hardware_quickly };
@@ -55,6 +57,7 @@ impl DaemonCore {
         let data_dir = AppConfig::app_data_dir();
         let config = AppConfig::load_from_dir(&data_dir);
         set_sounds(&config);
+        color::follow(&config.app);
         let library = ClipLibrary::open(Path::new(":memory:"))?;
         let mut core = Self::assemble(data_dir, config, Default::default(), library);
         core.library_in_memory = true;

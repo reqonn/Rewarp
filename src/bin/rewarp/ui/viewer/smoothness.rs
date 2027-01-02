@@ -30,7 +30,7 @@ fn note(state: &RewarpUiState, clip: &ClipRecord) -> Option<&'static str> {
 pub(super) fn button(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, rect: Rect) {
     let look = state.smoothness_of(f.clip);
     let on = look != Smoothness::Off;
-    let tint = if on { color::ACCENT_DEFAULT } else { Color32::WHITE };
+    let tint = if on { color::accent() } else { Color32::WHITE };
     let resp = icon_at(ui, "smoothness", rect, icons::SMOOTH, tint).on_hover_text(tr_ui("Smoothness"));
 
     let note = note(state, f.clip);

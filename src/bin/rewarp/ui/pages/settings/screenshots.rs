@@ -7,7 +7,6 @@ use egui::Ui;
 use rewarp::config::{ScreenshotCard, ScreenshotSettings, SnipBar};
 use rewarp::read_text::{self, Stand};
 use rewarp::screenshot::app;
-use rewarp::ui_kit::theme::color;
 use rewarp::ui_kit::{Button, Toggle};
 
 use super::commit;
@@ -141,7 +140,7 @@ fn preview(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
 fn switch(ui: &mut Ui, state: &mut RewarpUiState, now: f64, name: &str, about: &'static str, of: fn(&mut ScreenshotSettings) -> &mut bool) {
     row(ui, name, tr_ui(about), |ui| {
         let on = of(&mut state.snapshot.config.screenshots);
-        if ui.add(Toggle::new(on, color::ACCENT_DEFAULT)).changed() {
+        if ui.add(Toggle::new(on)).changed() {
             commit(state, now);
         }
     });

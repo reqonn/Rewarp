@@ -21,9 +21,10 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use egui::{Color32, ColorImage, Key, Modifiers, Pos2, Rect, TextureFilter, TextureHandle, TextureOptions, Vec2};
+use egui::{ColorImage, Key, Modifiers, Pos2, Rect, TextureFilter, TextureHandle, TextureOptions, Vec2};
 use image::RgbaImage;
 use rewarp::photo::{self, Cover, History, Ink, Kind, Letters, Mark, Photo, Point};
+use rewarp::ui_kit::colors::Mixer;
 use rewarp::ui_kit::theme::color;
 use rewarp::ui_kit::{ConfirmDialog, DialogOutcome};
 
@@ -114,11 +115,9 @@ pub(crate) struct PhotoEditor {
     color: [u8; 3],
     /// A marker is seldom wanted in the colour of everything else.
     marker: [u8; 3],
-    /// The colour in the field for any colour, and whether that is open.
-    hsv: colors::Hsv,
+    /// The field for any colour, and whether that is open.
+    mixer: Mixer,
     mixing: bool,
-    /// The code of a colour while it is typed.
-    code: Option<String>,
     styles: HashMap<Kind, Style>,
     /// Small pictures of the emojis to choose from, and whether all are shown.
     faces: Vec<TextureHandle>,
@@ -239,9 +238,8 @@ impl PhotoEditor {
             tool: Tool::Draw(Kind::Pen),
             color: colors::READY[0],
             marker: colors::YELLOW,
-            hsv: [0.0, 1.0, 1.0],
+            mixer: Mixer::default(),
             mixing: false,
-            code: None,
             styles: HashMap::new(),
             faces: Vec::new(),
             all_faces: false,
@@ -692,7 +690,7 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
     }
 
     state.ensure_app_icon(ctx);
-    egui::CentralPanel::default().frame(egui::Frame::none().fill(color::SIDE)).show(ctx, |ui| {
+    egui::CentralPanel::default().frame(egui::Frame::none().fill(color::side())).show(ctx, |ui| {
         let all = ui.max_rect();
         let top = Rect::from_min_size(all.min, Vec2::new(all.width(), TOP_H));
         if bars::top(ui, &mut e, state, top) {
@@ -700,7 +698,7 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
         }
         let below = Rect::from_min_max(Pos2::new(all.left(), top.bottom()), all.max);
         let places = bars::places(below);
-        ui.painter().rect_filled(places.stage, rewarp::ui_kit::theme::radius::LG, color::BG);
+        ui.painter().rect_filled(places.stage, rewarp::ui_kit::theme::radius::LG, color::bg());
         canvas::show(ui, &mut e, places.stage);
         zoom::show(ui, &mut e, places.stage);
         super::toast::keep_above(ctx, places.stage.center().x, zoom::place(places.stage).top());
@@ -753,10 +751,6 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
         state.photo = Some(e);
     }
     true
-}
-
-fn rgb([r, g, b]: [u8; 3]) -> Color32 {
-    Color32::from_rgb(r, g, b)
 }
 
 #[cfg(test)]

@@ -69,14 +69,14 @@ fn tile(ui: &mut Ui, e: &mut Editor, state: &mut RewarpUiState, i: usize, m: &Me
             if let Some(t) = &tex {
                 crate::art::paint_rounded_image(&top, t.id(), r, Rounding::same(radius::SM), WHOLE, Color32::from_white_alpha(225));
             } else {
-                top.rect_filled(r, Rounding::same(radius::SM), color::RAISED);
+                top.rect_filled(r, Rounding::same(radius::SM), color::raised());
             }
         }
         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
     } else if resp.hovered() || ui.rect_contains_pointer(at) {
         let add = at.left_bottom() + Vec2::new(17.0, -17.0);
-        p.circle_filled(add, 11.0, color::ACCENT_DEFAULT);
-        icons::paint(&p, add, icons::ADD, 12.0, color::ON_PRIMARY);
+        p.circle_filled(add, 11.0, color::accent());
+        icons::paint(&p, add, icons::ADD, 12.0, color::on_accent());
         if !used {
             // Not shown anywhere: it can go again.
             let x = Rect::from_center_size(at.right_top() + Vec2::new(-12.0, 12.0), Vec2::splat(20.0));
@@ -96,7 +96,7 @@ fn tile(ui: &mut Ui, e: &mut Editor, state: &mut RewarpUiState, i: usize, m: &Me
         }
     }
     if used {
-        p.circle(at.right_top() + Vec2::new(-10.0, 10.0), 5.0, color::ACCENT_DEFAULT, Stroke::new(2.0_f32, Color32::from_black_alpha(170)));
+        p.circle(at.right_top() + Vec2::new(-10.0, 10.0), 5.0, color::accent(), Stroke::new(2.0_f32, Color32::from_black_alpha(170)));
     }
     let name = widgets::fit(ui, &m.name, text::caption(), at.width());
     let fg = if resp.hovered() { color::TEXT } else { color::TEXT_MUTED };

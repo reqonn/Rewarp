@@ -89,7 +89,7 @@ Shared by all three binaries.
 | `screen` | Whether the screen slows down with our window (G-SYNC for windows), found out by a short trial. The window then draws steadily while it is in front. |
 | `health` | A line in the log now and then: memory, graphics memory, open videos, slow pictures. A graphics driver that does not answer holds nothing up. |
 | `win_ffi::startup` | The entry behind "Start with Windows". Setup and the window manage the Run entry. The window reads Windows’ approval and opens Startup Apps if it is disabled there. The recorder has no startup task. Setup also removes the task that versions up to 2.5.1 used. |
-| `ui_kit` | Shared UI: theme tokens, fonts, icons, button, dialog, toggle, tick box, and `media` (progress line, icon button, level slider). |
+| `ui_kit` | Shared UI: theme tokens, fonts, icons, button, dialog, toggle, tick box, `colors` (samples and a field to choose a colour), and `media` (progress line, icon button, level slider). `theme::color` holds the chosen theme and accent: the window calls `follow` in every frame, the recorder when it starts and with new settings. |
 | `audio::mic_meter` | Live level for "Test microphone"; closes itself when nobody reads it. |
 | `player::scrub` | Frame-exact pictures for dragging and hovering (viewer, strip, library cards). The player only seeks when the pointer rests. |
 | `audio::out` | The one stream everything is played through (clips, UI sounds). Fades inside the mix; never reset the device. |

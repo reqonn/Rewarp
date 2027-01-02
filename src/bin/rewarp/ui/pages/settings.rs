@@ -7,6 +7,7 @@
 
 mod about;
 mod app;
+mod appearance;
 mod audio;
 #[cfg(feature = "auto-clips")]
 mod auto_clips;
@@ -53,7 +54,7 @@ const GROUPS: [(&str, &[SettingsCategory]); 3] = [
         ],
     ),
     ("Clips and screenshots", &[SettingsCategory::Clipping, SettingsCategory::Screenshots, SettingsCategory::Hotkeys]),
-    ("App", &[SettingsCategory::General, SettingsCategory::Storage, SettingsCategory::Cloud, SettingsCategory::About]),
+    ("App", &[SettingsCategory::General, SettingsCategory::Appearance, SettingsCategory::Storage, SettingsCategory::Cloud, SettingsCategory::About]),
 ];
 
 /// Icon, title, one-line description, tabs and search keywords of a page.
@@ -132,6 +133,13 @@ fn meta(cat: SettingsCategory) -> PageMeta {
             &[],
             "general notifications notification reminder popup capture disabled turned on off clip saved microphone muted reset discord rich presence activity status startup windows boot close tour welcome eco performance limit memory ram cpu processor speed",
         ),
+        C::Appearance => (
+            icons::COLORS,
+            "Appearance",
+            "Theme and accent color.",
+            &[],
+            "appearance theme themes accent color colour dark mode black gray grey blue purple green red pink orange yellow white look skin customize",
+        ),
         C::About => (
             icons::INFO,
             "About",
@@ -187,7 +195,7 @@ fn render_nav(ui: &mut Ui, state: &mut RewarpUiState) {
 
     // Search field.
     egui::Frame::none()
-        .fill(color::SURFACE)
+        .fill(color::surface())
         .rounding(Rounding::same(radius::MD))
         .inner_margin(Margin::symmetric(space::MD, 9.0))
         .show(ui, |ui| {
@@ -238,9 +246,9 @@ fn render_nav(ui: &mut Ui, state: &mut RewarpUiState) {
                 let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), NAV_ITEM_H), Sense::click());
                 let hover_t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.1);
                 if active {
-                    ui.painter().rect_filled(r, Rounding::same(radius::MD), color::RAISED);
+                    ui.painter().rect_filled(r, Rounding::same(radius::MD), color::raised());
                 } else if hover_t > 0.0 {
-                    let fill = super::widgets::lerp(egui::Color32::TRANSPARENT, color::SURFACE, hover_t);
+                    let fill = super::widgets::lerp(egui::Color32::TRANSPARENT, color::surface(), hover_t);
                     ui.painter().rect_filled(r, Rounding::same(radius::MD), fill);
                 }
                 let fg = if active { color::TEXT } else { color::TEXT_MUTED };
@@ -371,6 +379,7 @@ fn page_body(ui: &mut Ui, state: &mut RewarpUiState, cat: SettingsCategory, tab:
         }
         (C::Storage, _) => backups::page(ui, state, now),
         (C::Cloud, _) => cloud::page(ui, state, now),
+        (C::Appearance, _) => appearance::page(ui, state, now),
         (C::About, _) => {
             about::updates(ui, state);
             about::help(ui, state);

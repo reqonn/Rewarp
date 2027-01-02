@@ -25,7 +25,7 @@ pub(in crate::ui) const SHAPES: [(&str, f32); 9] = [
 /// The panel on the right.
 pub(super) fn panel(ui: &mut Ui, e: &mut PhotoEditor, places: &Places) {
     let r = places.panel;
-    ui.painter().rect_filled(r, Rounding::same(radius::LG), color::SURFACE);
+    ui.painter().rect_filled(r, Rounding::same(radius::LG), color::surface());
     // The bar for scrolling goes beside what is in it, not over it.
     let inner = r.shrink(space::LG).with_max_x(r.right() - space::XS);
     let mut child = ui.new_child(egui::UiBuilder::new().id_salt("photo_side").max_rect(inner).layout(Layout::top_down(Align::Min)));
@@ -83,8 +83,8 @@ pub(super) fn label(ui: &mut Ui, words: &str, value: &str) {
 
 /// A button as wide as asked for, with its words in the middle.
 pub(super) fn wide(ui: &mut Ui, id: &str, icon: Option<&str>, words: &str, width: f32, on: bool) -> bool {
-    let resting = if on { color::GREY_BUTTON_HOVER } else { color::HOVER };
-    let lit = if on { color::GREY_BUTTON_HOVER } else { color::GREY_BUTTON };
+    let resting = if on { color::grey_button_hover() } else { color::hover() };
+    let lit = if on { color::grey_button_hover() } else { color::grey_button() };
     painted(ui, id, icon, words, width, [resting, lit], if on { color::TEXT_BRIGHT } else { color::TEXT })
 }
 
@@ -264,7 +264,7 @@ impl PhotoEditor {
     }
 
     /// The same while a slider is moved: all of it is one step.
-    fn tune_mark(&mut self, how: impl FnOnce(&mut Mark)) {
+    pub(super) fn tune_mark(&mut self, how: impl FnOnce(&mut Mark)) {
         if let Some(id) = self.sel {
             self.tune(|p| {
                 if let Some(mark) = p.mark(id) {
@@ -286,7 +286,7 @@ pub(super) const WORDS: &str = "photo_words";
 /// The field for the words of a text.
 fn words(ui: &mut Ui, e: &mut PhotoEditor) {
     let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::hover());
-    ui.painter().rect_filled(r, Rounding::same(radius::MD), color::INSET);
+    ui.painter().rect_filled(r, Rounding::same(radius::MD), color::inset());
     ui.add_space(space::LG);
     let Some(mark) = e.selected().filter(|m| m.kind == Kind::Text) else {
         let hint = tr_ui("Click on the picture");
@@ -440,8 +440,8 @@ fn cutting(ui: &mut Ui, e: &mut PhotoEditor) {
         if wide(ui, "cancel", None, tr_ui("Cancel"), half, false) {
             e.choose(Tool::Move);
         }
-        let fills = [color::ACCENT_DEFAULT, color::ACCENT_DEFAULT.gamma_multiply(0.88)];
-        if painted(ui, "crop", None, tr_ui("Crop"), half, fills, color::ON_PRIMARY) {
+        let fills = [color::accent(), color::accent().gamma_multiply(0.88)];
+        if painted(ui, "crop", None, tr_ui("Crop"), half, fills, color::on_accent()) {
             e.apply_cut();
         }
     });

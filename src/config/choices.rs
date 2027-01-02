@@ -120,6 +120,22 @@ impl Smoothness {
 }
 
 choices! {
+    /// The greys of the app, see `ui_kit::theme::color`. The first one is how it
+    /// has always looked.
+    Theme {
+        Black = "Black",
+        Grey = "Gray",
+        Blue = "Blue",
+        Purple = "Purple",
+        Green = "Green",
+        Red = "Red",
+    }
+}
+
+/// The accent color until the user takes another: red, green and blue.
+pub const LIME: [u8; 3] = [182, 240, 60];
+
+choices! {
     /// Everything a hotkey can be set for.
     Hotkey {
         SaveClip = "Save clip",
