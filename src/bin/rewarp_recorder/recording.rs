@@ -15,6 +15,7 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 
+use rewarp::audio::out::wait_for_sounds;
 use rewarp::audio::{play, Chime};
 use rewarp::config::{AppNames, ContainerFormat};
 use rewarp::library::check_room;
@@ -42,6 +43,9 @@ const MAX_COUNTDOWN_SECS: u32 = 10;
 const COUNTDOWN_STEP: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 1000 });
 /// How often to prepare again when the source changes in between.
 const START_TRIES: u32 = 3;
+/// A start sound of the user's own may be longer, but the recording must not
+/// wait for all of it.
+const START_SOUND_MOST: Duration = Duration::from_secs(1);
 
 const CLOSING: &str = "The recorder is closing";
 
@@ -185,10 +189,7 @@ impl Drop for StartingEnds<'_> {
 fn start_claimed(core: &Core) -> Result<String, String> {
     let _ends = StartingEnds(core);
     match start(core) {
-        Ok(target) => {
-            play(Chime::RecordStart);
-            Ok(format!("Recording started: {target}"))
-        }
+        Ok(target) => Ok(format!("Recording started: {target}")),
         Err(e) => {
             hold(core).note_event(e.clone());
             if e != CLOSING {
@@ -262,6 +263,11 @@ fn start(core: &Core) -> Result<String, String> {
         tries_left -= 1;
         let plan = hold(core).plan_recording();
         let spooler = make_spool(&plan)?;
+        // Over before the recording begins, or it would be heard in it.
+        if tries_left + 1 == START_TRIES {
+            play(Chime::RecordStart);
+            wait_for_sounds(START_SOUND_MOST);
+        }
 
         let mut c = hold(core);
         let closing = c.shutting_down;

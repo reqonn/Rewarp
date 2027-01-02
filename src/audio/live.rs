@@ -4,6 +4,7 @@
 //! `cargo test --lib another_recorder -- --ignored --nocapture`
 //! `cargo test --lib turned_off_is_never -- --ignored --nocapture`
 //! `cargo test --lib started_from_a_browser -- --ignored --nocapture`
+//! `cargo test --lib a_sound_before_a_recording -- --ignored --nocapture`
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -380,4 +381,34 @@ fn another_recorder_does_not_put_everything_on_one_track() {
     println!("{:?}, the recorder seems to play in {loud} of {looks} looks", sounds.other.route);
     assert!(loud > looks / 2, "nothing plays, so this says nothing");
     assert!(!sounds.fell_back);
+}
+
+/// The sound that tells that a recording starts was heard in it.
+#[test]
+#[ignore = "plays a very quiet tone for a moment"]
+fn a_sound_before_a_recording_is_not_in_it() {
+    // Only what this program plays, or music in the background would count.
+    let mut stream = SoundStream::of_program(std::process::id(), true).unwrap();
+    let begins = std::thread::spawn(|| {
+        let sound: Vec<_> = (0..16_800).map(|i| [turn(i, HZ).sin() as f32 * LEVEL / 32_768.0; 2]).collect();
+        out::play(sound.leak(), 1.0);
+        out::wait_for_sounds(Duration::from_secs(1));
+        crate::win32::now_100ns()
+    });
+    let (start, mut heard) = (Instant::now(), Vec::new());
+    while start.elapsed() < Duration::from_millis(1_500) {
+        let (sound, ended) = stream.read(1.0);
+        let sound: Vec<i16> = sound.as_chunks::<4>().0.iter().map(|f| i16::from_le_bytes([f[0], f[1]])).collect();
+        let first = ended - sound.len() as i64 * 10_000 / 48;
+        heard.extend(sound.into_iter().enumerate().map(|(i, v)| (first + i as i64 * 10_000 / 48, v)));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let begins = begins.join().unwrap();
+    let parts = [false, true].map(|recorded| heard.iter().filter(|(at, _)| (*at >= begins) == recorded).map(|(_, v)| *v).collect::<Vec<_>>());
+    let loudest = parts.each_ref().map(|sound| sound.chunks(480).map(|part| level(part, HZ)).fold(0.0, f64::max));
+    let last = parts[1].chunks(480).rposition(|part| level(part, HZ) > f64::from(LEVEL) / 10.0);
+    println!("{} ms before, {} ms recorded, loudest {loudest:.1?}, over after {} ms", parts[0].len() / 48, parts[1].len() / 48, last.map_or(0, |n| (n + 1) * 10));
+    assert!(loudest[0] > f64::from(LEVEL) / 2.0, "it was played");
+    assert!(loudest[1] < f64::from(LEVEL) / 10.0, "it is over");
+    assert!(parts[1].len() > 48_000 / 2, "the recording does not wait for long");
 }
