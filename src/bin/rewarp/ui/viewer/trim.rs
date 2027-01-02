@@ -177,7 +177,8 @@ fn trim_strip(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &Modal
                 Color32::from_white_alpha(150),
             );
             let (t, what) = progress::seek_target(pp.x, inner, 0.0, dur, &marks);
-            let at = progress::Hover { line: rect, x: pp.x, t, what };
+            // Above the marks.
+            let at = progress::Hover { line: reach, x: pp.x, t, what };
             scrub::hover_card(ui, state, f, at, 0.0);
         }
     }
