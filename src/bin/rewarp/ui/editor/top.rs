@@ -24,7 +24,7 @@ pub(super) fn render(ui: &mut Ui, e: &mut Editor, state: &mut RewarpUiState, r: 
             .margin(Margin::ZERO)
             .font(text::title())
             .text_color(color::TEXT)
-            .hint_text(RichText::new(empty).color(color::TEXT_MUTED))
+            .hint_text(RichText::new(empty).color(color::text_muted()))
             .desired_width(name_w),
     );
     if named.changed() {
@@ -43,7 +43,7 @@ pub(super) fn render(ui: &mut Ui, e: &mut Editor, state: &mut RewarpUiState, r: 
     let free = Rect::from_min_max(Pos2::new(left_end + space::SM, r.top() + 6.0), Pos2::new(b.rect.left() - space::SM, r.bottom()));
     if free.width() > 210.0 {
         let hint = tr("Your original clip stays as it is");
-        ui.painter().text(Pos2::new(free.right() - space::SM, r.center().y), Align2::RIGHT_CENTER, hint, text::caption(), color::TEXT_DIM);
+        ui.painter().text(Pos2::new(free.right() - space::SM, r.center().y), Align2::RIGHT_CENTER, hint, text::caption(), color::text_dim());
     }
     page_bar::drag(ui, state, free);
     close

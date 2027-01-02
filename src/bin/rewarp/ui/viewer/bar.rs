@@ -32,11 +32,11 @@ pub(super) fn frame(ui: &mut Ui, state: &mut RewarpUiState, at: Rect, favorite: 
     let mut to = own.max_rect().right();
     let (mut more, mut star) = (None, false);
     if let Some(favorite) = favorite {
-        more = Some(ui_kit::icon_button(&mut own, icons::MORE, BUTTON, 18.0, color::TEXT_MUTED));
+        more = Some(ui_kit::icon_button(&mut own, icons::MORE, BUTTON, 18.0, color::text_muted()));
         let (icon, tint, tip) = if favorite {
             (icons::FAVORITE, color::FAVORITE, "Remove from favorites")
         } else {
-            (icons::FAVORITE_OUTLINE, color::TEXT_MUTED, "Add to favorites")
+            (icons::FAVORITE_OUTLINE, color::text_muted(), "Add to favorites")
         };
         let button = ui_kit::icon_button(&mut own, icon, BUTTON, 18.0, tint);
         to = button.rect.left();
@@ -97,7 +97,7 @@ pub(super) fn details(ui: &mut Ui, state: &mut RewarpUiState, game: &str, about:
     }
     let shown = cut_to_width(ui.painter(), about, text::body(), line.right() - left);
     let at = Pos2::new(left, line.center().y);
-    ui.painter().text(at, egui::Align2::LEFT_CENTER, shown, text::body(), color::TEXT_MUTED);
+    ui.painter().text(at, egui::Align2::LEFT_CENTER, shown, text::body(), color::text_muted());
 }
 
 /// `Valorant  ·  19h ago  ·  1080p 60fps  ·  41.7 MB`

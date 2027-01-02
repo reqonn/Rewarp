@@ -262,14 +262,14 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
 
         let (icon, fg) = match toast.kind {
             Kind::Done => (icons::CHECK, color::accent()),
-            Kind::Deleted => (icons::TRASH, color::TEXT_MUTED),
+            Kind::Deleted => (icons::TRASH, color::text_muted()),
             Kind::Problem => (icons::WARNING, color::WARNING),
             Kind::Counting => (icons::RECORDING, color::DANGER),
             Kind::Saving(_) | Kind::Waiting | Kind::Working(Made::Clip, _) => (icons::CLIPS, color::accent()),
             Kind::Working(Made::Smaller, _) => (icons::COMPRESS, color::accent()),
             Kind::Working(Made::Smoother, _) => (icons::COPY, color::accent()),
-            Kind::Uploading => (icons::CLOUD_UP, color::TEXT_MUTED),
-            Kind::Copying => (icons::COPY, color::TEXT_MUTED),
+            Kind::Uploading => (icons::CLOUD_UP, color::text_muted()),
+            Kind::Copying => (icons::COPY, color::text_muted()),
         };
         icons::paint(&p, Pos2::new(rect.left() + pad + ICON / 2.0, mid), icon, ICON, fg);
         let x = rect.left() + pad + ICON + space::SM;
@@ -277,7 +277,7 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
         let room = Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(rect.right() - action_w - close_w - space::SM, rect.bottom()));
         p.with_clip_rect(room).galley(Pos2::new(x, mid - label.size().y / 2.0), label, color::TEXT);
         if let Kind::Working(_, pct) | Kind::Saving(pct) = toast.kind {
-            p.text(Pos2::new(text_end, mid), egui::Align2::RIGHT_CENTER, format!("{pct}%"), text::label(), color::TEXT_MUTED);
+            p.text(Pos2::new(text_end, mid), egui::Align2::RIGHT_CENTER, format!("{pct}%"), text::label(), color::text_muted());
         }
 
         let mut right = rect.right() - space::SM;

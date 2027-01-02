@@ -22,7 +22,7 @@ pub(super) fn header(ui: &mut Ui, state: &mut RewarpUiState, folder: &Path) {
         if any.is_some() {
             let count = state.pages.screenshots.shown().len();
             let line = format!("{count} {}", tr(if count == 1 { "picture" } else { "pictures" }));
-            ui.painter().text(Pos2::new(r.left(), r.bottom() + 1.5), Align2::LEFT_BOTTOM, line, text::body(), color::TEXT_MUTED);
+            ui.painter().text(Pos2::new(r.left(), r.bottom() + 1.5), Align2::LEFT_BOTTOM, line, text::body(), color::text_muted());
         }
         let mut right = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(place::from_right()));
         right.spacing_mut().item_spacing.x = space::SM;
@@ -91,7 +91,7 @@ pub(super) fn nothing(ui: &mut Ui, state: &RewarpUiState) {
         }
         let key = &state.snapshot.config.keys.screenshot;
         ui.add_space(space::XS);
-        ui.label(RichText::new(tr("Press this key anywhere to take one")).font(text::body()).color(color::TEXT_MUTED));
+        ui.label(RichText::new(tr("Press this key anywhere to take one")).font(text::body()).color(color::text_muted()));
         ui.add_space(space::MD);
         let (r, _) = ui.allocate_exact_size(Vec2::new(widgets::keycap_width(ui, key), 28.0), Sense::hover());
         widgets::keycap(ui, r.left_center(), key);

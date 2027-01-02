@@ -41,7 +41,7 @@ pub(in crate::ui) fn render_details(ctx: &egui::Context, state: &mut RewarpUiSta
         let auto = is_auto_title(&clip.title, &clip.game);
         let title = if auto { tr("Untitled").to_owned() } else { clip.title.clone() };
         let title = widgets::fit(ui, &title, text::heading(), ui.available_width());
-        ui.label(RichText::new(title).font(text::heading()).color(if auto { color::TEXT_MUTED } else { color::TEXT }));
+        ui.label(RichText::new(title).font(text::heading()).color(if auto { color::text_muted() } else { color::TEXT }));
         ui.add_space(space::XS + 2.0);
         let line = place::strip(ui, 20.0);
         let mut x = line.left();
@@ -51,7 +51,7 @@ pub(in crate::ui) fn render_details(ctx: &egui::Context, state: &mut RewarpUiSta
             x = badge.right() + space::SM;
         }
         let sub = format!("{}  \u{b7}  {}", game_label(&clip.game), when);
-        ui.painter().text(Pos2::new(x, line.center().y), Align2::LEFT_CENTER, sub, text::body(), color::TEXT_MUTED);
+        ui.painter().text(Pos2::new(x, line.center().y), Align2::LEFT_CENTER, sub, text::body(), color::text_muted());
         ui.add_space(space::LG);
 
         // Facts in one inset list with hairlines between rows.
@@ -64,7 +64,7 @@ pub(in crate::ui) fn render_details(ctx: &egui::Context, state: &mut RewarpUiSta
             if i > 0 {
                 p.line_segment([Pos2::new(r.left() + space::MD, r.top()), Pos2::new(r.right() - space::MD, r.top())], Stroke::new(1.0_f32, color::line_soft()));
             }
-            p.text(Pos2::new(r.left() + space::MD, r.center().y), Align2::LEFT_CENTER, tr(k), text::body(), color::TEXT_MUTED);
+            p.text(Pos2::new(r.left() + space::MD, r.center().y), Align2::LEFT_CENTER, tr(k), text::body(), color::text_muted());
             let v = widgets::fit(ui, v, text::body(), r.width() - 140.0);
             p.text(Pos2::new(r.right() - space::MD, r.center().y), Align2::RIGHT_CENTER, v, text::body(), color::TEXT);
         }
@@ -81,7 +81,7 @@ pub(in crate::ui) fn render_details(ctx: &egui::Context, state: &mut RewarpUiSta
                     ui.vertical(|ui| {
                         ui.set_width(ui.available_width() - 96.0);
                         ui.spacing_mut().item_spacing.y = 3.0;
-                        ui.label(RichText::new(tr("Location")).font(text::caption()).color(color::TEXT_MUTED));
+                        ui.label(RichText::new(tr("Location")).font(text::caption()).color(color::text_muted()));
                         ui.add(egui::Label::new(RichText::new(&clip.file).font(text::caption()).color(color::TEXT)).wrap());
                     });
                     place::at_right(ui, |ui| {

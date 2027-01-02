@@ -54,7 +54,7 @@ pub(super) fn section(ui: &mut Ui, e: &mut PhotoEditor) {
     }
     ui.add_space(space::SM);
     if own {
-        match e.mixer.show(ui, Id::new(CODE), now, color::surface()) {
+        match e.mixer.show(ui, Id::new(CODE), now) {
             Some(Mixed::Dragged(c)) => e.mix(c),
             Some(Mixed::Typed(c)) => e.take_color(c),
             None => {}

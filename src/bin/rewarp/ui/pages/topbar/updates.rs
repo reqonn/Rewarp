@@ -8,7 +8,7 @@ use super::*;
 pub(super) fn bell_button(ui: &mut Ui, state: &mut RewarpUiState) -> Rect {
     let has_update = matches!(state.settings.update, UpdateStep::Ready(_));
     let open = state.pages.updates_open;
-    let (rect, resp) = icon_chip(ui, icons::NOTIFICATIONS, if open { color::TEXT } else { color::TEXT_MUTED }, open);
+    let (rect, resp) = icon_chip(ui, icons::NOTIFICATIONS, if open { color::TEXT } else { color::text_muted() }, open);
     let warning = state.snapshot.library.warning;
     if has_update || warning.is_some() {
         let at = rect.center() + Vec2::new(7.0, -7.0);
@@ -39,7 +39,7 @@ fn storage_warning(ui: &mut Ui, state: &mut RewarpUiState, warning: StorageWarni
         .show(ui, |ui| {
             place::fill_width(ui);
             ui.label(RichText::new(tr(warning.title())).font(text::label()).color(color::WARNING));
-            ui.label(RichText::new(tr(warning.advice())).font(text::caption()).color(color::TEXT_MUTED));
+            ui.label(RichText::new(tr(warning.advice())).font(text::caption()).color(color::text_muted()));
             ui.add_space(space::XS);
             if ui.add(Button::secondary(tr("Open Storage settings")).small()).clicked() {
                 state.pages.updates_open = false;
@@ -76,7 +76,7 @@ pub(super) fn updates_popout(ctx: &egui::Context, state: &mut RewarpUiState, anc
             .show(ui, |ui| {
                 place::fill_width(ui);
                 ui.label(RichText::new(title).font(text::label()).color(color::TEXT));
-                ui.label(RichText::new(sub).font(text::caption()).color(color::TEXT_MUTED));
+                ui.label(RichText::new(sub).font(text::caption()).color(color::text_muted()));
                 ui.add_space(space::XS);
                 match state.settings.update.clone() {
                     UpdateStep::Ready(info) | UpdateStep::Failed(info, _) => {
@@ -107,14 +107,14 @@ pub(super) fn updates_popout(ctx: &egui::Context, state: &mut RewarpUiState, anc
         let now = rewarp::win32::unix_time();
         let events: Vec<_> = state.snapshot.recorder.events.iter().take(5).cloned().collect();
         if events.is_empty() {
-            ui.label(RichText::new(tr("Nothing yet. Saved clips and exports show up here.")).font(text::caption()).color(color::TEXT_DIM));
+            ui.label(RichText::new(tr("Nothing yet. Saved clips and exports show up here.")).font(text::caption()).color(color::text_dim()));
         }
         for e in events {
             ui.horizontal(|ui| {
                 let msg = widgets::fit(ui, &e.message, text::body(), ui.available_width() - 70.0);
                 ui.label(RichText::new(msg).font(text::body()).color(color::TEXT));
                 place::at_right(ui, |ui| {
-                    ui.label(RichText::new(crate::state::RewarpUiState::ago_text(e.unix_secs.min(now))).font(text::caption()).color(color::TEXT_DIM));
+                    ui.label(RichText::new(crate::state::RewarpUiState::ago_text(e.unix_secs.min(now))).font(text::caption()).color(color::text_dim()));
                 });
             });
         }

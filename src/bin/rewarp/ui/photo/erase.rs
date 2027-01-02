@@ -161,7 +161,7 @@ fn kind(ui: &mut Ui, whole: bool, name: &str, width: f32, on: bool) -> bool {
     let fill = if on { color::grey_button_hover() } else if resp.hovered() { color::grey_button() } else { color::hover() };
     let p = ui.painter();
     p.rect_filled(r, Rounding::same(radius::MD), fill);
-    let ink = if on || resp.hovered() { color::TEXT_BRIGHT } else { color::TEXT_MUTED };
+    let ink = if on || resp.hovered() { color::TEXT_BRIGHT } else { color::text_muted() };
     let area = Rect::from_center_size(r.center() - Vec2::new(0.0, 13.0), Vec2::new(width - 32.0, 20.0));
     let line = wave(area);
     if whole {
@@ -209,7 +209,7 @@ fn ready(ui: &mut Ui, e: &mut PhotoEditor) {
         if on || resp.hovered() {
             ui.painter().rect_filled(r, Rounding::same(radius::MD), if on { color::grey_button_hover() } else { color::hover() });
         }
-        ui.painter().circle_filled(r.center(), 3.0 + n as f32 * 2.3, if on { color::TEXT_BRIGHT } else { color::TEXT_MUTED });
+        ui.painter().circle_filled(r.center(), 3.0 + n as f32 * 2.3, if on { color::TEXT_BRIGHT } else { color::text_muted() });
         if resp.clicked() {
             e.eraser.thick = thick;
         }

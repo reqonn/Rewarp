@@ -44,7 +44,8 @@ pub(in crate::ui) fn render_shell(
     // Before the page, which may have something else at the bottom.
     toast::keep_to(ctx, toast::Place { middle: title_line(ctx).x, bottom: ctx.screen_rect().bottom() - space::XXL, gap: Rect::NOTHING });
 
-    place::rest_of_window(ctx, |ui| {
+    state.pages.folders_in_sight = false;
+    let page = place::rest_of_window(ctx, |ui| {
         let all = ui.max_rect();
         let frame = Rect::from_min_max(all.min, all.max - Vec2::splat(space::SM));
         ui.painter().rect_filled(frame, Rounding::same(radius::LG), color::bg());
@@ -68,7 +69,9 @@ pub(in crate::ui) fn render_shell(
             MainPage::Settings => super::settings::render(&mut c, state, now_secs),
             _ => library::render_page(&mut c, state, now_secs),
         }
+        frame
     });
+    library::carried_clips(ctx, state, page, now_secs);
 
     super::hover_play::end_frame(state);
     // Warm the GPU video decoder once, so the first hover preview or clip

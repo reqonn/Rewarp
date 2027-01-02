@@ -79,7 +79,7 @@ pub(super) fn render(ui: &mut Ui, state: &mut RewarpUiState) {
         let r = place::strip(ui, 44.0);
         ui.painter().text(Pos2::new(r.left(), r.top()), Align2::LEFT_TOP, tr("Projects"), text::heading(), color::TEXT);
         let line = tr("Your edits are saved here automatically.");
-        ui.painter().text(Pos2::new(r.left(), r.bottom() + 1.5), Align2::LEFT_BOTTOM, line, text::body(), color::TEXT_MUTED);
+        ui.painter().text(Pos2::new(r.left(), r.bottom() + 1.5), Align2::LEFT_BOTTOM, line, text::body(), color::text_muted());
         let mut right = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(place::from_right()));
         if right.add(Button::accent(tr("New project")).icon(icons::ADD)).clicked() {
             state.pages.projects.picker = Some(Picker::for_project());
@@ -92,7 +92,7 @@ pub(super) fn render(ui: &mut Ui, state: &mut RewarpUiState) {
             widgets::above_scroll(ui, |ui| ui.vertical_centered(|ui| {
                 ui.label(RichText::new(tr("No projects yet")).font(text::title()).color(color::TEXT));
                 ui.add_space(space::XS);
-                ui.label(RichText::new(tr("Open a clip in the editor and change something.")).font(text::body()).color(color::TEXT_MUTED));
+                ui.label(RichText::new(tr("Open a clip in the editor and change something.")).font(text::body()).color(color::text_muted()));
             }));
         }
     } else {

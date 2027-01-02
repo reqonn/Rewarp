@@ -36,7 +36,7 @@ pub(super) fn paint_player_status(p: &egui::Painter, state: &RewarpUiState, rect
     let (from, sweep) = arc_at(now);
     paint_arc(p, center, from, sweep);
     let below = center + Vec2::new(0.0, 36.0);
-    p.text(below, egui::Align2::CENTER_CENTER, tr("Loading"), FontId::proportional(13.0), color::TEXT_MUTED);
+    p.text(below, egui::Align2::CENTER_CENTER, tr("Loading"), FontId::proportional(13.0), color::text_muted());
     p.ctx().request_repaint_after(Duration::from_millis(16));
 }
 

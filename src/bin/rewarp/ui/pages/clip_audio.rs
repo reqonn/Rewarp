@@ -49,7 +49,7 @@ pub(in crate::ui) fn track_ticks(ui: &mut Ui, state: &mut RewarpUiState, tracks:
             p.rect_filled(rect, Rounding::same(radius::SM), color::raised());
         }
         let tick = paint_tick(p, Pos2::new(rect.left() + 14.0, rect.center().y), on);
-        let fg = if on { color::TEXT } else { color::TEXT_DIM };
+        let fg = if on { color::TEXT } else { color::text_dim() };
         p.text(Pos2::new(tick.right() + 8.0, rect.center().y), Align2::LEFT_CENTER, name, text::body(), fg);
         let tip = if on { "Included. Click to leave this track out" } else { "Left out. Click to include this track" };
         if resp.on_hover_text(tr(tip)).on_hover_cursor(CursorIcon::PointingHand).clicked() {

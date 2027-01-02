@@ -79,13 +79,13 @@ impl Status {
             let secs = g.recording_secs();
             (format!("Recording {:02}:{:02}", secs / 60, secs % 60), color::RECORD)
         } else if !cfg.replay.on {
-            ("Capture is disabled".to_owned(), color::TEXT_DIM)
+            ("Capture is disabled".to_owned(), color::text_dim())
         } else if let Some(game) = g.recorded_game() {
             (game.to_owned(), color::accent())
         } else if desktop {
             ("Capturing desktop".to_owned(), color::accent())
         } else {
-            ("No game detected".to_owned(), color::TEXT_DIM)
+            ("No game detected".to_owned(), color::text_dim())
         };
         Self {
             text,
@@ -349,16 +349,16 @@ impl Look {
                 let cx = x as f32 + r;
                 p.fill([cx - r, cy - r, cx + r, cy + r], r, *light);
                 let x = x + self.px(12.0);
-                p.text(status, self.fonts.small, [x, middle, w - self.px(12.0), middle + self.px(17.0)], color::TEXT_MUTED, false);
+                p.text(status, self.fonts.small, [x, middle, w - self.px(12.0), middle + self.px(17.0)], color::text_muted(), false);
             }
             Row::Item { sign, text, key, enabled, switch, .. } => {
                 if hover && *enabled {
                     p.fill([4.0 * s, 1.0 * s, fw - 4.0 * s, fh - 1.0 * s], 6.0 * s, color::menu_hover());
                 }
-                let ink = if *enabled { color::TEXT } else { color::TEXT_DIM };
+                let ink = if *enabled { color::TEXT } else { color::text_dim() };
                 match sign {
                     Sign::Font(c) => {
-                        let ink = if *enabled { color::TEXT_MUTED } else { color::TEXT_DIM };
+                        let ink = if *enabled { color::text_muted() } else { color::text_dim() };
                         p.text(&c.to_string(), self.fonts.signs, [self.px(16.0), 0, self.px(40.0), h], ink, false);
                     }
                     Sign::Dot(c) => {
@@ -367,7 +367,7 @@ impl Look {
                     }
                 }
                 p.text(text, self.fonts.text, [self.px(44.0), 0, w, h], ink, false);
-                p.text(key, self.fonts.small, [0, 0, w - self.px(16.0), h], color::TEXT_DIM, true);
+                p.text(key, self.fonts.small, [0, 0, w - self.px(16.0), h], color::text_dim(), true);
                 if let Some(on) = switch {
                     let (right, cy) = (fw - 14.0 * s, fh / 2.0);
                     let left = right - 28.0 * s;
@@ -506,7 +506,7 @@ mod tests {
         let menus = [
             status("Valorant", color::accent(), false, true),
             status("Recording 01:24", color::RECORD, true, true),
-            status("Capture is disabled", color::TEXT_DIM, false, false),
+            status("Capture is disabled", color::text_dim(), false, false),
         ];
         let mut sheet = image::RgbaImage::from_pixel(1500, 720, image::Rgba([60, 60, 64, 255]));
         for (i, m) in menus.iter().enumerate() {

@@ -125,13 +125,13 @@ fn key_to_remember(ui: &mut Ui, state: &RewarpUiState) {
         Align2::CENTER_CENTER,
         format!("{} {len}", tr("Press this in a game to save the last")),
         text::body(),
-        color::TEXT_MUTED,
+        color::text_muted(),
     );
 }
 
 /// Small centred line under a panel.
 fn note(ui: &mut Ui, s: &str) {
-    ui.vertical_centered(|ui| ui.label(RichText::new(s).font(text::body()).color(color::TEXT_DIM)));
+    ui.vertical_centered(|ui| ui.label(RichText::new(s).font(text::body()).color(color::text_dim())));
 }
 
 /// One tile per clip length, plus "Custom".

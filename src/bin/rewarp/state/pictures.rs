@@ -325,10 +325,12 @@ impl RewarpUiState {
     pub fn ensure_app_icon(&mut self, ctx: &egui::Context) {
         const PX: usize = 128;
         if self.pictures.app_icon.is_none() {
-            let rgba = rewarp::app_icon::draw_app_icon(PX as u32);
-            let picture = ColorImage::from_rgba_unmultiplied([PX, PX], &rgba);
-            self.pictures.app_icon =
-                Some(ctx.load_texture("rewarp_app_icon", picture, TextureOptions::LINEAR));
+            let load = |name: &str, rgba: Vec<u8>| {
+                let picture = ColorImage::from_rgba_unmultiplied([PX, PX], &rgba);
+                Some(ctx.load_texture(name, picture, TextureOptions::LINEAR))
+            };
+            self.pictures.app_icon = load("rewarp_app_icon", rewarp::app_icon::draw_app_icon(PX as u32));
+            self.pictures.app_mark = load("rewarp_app_mark", rewarp::app_icon::draw_app_mark(PX as u32));
         }
         self.window_icon.apply();
     }

@@ -143,7 +143,7 @@ fn card(ctx: &egui::Context, state: &mut RewarpUiState, f: &ViewerFrame, anchor:
                         ui.label(RichText::new(tr("Compress to")).font(text::title()).color(color::TEXT));
                         place::at_right(ui, |ui| {
                             let size = format!("{} {}", tr("Now"), show_mb(now_mb));
-                            ui.label(RichText::new(size).font(text::body()).color(color::TEXT_DIM));
+                            ui.label(RichText::new(size).font(text::body()).color(color::text_dim()));
                         });
                     });
                     ui.add_space(space::MD);
@@ -198,8 +198,8 @@ fn tiles(ui: &mut Ui, now_mb: f64, mb: &mut u32) {
             if on {
                 p.rect_filled(r, Rounding::same(radius::MD), color::accent_soft());
             }
-            let fg = if on { color::accent() } else if fits { color::TEXT_DIM } else { color::TEXT };
-            let quiet = if fits { color::TEXT_DIM } else { color::TEXT_MUTED };
+            let fg = if on { color::accent() } else if fits { color::text_dim() } else { color::TEXT };
+            let quiet = if fits { color::text_dim() } else { color::text_muted() };
             p.text(r.center() - Vec2::new(0.0, 9.0), egui::Align2::CENTER_CENTER, format!("{size} MB"), text::label(), fg);
             p.text(r.center() + Vec2::new(0.0, 10.0), egui::Align2::CENTER_CENTER, tr(use_for), FontId::new(11.0, text::caption().family), quiet);
             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -212,7 +212,7 @@ fn tiles(ui: &mut Ui, now_mb: f64, mb: &mut u32) {
 /// A name on the left; returns the place for its control on the right.
 fn option_row(ui: &mut Ui, name: &str, width: f32) -> Rect {
     let r = place::strip(ui, ROW_H);
-    ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, tr(name), text::body(), color::TEXT_MUTED);
+    ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, tr(name), text::body(), color::text_muted());
     Rect::from_min_max(Pos2::new(r.right() - width, r.top()), r.max)
 }
 
@@ -242,7 +242,7 @@ fn more_options(ui: &mut Ui, clip: &SavedClip, o: &mut CompressOptions) {
     let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(changed);
     ui.add_space(space::XS);
     let (r, resp) = place::strip_for(ui, ROW_H, Sense::click());
-    let fg = if resp.hovered() { color::TEXT } else { color::TEXT_MUTED };
+    let fg = if resp.hovered() { color::TEXT } else { color::text_muted() };
     ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, tr("More options"), text::body(), fg);
     icons::paint(ui.painter(), Pos2::new(r.right() - 8.0, r.center().y), if open { icons::CHEVRON_UP } else { icons::CHEVRON_DOWN }, 12.0, fg);
     if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -280,7 +280,7 @@ fn result_line(ui: &mut Ui, p: &CompressPreview, pointless: bool) {
     let left = Pos2::new(r.left() + space::MD, r.center().y);
     if pointless || !p.fits {
         let why = if pointless { "This clip is already smaller than that." } else { "This clip is too long for that size." };
-        ui.painter().text(left, egui::Align2::LEFT_CENTER, tr(why), text::body(), color::TEXT_MUTED);
+        ui.painter().text(left, egui::Align2::LEFT_CENTER, tr(why), text::body(), color::text_muted());
         return;
     }
     let line = format!("{} {}p {}fps  \u{b7}  {}", tr("About"), p.width.min(p.height), p.fps, show_mb(p.mb));
@@ -299,7 +299,7 @@ fn result_line(ui: &mut Ui, p: &CompressPreview, pointless: bool) {
         ui.painter().rect_filled(b, Rounding::same(1.0), if i < bars { fg } else { color::hover() });
         x -= 5.0;
     }
-    ui.painter().text(Pos2::new(x - space::XS, r.center().y), egui::Align2::RIGHT_CENTER, tr(word), text::body(), color::TEXT_MUTED);
+    ui.painter().text(Pos2::new(x - space::XS, r.center().y), egui::Align2::RIGHT_CENTER, tr(word), text::body(), color::text_muted());
 }
 
 #[cfg(test)]

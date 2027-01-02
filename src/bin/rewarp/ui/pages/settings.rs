@@ -204,12 +204,12 @@ fn render_nav(ui: &mut Ui, state: &mut RewarpUiState) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = space::SM;
                 let r = place::square(ui, 16.0);
-                icons::paint(ui.painter(), r.center(), icons::SEARCH, 14.0, color::TEXT_DIM);
+                icons::paint(ui.painter(), r.center(), icons::SEARCH, 14.0, color::text_dim());
                 ui.add(
                     TextEdit::singleline(&mut state.settings.search)
                         .frame(false)
                         .desired_width(ui.available_width() - 20.0)
-                        .hint_text(RichText::new(tr("Search settings")).color(color::TEXT_DIM))
+                        .hint_text(RichText::new(tr("Search settings")).color(color::text_dim()))
                         .font(text::body())
                         .text_color(color::TEXT),
                 );
@@ -238,7 +238,7 @@ fn render_nav(ui: &mut Ui, state: &mut RewarpUiState) {
                 Align2::LEFT_CENTER,
                 tr(heading).to_uppercase(),
                 text::section(),
-                color::TEXT_DIM,
+                color::text_dim(),
             );
             ui.add_space(space::XS);
             for cat in shown {
@@ -252,13 +252,13 @@ fn render_nav(ui: &mut Ui, state: &mut RewarpUiState) {
                     let fill = super::widgets::lerp(egui::Color32::TRANSPARENT, color::surface(), hover_t);
                     ui.painter().rect_filled(r, Rounding::same(radius::MD), fill);
                 }
-                let fg = if active { color::TEXT } else { color::TEXT_MUTED };
+                let fg = if active { color::TEXT } else { color::text_muted() };
                 icons::paint(
                     ui.painter(),
                     Pos2::new(r.left() + space::MD + 8.0, r.center().y),
                     m.icon,
                     16.0,
-                    if active { color::TEXT } else { color::TEXT_DIM },
+                    if active { color::TEXT } else { color::text_dim() },
                 );
                 ui.painter().text(
                     Pos2::new(r.left() + space::MD + 26.0, r.center().y),
@@ -291,7 +291,7 @@ fn render_nav(ui: &mut Ui, state: &mut RewarpUiState) {
                     state.snapshot.recorder.ram_mb
                 ))
                 .font(text::caption())
-                .color(color::TEXT_DIM),
+                .color(color::text_dim()),
             );
         });
     });
@@ -332,7 +332,7 @@ fn render_page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
                     col.vertical_centered(|ui| {
                         ui.label(RichText::new(tr("No settings match your search")).font(text::title()).color(color::TEXT));
                         ui.add_space(space::XS);
-                        ui.label(RichText::new(tr("Try another word, like \"audio\" or \"hotkey\".")).font(kit::desc_font()).color(color::TEXT_MUTED));
+                        ui.label(RichText::new(tr("Try another word, like \"audio\" or \"hotkey\".")).font(kit::desc_font()).color(color::text_muted()));
                     });
                 }
                 for c in hits {

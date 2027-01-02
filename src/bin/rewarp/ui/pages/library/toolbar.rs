@@ -23,7 +23,7 @@ pub(in crate::ui) fn header(ui: &mut Ui, state: &mut RewarpUiState, view: &Libra
             if pictures > 0 && *view == LibraryView::Favorites {
                 sub += &format!("  ·  {pictures} {}", tr(if pictures == 1 { "screenshot" } else { "screenshots" }));
             }
-            ui.label(RichText::new(sub).font(text::body()).color(color::TEXT_MUTED));
+            ui.label(RichText::new(sub).font(text::body()).color(color::text_muted()));
         });
         place::at_right(ui, |ui| {
             ui.spacing_mut().item_spacing.x = space::SM;
@@ -45,9 +45,9 @@ pub(in crate::ui) fn filter_button(ui: &mut Ui, label: &str, active: bool) -> eg
         (false, false) => color::surface(),
     };
     ui.painter().rect_filled(rect, Rounding::same(radius::MD), fill);
-    let fg = if active { color::accent() } else { color::TEXT_MUTED };
+    let fg = if active { color::accent() } else { color::text_muted() };
     ui.painter().galley(Pos2::new(rect.left() + space::MD, rect.center().y - g.size().y / 2.0), g, fg);
-    let chev = if active { color::accent() } else { color::TEXT_DIM };
+    let chev = if active { color::accent() } else { color::text_dim() };
     icons::paint(ui.painter(), Pos2::new(rect.right() - space::MD - 5.0, rect.center().y), icons::CHEVRON_DOWN, 11.0, chev);
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -134,7 +134,7 @@ pub(in crate::ui) fn style_toggle(ui: &mut Ui, state: &mut RewarpUiState) {
         if on {
             ui.painter().rect_filled(r, Rounding::same(radius::SM), color::hover());
         }
-        let fg = if on || resp.hovered() { color::TEXT } else { color::TEXT_DIM };
+        let fg = if on || resp.hovered() { color::TEXT } else { color::text_dim() };
         icons::paint(ui.painter(), r.center(), icon, 15.0, fg);
         if resp.on_hover_text(tr(tip)).on_hover_cursor(CursorIcon::PointingHand).clicked() {
             state.pages.compact = compact;
@@ -188,7 +188,7 @@ pub(in crate::ui) fn breadcrumbs(ui: &mut Ui, state: &mut RewarpUiState, path: &
             if dropping {
                 ui.painter().rect_filled(r.expand2(Vec2::new(6.0, 3.0)), Rounding::same(radius::SM), color::hover());
             }
-            let fg = if dropping || resp.hovered() { color::TEXT } else { color::TEXT_DIM };
+            let fg = if dropping || resp.hovered() { color::TEXT } else { color::text_dim() };
             ui.painter().galley(r.min, g, fg);
             if let Some(payload) = resp.dnd_release_payload::<DraggedClips>() {
                 folders::move_clips(state, &payload.0, target.as_deref(), now_secs);
@@ -204,7 +204,7 @@ pub(in crate::ui) fn breadcrumbs(ui: &mut Ui, state: &mut RewarpUiState, path: &
                     None => LibraryView::All,
                 };
             }
-            ui.label(RichText::new("/").font(text::heading()).color(color::TEXT_DIM));
+            ui.label(RichText::new("/").font(text::heading()).color(color::text_dim()));
         }
     });
 }

@@ -304,6 +304,8 @@ group! {
         /// clips themselves stay as they were recorded.
         smoothness: Smoothness = Smoothness::Off,
         theme: Theme = Theme::Black,
+        /// The color of `Theme::Custom`.
+        own_theme: [u8; 3] = [250, 150, 70],
         /// Of switches that are on, ticks and the main button: red, green, blue.
         accent: [u8; 3] = LIME,
         sounds: bool = true,
@@ -314,6 +316,12 @@ group! {
         own_sounds: Vec<OwnSound> = Vec::new(),
         discord: bool = true,
         discord_id: String = DISCORD_APP.to_owned(),
+    }
+}
+
+impl AppSettings {
+    pub fn theme_color(&self) -> [u8; 3] {
+        self.theme.color().unwrap_or(self.own_theme)
     }
 }
 

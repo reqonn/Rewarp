@@ -18,8 +18,10 @@ pub(in crate::ui) struct DraggedFolder(pub(super) String);
 pub(in crate::ui) fn folder_strip(ui: &mut Ui, state: &mut RewarpUiState, parent: Option<&str>, now_secs: f64) {
     let names = folders::children(state, parent);
     let can_add = parent.is_none_or(|p| folders::depth(p) < folders::MAX_DEPTH);
-    ui.label(RichText::new(tr("Folders")).font(text::title()).color(color::TEXT));
+    let title = ui.label(RichText::new(tr("Folders")).font(text::title()).color(color::TEXT));
     ui.add_space(space::MD);
+    let first_row = ui.cursor().top() + TILE_H;
+    state.pages.folders_in_sight = title.rect.top() >= ui.clip_rect().top() && first_row <= ui.clip_rect().bottom();
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(space::MD, space::MD);
         for name in &names {
@@ -50,7 +52,7 @@ pub(in crate::ui) fn folder_tile(ui: &mut Ui, state: &mut RewarpUiState, name: &
     if dropping {
         ui.painter().rect_filled(rect, Rounding::same(radius::MD), color::hover());
     }
-    icons::paint(ui.painter(), Pos2::new(rect.left() + 24.0, rect.center().y), icons::FOLDER, 20.0, color::TEXT_MUTED);
+    icons::paint(ui.painter(), Pos2::new(rect.left() + 24.0, rect.center().y), icons::FOLDER, 20.0, color::text_muted());
     let x = rect.left() + 46.0;
     let label = widgets::fit(ui, folders::leaf(name), text::label(), rect.right() - x - 10.0);
     if let Some(held) = held {
@@ -119,7 +121,7 @@ pub(in crate::ui) fn carried_folder(ui: &Ui, label: &str) {
     let painter = place::over_all(ui.ctx(), "page_folder_ghost");
     let r = Rect::from_min_size(p - Vec2::new(24.0, TILE_H / 2.0), Vec2::new(TILE_W, TILE_H));
     painter.rect_filled(r, Rounding::same(radius::MD), color::hover());
-    icons::paint(&painter, Pos2::new(r.left() + 24.0, r.center().y), icons::FOLDER, 20.0, color::TEXT_MUTED);
+    icons::paint(&painter, Pos2::new(r.left() + 24.0, r.center().y), icons::FOLDER, 20.0, color::text_muted());
     painter.text(Pos2::new(r.left() + 46.0, r.center().y), Align2::LEFT_CENTER, label, text::label(), color::TEXT);
 }
 
@@ -129,7 +131,7 @@ pub(in crate::ui) fn new_folder_tile(ui: &mut Ui, state: &mut RewarpUiState, now
     let hover_t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.12);
     ui.painter().rect_filled(rect, Rounding::same(radius::MD), widgets::lerp(color::bg(), color::surface(), hover_t));
     ui.painter().rect_stroke(rect.shrink(0.5), Rounding::same(radius::MD), Stroke::new(1.0_f32, color::line_soft()));
-    let fg = widgets::lerp(color::TEXT_DIM, color::TEXT, hover_t);
+    let fg = widgets::lerp(color::text_dim(), color::TEXT, hover_t);
     icons::paint(ui.painter(), Pos2::new(rect.left() + 24.0, rect.center().y), icons::ADD, 14.0, fg);
     let label = tr("New folder");
     ui.painter().text(Pos2::new(rect.left() + 46.0, rect.center().y), Align2::LEFT_CENTER, label, text::label(), fg);
@@ -146,7 +148,7 @@ pub(in crate::ui) fn new_folder_tile(ui: &mut Ui, state: &mut RewarpUiState, now
 pub(in crate::ui) fn name_tile(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(TILE_W, TILE_H), Sense::hover());
     ui.painter().rect_filled(rect, Rounding::same(radius::MD), color::raised());
-    icons::paint(ui.painter(), Pos2::new(rect.left() + 24.0, rect.center().y), icons::FOLDER, 20.0, color::TEXT_MUTED);
+    icons::paint(ui.painter(), Pos2::new(rect.left() + 24.0, rect.center().y), icons::FOLDER, 20.0, color::text_muted());
     let Some(naming) = &state.pages.rename_folder else { return };
     // Right where the name was.
     let x = rect.left() + 46.0;
@@ -154,6 +156,10 @@ pub(in crate::ui) fn name_tile(ui: &mut Ui, state: &mut RewarpUiState, now_secs:
     let row_h = ui.fonts(|f| f.row_height(&text::label()));
     let edit_rect = Rect::from_min_size(Pos2::new(x, y - row_h / 2.0), Vec2::new(rect.right() - x - 10.0, row_h));
     let Some(naming) = &mut state.pages.rename_folder else { return };
+    if naming.fresh {
+        // A new one may be made from far down the page.
+        ui.scroll_to_rect(rect.expand(space::XXL), None);
+    }
     let id = Id::new("page_folder_name_edit");
     let words = TextEdit::singleline(&mut naming.text)
         .id(id)

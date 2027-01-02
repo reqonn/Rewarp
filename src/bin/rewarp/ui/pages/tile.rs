@@ -52,7 +52,7 @@ pub(super) fn tint(deleted: bool) -> Color32 {
 
 /// So are their names.
 pub(super) fn name_color(deleted: bool) -> Color32 {
-    if deleted { color::TEXT_MUTED } else { color::TEXT }
+    if deleted { color::text_muted() } else { color::TEXT }
 }
 
 pub(super) fn back(p: &Painter, card: Rect) {
@@ -71,7 +71,7 @@ pub(super) fn edge(ui: &Ui, id: Id, card: Rect, over: bool) {
 /// Fills its place, what is too much is cut off. An icon until it is loaded.
 pub(super) fn picture(p: &Painter, place: Rect, texture: Option<&TextureHandle>, icon: &str, deleted: bool) {
     let Some(t) = texture else {
-        icons::paint(p, place.center(), icon, 24.0, color::TEXT_DIM);
+        icons::paint(p, place.center(), icon, 24.0, color::text_dim());
         return;
     };
     let (own, want) = (t.aspect_ratio(), place.width() / place.height());
@@ -101,7 +101,7 @@ pub(super) fn cloud(p: &Painter, length: Rect, mark: CloudMark) {
     let (icon, words, ink) = match mark {
         CloudMark::There => (icons::CLOUD_DONE, String::new(), color::TEXT),
         CloudMark::Going(percent) => (icons::CLOUD_UP, format!("{percent}%"), color::TEXT),
-        CloudMark::Waiting => (icons::CLOUD_UP, String::new(), color::TEXT_MUTED),
+        CloudMark::Waiting => (icons::CLOUD_UP, String::new(), color::text_muted()),
     };
     let g = p.layout_no_wrap(words, text::caption(), ink);
     let words_w = if g.is_empty() { 0.0 } else { g.size().x + 4.0 };
@@ -117,7 +117,7 @@ pub(super) fn words(ui: &Ui, card: Rect, name: &str, line_x: f32, line: &str, de
     let name = widgets::fit(ui, name, text::title(), card.width() - PAD * 2.0);
     ui.painter().text(Pos2::new(left, top + NAME_Y), Align2::LEFT_CENTER, name, text::title(), name_color(deleted));
     let line = widgets::fit(ui, line, text::body(), card.right() - PAD - line_x);
-    ui.painter().text(Pos2::new(line_x, top + LINE_Y), Align2::LEFT_CENTER, line, text::body(), color::TEXT_DIM);
+    ui.painter().text(Pos2::new(line_x, top + LINE_Y), Align2::LEFT_CENTER, line, text::body(), color::text_dim());
 }
 
 #[cfg(test)]

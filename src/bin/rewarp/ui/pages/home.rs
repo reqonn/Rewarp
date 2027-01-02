@@ -88,7 +88,7 @@ fn heading(ui: &Ui, r: Rect, title: &str) -> bool {
     let g = ui.painter().layout_no_wrap(tr("See all").to_owned(), text::body(), Color32::PLACEHOLDER);
     let at = Align2::RIGHT_CENTER.anchor_size(r.right_center(), g.size());
     let resp = place::clickable(ui, at.expand(space::SM), ("page_home_all", title));
-    ui.painter().galley(at.min, g, if resp.hovered() { color::TEXT } else { color::TEXT_MUTED });
+    ui.painter().galley(at.min, g, if resp.hovered() { color::TEXT } else { color::text_muted() });
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
@@ -129,7 +129,7 @@ fn status_cards(ui: &mut Ui, state: &mut RewarpUiState, area: Rect) {
 fn icon_tile(ui: &Ui, cell: Rect, icon: &str, on: bool) -> f32 {
     let tile = Rect::from_center_size(Pos2::new(cell.left() + space::LG + 18.0, cell.center().y), Vec2::splat(36.0));
     ui.painter().rect_filled(tile, Rounding::same(radius::SM), color::raised());
-    icons::paint(ui.painter(), tile.center(), icon, 17.0, if on { color::accent() } else { color::TEXT_MUTED });
+    icons::paint(ui.painter(), tile.center(), icon, 17.0, if on { color::accent() } else { color::text_muted() });
     tile.right() + space::MD
 }
 
@@ -138,7 +138,7 @@ fn card_text(ui: &Ui, cell: Rect, icon: &str, on: bool, title: &str, line: &str,
     let x = icon_tile(ui, cell, icon, on);
     ui.painter().text(Pos2::new(x, cell.center().y - 9.0), Align2::LEFT_CENTER, tr(title), text::label(), color::TEXT);
     let line = widgets::fit(ui, line, text::caption(), line_room.max(40.0));
-    ui.painter().text(Pos2::new(x, cell.center().y + 10.0), Align2::LEFT_CENTER, line, text::caption(), color::TEXT_MUTED);
+    ui.painter().text(Pos2::new(x, cell.center().y + 10.0), Align2::LEFT_CENTER, line, text::caption(), color::text_muted());
 }
 
 /// A child UI for a control at the right of a card, centred vertically.
@@ -180,7 +180,7 @@ fn most_played_card(ui: &mut Ui, state: &mut RewarpUiState, cell: Rect) {
     let tile = Rect::from_center_size(Pos2::new(cell.left() + space::LG + 18.0, cell.center().y), Vec2::splat(36.0));
     paint_game(ui, state, tile, &game);
     let x = tile.right() + space::MD;
-    ui.painter().text(Pos2::new(x, cell.center().y - 9.0), Align2::LEFT_CENTER, tr("Most played"), text::caption(), color::TEXT_MUTED);
+    ui.painter().text(Pos2::new(x, cell.center().y - 9.0), Align2::LEFT_CENTER, tr("Most played"), text::caption(), color::text_muted());
     let line = format!("{}  \u{b7}  {n} {}", library::game_label(&game), tr(if n == 1 { "clip" } else { "clips" }));
     let line = widgets::fit(ui, &line, text::label(), cell.right() - x - space::LG);
     ui.painter().text(Pos2::new(x, cell.center().y + 10.0), Align2::LEFT_CENTER, line, text::label(), color::TEXT);
@@ -205,7 +205,7 @@ fn storage_card(ui: &mut Ui, state: &mut RewarpUiState, cell: Rect) {
         ui.painter().circle_filled(tile, 4.5, color::WARNING);
     }
     let mut c = card_control(ui, cell, 70.0);
-    let r = c.add(egui::Label::new(RichText::new(tr("Manage")).font(text::body()).color(color::TEXT_MUTED)).sense(Sense::click()));
+    let r = c.add(egui::Label::new(RichText::new(tr("Manage")).font(text::body()).color(color::text_muted())).sense(Sense::click()));
     if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
         state.open_settings(SettingsTab::Storage, 0);
     }
@@ -215,7 +215,7 @@ fn storage_card(ui: &mut Ui, state: &mut RewarpUiState, cell: Rect) {
         ui.painter().rect_filled(bar, Rounding::same(1.5), color::hover());
         if frac > 0.0 {
             let fill = Rect::from_min_size(bar.min, Vec2::new(bar.width() * frac, bar.height()));
-            ui.painter().rect_filled(fill, Rounding::same(1.5), if frac > 0.9 { color::WARNING } else { color::TEXT_MUTED });
+            ui.painter().rect_filled(fill, Rounding::same(1.5), if frac > 0.9 { color::WARNING } else { color::text_muted() });
         }
     }
 }
@@ -233,7 +233,7 @@ fn clips_card(ui: &mut Ui, state: &RewarpUiState, cell: Rect) {
     ui.painter().text(Pos2::new(x, cell.center().y - 9.0), Align2::LEFT_CENTER, big, text::label(), color::TEXT);
     let line = format!("{week} {}  \u{b7}  {time} {}", tr("this week"), tr("recorded"));
     let line = widgets::fit(ui, &line, text::caption(), cell.right() - x - space::LG);
-    ui.painter().text(Pos2::new(x, cell.center().y + 10.0), Align2::LEFT_CENTER, line, text::caption(), color::TEXT_MUTED);
+    ui.painter().text(Pos2::new(x, cell.center().y + 10.0), Align2::LEFT_CENTER, line, text::caption(), color::text_muted());
 }
 
 // ---------------------------------------------------------------------------
@@ -319,7 +319,7 @@ fn latest(ui: &mut Ui, state: &mut RewarpUiState, rect: Rect, at: Pos2, clip: &S
     p.text(Pos2::new(at.x, y), Align2::LEFT_CENTER, widgets::fit(ui, &clip_name(clip).0, font.clone(), room), font, color::TEXT_BRIGHT);
     let y = y - big * 0.6 - 14.0;
     if y > rect.top() + space::LG {
-        p.text(Pos2::new(at.x, y), Align2::LEFT_CENTER, tr("Your latest clip"), text::label(), color::TEXT_MUTED);
+        p.text(Pos2::new(at.x, y), Align2::LEFT_CENTER, tr("Your latest clip"), text::label(), color::text_muted());
     }
 
     if watch {
@@ -360,9 +360,9 @@ fn shade(ctx: &egui::Context) -> egui::TextureHandle {
 /// First run: nothing saved yet.
 fn empty_hero(ui: &mut Ui, state: &mut RewarpUiState, rect: Rect) {
     let p = ui.painter();
-    icons::paint(p, rect.center() - Vec2::new(0.0, 44.0), icons::CLIPS, 36.0, color::TEXT_DIM);
+    icons::paint(p, rect.center() - Vec2::new(0.0, 44.0), icons::CLIPS, 36.0, color::text_dim());
     p.text(rect.center(), Align2::CENTER_CENTER, tr("Your clips will show up here"), text::title(), color::TEXT);
-    p.text(rect.center() + Vec2::new(0.0, 24.0), Align2::CENTER_CENTER, tr("Play a game and press your clip key"), text::body(), color::TEXT_MUTED);
+    p.text(rect.center() + Vec2::new(0.0, 24.0), Align2::CENTER_CENTER, tr("Play a game and press your clip key"), text::body(), color::text_muted());
     let combo = state.snapshot.config.keys.save_clip.clone();
     let kw = widgets::keycap_width(ui, &combo);
     widgets::keycap(ui, Pos2::new(rect.center().x - kw / 2.0, rect.center().y + 60.0), &combo);

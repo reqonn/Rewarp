@@ -152,13 +152,13 @@ fn row(ui: &mut Ui, state: &mut RewarpUiState, id: Id, game: Option<&str>, icon:
     match game {
         Some(game) => paint_game(ui, state, Rect::from_center_size(middle, Vec2::splat(18.0)), game),
         None => {
-            icons::paint(ui.painter(), middle, icon, 15.0, color::TEXT_DIM);
+            icons::paint(ui.painter(), middle, icon, 15.0, color::text_dim());
         }
     }
     let at = Pos2::new(rect.left() + 38.0, rect.center().y);
     let label = widgets::fit(ui, label, text::label(), rect.width() - 150.0);
     let words = ui.painter().text(at, Align2::LEFT_CENTER, label, text::label(), ink);
-    ui.painter().text(Pos2::new(words.right() + space::SM, at.y), Align2::LEFT_CENTER, about, text::caption(), color::TEXT_DIM);
+    ui.painter().text(Pos2::new(words.right() + space::SM, at.y), Align2::LEFT_CENTER, about, text::caption(), color::text_dim());
     if on {
         icons::paint(ui.painter(), Pos2::new(rect.right() - 16.0, rect.center().y), icons::CHECK, 14.0, color::accent());
     }

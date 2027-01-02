@@ -423,7 +423,7 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState) {
                 ui.add_space(space::LG);
                 ui.label(RichText::new(tr(page.title)).font(text::heading()).color(color::TEXT));
                 ui.add_space(space::XS);
-                ui.label(RichText::new(tr(page.text)).font(text::body()).color(color::TEXT_MUTED));
+                ui.label(RichText::new(tr(page.text)).font(text::body()).color(color::text_muted()));
                 if page.takes_over {
                     ui.add_space(space::MD);
                     egui::Frame::none().fill(color::inset()).rounding(Rounding::same(radius::MD)).inner_margin(egui::Margin::symmetric(space::MD, 0.0)).show(ui, |ui| {
@@ -498,7 +498,7 @@ fn rest(ui: &mut Ui, state: &RewarpUiState, since: &str) -> Option<Place> {
     }
     let p = ui.painter();
     p.text(Pos2::new(x, head.top() + 3.0), Align2::LEFT_TOP, tr("What's new"), text::heading(), color::TEXT);
-    p.text(Pos2::new(x, head.bottom() - 2.0), Align2::LEFT_BOTTOM, format!("Rewarp {THIS_VERSION}"), text::body(), color::TEXT_MUTED);
+    p.text(Pos2::new(x, head.bottom() - 2.0), Align2::LEFT_BOTTOM, format!("Rewarp {THIS_VERSION}"), text::body(), color::text_muted());
     ui.add_space(space::LG);
     let mut go = None;
     egui::Frame::none().fill(color::inset()).rounding(Rounding::same(radius::MD)).show(ui, |ui| {
@@ -553,7 +553,7 @@ fn row(ui: &mut Ui, news: &News) -> bool {
         if resp.hovered() {
             ui.painter().rect_filled(r, Rounding::same(radius::MD), color::hover());
         }
-        icons::paint(ui.painter(), Pos2::new(r.right() - space::LG, r.center().y), icons::FORWARD, 12.0, color::TEXT_MUTED);
+        icons::paint(ui.painter(), Pos2::new(r.right() - space::LG, r.center().y), icons::FORWARD, 12.0, color::text_muted());
     }
     let tile = Rect::from_center_size(Pos2::new(r.left() + space::MD + 17.0, r.center().y), Vec2::splat(34.0));
     ui.painter().rect_filled(tile, Rounding::same(radius::MD), color::raised());
@@ -563,7 +563,7 @@ fn row(ui: &mut Ui, news: &News) -> bool {
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(words));
     ui.spacing_mut().item_spacing.y = 2.0;
     ui.add(egui::Label::new(RichText::new(tr(news.title)).font(text::label()).color(color::TEXT)).truncate());
-    ui.add(egui::Label::new(RichText::new(tr(news.text)).font(text::caption()).color(color::TEXT_MUTED)).truncate());
+    ui.add(egui::Label::new(RichText::new(tr(news.text)).font(text::caption()).color(color::text_muted())).truncate());
     if leads { resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() } else { false }
 }
 

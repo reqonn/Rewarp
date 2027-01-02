@@ -186,7 +186,7 @@ pub(crate) fn menu_star_item(ui: &mut Ui, label: &str, on: bool) -> bool {
     let (font, col) = if on {
         (FontId::new(14.0, egui::FontFamily::Proportional), color::FAVORITE)
     } else {
-        (FontId::new(14.0, egui::FontFamily::Name(icons::BOLD_FAMILY.into())), color::TEXT_MUTED)
+        (FontId::new(14.0, egui::FontFamily::Name(icons::BOLD_FAMILY.into())), color::text_muted())
     };
     ui.painter().text(at, Align2::RIGHT_CENTER, icons::FAVORITE, font, col);
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
@@ -250,16 +250,16 @@ fn menu_row(ui: &mut Ui, label: &str, kind: ItemKind, trailing: Option<&str>, ch
         ItemKind::Normal => color::TEXT_BRIGHT,
         ItemKind::Primary => color::accent(),
         ItemKind::Danger => color::DANGER,
-        ItemKind::Disabled => color::TEXT_DIM,
+        ItemKind::Disabled => color::text_dim(),
     };
     let edge = space::MD - 2.0;
     let right = Pos2::new(rect.right() - edge, rect.center().y);
     let mut end = if chevron { 12.0 + space::LG } else { 0.0 };
     if chevron {
-        icons::paint(ui.painter(), right - Vec2::new(5.0, 0.0), icons::FORWARD, 12.0, color::TEXT_MUTED);
+        icons::paint(ui.painter(), right - Vec2::new(5.0, 0.0), icons::FORWARD, 12.0, color::text_muted());
     } else if let Some(t) = trailing {
         let font = if is_glyph(t) { icons::font(t, 14.0) } else { text::caption() };
-        end = ui.painter().text(right, Align2::RIGHT_CENTER, t, font, color::TEXT_MUTED).width() + space::LG;
+        end = ui.painter().text(right, Align2::RIGHT_CENTER, t, font, color::text_muted()).width() + space::LG;
     }
     /// Wider than this no menu gets; a longer name is cut.
     const MOST: f32 = 360.0;
@@ -289,7 +289,7 @@ pub(crate) fn menu_divider(ui: &mut Ui) {
 const NOTE: Vec2 = Vec2::new(space::MD - 2.0, space::SM);
 
 fn note_words(ui: &Ui, words: &str, width: f32) -> std::sync::Arc<egui::Galley> {
-    ui.painter().layout(tr(words).to_owned(), text::caption(), color::TEXT_DIM, width - NOTE.x * 2.0)
+    ui.painter().layout(tr(words).to_owned(), text::caption(), color::text_dim(), width - NOTE.x * 2.0)
 }
 
 /// How high [`menu_note`] is in a menu that is `width` wide.
@@ -302,7 +302,7 @@ pub(crate) fn menu_note(ui: &mut Ui, words: &str) {
     let width = ui.available_width();
     let words = note_words(ui, words, width);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, words.size().y + NOTE.y * 2.0), Sense::hover());
-    ui.painter().galley(rect.min + NOTE, words, color::TEXT_DIM);
+    ui.painter().galley(rect.min + NOTE, words, color::text_dim());
 }
 
 /// Small caption heading inside a menu ("3 clips selected").
@@ -313,6 +313,6 @@ pub(crate) fn menu_heading(ui: &mut Ui, label: &str) {
         Align2::LEFT_CENTER,
         tr(label),
         text::caption(),
-        color::TEXT_DIM,
+        color::text_dim(),
     );
 }

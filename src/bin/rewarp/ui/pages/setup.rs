@@ -95,7 +95,7 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now_
             page.vertical_centered(|ui| {
                 ui.label(RichText::new(tr(s.title)).font(text::heading()).color(color::TEXT));
                 ui.add_space(space::XS + 2.0);
-                ui.label(RichText::new(tr(s.hint)).font(text::body()).color(color::TEXT_MUTED));
+                ui.label(RichText::new(tr(s.hint)).font(text::body()).color(color::text_muted()));
             });
             page.add_space(space::XL);
             page.push_id(step, |ui| (s.body)(ui, state, now_secs));
@@ -134,9 +134,9 @@ fn progress(ui: &mut Ui, state: &mut RewarpUiState, step: usize) {
         let fg = if i == step || (back && resp.hovered()) {
             color::TEXT
         } else if back {
-            color::TEXT_MUTED
+            color::text_muted()
         } else {
-            color::TEXT_DIM
+            color::text_dim()
         };
         ui.painter().text(Pos2::new(r.center().x, r.bottom()), Align2::CENTER_BOTTOM, tr(s.name), text::label(), fg);
         if back && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {

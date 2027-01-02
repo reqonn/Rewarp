@@ -67,14 +67,14 @@ pub(super) fn clips_popout(ctx: &egui::Context, state: &mut RewarpUiState, ancho
         manage |= heading_with_hotkeys(ui, "Clips");
         let ready = state.snapshot.config.replay.on;
         ui.horizontal_wrapped(|ui| {
-            icons::paint(ui.painter(), ui.cursor().left_top() + Vec2::new(7.0, 9.0), icons::INFO, 13.0, color::TEXT_DIM);
+            icons::paint(ui.painter(), ui.cursor().left_top() + Vec2::new(7.0, 9.0), icons::INFO, 13.0, color::text_dim());
             ui.add_space(18.0);
             let note = if ready {
                 format!("{} {}.", tr("Saves the last"), tr(state.snapshot.config.replay.length.settings_label()))
             } else {
                 tr("Turn on instant replay to save clips.").to_owned()
             };
-            ui.label(RichText::new(note).font(text::caption()).color(color::TEXT_MUTED));
+            ui.label(RichText::new(note).font(text::caption()).color(color::text_muted()));
         });
         ui.horizontal(|ui| {
             let total = ui.available_width();
@@ -110,7 +110,7 @@ pub(super) fn clips_popout(ctx: &egui::Context, state: &mut RewarpUiState, ancho
                 let total = ui.available_width();
                 let gap = ui.spacing().item_spacing.x;
                 let (lab, _) = ui.allocate_exact_size(Vec2::new(total * 0.6, 44.0), Sense::hover());
-                ui.painter().text(Pos2::new(lab.left() + space::XS, lab.center().y), Align2::LEFT_CENTER, tr("Custom length"), text::body(), color::TEXT_MUTED);
+                ui.painter().text(Pos2::new(lab.left() + space::XS, lab.center().y), Align2::LEFT_CENTER, tr("Custom length"), text::body(), color::text_muted());
                 let w = total - total * 0.6 - gap;
                 if let Some(s) = widgets::length_stepper(ui, Id::new("page_pop_len"), cur.seconds(), Vec2::new(w, 44.0)) {
                     state.snapshot.config.replay.length = ReplayLength::Custom(s);
@@ -119,7 +119,7 @@ pub(super) fn clips_popout(ctx: &egui::Context, state: &mut RewarpUiState, ancho
             });
         }
         ui.add_space(space::XS);
-        let fg = if ready { color::TEXT } else { color::TEXT_DIM };
+        let fg = if ready { color::TEXT } else { color::text_dim() };
         let fills = if ready { grey() } else { [color::grey_button(); 2] };
         let save = solid_button(ui, tr("Save clip"), fg, fills, |p, at| {
             icons::paint(p, at, icons::TRIM, 13.0, fg);
@@ -153,7 +153,7 @@ pub(super) fn record_popout(ctx: &egui::Context, state: &mut RewarpUiState, anch
         ui.label(
             RichText::new(tr("Ends when you want, or 15 seconds after your game closes."))
                 .font(text::caption())
-                .color(color::TEXT_MUTED),
+                .color(color::text_muted()),
         );
         let active = state.snapshot.recording.on;
         let combo = state.snapshot.config.keys.record.clone();
@@ -192,7 +192,7 @@ pub(super) fn quality_chip(ui: &mut Ui, state: &mut RewarpUiState) -> Rect {
     let g = ui.painter().layout_no_wrap(label, text::nav(), color::TEXT);
     let (rect, resp) = chip(ui, g.size().x + 40.0, state.pages.quality_open);
     ui.painter().galley(Pos2::new(rect.left() + 12.0, rect.center().y - g.size().y / 2.0), g, color::TEXT);
-    icons::paint(ui.painter(), Pos2::new(rect.right() - 15.0, rect.center().y), icons::CHEVRON_DOWN, 11.0, color::TEXT_MUTED);
+    icons::paint(ui.painter(), Pos2::new(rect.right() - 15.0, rect.center().y), icons::CHEVRON_DOWN, 11.0, color::text_muted());
     if resp.on_hover_text(tr("Recording quality")).clicked() {
         let open = !state.pages.quality_open;
         close_all(state);
@@ -235,7 +235,7 @@ pub(super) fn quality_popout(ctx: &egui::Context, state: &mut RewarpUiState, anc
                 let hov = resp.hovered();
                 let fill = if sel { color::accent_soft() } else if hov { color::hover() } else { color::inset() };
                 ui.painter().rect_filled(r, Rounding::same(radius::SM), fill);
-                let fg = if sel { color::accent() } else if hov { color::TEXT } else { color::TEXT_MUTED };
+                let fg = if sel { color::accent() } else if hov { color::TEXT } else { color::text_muted() };
                 ui.painter().text(r.center(), Align2::CENTER_CENTER, label, text::label(), fg);
                 if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && !sel {
                     state.snapshot.config.video.choose_size(res_now, fps);
@@ -321,7 +321,7 @@ fn solid_button(
 /// Under a hotkey that another program holds.
 fn taken_note(ui: &mut Ui) {
     let note = tr("Another app uses this key. Choose another one.");
-    ui.label(RichText::new(note).font(text::caption()).color(color::TEXT_MUTED));
+    ui.label(RichText::new(note).font(text::caption()).color(color::text_muted()));
 }
 
 /// The heading with a link to the hotkeys at its end. True when that is clicked.

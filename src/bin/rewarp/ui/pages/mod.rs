@@ -121,6 +121,10 @@ pub struct PagesState {
     pub forever: Option<trash::Forever>,
     /// Clips waiting to be moved into a folder that is being created.
     pub pending_move: Vec<i64>,
+    /// Clips that are dragged, and the folders shown for them.
+    pub carried: Option<library::Carried>,
+    /// The folders on the page were to be seen when it was last drawn.
+    pub folders_in_sight: bool,
     /// Previews play with sound. Never saved: each start begins muted.
     pub preview_sound: bool,
     /// Preview of the card under the pointer.

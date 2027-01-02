@@ -124,7 +124,7 @@ impl<'a> ConfirmDialog<'a> {
             ui.spacing_mut().item_spacing = Vec2::new(space::SM, 0.0);
             ui.label(egui::RichText::new(self.title).font(text::title()).color(color::TEXT));
             ui.add_space(space::XS + 2.0);
-            ui.label(egui::RichText::new(self.message).font(text::body()).color(color::TEXT_MUTED));
+            ui.label(egui::RichText::new(self.message).font(text::body()).color(color::text_muted()));
             ui.add_space(space::XL);
             let kind = if self.destructive { ButtonKind::Danger } else { ButtonKind::Primary };
             if ui.add(Button::new(self.confirm, kind).full_width()).clicked() {

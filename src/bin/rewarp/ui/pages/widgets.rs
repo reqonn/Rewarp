@@ -26,9 +26,9 @@ pub(super) fn rail_button(ui: &mut Ui, icon: &str, tooltip: &str, active: bool) 
     let fg = if active {
         color::TEXT
     } else if hovered {
-        color::TEXT_MUTED
+        color::text_muted()
     } else {
-        color::TEXT_DIM
+        color::text_dim()
     };
     icons::paint(ui.painter(), rect.center(), icon, 20.0, fg);
     resp.on_hover_text(tr(tooltip)).on_hover_cursor(CursorIcon::PointingHand)
@@ -60,10 +60,10 @@ pub(super) fn rail_storage(ui: &mut Ui, used: f32, cap: f32, active: bool) -> Re
         }
     }
     let gb = |v: f32| if v >= 1000.0 { format!("{:.1} TB", v / 1000.0) } else if v < 10.0 && v.fract() > 0.05 { format!("{v:.1} GB") } else { format!("{v:.0} GB") };
-    let fg = if active || hovered { color::TEXT } else { color::TEXT_MUTED };
+    let fg = if active || hovered { color::TEXT } else { color::text_muted() };
     let small = FontId::new(10.5, rewarp::ui_kit::theme::semibold());
     p.text(Pos2::new(c.x, rect.top() + 41.0), Align2::CENTER_CENTER, gb(used), small.clone(), fg);
-    p.text(Pos2::new(c.x, rect.top() + 54.0), Align2::CENTER_CENTER, gb(cap), small, color::TEXT_DIM);
+    p.text(Pos2::new(c.x, rect.top() + 54.0), Align2::CENTER_CENTER, gb(cap), small, color::text_dim());
     resp.on_hover_text(tr("Storage")).on_hover_cursor(CursorIcon::PointingHand)
 }
 
@@ -213,7 +213,7 @@ pub(super) fn dropdown(ui: &mut Ui, id: Id, size: Vec2, current: &str, options: 
     ui.painter().rect_filled(field, Rounding::same(radius::SM), lerp(color::inset(), color::surface(), hov));
     ui.painter().text(Pos2::new(field.left() + space::MD, field.center().y), Align2::LEFT_CENTER, current, text::body(), color::TEXT);
     let chev = if open { icons::CHEVRON_UP } else { icons::CHEVRON_DOWN };
-    icons::paint(ui.painter(), Pos2::new(field.right() - 16.0, field.center().y), chev, 11.0, color::TEXT_MUTED);
+    icons::paint(ui.painter(), Pos2::new(field.right() - 16.0, field.center().y), chev, 11.0, color::text_muted());
     let toggled = resp.on_hover_cursor(CursorIcon::PointingHand).clicked();
     if toggled {
         open = !open;
@@ -305,7 +305,7 @@ pub(super) fn popout_row(
         // Clearly lighter than the pop-out behind it.
         p.rect_filled(rect.expand2(Vec2::new(6.0, 0.0)), Rounding::same(radius::SM), color::menu_edge());
     }
-    icons::paint(p, Pos2::new(rect.left() + 10.0, rect.center().y), icon, 19.0, color::TEXT_MUTED);
+    icons::paint(p, Pos2::new(rect.left() + 10.0, rect.center().y), icon, 19.0, color::text_muted());
     p.text(
         Pos2::new(rect.left() + 32.0, rect.center().y),
         Align2::LEFT_CENTER,
@@ -315,13 +315,13 @@ pub(super) fn popout_row(
     );
     let mut right = rect.right();
     if let Some(t) = trailing {
-        icons::paint(p, Pos2::new(right - 8.0, rect.center().y), t, 14.0, color::TEXT_MUTED);
+        icons::paint(p, Pos2::new(right - 8.0, rect.center().y), t, 14.0, color::text_muted());
         right -= 26.0;
     }
     if !value.is_empty() {
         let v = fit(ui, value, text::body(), rect.width() * 0.5);
         ui.painter()
-            .text(Pos2::new(right, rect.center().y), Align2::RIGHT_CENTER, v, text::body(), color::TEXT_MUTED);
+            .text(Pos2::new(right, rect.center().y), Align2::RIGHT_CENTER, v, text::body(), color::text_muted());
     }
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -345,10 +345,10 @@ pub(super) fn hotkey_box(ui: &mut Ui, id: Id, combo: &str, rebinding: bool, size
     let hover_t = ui.ctx().animate_bool_with_time(id, resp.hovered() || rebinding, 0.10);
     ui.painter().rect_filled(rect, Rounding::same(radius::SM), lerp(color::inset(), color::surface(), hover_t));
     if rebinding {
-        ui.painter().rect_stroke(rect, Rounding::same(radius::SM), Stroke::new(1.0_f32, color::TEXT_MUTED));
+        ui.painter().rect_stroke(rect, Rounding::same(radius::SM), Stroke::new(1.0_f32, color::text_muted()));
         ui.painter().text(rect.center(), Align2::CENTER_CENTER, tr("Press your keys…"), text::label(), color::TEXT);
     } else if !has_hotkey(combo) {
-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, tr("Not set"), text::body(), color::TEXT_DIM);
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, tr("Not set"), text::body(), color::text_dim());
     } else {
         let kw = keycap_width(ui, combo);
         keycap(ui, Pos2::new(rect.center().x - kw / 2.0, rect.center().y), combo);
@@ -375,7 +375,7 @@ pub(crate) fn stepper(ui: &mut Ui, id: Id, rect: Rect, value: &str, can_down: bo
         if enabled && resp.hovered() {
             ui.painter().rect_filled(r, Rounding::same(radius::SM), color::hover());
         }
-        let fg = if enabled { color::TEXT } else { color::TEXT_DIM };
+        let fg = if enabled { color::TEXT } else { color::text_dim() };
         icons::paint(ui.painter(), r.center(), if up { icons::ADD } else { icons::MINUS }, 12.0, fg);
         if enabled && resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             out = Some(up);
@@ -419,7 +419,7 @@ pub(crate) fn typed_stepper(ui: &mut Ui, id: Id, rect: Rect, value: &str, hint: 
                     .frame(false)
                     .margin(Margin::ZERO)
                     .horizontal_align(egui::Align::Center)
-                    .hint_text(RichText::new(tr(hint)).color(color::TEXT_DIM))
+                    .hint_text(RichText::new(tr(hint)).color(color::text_dim()))
                     .font(text::label())
                     .text_color(color::TEXT)
                     .desired_width(at.width()),
@@ -486,7 +486,7 @@ pub(crate) fn segmented_in<T: Copy + PartialEq>(ui: &mut Ui, rect: Rect, id_salt
         } else if resp.hovered() {
             ui.painter().rect_filled(r, Rounding::same(radius::SM), color::surface());
         }
-        let fg = if on { color::TEXT } else { color::TEXT_MUTED };
+        let fg = if on { color::TEXT } else { color::text_muted() };
         ui.painter().text(r.center(), Align2::CENTER_CENTER, tr(label), text::label(), fg);
         if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && !on {
             picked = Some(*value);

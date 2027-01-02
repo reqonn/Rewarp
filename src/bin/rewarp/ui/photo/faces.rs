@@ -50,7 +50,7 @@ pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor) {
     }
     let (r, resp) = button(ui, COLUMNS - 1);
     let icon = if e.all_faces { icons::CHEVRON_UP } else { icons::CHEVRON_DOWN };
-    icons::paint(ui.painter(), r.center(), icon, 14.0, if resp.hovered() { color::TEXT_BRIGHT } else { color::TEXT_MUTED });
+    icons::paint(ui.painter(), r.center(), icon, 14.0, if resp.hovered() { color::TEXT_BRIGHT } else { color::text_muted() });
     if resp.on_hover_text(tr(if e.all_faces { "Show fewer" } else { "Show all" })).clicked() {
         e.all_faces = !e.all_faces;
     }

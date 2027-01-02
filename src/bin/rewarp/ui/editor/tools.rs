@@ -65,7 +65,7 @@ fn play(ui: &mut Ui, e: &mut Editor, mid: Pos2) {
     }
     let p = ui.painter();
     p.text(Pos2::new(mid.x - 68.0, mid.y), Align2::RIGHT_CENTER, clock(e.preview.pos()), text::title(), color::TEXT);
-    p.text(Pos2::new(mid.x + 68.0, mid.y), Align2::LEFT_CENTER, clock(e.h.now().total()), text::title(), color::TEXT_MUTED);
+    p.text(Pos2::new(mid.x + 68.0, mid.y), Align2::LEFT_CENTER, clock(e.h.now().total()), text::title(), color::text_muted());
 }
 
 fn view(ui: &mut Ui, e: &mut Editor, wide: bool) {

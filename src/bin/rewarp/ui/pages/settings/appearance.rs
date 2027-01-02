@@ -2,9 +2,10 @@
 
 use egui::{Align2, CursorIcon, Id, Painter, Pos2, Rect, Response, Rounding, Sense, Ui, Vec2};
 use rewarp::config::{Theme, LIME};
-use rewarp::ui_kit::colors::{swatch, Mixed, Rgb};
+use rewarp::ui_kit::colors::{swatch, Mixed, Mixer, Rgb};
 use rewarp::ui_kit::icons;
 use rewarp::ui_kit::place;
+use rewarp::ui_kit::theme::color::Greys;
 use rewarp::ui_kit::theme::{color, radius, space};
 
 use super::kit::{self, block, card};
@@ -37,36 +38,71 @@ const SWATCH: f32 = 13.0;
 const MIXER_W: f32 = 280.0;
 
 pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
-    card(ui, "Theme", |ui| block(ui, |ui| ui.scope(|ui| themes(ui, state)).inner));
+    card(ui, "Theme", |ui| {
+        block(ui, |ui| {
+            let opened = ui.scope(|ui| themes(ui, state)).inner;
+            own_theme(ui, state, opened, now);
+        })
+    });
     card(ui, "Accent color", |ui| block(ui, |ui| accents(ui, state, now)));
 }
 
-fn themes(ui: &mut Ui, state: &mut RewarpUiState) {
+/// Says whether the one for any color was just chosen.
+fn themes(ui: &mut Ui, state: &mut RewarpUiState) -> bool {
     let gap = space::SM;
     let width = (ui.available_width() - gap * (IN_A_ROW - 1) as f32) / IN_A_ROW as f32;
     let chosen = state.snapshot.config.app.theme;
+    let mut opened = false;
     ui.spacing_mut().item_spacing = Vec2::splat(gap);
     for some in Theme::ALL.chunks(IN_A_ROW) {
         ui.horizontal(|ui| {
             for theme in some.iter().copied() {
-                if tile(ui, theme, width, theme == chosen).clicked() && theme != chosen {
+                let c = theme.color().unwrap_or(state.snapshot.config.app.own_theme);
+                if tile(ui, theme, c, width, theme == chosen).clicked() && theme != chosen {
                     state.snapshot.config.app.theme = theme;
+                    opened = theme == Theme::Custom;
                     commit(state);
                 }
             }
         });
     }
+    opened
+}
+
+/// The field for the color of the last theme, while that is the chosen one.
+fn own_theme(ui: &mut Ui, state: &mut RewarpUiState, opened: bool, now: f64) {
+    if state.snapshot.config.app.theme != Theme::Custom {
+        return;
+    }
+    ui.add_space(space::LG);
+    let c = state.snapshot.config.app.own_theme;
+    if let Some(c) = mix(ui, &mut state.settings.theme_mixer, "theme_code", c, opened) {
+        state.snapshot.config.app.own_theme = c;
+        commit_soon(ui, state, now);
+    }
+}
+
+/// Any color. `opened`: just now, below everything else, where the window may end.
+fn mix(ui: &mut Ui, mixer: &mut Mixer, code: &str, now: Rgb, opened: bool) -> Option<Rgb> {
+    let mixed = ui.vertical(|ui| {
+        ui.set_max_width(MIXER_W.min(ui.available_width()));
+        mixer.show(ui, Id::new(code), now)
+    });
+    if opened {
+        ui.scroll_to_rect(mixed.response.rect.expand(space::XL), None);
+    }
+    mixed.inner.map(|(Mixed::Dragged(c) | Mixed::Typed(c))| c)
 }
 
 /// The app in the colors of the theme, and the name below it.
-fn tile(ui: &mut Ui, theme: Theme, width: f32, chosen: bool) -> Response {
+fn tile(ui: &mut Ui, theme: Theme, c: Rgb, width: f32, chosen: bool) -> Response {
     let (r, resp) = ui.allocate_exact_size(Vec2::new(width, TILE_H), Sense::click());
     let p = ui.painter();
     let fill = if chosen { color::grey_button() } else if resp.hovered() { color::hover() } else { color::raised() };
     p.rect_filled(r, Rounding::same(radius::LG), fill);
     let edge = Vec2::splat(space::SM);
     let app = Rect::from_min_max(r.min + edge, Pos2::new(r.right() - edge.x, r.bottom() - NAME_H));
-    small_app(p, app, theme);
+    small_app(p, app, &color::greys_of(c));
     let y = r.bottom() - NAME_H / 2.0;
     p.text(Pos2::new(app.left() + space::XS, y), Align2::LEFT_CENTER, tr(theme.label()), kit::label_font(), color::TEXT);
     if chosen {
@@ -78,9 +114,8 @@ fn tile(ui: &mut Ui, theme: Theme, width: f32, chosen: bool) -> Response {
 }
 
 /// The rail, and a page with two clips.
-fn small_app(p: &Painter, r: Rect, theme: Theme) {
+fn small_app(p: &Painter, r: Rect, g: &Greys) {
     const GAP: f32 = 6.0;
-    let g = color::greys_of(theme);
     p.rect_filled(r, Rounding::same(radius::SM), g.side);
     let page = Rect::from_min_max(r.min + Vec2::new(18.0, 10.0), r.max - Vec2::splat(4.0));
     p.rect_filled(page, Rounding::same(4.0), g.bg);
@@ -129,15 +164,7 @@ fn accents(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
         return;
     }
     ui.add_space(space::MD);
-    let mixed = ui.vertical(|ui| {
-        ui.set_max_width(MIXER_W.min(ui.available_width()));
-        state.settings.mixer.show(ui, Id::new("accent_code"), chosen, color::surface())
-    });
-    if opened {
-        // It opens below everything else, where the window may end.
-        ui.scroll_to_rect(mixed.response.rect.expand(space::XL), None);
-    }
-    if let Some(Mixed::Dragged(c) | Mixed::Typed(c)) = mixed.inner {
+    if let Some(c) = mix(ui, &mut state.settings.mixer, "accent_code", chosen, opened) {
         state.snapshot.config.app.accent = c;
         commit_soon(ui, state, now);
     }

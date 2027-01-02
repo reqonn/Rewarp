@@ -96,7 +96,7 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now:
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.label(RichText::new(title).font(text::heading()).color(color::TEXT));
         ui.add_space(space::SM);
-        ui.label(RichText::new(words).font(text::body()).color(color::TEXT_MUTED));
+        ui.label(RichText::new(words).font(text::body()).color(color::text_muted()));
         ui.add_space(space::LG);
         tick(ui, &label, &mut asking.sure);
         ui.add_space(space::LG);

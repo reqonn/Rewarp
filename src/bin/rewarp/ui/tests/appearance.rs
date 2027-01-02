@@ -33,6 +33,31 @@ fn a_theme_is_chosen_by_its_picture() {
     assert_eq!(told(&state), Some((Theme::Black, LIME)));
 }
 
+/// The field for its color opens with the last theme, and is gone with any other.
+#[test]
+fn a_theme_can_have_any_color() {
+    let (ctx, mut state) = appearance();
+    let code = |state: &RewarpUiState| {
+        let [r, g, b] = state.snapshot.config.app.own_theme;
+        format!("#{r:02X}{g:02X}{b:02X}")
+    };
+    let first = code(&state);
+    assert!(!texts(&frame(&ctx, &mut state, vec![])).contains(&first));
+    click(&ctx, &mut state, "Custom");
+    assert_eq!(told(&state), Some((Theme::Custom, LIME)));
+    for _ in 0..40 {
+        frame(&ctx, &mut state, vec![]);
+    }
+    click(&ctx, &mut state, &first);
+    frame(&ctx, &mut state, with_ctrl(Key::A));
+    frame(&ctx, &mut state, vec![Event::Text("#3060C0".into())]);
+    assert_eq!(state.snapshot.config.app.own_theme, [0x30, 0x60, 0xC0]);
+    assert_eq!(state.snapshot.config.app.theme_color(), [0x30, 0x60, 0xC0]);
+    click(&ctx, &mut state, "Black");
+    let all = texts(&frame(&ctx, &mut state, vec![]));
+    assert!(!all.contains(&code(&state)) && state.snapshot.config.app.theme_color() == [0; 3]);
+}
+
 /// The color samples are below the heading, the first one under its left end.
 #[test]
 fn an_accent_is_one_of_ours_or_any_other() {
@@ -56,6 +81,10 @@ fn an_accent_is_one_of_ours_or_any_other() {
     // Any other: nothing changes until something is typed or dragged there.
     press(&mut state, 9);
     assert!(state.settings.mixing && told(&state).is_none());
+    // The page moves up to the field.
+    for _ in 0..40 {
+        frame(&ctx, &mut state, vec![]);
+    }
     let code = format!("#{:02X}{:02X}{:02X}", sky[0], sky[1], sky[2]);
     click(&ctx, &mut state, &code);
     frame(&ctx, &mut state, with_ctrl(Key::A));

@@ -26,7 +26,7 @@ pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor, stage: Rect) {
     let mut button = |icon: &str, x: f32, by: f32, tip: &str| {
         let at = Rect::from_center_size(Pos2::new(x, r.center().y), Vec2::splat(28.0));
         let mut place = ui.new_child(egui::UiBuilder::new().id_salt(icon).max_rect(at));
-        if ui_kit::icon_button(&mut place, icon, 28.0, 13.0, color::TEXT_MUTED).on_hover_text(tr(tip)).clicked() {
+        if ui_kit::icon_button(&mut place, icon, 28.0, 13.0, color::text_muted()).on_hover_text(tr(tip)).clicked() {
             e.view.zoom_by(by);
         }
     };

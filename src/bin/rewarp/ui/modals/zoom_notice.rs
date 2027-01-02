@@ -89,13 +89,13 @@ impl Parts {
         };
         let percent = layout(format!("{:.0}%", zoom * 100.0), text::label(), color::TEXT);
         let usual = layout("100%".to_owned(), text::label(), color::TEXT);
-        let ink = if is_reset(zoom) { color::TEXT_DIM } else { color::TEXT };
+        let ink = if is_reset(zoom) { color::text_dim() } else { color::TEXT };
         Self {
-            name: layout(tr("Zoom").to_owned(), text::label(), color::TEXT_MUTED),
+            name: layout(tr("Zoom").to_owned(), text::label(), color::text_muted()),
             percent_width: usual.size().x.max(percent.size().x),
             percent,
             reset: layout(tr("Reset").to_owned(), text::label(), ink),
-            keys: layout("Ctrl+0".to_owned(), text::caption(), color::TEXT_DIM),
+            keys: layout("Ctrl+0".to_owned(), text::caption(), color::text_dim()),
         }
     }
 

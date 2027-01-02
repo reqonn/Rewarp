@@ -52,7 +52,7 @@ pub(super) fn recorder_button(ui: &mut Ui, state: &mut RewarpUiState, room: Room
     let fg = match st {
         RecState::Recording => color::DANGER,
         RecState::Game | RecState::Trouble => color::TEXT,
-        RecState::Off | RecState::Waiting | RecState::Connecting => color::TEXT_MUTED,
+        RecState::Off | RecState::Waiting | RecState::Connecting => color::text_muted(),
     };
     let g = ui.painter().layout_no_wrap(label, text::nav(), fg);
     let (rect, resp) = chip(ui, g.size().x + if room == Room::Tight { 38.0 } else { 46.0 }, state.pages.recorder_open);
@@ -104,7 +104,7 @@ pub(super) fn recorder_popout(ctx: &egui::Context, state: &mut RewarpUiState, an
                     state.ask_recorder(Request::Replay(on));
                 }
                 let lbl = if on { "On" } else { "Off" };
-                ui.label(RichText::new(tr(lbl)).font(text::caption()).color(color::TEXT_DIM));
+                ui.label(RichText::new(tr(lbl)).font(text::caption()).color(color::text_dim()));
             });
         });
 
@@ -132,15 +132,15 @@ pub(super) fn recorder_popout(ctx: &egui::Context, state: &mut RewarpUiState, an
         if trouble.is_some() {
             icons::paint(ui.painter(), icon_c, icons::WARNING, 18.0, color::WARNING);
         } else if !on {
-            icons::paint(ui.painter(), icon_c, icons::VIDEO_OFF, 18.0, color::TEXT_DIM);
+            icons::paint(ui.painter(), icon_c, icons::VIDEO_OFF, 18.0, color::text_dim());
         } else if let Some(g) = &game {
             let r = Rect::from_center_size(icon_c, Vec2::splat(20.0));
             paint_game(ui, state, r, g);
         } else {
-            icons::paint(ui.painter(), icon_c, if desktop { icons::DESKTOP } else { icons::GAMES }, 18.0, color::TEXT_DIM);
+            icons::paint(ui.painter(), icon_c, if desktop { icons::DESKTOP } else { icons::GAMES }, 18.0, color::text_dim());
         }
-        ui.painter().text(Pos2::new(bx.center().x, bx.top() + 42.0), Align2::CENTER_CENTER, title, text::label(), if on && (game.is_some() || desktop) { color::TEXT } else { color::TEXT_MUTED });
-        ui.painter().text(Pos2::new(bx.center().x, bx.top() + 59.0), Align2::CENTER_CENTER, sub, text::caption(), color::TEXT_DIM);
+        ui.painter().text(Pos2::new(bx.center().x, bx.top() + 42.0), Align2::CENTER_CENTER, title, text::label(), if on && (game.is_some() || desktop) { color::TEXT } else { color::text_muted() });
+        ui.painter().text(Pos2::new(bx.center().x, bx.top() + 59.0), Align2::CENTER_CENTER, sub, text::caption(), color::text_dim());
         if leads_on && box_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             if on {
                 go_settings = Some(SettingsTab::Games);

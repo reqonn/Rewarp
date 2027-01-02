@@ -47,7 +47,7 @@ pub(super) fn page_header(ui: &mut Ui, icon: &str, title: &str, desc: &str) {
     icons::paint(p, tile.center(), icon, 21.0, color::TEXT);
     let x = tile.right() + space::LG;
     p.text(Pos2::new(x, r.top() + 1.0), Align2::LEFT_TOP, tr(title), text::heading(), color::TEXT);
-    p.text(Pos2::new(x, r.bottom() - 1.0), Align2::LEFT_BOTTOM, tr(desc), desc_font(), color::TEXT_MUTED);
+    p.text(Pos2::new(x, r.bottom() - 1.0), Align2::LEFT_BOTTOM, tr(desc), desc_font(), color::text_muted());
     ui.add_space(space::XL);
 }
 
@@ -65,7 +65,7 @@ pub(super) fn tabs(ui: &mut Ui, names: &[&str], current: usize) -> Option<usize>
         let word = Rect::from_min_size(Pos2::new(x, r.top()), Vec2::new(g.size().x, H));
         let hit = word.expand2(Vec2::new(space::MD, 0.0)).intersect(r);
         let resp = place::clickable(ui, hit, ("settings_tab", i)).on_hover_cursor(CursorIcon::PointingHand);
-        let fg = if on || resp.hovered() { color::TEXT } else { color::TEXT_MUTED };
+        let fg = if on || resp.hovered() { color::TEXT } else { color::text_muted() };
         ui.painter().galley(Pos2::new(x, r.center().y - g.size().y / 2.0), g, fg);
         if on {
             let line = Rect::from_min_max(Pos2::new(word.left(), r.bottom() - 2.0), word.max);
@@ -85,7 +85,7 @@ pub(super) fn section_header(ui: &mut Ui, icon: &str, title: &str) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = space::SM;
         let r = place::square(ui, 20.0);
-        icons::paint(ui.painter(), r.center(), icon, 16.0, color::TEXT_MUTED);
+        icons::paint(ui.painter(), r.center(), icon, 16.0, color::text_muted());
         ui.label(RichText::new(tr(title)).font(text::title()).color(color::TEXT));
     });
     ui.add_space(space::MD);
@@ -170,7 +170,7 @@ pub(super) fn row(ui: &mut Ui, label: &str, desc: &str, control: impl FnOnce(&mu
     tu.add_space(label_drop);
     tu.label(RichText::new(tr(label)).font(label_font()).color(color::TEXT));
     if !desc.is_empty() {
-        tu.add(Label::new(RichText::new(desc).font(desc_font()).color(color::TEXT_MUTED)).wrap());
+        tu.add(Label::new(RichText::new(desc).font(desc_font()).color(color::text_muted())).wrap());
     }
     let h = tu.min_rect().height().max(CONTROL_H);
     if (h - prev_h).abs() > 0.5 {
@@ -213,7 +213,7 @@ pub(super) fn path(folder: &str) -> String {
 
 /// Muted caption text, e.g. under a list.
 pub(super) fn caption(ui: &mut Ui, s: &str) {
-    ui.label(RichText::new(s).font(desc_font()).color(color::TEXT_DIM));
+    ui.label(RichText::new(s).font(desc_font()).color(color::text_dim()));
 }
 
 // ---------------------------------------------------------------------------
@@ -267,7 +267,7 @@ pub(super) fn dropdown_button(ui: &mut Ui, id: Id, label: &str, width: f32) -> (
         Pos2::new(rect.right() - space::MD - 5.0, rect.center().y),
         icons::CHEVRON_DOWN,
         12.0,
-        color::TEXT_DIM,
+        color::text_dim(),
     );
     (resp, open)
 }
@@ -350,7 +350,7 @@ pub(super) fn app_option(ui: &mut Ui, icon: f32, name: &str, detail: &str, selec
     let left = at.right() + space::MD;
     if !detail.is_empty() {
         let detail = cw::fit(ui, detail, text::caption(), (right - left) * 0.45);
-        right = ui.painter().text(Pos2::new(right, y), Align2::RIGHT_CENTER, detail, text::caption(), color::TEXT_DIM).left() - space::MD;
+        right = ui.painter().text(Pos2::new(right, y), Align2::RIGHT_CENTER, detail, text::caption(), color::text_dim()).left() - space::MD;
     }
     let name = cw::fit(ui, name, text::menu(), right - left);
     ui.painter().text(Pos2::new(left, y), Align2::LEFT_CENTER, name, text::menu(), color::TEXT_BRIGHT);
@@ -460,7 +460,7 @@ pub(super) fn hotkey_field(ui: &mut Ui, combo: &str, rebinding: bool) -> Respons
             Align2::RIGHT_CENTER,
             tr("Esc clears"),
             text::caption(),
-            color::TEXT_DIM,
+            color::text_dim(),
         );
     } else {
         if unset {
@@ -469,7 +469,7 @@ pub(super) fn hotkey_field(ui: &mut Ui, combo: &str, rebinding: bool) -> Respons
                 Align2::LEFT_CENTER,
                 tr("Not set"),
                 text::body(),
-                color::TEXT_DIM,
+                color::text_dim(),
             );
         } else {
             cw::keycap(ui, left, &display);
@@ -480,7 +480,7 @@ pub(super) fn hotkey_field(ui: &mut Ui, combo: &str, rebinding: bool) -> Respons
                 Pos2::new(rect.right() - space::MD - 4.0, rect.center().y),
                 icons::EDIT,
                 14.0,
-                color::TEXT_MUTED,
+                color::text_muted(),
             );
         }
     }
@@ -499,7 +499,7 @@ pub(in crate::ui) fn text_field(ui: &mut Ui, value: &mut String, hint: &str, wid
                     .frame(false)
                     .margin(Margin::ZERO)
                     .desired_width(width - space::LG * 2.0)
-                    .hint_text(RichText::new(tr(hint)).color(color::TEXT_DIM))
+                    .hint_text(RichText::new(tr(hint)).color(color::text_dim()))
                     .font(text::body())
                     .text_color(color::TEXT)
                     .password(password),
@@ -529,7 +529,7 @@ pub(super) fn chip(ui: &mut Ui, label: &str) -> bool {
         Pos2::new(rect.right() - space::MD - 3.0, rect.center().y),
         icons::CLOSE,
         10.0,
-        if resp.hovered() { color::TEXT } else { color::TEXT_DIM },
+        if resp.hovered() { color::TEXT } else { color::text_dim() },
     );
     if resp.clicked() {
         crate::ui::second_click::once(ui.ctx());
@@ -564,7 +564,7 @@ impl ChoiceTile<'_> {
             p.circle_filled(c, 9.0, color::accent());
             icons::paint(p, c, icons::CHECK, 11.0, color::on_accent());
         }
-        let (fg, quiet) = (color::TEXT, color::TEXT_MUTED);
+        let (fg, quiet) = (color::TEXT, color::text_muted());
         let x = rect.left() + space::LG;
         let wrap = rect.width() - space::LG - space::SM;
         let y = rect.top() + space::MD;
@@ -595,7 +595,7 @@ pub(super) fn small_tile(ui: &mut Ui, size: Vec2, label: &str, selected: bool) -
     };
     ui.painter().rect_filled(rect, Rounding::same(radius::MD), color::surface());
     ui.painter().rect_filled(rect, Rounding::same(radius::MD), fill);
-    let fg = if selected { color::accent() } else { color::TEXT_MUTED };
+    let fg = if selected { color::accent() } else { color::text_muted() };
     let shown = cw::fit(ui, label, label_font(), size.x - space::SM);
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, shown, label_font(), fg);
     resp

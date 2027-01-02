@@ -213,7 +213,7 @@ fn one_sound(ui: &mut Ui, state: &mut RewarpUiState, sound: UiSound) {
     }
     let own = own_sound(state, sound).cloned();
     if own.is_some() {
-        let back = icon_button(ui, icons::RESTORE, 30.0, 14.0, color::TEXT_MUTED);
+        let back = icon_button(ui, icons::RESTORE, 30.0, 14.0, color::text_muted());
         if back.on_hover_text(tr("Back to Rewarp's sound")).clicked() {
             state.snapshot.config.app.own_sounds.retain(|o| o.sound != sound);
             changed_own(state);
@@ -222,7 +222,7 @@ fn one_sound(ui: &mut Ui, state: &mut RewarpUiState, sound: UiSound) {
     if ui.add(Button::secondary(tr("Change"))).on_hover_text(tr("Use your own sound, up to 5 seconds")).clicked() {
         choose_own(ui.ctx(), state, sound);
     }
-    let play = icon_button(ui, icons::PLAY, 30.0, 13.0, color::TEXT_MUTED);
+    let play = icon_button(ui, icons::PLAY, 30.0, 13.0, color::text_muted());
     if play.on_hover_text(tr("Listen")).clicked() {
         rewarp::audio::preview_sound(sound, own.as_ref(), state.snapshot.config.app.sound_volume);
     }

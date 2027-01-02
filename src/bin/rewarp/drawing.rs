@@ -15,7 +15,7 @@ pub fn paint_missing_picture(painter: &Painter, rect: Rect, rounding: Rounding) 
         rect.center(),
         icons::PLAY,
         play_icon_size(rect),
-        color::TEXT_DIM,
+        color::text_dim(),
     );
 }
 
@@ -26,7 +26,7 @@ fn play_icon_size(rect: Rect) -> f32 {
 /// Stands in for the icon of a game. It looks the same for every game.
 pub fn paint_unknown_game(painter: &Painter, rect: Rect) {
     let size = shorter_side(rect) * 0.95;
-    icons::paint(painter, rect.center(), icons::GAMES, size, color::TEXT_MUTED);
+    icons::paint(painter, rect.center(), icons::GAMES, size, color::text_muted());
 }
 
 /// A picture with rounded, smooth corners. `uv` is stretched over `rect`.

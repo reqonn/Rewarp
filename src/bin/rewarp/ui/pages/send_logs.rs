@@ -91,9 +91,9 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now:
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = space::SM;
             let (tick, _) = ui.allocate_exact_size(Vec2::new(16.0, 28.0), Sense::hover());
-            icons::paint(ui.painter(), tick.center(), icons::CHECK, 14.0, color::TEXT_MUTED);
+            icons::paint(ui.painter(), tick.center(), icons::CHECK, 14.0, color::text_muted());
             let gone = "Your user name and clip names are left out.";
-            ui.label(RichText::new(tr(gone)).font(text::caption()).color(color::TEXT_MUTED));
+            ui.label(RichText::new(tr(gone)).font(text::caption()).color(color::text_muted()));
             place::at_right(ui, |ui| {
                 if ui.add(Button::secondary(tr("View log")).small()).clicked() {
                     show_what_is_sent();
@@ -104,7 +104,7 @@ pub(in crate::ui) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now:
         let known_by = format!("{} {code}", tr("Your report code:"));
         ui.horizontal(|ui| {
             ui.add_space(16.0 + space::SM);
-            ui.label(RichText::new(known_by).font(text::caption()).color(color::TEXT_MUTED))
+            ui.label(RichText::new(known_by).font(text::caption()).color(color::text_muted()))
                 .on_hover_text(tr("A random code, so we know which report is yours if you ask about it."));
         });
         if let Some(why) = &dialog.failed {
@@ -142,5 +142,5 @@ pub(super) fn head(ui: &mut Ui, icon: &str, title: &str, under: &str) {
     icons::paint(p, tile.center(), icon, 20.0, color::TEXT);
     let x = tile.right() + space::MD;
     p.text(Pos2::new(x, r.top() + 1.0), Align2::LEFT_TOP, title, text::heading(), color::TEXT);
-    p.text(Pos2::new(x, r.bottom() - 2.0), Align2::LEFT_BOTTOM, under, text::body(), color::TEXT_MUTED);
+    p.text(Pos2::new(x, r.bottom() - 2.0), Align2::LEFT_BOTTOM, under, text::body(), color::text_muted());
 }

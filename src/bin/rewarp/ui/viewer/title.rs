@@ -14,7 +14,7 @@ pub(super) fn render(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, li
     }
     let made_up = is_auto_title(&f.clip.title, &f.clip.game);
     let (name, tint) = if made_up {
-        (tr("Untitled").to_owned(), color::TEXT_MUTED)
+        (tr("Untitled").to_owned(), color::text_muted())
     } else {
         (shown_title(&f.clip.title, &f.clip.game), color::TEXT)
     };

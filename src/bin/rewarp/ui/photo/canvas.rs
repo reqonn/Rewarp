@@ -103,7 +103,7 @@ pub(super) fn room(stage: Rect) -> Rect {
 
 pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor, stage: Rect) {
     let Some(texture) = e.texture.clone() else {
-        ui.painter().text(stage.center(), Align2::CENTER_CENTER, tr("Loading..."), text::body(), color::TEXT_DIM);
+        ui.painter().text(stage.center(), Align2::CENTER_CENTER, tr("Loading..."), text::body(), color::text_dim());
         return;
     };
     let room = room(stage);

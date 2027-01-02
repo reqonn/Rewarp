@@ -103,12 +103,12 @@ fn game(ui: &mut Ui, state: &mut RewarpUiState, i: usize, now: f64) -> bool {
     let y = head.center().y;
     let icon = Rect::from_center_size(Pos2::new(head.left() + 12.0, y), Vec2::splat(22.0));
     paint_game(ui, state, icon, &p.game);
-    let quiet = if resp.hovered() { color::TEXT } else { color::TEXT_MUTED };
+    let quiet = if resp.hovered() { color::TEXT } else { color::text_muted() };
     icons::paint(ui.painter(), Pos2::new(head.right() - 6.0, y), if open { icons::CHEVRON_UP } else { icons::CHEVRON_DOWN }, 12.0, quiet);
     let (x, mut right) = (icon.right() + space::MD, head.right() - 12.0 - space::LG);
     if !open {
         let says = widgets::fit(ui, &summary(&p), kit::desc_font(), (right - x) * 0.6);
-        right = ui.painter().text(Pos2::new(right, y), Align2::RIGHT_CENTER, says, kit::desc_font(), color::TEXT_MUTED).left() - space::LG;
+        right = ui.painter().text(Pos2::new(right, y), Align2::RIGHT_CENTER, says, kit::desc_font(), color::text_muted()).left() - space::LG;
     }
     let name = widgets::fit(ui, &p.game, kit::label_font(), right - x);
     ui.painter().text(Pos2::new(x, y), Align2::LEFT_CENTER, name, kit::label_font(), color::TEXT);
@@ -189,7 +189,7 @@ fn game(ui: &mut Ui, state: &mut RewarpUiState, i: usize, now: f64) -> bool {
 fn field(ui: &mut Ui, name: &str, width: f32, control: impl FnOnce(&mut Ui)) {
     ui.allocate_ui_with_layout(Vec2::new(width, 0.0), Layout::top_down(Align::Min), |ui| {
         ui.spacing_mut().item_spacing.y = space::XS + 2.0;
-        ui.label(RichText::new(tr(name)).font(text::caption()).color(color::TEXT_MUTED));
+        ui.label(RichText::new(tr(name)).font(text::caption()).color(color::text_muted()));
         control(ui);
     });
 }

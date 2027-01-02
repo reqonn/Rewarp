@@ -98,7 +98,7 @@ fn tile(ui: &mut Ui, e: &mut Editor, state: &mut RewarpUiState, i: usize, m: &Me
         p.circle(at.right_top() + Vec2::new(-10.0, 10.0), 5.0, color::accent(), Stroke::new(2.0_f32, Color32::from_black_alpha(170)));
     }
     let name = widgets::fit(ui, &m.name, text::caption(), at.width());
-    let fg = if resp.hovered() { color::TEXT } else { color::TEXT_MUTED };
+    let fg = if resp.hovered() { color::TEXT } else { color::text_muted() };
     p.text(Pos2::new(at.left(), at.bottom() + 11.0), Align2::LEFT_CENTER, name, text::caption(), fg);
     if !held && resp.on_hover_text(tr("Click to add, or drag it to the timeline")).on_hover_cursor(CursorIcon::PointingHand).clicked() {
         crate::ui::second_click::once(ui.ctx());

@@ -46,7 +46,7 @@ fn info_row(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLa
     } else {
         tr("Drag the ends to trim").to_owned()
     };
-    let fg = if trimmed { color::TEXT } else { color::TEXT_DIM };
+    let fg = if trimmed { color::TEXT } else { color::text_dim() };
     let mut g = ui.painter().layout_no_wrap(line, text::body(), fg);
     if pages::audio_ticks_width(ui, l.sound_tracks(), &clip.game) + space::MD + g.size().x > rect.width() {
         // Many tracks: the ticks matter more than the details.

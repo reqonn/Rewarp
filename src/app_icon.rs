@@ -46,11 +46,27 @@ pub fn draw_grey_app_icon(size: u32) -> Vec<u8> {
     render([102.0, 110.0], size)
 }
 
+/// The logo by itself, for a window of any color.
+pub fn draw_app_mark(size: u32) -> Vec<u8> {
+    covered(size).into_iter().flat_map(|[_, mark]| [236, 236, 239, (255.0 * mark).round() as u8]).collect()
+}
+
 /// `ink`: red and green of the logo, and blue.
 fn render(ink: [f32; 2], size: u32) -> Vec<u8> {
+    let pixel = |[tile, mark]: [f32; 2]| {
+        let t = if tile > 0.0 { mark / tile } else { 0.0 };
+        let rg = (12.0 + (ink[0] - 12.0) * t).round() as u8;
+        let b = (13.0 + (ink[1] - 13.0) * t).round() as u8;
+        [rg, rg, b, (255.0 * tile).round() as u8]
+    };
+    covered(size).into_iter().flat_map(pixel).collect()
+}
+
+/// How much of each pixel the tile covers, and the logo on it.
+fn covered(size: u32) -> Vec<[f32; 2]> {
     const SAMPLES: usize = 16;
     let size = size.max(1) as usize;
-    let mut rgba = Vec::with_capacity(size * size * 4);
+    let mut pixels = Vec::with_capacity(size * size);
     let mut tile = vec![0.0; size];
     let mut mark = vec![0.0; size];
     for row in 0..size {
@@ -63,15 +79,9 @@ fn render(ink: [f32; 2], size: u32) -> Vec<u8> {
             add_span(&mut tile, inset, 64.0 - inset);
             add_mark(&mut mark, y);
         }
-        for (&alpha, &mark) in tile.iter().zip(&mark) {
-            let t = if alpha > 0.0 { mark / alpha } else { 0.0 };
-            let rg = (12.0 + (ink[0] - 12.0) * t).round() as u8;
-            let b = (13.0 + (ink[1] - 13.0) * t).round() as u8;
-            let a = (255.0 * alpha / SAMPLES as f32).round() as u8;
-            rgba.extend_from_slice(&[rg, rg, b, a]);
-        }
+        pixels.extend(tile.iter().zip(&mark).map(|parts| [*parts.0, *parts.1].map(|sum| sum / SAMPLES as f32)));
     }
-    rgba
+    pixels
 }
 
 #[cfg(test)]
@@ -128,6 +138,14 @@ mod tests {
     #[test]
     fn the_icon_file_is_the_logo() {
         assert!(std::fs::read(ICON_FILE).unwrap() == ico_bytes(), "write it again");
+    }
+
+    #[test]
+    fn the_logo_alone_has_no_tile() {
+        let (mark, icon) = (draw_app_mark(64), draw_app_icon(64));
+        let at = |x: usize, y: usize| (y * 64 + x) * 4;
+        assert_eq!((mark[at(32, 3) + 3], icon[at(32, 3) + 3]), (0, 255), "above the logo");
+        assert_eq!(mark[at(10, 32)..][..4], icon[at(10, 32)..][..4]);
     }
 
     #[test]

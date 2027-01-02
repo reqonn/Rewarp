@@ -56,7 +56,7 @@ pub(super) fn rail(ui: &mut Ui, e: &mut Editor, r: Rect) {
         if on || resp.hovered() {
             ui.painter().rect_filled(at, Rounding::same(radius::MD), if on { color::raised() } else { color::hover() });
         }
-        let fg = if on || resp.hovered() { color::TEXT } else { color::TEXT_MUTED };
+        let fg = if on || resp.hovered() { color::TEXT } else { color::text_muted() };
         entry(ui, at, icon, if on { color::accent() } else { fg }, label, fg);
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             e.panel = (!on).then_some(panel);
@@ -81,7 +81,7 @@ fn draw_button(ui: &mut Ui, e: &mut Editor, at: Rect) {
     if lit {
         ui.painter().rect_filled(at, Rounding::same(radius::MD), color::hover());
     }
-    let fg = if lit { color::TEXT } else if can { color::TEXT_MUTED } else { color::TEXT_DIM };
+    let fg = if lit { color::TEXT } else if can { color::text_muted() } else { color::text_dim() };
     entry(ui, at, icons::PEN, fg, "Draw", fg);
     let resp = resp.on_hover_text(tr("Arrows, shapes, blur and more on your video"));
     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -100,7 +100,7 @@ pub(super) fn render(ui: &mut Ui, e: &mut Editor, state: &mut RewarpUiState, r: 
 }
 
 fn hint(ui: &mut Ui, s: &str) {
-    ui.label(RichText::new(tr(s)).font(text::caption()).color(color::TEXT_DIM));
+    ui.label(RichText::new(tr(s)).font(text::caption()).color(color::text_dim()));
 }
 
 // --- text ------------------------------------------------------------------
@@ -144,7 +144,7 @@ fn styles(ui: &mut Ui, e: &mut Editor) {
                 let at = Rect::from_center_size(r.center() - Vec2::new(0.0, 10.0), size * ((r.width() - 8.0) / size.x).min(1.0));
                 ui.painter().image(t.id(), at, place::WHOLE, Color32::WHITE);
             }
-            ui.painter().text(Pos2::new(r.center().x, r.bottom() - 14.0), Align2::CENTER_CENTER, tr(name), text::caption(), color::TEXT_MUTED);
+            ui.painter().text(Pos2::new(r.center().x, r.bottom() - 14.0), Align2::CENTER_CENTER, tr(name), text::caption(), color::text_muted());
             if resp.clicked() {
                 crate::ui::second_click::once(ui.ctx());
                 e.add_title(*style);
@@ -188,10 +188,10 @@ fn frame(ui: &mut Ui, e: &mut Editor) {
         let resp = parts::card(ui, Id::new(("editor_shape", i)), r, on);
         let size = if ratio > 1.0 { Vec2::new(24.0, 24.0 / ratio) } else { Vec2::new(24.0 * ratio, 24.0) };
         let mark = Rect::from_center_size(Pos2::new(r.left() + 26.0, r.center().y), size);
-        ui.painter().rect_stroke(mark, Rounding::same(2.5), Stroke::new(1.6_f32, if on { color::accent() } else { color::TEXT_MUTED }));
+        ui.painter().rect_stroke(mark, Rounding::same(2.5), Stroke::new(1.6_f32, if on { color::accent() } else { color::text_muted() }));
         let x = r.left() + 50.0;
         ui.painter().text(Pos2::new(x, r.center().y - 8.0), Align2::LEFT_CENTER, tr(name), text::label(), color::TEXT);
-        ui.painter().text(Pos2::new(x, r.center().y + 9.0), Align2::LEFT_CENTER, tr(what), text::caption(), color::TEXT_MUTED);
+        ui.painter().text(Pos2::new(x, r.center().y + 9.0), Align2::LEFT_CENTER, tr(what), text::caption(), color::text_muted());
         if resp.clicked() && !on {
             e.h.edit("shape", |p| p.shape = shape);
             e.h.settle();

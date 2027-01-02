@@ -78,7 +78,7 @@ fn content(ui: &mut Ui, state: &mut RewarpUiState, adding: bool) -> Action {
     ui.label(RichText::new(tr("Import clips")).font(text::heading()).color(color::TEXT));
     ui.add_space(6.0);
     let hint = RichText::new(tr("Pick the folders to bring into your library."));
-    ui.label(hint.font(text::body()).color(color::TEXT_MUTED));
+    ui.label(hint.font(text::body()).color(color::text_muted()));
     ui.add_space(space::LG);
     if !state.import.looked {
         message_box(ui, tr("Looking for clips…"), None);
@@ -103,7 +103,7 @@ fn message_box(ui: &mut Ui, title: &str, below: Option<&str>) {
     };
     line(middle.y - shift, title, text::label(), color::TEXT);
     if let Some(below) = below {
-        line(middle.y + shift, below, text::caption(), color::TEXT_MUTED);
+        line(middle.y + shift, below, text::caption(), color::text_muted());
     }
 }
 
@@ -112,7 +112,7 @@ fn bottom_row(ui: &mut Ui, state: &mut RewarpUiState, adding: bool) -> Action {
     ui.horizontal(|ui| {
         ui.add(Toggle::new(&mut state.import.move_files));
         let label = RichText::new(tr("Move instead of copy")).font(text::body());
-        ui.label(label.color(color::TEXT_MUTED));
+        ui.label(label.color(color::text_muted()));
         place::at_right(ui, |ui| {
             let mut action = Action::None;
             let label = import_label(count);

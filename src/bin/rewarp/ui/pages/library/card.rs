@@ -192,7 +192,7 @@ pub(in crate::ui) fn clip_card(
     facts.extend(folder.map(|f| folders::leaf(f)));
     let mx = if unknown { card.left() + pad } else { badge.right() + 7.0 };
     let meta = widgets::facts(ui, &facts, 2, text::body(), card.right() - mx - pad);
-    p.text(Pos2::new(mx, meta_y), Align2::LEFT_CENTER, meta, text::body(), color::TEXT_DIM);
+    p.text(Pos2::new(mx, meta_y), Align2::LEFT_CENTER, meta, text::body(), color::text_dim());
     if dim > 0 {
         let info = Rect::from_min_max(Pos2::new(card.left(), thumb.bottom()), card.max);
         p.rect_filled(info, Rounding {
@@ -212,97 +212,13 @@ pub(in crate::ui) fn clip_card(
 
     // Drag onto a folder
     if !trash && resp.drag_started() {
-        let ids = if selected { state.marked.ids.clone() } else { vec![clip.id] };
-        resp.dnd_set_drag_payload(DraggedClips(ids));
+        // The one that is held comes first: its picture is on top.
+        let others = state.marked.ids.iter().copied().filter(|id| selected && *id != clip.id);
+        resp.dnd_set_drag_payload(DraggedClips(std::iter::once(clip.id).chain(others).collect()));
     }
     if resp.dragged() {
-        if let Some(ptr) = ui.ctx().pointer_interact_pos() {
-            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-            // The card being dragged dims in place.
-            p.rect_filled(thumb, round, Color32::from_black_alpha(150));
-            // The ghost eases toward the pointer so it feels carried, not stuck.
-            let gid = Id::new("page_drag_ghost_pos");
-            let prev = ui.ctx().data(|d| d.get_temp::<Pos2>(gid)).unwrap_or(ptr);
-            let pos = prev + (ptr - prev) * 0.38;
-            ui.ctx().data_mut(|d| d.insert_temp(gid, pos));
-            if (ptr - pos).length() > 0.5 {
-                ui.ctx().request_repaint();
-            }
-            let n = if selected { state.marked.ids.len() } else { 1 };
-            let gp = place::over_all(ui.ctx(), "page_drag_ghost");
-            let size = Vec2::new(176.0, 99.0);
-            let r = Rect::from_min_size(pos - Vec2::new(28.0, 22.0), size);
-            let rr = Rounding::same(radius::MD);
-            // Up to two more of the selected clips fan out behind, each with
-            // its own thumbnail, so a multi-drag looks like a stack of clips.
-            let behind: Vec<String> = if n > 1 {
-                state
-                    .marked.ids
-                    .iter()
-                    .filter(|id| **id != clip.id)
-                    .take(2)
-                    .filter_map(|id| state.snapshot.library.clip(*id).map(|c| c.picture.clone()))
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            for (k, path) in behind.iter().enumerate().rev() {
-                let k = k as f32 + 1.0;
-                let back = r.translate(Vec2::new(12.0 * k, -9.0 * k)).shrink(3.0 * k);
-                gp.add(
-                    egui::epaint::Shadow {
-                        offset: Vec2::new(0.0, 6.0),
-                        blur: 16.0,
-                        spread: 0.0,
-                        color: Color32::from_black_alpha(120),
-                    }
-                        .as_shape(back, rr),
-                );
-                match state.thumbnail(path) {
-                    Some(tex) => crate::drawing::paint_rounded(
-                        &gp,
-                        tex.id(),
-                        back,
-                        rr,
-                        place::WHOLE,
-                        Color32::from_gray(170 - 30 * k as u8),
-                    ),
-                    None => {
-                        gp.rect_filled(back, rr, color::raised());
-                    }
-                }
-            }
-            gp.add(
-                egui::epaint::Shadow {
-                    offset: Vec2::new(0.0, 12.0),
-                    blur: 28.0,
-                    spread: 0.0,
-                    color: Color32::from_black_alpha(170),
-                }
-                .as_shape(r, rr),
-            );
-            match &thumb_tex {
-                Some(tex) => crate::drawing::paint_rounded(
-                    &gp,
-                    tex.id(),
-                    r,
-                    rr,
-                    place::WHOLE,
-                    Color32::from_gray(235),
-                ),
-                None => {
-                    gp.rect_filled(r, rr, color::surface());
-                }
-            }
-            gp.rect_stroke(r, rr, Stroke::new(1.0_f32, color::line()));
-            if n > 1 {
-                let c = r.right_top() + Vec2::new(-2.0, 2.0);
-                gp.circle_filled(c, 13.0, color::accent());
-                gp.text(c, Align2::CENTER_CENTER, n.to_string(), text::label(), color::on_accent());
-            }
-        }
-    } else if resp.drag_stopped() {
-        ui.ctx().data_mut(|d| d.remove::<Pos2>(Id::new("page_drag_ghost_pos")));
+        // It dims in place.
+        p.rect_filled(thumb, round, Color32::from_black_alpha(150));
     }
 
     if !clicked {

@@ -7,6 +7,7 @@ use eframe::egui::{Event, FullOutput, Modifiers, PointerButton, RawInput, Shape}
 use rewarp::ipc::{ClipChange, Request};
 
 mod appearance;
+mod carrying;
 mod choosing;
 mod cloud;
 mod fits;

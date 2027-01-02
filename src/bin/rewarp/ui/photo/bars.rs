@@ -90,7 +90,7 @@ pub(super) fn tools(ui: &mut Ui, e: &mut PhotoEditor, places: &Places) {
         let lit = ui.ctx().animate_bool_with_time(resp.id, on || resp.hovered(), 0.10);
         let fill = if on { color::grey_button() } else { color::hover() };
         ui.painter().rect_filled(r, Rounding::same(radius::MD), fill.gamma_multiply(lit));
-        let ink = if on || resp.hovered() { color::TEXT_BRIGHT } else { color::TEXT_MUTED };
+        let ink = if on || resp.hovered() { color::TEXT_BRIGHT } else { color::text_muted() };
         icons::paint(ui.painter(), Pos2::new(r.center().x, r.center().y - 8.0), tool.icon, 19.0, ink);
         ui.painter().text(Pos2::new(r.center().x, r.center().y + 14.0), Align2::CENTER_CENTER, widgets::fit(ui, tr(tool.name), text::caption(), r.width() - 2.0), text::caption(), ink);
         let clicked = resp.clicked();
@@ -110,14 +110,14 @@ pub(super) fn tools(ui: &mut Ui, e: &mut PhotoEditor, places: &Places) {
 pub(super) fn top(ui: &mut Ui, e: &mut PhotoEditor, state: &mut RewarpUiState, r: Rect) -> bool {
     let (mut left, back) = page_bar::left(ui, state, r, "Back");
     let tool = |ui: &mut Ui, icon: &str, tip: &str, on: bool| {
-        let ink = if on { color::TEXT } else { color::TEXT_DIM };
+        let ink = if on { color::TEXT } else { color::text_dim() };
         ui_kit::icon_button(ui, icon, 34.0, 17.0, ink).on_hover_text(tr(tip)).clicked() && on
     };
     let name = widgets::fit(&left, &e.name, text::title(), (r.width() * 0.22).min(260.0));
     left.label(RichText::new(name).font(text::title()).color(color::TEXT));
     if let Some(note) = e.goal.note() {
         left.add_space(space::SM);
-        left.label(RichText::new(tr(note)).font(text::body()).color(color::TEXT_MUTED));
+        left.label(RichText::new(tr(note)).font(text::body()).color(color::text_muted()));
     }
     left.add_space(space::MD);
     if tool(&mut left, icons::UNDO, "Undo", !e.saving && e.h.can_undo()) {

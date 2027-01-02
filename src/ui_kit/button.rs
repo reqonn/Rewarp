@@ -115,7 +115,7 @@ impl Widget for Button<'_> {
             let (fill, fg) = if self.enabled {
                 self.kind.colors(response.hovered(), grey)
             } else {
-                (grey.0, color::TEXT_DIM)
+                (grey.0, color::text_dim())
             };
             let painter = ui.painter();
             painter.rect_filled(rect, Rounding::same(radius::MD), fill);
@@ -134,7 +134,7 @@ impl Widget for Button<'_> {
                 painter.rect_stroke(
                     rect.expand(2.0),
                     Rounding::same(radius::MD + 2.0),
-                    egui::Stroke::new(1.5_f32, color::TEXT_MUTED),
+                    egui::Stroke::new(1.5_f32, color::text_muted()),
                 );
             }
         }

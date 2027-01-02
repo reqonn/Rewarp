@@ -69,13 +69,13 @@ fn row(ui: &mut Ui, n: usize, source: &FoundFolder, on: bool, open: bool) -> Cli
         Align2::RIGHT_CENTER,
         amount_text(source.clips.len(), source.bytes()),
         text::caption(),
-        color::TEXT_MUTED,
+        color::text_muted(),
     );
     let left = rect.left() + TEXT_LEFT;
     let room = amount.left() - space::MD - left;
     let folder = source.path.to_string_lossy();
     fitted(painter, left, rect.top() + 19.0, &source.program, text::label(), color::TEXT, room);
-    fitted(painter, left, rect.top() + 38.0, &folder, text::caption(), color::TEXT_DIM, room);
+    fitted(painter, left, rect.top() + 38.0, &folder, text::caption(), color::text_dim(), room);
 
     let label = if open { tr("Hide") } else { tr("Preview") };
     if small_button(ui, button, label).clicked() {
@@ -115,14 +115,14 @@ fn preview(ui: &mut Ui, source: &FoundFolder) {
         let details = if clip.game.is_empty() { size } else { format!("{} · {size}", clip.game) };
         let details = cut_to_width(painter, &details, text::caption(), (right - left) / 2.0);
         let at = pos2(right, y);
-        let ink = color::TEXT_MUTED;
+        let ink = color::text_muted();
         let drawn = painter.text(at, Align2::RIGHT_CENTER, details, text::caption(), ink);
         let room = drawn.left() - space::MD - left;
         fitted(painter, left, y, &clip.name, text::caption(), color::TEXT, room);
     }
     if more > 0 {
         let label = format!("+ {more} {}", tr("more"));
-        fitted(painter, left, line(shown), &label, text::caption(), color::TEXT_DIM, right - left);
+        fitted(painter, left, line(shown), &label, text::caption(), color::text_dim(), right - left);
     }
 }
 

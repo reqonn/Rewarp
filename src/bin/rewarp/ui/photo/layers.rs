@@ -186,7 +186,7 @@ pub(super) fn show(ui: &mut Ui, e: &mut PhotoEditor, r: Rect) {
     });
     let at = Rect::from_center_size(Pos2::new(inner.right() - 17.0, head.response.rect.center().y), Vec2::splat(28.0));
     let mut corner = child.new_child(egui::UiBuilder::new().id_salt("photo_layer_new").max_rect(at));
-    if ui_kit::icon_button(&mut corner, icons::ADD, 28.0, 14.0, color::TEXT_MUTED).on_hover_text(tr("New layer")).clicked() {
+    if ui_kit::icon_button(&mut corner, icons::ADD, 28.0, 14.0, color::text_muted()).on_hover_text(tr("New layer")).clicked() {
         e.add_sheet();
     }
     child.add_space(space::SM);
@@ -230,7 +230,7 @@ fn rows(ui: &mut Ui, e: &mut PhotoEditor) {
     }
     let small = e.small_ground(ui.ctx());
     in_small(ui, r, small.as_ref(), 1.0);
-    ui.painter().text(Pos2::new(r.left() + NAME, r.center().y), Align2::LEFT_CENTER, tr(e.goal.ground()), text::body(), color::TEXT_MUTED);
+    ui.painter().text(Pos2::new(r.left() + NAME, r.center().y), Align2::LEFT_CENTER, tr(e.goal.ground()), text::body(), color::text_muted());
     if ground.clicked() {
         e.choose(Tool::Move);
     }
@@ -322,7 +322,7 @@ fn row(ui: &mut Ui, e: &mut PhotoEditor, line: Line, sheet: &Sheet) -> Option<Wi
         resp.on_hover_text(tr(tip)).clicked()
     };
     let (eye, tip) = if sheet.hidden { (icons::HIDDEN, "Show") } else { (icons::SHOWN, "Hide") };
-    let eye = button(ui, "eye", r.left() + 18.0, eye, if sheet.hidden { color::TEXT_DIM } else { color::TEXT_MUTED }, tip);
+    let eye = button(ui, "eye", r.left() + 18.0, eye, if sheet.hidden { color::text_dim() } else { color::text_muted() }, tip);
     let small = e.small(ui.ctx(), sheet.id).filter(|_| !empty);
     in_small(ui, r, small.as_ref(), if sheet.hidden { 0.35 } else { 1.0 });
     let words = Rect::from_min_max(Pos2::new(r.left() + NAME, r.top()), Pos2::new(r.right() - 36.0, r.bottom()));
@@ -330,7 +330,7 @@ fn row(ui: &mut Ui, e: &mut PhotoEditor, line: Line, sheet: &Sheet) -> Option<Wi
         return rename(ui, e, sheet, words);
     }
     let ink = match (on, sheet.hidden) {
-        (_, true) => color::TEXT_DIM,
+        (_, true) => color::text_dim(),
         (true, _) => color::TEXT_BRIGHT,
         _ => color::TEXT,
     };
@@ -338,9 +338,9 @@ fn row(ui: &mut Ui, e: &mut PhotoEditor, line: Line, sheet: &Sheet) -> Option<Wi
     let end = ui.painter().text(words.left_center(), Align2::LEFT_CENTER, shown, text::body(), ink).right();
     let note = widgets::fit(ui, tr("empty"), text::caption(), words.right() - end - space::SM);
     if empty && note == tr("empty") {
-        ui.painter().text(Pos2::new(end + space::SM, r.center().y), Align2::LEFT_CENTER, note, text::caption(), color::TEXT_DIM);
+        ui.painter().text(Pos2::new(end + space::SM, r.center().y), Align2::LEFT_CENTER, note, text::caption(), color::text_dim());
     }
-    let bin = over && lift == 0.0 && !(only && empty) && button(ui, "bin", r.right() - 18.0, icons::TRASH, color::TEXT_DIM, "Remove");
+    let bin = over && lift == 0.0 && !(only && empty) && button(ui, "bin", r.right() - 18.0, icons::TRASH, color::text_dim(), "Remove");
     if bin {
         crate::ui::second_click::once(ui.ctx());
         return Some(Wish::Remove(sheet.id));
@@ -367,7 +367,7 @@ fn rename(ui: &mut Ui, e: &mut PhotoEditor, sheet: &Sheet, words: Rect) -> Optio
     let field = words.expand2(Vec2::new(6.0, -9.0));
     ui.painter().rect_filled(field, Rounding::same(radius::SM), color::inset());
     let line = Rect::from_center_size(words.center(), Vec2::new(words.width(), ui.fonts(|f| f.row_height(&text::body()))));
-    let hint = RichText::new(numbered(sheet.id)).color(color::TEXT_DIM);
+    let hint = RichText::new(numbered(sheet.id)).color(color::text_dim());
     let edit = TextEdit::singleline(typed).id(id).frame(false).margin(egui::Margin::ZERO).font(text::body()).text_color(color::TEXT).hint_text(hint).desired_width(line.width());
     let resp = ui.new_child(egui::UiBuilder::new().max_rect(line)).add(edit);
     if std::mem::take(first) {

@@ -270,7 +270,7 @@ impl Card {
             let right = self.layout.close[0];
             let first = if words.is_empty() { [left, top, right, bottom] } else { [left, 12.0, right, 32.0] };
             self.canvas.write(self.said, &self.font, self.place(first), line, color::TEXT);
-            self.canvas.write(words, &self.thin, self.place([left, 31.0, right, 50.0]), line, color::TEXT_MUTED);
+            self.canvas.write(words, &self.thin, self.place([left, 31.0, right, 50.0]), line, color::text_muted());
         } else {
             self.canvas.write(self.said, &self.font, self.place(self.layout.words), line, color::TEXT);
         }
@@ -283,7 +283,7 @@ impl Card {
             if lit {
                 self.canvas.fill(area, 6.0 * self.scale, color::grey_button_hover(), 1.0);
             }
-            self.canvas.write(sign, &self.signs, area, line | DT_CENTER, if lit { color::TEXT } else { color::TEXT_MUTED });
+            self.canvas.write(sign, &self.signs, area, line | DT_CENTER, if lit { color::TEXT } else { color::text_muted() });
         }
     }
 

@@ -59,17 +59,17 @@ fn paint_column(painter: &Painter, column: Rect, logo: Option<&TextureHandle>, w
     let mut job = LayoutJob::simple(
         status_line(waited, why_no_recorder()).to_owned(),
         text::caption(),
-        color::TEXT_MUTED,
+        color::text_muted(),
         COLUMN.x,
     );
     job.halign = Align::Center;
     let line = painter.layout_job(job);
-    painter.galley(pos2(middle, y), line, color::TEXT_MUTED);
+    painter.galley(pos2(middle, y), line, color::text_muted());
     y += 32.0 + space::MD;
 
     let track = Rect::from_min_size(pos2(middle - TRACK.x / 2.0, y), TRACK);
     painter.rect_filled(track, 2.0, color::grey_button());
-    painter.with_clip_rect(track).rect_filled(band(track, waited), 2.0, color::TEXT_MUTED);
+    painter.with_clip_rect(track).rect_filled(band(track, waited), 2.0, color::text_muted());
 }
 
 fn status_line(waited: f64, trouble: Option<NoRecorder>) -> &'static str {

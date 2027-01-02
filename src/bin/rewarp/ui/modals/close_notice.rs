@@ -88,12 +88,12 @@ fn content(ui: &mut Ui, recording: bool, never_again: &mut bool) -> Choice {
     ui.spacing_mut().item_spacing = egui::vec2(space::SM, 0.0);
     ui.label(RichText::new(title).font(text::heading()).color(color::TEXT));
     ui.add_space(space::SM);
-    ui.label(RichText::new(body).font(text::body()).color(color::TEXT_MUTED));
+    ui.label(RichText::new(body).font(text::body()).color(color::text_muted()));
     ui.add_space(space::LG);
     ui.horizontal(|ui| {
         ui.add(Toggle::new(never_again));
         let label = RichText::new(tr("Don't show this again")).font(text::body());
-        ui.label(label.color(color::TEXT_MUTED));
+        ui.label(label.color(color::text_muted()));
     });
     ui.add_space(space::LG);
     button_row(ui, |ui| {

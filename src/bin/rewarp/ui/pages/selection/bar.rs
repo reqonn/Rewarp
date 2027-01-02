@@ -151,7 +151,7 @@ impl Parts {
         let resp = ui.interact(all, id.with("all"), if chosen.all { Sense::hover() } else { Sense::click() });
         let over = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() && !chosen.all, 0.10);
         p.rect_filled(all, Rounding::same(radius::SM), lerp(color::raised(), color::hover(), over));
-        words(all.left() + space::MD, &self.all, if chosen.all { color::TEXT_DIM } else { color::TEXT });
+        words(all.left() + space::MD, &self.all, if chosen.all { color::text_dim() } else { color::TEXT });
         if !chosen.all && resp.on_hover_text(tr("Ctrl+A")).on_hover_cursor(CursorIcon::PointingHand).clicked() {
             pressed = Some(Pressed::All);
         }

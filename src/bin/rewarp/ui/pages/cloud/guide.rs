@@ -85,7 +85,7 @@ fn tile(ui: &mut Ui, on: Ground, r: Rect, provider: Provider, chosen: bool) -> b
         p.text(Pos2::new(r.left() + space::MD, r.center().y + y), Align2::LEFT_CENTER, words, font, ink);
     };
     line(provider.name(), -9.0, text::label(), if chosen { color::accent() } else { color::TEXT });
-    line(provider.detail(), 10.0, text::caption(), color::TEXT_MUTED);
+    line(provider.detail(), 10.0, text::caption(), color::text_muted());
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
@@ -165,14 +165,14 @@ fn words(ui: &mut Ui, on: Ground, width: f32, number: usize, step: &Step, done: 
     }
     let left = all.left() + INDENT;
     p.text(Pos2::new(left, middle.y), Align2::LEFT_CENTER, widgets::fit(ui, tr(step.title), text::title(), width), text::title(), color::TEXT);
-    p.galley(Pos2::new(left, all.top() + NUMBER + BETWEEN), what, color::TEXT_MUTED);
+    p.galley(Pos2::new(left, all.top() + NUMBER + BETWEEN), what, color::text_muted());
 }
 
 /// What is between stars is the name of a button, and lighter.
 fn marked(words: &str, width: f32) -> LayoutJob {
     let mut job = LayoutJob { wrap: TextWrapping { max_width: width, ..Default::default() }, ..Default::default() };
     for (n, part) in words.split('*').enumerate() {
-        let (font_id, color) = if n % 2 == 1 { (text::label(), color::TEXT) } else { (text::body(), color::TEXT_MUTED) };
+        let (font_id, color) = if n % 2 == 1 { (text::label(), color::TEXT) } else { (text::body(), color::text_muted()) };
         job.append(part, 0.0, TextFormat { font_id, color, ..Default::default() });
     }
     job

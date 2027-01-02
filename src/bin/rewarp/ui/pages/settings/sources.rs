@@ -62,7 +62,7 @@ fn source_row(ui: &mut Ui, s: Source) -> Did {
         did = Did::Flip;
     }
     paint_tick(ui.painter(), Pos2::new(r.left() + 9.0, y), s.on);
-    let (fg, quiet) = if s.on { (color::TEXT, color::TEXT_MUTED) } else { (color::TEXT_DIM, color::TEXT_DIM) };
+    let (fg, quiet) = if s.on { (color::TEXT, color::text_muted()) } else { (color::text_dim(), color::text_dim()) };
     let icon_at = Pos2::new(r.left() + 40.0, y);
     match &s.picture {
         Some(picture) => crate::ui::editor::picture(ui, Rect::from_center_size(icon_at, Vec2::splat(ICON)), Some(picture), None),
@@ -208,7 +208,7 @@ fn add_menu(ui: &mut Ui, state: &mut RewarpUiState) {
     let r = place::strip(ui, ROW_H);
     let resp = ui.interact(r, id.with("row"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     let open = kit::is_dropdown_open(ui, id) != resp.clicked();
-    let fg = if open || resp.hovered() { color::TEXT_BRIGHT } else { color::TEXT_MUTED };
+    let fg = if open || resp.hovered() { color::TEXT_BRIGHT } else { color::text_muted() };
     icons::paint(ui.painter(), Pos2::new(r.left() + 9.0, r.center().y), icons::ADD, 14.0, fg);
     ui.painter().text(Pos2::new(r.left() + 32.0, r.center().y), Align2::LEFT_CENTER, tr("Add an app"), kit::label_font(), fg);
     if resp.clicked() {

@@ -67,7 +67,7 @@ fn purpose(kind: Kind) -> Option<&'static str> {
 
 /// A short line that says what something is for.
 pub(super) fn hint(ui: &mut Ui, words: &str) {
-    ui.label(RichText::new(tr(words)).font(text::body()).color(color::TEXT_MUTED));
+    ui.label(RichText::new(tr(words)).font(text::body()).color(color::text_muted()));
 }
 
 fn heading(ui: &mut Ui, words: &str) {
@@ -77,8 +77,8 @@ fn heading(ui: &mut Ui, words: &str) {
 
 pub(super) fn label(ui: &mut Ui, words: &str, value: &str) {
     let r = place::strip(ui, 18.0);
-    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, tr(words), text::body(), color::TEXT_MUTED);
-    ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, value, text::body(), color::TEXT_DIM);
+    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, tr(words), text::body(), color::text_muted());
+    ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, value, text::body(), color::text_dim());
     ui.add_space(space::XS);
 }
 
@@ -219,7 +219,7 @@ fn images(ui: &mut Ui, e: &mut PhotoEditor) {
         }
     });
     ui.add_space(space::MD);
-    ui.label(RichText::new(tr("Or drop a picture on the window.")).font(text::body()).color(color::TEXT_DIM));
+    ui.label(RichText::new(tr("Or drop a picture on the window.")).font(text::body()).color(color::text_dim()));
     ui.add_space(space::LG);
 }
 
@@ -291,7 +291,7 @@ fn words(ui: &mut Ui, e: &mut PhotoEditor) {
     ui.add_space(space::LG);
     let Some(mark) = e.selected().filter(|m| m.kind == Kind::Text) else {
         let hint = tr("Click on the picture");
-        ui.painter().text(r.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, hint, text::body(), color::TEXT_DIM);
+        ui.painter().text(r.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, hint, text::body(), color::text_dim());
         return;
     };
     let (id, mut typed) = (mark.id, mark.text.clone());

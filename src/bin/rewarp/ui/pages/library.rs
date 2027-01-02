@@ -20,13 +20,15 @@ use crate::state::{ClipSort, CloudMark, RewarpUiState};
 use crate::ui::tr;
 
 mod card;
+mod carried;
 mod details;
 mod folders_row;
 mod list;
 mod menus;
 mod toolbar;
 
-pub(in crate::ui) use {card::*, details::*, folders_row::*, list::*, menus::*, toolbar::*};
+pub use carried::Carried;
+pub(in crate::ui) use {card::*, carried::carried_clips, details::*, folders_row::*, list::*, menus::*, toolbar::*};
 
 pub(super) use super::tile::{GAP as CARD_GAP, INFO_H};
 pub(super) const TILE_W: f32 = 196.0;
@@ -123,11 +125,11 @@ fn empty_state(ui: &mut Ui, state: &RewarpUiState, view: &LibraryView) {
     };
     ui.add_space(60.0);
     ui.vertical_centered(|ui| {
-        icons::paint(ui.painter(), ui.cursor().center_top() + Vec2::new(0.0, 20.0), icons::CLIPS, 36.0, color::TEXT_DIM);
+        icons::paint(ui.painter(), ui.cursor().center_top() + Vec2::new(0.0, 20.0), icons::CLIPS, 36.0, color::text_dim());
         ui.add_space(50.0);
         ui.label(RichText::new(tr(title)).font(text::title()).color(color::TEXT));
         ui.add_space(space::XS);
-        ui.label(RichText::new(tr(body)).font(text::body()).color(color::TEXT_MUTED));
+        ui.label(RichText::new(tr(body)).font(text::body()).color(color::text_muted()));
         let key = rewarp::win32::hotkey_hint(&state.snapshot.config.keys.save_clip);
         let nothing_at_all = matches!(view, LibraryView::All) && state.browsing.search.trim().is_empty() && state.pages.game_filter.is_none();
         if nothing_at_all && !key.is_empty() {

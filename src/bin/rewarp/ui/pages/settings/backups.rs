@@ -133,7 +133,7 @@ fn choose_row(ui: &mut Ui, state: &mut RewarpUiState, files: &[BackupFile]) {
         });
         // Automatic ones go by themselves.
         if f.kind == Kind::Manual {
-            let bin = icon_button(ui, icons::TRASH, 32.0, 15.0, color::TEXT_MUTED);
+            let bin = icon_button(ui, icons::TRASH, 32.0, 15.0, color::text_muted());
             if bin.on_hover_text(tr("Delete")).clicked() {
                 state.pages.backups.delete = Some(f.path.clone());
             }
@@ -188,7 +188,7 @@ fn restore_dialog(ctx: &egui::Context, state: &mut RewarpUiState) {
     let ((), dismissed) = modal(ctx, Id::new("page_restore_dialog"), 440.0 + space::XL * 2.0, |ui| {
         ui.label(RichText::new(tr("Restore this backup?")).font(text::heading()).color(color::TEXT));
         ui.add_space(space::SM);
-        ui.label(RichText::new(tr("Brings back names, folders and favorites. Nothing is deleted.")).font(text::body()).color(color::TEXT_MUTED));
+        ui.label(RichText::new(tr("Brings back names, folders and favorites. Nothing is deleted.")).font(text::body()).color(color::text_muted()));
         ui.add_space(space::SM);
         row(ui, "Create folders on your PC", tr("Moves your clips into matching folders."), |ui| {
             ui.add(Toggle::new(&mut real));

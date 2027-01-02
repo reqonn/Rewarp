@@ -392,7 +392,7 @@ pub(super) fn render_dialogs(ctx: &egui::Context, state: &mut RewarpUiState, now
 pub(super) fn paint_inside(ui: &Ui, at: Pos2, clips: usize, folders: usize) {
     let count = |n: usize, one: &'static str, more: &'static str| (n > 0).then(|| format!("{n} {}", tr(if n == 1 { one } else { more })));
     let parts: Vec<_> = [count(folders, "folder", "folders"), count(clips, "clip", "clips")].into_iter().flatten().collect();
-    ui.painter().text(at, Align2::LEFT_CENTER, parts.join("  \u{b7}  "), text::caption(), color::TEXT_DIM);
+    ui.painter().text(at, Align2::LEFT_CENTER, parts.join("  \u{b7}  "), text::caption(), color::text_dim());
 }
 
 #[cfg(test)]

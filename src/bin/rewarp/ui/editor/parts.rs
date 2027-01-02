@@ -74,7 +74,7 @@ pub(super) fn pills<T: Copy + PartialEq>(ui: &mut Ui, salt: &str, options: &[(T,
 /// Label on the left, value on the right.
 pub(super) fn caption(ui: &mut Ui, label: &str, value: &str) {
     let r = place::strip(ui, 24.0);
-    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, tr(label), text::body(), color::TEXT_MUTED);
+    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, tr(label), text::body(), color::text_muted());
     ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, value, text::label(), color::TEXT);
 }
 
@@ -107,7 +107,7 @@ pub(super) fn switch(ui: &mut Ui, icon: &str, tip: &str, on: bool) -> Response {
     if on || resp.hovered() {
         ui.painter().rect_filled(r, Rounding::same(radius::MD), if on && !resp.hovered() { color::raised() } else { color::hover() });
     }
-    icons::paint(ui.painter(), r.center(), icon, 17.0, if on { color::TEXT } else { color::TEXT_DIM });
+    icons::paint(ui.painter(), r.center(), icon, 17.0, if on { color::TEXT } else { color::text_dim() });
     resp.on_hover_text(tr(tip)).on_hover_cursor(CursorIcon::PointingHand)
 }
 
@@ -131,9 +131,9 @@ pub(super) fn tool_in(ui: &mut Ui, r: Rect, icon: &str, size: f32, tip: &str, on
         ui.painter().rect_filled(r, Rounding::same(radius::MD), color::hover());
     }
     let fg = match (on, resp.hovered()) {
-        (false, _) => color::TEXT_DIM.gamma_multiply(0.6),
+        (false, _) => color::text_dim().gamma_multiply(0.6),
         (true, true) => color::TEXT,
-        (true, false) => color::TEXT_MUTED,
+        (true, false) => color::text_muted(),
     };
     icons::paint(ui.painter(), r.center(), icon, size, fg);
     let resp = resp.on_hover_text(tr(tip));

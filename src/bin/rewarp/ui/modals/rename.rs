@@ -47,7 +47,7 @@ fn content(ui: &mut Ui, title: &mut String, just_opened: bool) -> Choice {
         .rounding(Rounding::same(radius::MD))
         .inner_margin(Margin::symmetric(space::MD, 9.0))
         .show(ui, |ui| {
-            let hint = RichText::new(tr("Untitled")).color(color::TEXT_DIM);
+            let hint = RichText::new(tr("Untitled")).color(color::text_dim());
             ui.add(
                 TextEdit::singleline(title)
                     .id(Id::new("rename_clip_field"))

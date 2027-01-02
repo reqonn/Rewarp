@@ -320,7 +320,7 @@ fn drive(ui: &mut Ui, state: &mut RewarpUiState) {
     ui.painter().text(head.left_center(), egui::Align2::LEFT_CENTER, name, kit::label_font(), color::TEXT);
     if found.is_some() {
         let line = format!("{} {} {}", gb(free), tr("free of"), gb(total));
-        ui.painter().text(head.right_center(), egui::Align2::RIGHT_CENTER, line, kit::desc_font(), color::TEXT_MUTED);
+        ui.painter().text(head.right_center(), egui::Align2::RIGHT_CENTER, line, kit::desc_font(), color::text_muted());
     }
     ui.add_space(space::SM);
     let bar = place::strip(ui, 8.0);
@@ -329,17 +329,17 @@ fn drive(ui: &mut Ui, state: &mut RewarpUiState) {
     // A few clips on a big drive stay visible.
     let a = if mine > 0 && total > 0 { part(mine).max(8.0) } else { 0.0 };
     ui.painter().rect_filled(bar, round, color::hover());
-    ui.painter().rect_filled(bar.with_max_x((bar.left() + a + part(others)).min(bar.right())), round, color::TEXT_DIM);
+    ui.painter().rect_filled(bar.with_max_x((bar.left() + a + part(others)).min(bar.right())), round, color::text_dim());
     ui.painter().rect_filled(bar.with_max_x(bar.left() + a), round, color::accent());
     ui.add_space(space::MD);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = space::XXL;
-        for (label, bytes, c) in [("Rewarp", mine, color::accent()), ("Other files", others, color::TEXT_DIM), ("Free", free, color::hover())] {
+        for (label, bytes, c) in [("Rewarp", mine, color::accent()), ("Other files", others, color::text_dim()), ("Free", free, color::hover())] {
             let size = if found.is_some() || label == "Rewarp" { gb(bytes) } else { "–".to_owned() };
-            let g = ui.painter().layout_no_wrap(format!("{}  {size}", tr(label)), kit::desc_font(), color::TEXT_MUTED);
+            let g = ui.painter().layout_no_wrap(format!("{}  {size}", tr(label)), kit::desc_font(), color::text_muted());
             let (r, _) = ui.allocate_exact_size(Vec2::new(g.size().x + 16.0, 18.0), egui::Sense::hover());
             ui.painter().circle_filled(egui::Pos2::new(r.left() + 4.0, r.center().y), 4.0, c);
-            ui.painter().galley(egui::Pos2::new(r.left() + 16.0, r.center().y - g.size().y / 2.0), g, color::TEXT_MUTED);
+            ui.painter().galley(egui::Pos2::new(r.left() + 16.0, r.center().y - g.size().y / 2.0), g, color::text_muted());
         }
     });
     ui.add_space(space::MD);

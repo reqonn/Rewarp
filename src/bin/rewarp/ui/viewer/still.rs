@@ -200,7 +200,7 @@ fn name(ui: &mut Ui, still: &mut Still, about: &About, line: Rect) -> Option<Wis
     }
     let (shown, tint) = match &about.name {
         Some(name) => (name.as_str(), color::TEXT),
-        None => (tr("Untitled"), color::TEXT_MUTED),
+        None => (tr("Untitled"), color::text_muted()),
     };
     let shown = cut_to_width(ui.painter(), shown, text::title(), line.width());
     let galley = ui.painter().layout_no_wrap(shown, text::title(), tint);

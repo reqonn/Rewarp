@@ -66,7 +66,7 @@ pub(super) fn tabs(ui: &mut Ui, e: &mut Editor, r: Rect) {
         if on || resp.hovered() {
             ui.painter().rect_filled(at, Rounding::same(radius::MD), if on { color::raised() } else { color::hover() });
         }
-        let fg = if on || resp.hovered() { color::TEXT } else { color::TEXT_MUTED };
+        let fg = if on || resp.hovered() { color::TEXT } else { color::text_muted() };
         icons::paint(ui.painter(), egui::Pos2::new(at.center().x, at.top() + 24.0), icon, 21.0, if on { color::accent() } else { fg });
         ui.painter().text(egui::Pos2::new(at.center().x, at.bottom() - 15.0), egui::Align2::CENTER_CENTER, tr(label), text::body(), fg);
         if resp.clicked() {
@@ -134,7 +134,7 @@ fn name_row(ui: &mut Ui, name: &str, len: f64) {
     let name = widgets::fit(ui, name, text::title(), ui.available_width() - 60.0);
     let r = place::strip(ui, 22.0);
     ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, name, text::title(), color::TEXT);
-    ui.painter().text(r.right_center(), egui::Align2::RIGHT_CENTER, clock(len), text::caption(), color::TEXT_DIM);
+    ui.painter().text(r.right_center(), egui::Align2::RIGHT_CENTER, clock(len), text::caption(), color::text_dim());
     ui.add_space(space::MD);
 }
 
@@ -184,7 +184,7 @@ fn smoothness(ui: &mut Ui, e: &mut Editor, p: &mut Part) {
     }
     if p.blur > 0.0 && e.preview.blur_rests() {
         ui.add_space(space::SM);
-        ui.label(egui::RichText::new(tr("Only shown when paused. This PC is too slow to play it.")).font(text::caption()).color(color::TEXT_DIM));
+        ui.label(egui::RichText::new(tr("Only shown when paused. This PC is too slow to play it.")).font(text::caption()).color(color::text_dim()));
     }
 }
 

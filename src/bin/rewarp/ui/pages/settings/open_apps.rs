@@ -96,7 +96,7 @@ impl OpenApps {
             let paint = |ui: &mut Ui, r: egui::Rect| match icon {
                 Some(icon) => crate::ui::editor::picture(ui, r, Some(icon), None),
                 None => {
-                    icons::paint(ui.painter(), r.center(), icons::WINDOW, ICON, color::TEXT_DIM);
+                    icons::paint(ui.painter(), r.center(), icons::WINDOW, ICON, color::text_dim());
                 }
             };
             if kit::app_option(ui, ICON, &app.name, &app.exe, on(app), false, paint) {

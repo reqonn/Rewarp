@@ -36,7 +36,7 @@ pub fn window_button(ui: &mut Ui, kind: WindowButton) -> Response {
         let back = if kind == WindowButton::Close { CLOSE_RED } else { color::hover() };
         ui.painter().rect_filled(rect, radius::MD, back);
     }
-    let ink = if hovered { color::TEXT_BRIGHT } else { color::TEXT_MUTED };
+    let ink = if hovered { color::TEXT_BRIGHT } else { color::text_muted() };
     let sign = Sign::new(rect.center(), ui.ctx().pixels_per_point());
     paint_sign(ui, kind, sign, ink);
     response

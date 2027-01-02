@@ -57,9 +57,9 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
         let p = ui.painter();
         p.text(r.left_top(), Align2::LEFT_TOP, tr("Trash"), text::heading(), color::TEXT);
         // In a small window the buttons need the room.
-        let line = p.layout_no_wrap(tr("Deleted clips and screenshots wait here for a while.").to_owned(), text::body(), color::TEXT_MUTED);
+        let line = p.layout_no_wrap(tr("Deleted clips and screenshots wait here for a while.").to_owned(), text::body(), color::text_muted());
         if r.left() + line.size().x + space::LG <= right.min_rect().left() {
-            p.galley(Pos2::new(r.left(), r.bottom() + 1.5 - line.size().y), line, color::TEXT_MUTED);
+            p.galley(Pos2::new(r.left(), r.bottom() + 1.5 - line.size().y), line, color::text_muted());
         }
     });
     ui.add_space(space::LG);
@@ -93,7 +93,7 @@ pub(super) fn page(ui: &mut Ui, state: &mut RewarpUiState, now_secs: f64) {
             } else if all_known && !some_pictures && !some_folders && !some_projects {
                 ui.add_space(80.0);
                 ui.vertical_centered(|ui| {
-                    icons::paint(ui.painter(), ui.cursor().center_top() + Vec2::new(0.0, 20.0), icons::TRASH, 36.0, color::TEXT_DIM);
+                    icons::paint(ui.painter(), ui.cursor().center_top() + Vec2::new(0.0, 20.0), icons::TRASH, 36.0, color::text_dim());
                     ui.add_space(50.0);
                     ui.label(RichText::new(tr("Trash is empty")).font(text::title()).color(color::TEXT));
                 });
@@ -179,14 +179,14 @@ fn folder_tile(ui: &mut Ui, state: &mut RewarpUiState, t: &rewarp::config::Trash
     let resp = place::clickable(ui, rect, ("page_trash_folder", t.name.as_str()));
     let hover_t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.12);
     ui.painter().rect_filled(rect, Rounding::same(radius::MD), widgets::lerp(color::surface(), color::hover(), hover_t));
-    icons::paint(ui.painter(), Pos2::new(rect.left() + 24.0, rect.center().y), icons::FOLDER, 20.0, color::TEXT_DIM);
+    icons::paint(ui.painter(), Pos2::new(rect.left() + 24.0, rect.center().y), icons::FOLDER, 20.0, color::text_dim());
     let x = rect.left() + 46.0;
     // Full path, so a folder that was inside another says where it was.
     let label = widgets::fit(ui, &folders::display(&t.name), text::label(), rect.right() - x - 68.0);
     let n = t.clip_ids.len() + t.subfolders.iter().map(|s| s.clip_ids.len()).sum::<usize>();
     let subs = t.subfolders.len();
     let name_y = if n == 0 && subs == 0 { rect.center().y } else { rect.center().y - 8.0 };
-    ui.painter().text(Pos2::new(x, name_y), Align2::LEFT_CENTER, label, text::label(), color::TEXT_MUTED);
+    ui.painter().text(Pos2::new(x, name_y), Align2::LEFT_CENTER, label, text::label(), color::text_muted());
     folders::paint_inside(ui, Pos2::new(x, rect.center().y + 9.0), n, subs);
     let menu = ui.data(|d| d.get_temp::<(String, Pos2)>(Id::new("page_trash_folder_at")));
     if menu.is_some_and(|(name, _)| name == t.name) {
@@ -389,11 +389,11 @@ fn move_on(ctx: &egui::Context, state: &mut RewarpUiState, gone: i64, next: Opti
 fn trash_days_control(ui: &mut Ui, state: &mut RewarpUiState) {
     const STEPS: [u32; 11] = [1, 2, 3, 4, 5, 6, 7, 10, 14, 21, 30];
     let days = state.snapshot.config.library.trash_days.clamp(1, 90);
-    let lbl = ui.painter().layout_no_wrap(tr("Auto-delete after").to_owned(), text::body(), color::TEXT_MUTED);
+    let lbl = ui.painter().layout_no_wrap(tr("Auto-delete after").to_owned(), text::body(), color::text_muted());
     let w = 12.0 + lbl.size().x + 10.0 + 128.0 + 3.0;
     let (pill, _) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::hover());
     ui.painter().rect_filled(pill, Rounding::same(radius::SM), color::surface());
-    ui.painter().galley(Pos2::new(pill.left() + 12.0, pill.center().y - lbl.size().y / 2.0), lbl, color::TEXT_MUTED);
+    ui.painter().galley(Pos2::new(pill.left() + 12.0, pill.center().y - lbl.size().y / 2.0), lbl, color::text_muted());
     // Stepper on the right: [-]  5 days  [+]
     let s = Rect::from_min_max(Pos2::new(pill.right() - 131.0, pill.top() + 3.0), Pos2::new(pill.right() - 3.0, pill.bottom() - 3.0));
     let label = if days == 1 { tr("1 day").to_owned() } else { format!("{days} {}", tr("days")) };

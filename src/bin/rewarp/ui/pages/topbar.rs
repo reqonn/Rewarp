@@ -129,8 +129,8 @@ const GAME_W: f32 = 170.0;
 /// The logo, centred over the rail. Also a handle to drag the window.
 pub(super) fn logo(ui: &mut Ui, state: &RewarpUiState) -> egui::Response {
     let (place, resp) = ui.allocate_exact_size(Vec2::new(super::shell::RAIL_W, BAR_H), Sense::click_and_drag());
-    if let Some(tex) = &state.pictures.app_icon {
-        let r = Rect::from_center_size(place.center(), Vec2::splat(30.0));
+    if let Some(tex) = &state.pictures.app_mark {
+        let r = Rect::from_center_size(place.center(), Vec2::splat(38.0));
         ui.painter().image(tex.id(), r, place::WHOLE, Color32::WHITE);
     }
     if resp.drag_started() {
@@ -152,7 +152,7 @@ fn nav_arrow(ui: &mut Ui, icon: &str, enabled: bool) -> egui::Response {
     if resp.hovered() {
         ui.painter().rect_filled(place, radius::MD, color::hover());
     }
-    icons::paint(ui.painter(), place.center(), icon, 16.0, color::TEXT_MUTED);
+    icons::paint(ui.painter(), place.center(), icon, 16.0, color::text_muted());
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
@@ -223,7 +223,7 @@ fn search_box(ui: &mut Ui, state: &mut RewarpUiState, width: f32) {
     if focused {
         ui.painter().rect_stroke(rect, Rounding::same(radius::MD), Stroke::new(1.0_f32, color::line()));
     }
-    icons::paint(ui.painter(), Pos2::new(rect.left() + 16.0, rect.center().y), icons::SEARCH, 14.0, color::TEXT_DIM);
+    icons::paint(ui.painter(), Pos2::new(rect.left() + 16.0, rect.center().y), icons::SEARCH, 14.0, color::text_dim());
     let pictures = state.browsing.page == MainPage::Screenshots;
     let has_text = !state.browsing.search.is_empty();
     // One text row, centred on the box's middle line (same as the icon).

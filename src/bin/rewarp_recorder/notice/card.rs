@@ -234,13 +234,13 @@ impl Notice {
             }
             about @ (About::Game(_) | About::Switched(_)) => {
                 let (icon, words) = about.switch().map_or_else(Default::default, |switch| switch.says(self.on));
-                paint.canvas.write(icon, &paint.signs, sign, middle, if self.on { color::accent() } else { color::TEXT_MUTED });
+                paint.canvas.write(icon, &paint.signs, sign, middle, if self.on { color::accent() } else { color::text_muted() });
                 (words, if let About::Game(game) = about { game.as_str() } else { "" })
             }
         };
         let Paint { canvas, font, thin, small_signs, .. } = paint;
         canvas.write(words, font, title, left, color::TEXT);
-        canvas.write(below, thin, line, left, color::TEXT_MUTED);
+        canvas.write(below, thin, line, left, color::text_muted());
         if !self.on && matches!(self.about, About::Game(_)) {
             let back = if self.under == Some(Part::TurnOn) { color::accent_hover() } else { color::accent() };
             canvas.fill(turn_on, 9.0 * scale, back, 1.0);
@@ -253,7 +253,7 @@ impl Notice {
         if lit {
             canvas.fill(close, 8.0 * scale, color::grey_button_hover(), 1.0);
         }
-        canvas.write(icons::CLOSE, small_signs, close, middle, if lit { color::TEXT } else { color::TEXT_MUTED });
+        canvas.write(icons::CLOSE, small_signs, close, middle, if lit { color::TEXT } else { color::text_muted() });
     }
 
     fn redraw(&mut self) {

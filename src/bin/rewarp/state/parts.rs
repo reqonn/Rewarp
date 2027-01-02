@@ -261,6 +261,8 @@ pub enum Made {
 pub struct Pictures {
     pub thumbs: HashMap<String, Option<TextureHandle>>,
     pub app_icon: Option<TextureHandle>,
+    /// The logo without its tile.
+    pub app_mark: Option<TextureHandle>,
 }
 
 pub struct SettingsPage {
@@ -283,6 +285,8 @@ pub struct SettingsPage {
     /// The field for an accent color of one's own, and whether that is open.
     pub mixer: rewarp::ui_kit::colors::Mixer,
     pub mixing: bool,
+    /// The field for the color of a theme of one's own.
+    pub theme_mixer: rewarp::ui_kit::colors::Mixer,
     pub update: UpdateStep,
 }
 
@@ -302,6 +306,7 @@ impl Default for SettingsPage {
             own_sound: None,
             mixer: Default::default(),
             mixing: false,
+            theme_mixer: Default::default(),
             update: UpdateStep::NotAsked,
         }
     }
