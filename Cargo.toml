@@ -101,6 +101,10 @@ windows = { version = "0.58", features = [
 ] }
 nnnoiseless = { version = "0.5.2", default-features = false }
 
+# The test game is drawn with it, nothing else.
+[dev-dependencies]
+windows = { version = "0.58", features = ["Win32_Graphics_OpenGL"] }
+
 [profile.release]
 opt-level = 3
 lto = "fat"
