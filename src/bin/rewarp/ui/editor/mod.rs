@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
-use egui::{Id, Key, Modifiers, Pos2, Rect, Rounding, Sense, Ui};
+use egui::{Id, Pos2, Rect, Rounding, Sense, Ui};
 use rewarp::editor::{History, Media, Part, Preview, Project, TitleStyle};
 use rewarp::library::SavedClip;
 use rewarp::player::BlurTurnedOn;
@@ -16,11 +16,14 @@ use rewarp::ui_kit::theme::{color, radius};
 use crate::state::RewarpUiState;
 
 mod clips;
+#[cfg(test)]
+mod controls_test;
 mod crop;
 mod drafts;
 mod group;
 mod hidden;
 mod inspect;
+mod keys;
 mod lanes;
 mod library;
 mod menu;
@@ -106,6 +109,8 @@ pub(crate) struct Editor {
     menu: Option<(u64, Pos2)>,
     /// The same in the panel: the place in the list of files.
     media_menu: Option<(usize, Pos2)>,
+    /// The list of shortcuts is open.
+    lists_keys: bool,
     /// This picture is to be opened in the photo editor.
     edit_picture: Option<usize>,
     /// To draw on the video, or to change this drawing.
@@ -215,6 +220,7 @@ impl Editor {
             picker: None,
             menu: None,
             media_menu: None,
+            lists_keys: false,
             edit_picture: None,
             draw: None,
             drawings: HashMap::new(),
@@ -365,12 +371,8 @@ impl Editor {
             self.preview.pause();
         } else {
             self.preview.play();
+            self.line.show_head = true;
         }
-    }
-
-    fn step(&mut self, secs: f64) {
-        self.preview.pause();
-        self.preview.seek(self.preview.pos() + secs);
     }
 
     /// Gives the preview the edit as it is now, if what it plays changed.
@@ -520,63 +522,6 @@ impl Editor {
                 }
             }
         }
-    }
-
-    /// Returns true when the editor should close.
-    fn keys(&mut self, ctx: &egui::Context, state: &mut RewarpUiState) -> bool {
-        let asked = state.frame.close_notice || save::asks_to_close(ctx);
-        if asked || ctx.wants_keyboard_input() || self.picker.is_some() || self.menu.is_some() || self.media_menu.is_some() {
-            return false;
-        }
-        let hit = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
-        if self.cropping.is_some() {
-            if hit(Modifiers::NONE, Key::Enter) {
-                self.end_crop(true);
-            } else if hit(Modifiers::NONE, Key::Escape) {
-                self.end_crop(false);
-            }
-            return false;
-        }
-        let (none, ctrl, shift) = (Modifiers::NONE, Modifiers::COMMAND, Modifiers::SHIFT);
-        let frame = 1.0 / f64::from(self.h.now().top_fps());
-        if hit(ctrl | shift, Key::Z) || hit(ctrl, Key::Y) {
-            self.h.redo();
-        } else if hit(ctrl, Key::Z) {
-            self.h.undo();
-        } else if hit(ctrl, Key::A) {
-            self.pick_everything();
-        } else if hit(ctrl, Key::D) {
-            self.duplicate();
-        } else if hit(ctrl, Key::S) {
-            save::save(ctx, self, state);
-        } else if hit(ctrl, Key::B) || hit(none, Key::S) {
-            self.split();
-        } else if hit(none, Key::Q) {
-            self.trim(true);
-        } else if hit(none, Key::W) {
-            self.trim(false);
-        } else if hit(none, Key::M) {
-            self.mute();
-        } else if hit(none, Key::Delete) || hit(none, Key::Backspace) {
-            self.delete();
-        } else if hit(none, Key::Space) {
-            self.play_pause();
-        } else if hit(shift, Key::ArrowLeft) {
-            self.step(-1.0);
-        } else if hit(shift, Key::ArrowRight) {
-            self.step(1.0);
-        } else if hit(none, Key::ArrowLeft) || hit(none, Key::Comma) {
-            self.step(-frame);
-        } else if hit(none, Key::ArrowRight) || hit(none, Key::Period) {
-            self.step(frame);
-        } else if hit(none, Key::Home) {
-            self.preview.seek(0.0);
-        } else if hit(none, Key::End) {
-            self.preview.seek(self.h.now().total());
-        } else if hit(none, Key::Escape) && self.sel.take().is_none() && self.panel.take().is_none() {
-            return true;
-        }
-        false
     }
 }
 
@@ -768,6 +713,7 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
     pictures::menu(ctx, &mut e);
     pictures::open_asked(ctx, &mut e, state);
     clips::picker(ctx, &mut e, state, now);
+    keys::list(ctx, &mut e);
     e.prefs.volume = e.volume;
     if e.prefs != e.kept && !ctx.input(|i| i.pointer.any_down()) {
         e.kept = e.prefs.clone();

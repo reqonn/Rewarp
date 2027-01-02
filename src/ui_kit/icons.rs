@@ -87,8 +87,11 @@ pub const GO: &str = bold::ARROW_RIGHT;
 
 pub const UNDO: &str = bold::ARROW_U_UP_LEFT;
 pub const REDO: &str = bold::ARROW_U_UP_RIGHT;
-pub const FRAME_BACK: &str = glyph::SKIP_BACK;
-pub const FRAME_ON: &str = glyph::SKIP_FORWARD;
+pub const FRAME_BACK: &str = BACK;
+pub const FRAME_ON: &str = FORWARD;
+pub const CUT_BACK: &str = glyph::SKIP_BACK;
+pub const CUT_ON: &str = glyph::SKIP_FORWARD;
+pub const KEYBOARD: &str = glyph::KEYBOARD;
 /// What stays is solid, what goes is faint, with the playhead between.
 pub const TRIM_START: &str = "shape:trim-start";
 pub const TRIM_END: &str = "shape:trim-end";

@@ -130,7 +130,8 @@ Shared by both programs.
   `ui/`: `pages/` (rail, top bar, library, folders, home, settings,
   setup), `viewer.rs` + `viewer/` (clip viewer, player controls, export
   menu, action pills), `editor/` (the video editor: `timeline` with `lanes`
-  and `tools`, `stage`, `clips`, `library` (import window), `panels`,
+  and `tools`, `keys` (all shortcuts and the list of them), `stage`, `clips`,
+  `library` (import window), `panels`,
   `inspect`, `menu`, `save`; projects on disk in `drafts`, listed by
   `pages/projects.rs`), `photo.rs` + `photo/` (the photo editor), `modals.rs`
   (dialogs), `toast.rs` and `import.rs`.

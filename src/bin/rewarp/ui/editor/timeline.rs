@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use egui::{Id, Pos2, Rect, Rounding, Sense, Stroke, Ui, Vec2};
+use egui::{CursorIcon, Id, PointerButton, Pos2, Rect, Rounding, Sense, Stroke, Ui, Vec2};
 use rewarp::ui_kit::theme::{color, text};
 
 use super::lanes::{self, Row, Rows, Spot, LAYER_H, MUSIC_H, PART_H, TITLE_H, TRACK_H};
@@ -17,8 +17,10 @@ const OPEN_SECS: f64 = 0.12;
 /// Empty space at the end, to begin a box in.
 const FREE: f32 = 30.0;
 /// Scroll bars.
-const BAR: f32 = 8.0;
+const BAR: f32 = 10.0;
 const MAX_PPS: f64 = 900.0;
+/// Something held this close to the left or right edge takes the view along.
+const NEAR: f32 = 36.0;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Drag {
@@ -39,8 +41,8 @@ pub(super) enum Drag {
 pub(super) struct View {
     /// Points per second, the time at the left edge, and how far down the
     /// lanes are scrolled.
-    pps: f64,
-    left: f64,
+    pub(super) pps: f64,
+    pub(super) left: f64,
     down: f32,
     /// Asked for: show the whole edit.
     pub(super) fit: bool,
@@ -49,6 +51,12 @@ pub(super) struct View {
     /// The zoom that shows everything, and the width it was worked out for.
     all: f64,
     width: f32,
+    /// Asked for: bring the playhead into view.
+    pub(super) show_head: bool,
+    /// The view was moved away from the playhead by hand, and stays there.
+    away: bool,
+    /// The mouse pulls the timeline along.
+    pulled: bool,
     /// Something is being dragged.
     pub(super) held: bool,
     pub(super) drag: Option<Drag>,
@@ -78,6 +86,9 @@ impl Default for View {
             zoom_by: 1.0,
             all: 50.0,
             width: 0.0,
+            show_head: false,
+            away: false,
+            pulled: false,
             held: false,
             drag: None,
             near: Vec::new(),
@@ -236,6 +247,28 @@ pub(super) fn render(ui: &mut Ui, e: &mut Editor, r: Rect) {
     e.line.held = e.line.drag.is_some();
     head(ui, e, &axis, body.with_max_y(room.bottom()));
     bars(ui, e, &axis, room, body, at.end);
+    if e.line.pulled {
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+    }
+}
+
+/// How far the mouse moved the timeline, with the right or the middle button
+/// held. A click without moving is the menu.
+fn pulled(ui: &Ui, r: Rect) -> Option<Vec2> {
+    let (held, from, by) = ui.input(|i| {
+        let p = &i.pointer;
+        let held = p.button_down(PointerButton::Secondary) || p.button_down(PointerButton::Middle);
+        (held && p.is_decidedly_dragging(), p.press_origin(), p.delta())
+    });
+    let here = |at: Pos2| r.contains(at) && ui.ctx().layer_id_at(at) == Some(ui.layer_id());
+    (held && from.is_some_and(here)).then_some(by)
+}
+
+/// How fast something that is held near an edge takes the view along, in
+/// points per second.
+fn push(x: f32, r: Rect) -> f32 {
+    let over = (x - r.right() + NEAR).max(0.0) - (r.left() + NEAR - x).max(0.0);
+    over.clamp(-NEAR, NEAR) * 16.0
 }
 
 /// Opens an empty track on top while a video is held above the highest one.
@@ -297,9 +330,16 @@ fn scale(ui: &Ui, e: &mut Editor, all_r: Rect, r: Rect, over: f32) -> Axis {
         let by = std::mem::replace(&mut v.zoom_by, 1.0);
         zoom_at(v, by, x);
     }
+    let before = v.left;
+    let by = pulled(ui, all_r).filter(|_| !v.held);
+    v.pulled = by.is_some();
+    if let Some(by) = by {
+        v.left -= f64::from(by.x) / v.pps;
+        v.down -= by.y;
+    }
     if ui.rect_contains_pointer(all_r) && !v.held {
-        let (scroll, zoom, shift) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers.shift));
-        // The wheel zooms, with Shift it moves along. Ctrl scrolls the tracks,
+        let (scroll, zoom, shift) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers.shift || i.modifiers.alt));
+        // The wheel zooms, with Shift or Alt it moves along. Ctrl scrolls the tracks,
         // and so does the wheel over their scroll bar.
         let on_bar = over > 0.0 && ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| p.x > all_r.right() - BAR * 3.0);
         if on_bar {
@@ -316,15 +356,25 @@ fn scale(ui: &Ui, e: &mut Editor, all_r: Rect, r: Rect, over: f32) -> Axis {
         v.left -= f64::from(if shift { scroll.x + scroll.y } else { scroll.x }) / v.pps;
     }
     v.down = v.down.clamp(0.0, over);
+    let most = (total - room / v.pps).max(0.0);
     if !v.held {
-        // Follow along while playing.
-        if playing && total * v.pps > room + 1.0 {
-            let x = (head - v.left) * v.pps;
-            if x > room * 0.95 || x < 0.0 {
-                v.left = head - room * 0.08 / v.pps;
-            }
+        let x = (head - v.left) * v.pps;
+        let seen = (0.0..=room * 0.95).contains(&x);
+        v.away = !seen && (v.away || v.left != before);
+        // Follow along while playing, and to where a key moved the playhead.
+        let asked = std::mem::take(&mut v.show_head);
+        if !seen && (asked || playing && !v.away) {
+            v.left = head - room * if playing { 0.08 } else { 0.5 } / v.pps;
+            v.away = false;
         }
-        v.left = v.left.clamp(0.0, (total - room / v.pps).max(0.0));
+        v.left = v.left.clamp(0.0, most);
+    } else if matches!(v.drag, Some(Drag::Head | Drag::Part { .. } | Drag::Several { .. } | Drag::Item { .. } | Drag::ItemEdge { .. })) {
+        let (at, secs) = ui.input(|i| (i.pointer.interact_pos(), i.stable_dt.min(0.05)));
+        let to = v.left + f64::from(at.map_or(0.0, |p| push(p.x, r)) * secs) / v.pps;
+        if to != v.left && (0.0..=most).contains(&v.left) {
+            v.left = to.clamp(0.0, most);
+            ui.ctx().request_repaint();
+        }
     }
     Axis { r, left: v.left, pps: v.pps }
 }
@@ -343,13 +393,13 @@ fn bars(ui: &Ui, e: &mut Editor, a: &Axis, room: Rect, body: Rect, end: f32) {
         let size = size.max(24.0 / len);
         let a = from * len / (1.0_f32).max(from + size);
         let r = if across {
-            Rect::from_min_size(track.min + Vec2::new(a, 2.0), Vec2::new(size * len, 4.0))
+            Rect::from_min_size(track.min + Vec2::new(a, 2.0), Vec2::new(size * len, BAR - 4.0))
         } else {
-            Rect::from_min_size(track.min + Vec2::new(2.0, a), Vec2::new(4.0, size * len))
+            Rect::from_min_size(track.min + Vec2::new(2.0, a), Vec2::new(BAR - 4.0, size * len))
         };
         let resp = ui.interact(r.expand(6.0), Id::new(id), Sense::drag());
         let c = if resp.dragged() || resp.hovered() { color::text_dim() } else { color::line() };
-        ui.painter().rect_filled(r, Rounding::same(2.0), c);
+        ui.painter().rect_filled(r, Rounding::same(3.0), c);
         let d = resp.drag_delta();
         if resp.dragged() { (if across { d.x } else { d.y }) / len } else { 0.0 }
     };
@@ -360,7 +410,7 @@ fn bars(ui: &Ui, e: &mut Editor, a: &Axis, room: Rect, body: Rect, end: f32) {
         let d = bar(ui, "editor_bar_x", track, true, (a.left / total) as f32, (shown / total) as f32);
         if d != 0.0 {
             e.line.left += f64::from(d) * total;
-            e.line.held = false;
+            (e.line.held, e.line.away) = (false, true);
         }
     }
     if end > room.height() + 0.5 {
