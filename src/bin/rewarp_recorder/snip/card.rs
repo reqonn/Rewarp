@@ -176,15 +176,15 @@ impl Card {
     /// Tells which words were read. There is no file and nothing to edit.
     pub(super) fn for_words(frame: RawFrame, words: Option<String>, copied: bool, scale: f32) -> Result<Option<Self>, String> {
         let made = Self::new(ScreenshotCard::Minimal, frame, PathBuf::new(), copied, scale)?;
-        Ok(made.map(|card| Self {
-            said: match (&words, copied) {
-                (None, _) => "No text found",
-                (_, true) => "Text copied",
-                (_, false) => "The clipboard is in use",
-            },
-            words: Some(words.unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ")),
-            ..card
-        }))
+        let said = match (&words, copied) {
+            (None, _) => "No text found",
+            (_, true) => "Text copied",
+            (_, false) => "The clipboard is in use",
+        };
+        // One line fits, and Windows shows nothing at all of a very long one.
+        let all = words.unwrap_or_default();
+        let line = all.split_whitespace().take(40).collect::<Vec<_>>().join(" ");
+        Ok(made.map(|card| Self { said, words: Some(line.chars().take(200).collect()), ..card }))
     }
 
     /// Tells why there is no file. Nothing can be done with the picture here.
@@ -271,10 +271,11 @@ impl Card {
         self.small_picture(picture);
         let line = DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
         if let Some(words) = &self.words {
-            // Two lines: what happened, and what was read or why.
-            let [left, _, _, _] = self.layout.words;
+            // What happened, and below it what was read or why, if there is any.
+            let [left, top, _, bottom] = self.layout.words;
             let right = self.layout.close[0];
-            self.canvas.write(self.said, &self.font, self.place([left, 12.0, right, 32.0]), line, TEXT);
+            let first = if words.is_empty() { [left, top, right, bottom] } else { [left, 12.0, right, 32.0] };
+            self.canvas.write(self.said, &self.font, self.place(first), line, TEXT);
             self.canvas.write(words, &self.thin, self.place([left, 31.0, right, 50.0]), line, MUTED);
         } else {
             self.canvas.write(self.said, &self.font, self.place(self.layout.words), line, TEXT);
@@ -746,6 +747,31 @@ mod tests {
         let mut c = Card::for_trouble(frame(), NoDrive.title(), false, 1.0).unwrap();
         c.click(POINT { x: 20, y: 20 });
         assert!(c.motion.is_leaving() && c.popup.is_none());
+    }
+
+    #[test]
+    fn what_was_read_is_told() {
+        let frame = || RawFrame { width: 40, height: 30, bgra: vec![10; 40 * 30 * 4] };
+        // The lines of the card with something bright beside the picture.
+        let lit = |words: Option<&str>, copied: bool| {
+            let mut c = Card::for_words(frame(), words.map(str::to_owned), copied, 1.0).unwrap().unwrap();
+            c.compose();
+            let wide = c.canvas.whole().right as usize;
+            let rows = c.canvas.pixels().chunks_exact(wide * 4).enumerate();
+            let bright = rows.filter(|(_, row)| row[102 * 4..210 * 4].iter().any(|b| *b > 70)).map(|(y, _)| y);
+            (c.said, bright.collect::<Vec<_>>())
+        };
+        // Nothing but the title: that stands in the middle.
+        for (words, copied, said) in [(None, false, "No text found"), (Some(" \n "), true, "Text copied")] {
+            let (title, rows) = lit(words, copied);
+            assert_eq!(title, said);
+            assert!(rows[0] > 20 && rows[rows.len() - 1] < 42, "{rows:?}");
+        }
+        for words in ["one", &"word ".repeat(100_000), &"w".repeat(100_000)] {
+            let (title, rows) = lit(Some(words), true);
+            assert_eq!(title, "Text copied");
+            assert!(rows[0] < 20 && rows[rows.len() - 1] > 42, "{}: {rows:?}", &words[..3]);
+        }
     }
 
     #[test]

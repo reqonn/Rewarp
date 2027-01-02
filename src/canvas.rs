@@ -174,6 +174,10 @@ impl Canvas {
     /// White, in the size of the font.
     fn draw(&mut self, words: &str, font: &Font, mut area: RECT, how: DRAW_TEXT_FORMAT) {
         let mut words: Vec<u16> = words.encode_utf16().collect();
+        // Windows reads from it even if it is told that nothing is there.
+        if words.is_empty() {
+            return;
+        }
         // SAFETY: context and font live, and the text and area outlive the call.
         unsafe {
             let before = SelectObject(self.dc, font.0);
@@ -187,6 +191,10 @@ impl Canvas {
     /// Width and height of a line.
     pub fn measure(&self, words: &str, font: &Font) -> (i32, i32) {
         let mut words: Vec<u16> = words.encode_utf16().collect();
+        // As in `draw`.
+        if words.is_empty() {
+            return (0, 0);
+        }
         let mut area = RECT::default();
         // SAFETY: as in `write`.
         unsafe {
@@ -269,6 +277,7 @@ impl Drop for Font {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::Graphics::Gdi::{DT_END_ELLIPSIS, DT_SINGLELINE, DT_VCENTER};
 
     #[test]
     fn round_corners_stay_free() {
@@ -303,5 +312,16 @@ mod tests {
         assert!(w > 20 && h >= 16);
         to.write("Hello", &font, whole, DRAW_TEXT_FORMAT(0), [255; 3]);
         assert!(to.pixels().iter().any(|b| *b > 200));
+    }
+
+    #[test]
+    fn no_words_are_no_trouble() {
+        let mut canvas = Canvas::new(60, 30).unwrap();
+        let (whole, font) = (canvas.whole(), Font::new(16));
+        assert_eq!(canvas.measure("", &font), (0, 0));
+        for how in [DRAW_TEXT_FORMAT(0), DT_NOCLIP, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS] {
+            canvas.write("", &font, whole, how, [255; 3]);
+        }
+        assert!(canvas.pixels().iter().all(|b| *b == 0));
     }
 }

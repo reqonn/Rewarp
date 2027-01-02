@@ -310,6 +310,9 @@ impl Look {
 
     unsafe fn needed(&self, dc: HDC, row: &Row) -> i32 {
         let wide = |font, text: &str| {
+            if text.is_empty() {
+                return 0;
+            }
             let old = SelectObject(dc, font);
             let mut size = SIZE::default();
             let _ = GetTextExtentPoint32W(dc, &text.encode_utf16().collect::<Vec<_>>(), &mut size);
