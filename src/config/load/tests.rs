@@ -63,7 +63,6 @@ fn full_settings(dir: &Path) -> AppConfig {
             clip_length: Some(ReplayLength::Custom(45)),
             resolution: Some(Resolution::Native),
             fps: None,
-            post_buffer: Some(5),
         }], ..Default::default() }, ..Default::default() }
 }
 

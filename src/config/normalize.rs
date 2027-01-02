@@ -25,7 +25,6 @@ pub fn put_right(mut cfg: AppConfig) -> AppConfig {
     if cfg.library.limit_gb != 0 {
         cfg.library.limit_gb = cfg.library.limit_gb.max(SMALLEST_STORAGE_GB);
     }
-    cfg.replay.after_secs = allowed_post_buffer(cfg.replay.after_secs);
     for app in cfg.sound.apps_mut() {
         app.volume = app.volume.min(100);
     }
@@ -39,15 +38,6 @@ pub fn put_right(mut cfg: AppConfig) -> AppConfig {
     cfg.sound.left_out = tidy_names(&cfg.sound.left_out);
     cfg.app.sounds_off = cfg.app.sounds_off.iter().flat_map(|s| s.split()).collect();
     cfg
-}
-
-/// Seconds after the key press that are really kept: 5, 10, 15 or none.
-pub(super) fn allowed_post_buffer(secs: u32) -> u32 {
-    if matches!(secs, 5 | 10 | 15) {
-        secs
-    } else {
-        0
-    }
 }
 
 fn current_discord_id(id: &str) -> String {
@@ -111,10 +101,6 @@ mod tests {
     fn numbers_are_limited() {
         for (from, to) in [(0, 0), (1, 10), (5, 10), (10, 10), (9000, 9000)] {
             assert_eq!(normalized(|c| c.library.limit_gb = from).library.limit_gb, to);
-        }
-        for (from, to) in [(5, 5), (7, 0), (10, 10), (15, 15), (20, 0)] {
-            let cfg = normalized(|c| c.replay.after_secs = from);
-            assert_eq!(cfg.replay.after_secs, to);
         }
         for (from, to) in [(5, 10), (20, 20), (40, 32)] {
             assert_eq!(normalized(|c| c.video.quality = from).video.quality, to);

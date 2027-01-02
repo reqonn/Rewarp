@@ -52,7 +52,6 @@ impl AppConfig {
             cfg.replay.length = own.clip_length.unwrap_or(cfg.replay.length);
             cfg.video.set_size(own.resolution.unwrap_or(cfg.video.resolution), own.fps.unwrap_or(cfg.video.fps));
             cfg.video.own_choice |= own.resolution.is_some() || own.fps.is_some();
-            cfg.replay.after_secs = own.post_buffer.unwrap_or(cfg.replay.after_secs);
         }
         cfg
     }
@@ -117,12 +116,10 @@ mod tests {
         let cfg = AppConfig { games: crate::config::GameSettings { profiles: vec![GameProfile {
                 game: "Valorant".into(),
                 clip_length: Some(ReplayLength::Min2),
-                post_buffer: Some(10),
                 ..Default::default()
             }], ..Default::default() }, ..Default::default() };
         let own = cfg.for_game(Some("valorant"));
         assert_eq!(own.replay.length, ReplayLength::Min2);
-        assert_eq!(own.replay.after_secs, 10);
         assert_eq!((own.video.resolution, own.video.fps), (cfg.video.resolution, cfg.video.fps));
         assert_eq!(cfg.for_game(None), cfg);
         assert_eq!(cfg.for_game(Some("Dota 2")), cfg);

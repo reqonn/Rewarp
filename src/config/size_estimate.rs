@@ -1,6 +1,6 @@
 //! How much memory the replay needs.
 
-use super::normalize::{allowed_post_buffer, QP_RANGE};
+use super::normalize::QP_RANGE;
 use super::video::{pixels, FULL_HD};
 use super::{AppConfig, RateControl, VideoCodec, VideoSettings};
 use crate::replay_buffer::Room;
@@ -16,9 +16,9 @@ const USUAL_MBPS: f32 = 30.0;
 const CEILING_FLOOR_MB: u64 = 1024;
 
 impl AppConfig {
-    /// Seconds in one clip, including those after the key press.
+    /// Seconds in one clip.
     pub fn replay_secs(&self) -> u32 {
-        self.replay.length.seconds() + allowed_post_buffer(self.replay.after_secs)
+        self.replay.length.seconds()
     }
 
     /// Expected size of a clip. Native is as large as `screen`.
@@ -158,7 +158,6 @@ mod tests {
         check(|c| c.video.codec = VideoCodec::Av1, 101, 128, 330);
         check(|c| c.video.codec = VideoCodec::H264, 168, 195, 531);
         check(|c| c.replay.length = ReplayLength::Min2, 505, 566, 1576);
-        check(|c| c.replay.after_secs = 10, 168, 199, 535);
         check(|c| c.sound.separate_tracks = true, 126, 164, 416);
         check(|c| c.video.rate_control = RateControl::Cbr, 113, 140, 168);
         // Twice the bitrate at most, and the replay has room for that.
@@ -241,11 +240,5 @@ mod tests {
         assert_eq!((room.total, room.memory), (free.total, 64 << 20));
         assert_eq!(limited.replay_ram_estimate_mb(FULL_HD), 64);
         assert_eq!(with(|c| c.limits.replay_mb = 9000).replay_room(FULL_HD), free);
-    }
-
-    #[test]
-    fn only_offered_post_buffers_count() {
-        let window = |secs| with(|c| c.replay.after_secs = secs).replay_secs();
-        assert_eq!((window(10), window(7), window(15)), (40, 30, 45));
     }
 }

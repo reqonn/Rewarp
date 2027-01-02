@@ -277,11 +277,6 @@ fn doubled(wait: Duration, longest: Duration) -> Duration {
     (wait * 2).min(longest)
 }
 
-/// Let a clip include the seconds after the key, unless shutdown needs it now.
-pub(super) fn wait_for_more(core: &Core, how_long: Duration) {
-    let _waited = END.1.wait_timeout_while(lock(&END.0), how_long, |_| !hold(core).shutting_down);
-}
-
 /// Sleeps, but not past a stop. False if there was one.
 pub(super) fn sleep_unless_stopped(stop: &AtomicBool, how_long: Duration) -> bool {
     let _waited = END.1.wait_timeout_while(lock(&END.0), how_long, |_| !stopped(stop));
@@ -325,9 +320,6 @@ pub(super) fn finish_saves(core: &Core, at_most: Duration) -> bool {
             Ok(())
         });
     }
-    // A clip that waits for the seconds after the key makes do with what is there.
-    drop(hold(&END.0));
-    END.1.notify_all();
     background.wait_idle(at_most)
 }
 
@@ -350,17 +342,15 @@ mod tests {
     }
 
     #[test]
-    fn signing_out_waits_for_a_clip_but_not_for_more_of_it() {
+    fn signing_out_waits_for_a_clip() {
         let core = TestCore::new();
-        let began = Instant::now();
         in_background(&core.arc(), "test", str::to_owned, |core| {
-            wait_for_more(core, Duration::from_secs(60));
             thread::sleep(Duration::from_millis(50));
             hold(core).clip_flashes += 1;
             Ok(())
         });
         assert!(finish_saves(&core.arc(), Duration::from_secs(20)));
-        assert!(core.hold().clip_flashes == 1 && began.elapsed() < Duration::from_secs(10));
+        assert_eq!(core.hold().clip_flashes, 1);
     }
 
     #[test]

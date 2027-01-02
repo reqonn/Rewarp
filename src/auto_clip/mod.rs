@@ -178,12 +178,11 @@ mod combine {
             }
         }
 
-        /// The highlight to save a clip of now, if its time has come. `tail_ms`:
-        /// how long the user wants recorded after the moment.
-        pub fn due(&mut self, now_ms: u64, tail_ms: u64) -> Option<Highlight> {
+        /// The highlight to save a clip of now, if its time has come.
+        pub fn due(&mut self, now_ms: u64) -> Option<Highlight> {
             let g = self.group?;
-            let quiet = now_ms >= g.last_ms + QUIET_MS.max(tail_ms);
-            let long = now_ms >= g.first_ms + LONGEST_MS.max(tail_ms);
+            let quiet = now_ms >= g.last_ms + QUIET_MS;
+            let long = now_ms >= g.first_ms + LONGEST_MS;
             (quiet || long).then(|| {
                 self.group = None;
                 g.best
@@ -218,12 +217,12 @@ mod tests {
         let mut c = Combiner::default();
         c.push(Highlight::Kill, 1_000);
         c.push(Highlight::Multi(2), 3_000);
-        assert_eq!(c.due(6_000, 0), None);
+        assert_eq!(c.due(6_000), None);
         c.push(Highlight::Multi(3), 6_500);
         c.push(Highlight::Death, 7_000);
-        assert_eq!(c.due(10_000, 0), None);
-        assert_eq!(c.due(11_000, 0), Some(Highlight::Multi(3)));
-        assert_eq!(c.due(20_000, 0), None);
+        assert_eq!(c.due(10_000), None);
+        assert_eq!(c.due(11_000), Some(Highlight::Multi(3)));
+        assert_eq!(c.due(20_000), None);
     }
 
     #[test]
@@ -232,15 +231,7 @@ mod tests {
         for at in (0..12_000).step_by(3_000) {
             c.push(Highlight::Kill, at);
         }
-        assert_eq!(c.due(12_000, 0), Some(Highlight::Kill));
-    }
-
-    #[test]
-    fn the_wanted_tail_is_waited_for() {
-        let mut c = Combiner::default();
-        c.push(Highlight::Ace, 0);
-        assert_eq!(c.due(5_000, 10_000), None);
-        assert_eq!(c.due(10_000, 10_000), Some(Highlight::Ace));
+        assert_eq!(c.due(12_000), Some(Highlight::Kill));
     }
 
     #[test]
