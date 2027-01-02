@@ -261,6 +261,7 @@ impl VideoReader {
             let next = self.next_frame_at(min_pts, pool, cancel);
             return Ok(next.map(|(pts, picture)| (pts.max(min_pts), picture)));
         }
+        self.end_blur();
         let deadline = Instant::now() + at_most;
         let mut passed: Option<(f32, IMFSample)> = None;
         let mut empty = 0;
@@ -302,6 +303,7 @@ impl VideoReader {
         if self.shutter.opens() || self.shutter.holds(min_pts) {
             return self.next_blurred_for(min_pts, wanted, pool, stop);
         }
+        self.end_blur();
         let (mut empty, mut passed) = (0, false);
         while empty < MOST_EMPTY && !stop.load(Ordering::Acquire) {
             match self.read() {

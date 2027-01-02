@@ -15,9 +15,9 @@ use crate::test_dir::TestDir;
 use crate::video_out::{Gpu, MediaFoundation};
 
 /// Where pictures are missing the one before them is still there, also when a part
-/// begins.
+/// begins or ends.
 #[test]
-fn a_part_begins_with_the_picture_that_is_there() {
+fn a_picture_stays_until_the_next_one() {
     let _mf = MediaFoundation::start().unwrap();
     let dir = TestDir::new("part-stays");
     let (path, out) = (dir.join("a.mp4"), dir.join("out.mp4"));
@@ -25,10 +25,17 @@ fn a_part_begins_with_the_picture_that_is_there() {
     if film_with_gaps(&path, &times).is_none() {
         return;
     }
-    let of = crate::editor::media::video(&path, "a").unwrap();
-    let project = Project::of_stretches(vec![(of, vec![(0.5, 1.2)])]).unwrap();
-    let options = render::Options { quality: 12, ..Default::default() };
-    render::render(&project, &out, options, &AtomicU32::new(0), &AtomicBool::new(false)).unwrap();
+    let save = |part: (f64, f64)| {
+        let of = crate::editor::media::video(&path, "a").unwrap();
+        let project = Project::of_stretches(vec![(of, vec![part])]).unwrap();
+        let options = render::Options { quality: 12, ..Default::default() };
+        render::render(&project, &out, options, &AtomicU32::new(0), &AtomicBool::new(false)).unwrap();
+    };
+    save((0.1, 0.7));
+    let secs = crate::clip_file::read_video_facts(&out).unwrap().duration_secs;
+    assert!((secs - 0.6).abs() < 0.01, "{secs} s");
+
+    save((0.5, 1.2));
     let begin = crate::clip_file::probe_mp4_frame_times(&out);
     assert!(begin[0] < 0.001 && (begin[1] - (times[10] - 0.5)).abs() < 0.002, "{begin:?}");
     let sharp = Wanted { gpu: None, blurs: None, light: Exposure::NONE };

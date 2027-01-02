@@ -367,7 +367,7 @@ mod tests {
         std::fs::copy(&source.file, &made).unwrap();
         let pictures = MadePictures {
             path: made.to_string_lossy().into_owned(),
-            made_from: rewarp::clip_tag::content_len(Path::new(&source.file)),
+            made_from: rewarp::clip_tag::content_mark(Path::new(&source.file)).unwrap(),
         };
         let edit = TrimEdit { id: source.id, ends_at: source.secs, pictures: Some(pictures), ..Default::default() };
         let saved = ask(&core, Request::SaveEdit(edit.clone()));

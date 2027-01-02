@@ -4,7 +4,7 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use crate::config::Smoothness;
 
@@ -19,6 +19,8 @@ pub use plan::preview_compress;
 pub(crate) use run::Force;
 
 const EXPORTS_KEPT: usize = 8;
+/// What nobody has written to for so long was left behind when the app was ended.
+const LEFT_BEHIND: Duration = Duration::from_secs(3600);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompressCodec {
@@ -142,20 +144,23 @@ fn file_name(title: &str, clip_id: i64, o: CompressOptions) -> String {
     name
 }
 
-/// Deletes all but the `keep` newest `.mp4` files. Files in use simply stay.
+/// Deletes all but the `keep` newest `.mp4` files, and those that were never
+/// finished. Files in use simply stay.
 fn keep_newest(folder: &Path, keep: usize) {
     let Ok(entries) = std::fs::read_dir(folder) else { return };
-    let mut files: Vec<(SystemTime, PathBuf)> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            let meta = entry.metadata().ok()?;
-            let mp4 = path.extension()?.eq_ignore_ascii_case("mp4");
-            (mp4 && meta.is_file()).then(|| (meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), path))
-        })
-        .collect();
-    files.sort_unstable_by(|a, b| b.cmp(a));
-    for (_, path) in files.iter().skip(keep) {
+    let (mut videos, mut unfinished) = (Vec::new(), Vec::new());
+    for entry in entries.flatten() {
+        let (path, Ok(meta)) = (entry.path(), entry.metadata()) else { continue };
+        let Some(ending) = path.extension().filter(|_| meta.is_file()).map(|ending| ending.to_ascii_lowercase()) else { continue };
+        let changed = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        if ending == "mp4" {
+            videos.push((changed, path));
+        } else if ending == "part" && changed.elapsed().is_ok_and(|age| age > LEFT_BEHIND) {
+            unfinished.push(path);
+        }
+    }
+    videos.sort_unstable_by(|a, b| b.cmp(a));
+    for path in videos.into_iter().skip(keep).map(|(_, path)| path).chain(unfinished) {
         let _ = std::fs::remove_file(path);
     }
 }
@@ -197,7 +202,6 @@ pub(crate) fn compress_with(
 mod tests {
     use super::*;
     use crate::test_dir::TestDir;
-    use std::time::Duration;
 
     #[test]
     fn names_leave_out_automatic_parts() {
@@ -231,7 +235,12 @@ mod tests {
             file.set_modified(start + Duration::from_secs(i)).unwrap();
         }
         std::fs::write(folder.join("notes.txt"), "x").unwrap();
+        for (name, age) in [("old.mp4.part", LEFT_BEHIND * 2), ("new.mp4.part", LEFT_BEHIND / 2)] {
+            let file = std::fs::File::create(folder.join(name)).unwrap();
+            file.set_modified(SystemTime::now() - age).unwrap();
+        }
         keep_newest(&folder, EXPORTS_KEPT);
+        assert!(!folder.join("old.mp4.part").exists() && folder.join("new.mp4.part").exists(), "one is still being made");
         let left: Vec<bool> =
             (0..11).map(|i| folder.join(format!("{i}.mp4")).exists()).collect();
         let other_kept = folder.join("notes.txt").exists();

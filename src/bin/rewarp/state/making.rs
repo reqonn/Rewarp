@@ -3,12 +3,12 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, SendError};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
 use rewarp::clip_file::ClipEdit;
-use rewarp::clip_tag::content_len;
+use rewarp::clip_tag::content_mark;
 use rewarp::config::Smoothness;
 use rewarp::editor::render::{render, Options};
 use rewarp::editor::Project;
@@ -23,6 +23,18 @@ pub(super) enum Finished {
     Copy(Copied),
     /// For a clip, which the recorder makes of them.
     Pictures(MadePictures),
+}
+
+impl Finished {
+    /// Nobody waits for it any more. What is on the clipboard can still be pasted.
+    fn throw_away(self) {
+        let file = match self {
+            Self::Copy(copied) if copied.on_clipboard => return,
+            Self::Copy(copied) => copied.path,
+            Self::Pictures(made) => PathBuf::from(made.path),
+        };
+        let _ = std::fs::remove_file(file);
+    }
 }
 
 pub(super) struct Copied {
@@ -70,7 +82,7 @@ impl Muting {
 
 /// How the window hears of the work, and the work of a click on "Stop".
 #[derive(Clone, Default)]
-struct Reins {
+pub(super) struct Reins {
     progress: Arc<AtomicU32>,
     cancel: Arc<AtomicBool>,
 }
@@ -185,7 +197,7 @@ impl SmoothJob {
 
     /// Only the pictures: the recorder leaves the clip its separate sounds.
     fn pictures(&self, reins: &Reins) -> Result<Finished, String> {
-        let made_from = content_len(&self.source);
+        let made_from = content_mark(&self.source).map_err(|e| format!("open the clip: {e}"))?;
         let path = pictures_path(&self.source);
         let made = render(&self.project, &path, self.options, &reins.progress, &reins.cancel)?;
         if made.blur_is_missing {
@@ -262,7 +274,7 @@ impl RewarpUiState {
         true
     }
 
-    fn make(&mut self, what: Made, trim: Option<TrimEdit>, work: impl FnOnce(&Reins) -> Result<Finished, String> + Send + 'static) {
+    pub(super) fn make(&mut self, what: Made, trim: Option<TrimEdit>, work: impl FnOnce(&Reins) -> Result<Finished, String> + Send + 'static) {
         let reins = Reins::default();
         self.waiting.making = Some(Making { what, done: reins.progress.clone() });
         let cancel = reins.cancel.clone();
@@ -273,7 +285,9 @@ impl RewarpUiState {
             if let Some(previous) = previous {
                 let _ = previous.join();
             }
-            let _ = tx.send(work(&reins));
+            if let Err(SendError(Ok(made))) = tx.send(work(&reins)) {
+                made.throw_away();
+            }
             waker.wake();
         }));
         self.export.running = Some(RunningExport { trim, cancel, result });
@@ -292,11 +306,13 @@ impl RewarpUiState {
     pub fn stop_making(&mut self, now_secs: f64) {
         let trim = if let Some(job) = self.export.running.take() {
             job.cancel.store(true, Ordering::Relaxed);
+            // It can have been done in this very moment.
+            if let Ok(Ok(made)) = job.result.try_recv() {
+                thread::spawn(move || made.throw_away());
+            }
             job.trim
         } else if let Some(mut edit) = self.export.made.take() {
-            if let Some(made) = edit.pictures.take() {
-                thread::spawn(move || std::fs::remove_file(made.path));
-            }
+            throw_away_pictures(&mut edit);
             Some(edit)
         } else {
             return;
@@ -350,9 +366,20 @@ impl RewarpUiState {
         self.show_banner(text, now_secs + extra_secs);
     }
 
+    /// The clip is to be replaced, but it was opened and trimmed again in the meantime.
+    /// That would be lost, so saving goes on when it is closed.
+    pub fn saving_waits(&self) -> bool {
+        let told_to_close = self.frame.close_now || self.frame.quit.load(Ordering::Relaxed);
+        let in_use = |edit: &TrimEdit| edit.overwrite && self.viewer.clip == Some(edit.id);
+        self.export.made.as_ref().is_some_and(in_use) && !told_to_close && crate::ui::has_unsaved_trim(self)
+    }
+
     /// The recorder makes a clip of them. When it is just starting again, it hears of
     /// it later.
     fn hand_over_pictures(&mut self) {
+        if self.saving_waits() {
+            return;
+        }
         let Some(edit) = self.export.made.take_if(|_| self.link.up) else { return };
         self.waiting.making = None;
         if edit.overwrite && self.viewer.clip == Some(edit.id) {
@@ -360,6 +387,13 @@ impl RewarpUiState {
             self.close_viewer();
         }
         self.ask_recorder(Request::SaveEdit(edit));
+    }
+}
+
+/// They are in the clip now, or of no use any more.
+pub(super) fn throw_away_pictures(edit: &mut TrimEdit) {
+    if let Some(made) = edit.pictures.take() {
+        thread::spawn(move || Finished::Pictures(made).throw_away());
     }
 }
 

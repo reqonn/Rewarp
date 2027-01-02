@@ -135,7 +135,10 @@ pub(super) fn make(project: &Project, out: &Path, o: Options, progress: &AtomicU
             };
             match job.run(&temp) {
                 Ok(bytes) => {
-                    std::fs::rename(&temp, out).map_err(|e| format!("save result: {e}"))?;
+                    // Also stopped right at the end there is no new file.
+                    let stopped = cancel.load(Ordering::Acquire).then(|| Err(CANCELLED.to_owned()));
+                    let named = stopped.unwrap_or_else(|| std::fs::rename(&temp, out).map_err(|e| format!("save result: {e}")));
+                    named.inspect_err(|_| _ = std::fs::remove_file(&temp))?;
                     progress.store(100, Ordering::Release);
                     return Ok(Rendered { bytes, blur_is_missing: job.blur_is_missing.get() });
                 }

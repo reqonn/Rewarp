@@ -66,7 +66,7 @@ pub struct TrimEdit {
 pub struct MadePictures {
     /// The window removes it when the recorder has answered.
     pub path: String,
-    /// How long the clip was then, from [`crate::clip_tag::content_len`].
+    /// What [`crate::clip_tag::content_mark`] gave for the clip then.
     pub made_from: u64,
 }
 
@@ -204,7 +204,21 @@ impl Reply {
     }
 }
 
-pub fn ask_and_wait(request: &Request) -> Result<Reply, String> {
+/// Why there is no answer from the recorder.
+#[derive(Debug, Clone)]
+pub struct NoAnswer {
+    pub why: String,
+    /// The time was over, so it may still do what was asked.
+    pub still_busy: bool,
+}
+
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
+pub fn ask_and_wait(request: &Request) -> Result<Reply, NoAnswer> {
     pipe::ask(pipe_name(), request, request.patience())
 }
 

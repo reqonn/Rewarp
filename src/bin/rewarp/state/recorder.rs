@@ -11,10 +11,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rewarp::config::{AppConfig, LibrarySettings};
-use rewarp::ipc::{ClipChange, RecorderState, Request, Reply, TrimEdit};
+use rewarp::ipc::{ClipChange, NoAnswer, RecorderState, Reply, Request, TrimEdit};
 use rewarp::library::{clips_in_words, FoundFolder, SavedClip};
 use rewarp::win32::unix_time;
 
+use super::making::throw_away_pictures;
 use super::{RewarpUiState, Waker};
 
 const RESTART_RECORDER_AFTER_SECS: f64 = 10.0;
@@ -39,7 +40,7 @@ impl Outgoing {
         self.request.sets_recording() && !self.overtakes
     }
 
-    pub(super) fn answered(&self, result: Result<Reply, String>) -> Answer {
+    pub(super) fn answered(&self, result: Result<Reply, NoAnswer>) -> Answer {
         Answer {
             result,
             question: self.question,
@@ -54,7 +55,7 @@ impl Outgoing {
 }
 
 pub(super) struct Answer {
-    result: Result<Reply, String>,
+    result: Result<Reply, NoAnswer>,
     question: bool,
     /// To a request to go back to a backup.
     restores: bool,
@@ -117,6 +118,16 @@ impl Queue {
     }
 }
 
+/// An edit that was to be saved, without an answer. What became of it shows when a
+/// recorder answers again.
+struct Unanswered {
+    edit: TrimEdit,
+    /// Which recorder may still be busy with it, if it may.
+    busy: Option<u32>,
+    /// Size of the clip at that time.
+    bytes: Option<u64>,
+}
+
 pub(super) struct RecorderLink {
     requests: Sender<Outgoing>,
     /// For those that overtake. `None` in tests, which play the recorder.
@@ -137,9 +148,9 @@ pub(super) struct RecorderLink {
     /// Backups that are being restored, oldest first: the clips folder at the
     /// time each was asked for. Settings wait until they are done.
     restoring: Vec<String>,
-    /// An edit that did not become a file. Without an answer the recorder may
-    /// still be busy with it.
+    /// An edit that did not become a file, and those nobody knows that of yet.
     not_saved: Option<TrimEdit>,
+    unanswered: Vec<Unanswered>,
     last_question_at: f64,
     /// The lists held here cannot be trusted: ask for them, changed or not.
     pub(super) needs_full_lists: bool,
@@ -172,6 +183,7 @@ impl RecorderLink {
             fast_open: Cell::new(0),
             restoring: Vec::new(),
             not_saved: None,
+            unanswered: Vec::new(),
             last_question_at: f64::NEG_INFINITY,
             needs_full_lists: first_answer.is_none(),
             last_auto_close: first_answer.map(|s| s.news.close_window),
@@ -649,10 +661,6 @@ impl RewarpUiState {
 
     fn take_answer(&mut self, mut answer: Answer, now_secs: f64) {
         self.link.up = answer.result.is_ok();
-        // They are in the clip now, or of no use any more.
-        if let Some(pictures) = answer.edit.as_mut().and_then(|edit| edit.pictures.take()) {
-            thread::spawn(move || std::fs::remove_file(pictures.path));
-        }
         if answer.restores && !self.recorder.restoring.is_empty() {
             let folder_before = self.recorder.restoring.remove(0);
             let now = answer.result.as_ref().ok().and_then(|reply| reply.state.as_ref());
@@ -660,10 +668,21 @@ impl RewarpUiState {
                 self.take_restored(&folder_before, &now.config.library);
             }
         }
-        let Ok(response) = answer.result else {
-            self.recorder.needs_full_lists = true;
-            return;
+        let response = match answer.result {
+            Ok(response) => response,
+            Err(silence) => {
+                self.recorder.needs_full_lists = true;
+                let busy = silence.still_busy.then_some(self.snapshot.recorder.pid);
+                let unanswered = answer.edit.map(|edit| {
+                    let bytes = self.any_clip(edit.id).map(|clip| clip.bytes);
+                    Unanswered { edit, busy, bytes }
+                });
+                self.recorder.unanswered.extend(unanswered);
+                return;
+            }
         };
+        // They are in the clip now, or of no use any more.
+        answer.edit.iter_mut().for_each(throw_away_pictures);
         let replaced = answer.edit.as_ref().filter(|edit| edit.overwrite).map(|edit| edit.id);
         if !response.ok && !answer.question {
             // The change is already on screen but did not happen. The recorder
@@ -679,6 +698,7 @@ impl RewarpUiState {
                 self.snapshot.recording = snapshot.recording;
             } else if knows_all {
                 self.take_over_snapshot(snapshot);
+                self.look_after_unanswered(now_secs);
             }
         }
         // The file of its picture is another one now.
@@ -693,6 +713,25 @@ impl RewarpUiState {
                 self.refused = Some(message.clone());
             }
             self.show_banner(message, now_secs);
+        }
+    }
+
+    /// Once the lists are new they tell whether an edit without an answer was saved.
+    /// If not, its clip opens again.
+    fn look_after_unanswered(&mut self, now_secs: f64) {
+        if self.recorder.needs_full_lists {
+            return;
+        }
+        for Unanswered { mut edit, busy, bytes } in std::mem::take(&mut self.recorder.unanswered) {
+            if busy == Some(self.snapshot.recorder.pid) {
+                // Nobody knows, and it may still read the pictures.
+                continue;
+            }
+            throw_away_pictures(&mut edit);
+            if self.any_clip(edit.id).is_some_and(|clip| Some(clip.bytes) == bytes) {
+                self.keep_trim(Some(edit));
+                self.show_banner("Could not save: the recorder stopped. Try again", now_secs);
+            }
         }
     }
 

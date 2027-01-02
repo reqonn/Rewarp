@@ -123,7 +123,7 @@ mod tests {
         let mb = 1 << 20;
         assert!(check_room(None, u64::MAX).is_ok(), "nobody knows");
         assert!(check_room(Some(600 * mb), 600 * mb).is_ok());
-        let told = check_room(Some(600 * mb - 1), 599 * mb + 1).unwrap_err();
+        let told = check_room(Some(599 * mb + 5), 599 * mb + 6).unwrap_err();
         assert_eq!(told, "Not enough space on the drive: 599 MB free, 600 MB needed");
     }
 

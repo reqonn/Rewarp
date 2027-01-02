@@ -103,7 +103,7 @@ impl Worker {
     }
 
     fn obey(&mut self, order: Order, before: Option<Order>) {
-        let was = self.video.size_out();
+        let (was, lit) = (self.video.size_out(), self.video.light());
         if let Some((w, h)) = order.size {
             self.video.fit_into(w, h);
         }
@@ -118,7 +118,8 @@ impl Worker {
         let (w, h) = self.video.size_out();
         self.queue_max = pixels_to_hold(w, h);
         // The picture that stands still is made again if it has to look different.
-        let differs = (w, h) != was || before.is_some_and(|before| before.light != order.light);
+        // While it played it may have been less smooth than it should be.
+        let differs = (w, h) != was || before.is_some() && self.video.light() != lit;
         if !self.playing && self.seek.is_none() && differs {
             self.seek = Some(self.position());
         }
@@ -143,6 +144,7 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::sync::{Mutex, MutexGuard, PoisonError};
     use std::thread;
     use std::time::Instant;
 
@@ -154,6 +156,14 @@ mod tests {
     use crate::test_dir::TestDir;
 
     const FRAME: f32 = 1.0 / 30.0;
+
+    /// All players share what was found out about the PC.
+    fn one_at_a_time() -> MutexGuard<'static, ()> {
+        static TURN: Mutex<()> = Mutex::new(());
+        let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        EFFORT.start_over();
+        turn
+    }
 
     /// A wall that goes by. `None` on machines without a real graphics card.
     fn clip(dir: &TestDir) -> Option<PathBuf> {
@@ -197,6 +207,7 @@ mod tests {
 
     #[test]
     fn a_clip_plays_smoother_and_as_it_is_again() {
+        let _turn = one_at_a_time();
         let dir = TestDir::new("plays-smooth");
         let Some(clip) = clip(&dir) else { return };
         wait_until_ready();
@@ -219,6 +230,7 @@ mod tests {
     /// that stands still changes at once.
     #[test]
     fn a_still_picture_is_as_smooth_as_a_playing_one() {
+        let _turn = one_at_a_time();
         let dir = TestDir::new("still-smooth");
         let Some(clip) = clip(&dir) else { return };
         wait_until_ready();
@@ -245,10 +257,36 @@ mod tests {
         assert!(player.newest_picture(&mut seen).is_none());
     }
 
+    /// What plays is sharp there, and what stands still is not.
+    #[test]
+    fn a_slow_pc_makes_it_smooth_when_it_is_paused() {
+        let dir = TestDir::new("slow-smooth");
+        let Some(clip) = clip(&dir) else { return };
+        let _turn = one_at_a_time();
+        wait_until_ready();
+        let player = open(&clip, 0.5);
+        let mut seen = 0;
+        next(&player, &mut seen).unwrap();
+        EFFORT.is_too_slow(NO_BLUR - 1);
+        while player.smoothing() != Smoothing::OnlyPaused {
+            next(&player, &mut seen).unwrap();
+        }
+        // What was made before comes first.
+        (0..12).for_each(|_| _ = next(&player, &mut seen).unwrap());
+        let sharp = next(&player, &mut seen).unwrap();
+        player.set_playing(false);
+        let began = Instant::now();
+        while next(&player, &mut seen).unwrap() * 10 > sharp * 8 {
+            assert!(began.elapsed() < Duration::from_secs(30), "it stays sharp");
+        }
+        EFFORT.start_over();
+    }
+
     /// On a PC that needs long for every jump there is no wrong picture on the
     /// way, and it still gets there.
     #[test]
     fn a_long_jump_shows_nothing_in_between() {
+        let _turn = one_at_a_time();
         let dir = TestDir::new("jump-smooth");
         let Some(clip) = clip(&dir) else { return };
         wait_until_ready();

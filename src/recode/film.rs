@@ -193,8 +193,8 @@ impl Shutter {
         self.before.as_ref().is_some_and(|(_, until)| secs < *until)
     }
 
-    fn wants(&self, secs: f64) -> bool {
-        self.blur.as_ref().is_none_or(|b| b.wants(secs, self.light.open))
+    fn wants(&mut self, secs: f64) -> bool {
+        self.blur.as_mut().is_none_or(|b| b.wants(secs, self.light.open))
     }
 
     fn needs_more(&self, secs: f64) -> bool {

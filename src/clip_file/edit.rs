@@ -18,7 +18,7 @@ use super::pieces::{Frames, Piece};
 use super::remade_sound::RemadeSound;
 use super::sound::write_sound;
 use crate::capture::{make_again, Again};
-use crate::clip_tag::content_len;
+use crate::clip_tag::content_mark;
 use crate::library::rights::{is_refusal, when_free, REFUSED};
 use crate::library::{check_room, room_on_drive, Mark, ROOM_TO_SPARE};
 use crate::win32::rename_new;
@@ -33,7 +33,7 @@ const MOST_AGAIN_SECS: f64 = 60.0;
 /// Without new pictures a part has to have a key frame of its own.
 pub(super) const TOO_SHORT: &str = "A part between two cuts is too short for this clip";
 pub(super) const STILL_SAVING: &str = "This clip is still being saved";
-pub(super) const CHANGED: &str = "The file of this clip has changed meanwhile, so nothing was saved";
+pub const CHANGED: &str = "The file of this clip has changed meanwhile, so nothing was saved";
 
 /// What to do with a clip. Times are seconds of the source; sound tracks are counted without
 /// the mix.
@@ -54,7 +54,7 @@ pub struct ClipEdit<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct NewPictures<'a> {
     pub file: &'a Path,
-    /// How long the clip was when they were made of it, without what Rewarp writes behind it.
+    /// What [`content_mark`] gave for the clip when they were made of it.
     pub made_from: u64,
 }
 
@@ -97,12 +97,13 @@ pub(super) fn edit_with(
         return Err("Nothing would be left of this clip".into());
     }
     let _only = OnlyEdit::of(dst)?;
-    let content = content_len(src);
+    let not_open = |e: std::io::Error| format!("open the clip: {e}");
+    let content = content_mark(src).map_err(not_open)?;
     if spec.pictures.is_some_and(|new| new.made_from != content) {
         return Err(CHANGED.into());
     }
-    let source = File::open(src).map_err(|e| format!("open the clip: {e}"))?;
-    let source_len = source.metadata().map_err(|e| format!("open the clip: {e}"))?.len();
+    let source = File::open(src).map_err(not_open)?;
+    let source_len = source.metadata().map_err(not_open)?.len();
     let folder = dst.parent().unwrap_or(Path::new(""));
     if !folder.as_os_str().is_empty() {
         fs::create_dir_all(folder).map_err(|e| format!("create folder: {e}"))?;
@@ -189,7 +190,7 @@ pub(crate) fn put_back(clip: &Path) -> bool {
 
 /// Puts the finished file in the place of the clip it was made of. That one steps aside first
 /// and is deleted last, so there is a whole clip on the disk at every moment. No other file is
-/// replaced on the way. `content`: how long the clip was, without what Rewarp writes behind it.
+/// replaced on the way. `content`: what [`content_mark`] gave for the clip.
 pub(super) fn put_in_place(temp: TempFile, dst: &Path, content: u64) -> Result<(), String> {
     let failed = |e: std::io::Error| not_in_place(&e);
     if !dst.exists() {
@@ -203,7 +204,7 @@ pub(super) fn put_in_place(temp: TempFile, dst: &Path, content: u64) -> Result<(
     };
     // Somebody can have moved the clip away and put another file there. Only seen for certain
     // now, as one that is still being written cannot be read.
-    if content_len(&backup) != content {
+    if content_mark(&backup).ok() != Some(content) {
         return Err(back(CHANGED.into()));
     }
     if let Err(e) = temp.rename_to(dst) {
@@ -464,18 +465,20 @@ impl EditWriter<'_> {
         let len = file.metadata().map_err(failed)?.len();
         let movie = read_movie(&mut file)?;
         let video = movie.video().ok_or("read new pictures: there are none")?;
+        let frames = present_samples(&video.samples, len);
+        // They may replace those of a clip, so half of them are not enough.
+        if frames.is_empty() || frames.len() < video.samples.len() {
+            return Err("read new pictures: some are missing".into());
+        }
         let mut from = BufReader::with_capacity(WRITE_BUFFER, file);
         let mut at = from.seek(SeekFrom::Start(0)).map_err(failed)?;
-        let mut samples = Vec::with_capacity(video.samples.len());
-        for frame in present_samples(&video.samples, len) {
+        let mut samples = Vec::with_capacity(frames.len());
+        for frame in frames {
             check_cancelled(self.spec)?;
             from.seek_relative(frame.offset as i64 - at as i64).map_err(failed)?;
             let written = self.out.copy(&mut from, frame.size, frame.lasts)?;
             at = frame.offset + u64::from(frame.size);
             samples.push(FileSample { shown_later: frame.shown_later, is_key: frame.is_key, ..written });
-        }
-        if samples.is_empty() {
-            return Err("read new pictures: there are none".into());
         }
         Ok(picture_track(video, samples))
     }

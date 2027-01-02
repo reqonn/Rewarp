@@ -106,6 +106,18 @@ impl VideoReader {
         (self.shutter.light, self.shutter.step, self.shutter.quick) = (light, None, false);
     }
 
+    /// What the shutter lets in now.
+    pub(in crate::player) fn light(&self) -> Exposure {
+        self.shutter.light
+    }
+
+    /// Sharp pictures follow. Comes before each of them.
+    pub(super) fn end_blur(&mut self) {
+        if let Some(blitter) = &mut self.blitter {
+            blitter.end_blur();
+        }
+    }
+
     /// The same for pictures that are played, each about `step` seconds of the
     /// clip after the one before. Comes after `fit_into`. `down`: so many
     /// steps the card was too slow for, see [`MOST`]. Returns the one it is on now:
@@ -179,8 +191,10 @@ impl VideoReader {
             !passed
         });
         if let Some((Ahead { pts, .. }, begun)) = begun.or_else(|| self.begin(min_pts, wanted, &is_over, false, &mut passed)) {
-            // After a jump the first picture is wanted as soon as possible.
-            if let Some(step) = self.shutter.step.filter(|_| std::mem::replace(&mut self.shutter.runs, true)) {
+            // After a jump the first picture is wanted as soon as possible. Once the
+            // shutter is closed only what was read already is still to come.
+            let opens = self.shutter.opens();
+            if let Some(step) = self.shutter.step.filter(|_| std::mem::replace(&mut self.shutter.runs, true) && opens) {
                 self.shutter.begun = self.begin(pts + step, f32::INFINITY, &is_over, true, &mut false);
             }
             if let Some(stored) = self.blitter.as_mut()?.finish(begun, pool) {
@@ -188,13 +202,17 @@ impl VideoReader {
             }
             self.no_blur("the card does not hand the pictures out", Some(pts));
         }
+        if self.shutter.opens() || self.shutter.holds(min_pts) {
+            return None;
+        }
         // They go on sharp.
-        if self.shutter.broken { self.next_frame_for(min_pts, wanted, pool, stop) } else { None }
+        let next = self.next_frame_for(min_pts, wanted, pool, stop)?;
+        Some(Next { passed: next.passed || passed, ..next })
     }
 
     /// Reads on until the card can begin with the first picture at or after
     /// `min_pts`, or with the one that is on the screen at `wanted`. `None`:
-    /// there is none, or the card cannot do it. `busy`: one that was begun is
+    /// there is none, the card cannot do it, or the shutter is closed by now. `busy`: one that was begun is
     /// still to be fetched. `passed`: others came before it.
     fn begin(&mut self, min_pts: f32, wanted: f32, stop: &dyn Fn() -> bool, busy: bool, passed: &mut bool) -> Option<(Ahead, Begun)> {
         let light = self.shutter.light;
@@ -213,7 +231,7 @@ impl VideoReader {
                     };
                     return self.shutter.ahead.pop_front().zip(Some(begun));
                 }
-            } else if over {
+            } else if over || !self.shutter.opens() {
                 return None;
             }
             match self.read() {
@@ -338,21 +356,45 @@ mod tests {
         }
     }
 
-    /// The PC is too slow for it while it plays.
+    /// Plays five pictures with `before` and the others with `after`.
+    fn play_on(reader: &mut VideoReader, before: Exposure, after: (Exposure, u8)) -> Vec<(f32, ColorImage)> {
+        reader.play_with_shutter(before, 0.001, 0);
+        reader.seek(0.0);
+        let mut got: Vec<_> = (0..5).map(|n| next(reader, n as f32 * FRAME).unwrap()).collect();
+        reader.play_with_shutter(after.0, 0.001, after.1);
+        while let Some(picture) = next(reader, got[got.len() - 1].0 + 0.001) {
+            got.push(picture);
+        }
+        got
+    }
+
+    /// Somebody turned it off while it plays, or the PC is too slow for it.
     #[test]
     fn closing_the_shutter_loses_no_picture() {
         let dir = TestDir::new("close-blur");
         let Some(mut reader) = reader(&dir, SIZE, 30) else { return };
         let sharp = read(&mut reader, 0.0, 0.001);
-        reader.play_with_shutter(ONE_FRAME, 0.001, 0);
-        reader.seek(0.0);
-        let mut got: Vec<_> = (0..5).map(|n| next(&mut reader, n as f32 * FRAME).unwrap()).collect();
-        reader.set_shutter(Exposure::NONE);
-        while let Some(picture) = next(&mut reader, got[got.len() - 1].0 + 0.001) {
-            got.push(picture);
+        for closed in [(Exposure::NONE, 0), (ONE_FRAME, NO_BLUR)] {
+            let got = play_on(&mut reader, ONE_FRAME, closed);
+            assert_eq!(times(&got), times(&sharp));
+            assert!(blurred(&got[4].1, &sharp[4].1) && got[10..].iter().zip(&sharp[10..]).all(|(a, b)| contrast(&a.1) == contrast(&b.1)));
+            // And nothing is read ahead or kept on the card any more.
+            assert!(!reader.shutter.holds(0.0) && !reader.blitter.as_ref().unwrap().is_ready_to_blur());
         }
-        assert_eq!(times(&got), times(&sharp));
-        assert!(blurred(&got[4].1, &sharp[4].1) && got[10..].iter().zip(&sharp[10..]).all(|(a, b)| contrast(&a.1) == contrast(&b.1)));
+    }
+
+    /// Of many pictures in a long exposure some are left out. All of them come all
+    /// the same when it gets shorter.
+    #[test]
+    fn a_shorter_exposure_loses_no_picture() {
+        let dir = TestDir::new("shorter-blur");
+        let Some(mut reader) = reader(&dir, SIZE, 30) else { return };
+        let all = read(&mut reader, 0.0, 0.001);
+        for after in [Exposure::of(0.5 * f64::from(FRAME)), Exposure::NONE] {
+            let got = play_on(&mut reader, Exposure::of(8.0 * f64::from(FRAME)), (after, 0));
+            assert_eq!(times(&got), times(&all));
+            assert!(!reader.cannot_blur());
+        }
     }
 
     /// As in a clip whose pictures get smaller in the middle.
@@ -396,7 +438,7 @@ mod tests {
             }
             reader.seek(0.0);
             let mut got: Vec<_> = (0..5).map(|n| next(&mut reader, n as f32 * FRAME).unwrap()).collect();
-            reader.blitter.as_mut().unwrap().lose_blur();
+            reader.end_blur();
             while let Some(picture) = next(&mut reader, got[got.len() - 1].0 + 0.001) {
                 got.push(picture);
             }

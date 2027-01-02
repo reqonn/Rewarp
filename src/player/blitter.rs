@@ -248,7 +248,7 @@ impl Chain {
             let care = if self.blit.quick { Care::Light } else { Care::Quick };
             self.blur = Some(MotionBlur::new(&card.device, (self.blit.out_w, self.blit.out_h), format, care)?);
         }
-        if self.blur.as_ref().is_some_and(|blur| !blur.wants(secs, open)) {
+        if self.blur.as_mut().is_some_and(|blur| !blur.wants(secs, open)) {
             return Ok(());
         }
         let _hold = card.hold();
@@ -364,21 +364,31 @@ impl Blitter {
         chain.slots.get_mut(begun.0)?.read(&self.card, size, chain.swap, pool)
     }
 
-    /// As if the card had given up.
+    /// Gives back what only blurred pictures need, which is a lot of memory.
+    pub(super) fn end_blur(&mut self) {
+        if self.chain.as_mut().and_then(|chain| chain.blur.take()).is_some() {
+            self.free_released();
+        }
+    }
+
     #[cfg(test)]
-    pub(super) fn lose_blur(&mut self) {
-        self.chain.iter_mut().for_each(|chain| chain.blur = None);
+    pub(super) fn is_ready_to_blur(&self) -> bool {
+        self.chain.as_ref().is_some_and(|chain| chain.blur.is_some())
+    }
+
+    fn release_chain(&mut self) {
+        if self.chain.take().is_some() {
+            self.free_released();
+        }
     }
 
     /// Direct3D frees released textures only once unbound and at the next flush.
-    fn release_chain(&mut self) {
-        if self.chain.take().is_some() {
-            let _hold = self.card.hold();
-            // SAFETY: plain calls on a live object.
-            unsafe {
-                self.card.context.ClearState();
-                self.card.context.Flush();
-            }
+    fn free_released(&self) {
+        let _hold = self.card.hold();
+        // SAFETY: plain calls on a live object.
+        unsafe {
+            self.card.context.ClearState();
+            self.card.context.Flush();
         }
     }
 }

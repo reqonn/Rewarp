@@ -246,7 +246,7 @@ fn a_failed_upgrade_changes_nothing() {
     let conn = old_database(&path);
     conn.execute_batch("CREATE TABLE clips_by_time (x)").unwrap();
     let error = ClipStore::open(&path).err().unwrap();
-    assert!(error.starts_with("init schema: "), "{error}");
+    assert!(error.starts_with("bring the list of clips up to date: "), "{error}");
     assert_eq!(missing(&conn), ["bookmarks", "smooth"]);
     conn.execute_batch("DROP TABLE clips_by_time").unwrap();
     assert_eq!(
@@ -274,7 +274,7 @@ fn a_damaged_database_is_an_error() {
     let path = dir.join("clips.db");
     fs::write(&path, "this is no database ".repeat(400)).unwrap();
     let error = ClipStore::open(&path).err().unwrap();
-    assert!(error.starts_with("init schema: "), "{error}");
+    assert!(error.starts_with("bring the list of clips up to date: "), "{error}");
     // It must be possible to set the file aside now.
     fs::rename(&path, dir.join("damaged.db")).unwrap();
 

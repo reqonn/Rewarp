@@ -7,7 +7,7 @@ use rewarp::library::Mark;
 use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant};
 
-use rewarp::ipc::{ClipChange, MadePictures, Reply, ShowClip, TrimEdit};
+use rewarp::ipc::{ClipChange, MadePictures, NoAnswer, Reply, ShowClip, TrimEdit};
 
 use super::jobs::Starter;
 use super::making::{Copied, Finished, Muting, RunningExport};
@@ -29,8 +29,8 @@ impl FakeRecorder {
         self.answers.send(to.answered(Ok(response))).unwrap();
     }
 
-    fn fail(&self, to: &Outgoing) {
-        self.answers.send(to.answered(Err("gone".into()))).unwrap();
+    fn fail(&self, to: &Outgoing, still_busy: bool) {
+        self.answers.send(to.answered(Err(NoAnswer { why: "gone".into(), still_busy }))).unwrap();
     }
 }
 
@@ -638,6 +638,46 @@ fn an_edit_that_was_not_saved_opens_again() {
     assert_eq!((again.viewer.trim.range(), again.viewer.muted_tracks.as_slice()), ((3.0, 9.0), [1].as_slice()), "it was open again");
 }
 
+/// The recorder crashed, or was busy for longer than anybody waits.
+#[test]
+fn an_edit_without_an_answer_opens_again_if_it_was_not_saved() {
+    let ctx = egui::Context::default();
+    let dir = TestDir::new("no-answer");
+    let file = dir.join("pictures.mp4");
+    let before = 5;
+    let after = |still_busy: bool, pid: u32, bytes: u64| {
+        let (mut state, recorder) = test_state();
+        state.snapshot.recorder.pid = before;
+        state.snapshot.library.clips = vec![clip(7, 1, 20.0)];
+        std::fs::write(&file, "").unwrap();
+        let pictures = Some(MadePictures { path: file.to_string_lossy().into_owned(), made_from: 5 });
+        let edit = TrimEdit { id: 7, starts_at: 3.0, ends_at: 9.0, overwrite: true, pictures, ..Default::default() };
+        state.ask_recorder(Request::SaveEdit(edit));
+        recorder.fail(&recorder.next(), still_busy);
+        state.take_in_results(&ctx, 1.0);
+        assert!(state.viewer.clip.is_none() && file.exists(), "nobody knows yet");
+        let question = recorder.next();
+        assert!(matches!(question.request, Request::State));
+        let mut now = state.snapshot.clone();
+        (now.recorder.pid, now.library.clips[0].bytes) = (pid, bytes);
+        recorder.answer(&question, response(Some(now)));
+        state.take_in_results(&ctx, 2.0);
+        state
+    };
+    // As big as before.
+    let same = clip(7, 1, 20.0).bytes;
+    for (still_busy, pid) in [(true, 6), (false, 6), (false, before)] {
+        let state = after(still_busy, pid, same);
+        assert_eq!((state.viewer.clip, state.viewer.trim.range()), (Some(7), (3.0, 9.0)));
+        assert_eq!(banner(&state), "Could not save: the recorder stopped. Try again");
+        wait_until(|| !file.exists());
+    }
+    assert!(after(true, before, same).viewer.clip.is_none() && file.exists(), "it may still be busy with it");
+    let saved = after(false, 6, same + 1);
+    assert!(saved.viewer.clip.is_none() && saved.banner.is_none());
+    wait_until(|| !file.exists());
+}
+
 #[test]
 fn a_refused_change_asks_for_the_full_lists() {
     let (mut state, recorder) = test_state();
@@ -677,7 +717,7 @@ fn a_lost_recorder_is_started_every_ten_seconds() {
     });
     let ctx = egui::Context::default();
     state.take_in_results(&ctx, 9.0);
-    recorder.fail(&recorder.next());
+    recorder.fail(&recorder.next(), false);
     assert_eq!(starts(), 0);
     state.take_in_results(&ctx, 10.5);
     wait_until(|| starts() == 1);
@@ -977,6 +1017,33 @@ fn a_smoother_clip_is_saved_by_the_recorder() {
     }
 }
 
+/// Nobody may have the clip open then, but what was trimmed since is not thrown away.
+#[test]
+fn a_clip_that_was_trimmed_again_is_replaced_when_it_is_closed() {
+    let opened_again = |overwrite: bool| {
+        let (mut state, recorder, made) = saving_smoother(overwrite);
+        state.reset_viewer_for(&clip(7, 1, 20.0), 2.0);
+        state.viewer.trim.to = 12.0;
+        made.send(Ok(Finished::Pictures(MadePictures { path: "made.mp4".into(), made_from: 5 }))).unwrap();
+        state.take_made_file(3.0);
+        (state, recorder)
+    };
+    for told_to_close in [false, true] {
+        let (mut state, recorder) = opened_again(true);
+        assert!(state.saving_waits() && state.unfinished().save);
+        assert!(state.viewer.clip == Some(7) && recorder.requests.try_recv().is_err());
+        // By hand, or because a game starts.
+        if told_to_close { state.frame.close_now = true } else { state.close_viewer() }
+        state.take_made_file(4.0);
+        assert!(!state.saving_waits() && !state.unfinished().save && state.viewer.clip.is_none());
+        assert!(matches!(recorder.next().request, Request::SaveEdit(edit) if edit.starts_at == 3.0));
+    }
+    // A new clip does not need the file of this one.
+    let (state, recorder) = opened_again(false);
+    assert!(!state.saving_waits() && state.viewer.clip == Some(7));
+    assert!(matches!(recorder.next().request, Request::SaveEdit(_)));
+}
+
 #[test]
 fn a_smoother_clip_that_was_not_saved_opens_again() {
     let ctx = egui::Context::default();
@@ -1003,6 +1070,36 @@ fn a_smoother_clip_that_was_not_saved_opens_again() {
     for recorder in [recorder, recorder_2] {
         assert!(recorder.requests.try_iter().all(|sent| sent.request.is_question()), "nothing was saved");
     }
+}
+
+/// Stopped in the very moment it was done, or while it went on for a while.
+#[test]
+fn a_file_that_comes_too_late_is_thrown_away() {
+    let dir = TestDir::new("too-late");
+    let file = |name: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, "").unwrap();
+        path
+    };
+    let pictures = |path: &Path| Finished::Pictures(MadePictures { path: path.to_string_lossy().into_owned(), made_from: 5 });
+    let copy = |path: &Path, on_clipboard| Finished::Copy(Copied { path: path.to_owned(), bytes: 1, on_clipboard, not_smooth: false });
+    let all @ [made, copied, pasted, late] = &["made", "copied", "pasted", "late"].map(file);
+    for done in [pictures(made), copy(copied, false), copy(pasted, true)] {
+        let (mut state, _recorder, tx) = saving_smoother(false);
+        tx.send(Ok(done)).unwrap();
+        state.stop_making(2.0);
+    }
+    let (mut state, _recorder) = test_state();
+    let (go, wait) = channel();
+    let done = pictures(late);
+    state.make(Made::Clip, None, move |_| {
+        wait.recv().unwrap();
+        Ok(done)
+    });
+    state.stop_making(2.0);
+    go.send(()).unwrap();
+    wait_until(|| all.iter().filter(|path| path.exists()).count() == 1);
+    assert!(pasted.exists(), "it is on the clipboard");
 }
 
 /// One file is made at a time.

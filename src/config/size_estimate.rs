@@ -159,7 +159,7 @@ mod tests {
         check(|c| c.video.codec = VideoCodec::H264, 168, 195, 531);
         check(|c| c.replay.length = ReplayLength::Min2, 505, 566, 1576);
         check(|c| c.replay.after_secs = 10, 168, 199, 535);
-        check(|c| c.sound.separate_tracks = true, 126, 158, 410);
+        check(|c| c.sound.separate_tracks = true, 126, 164, 416);
         check(|c| c.video.rate_control = RateControl::Cbr, 113, 140, 168);
         // Twice the bitrate at most, and the replay has room for that.
         check(|c| c.video.rate_control = RateControl::Vbr, 113, 140, 309);

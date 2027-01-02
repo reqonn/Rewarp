@@ -19,6 +19,9 @@ const BELIEVED_AFTER: i64 = 400 * MS;
 /// An old picture is back sooner than this. What takes longer is a cursor that
 /// blinks, or a wheel that turns in a menu.
 const BACK_AFTER: i64 = 200 * MS;
+/// If nothing else came for so long, the same mark is another picture: something
+/// small can move between the lines, as in a menu.
+const SAME_AGAIN_AFTER: i64 = 50 * MS;
 /// So many pictures are remembered, and so many of those that come back.
 const REMEMBERED: usize = 32;
 const OLD_ONES: usize = 4;
@@ -147,8 +150,10 @@ fn mark_of(pixels: impl Iterator<Item = u32>, hdr: bool) -> Mark {
 struct Old {
     /// Those that come back again and again.
     marks: VecDeque<Mark>,
-    /// The newest picture of the game, and those before it with their times.
+    /// The newest picture of the game, when it was new, and those before it with
+    /// their times.
     newest: Option<Mark>,
+    new_at: i64,
     before: VecDeque<(Mark, i64)>,
     /// When something else than the old one came.
     other_at: Option<i64>,
@@ -172,7 +177,9 @@ impl Old {
         let other_at = *self.other_at.get_or_insert(now);
         if self.newest == Some(mark) {
             self.other_at = Some(now);
-            return false;
+            let again = now - self.new_at >= SAME_AGAIN_AFTER;
+            self.new_at = if again { now } else { self.new_at };
+            return again;
         }
         let mut known = mark == BLACK || self.marks.contains(&mark);
         if !known && self.before.iter().any(|(other, at)| *other == mark && now - at < BACK_AFTER) {
@@ -192,6 +199,7 @@ impl Old {
             remember(&mut self.before, (mark, now), REMEMBERED);
             return false;
         }
+        self.new_at = now;
         if let Some(newest) = self.newest.replace(mark) {
             remember(&mut self.before, (newest, now), REMEMBERED);
         }
@@ -398,8 +406,8 @@ mod tests {
         let mut old = Old::default();
         assert_eq!(taken(&mut old, (100..140).flat_map(|n| [BLACK, n])), (101..140).collect::<Vec<_>>());
         // 400 ms of nothing else.
-        let loads = taken(&mut old, [BLACK; 200]);
-        assert_eq!(loads, [BLACK]);
+        let loads = taken(&mut old, [BLACK; 60]);
+        assert_eq!(loads, [BLACK; 2]);
         assert_eq!(taken(&mut old, [BLACK, 200, BLACK, 201, BLACK, 202]), [200, 201, 202]);
     }
 
@@ -409,10 +417,13 @@ mod tests {
         let mut old = knowing(OLD);
         // The very first one is not trusted, whatever it is.
         assert_eq!(taken(&mut old, [48, OLD, 49, OLD, 50]), [49, 50]);
-        assert!(taken(&mut old, [OLD, 50].repeat(100)).is_empty());
+        // A small thing may move where no line is, so it is not left out for long.
+        assert!(taken(&mut old, [OLD, 50].repeat(3)).is_empty());
+        let still = taken(&mut old, [OLD, 50].repeat(100));
+        assert!(!still.contains(&OLD) && still.len() == 25, "{still:?}");
         assert_eq!(taken(&mut old, [OLD, 51, OLD, 52]), [51, 52]);
         // From the start, and nothing old in between.
-        assert_eq!(taken(&mut Old::default(), [60; 100]), [60]);
+        assert_eq!(taken(&mut Old::default(), [60; 57]), [60]);
     }
 
     #[test]

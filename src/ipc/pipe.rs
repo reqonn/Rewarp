@@ -27,7 +27,7 @@ use windows::Win32::System::Pipes::{
 use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
-use super::{Request, Reply};
+use super::{NoAnswer, Reply, Request};
 use access::{is_trusted_program, own_folder, Access};
 
 const MAX_LINE: usize = 64 * 1024 * 1024;
@@ -65,15 +65,19 @@ pub(super) fn ask(
     pipe_name: &str,
     request: &Request,
     at_most: Duration,
-) -> Result<Reply, String> {
-    let pipe = Pipe::open(pipe_name).ok_or("The recorder is not running")?;
-    let mut line = serde_json::to_vec(request).map_err(|e| format!("This cannot be asked: {e}"))?;
+) -> Result<Reply, NoAnswer> {
+    let none = |why: &str| NoAnswer { why: why.to_owned(), still_busy: false };
+    let pipe = Pipe::open(pipe_name).ok_or_else(|| none("The recorder is not running"))?;
+    let mut line = serde_json::to_vec(request).map_err(|e| none(&format!("This cannot be asked: {e}")))?;
     line.push(b'\n');
-    pipe.write_all(&line, WRITE_WITHIN).ok_or("The recorder does not take the request")?;
-    let answer = LineReader::default()
-        .next(&pipe, at_most, None)
-        .ok_or("The recorder does not answer")?;
-    serde_json::from_slice(&answer).map_err(|e| format!("The recorder's answer cannot be read: {e}"))
+    pipe.write_all(&line, WRITE_WITHIN).ok_or_else(|| none("The recorder does not take the request"))?;
+    let asked_at = Instant::now();
+    let answer = LineReader::default().next(&pipe, at_most, None).ok_or_else(|| NoAnswer {
+        // Sooner than that it has gone.
+        still_busy: asked_at.elapsed() >= at_most,
+        ..none("The recorder does not answer")
+    })?;
+    serde_json::from_slice(&answer).map_err(|e| none(&format!("The recorder's answer cannot be read: {e}")))
 }
 
 /// Whether the recorder at the other end belongs to another copy of Rewarp. It
@@ -632,6 +636,22 @@ mod tests {
                 assert!(text.contains("hello"), "{text}");
             }
         });
+    }
+
+    /// A thread that died lets go of its pipe at once.
+    #[test]
+    fn busy_is_told_from_gone() {
+        let slow = |_| {
+            std::thread::sleep(Duration::from_millis(300));
+            Reply::default()
+        };
+        let still_busy = |name: &str, at_most: u64| {
+            drop(open_soon(name));
+            ask(name, &Request::State, Duration::from_millis(at_most)).unwrap_err().still_busy
+        };
+        with_server("busy", slow, |name| assert!(still_busy(name, 50)));
+        with_server("gone", |_| panic!("expected by the test"), |name| assert!(!still_busy(name, 5000)));
+        assert!(!ask(&test_name("nobody"), &Request::State, SOON).unwrap_err().still_busy);
     }
 
     #[test]

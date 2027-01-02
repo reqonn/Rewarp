@@ -28,6 +28,9 @@ pub struct MfSink {
     audio: Option<u32>,
     /// Textures for the GPU path; `None` = frames go through system memory.
     pool: Option<IMFVideoSampleAllocatorEx>,
+    /// The newest frame and its time. Whether it is the last one, which can stay
+    /// longer, shows when the next one comes or none does.
+    held: Option<(IMFSample, i64)>,
     pcm: Vec<u8>,
     /// Bytes of `pcm` already written, and stereo samples written in total.
     pcm_at: usize,
@@ -213,6 +216,7 @@ impl MfSink {
             video,
             audio,
             pool,
+            held: None,
             pcm: Vec::new(),
             pcm_at: 0,
             samples: 0,
@@ -260,8 +264,16 @@ impl MfSink {
         }
     }
 
+    /// Takes a frame. `usual` is how long one stays, except for the last.
+    pub fn write(&mut self, sample: IMFSample, pts: i64, usual: i64) -> Result<(), String> {
+        match self.held.replace((sample, pts)) {
+            Some((before, began)) => self.encode(&before, began, usual),
+            None => Ok(()),
+        }
+    }
+
     /// Writes a frame, preceded by the sound up to its end.
-    pub fn write(&mut self, sample: &IMFSample, pts: i64, duration: i64) -> Result<(), String> {
+    fn encode(&mut self, sample: &IMFSample, pts: i64, duration: i64) -> Result<(), String> {
         self.write_audio(pts + duration)?;
         // SAFETY: COM calls with checked results.
         unsafe {
@@ -278,11 +290,10 @@ impl MfSink {
         self.wait_for_room()
     }
 
-    /// Writes a tightly packed NV12 frame. Every frame gets its own buffer:
-    /// the encoder may still be reading the one before.
-    pub fn write_nv12(&mut self, data: &[u8], pts: i64, duration: i64) -> Result<(), String> {
-        let sample = memory_sample(data)?;
-        self.write(&sample, pts, duration)
+    /// Takes a tightly packed NV12 frame. Every frame gets its own buffer: the
+    /// encoder may still be reading the one before.
+    pub fn write_nv12(&mut self, data: &[u8], pts: i64, usual: i64) -> Result<(), String> {
+        self.write(memory_sample(data)?, pts, usual)
     }
 
     /// Waits while too many frames are queued. Some encoders want to see more
@@ -343,7 +354,11 @@ impl MfSink {
         Ok(())
     }
 
-    pub fn finish(&mut self) -> Result<u64, String> {
+    /// Completes the file. `last` is how long the last frame stays.
+    pub fn finish(&mut self, last: i64) -> Result<u64, String> {
+        if let Some((sample, began)) = self.held.take() {
+            self.encode(&sample, began, last)?;
+        }
         self.write_audio(i64::MAX)?;
         // SAFETY: COM call with checked result.
         unsafe { self.writer.Finalize() }.map_err(err("finish video file"))?;

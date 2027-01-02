@@ -8,6 +8,7 @@ use std::sync::atomic::AtomicBool;
 use super::mp4_boxes::{boxed, pcm_description, with_pasp};
 use super::mp4_parse::{boxes, read_movie, seconds, start_times, FileTrack, Movie};
 use super::*;
+use crate::clip_tag::content_mark;
 use crate::player::whole_sound;
 use crate::config::VideoCodec;
 use crate::library::Mark;
@@ -585,7 +586,7 @@ fn if_replacing_fails_the_old_clip_stays() {
     drop(lock);
     // The new file vanishes at the worst moment: the old one goes back to its place.
     let lost = TempFile::beside(&path, "mp4.trimtmp");
-    let error = super::edit::put_in_place(lost, &path, crate::clip_tag::content_len(&path)).unwrap_err();
+    let error = super::edit::put_in_place(lost, &path, content_mark(&path).unwrap()).unwrap_err();
     assert!(error.starts_with("replace clip: ") && !error.contains("(the clip is now"), "{error}");
     assert_eq!(fs::read(&path).unwrap(), before);
     assert_eq!(files_in(&dir), ["clip.mp4"]);
@@ -615,7 +616,7 @@ fn an_edit_can_have_the_pictures_of_another_video() {
     let mut packets = video(VideoCodec::Hevc, 180, 60, 30);
     packets.extend(tone(MediaTrack::GameAudio, 3000.0, 3));
     save(&made, &packets, VideoCodec::Hevc, false);
-    let made_from = crate::clip_tag::content_len(&source);
+    let made_from = content_mark(&source).unwrap();
     let spec = ClipEdit { pictures: Some(NewPictures { file: &made, made_from }), ..trim(2.0, 5.0) };
     let check = |edited: &Path| {
         let (movies, files) = ([&made, edited].map(movie), [&made, edited].map(|path| fs::read(path).unwrap()));
@@ -643,6 +644,28 @@ fn an_edit_can_have_the_pictures_of_another_video() {
     edit_clip_file(&source, &source, &spec).unwrap();
     check(&source);
     assert_eq!(files_in(&dir), ["clip.mp4", "edit.mp4", "made.mp4"]);
+}
+
+/// What becomes of a clip is never less than what was made for it.
+#[test]
+fn new_pictures_have_to_be_all_there() {
+    let dir = TestDir::new("half-pictures");
+    let (source, made) = (saved_clip(&dir, "clip.mp4"), dir.join("made.mp4"));
+    let before = fs::read(&source).unwrap();
+    let whole = old_file();
+    let made_from = content_mark(&source).unwrap();
+    let spec = ClipEdit { pictures: Some(NewPictures { file: &made, made_from }), ..trim(0.0, 4.0) };
+    // Its sound comes last, and nobody asks for that.
+    let sound = 768_000;
+    for (missing, works) in [(sound, true), (sound + 1, false), (sound + 50, false), (sound + 200, false)] {
+        fs::write(&made, &whole[..whole.len() - missing]).unwrap();
+        let edited = edit_clip_file(&source, &dir.join(format!("edit-{missing}.mp4")), &spec);
+        assert_eq!(edited.is_ok(), works, "{missing} bytes are missing: {edited:?}");
+        if !works {
+            assert!(edit_clip_file(&source, &source, &spec).is_err());
+            assert_eq!(fs::read(&source).unwrap(), before);
+        }
+    }
 }
 
 #[test]

@@ -65,8 +65,8 @@ pub struct Settings {
     pub rate: Rate,
     /// 96000, 128000, 160000 or 192000; 0 = no sound.
     pub sound_bps: u32,
-    /// Length. Reserves space for the index and, with [`Rate::Bitrate`],
-    /// steers the file to its planned size.
+    /// Length: the last picture stays until then. It reserves space for the index
+    /// and, with [`Rate::Bitrate`], steers the file to its planned size.
     pub secs: f64,
     /// NVIDIA encoder settings; `None` = the best ones.
     pub tune: Option<Tune>,
@@ -302,7 +302,7 @@ impl VideoOut {
             Sink::Mf(m) => {
                 if let Some((sample, dst)) = m.next_texture()? {
                     self.converter.draw(gpu, tex, slice, pic, &dst, out)?;
-                    return m.write(&sample, at_100ns, frame);
+                    return m.write(sample, at_100ns, frame);
                 }
                 let dst = gpu.nv12_texture(out.0, out.1)?;
                 self.converter.draw(gpu, tex, slice, pic, &dst, out)?;
@@ -368,7 +368,8 @@ impl VideoOut {
         if self.frames == 0 {
             return Err("no video frames".to_owned());
         }
-        let last = self.frame_100ns();
+        let end = (self.settings.secs * 1e7).round() as i64;
+        let last = self.frame_100ns().max(end - self.last_pts);
         let bytes = match self.sink {
             Sink::Nvenc(mut n) => {
                 n.enc.finish(&mut n.packets)?;
@@ -382,7 +383,7 @@ impl VideoOut {
                 }
                 n.mp4.finish(last)?
             }
-            Sink::Mf(ref mut m) => m.finish()?,
+            Sink::Mf(ref mut m) => m.finish(last)?,
         };
         Ok(Done { bytes, frames: self.frames })
     }

@@ -26,6 +26,8 @@ enum Kind {
     Working(Made, u32),
     /// An edit becomes a clip, percent.
     Saving(u32),
+    /// A clip cannot be replaced while it is open.
+    Waiting,
     /// A recording is about to start.
     Counting,
     /// Clips are on their way into the cloud storage.
@@ -105,6 +107,9 @@ fn current(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -> Option<T
     // Before what is under way: its time would be over by then.
     if said.as_ref().is_some_and(|toast| toast.kind == Kind::Problem) {
         return said;
+    }
+    if state.saving_waits() {
+        return Some(Toast::new(tr("Close the clip to finish saving it"), Kind::Waiting));
     }
     if let Some(making) = &state.waiting.making {
         ctx.request_repaint_after(std::time::Duration::from_millis(80));
@@ -216,7 +221,7 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
     let ease = 1.0 - (1.0 - shown) * (1.0 - shown);
     let label = ctx.fonts(|f| f.layout_no_wrap(toast.text.clone(), text::label(), color::TEXT));
     let action = match toast.kind {
-        Kind::Working(..) | Kind::Saving(_) => Some(tr("Stop")),
+        Kind::Working(..) | Kind::Saving(_) | Kind::Waiting => Some(tr("Stop")),
         Kind::Counting => Some(tr("Cancel")),
         _ if toast.undo.is_some() => Some(tr("Undo")),
         _ => match toast.links.len() {
@@ -231,7 +236,8 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
     let pct_room = if matches!(toast.kind, Kind::Working(..) | Kind::Saving(_)) { space::SM + pct_w } else { 0.0 };
     let action_w = action_g.as_ref().map_or(0.0, |g| space::MD + 1.0 + space::SM + g.size().x + space::MD * 2.0);
     let pad = space::LG;
-    let close_w = if matches!(toast.kind, Kind::Working(..) | Kind::Saving(_) | Kind::Counting | Kind::Copying) { 0.0 } else { space::XS + BTN_H };
+    let stays = matches!(toast.kind, Kind::Working(..) | Kind::Saving(_) | Kind::Waiting | Kind::Counting | Kind::Copying);
+    let close_w = if stays { 0.0 } else { space::XS + BTN_H };
     let w = pad + ICON + space::SM + label.size().x + pct_room + action_w + close_w + if close_w > 0.0 || action_w > 0.0 { space::SM } else { space::LG };
     let w = w.min(screen.width() - space::XL * 2.0);
     // Measured from the window's edges, so it stays put while the window is
@@ -259,7 +265,7 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
             Kind::Deleted => (icons::TRASH, color::TEXT_MUTED),
             Kind::Problem => (icons::WARNING, color::WARNING),
             Kind::Counting => (icons::RECORDING, color::DANGER),
-            Kind::Saving(_) | Kind::Working(Made::Clip, _) => (icons::CLIPS, color::accent()),
+            Kind::Saving(_) | Kind::Waiting | Kind::Working(Made::Clip, _) => (icons::CLIPS, color::accent()),
             Kind::Working(Made::Smaller, _) => (icons::COMPRESS, color::accent()),
             Kind::Working(Made::Smoother, _) => (icons::COPY, color::accent()),
             Kind::Uploading => (icons::CLOUD_UP, color::TEXT_MUTED),
@@ -295,7 +301,7 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
             p.galley(r.center() - g.size() / 2.0, g, color::TEXT);
             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && live.is_some() {
                 match toast.kind {
-                    Kind::Working(..) => state.stop_making(now),
+                    Kind::Working(..) | Kind::Waiting => state.stop_making(now),
                     Kind::Saving(_) => {
                         if let Some(job) = &state.editor_save {
                             job.stop();

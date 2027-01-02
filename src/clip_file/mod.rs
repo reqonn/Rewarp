@@ -40,7 +40,7 @@ mod video_nals;
 pub(crate) use aac::AacEncoder;
 pub(crate) use edit::put_back;
 pub use edit::{
-    edit_clip_file, edit_mp4_with_segments, kept_bookmarks, kept_secs, ClipEdit, NewPictures,
+    edit_clip_file, edit_mp4_with_segments, kept_bookmarks, kept_secs, ClipEdit, NewPictures, CHANGED,
 };
 pub use mp4_mux::save_mp4;
 pub use mp4_parse::{

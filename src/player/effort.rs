@@ -42,18 +42,20 @@ impl Effort {
 #[derive(Default)]
 pub(super) struct Pace {
     count: u32,
-    /// Of these, how many took longer than they are shown.
-    slow: u32,
-    made: Duration,
+    /// In seconds, all of them together.
+    made: f64,
     shown: f64,
 }
 
 impl Pace {
     /// The first ones take longer: the way from the key frame is part of them.
     const FIRST: u32 = 4;
-    const ENOUGH: u32 = 16;
+    const ENOUGH: u32 = 24;
     /// What was longer ago than about this many pictures counts less.
     const MANY: u32 = 64;
+    /// One that took longer than so many times what it is shown counts only that
+    /// much: it says nothing about the others.
+    const AT_MOST: f64 = 4.0;
     /// So many seconds too late means that making them takes too long.
     const LATE: f64 = 0.12;
 
@@ -64,20 +66,18 @@ impl Pace {
     pub(super) fn add(&mut self, made: Duration, shown: f64) {
         self.count += 1;
         if self.count > Self::FIRST {
-            self.slow += u32::from(made.as_secs_f64() > shown);
-            self.made += made;
+            self.made += made.as_secs_f64().min(shown * Self::AT_MOST);
             self.shown += shown;
         }
         if self.count >= Self::MANY {
-            (self.count, self.slow) = (self.count / 2, self.slow / 2);
-            (self.made, self.shown) = (self.made / 2, self.shown / 2.0);
+            self.count /= 2;
+            (self.made, self.shown) = (self.made / 2.0, self.shown / 2.0);
         }
     }
 
-    /// Whether they can never be there in time. One that took very long says
-    /// nothing about the others.
+    /// Whether they can never be there in time, however far they are made ahead.
     pub(super) fn too_slow(&self) -> bool {
-        self.count >= Self::ENOUGH && self.slow * 2 > self.count && self.made.as_secs_f64() > self.shown
+        self.count >= Self::ENOUGH && self.made > self.shown
     }
 }
 
@@ -113,6 +113,9 @@ mod tests {
             pace.too_slow()
         };
         assert!(!times(&[(20, 9), (1, 400), (5, 9)]) && times(&[(5000, 9), (100, 25)]));
+        // Most are quick, and still they take too long on the whole.
+        let bursts = |long: u64| times(&[[(2, 5), (1, long)]; 20].concat());
+        assert!(!bursts(36) && bursts(60));
         // Nobody can tell after a few pictures.
         let mut pace = Pace::default();
         (0..8).for_each(|_| pace.add(Duration::from_millis(50), 1.0 / 60.0));
