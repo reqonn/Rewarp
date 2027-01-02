@@ -40,11 +40,23 @@ pub fn recorder_mutex(scripted: bool) -> PCWSTR {
     }
 }
 
+/// The mutex that Setup holds for as long as it is open.
+const SETUP: PCWSTR = w!("Local\\RewarpSetup");
+
 /// Whether a recorder runs, even if it does not answer yet.
 pub fn is_recorder_running() -> bool {
+    is_held(recorder_mutex(crate::scripted::alone()))
+}
+
+/// Whether our files are being replaced.
+pub fn is_setup_open() -> bool {
+    is_held(SETUP)
+}
+
+fn is_held(mutex: PCWSTR) -> bool {
     // SAFETY: only asks; the handle is closed at once.
     unsafe {
-        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, recorder_mutex(crate::scripted::alone())) {
+        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, mutex) {
             Ok(held) => CloseHandle(held).is_ok(),
             // It runs with more rights than we do.
             Err(_) => GetLastError() == ERROR_ACCESS_DENIED,
@@ -98,6 +110,16 @@ fn start(recorder: Option<&Path>) -> Result<Child, NoRecorder> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setup_goes_by_the_same_names() {
+        let setup = include_str!("../../installer/setup.iss");
+        for (place, name) in [("SetupRuns", SETUP), ("RecorderRuns", recorder_mutex(false))] {
+            // SAFETY: a text of ours that ends with 0.
+            let name = unsafe { name.to_string() }.unwrap();
+            assert!(setup.contains(&format!("  {place} = '{name}';")), "{name}");
+        }
+    }
 
     #[test]
     fn a_recorder_that_cannot_start_says_why() {

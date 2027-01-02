@@ -184,7 +184,7 @@ pub fn remove_spool(spool: &Path) {
     for path in [Some(spool.to_path_buf()), sound, Some(draft_path(spool)), Some(meta_path(spool))].into_iter().flatten() {
         match fs::remove_file(&path) {
             Err(e) if e.kind() != ErrorKind::NotFound => {
-                log::warn(LOG, &format!("could not remove {}: {e}", path.display()));
+                log::warn(LOG, &format!("could not remove {}: {e}", name_of(&path)));
                 return;
             }
             _ => {}
@@ -246,7 +246,12 @@ pub fn put_spool_aside(spool: &Path, why: &str) {
     let aside = names.map(|name| spool.with_extension(name)).find(|aside| !aside.exists());
     let aside = aside.unwrap_or_else(|| spool.with_extension("unreadable"));
     let moved = win32::rename_new(spool, &aside);
-    log::warn(LOG, &format!("{} {why}; kept as {} ({moved:?})", spool.display(), aside.display()));
+    log::warn(LOG, &format!("{} {why}; kept as {} ({moved:?})", name_of(spool), name_of(&aside)));
+}
+
+/// For the log. The folder can be called anything, and that is nobody's business.
+fn name_of(file: &Path) -> std::borrow::Cow<'_, str> {
+    file.file_name().unwrap_or_default().to_string_lossy()
 }
 
 /// What is left when Rewarp ended right after a recording became a clip.

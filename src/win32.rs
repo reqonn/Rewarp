@@ -59,7 +59,7 @@ use windows::Win32::System::LibraryLoader::{
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThread, GetProcessHandleCount, GetProcessTimes, GetThreadPriority,
-    SetThreadPriority, THREAD_PRIORITY, THREAD_PRIORITY_BELOW_NORMAL,
+    GetThreadTimes, SetThreadPriority, THREAD_PRIORITY, THREAD_PRIORITY_BELOW_NORMAL,
 };
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -223,7 +223,7 @@ fn set_current_thread_priority(priority: THREAD_PRIORITY) {
     let _ = unsafe { SetThreadPriority(GetCurrentThread(), priority) };
 }
 
-fn current_thread_priority() -> THREAD_PRIORITY {
+pub(crate) fn current_thread_priority() -> THREAD_PRIORITY {
     // SAFETY: the pseudo handle of the calling thread is always valid.
     THREAD_PRIORITY(unsafe { GetThreadPriority(GetCurrentThread()) })
 }
@@ -268,7 +268,19 @@ fn process_times() -> Option<[u64; 4]> {
     let [created, ended, kernel, user] = &mut times;
     // SAFETY: four separate writable structs that outlive the call.
     unsafe { GetProcessTimes(GetCurrentProcess(), created, ended, kernel, user) }.ok()?;
-    Some(times.map(|t| u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime)))
+    Some(times.map(in_100ns))
+}
+
+fn in_100ns(t: FILETIME) -> u64 {
+    u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime)
+}
+
+/// How long the processor has worked for a thread. Zero if Windows does not say.
+pub fn thread_time(thread: HANDLE) -> Duration {
+    let (mut created, mut ended, mut kernel, mut user) = Default::default();
+    // SAFETY: four separate writable structs that outlive the call.
+    let told = unsafe { GetThreadTimes(thread, &mut created, &mut ended, &mut kernel, &mut user) };
+    told.map_or(Duration::ZERO, |()| Duration::from_nanos((in_100ns(kernel) + in_100ns(user)) * 100))
 }
 
 /// Windows' objects this process has open; 0 if unknown.

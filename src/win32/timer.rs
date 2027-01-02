@@ -7,7 +7,7 @@ use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod, TIMERR_NOERROR};
 use windows::Win32::System::Threading::{
     CreateWaitableTimerExW, SetWaitableTimer, WaitForSingleObject,
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, SYNCHRONIZATION_SYNCHRONIZE, THREAD_PRIORITY,
-    THREAD_PRIORITY_ABOVE_NORMAL, TIMER_MODIFY_STATE,
+    THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_NORMAL, TIMER_MODIFY_STATE,
 };
 
 /// The resolution asked for, in milliseconds.
@@ -66,6 +66,11 @@ impl UrgentThread {
         let before = current_thread_priority();
         hurry_this_thread();
         Self { before }
+    }
+
+    /// Only for a thread that gives way to others; any other one stays as it is.
+    pub fn if_it_gives_way() -> Option<Self> {
+        (current_thread_priority().0 < THREAD_PRIORITY_NORMAL.0).then(Self::now)
     }
 }
 

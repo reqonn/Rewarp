@@ -28,18 +28,17 @@ pub(super) fn save_mkv(
     format: StreamFormat,
     separate: Option<&AppNames>,
 ) -> Result<(), String> {
-    save_new_file(path, "mkv.tmp", |temp| {
+    save_new_file(path, "mkv", |temp| {
         let StreamFormat { width, height, fps, codec } = format;
         let video = VideoSpan::of(packets)?;
         let file = File::create(temp).map_err(|e| format!("create the clip: {e}"))?;
 
         // Sound is encoded one track after the other, but the file needs all of them side by
         // side. The disk holds it in the meantime: an hour of sound is too much for memory.
-        // This name also ends in "mkv.tmp", so the library clears it away after a crash.
-        let spool_file = TempFile::beside(path, "sound.mkv.tmp");
+        let spool_file = TempFile::beside(path, "sound.mkv");
         let mut tracks = {
             let mut reader = Reader::default();
-            let mut aside = SoundAside::begin(packets, path, "rewarp-sound.mkv.tmp");
+            let mut aside = SoundAside::begin(packets, path, "aside.mkv");
             or_without(&mut aside, |aside| aside.finish(&mut reader));
             let packets = aside.as_ref().map_or(packets, SoundAside::packets);
             let mut sound = Sound::new(packets, video.start, video.sound_frames());

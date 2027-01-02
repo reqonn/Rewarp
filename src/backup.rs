@@ -7,15 +7,16 @@
 //! travel with the clips if the folder is moved. The recorder writes an
 //! automatic one soon after every change and cleans up old ones; ones the user
 //! makes are kept until they delete them. Restoring matches clips
-//! by their path inside the clips folder, then by file name.
+//! by their path inside the clips folder, then by file name and time or size.
 
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::config::{AppConfig, TrashedFolder};
-use crate::library::ClipStore;
+use crate::library::{ClipStore, SavedClip};
 
 /// Automatic backups that are kept: the newest, and one from each of these
 /// spans of days before.
@@ -256,18 +257,9 @@ pub fn clips_root_of(backup_file: &Path) -> Option<PathBuf> {
 /// folders of the clips it can find. Returns (restored, not found).
 pub fn apply_backup(lib: &ClipStore, b: &LibraryBackup, clips_root: &Path) -> Result<(usize, usize), String> {
     let clips = lib.listed_clips()?;
-    let by_rel: std::collections::HashMap<String, &crate::library::SavedClip> = clips
-        .iter()
-        .map(|c| (rel(clips_root, &c.file).to_ascii_lowercase(), c))
-        .collect();
-    let file_name = |p: &str| p.rsplit('/').next().unwrap_or(p).to_ascii_lowercase();
     let mut restored = 0;
     let mut missing = 0;
-    for bc in &b.clips {
-        let hit = by_rel.get(&bc.rel_path.to_ascii_lowercase()).copied().or_else(|| {
-            let want = file_name(&bc.rel_path);
-            clips.iter().find(|c| file_name(&c.file.replace('\\', "/")) == want)
-        });
+    for (bc, hit) in b.clips.iter().zip(found_again(&b.clips, &clips, clips_root)) {
         let Some(c) = hit else {
             missing += 1;
             continue;
@@ -284,6 +276,32 @@ pub fn apply_backup(lib: &ClipStore, b: &LibraryBackup, clips_root: &Path) -> Re
         restored += 1;
     }
     Ok((restored, missing))
+}
+
+/// For every clip of a backup the one it is now: at the same place, or else one
+/// that was moved since. That has the same file name and also the same time or
+/// size, as other videos can be called "1.mp4" too. When two could be it, none is.
+fn found_again<'a>(wanted: &[BackupClip], clips: &'a [SavedClip], root: &Path) -> Vec<Option<&'a SavedClip>> {
+    let place = |clip: &SavedClip| rel(root, &clip.file).to_ascii_lowercase();
+    let name = |path: &str| path.rsplit(['/', '\\']).next().unwrap_or(path).to_ascii_lowercase();
+    let by_place: HashMap<String, &SavedClip> = clips.iter().map(|clip| (place(clip), clip)).collect();
+    let mut found: Vec<_> = wanted.iter().map(|old| by_place.get(&old.rel_path.to_ascii_lowercase()).copied()).collect();
+    let mut taken: HashSet<i64> = found.iter().flatten().map(|clip| clip.id).collect();
+    let mut by_name: HashMap<String, Vec<&SavedClip>> = HashMap::new();
+    for clip in clips {
+        by_name.entry(name(&clip.file)).or_default().push(clip);
+    }
+    for (old, found) in wanted.iter().zip(&mut found).filter(|(_, found)| found.is_none()) {
+        let is_it = |clip: &&&SavedClip| {
+            !taken.contains(&clip.id) && (clip.made_at == old.created_unix || clip.bytes == old.size_bytes)
+        };
+        let mut same = by_name.get(&name(&old.rel_path)).into_iter().flatten().filter(is_it);
+        if let (Some(clip), None) = (same.next(), same.next()) {
+            taken.insert(clip.id);
+            *found = Some(*clip);
+        }
+    }
+    found
 }
 
 /// What restoring the newest backup would change.
@@ -403,6 +421,57 @@ mod tests {
             }
         }
         assert!((local_day(1_798_545_600) - 1_798_545_600 / 86_400).abs() <= 1);
+    }
+
+    #[test]
+    fn a_clip_gets_back_only_what_was_its_own() {
+        let dir = TestDir::new("backup-found");
+        let root = dir.join("clips");
+        let library = ClipStore::open(&dir.join("clips.db")).unwrap();
+        let facts = crate::clip_file::VideoFacts { duration_secs: 1.0, width: 1920, height: 1080, fps: 60, codec: "H264".into(), track_count: 1 };
+        for (place, content, made_at) in [
+            ("New/1.mp4", "clip", 10),
+            ("Other/1.mp4", "another video", 99),
+            ("A/2.mp4", "clip", 20),
+            ("B/2.mp4", "clip", 20),
+            ("Here/3.mp4", "clip", 30),
+        ] {
+            let file = root.join(place);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, content).unwrap();
+            library.add_clip(&file, &root, place, "Quake", &facts, made_at).unwrap();
+        }
+        let old = |place: &str, title: &str, created_unix| BackupClip {
+            rel_path: place.into(),
+            title: title.into(),
+            game: "Quake".into(),
+            favorite: true,
+            collection: None,
+            created_unix,
+            size_bytes: 4,
+        };
+        let backup = LibraryBackup {
+            version: VERSION,
+            created_unix: 1,
+            clips_folder: String::new(),
+            folders: vec![],
+            trashed_folders: vec![],
+            real_files: false,
+            trash_retention_days: 5,
+            // Moved since, one of two that are alike, one at its place, and one that is gone.
+            clips: vec![old("Old/1.mp4", "Ace", 10), old("Old/2.mp4", "Twice", 20), old("Here/3.mp4", "Stayed", 30), old("Gone/3.mp4", "Gone", 30)],
+        };
+        assert_eq!(apply_backup(&library, &backup, &root), Ok((2, 2)));
+        let mut now: Vec<_> = library.listed_clips().unwrap().into_iter().map(|clip| (rel(&root, &clip.file), clip.title, clip.favorite)).collect();
+        now.sort();
+        let is = |place: &str, title: &str, star| (place.to_owned(), title.to_owned(), star);
+        assert_eq!(now, [
+            is("A/2.mp4", "A/2.mp4", false),
+            is("B/2.mp4", "B/2.mp4", false),
+            is("Here/3.mp4", "Stayed", true),
+            is("New/1.mp4", "Ace", true),
+            is("Other/1.mp4", "Other/1.mp4", false),
+        ]);
     }
 
     #[test]

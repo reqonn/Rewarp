@@ -118,14 +118,16 @@ fn main() {
     if !ready {
         return rewarp::store::ask_if_nothing_records();
     }
-    let restarted = crash::was_restarted();
-    let Some(_only_one) = OnlyOne::claim(scripted, restarted) else {
+    let Some(_only_one) = OnlyOne::claim(scripted, crash::was_restarted()) else {
         rewarp::log::info("recorder", "another recorder runs already");
         return;
     };
 
     rewarp::log::log_panics("rewarp-recorder");
     rewarp::log::starting();
+    if !crash::wait_for_the_next_try() {
+        return;
+    }
     crash::restart_after_crash();
 
     let core = Arc::new(Mutex::new(RecorderCore::new()));

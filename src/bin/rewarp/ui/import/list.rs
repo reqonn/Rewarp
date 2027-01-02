@@ -67,7 +67,7 @@ fn row(ui: &mut Ui, n: usize, source: &FoundFolder, on: bool, open: bool) -> Cli
     let amount = painter.text(
         pos2(button.left() - space::MD, rect.center().y),
         Align2::RIGHT_CENTER,
-        amount_text(source.clips.len(), source.bytes()),
+        amount_text(source.clips.len(), source.bytes),
         text::caption(),
         color::text_muted(),
     );

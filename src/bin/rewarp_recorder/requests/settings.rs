@@ -3,7 +3,7 @@
 use super::*;
 
 pub(super) fn set_source(core: &Core, source: Option<String>) -> Answer {
-    let told = if source.is_some() { "Recording the desktop now" } else { "Recording your games now" };
+    let desktop = source.is_some();
     let recording = {
         let mut g = lock(core)?;
         if g.chosen_source == source {
@@ -20,7 +20,14 @@ pub(super) fn set_source(core: &Core, source: Option<String>) -> Answer {
         recording
     };
     finish_recording(core, recording);
-    done(&mut *lock(core)?, told.to_owned())
+    let mut core = lock(core)?;
+    let message = match (core.config.replay.on, desktop) {
+        (true, true) => "Recording the desktop now",
+        (true, false) => "Recording your games now",
+        (false, true) => "Switched to Desktop. Capture is disabled",
+        (false, false) => "Switched to games. Capture is disabled",
+    };
+    done(&mut core, message.to_owned())
 }
 
 /// Fits new settings to the card. What was not changed stays: the usual card may

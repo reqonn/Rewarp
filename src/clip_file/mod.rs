@@ -131,11 +131,11 @@ pub fn save_packets(
 /// Lets `write` fill a temporary file, then gives it the name `target`. Never overwrites.
 fn save_new_file(
     target: &Path,
-    ending: &str,
+    kind: &str,
     write: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
     refuse_existing(target)?;
-    let temp = TempFile::beside(target, ending);
+    let temp = TempFile::beside(target, kind);
     write(&temp.path)?;
     temp.rename_to(target).map_err(|e| format!("rename clip: {e}"))
 }
@@ -168,6 +168,10 @@ pub fn finish_file(temp: &Path, target: &Path) -> io::Result<()> {
     crate::library::rights::when_free(|| fs::rename(temp, target))
 }
 
+/// The ending of a file that is not finished yet. Nobody else uses it, so what is left of
+/// one after a crash can be removed.
+pub(crate) const UNFINISHED: &str = "rewarptmp";
+
 /// A file that disappears again unless it is renamed, also when the code in between panics.
 struct TempFile {
     path: PathBuf,
@@ -175,8 +179,20 @@ struct TempFile {
 }
 
 impl TempFile {
-    fn beside(target: &Path, ending: &str) -> Self {
-        TempFile { path: target.with_extension(ending), renamed: false }
+    /// `kind` is in its name, as one clip can need several of them.
+    fn beside(target: &Path, kind: &str) -> Self {
+        TempFile { path: Self::name_beside(target, kind), renamed: false }
+    }
+
+    fn name_beside(target: &Path, kind: &str) -> PathBuf {
+        target.with_extension(format!("{kind}.{UNFINISHED}"))
+    }
+
+    /// The same, made already. An error when there is one, as that belongs to somebody else.
+    fn create_beside(target: &Path, kind: &str) -> io::Result<(Self, File)> {
+        let path = Self::name_beside(target, kind);
+        let file = File::create_new(&path)?;
+        Ok((TempFile { path, renamed: false }, file))
     }
 
     /// Never replaces a file: one of that name can have come while this one was held.

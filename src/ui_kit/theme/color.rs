@@ -3,7 +3,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-use egui::Color32;
+use egui::{Color32, Rgba};
 
 use crate::config::{AppSettings, LIME};
 use crate::ui_kit::colors::Rgb;
@@ -168,7 +168,11 @@ pub fn accent() -> Color32 {
 
 /// The main button (saving your work) under the pointer.
 pub fn accent_hover() -> Color32 {
-    let [r, g, b] = parts(accent()).map(|v| towards_white(v, 0.22));
+    lit(accent())
+}
+
+fn lit(color: Color32) -> Color32 {
+    let [r, g, b] = parts(color).map(|v| towards_white(v, 0.22));
     Color32::from_rgb(r, g, b)
 }
 
@@ -179,9 +183,27 @@ pub fn accent_soft() -> Color32 {
     Color32::from_rgba_premultiplied(r, g, b, SOLID as u8)
 }
 
-/// Words and signs on the accent: dark on a light one, else white.
+/// Words and signs on the accent: white while that is easy to read, also under the
+/// pointer, else dark.
 pub fn on_accent() -> Color32 {
-    if light(parts(accent()).map(f32::from)) > 140.0 { ON_PRIMARY } else { Color32::WHITE }
+    words_on(accent())
+}
+
+const EASY_TO_READ: f32 = 2.6;
+
+fn words_on(accent: Color32) -> Color32 {
+    if contrast(Color32::WHITE, lit(accent)) >= EASY_TO_READ { Color32::WHITE } else { ON_PRIMARY }
+}
+
+/// How well one colour stands out on another, from 1 to 21, as the rules for
+/// accessible websites (WCAG) count it.
+fn contrast(a: Color32, b: Color32) -> f32 {
+    let bright = |c: Color32| {
+        let c = Rgba::from(c);
+        0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b() + 0.05
+    };
+    let (a, b) = (bright(a), bright(b));
+    a.max(b) / a.min(b)
 }
 
 /// How light a colour looks, on the scale of its parts.
@@ -276,6 +298,21 @@ mod tests {
             let strongest = |c: Rgb| (0..3).max_by_key(|n| c[*n]);
             assert_eq!(strongest(parts(side)), strongest(color), "{theme:?}");
         }
+    }
+
+    #[test]
+    fn words_can_be_read_on_every_accent() {
+        let steps = || (0..=255_u8).step_by(51);
+        let of = |c: Rgb| Color32::from_rgb(c[0], c[1], c[2]);
+        for chosen in steps().flat_map(|r| steps().flat_map(move |g| steps().map(move |b| [r, g, b]))) {
+            let accent = of(bright_enough(chosen));
+            let worst = [accent, lit(accent)].map(|back| contrast(words_on(accent), back)).into_iter().fold(21.0, f32::min);
+            assert!(worst >= EASY_TO_READ, "{chosen:?}: {worst}");
+        }
+        let is_dark = |c: Rgb| words_on(of(c)) == ON_PRIMARY;
+        assert!([LIME, [0, 238, 0], [20, 184, 166], [110, 140, 255]].into_iter().all(is_dark));
+        assert!(![[255, 77, 77], [59, 130, 246], [139, 92, 246]].into_iter().any(is_dark));
+        assert!((contrast(Color32::WHITE, Color32::BLACK) - 21.0).abs() < 0.01);
     }
 
     #[test]

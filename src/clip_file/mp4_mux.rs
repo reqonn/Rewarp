@@ -31,7 +31,7 @@ pub fn save_mp4(
     format: StreamFormat,
     separate: Option<&AppNames>,
 ) -> Result<(), String> {
-    save_new_file(path, "mp4.tmp", |temp| {
+    save_new_file(path, "mp4", |temp| {
         let StreamFormat { width, height, codec, .. } = format;
         let video = VideoSpan::of(packets)?;
         let file = File::create(temp).map_err(|e| format!("create the clip: {e}"))?;
@@ -40,7 +40,7 @@ pub fn save_mp4(
         let mut params = ParamSets::default();
         // The file is read once: the sound between the pictures is put aside.
         let mut reader = Reader::default();
-        let mut aside = SoundAside::begin(packets, path, "rewarp-sound.mp4.tmp");
+        let mut aside = SoundAside::begin(packets, path, "aside.mp4");
         let samples = write_video(&mut out, &video, codec, &mut params, &mut reader, &mut aside)?;
         or_without(&mut aside, |aside| aside.finish(&mut reader));
         drop(reader);

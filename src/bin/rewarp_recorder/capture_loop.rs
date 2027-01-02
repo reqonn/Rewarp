@@ -26,6 +26,7 @@ pub(super) enum SinkMsg {
 }
 
 fn run_packet_sink(sink: &Mutex<PacketIntake>, packets: &Receiver<SinkMsg>) {
+    rewarp::win32::hurry_this_thread();
     for msg in packets {
         let Ok(mut sink) = sink.lock() else { continue };
         match msg {
@@ -467,8 +468,12 @@ impl Capture {
 
     /// How the capture looks right now.
     fn seen(&self, live: &Live) -> Seen {
+        // Black pictures come of it or none at all.
+        if self.forbidden {
+            return Seen::Fails(CaptureTrouble::Forbidden);
+        }
         if self.silence.is_video_coming(Instant::now()) {
-            return if self.forbidden { Seen::Fails(CaptureTrouble::Forbidden) } else { Seen::Works };
+            return Seen::Works;
         }
         let without_picture = |p: &CardCapture| p.has_encoder() && !p.has_seen_picture();
         if !self.pipeline.as_ref().is_some_and(without_picture) {

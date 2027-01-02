@@ -20,7 +20,7 @@ use rewarp::win32::{now_100ns, unix_time};
 use super::audio_loop::wait_for_sound;
 use super::core::{hold, Core, PacketIntake, RecorderCore, TICKS_PER_SEC};
 use super::lifecycle::{go_on_in_background, in_background, wait_for_more};
-use super::notice::{self, Trouble};
+use super::notice;
 use super::requests::make_room;
 
 pub(super) use names::next_number;
@@ -34,8 +34,6 @@ const BUSY: &str = "The last clip is still being saved";
 const TURNED_OFF: &str = "Capture is disabled. Turn on instant replay to save clips";
 const NO_SOURCE: &str = "No game detected. Start a game or choose Desktop";
 const NO_FOOTAGE_YET: &str = "Nothing recorded yet. Try again in a few seconds.";
-#[cfg(test)]
-pub(super) const WHY_NO_CLIP: [&str; 3] = [TURNED_OFF, NO_SOURCE, NO_FOOTAGE_YET];
 const FOOTAGE_WAIT: Duration = Duration::from_secs(3);
 const FOOTAGE_LOOK_EVERY: Duration = Duration::from_millis(35);
 
@@ -79,13 +77,13 @@ fn not_saved(why: &str) -> String {
     format!("Clip not saved: {why}")
 }
 
-/// The save key and the menu of the tray, where nobody sees an answer.
+/// The save key and the menu of the tray, where nobody sees an answer. Without a game
+/// there is nothing to say, but that the capture is disabled can be a surprise.
 pub(super) fn save_clip_or_say_why(core: &Core) {
     let Err(why) = save_replay(core) else { return };
     hold(core).note_event(not_saved(&why));
-    // One is on its way then.
-    if why != BUSY {
-        notice::trouble(core, Trouble::NoClip(why));
+    if why == TURNED_OFF {
+        notice::switched(core, notice::Switch::Capture);
     }
 }
 
@@ -120,7 +118,7 @@ pub(super) fn save_replay(core: &Core) -> Result<String, String> {
             hold(core).note_event(format!("Recording {extra_secs} s more for this clip"));
             wait_for_more(core, Duration::from_secs(extra_secs.into()));
         }
-        save_wanted(core, wanted, None).inspect_err(|why| notice::trouble(core, Trouble::NoClip(why.clone())))
+        save_wanted(core, wanted, None)
     });
     Ok(if extra_secs > 0 {
         format!("The clip is saved in {extra_secs} s")

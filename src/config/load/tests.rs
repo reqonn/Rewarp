@@ -161,7 +161,26 @@ fn a_locked_main_file_is_covered_by_the_spare() {
     let (cfg, warning) = load_quietly(&dir);
     drop(held);
     assert_eq!((cfg.sound.mic.volume, warning), (2, None));
-    assert_eq!(load_quietly(&dir).0.sound.mic.volume, 1);
+    // What was in it may be newer, so the first save keeps a copy.
+    cfg.write_to(&dir).unwrap();
+    let kept: Vec<_> = names_with(&dir, ".kept.").into_iter().filter(|name| name.starts_with(MAIN_FILE)).collect();
+    assert_eq!(kept.iter().map(|name| text_of(&dir, name)).collect::<Vec<_>>(), ["sound.mic.volume = 1"]);
+}
+
+#[test]
+fn a_file_that_is_free_again_soon_is_waited_for() {
+    let dir = TestDir::new("cfg-lockshort");
+    put(&dir, MAIN_FILE, "sound.mic.volume = 1");
+    put(&dir, SPARE_FILE, r#"{"sound":{"mic":{"volume":2}}}"#);
+    let held = lock(&dir, MAIN_FILE);
+    let cfg = thread::scope(|scope| {
+        scope.spawn(move || {
+            thread::sleep(std::time::Duration::from_millis(120));
+            drop(held);
+        });
+        load_quietly(&dir).0
+    });
+    assert_eq!(cfg.sound.mic.volume, 1);
 }
 
 #[test]

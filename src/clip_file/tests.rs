@@ -275,7 +275,7 @@ fn a_panic_leaves_no_temporary_file() {
     let dir = TestDir::new("panic");
     let target = dir.join("clip.mp4");
     let result = std::panic::catch_unwind(|| {
-        save_new_file(&target, "mp4.tmp", |temp| {
+        save_new_file(&target, "mp4", |temp| {
             fs::write(temp, b"half").unwrap();
             panic!("on purpose");
         })
@@ -288,7 +288,7 @@ fn a_panic_leaves_no_temporary_file() {
 fn a_file_that_came_meanwhile_is_not_replaced() {
     let dir = TestDir::new("came-meanwhile");
     let target = dir.join("clip.mp4");
-    let saved = save_new_file(&target, "mp4.tmp", |temp| {
+    let saved = save_new_file(&target, "mp4", |temp| {
         fs::write(temp, b"ours").unwrap();
         fs::write(&target, b"theirs").map_err(|e| e.to_string())
     });
@@ -585,7 +585,7 @@ fn if_replacing_fails_the_old_clip_stays() {
     assert!(error.starts_with("replace clip: "), "{error}");
     drop(lock);
     // The new file vanishes at the worst moment: the old one goes back to its place.
-    let lost = TempFile::beside(&path, "mp4.trimtmp");
+    let lost = TempFile::beside(&path, "edit.mp4");
     let error = super::edit::put_in_place(lost, &path, content_mark(&path).unwrap()).unwrap_err();
     assert!(error.starts_with("replace clip: ") && !error.contains("(the clip is now"), "{error}");
     assert_eq!(fs::read(&path).unwrap(), before);
@@ -801,7 +801,7 @@ fn poke(dir: &TestDir, bytes: &[u8]) {
     let _ = edit_clip_file(&path, &target, &trim(0.2, 3.0));
     let _ = edit_with(&path, &target, &trim(0.2, 3.0), &super::exact_tests::new_pictures(VideoCodec::H264));
     assert!(fs::read(&path).unwrap() == bytes);
-    assert!(!dir.join("edit.mp4.trimtmp").exists());
+    assert!(!dir.join("edit.edit.mp4.rewarptmp").exists());
 }
 
 /// Where each box begins, those inside other boxes included.

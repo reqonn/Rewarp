@@ -8,7 +8,7 @@ const MB: u64 = 1024 * 1024;
 
 fn source(folder: &str, count: usize) -> FoundFolder {
     let clip = |n| FoundClip { name: format!("file {n}.mp4"), game: "Rust".into(), bytes: 40 * MB };
-    FoundFolder { program: "Medal".into(), path: folder.into(), clips: (0..count).map(clip).collect() }
+    FoundFolder::new("Medal", folder.as_ref(), (0..count).map(clip).collect())
 }
 
 fn state_with(sources: Vec<FoundFolder>) -> RewarpUiState {

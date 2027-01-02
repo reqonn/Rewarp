@@ -766,7 +766,8 @@ impl RewarpUiState {
         }
     }
 
-    /// The clip whose card was clicked. Once, as the recorder says it for a while.
+    /// The clip whose card was clicked. Once, and not in the next window either: until it
+    /// is told otherwise, the recorder says it for a while.
     pub fn take_clicked_clip(&mut self) -> Option<i64> {
         let clicked = self.snapshot.news.show_clip.filter(|_| !self.only_photo)?;
         let which = Some((self.snapshot.recorder.pid, clicked.nth));
@@ -775,6 +776,7 @@ impl RewarpUiState {
             return None;
         }
         self.recorder.clip_shown = which;
+        self.send_aside(Request::ClipShown(clicked.nth));
         Some(clicked.id)
     }
 

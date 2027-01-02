@@ -1,7 +1,17 @@
 //! The Trash, and making room when the clips get too large.
 
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
 use super::sync::is_another;
 use super::*;
+
+/// Held while a clip is deleted for good, and while one comes out of the Trash. So
+/// it is either back or gone, and never in the library without its file. Taken
+/// before any lock of the database.
+fn last_word() -> MutexGuard<'static, ()> {
+    static LAST_WORD: Mutex<()> = Mutex::new(());
+    LAST_WORD.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// A clip that may be deleted to make room.
 pub struct Deletable {
@@ -14,15 +24,20 @@ pub struct Deletable {
 
 impl ClipStore {
     pub fn throw_away(&self, id: i64, now: i64) -> Result<(), String> {
-        self.thrown_away_at(id, Some(now))
+        self.change("UPDATE clips SET deleted_at_unix = ?2 WHERE id = ?1", [id, now])
     }
 
-    pub fn take_out_of_trash(&self, id: i64) -> Result<(), String> {
-        self.thrown_away_at(id, None)
-    }
-
-    fn thrown_away_at(&self, id: i64, when: Option<i64>) -> Result<(), String> {
-        self.change("UPDATE clips SET deleted_at_unix = ?2 WHERE id = ?1", params![id, when])
+    /// Those that are still there come back, also when others are gone for good by
+    /// now. That is an error then. Not to be called in [`Self::all_at_once`].
+    pub fn take_out_of_trash(&self, ids: &[i64]) -> Result<(), String> {
+        let _word = last_word();
+        let bring_back = |id: &i64| match self.conn.execute("UPDATE clips SET deleted_at_unix = NULL WHERE id = ?1", [id]) {
+            Ok(0) => Some(NOT_FOUND.to_owned()),
+            Ok(_) => None,
+            Err(e) => Some(e.to_string()),
+        };
+        let failed = self.all_at_once(|| ids.iter().filter_map(bring_back).collect::<Vec<_>>())?;
+        failed.into_iter().next().map_or(Ok(()), Err)
     }
 
     /// Clips in the Trash, most recently deleted first. Of those deleted at once
@@ -42,6 +57,7 @@ impl ClipStore {
 
     /// Permanently deletes one trashed clip (file, picture and entry).
     pub fn delete_forever(&self, id: i64, root: &Path) -> Result<(), String> {
+        let _word = last_word();
         let clip = self.clips("WHERE id = ?1 AND deleted_at_unix IS NOT NULL", [id])?.pop();
         let clip = clip.ok_or("Clip is not in the Trash")?;
         if is_away(root, Path::new(&clip.file)) {
@@ -69,8 +85,14 @@ impl ClipStore {
     /// on a drive that is not connected wait: forgotten now, they would come
     /// back into the library with the drive.
     pub fn empty_old_trash(&self, root: &Path, now_unix: i64, grace_secs: i64) -> Result<usize, String> {
+        let until = now_unix - grace_secs;
         let mut purged = 0;
-        for clip in self.clips("WHERE deleted_at_unix <= ?1", [now_unix - grace_secs])? {
+        for found in self.clips("WHERE deleted_at_unix <= ?1", [until])? {
+            // Whoever wants one back gets a turn in between.
+            std::thread::sleep(Duration::from_millis(1));
+            let _word = last_word();
+            // As it is by now: it can have come out of the Trash since.
+            let Some(clip) = self.clips("WHERE id = ?1 AND deleted_at_unix <= ?2", [found.id, until])?.pop() else { continue };
             if is_away(root, Path::new(&clip.file)) || self.was_replaced(&clip) {
                 continue;
             }
@@ -109,6 +131,7 @@ impl ClipStore {
     /// Deletes one of them, unless it was edited, became a favourite or came out of
     /// the Trash since. True when its file is gone.
     pub fn delete_for_room(&self, root: &Path, found: &Deletable) -> Result<bool, String> {
+        let _word = last_word();
         let unchanged = "WHERE id = ?1 AND favorite = 0 AND (deleted_at_unix IS NOT NULL) = ?2";
         let Some(clip) = self.clips(unchanged, params![found.id, found.in_trash])?.pop() else {
             return Ok(!found.file.exists());
@@ -123,9 +146,14 @@ impl ClipStore {
     }
 
     /// Another video lies where this deleted clip was. It is not deleted: the clip
-    /// is taken off the list, and the next look at the folder finds the video.
+    /// is taken off the list, and the next look at the folder finds the video. If the
+    /// list cannot be changed right now, that is no reason to delete it either.
     fn was_replaced(&self, clip: &SavedClip) -> bool {
-        is_another(clip) && self.forget_lost(clip)
+        let replaced = is_another(clip);
+        if replaced {
+            self.forget_lost(clip);
+        }
+        replaced
     }
 }
 
@@ -225,7 +253,7 @@ mod tests {
         let (_, found) = library.look_for_room(&root, &[]).unwrap();
         let delete = |id: i64| library.delete_for_room(&root, found.iter().find(|clip| clip.id == id).unwrap());
         library.toggle_favorite(ids[0]).unwrap();
-        library.take_out_of_trash(ids[1]).unwrap();
+        library.take_out_of_trash(&[ids[1]]).unwrap();
         library.throw_away(ids[2], 2).unwrap();
         assert_eq!([ids[0], ids[1], ids[2]].map(delete), [Ok(false), Ok(false), Ok(false)]);
         // An edited MKV is an MP4.
@@ -267,6 +295,47 @@ mod tests {
         assert!(library.clips("", []).unwrap().is_empty());
         let left = names.map(|name| root.join(name).exists());
         assert_eq!(left, [true, true, true, false, false]);
+    }
+
+    /// Both on a connection of their own, as in the recorder.
+    #[test]
+    fn a_clip_that_comes_back_while_the_trash_is_emptied_is_there() {
+        let dir = TestDir::new("trash_back");
+        let (root, db) = (dir.join("clips"), dir.join("clips.db"));
+        let names: Vec<String> = (10..40).map(|n| format!("{n}.mp4")).collect();
+        let (library, ids) = library_with(&root, &db, &names.iter().map(String::as_str).collect::<Vec<_>>());
+        for id in &ids {
+            library.throw_away(*id, 1).unwrap();
+        }
+        let (other, trash, first) = (ClipStore::open(&db).unwrap(), root.clone(), root.join(&names[0]));
+        let back: Vec<bool> = std::thread::scope(|scope| {
+            scope.spawn(move || library.empty_old_trash(&trash, 1000, 10).unwrap());
+            while first.exists() {
+                std::thread::yield_now();
+            }
+            let from_the_end = ids.iter().rev().map(|id| other.take_out_of_trash(&[*id]).is_ok());
+            from_the_end.collect::<Vec<_>>().into_iter().rev().collect()
+        });
+        let listed: HashSet<i64> = other.listed_clips().unwrap().iter().map(|clip| clip.id).collect();
+        for ((id, name), back) in ids.iter().zip(&names).zip(back) {
+            assert_eq!((listed.contains(id), root.join(name).exists()), (back, back), "{name}");
+        }
+        assert!(!listed.contains(&ids[0]) && other.clips_in_trash().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_changed_costs_no_video() {
+        let dir = TestDir::new("trash_read_only");
+        let root = dir.join("clips");
+        let (library, ids) = library_with(&root, &dir.join("clips.db"), &["a.mp4", "b.mp4"]);
+        ids.iter().for_each(|id| library.throw_away(*id, 1).unwrap());
+        ["a.mp4", "b.mp4"].iter().for_each(|name| fs::write(root.join(name), "another video").unwrap());
+        let (_, found) = library.look_for_room(&root, &[]).unwrap();
+        library.conn.execute_batch("PRAGMA query_only = ON").unwrap();
+        assert_eq!(library.empty_old_trash(&root, 1000, 10), Ok(0));
+        let _ = library.delete_forever(ids[0], &root);
+        assert_eq!(found.iter().map(|clip| library.delete_for_room(&root, clip)).collect::<Vec<_>>(), [Ok(false), Ok(false)]);
+        assert!(root.join("a.mp4").exists() && root.join("b.mp4").exists());
     }
 
     #[test]

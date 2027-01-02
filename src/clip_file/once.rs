@@ -89,7 +89,7 @@ fn place_of(packet: &MediaPacket) -> u64 {
 impl SoundAside {
     /// `None` when there is nothing to gain or no room for it: then the sound
     /// is read where it is.
-    pub fn begin(packets: &[MediaPacket], clip: &Path, ending: &str) -> Option<Self> {
+    pub fn begin(packets: &[MediaPacket], clip: &Path, kind: &str) -> Option<Self> {
         let in_file = |p: &MediaPacket| matches!(p.data, PacketData::File { .. });
         // A long instant replay is in several files, each with places of its own.
         if !packets.iter().any(|p| !p.is_video() && in_file(p)) || !in_one_file(packets) {
@@ -102,9 +102,7 @@ impl SoundAside {
         if free.is_some_and(|free| free < all.saturating_add(SPARE_SPACE)) {
             return None;
         }
-        // Never one that is there: it would belong to somebody else.
-        let file = File::create_new(clip.with_extension(ending)).ok()?;
-        let temp = TempFile::beside(clip, ending);
+        let (temp, file) = TempFile::create_beside(clip, kind).ok()?;
         let made = Arc::new(File::open(&temp.path).ok()?);
         let packets: Vec<_> = packets.iter().filter(|p| !p.is_video()).cloned().collect();
         let mut order: Vec<_> = (0..packets.len()).filter(|&i| in_file(&packets[i])).collect();
@@ -212,7 +210,7 @@ mod unit {
         let dir = TestDir::new("aside");
         let mut packets = in_a_file(&dir.join("spool"), &recording(VideoCodec::H264));
         packets.reverse();
-        let mut aside = SoundAside::begin(&packets, &dir.join("clip.mp4"), "sound.mp4.tmp").unwrap();
+        let mut aside = SoundAside::begin(&packets, &dir.join("clip.mp4"), "sound.mp4").unwrap();
         let mut reader = Reader::default();
         for picture in packets.iter().filter(|p| p.is_video()) {
             aside.until(picture, &mut reader).unwrap();
@@ -250,7 +248,7 @@ mod unit {
         let (first, second) = packets.split_at(packets.len() / 2);
         let mut filed = in_a_file(&dir.join("one"), first);
         filed.extend(in_a_file(&dir.join("two"), second));
-        assert!(SoundAside::begin(&filed, &dir.join("x.mp4"), "x.tmp").is_none());
+        assert!(SoundAside::begin(&filed, &dir.join("x.mp4"), "x").is_none());
         let saved = |name: &str, packets: &[MediaPacket]| {
             save(&dir.join(name), packets, VideoCodec::H264, true);
             std::fs::read(dir.join(name)).unwrap()
@@ -262,9 +260,9 @@ mod unit {
     fn a_file_of_that_name_is_left_alone() {
         let dir = TestDir::new("aside-taken");
         let packets = in_a_file(&dir.join("spool"), &recording(VideoCodec::H264));
-        std::fs::write(dir.join("clip.x.tmp"), "mine").unwrap();
-        assert!(SoundAside::begin(&packets, &dir.join("clip.mp4"), "x.tmp").is_none());
-        assert_eq!(std::fs::read(dir.join("clip.x.tmp")).unwrap(), b"mine");
+        std::fs::write(dir.join("clip.x.rewarptmp"), "mine").unwrap();
+        assert!(SoundAside::begin(&packets, &dir.join("clip.mp4"), "x").is_none());
+        assert_eq!(std::fs::read(dir.join("clip.x.rewarptmp")).unwrap(), b"mine");
     }
 
     #[test]

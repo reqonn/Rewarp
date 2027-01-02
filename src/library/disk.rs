@@ -89,13 +89,22 @@ fn has_own_clips(dir: &Path) -> bool {
 /// those untouched for a while: another one may be in the works right now.
 pub fn remove_unfinished_files(dir: &Path) {
     each_file(dir, &mut |file, meta| {
-        let name = file.to_string_lossy().to_ascii_lowercase();
-        let unfinished = [".mp4.tmp", ".mkv.tmp", ".mp4.trimtmp"].iter().any(|end| name.ends_with(end));
         let age = meta.modified().ok().and_then(|t| t.elapsed().ok());
-        if unfinished && age.is_some_and(|t| t.as_secs() > 3600) {
+        if is_unfinished_one_of_ours(&file) && age.is_some_and(|t| t.as_secs() > 3600) {
             let _ = fs::remove_file(&file);
         }
     });
+}
+
+/// Other programs call theirs "ace.mp4.tmp" as well, and that may be all there is
+/// of a video. So did we up to 2.6, but what was recorded has the time in its name.
+fn is_unfinished_one_of_ours(file: &Path) -> bool {
+    let name = file.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+    if name.ends_with(&format!(".{UNFINISHED}")) || name.ends_with(".mp4.trimtmp") {
+        return true;
+    }
+    let digits_as_0 = || name.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect::<String>();
+    (name.ends_with(".mp4.tmp") || name.ends_with(".mkv.tmp")) && digits_as_0().contains(" 0000-00-00 00-00-00")
 }
 
 /// What counts towards the size limit: the clips in the clips folder, also
@@ -141,6 +150,27 @@ mod tests {
         each_file(&dir, &mut |file, _| found.push(file));
         found.sort();
         assert_eq!(found, [dir.join("Hades").join("a.mp4"), dir.join("Put away").join("a.mp4")]);
+    }
+
+    #[test]
+    fn only_our_own_unfinished_files_are_removed() {
+        let dir = TestDir::new("disk-unfinished");
+        let ours = [
+            "ace.mp4.rewarptmp", "Ace.aside.mp4.REWARPTMP", "b.sound.mkv.rewarptmp", "ace.mp4.trimtmp",
+            "Hades 2026-12-31 23-59-59.mp4.tmp", "Hades Recording 2026-12-31 23-59-59 (2).rewarp-sound.mkv.tmp",
+        ];
+        let others = ["film.mp4.tmp", "2026-12-31 23-59-59.mkv.tmp", "Hades 2026-12-31 23-59-59.mp4", "a.tmp", "Hades 2026-12-31.mp4.tmp"];
+        let hours_ago = std::time::SystemTime::now() - Duration::from_secs(2 * 3600);
+        for name in ours.iter().chain(&others) {
+            fs::write(dir.join(name), "half").unwrap();
+            fs::File::options().write(true).open(dir.join(name)).unwrap().set_modified(hours_ago).unwrap();
+        }
+        // This one is being written right now.
+        fs::write(dir.join("new.mp4.rewarptmp"), "half").unwrap();
+        remove_unfinished_files(&dir);
+        assert_eq!(ours.map(|name| dir.join(name).exists()), [false; 6]);
+        assert_eq!(others.map(|name| dir.join(name).exists()), [true; 5]);
+        assert!(dir.join("new.mp4.rewarptmp").exists());
     }
 
     #[test]

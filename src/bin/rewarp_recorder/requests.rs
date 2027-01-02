@@ -9,10 +9,9 @@ mod settings;
 // The kept submodules take their names from here.
 use super::*;
 
-use std::sync::MutexGuard;
-
 use rewarp::backup;
 use rewarp::clip_file::VideoFacts;
+use rewarp::held::Held;
 use rewarp::ipc::{ClipChange, Request};
 use rewarp::library::{clips_in_words, find_clips_of_others, Layout, SavedClip};
 
@@ -26,7 +25,7 @@ pub(super) type Answer = Result<Reply, String>;
 
 /// The shared state. Also works after a thread crashed while holding it; the
 /// `Result` is what the callers expect.
-pub(super) fn lock(core: &Core) -> Result<MutexGuard<'_, RecorderCore>, String> {
+pub(super) fn lock(core: &Core) -> Result<Held<'_, RecorderCore>, String> {
     Ok(hold(core))
 }
 
@@ -83,6 +82,11 @@ fn answer(request: Request, core: &Core) -> Answer {
             plain(&mut c)
         }
         Request::Source(source) => settings::set_source(core, source),
+        Request::ClipShown(nth) => {
+            let mut c = hold(core);
+            c.show_clip = c.show_clip.filter(|clip| clip.nth != nth);
+            Ok(Reply { ok: true, ..Reply::default() })
+        }
         Request::PinGame(game) => pin_game(core, game),
         Request::SaveClip => {
             let message = save_replay(core)?;
@@ -141,13 +145,16 @@ fn answer(request: Request, core: &Core) -> Answer {
             say(&mut c, "Clip deleted")
         }
         Request::Clip { id, change: ClipChange::OutOfTrash } => {
+            hold(core).room.keep(id);
+            // While one is deleted for good it waits, and a drive that sleeps takes seconds.
+            let back = with_library(core, |library| library.take_out_of_trash(&[id]));
             let mut c = hold(core);
-            c.library.take_out_of_trash(id)?;
-            c.room.keep(id);
+            // Gone for good is news for the window, too.
+            c.clips_changed = true;
             c.forget_undo(|deleted| deleted == id);
+            back?;
             // Files in the Trash are left alone, so it may not be up to date.
             c.tag_later(id);
-            c.clips_changed = true;
             say(&mut c, "Clip restored")
         }
         Request::Clip { id, change: ClipChange::DeleteForever } => {

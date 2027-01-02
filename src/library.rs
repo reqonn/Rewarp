@@ -23,7 +23,7 @@ pub use sync::Unread;
 pub use trash::Deletable;
 
 // Some of these are here for the submodules, which import all of this file.
-use crate::clip_file::{read_video_facts, VideoFacts};
+use crate::clip_file::{read_video_facts, VideoFacts, UNFINISHED};
 use crate::win32::unix_time;
 use rusqlite::{params, Connection, ErrorCode, Row, TransactionBehavior};
 use serde::{Deserialize, Serialize};

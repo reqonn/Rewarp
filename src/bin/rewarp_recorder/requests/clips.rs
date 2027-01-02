@@ -43,13 +43,19 @@ pub(super) fn change_many(core: &Core, ids: &[i64], change: &ClipChange) -> Answ
         (PathBuf::from(&c.config.library.folder), c.config.library.layout())
     };
     let now = unix_time();
+    if *change == ClipChange::OutOfTrash {
+        let mut c = hold(core);
+        ids.iter().for_each(|&id| c.room.keep(id));
+    }
     let result = with_library(core, |library| {
+        if *change == ClipChange::OutOfTrash {
+            return Ok(library.take_out_of_trash(ids).err().into_iter().collect());
+        }
         let one = |id: i64| match change {
             ClipChange::Star => library.toggle_favorite(id).map(drop),
             ClipChange::Folder(to) => library.move_clip(id, to.as_deref(), &root, layout),
             ClipChange::ToTrash => library.throw_away(id, now),
-            ClipChange::OutOfTrash => library.take_out_of_trash(id),
-            ClipChange::Title(_) | ClipChange::DeleteForever => Err("This works for one clip only".to_owned()),
+            ClipChange::Title(_) | ClipChange::DeleteForever | ClipChange::OutOfTrash => Err("This works for one clip only".to_owned()),
         };
         let all = || ids.iter().filter_map(|&id| one(id).err()).collect::<Vec<String>>();
         // Where files move, each one is noted at once.
@@ -77,7 +83,6 @@ pub(super) fn change_many(core: &Core, ids: &[i64], change: &ClipChange) -> Answ
         _ => {
             if matches!(change, ClipChange::OutOfTrash) {
                 c.forget_undo(|deleted| ids.contains(&deleted));
-                ids.iter().for_each(|&id| c.room.keep(id));
             }
             for &id in ids {
                 c.tag_later(id);

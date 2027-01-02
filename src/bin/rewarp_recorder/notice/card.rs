@@ -299,8 +299,19 @@ impl Notice {
         if let Some(newer) = newer.filter(|newer| *newer != self.about) {
             self.about = newer;
             self.ends = Instant::now() + self.about.stays();
-            self.paint.take_picture(&self.about);
-            self.redraw();
+            self.paint_anew();
+        }
+    }
+
+    /// For something else to show, or another scale.
+    fn paint_anew(&mut self) {
+        match Paint::new(&self.about, self.place.scale()) {
+            Ok(paint) => {
+                self.place.resize(paint.size());
+                self.paint = paint;
+                self.redraw();
+            }
+            Err(e) => log::warn_once("notice", &e),
         }
     }
 
@@ -312,16 +323,8 @@ impl Notice {
             self.place.follow(By::Window(window));
         }
         self.place.look();
-        if self.place.scale() == self.paint.scale {
-            return;
-        }
-        match Paint::new(&self.about, self.place.scale()) {
-            Ok(paint) => {
-                self.place.resize(paint.size());
-                self.paint = paint;
-                self.redraw();
-            }
-            Err(e) => log::warn_once("notice", &e),
+        if self.place.scale() != self.paint.scale {
+            self.paint_anew();
         }
     }
 
@@ -462,9 +465,10 @@ mod tests {
     use std::sync::atomic::AtomicBool;
     use std::thread;
 
-    use rewarp::ipc::CaptureTrouble;
+    use rewarp::ipc::{CaptureTrouble, Request};
 
     use super::super::super::core::RecorderCore;
+    use super::super::super::requests::answer_request;
     use super::super::super::testing::{game, TestCore};
     use super::super::{Saved, Switch};
     use super::*;
@@ -576,7 +580,13 @@ mod tests {
         let mut n = notice(&core, About::Saved(clip(7)));
         n.click(middle(&n, SAVED.sign));
         assert!(n.motion.is_leaving());
-        assert_eq!(core.hold().snapshot().news.show_clip.map(|wish| wish.id), Some(7));
+        let asked = core.hold().snapshot().news.show_clip.unwrap();
+        assert_eq!(asked.id, 7);
+        // For one window only.
+        for (shown, left) in [(asked.nth + 1, true), (asked.nth, false)] {
+            assert!(answer_request(Request::ClipShown(shown), &core.arc()).ok);
+            assert_eq!(core.hold().snapshot().news.show_clip.is_some(), left);
+        }
     }
 
     #[test]
@@ -645,8 +655,7 @@ mod tests {
             let room = n.paint.area(points);
             assert!(n.paint.canvas.measure(words, font).0 <= room.right - room.left, "{words} at {}", n.paint.scale);
         };
-        let no_clip = super::super::super::saving::WHY_NO_CLIP.map(|why| Trouble::NoClip(why.to_owned()));
-        let trouble = CaptureTrouble::ALL.map(Trouble::Capture).into_iter().chain(no_clip).chain([Trouble::Restarted]);
+        let trouble = CaptureTrouble::ALL.map(Trouble::Capture).into_iter().chain([Trouble::Restarted]);
         let trouble: Vec<_> = trouble.map(About::Trouble).collect();
         for scale in [1.0, 1.25, 1.5, 2.0] {
             let scaled = |about: &About| Notice { paint: Paint::new(about, scale).unwrap(), ..notice(&core, about.clone()) };
@@ -709,7 +718,7 @@ mod tests {
             ("saved_15", saved(), 1.5, None, false),
             ("saved_15_lit", saved(), 1.5, Some(Part::Clip), false),
             ("trouble", About::Trouble(Trouble::Capture(CaptureTrouble::NoEncoder)), 1.0, None, true),
-            ("trouble_15", About::Trouble(Trouble::NoClip("No game detected".into())), 1.5, None, true),
+            ("trouble_15", About::Trouble(Trouble::Restarted), 1.5, None, true),
         ] {
             let paint = Paint::new(&about, scale).unwrap();
             let mut n = Notice { under, on, paint, ..notice(&core, about) };

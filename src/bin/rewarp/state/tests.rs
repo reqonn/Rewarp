@@ -827,11 +827,15 @@ fn rebinding_stores_and_sends_the_hotkey() {
 
 #[test]
 fn a_clicked_clip_is_told_once() {
-    let (mut state, _recorder) = test_state();
-    state.snapshot.news.show_clip = Some(ShowClip::now(2));
+    let (mut state, recorder) = test_state();
+    let clicked = ShowClip::now(2);
+    state.snapshot.news.show_clip = Some(clicked);
     assert_eq!(state.take_clicked_clip(), None, "it is not in the list yet");
+    assert!(recorder.requests.try_recv().is_err());
     state.snapshot.library.clips = vec![clip(2, 1, 8.0)];
     assert_eq!((state.take_clicked_clip(), state.take_clicked_clip()), (Some(2), None));
+    assert!(matches!(recorder.next().request, Request::ClipShown(nth) if nth == clicked.nth));
+    assert!(recorder.requests.try_recv().is_err());
     // A recorder that was started anew counts from the beginning.
     state.snapshot.recorder.pid += 1;
     assert_eq!(state.take_clicked_clip(), Some(2));

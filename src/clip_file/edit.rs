@@ -111,7 +111,7 @@ pub(super) fn edit_with(
     let new_len = spec.pictures.and_then(|new| fs::metadata(new.file).ok()).map_or(0, |file| file.len());
     check_room(room_on_drive(folder), source_len.max(new_len).saturating_add(ROOM_TO_SPARE))?;
 
-    let temp = TempFile::beside(dst, "mp4.trimtmp");
+    let temp = TempFile::beside(dst, "edit.mp4");
     // The source is closed when this returns, so it can be replaced.
     let pieces = write_edit(src, source, source_len, &temp.path, spec, &wanted, maker)?;
     let meta = read_video_facts(&temp.path).map_err(|e| format!("check the new clip: {e}"))?;

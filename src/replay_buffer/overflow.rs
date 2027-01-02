@@ -2,10 +2,11 @@
 //! temporary kind: gone as soon as nobody needs them, also after a crash.
 
 use super::{PacketData, ReplayBuffer};
+use crate::held::hold;
 use std::fs::{File, OpenOptions};
 use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 /// A file goes once the last packet in it has expired, so small files give
 /// their space back sooner.
@@ -36,13 +37,12 @@ impl Overflow {
     /// Moves the oldest footage out of memory until it is within its limit.
     /// The lock is only held to look and to swap, never while writing.
     pub fn relieve<T>(&mut self, buffer: &Mutex<T>, ring: impl Fn(&mut T) -> &mut ReplayBuffer) -> Result<(), String> {
-        let lock = || buffer.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
-            let Some((first, packets)) = ring(&mut lock()).too_much(STEP) else { return Ok(()) };
+            let Some((first, packets)) = ring(&mut hold(buffer)).too_much(STEP) else { return Ok(()) };
             let moved = self.store(&packets)?;
             drop(packets);
             // Giving back memory takes a moment, so that waits until after the lock.
-            let old = ring(&mut lock()).moved(first, moved);
+            let old = ring(&mut hold(buffer)).moved(first, moved);
             drop(old);
         }
     }

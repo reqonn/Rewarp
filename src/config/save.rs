@@ -16,7 +16,7 @@ pub(super) const SPARE_FILE: &str = "settings.json";
 
 /// Virus scanners hold on to a new file for a moment, so a refused access is
 /// tried again a few times.
-pub(super) const RETRIES: u32 = 3;
+const RETRIES: u32 = 3;
 pub(super) const RETRY_PAUSE: Duration = Duration::from_millis(15);
 
 impl AppConfig {

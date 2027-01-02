@@ -36,12 +36,14 @@ pub struct FoundFolder {
     pub program: String,
     pub path: PathBuf,
     pub clips: Vec<FoundClip>,
+    /// How much room they take.
+    pub bytes: u64,
 }
 
 impl FoundFolder {
-    /// How much room its clips take.
-    pub fn bytes(&self) -> u64 {
-        self.clips.iter().map(|clip| clip.bytes).sum()
+    pub fn new(program: &str, path: &Path, clips: Vec<FoundClip>) -> Self {
+        let bytes = clips.iter().map(|clip| clip.bytes).sum();
+        Self { program: program.to_owned(), path: path.to_owned(), clips, bytes }
     }
 }
 
@@ -119,7 +121,7 @@ pub fn look_into_folder(program: &str, path: &Path) -> Option<FoundFolder> {
         bytes: fs::metadata(&file).map_or(0, |meta| meta.len()),
     };
     let clips: Vec<_> = videos_below(path).into_iter().map(clip).collect();
-    (!clips.is_empty()).then(|| FoundFolder { program: program.to_owned(), path: path.to_owned(), clips })
+    (!clips.is_empty()).then(|| FoundFolder::new(program, path, clips))
 }
 
 /// Looks for clips where the well-known recorders keep them. Slow: call it on
@@ -368,7 +370,7 @@ fn bring(file: &Path, dir: &Path, move_file: bool) -> io::Result<PathBuf> {
     // Under the name of an unfinished file until all of it is there: half a
     // clip must not get into the library, nor stay if Rewarp ends meanwhile.
     let (stem, ext) = name_and_ending(file);
-    let copy = unique_path(dir, &stem, &format!("{ext}.tmp"), Path::new(""));
+    let copy = unique_path(dir, &stem, &format!("{ext}.{UNFINISHED}"), Path::new(""));
     let placed = copy_whole(file, &copy).and_then(|()| {
         let target = reserve_name(file, dir)?;
         let renamed = rights::when_free(|| fs::rename(&copy, &target));
@@ -485,7 +487,7 @@ mod tests {
         put(&hades.join("notes.txt"), b"1234");
         put(&own.join("b.mp4"), b"1");
         let found = look_into_folder("App", &hades).unwrap();
-        assert_eq!(found.bytes(), 4);
+        assert_eq!(found.bytes, 4);
         assert_eq!(found.clips, [FoundClip { name: "a.MP4".into(), game: "Hades".into(), bytes: 4 }]);
 
         let again = hades.join("..").join("Hades");
@@ -582,7 +584,7 @@ mod tests {
     fn half_a_copy_is_no_clip() {
         let dir = TestDir::new("import-half");
         // Left behind when Rewarp ended in the middle of a copy.
-        put(&dir.join("to").join("x.mp4.tmp"), b"ha");
+        put(&dir.join("to").join("x.mp4.rewarptmp"), b"ha");
         assert!(videos_below(&dir.join("to")).is_empty());
         put(&dir.join("x.mp4"), b"half");
         let whole = bring(&dir.join("x.mp4"), &dir.join("to"), false).unwrap();

@@ -5,7 +5,7 @@
 
 use super::former::{from_former_json, from_former_toml, FORMER_FILE, FORMER_SPARE};
 use super::parse::{from_json, from_toml, Parsed};
-use super::save::{mark_unread, MAIN_FILE, RETRIES, RETRY_PAUSE, SPARE_FILE};
+use super::save::{mark_unread, MAIN_FILE, RETRY_PAUSE, SPARE_FILE};
 use super::AppConfig;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -95,7 +95,8 @@ const FORMER: [(&str, Reader); 2] = [(FORMER_FILE, from_former_toml), (FORMER_SP
 fn load(dir: &Path, warning: &WarningSlot) -> AppConfig {
     let mut problems = Vec::new();
     if let Some((_, cfg)) = first_usable(dir, TODAY, &mut problems) {
-        mark_unread(dir, false);
+        // What is in a locked file may be newer than the spare.
+        mark_unread(dir, any_locked(&problems));
         return cfg;
     }
     if !any_locked(&problems) {
@@ -202,9 +203,11 @@ fn look_at(dir: &Path, name: &str, parse: Reader) -> Found {
     }
 }
 
-/// Another program often has the file open for only a moment.
+/// Another program often has the file open for only a moment. To wait half a second
+/// for it is better than to start with other settings.
 fn read_patiently(path: &Path) -> io::Result<Vec<u8>> {
-    for _ in 0..RETRIES {
+    const TRIES: u32 = 35;
+    for _ in 0..TRIES {
         match fs::read(path) {
             Err(err) if err.kind() != io::ErrorKind::NotFound => thread::sleep(RETRY_PAUSE),
             done => return done,

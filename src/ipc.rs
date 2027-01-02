@@ -9,7 +9,7 @@ mod state;
 mod live;
 
 pub use pipe::answer_pipe;
-pub use start::{is_recorder_running, keep_recorder_running, recorder_mutex, why_no_recorder, NoRecorder};
+pub use start::{is_recorder_running, is_setup_open, keep_recorder_running, recorder_mutex, why_no_recorder, NoRecorder};
 pub use state::*;
 
 use std::sync::OnceLock;
@@ -95,6 +95,8 @@ pub enum Request {
     SnippingTool,
     /// What to capture instead of a game; `None` goes back to games.
     Source(Option<String>),
+    /// The window has opened this [`ShowClip`], so the next one need not.
+    ClipShown(u32),
     /// The game to prefer while several run.
     PinGame(Option<String>),
 

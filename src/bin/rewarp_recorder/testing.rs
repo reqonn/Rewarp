@@ -2,12 +2,13 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rewarp::clip_file::VideoFacts;
 use rewarp::config::{AppConfig, VideoCodec};
 use rewarp::game_finder::RunningGame;
+use rewarp::held::Held;
 use rewarp::replay_buffer::{MediaPacket, MediaTrack, StreamFormat};
 use rewarp::win32::now_100ns;
 
@@ -29,7 +30,7 @@ impl TestCore {
         Self { core: Arc::new(Mutex::new(RecorderCore::for_tests(&dir))), dir }
     }
 
-    pub(crate) fn hold(&self) -> MutexGuard<'_, RecorderCore> {
+    pub(crate) fn hold(&self) -> Held<'_, RecorderCore> {
         hold(&self.core)
     }
 
@@ -154,7 +155,7 @@ pub(crate) fn video(from_100ns: i64, secs: i64) -> Vec<MediaPacket> {
 
 /// Recording and saving use flags of the whole program, so tests of them take
 /// turns.
-pub(crate) fn one_at_a_time() -> MutexGuard<'static, ()> {
+pub(crate) fn one_at_a_time() -> Held<'static, ()> {
     static TURN: Mutex<()> = Mutex::new(());
     hold(&TURN)
 }

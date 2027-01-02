@@ -8,9 +8,12 @@ use super::*;
 /// restarted is how we notice and connect anew.
 const SEND_AGAIN: Duration = Duration::from_secs(15);
 
-/// What the status names: the game, also while the whole desktop is recorded.
+/// What the status names: the game, also while the whole desktop is recorded. Then
+/// it has to be one we know. Anything can be in the title of a window, and who
+/// records the desktop does not expect that to be told.
 fn named(core: &RecorderCore) -> Option<&str> {
-    core.game_now.as_deref().or(core.source_name())
+    let may_be_told = core.game_is_known || !core.records_desktop();
+    core.game_now.as_deref().filter(|_| may_be_told).or(core.source_name())
 }
 
 pub(super) fn tell_discord(core: &Arc<Mutex<RecorderCore>>, stop: &AtomicBool) {
@@ -55,6 +58,7 @@ mod tests {
     use super::super::core::DESKTOP;
     use super::super::testing::{game, TestCore};
     use super::*;
+    use rewarp::game_finder::RunningGame;
 
     #[test]
     fn a_game_is_named_also_while_the_desktop_is_recorded() {
@@ -66,5 +70,10 @@ mod tests {
         c.track_game(&game(1, "Quake"));
         assert!(c.records_desktop());
         assert_eq!(named(&c), Some("Quake"));
+        let title = "Letter to Alice - Writer";
+        c.track_game(&RunningGame { exe_name: "writer.exe".into(), ..game(2, title) });
+        assert_eq!(named(&c), Some(DESKTOP), "that is only a title");
+        c.chosen_source = None;
+        assert_eq!(named(&c), Some(title), "as it is called everywhere");
     }
 }

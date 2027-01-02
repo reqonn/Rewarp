@@ -55,7 +55,8 @@ pub(super) fn run_upkeep(core: &Arc<Mutex<RecorderCore>>, stop: &AtomicBool) {
     let mut health = rewarp::health::Health::default();
     let mut tell_taken = TellTaken::default();
     while !stop.load(Ordering::Acquire) {
-        if let (Ok(lib), Ok(cfg)) = (RecorderCore::open_list(core), core.lock().map(|g| g.config.clone())) {
+        if let Ok(lib) = RecorderCore::open_list(core) {
+            let cfg = hold(core).config.clone();
             let root = PathBuf::from(&cfg.library.folder);
             let layout = cfg.library.layout();
             if missing.is_due() {
@@ -85,8 +86,8 @@ pub(super) fn run_upkeep(core: &Arc<Mutex<RecorderCore>>, stop: &AtomicBool) {
             empty_trash(core, &lib, &cfg);
         }
         health.look(|| {
-            let kept = core.lock().ok().map(|g| g.intake.clone());
-            let kept = kept.and_then(|sink| sink.lock().ok().map(|s| s.replay_buffer.memory_bytes() >> 20)).unwrap_or(0);
+            let sink = hold(core).intake.clone();
+            let kept = hold(&sink).replay_buffer.memory_bytes() >> 20;
             format!("; {kept} MB of it are the replay")
         });
         tell_taken.look();
@@ -133,11 +134,10 @@ fn remove_missing(
     if found.gone + found.moved == 0 {
         return;
     }
-    if let Ok(mut g) = core.lock() {
-        g.clips_changed = true;
-        if found.gone > 0 {
-            g.note_event(format!("No longer in your clips folder: {}", clips_in_words(found.gone)));
-        }
+    let mut g = hold(core);
+    g.clips_changed = true;
+    if found.gone > 0 {
+        g.note_event(format!("No longer in your clips folder: {}", clips_in_words(found.gone)));
     }
 }
 
@@ -191,11 +191,11 @@ fn update_files(
 /// The list of clips was damaged and made anew from the files: names, folders
 /// and favorites come back from the newest backup, before a new one is made.
 fn restore_lost_library(core: &Arc<Mutex<RecorderCore>>) {
-    let Some(root) = core.lock().ok().and_then(|mut g| {
+    let lost = {
+        let mut g = hold(core);
         std::mem::take(&mut g.library_was_lost).then(|| PathBuf::from(&g.config.library.folder))
-    }) else {
-        return;
     };
+    let Some(root) = lost else { return };
     let restored = RecorderCore::open_list(core).and_then(|lib| {
         let newest = backup::list_backups(&root).into_iter().next().ok_or("there is no backup")?;
         backup::apply_backup(&lib, &backup::read_backup(&newest.path)?, &root)
@@ -203,10 +203,9 @@ fn restore_lost_library(core: &Arc<Mutex<RecorderCore>>) {
     match restored {
         Ok((n, _)) => {
             rewarp::log::info("backup", &format!("the library was damaged; {n} clips restored from the newest backup"));
-            if let Ok(mut g) = core.lock() {
-                g.clips_changed = true;
-                g.note_event("Your library was damaged and has been restored".to_owned());
-            }
+            let mut g = hold(core);
+            g.clips_changed = true;
+            g.note_event("Your library was damaged and has been restored".to_owned());
         }
         Err(e) => rewarp::log::warn("backup", &format!("the damaged library could not be restored: {e}")),
     }
@@ -244,10 +243,9 @@ impl Backups {
                 }
             }
         }
-        if let Ok(mut g) = core.lock() {
-            g.last_backup_unix = written.unwrap_or(last);
-            g.backups_rev += u32::from(written.is_some());
-        }
+        let mut g = hold(core);
+        g.last_backup_unix = written.unwrap_or(last);
+        g.backups_rev += u32::from(written.is_some());
     }
 
     fn is_due(&mut self, now: LibraryBackup) -> Option<LibraryBackup> {
@@ -280,10 +278,9 @@ fn empty_trash(core: &Arc<Mutex<RecorderCore>>, lib: &ClipStore, cfg: &AppConfig
     if gone > 0 {
         rewarp::log::info("library", &format!("{gone} clips deleted for good: their time in the Trash was up"));
     }
-    if let Ok(mut g) = core.lock() {
-        g.clips_changed |= gone > 0;
-        g.undo_for = g.undo_for.filter(|(_, deleted)| now - deleted < UNDO_SECS);
-    }
+    let mut g = hold(core);
+    g.clips_changed |= gone > 0;
+    g.undo_for = g.undo_for.filter(|(_, deleted)| now - deleted < UNDO_SECS);
 }
 
 #[cfg(test)]

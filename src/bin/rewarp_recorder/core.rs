@@ -8,14 +8,14 @@ mod startup;
 use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use rewarp::audio::{play, Chime};
 use rewarp::auto_clip::Highlight;
 use rewarp::capture::PcHardware;
 use rewarp::config::{AppConfig, ReplayLength, VideoCodec};
-use rewarp::game_finder::RunningGame;
+use rewarp::game_finder::{is_our_name, RunningGame};
 use rewarp::ipc::{CaptureTrouble, Event, ShowClip};
 use rewarp::library::{ClipStore, SavedClip};
 use rewarp::recorder::{RunningRecording, SpoolMark};
@@ -30,6 +30,8 @@ use super::requests::Room;
 use super::saving::KEEP_FOOTAGE_SECS;
 use settings_file::SettingsFile;
 
+pub(super) use rewarp::held::hold;
+
 pub(super) type Core = Arc<Mutex<RecorderCore>>;
 
 /// The manual source that means the whole screen.
@@ -43,16 +45,6 @@ const MAX_BOOKMARKS: usize = 500;
 /// What a game reports in one go, in 100 ns.
 const SAME_MOMENT: i64 = 3_000_000;
 const MAX_BOOKMARK_LEAD_SECS: u32 = 60;
-
-/// Locks, also after a thread panicked while holding the lock. The state is a
-/// set of independent values, so going on is better than a dead recorder.
-pub(super) fn hold<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|poisoned| {
-        log::error("recorder", "a thread crashed while it held a lock; going on");
-        mutex.clear_poison();
-        poisoned.into_inner()
-    })
-}
 
 /// Where the capture threads put every packet. It has its own lock; whoever
 /// needs both takes the core's first.
@@ -189,6 +181,8 @@ pub(super) struct RecorderCore {
     pub(super) captured_codec: Option<VideoCodec>,
 
     pub(super) game_now: Option<String>,
+    /// That is its name or that of its program, and not only what its window says.
+    pub(super) game_is_known: bool,
     pub(super) game_window: Option<isize>,
     /// The game whose own settings are in use.
     pub(super) profile_game: Option<String>,
@@ -286,6 +280,7 @@ impl RecorderCore {
             card_is_back: 0,
             captured_codec: None,
             game_now: None,
+            game_is_known: false,
             game_window: None,
             profile_game: None,
             last_recorded: None,
@@ -395,6 +390,7 @@ impl RecorderCore {
             }
             self.game_since = Instant::now();
         }
+        self.game_is_known = is_our_name(&game.display_name, &game.exe_name);
         self.game_window = Some(game.hwnd);
         self.remember_source();
     }
