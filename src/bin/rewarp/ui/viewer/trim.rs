@@ -2,6 +2,7 @@
 //! size of the result, and the film strip with two handles.
 
 use super::*;
+use rewarp::library::MarkKind;
 use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
 
@@ -111,7 +112,12 @@ fn trim_strip(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &Modal
     if let Some(p) = resp.interact_pointer_pos() {
         if moving {
             let t = t_at(p.x - offset);
-            let t = if grab == Grab::Playhead { t } else { snap_to_playhead(t, snap_to, inner.width() / dur.max(0.001)) };
+            let t = if grab == Grab::Playhead {
+                t
+            } else {
+                let marks = state.open_clip_marks().iter().map(|mark| mark.secs() as f32);
+                snap(t, marks.chain([snap_to]), inner.width() / dur.max(0.001))
+            };
             drag_to(state, f, grab, t);
         } else if resp.clicked() {
             // A plain click only seeks; trimming takes a drag.
@@ -164,7 +170,7 @@ fn trim_strip(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, l: &Modal
                 Rounding::ZERO,
                 Color32::from_white_alpha(150),
             );
-            let at = progress::Hover { line: rect, x: pp.x, t: t_at(pp.x), what: None };
+            let at = progress::Hover { line: rect, x: pp.x, t: t_at(pp.x), what: MarkKind::Key };
             scrub::hover_card(ui, state, f, at, 0.0);
         }
     }

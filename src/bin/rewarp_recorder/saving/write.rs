@@ -5,11 +5,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use rewarp::auto_clip::Highlight;
 use rewarp::clip_file::{can_be_heard, read_video_facts, save_packets, VideoFacts};
 use rewarp::config::{AppNames, ContainerFormat};
 use rewarp::library::rights::when_free;
-use rewarp::library::{check_room, ensure_thumbnail, picture_for, room_on_drive, Layout, Mark, ROOM_TO_SPARE};
+use rewarp::library::{check_room, ensure_thumbnail, picture_for, room_on_drive, Layout, Mark, MarkKind, ROOM_TO_SPARE};
 use rewarp::log;
 use rewarp::recorder::ReadyClip;
 use rewarp::replay_buffer::{FootagePart, MediaTrack, StreamFormat};
@@ -209,7 +208,7 @@ fn marks_in(part: &FootagePart, marks: &[Bookmark], secs: f32) -> Vec<Mark> {
 
 /// Marks from (when it happened, how far to go back, what it was), leaving
 /// out what lies outside a clip of `secs` seconds.
-fn bookmark_times(marks: impl Iterator<Item = (i64, i64, Option<Highlight>)>, secs: f32) -> Vec<Mark> {
+fn bookmark_times(marks: impl Iterator<Item = (i64, i64, MarkKind)>, secs: f32) -> Vec<Mark> {
     let end_ms = (f64::from(secs) * 1000.0) as i64;
     let mut times: Vec<Mark> = marks
         .filter(|(at, ..)| *at >= 0)
@@ -279,6 +278,7 @@ fn log_sound(core: &Core, job: &ClipJob, part: &FootagePart) {
 mod tests {
     use super::*;
     use crate::testing::{format, TestCore};
+    use rewarp::auto_clip::Highlight;
 
     const SEC: i64 = TICKS_PER_SEC;
 
@@ -304,12 +304,12 @@ mod tests {
 
     #[test]
     fn bookmarks_are_placed_in_the_clip() {
-        let ace = Some(Highlight::Ace);
+        let (key, ace) = (MarkKind::Key, MarkKind::Moment(Highlight::Ace));
         let marks = [
-            (-1, 0, None),
-            (3 * SEC, 5 * SEC, None),
-            (8 * SEC, 5 * SEC, None),
-            (10 * SEC, 0, None),
+            (-1, 0, key),
+            (3 * SEC, 5 * SEC, key),
+            (8 * SEC, 5 * SEC, key),
+            (10 * SEC, 0, key),
             (9 * SEC, 0, ace),
         ];
         let expected = [Mark::plain(0), Mark::plain(3000), Mark { ms: 9000, what: ace }];
@@ -355,7 +355,7 @@ mod tests {
     fn a_clip_gets_its_bookmarks() {
         let core = TestCore::new();
         let part = part(&core, 2);
-        let mark = Bookmark { clock_100ns: part.start_100ns + SEC / 10, lead_100ns: 0, what: None };
+        let mark = Bookmark { clock_100ns: part.start_100ns + SEC / 10, lead_100ns: 0, what: MarkKind::Key };
         let written =
             write_part(&core.arc(), &job(&core, "Quake", vec![mark]), &part, 5).unwrap();
         let clip = core.hold().snapshot().library.clips.remove(0);

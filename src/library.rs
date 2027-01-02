@@ -16,7 +16,7 @@ mod trash;
 
 pub use disk::*;
 pub use import::*;
-pub use marks::Mark;
+pub use marks::{Mark, MarkKind};
 pub use names::*;
 pub use room::StorageWarning;
 pub use sync::Unread;

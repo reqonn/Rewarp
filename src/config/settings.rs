@@ -100,6 +100,8 @@ group! {
         length: ReplayLength = ReplayLength::Sec30,
         /// Seconds kept after the key press.
         after_secs: u32 = 0,
+        /// A clip begins where the last one ends, if that is still in the replay.
+        no_overlap: bool = false,
         /// The desktop too, while no game runs.
         desktop: bool = false,
         follow_games: bool = false,

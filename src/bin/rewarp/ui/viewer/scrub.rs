@@ -187,7 +187,7 @@ pub(super) fn hover_card(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame
         paint_rounded(&p, tex.id(), card, round, place::WHOLE, Color32::WHITE);
     }
     let time = exact_time((t - zero).max(0.0));
-    let words = what.map_or(time.clone(), |what| format!("{}  {time}", tr(what.title())));
+    let words = what.title().map_or(time.clone(), |title| format!("{}  {time}", tr(title)));
     let g = p.layout_no_wrap(words, text::caption(), color::TEXT);
     let chip = Rect::from_center_size(Pos2::new(card.center().x, card.bottom() - 15.0), g.size() + Vec2::new(12.0, 4.0));
     p.rect_filled(chip, Rounding::same(radius::SM), Color32::from_black_alpha(180));

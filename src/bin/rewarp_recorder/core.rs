@@ -12,12 +12,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use rewarp::audio::{play, Chime};
+#[cfg(feature = "auto-clips")]
 use rewarp::auto_clip::Highlight;
 use rewarp::capture::PcHardware;
 use rewarp::config::{AppConfig, ReplayLength, VideoCodec};
 use rewarp::game_finder::{is_our_name, RunningGame};
 use rewarp::ipc::{CaptureTrouble, Event, ShowClip};
-use rewarp::library::{ClipStore, SavedClip};
+use rewarp::library::{ClipStore, MarkKind, SavedClip};
 use rewarp::recorder::{RunningRecording, SpoolMark};
 use rewarp::replay_buffer::{ReplayBuffer, StreamFormat};
 use rewarp::win32::{now_100ns, unix_time};
@@ -125,19 +126,18 @@ pub(super) struct Bookmark {
     pub(super) clock_100ns: i64,
     /// How far before that the mark goes.
     pub(super) lead_100ns: i64,
-    /// `None`: the user pressed the key.
-    pub(super) what: Option<Highlight>,
+    pub(super) what: MarkKind,
 }
 
 impl From<Bookmark> for SpoolMark {
     fn from(Bookmark { clock_100ns, lead_100ns, what }: Bookmark) -> Self {
-        Self { clock_100ns, lead_100ns, what: what.map(|what| what.id().to_owned()) }
+        Self { clock_100ns, lead_100ns, what: what.id().map(str::to_owned) }
     }
 }
 
 impl From<&SpoolMark> for Bookmark {
     fn from(mark: &SpoolMark) -> Self {
-        let what = mark.what.as_deref().and_then(Highlight::from_id);
+        let what = mark.what.as_deref().map_or(MarkKind::Key, MarkKind::from_id);
         Self { clock_100ns: mark.clock_100ns, lead_100ns: mark.lead_100ns, what }
     }
 }
@@ -579,7 +579,7 @@ impl RecorderCore {
     /// Marks the moment a key was pressed, given on the capture clock.
     pub(super) fn add_bookmark(&mut self, clock_100ns: i64) {
         let lead = self.config.replay.bookmark_lead_secs.min(MAX_BOOKMARK_LEAD_SECS);
-        self.keep_mark(Bookmark { clock_100ns, lead_100ns: i64::from(lead) * TICKS_PER_SEC, what: None });
+        self.keep_mark(Bookmark { clock_100ns, lead_100ns: i64::from(lead) * TICKS_PER_SEC, what: MarkKind::Key });
         self.note_event("Bookmark added");
     }
 
@@ -588,16 +588,35 @@ impl RecorderCore {
     /// completes, only the double kill is kept.
     pub(super) fn add_moment(&mut self, clock_100ns: i64, what: Highlight) {
         let is_same = |last: &&mut Bookmark| {
-            let kills = last.what.is_some_and(Highlight::is_kill) && what.is_kill();
+            let kills = last.what.moment().is_some_and(Highlight::is_kill) && what.is_kill();
             kills && clock_100ns - last.clock_100ns < SAME_MOMENT
         };
         if let Some(last) = self.bookmarks.back_mut().filter(is_same) {
-            last.what = last.what.max(Some(what));
+            last.what = last.what.max(MarkKind::Moment(what));
             let better = *last;
             self.note_in_recording(better);
             return;
         }
-        self.keep_mark(Bookmark { clock_100ns, lead_100ns: 0, what: Some(what) });
+        self.keep_mark(Bookmark { clock_100ns, lead_100ns: 0, what: MarkKind::Moment(what) });
+    }
+
+    /// A clip is being saved that ends at this moment. Those after it show where, or
+    /// begin there.
+    pub(super) fn clip_ends(&mut self, clock_100ns: i64) {
+        self.keep_mark(Bookmark { clock_100ns, lead_100ns: 0, what: MarkKind::ClipSaved });
+    }
+
+    /// It could not be saved, so the next clip may have all of it.
+    pub(super) fn clip_was_lost(&mut self, ended_100ns: i64) {
+        self.bookmarks.retain(|mark| (mark.what, mark.clock_100ns) != (MarkKind::ClipSaved, ended_100ns));
+    }
+
+    /// Where the next clip begins at the earliest: where the last one ends, if they
+    /// are not to overlap.
+    pub(super) fn clips_begin_after(&self) -> Option<i64> {
+        let clips = self.bookmarks.iter().filter(|mark| mark.what == MarkKind::ClipSaved);
+        let last = clips.map(|mark| mark.clock_100ns).max();
+        last.filter(|_| self.config.replay.no_overlap)
     }
 
     fn keep_mark(&mut self, mark: Bookmark) {
@@ -781,7 +800,7 @@ mod tests {
         ] {
             c.add_moment(at, what);
         }
-        let kept: Vec<_> = c.bookmarks.iter().filter_map(|mark| mark.what).collect();
+        let kept: Vec<_> = c.bookmarks.iter().filter_map(|mark| mark.what.moment()).collect();
         assert_eq!(kept, [Highlight::Multi(2), Highlight::Death, Highlight::Kill, Highlight::Multi(2)]);
     }
 

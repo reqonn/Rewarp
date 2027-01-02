@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use rewarp::config::MotionBlur;
+use rewarp::library::MarkKind;
 use rewarp::ui_kit::icons;
 
 #[test]
@@ -303,7 +304,7 @@ fn a_montage_keeps_to_the_trim() {
     let dir = crate::test_dir::TestDir::new("montage");
     let file = dir.join("a.mp4");
     std::fs::write(&file, "").unwrap();
-    let kill = |secs: u32| rewarp::library::Mark { ms: secs * 1000, what: Some(rewarp::auto_clip::Highlight::Kill) };
+    let kill = |secs: u32| rewarp::library::Mark { ms: secs * 1000, what: MarkKind::Moment(rewarp::auto_clip::Highlight::Kill) };
     let parts = |from: f32, to: f32| {
         let mut v = Viewer::new();
         let long = SavedClip { file: file.to_string_lossy().into_owned(), secs: 100.0, marks: vec![kill(10), kill(50), kill(90)], ..clip(2) };

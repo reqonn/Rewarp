@@ -403,6 +403,12 @@ pub(super) fn clips(ui: &mut Ui, state: &mut RewarpUiState, now: f64) {
                 picked
             });
         });
+        divider(ui);
+        row(ui, "No overlapping clips", tr("A new clip starts where the last one ended."), |ui| {
+            if ui.add(Toggle::new(&mut state.snapshot.config.replay.no_overlap)).changed() {
+                commit(state);
+            }
+        });
     });
 }
 

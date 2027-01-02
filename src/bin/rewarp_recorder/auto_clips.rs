@@ -327,6 +327,7 @@ mod tests {
     use super::super::testing::{format, game, one_at_a_time, video, TestCore};
     use super::*;
     use rewarp::auto_clip::matches::OVER_AFTER_MS;
+    use rewarp::library::MarkKind;
 
     /// As if CS2 were set up: our port is open and its token known.
     fn waiting_for_cs2() -> (Auto, std::net::SocketAddr) {
@@ -400,7 +401,7 @@ mod tests {
         let clips = core.hold().snapshot().library.clips;
         assert_eq!(clips.len(), 1, "only the match, no clips of its kills");
         let what: Vec<_> = clips[0].marks.iter().map(|mark| mark.what).collect();
-        assert_eq!(what, [Some(Highlight::Kill), Some(Highlight::Multi(2))]);
+        assert_eq!(what, [Highlight::Kill, Highlight::Multi(2)].map(MarkKind::Moment));
         assert!((900..2000).contains(&clips[0].marks[0].ms), "{:?}", clips[0].marks);
     }
 

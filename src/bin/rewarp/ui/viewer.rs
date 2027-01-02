@@ -42,7 +42,7 @@ mod window;
 pub(in crate::ui) use actions::*;
 pub(in crate::ui) use broken::Advice;
 use controls::*;
-use fit::{fit_picture, snap_to_playhead};
+use fit::{fit_picture, snap};
 use layout::ModalLayout;
 use status::paint_player_status;
 

@@ -130,8 +130,8 @@ mod tests {
     }
 
     /// Settings there never was an old key for.
-    const NEW: [&str; 49] = [
-        "replay.kept_off", "replay.remind", "replay.say_switched", "replay.say_saved", "sound.mic.say_switched",
+    const NEW: [&str; 50] = [
+        "replay.kept_off", "replay.no_overlap", "replay.remind", "replay.say_switched", "replay.say_saved", "sound.mic.say_switched",
         "cloud.address", "cloud.region", "cloud.bucket", "cloud.key_id", "cloud.folder", "cloud.public_address", "cloud.new_clips_from",
         "sound.game", "sound.rest_volume", "sound.third.app", "sound.third.on", "sound.third.volume", "sound.fourth.app", "sound.fourth.on", "sound.fourth.volume",
         "app.own_sounds", "app.motion_blur", "app.theme", "app.own_theme", "app.accent", "limits.cpu_percent", "limits.editing_mb", "limits.replay_mb",

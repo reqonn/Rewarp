@@ -140,6 +140,25 @@ fn a_clip_ends_at_the_moment_it_is_asked_for() {
 }
 
 #[test]
+fn a_clip_begins_where_the_last_one_ends() {
+    let mut buffer = buffer(60);
+    play(&mut buffer, 0, 7);
+    // The key frame that was asked for at the end of that clip.
+    let asked = 7 * SECOND + SECOND / 10;
+    play(&mut buffer, asked, 5);
+    let begins = |since: i64| {
+        let parts = buffer.footage().parts_since(60, Some(since));
+        parts.iter().map(|part| part.start_100ns).collect::<Vec<_>>()
+    };
+    assert_eq!(begins(7 * SECOND), [asked]);
+    assert_eq!(begins(5 * SECOND), [4 * SECOND], "nobody asked for one: rather more than less");
+    assert_eq!(begins(-9 * SECOND), [0]);
+    assert!(begins(20 * SECOND).is_empty(), "nothing came after it");
+    let short = buffer.footage().parts_since(3, Some(SECOND));
+    assert_secs(&short[0], 3.0, 5.1);
+}
+
+#[test]
 fn a_long_session_stays_bounded() {
     let mut buffer = buffer(10);
     play(&mut buffer, 0, 600);
