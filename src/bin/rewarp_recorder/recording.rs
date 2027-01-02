@@ -310,6 +310,14 @@ fn make_spool(plan: &Plan) -> Result<RunningRecording, String> {
 pub(super) struct Stopped {
     pub(super) spooler: RunningRecording,
     work: Work,
+    /// Nobody has stopped it.
+    game_closed: bool,
+}
+
+impl Stopped {
+    pub(super) fn with_its_game(self) -> Self {
+        Self { game_closed: true, ..self }
+    }
 }
 
 /// Takes a running recording out. The caller hands it to `finish_recording`
@@ -332,7 +340,7 @@ pub(super) fn end_recording(core: &mut RecorderCore) -> Option<Stopped> {
         core.return_to_desktop();
     }
     core.note_event(format!("Recording ended: {target}"));
-    Some(Stopped { spooler, work: core.background.begin() })
+    Some(Stopped { spooler, work: core.background.begin(), game_closed: false })
 }
 
 /// Ends a recording that can write no more, for example on a full disk. What

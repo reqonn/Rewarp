@@ -15,7 +15,7 @@ use rewarp::win32::is_rewarp_ui_open;
 
 use super::core::{hold, Core, RecorderCore, DESKTOP};
 use super::lifecycle::{stopped, GAME_CHANGE, GAME_WATCH, UPKEEP};
-use super::recording::{end_recording, end_recording_in_trouble};
+use super::recording::{end_recording, end_recording_in_trouble, Stopped};
 use super::requests::finish_recording;
 use super::{notice, tray, window};
 
@@ -51,6 +51,8 @@ struct GameWatch {
     listed_at: Option<Instant>,
     /// Lists in a row without the pinned game.
     misses: u32,
+    /// The game that closed last, and when.
+    closed: Option<String>,
     closed_at: Option<Instant>,
     /// When the game of the running recording closed.
     recording_waits_since: Option<Instant>,
@@ -123,7 +125,8 @@ impl GameWatch {
         let front = front_game(&known.custom, &known.ignored);
         super::hotkeys::game_in_front(front.is_some());
         self.log_what_is_no_game(front.is_some());
-        let chosen = choose_capture_game(known.pinned.as_deref(), front, &self.running);
+        let chosen = choose_capture_game(known.pinned.as_deref(), front, &self.running)
+            .or_else(|| self.recorded_before(&hold(core), window_exists));
         // Without a game in front the tracked one stays: its window is alive.
         if let Some(game) = chosen.filter(|game| known.hwnd != Some(game.hwnd)) {
             // A report leaves out the name of one we do not know, so the program is in it too.
@@ -170,6 +173,15 @@ impl GameWatch {
         }
     }
 
+    /// The game that is being recorded, after another one took its place and closed.
+    /// The recording goes on with it, also while it is not in front.
+    fn recorded_before(&self, core: &RecorderCore, window_exists: impl Fn(isize) -> bool) -> Option<RunningGame> {
+        let recorded = core.recording_target.as_deref().filter(|_| core.is_recording() && !core.has_capture_source())?;
+        let game = self.running.iter().find(|game| game.display_name == recorded && window_exists(game.hwnd));
+        // A launcher can have the name of its game.
+        game.filter(|_| self.closed.as_deref() != Some(recorded)).cloned()
+    }
+
     /// Ends and saves a recording whose game closed and did not come back.
     fn end_left_recording(&mut self, core: &Core, now: Instant) {
         let recording = {
@@ -182,7 +194,7 @@ impl GameWatch {
             if self.recording_waits_since.is_none_or(|t| now.duration_since(t) < RECORDING_WAITS) {
                 return;
             }
-            end_recording(&mut c)
+            end_recording(&mut c).map(Stopped::with_its_game)
         };
         self.recording_waits_since = None;
         finish_recording(core, recording);
@@ -202,6 +214,7 @@ impl GameWatch {
         }
         // A recording of the desktop goes on without the game.
         let was_recorded = core.recorded_game().is_some() && core.recording_target.as_deref() != Some(DESKTOP);
+        self.closed.clone_from(&core.game_now);
         core.forget_game();
         let back = std::mem::take(&mut self.left_desktop) || core.config.replay.desktop;
         if back && was_recorded && core.is_recording() {
@@ -341,6 +354,36 @@ mod tests {
         watch.game_closed(&mut core.hold());
         watch.end_left_recording(&core.arc(), Instant::now() + RECORDING_WAITS);
         assert!(!core.hold().is_recording());
+        core.wait_for_saves();
+    }
+
+    /// It ended although its game still ran, when another program was taken for one.
+    #[test]
+    fn a_recording_goes_back_to_its_game_when_another_one_closes() {
+        let _turn = one_at_a_time();
+        let core = TestCore::new();
+        let mut watch = watching();
+        watch.running = vec![game(1, "Quake"), game(2, "Player")];
+        let back = |watch: &GameWatch, open: &[isize]| {
+            watch.recorded_before(&core.hold(), |hwnd| open.contains(&hwnd)).map(|game| game.display_name)
+        };
+        core.hold().track_game(&game(1, "Quake"));
+        toggle_recording(&core.arc()).unwrap();
+        watch.game_found(&mut core.hold(), &game(2, "Player"), false, false);
+        assert_eq!(back(&watch, &[1, 2]), None, "that one is recorded now");
+        watch.game_closed(&mut core.hold());
+        assert_eq!(back(&watch, &[]), None, "its window is gone as well");
+        assert_eq!(back(&watch, &[1]).as_deref(), Some("Quake"));
+        watch.game_found(&mut core.hold(), &game(1, "Quake"), false, false);
+        watch.end_left_recording(&core.arc(), Instant::now() + RECORDING_WAITS);
+        assert!(core.hold().is_recording());
+
+        // Now it is the game itself. Its launcher may be called the same.
+        watch.game_closed(&mut core.hold());
+        assert_eq!(back(&watch, &[1]), None);
+        watch.end_left_recording(&core.arc(), Instant::now() + RECORDING_WAITS);
+        assert!(!core.hold().is_recording());
+        assert_eq!(back(&watch, &[1]), None, "nothing is recorded");
         core.wait_for_saves();
     }
 
