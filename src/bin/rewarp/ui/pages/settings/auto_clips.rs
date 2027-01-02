@@ -2,7 +2,6 @@
 
 use egui::Ui;
 use rewarp::config::{AutoClipSettings, AutoKeep};
-use rewarp::ui_kit::theme::color;
 use rewarp::ui_kit::Toggle;
 
 use super::commit;
