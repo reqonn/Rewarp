@@ -290,6 +290,8 @@ fn import_file(
     if here.has(file, len) {
         return Ok(Outcome::AlreadyHere);
     }
+    // It would not be shown here. Maybe another program is still recording it.
+    read_video_facts(file)?;
     let dir = clips_root.join(sanitize_filename(&guess_game(file, source)));
     let target = bring(file, &dir, move_files).map_err(|e| e.to_string())?;
     here.add(target, len);
@@ -432,11 +434,18 @@ fn delete_original(file: &Path, copy: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clip_file::test_files::in_parts;
     use crate::test_dir::TestDir;
 
     fn put(path: &Path, bytes: &[u8]) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, bytes).unwrap();
+    }
+
+    /// A video that differs from others in these bytes at its end.
+    fn video(end: &[u8]) -> Vec<u8> {
+        let size = (end.len() as u32 + 8).to_be_bytes();
+        [&in_parts(&[(0, &[100, 20])])[..], &size, b"free", end].concat()
     }
 
     fn brought(imported: usize, known: usize, failed: usize) -> Result<Import, String> {
@@ -517,10 +526,10 @@ mod tests {
     fn contents_decide_what_is_new() {
         let dir = TestDir::new("import-copy");
         let clips = dir.join("clips");
-        let mut bytes = vec![7u8; PIECE + 100];
+        let mut bytes = video(&vec![7; PIECE + 100]);
         let sources = [dir.join("one"), dir.join("two")];
         put(&sources[0].join("Hades").join("x.mkv"), &bytes);
-        bytes[PIECE + 90] = 8;
+        *bytes.last_mut().unwrap() = 8;
         put(&sources[1].join("Hades").join("x.mkv"), &bytes);
 
         assert_eq!(bring_in_clips(&sources, &clips, false), brought(2, 0, 0));
@@ -536,24 +545,22 @@ mod tests {
     }
 
     #[test]
-    fn moving_leaves_duplicates_and_empty_files() {
+    fn moving_leaves_duplicates_and_broken_files() {
         let dir = TestDir::new("import-move");
         let (source, clips) = (dir.join("Hades"), dir.join("clips"));
-        put(&source.join("a.mp4"), b"same");
+        put(&source.join("a.mp4"), &video(b"same"));
         put(&source.join("empty.mp4"), b"");
-        put(&source.join("new.mp4"), b"new clip");
-        put(&clips.join("renamed.mp4"), b"same");
+        put(&source.join("half.mp4"), &video(b"half")[..60]);
+        put(&source.join("new.mp4"), &video(b"new"));
+        put(&clips.join("renamed.mp4"), &video(b"same"));
         assert_eq!(
             bring_in_clips(std::slice::from_ref(&source), &clips, true),
-            brought(1, 1, 1)
+            brought(1, 1, 2)
         );
-        assert!(source.join("a.mp4").exists());
-        assert!(source.join("empty.mp4").exists());
-        assert!(!source.join("new.mp4").exists());
-        assert_eq!(
-            fs::read(clips.join("Hades").join("new.mp4")).unwrap(),
-            b"new clip"
-        );
+        let left = ["a.mp4", "empty.mp4", "half.mp4", "new.mp4"].map(|name| source.join(name).exists());
+        assert_eq!(left, [true, true, true, false]);
+        assert_eq!(fs::read(clips.join("Hades").join("new.mp4")).unwrap(), video(b"new"));
+        assert!(!clips.join("Hades").join("half.mp4").exists());
     }
 
     #[test]

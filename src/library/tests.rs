@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::clip_file::test_files::in_parts;
+use crate::clip_tag::ClipTag;
 use crate::test_dir::TestDir;
 use std::io::Write;
 
@@ -409,10 +410,15 @@ fn a_clip_that_was_copied_first_is_there_once_when_the_old_one_is_gone() {
 
 /// OBS records into the clips folder while the library looks for new clips.
 #[test]
-fn a_clip_is_read_once_it_is_finished() {
+fn a_file_is_a_clip_once_it_can_be_read() {
     let dir = TestDir::new("unfinished");
     let root: &Path = &dir;
-    let whole = in_parts(&[(0, &[100, 20]), (2, &[30; 58])]);
+    let tag = ClipTag { game: "Hades".into(), title: "Ace".into(), favorite: true, ..Default::default() };
+    let made = root.join("made.mp4");
+    fs::write(&made, in_parts(&[(0, &[100, 20]), (2, &[30; 58])])).unwrap();
+    crate::clip_tag::write(&made, &tag).unwrap();
+    let whole = fs::read(&made).unwrap();
+    fs::remove_file(&made).unwrap();
     let (first, rest) = whole.split_at(whole.len() / 2);
     let mut writer = fs::File::create(root.join("game.mp4")).unwrap();
     writer.write_all(first).unwrap();
@@ -421,6 +427,10 @@ fn a_clip_is_read_once_it_is_finished() {
     library.sync_folder(root, Layout::Together).unwrap();
     let game = || library.clip_by_file(&root.join("game.mp4").to_string_lossy()).unwrap().unwrap();
     assert!(!game().is_readable(), "it has no length yet");
+    let clips = || library.listed_clips().unwrap().into_iter().map(|clip| clip.title).collect::<Vec<_>>();
+    // Nor does the limit count them, and it deletes none of them.
+    let limit = || library.look_for_room(root, &[]).map(|(used, found)| (used, found.len(), library.used_bytes(root))).unwrap();
+    assert!(clips().is_empty() && limit() == (0, 0, 0) && library.found_files().unwrap().len() == 2);
 
     let mut seen = Unread::new();
     assert_eq!(library.read_finished(root, &mut seen), Ok(0));
@@ -431,7 +441,13 @@ fn a_clip_is_read_once_it_is_finished() {
     assert_eq!(library.read_finished(root, &mut seen), Ok(1));
     let clip = game();
     assert_eq!((clip.secs, clip.width, clip.fps, clip.bytes), (1.0, 640, 60, whole.len() as u64));
+    // It was made by Rewarp on another PC and was being copied here.
+    assert_eq!((clip.title.as_str(), clip.game.as_str(), clip.favorite), ("Ace", "Hades", true));
+    assert_eq!((clips(), limit().0, limit().2), (vec!["Ace".to_owned()], clip.bytes, clip.bytes));
     assert_eq!(library.read_finished(root, &mut seen), Ok(0));
+    let words = library.clip_by_file(&root.join("words.mp4").to_string_lossy()).unwrap().unwrap().id;
+    library.throw_away(words, 5).unwrap();
+    assert!(library.used_bytes(root) > clip.bytes, "somebody deleted it, so it goes with the Trash");
 }
 
 /// It would be deleted for good a few days later, in the place it was put.
@@ -444,7 +460,7 @@ fn a_deleted_clip_that_somebody_moves_is_wanted_again() {
         put(&root.join(name), name.as_bytes());
     }
     library.sync_folder(root, Layout::ByGame).unwrap();
-    for clip in library.listed_clips().unwrap() {
+    for clip in library.found_files().unwrap() {
         library.write_tag(clip.id).unwrap();
         library.throw_away(clip.id, 50).unwrap();
     }
@@ -454,7 +470,7 @@ fn a_deleted_clip_that_somebody_moves_is_wanted_again() {
     }
     library.sync_folder(root, Layout::ByGame).unwrap();
     assert!(library.clips_in_trash().unwrap().is_empty());
-    let mut left: Vec<_> = library.listed_clips().unwrap().into_iter().map(|c| c.file).collect();
+    let mut left: Vec<_> = library.found_files().unwrap().into_iter().map(|c| c.file).collect();
     left.sort();
     let wanted = [root.join("Hades/good one.mp4"), root.join("Keep/a.mp4"), root.join("c.mp4")];
     assert!(left.iter().zip(&wanted).all(|(a, b)| Path::new(a) == b) && left.len() == 3, "{left:?}");
@@ -488,7 +504,7 @@ fn a_deleted_clip_comes_along_only_with_the_whole_folder() {
         library.sync_folder(&dir.join(case), Layout::ByGame).unwrap();
         let taken = new.join(names.last().unwrap());
         let in_trash = library.clips_in_trash().unwrap().iter().any(|clip| Path::new(&clip.file) == taken);
-        let on_list = library.listed_clips().unwrap().iter().any(|clip| Path::new(&clip.file) == taken);
+        let on_list = library.found_files().unwrap().iter().any(|clip| Path::new(&clip.file) == taken);
         assert_eq!((in_trash, on_list), (is_deleted, !is_deleted), "{case}");
     }
 }
@@ -525,7 +541,7 @@ fn the_list_changed_when_a_clip_has_another_place() {
     fs::rename(root.join("Hades/a.mp4"), root.join("Quake/a.mp4")).unwrap();
     let seen = look();
     assert_eq!((seen.gone, seen.moved), (0, 1));
-    assert!(Path::new(&library.listed_clips().unwrap()[0].file) == root.join("Quake/a.mp4"));
+    assert!(Path::new(&library.found_files().unwrap()[0].file) == root.join("Quake/a.mp4"));
 }
 
 /// The clips folder was another one once. What is left of it on the list goes
@@ -641,7 +657,7 @@ fn from_a_library_sorted_by_game_the_folders_of_the_app_are_kept() {
     crate::clip_tag::write(&file, &tag).unwrap();
     let library = memory();
     library.sync_folder(root, Layout::AsInApp).unwrap();
-    let found = library.listed_clips().unwrap().remove(0);
+    let found = library.found_files().unwrap().remove(0);
     assert_eq!((found.collection.as_deref(), found.smooth), (Some("Aces"), true));
 }
 

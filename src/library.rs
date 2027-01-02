@@ -145,8 +145,8 @@ impl SavedClip {
         length_text(self.secs)
     }
 
-    /// False if nothing could be read from its file: that is damaged, or no
-    /// video.
+    /// False if nothing could ever be read from its file: that is damaged, no
+    /// video, or still being made. Such a file is not shown as a clip.
     pub fn is_readable(&self) -> bool {
         self.secs > 0.0 || self.width > 0
     }
@@ -164,6 +164,9 @@ impl SavedClip {
         }
     }
 }
+
+/// The clips for which [`SavedClip::is_readable`] is true.
+const READABLE: &str = "(duration_secs > 0 OR width > 0)";
 
 /// Length as `minutes:seconds`. Clips are short, so there are no hours.
 pub fn length_text(secs: f32) -> String {
@@ -241,10 +244,13 @@ impl ClipStore {
 
     /// All clips outside the Trash, newest first.
     pub fn listed_clips(&self) -> Result<Vec<SavedClip>, String> {
-        self.clips(
-            "WHERE deleted_at_unix IS NULL ORDER BY created_at_unix DESC, id DESC",
-            [],
-        )
+        self.clips(&format!("WHERE deleted_at_unix IS NULL AND {READABLE} ORDER BY created_at_unix DESC, id DESC"), [])
+    }
+
+    /// These and the files that could never be read. They become clips once they
+    /// can be.
+    pub fn found_files(&self) -> Result<Vec<SavedClip>, String> {
+        self.clips("WHERE deleted_at_unix IS NULL", [])
     }
 
     /// Finds a clip, also in the Trash.

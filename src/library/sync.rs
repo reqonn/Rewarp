@@ -4,6 +4,7 @@ use super::*;
 use crate::clip_file::put_back;
 use crate::clip_tag::{self, ClipTag};
 use std::collections::HashMap;
+use std::io::Read;
 use std::time::SystemTime;
 
 /// What became of the clips on the list.
@@ -268,15 +269,21 @@ impl ClipStore {
     /// was still writing them. Each only once as long as its file stays as it is:
     /// `seen` knows that. Returns how many can be read now.
     pub fn read_finished(&self, root: &Path, seen: &mut Unread) -> Result<usize, String> {
-        let unread = self.clips("WHERE deleted_at_unix IS NULL AND duration_secs <= 0 AND width = 0", [])?;
+        let unread = self.clips(&format!("WHERE deleted_at_unix IS NULL AND NOT {READABLE}"), [])?;
         let mut read = 0;
         for clip in unread.iter().filter(|clip| is_inside(root, Path::new(&clip.file))) {
             let file = Path::new(&clip.file);
             let Ok(now) = fs::metadata(file).and_then(|m| Ok((m.len(), m.modified()?))) else { continue };
-            if seen.get(&clip.id) != Some(&now) && !rights::is_being_written(file) {
+            if seen.get(&clip.id) == Some(&now) || rights::is_being_written(file) {
+                continue;
+            }
+            self.complete(clip, root);
+            if self.clip(clip.id)?.is_readable() {
+                self.take_what_file_says(clip.id, file);
+                read += 1;
+            } else if fs::File::open(file).is_ok_and(|mut file| file.read(&mut [0]).is_ok()) {
+                // Not where only the internet or the rights are missing.
                 seen.insert(clip.id, now);
-                self.complete(clip, root);
-                read += usize::from(self.clip(clip.id)?.is_readable());
             }
         }
         Ok(read)
@@ -293,12 +300,16 @@ impl ClipStore {
         let title = file.file_stem().unwrap_or_default().to_string_lossy();
         let made = on_disk.and_then(|m| crate::win32::written_unix(&m)).unwrap_or_else(unix_time);
         let clip = self.add_clip(file, root, &title, &infer_game(file, root, layout), &meta, made)?;
-        // One Rewarp knew before (reinstall, or moved outside Rewarp) brings
-        // its game, name, folder and star along.
-        if let Some(tag) = clip_tag::read(file) {
-            let _ = self.apply_tag(clip.id, &tag);
-        }
+        self.take_what_file_says(clip.id, file);
         self.take_folder(clip.id, root, layout)
+    }
+
+    /// A clip Rewarp knew before (reinstall, or moved outside Rewarp) brings its
+    /// game, name, folder and star along.
+    fn take_what_file_says(&self, id: i64, file: &Path) {
+        if let Some(tag) = clip_tag::read(file) {
+            let _ = self.apply_tag(id, &tag);
+        }
     }
 
     fn remove_unused_pictures(&self, root: &Path) -> Result<(), String> {
