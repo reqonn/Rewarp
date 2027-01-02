@@ -177,8 +177,8 @@ fn answer(request: Request, core: &Core) -> Answer {
             say(&mut c, "Trash emptied")
         }
         Request::SaveEdit(edit) => edits::trim(core, &edit),
-        Request::AddEdited { path, source_id, title, used, smooth } => {
-            edits::add_edited(core, Path::new(&path), source_id, title.trim(), used, smooth)
+        Request::AddEdited { path, source_id, title, used, blurred } => {
+            edits::add_edited(core, Path::new(&path), source_id, title.trim(), used, blurred)
         }
 
         Request::Limit { gb, delete_oldest, agreed } => limit::set(core, gb, delete_oldest, agreed.into_iter().collect()),
@@ -342,23 +342,23 @@ mod tests {
         TrimEdit { id, ends_at: 2.0, ..Default::default() }
     }
 
-    /// The player would make it smooth a second time.
+    /// The player would add motion blur a second time.
     #[test]
-    fn a_smooth_edit_and_what_is_cut_from_it_are_known_as_that() {
+    fn an_edit_with_motion_blur_and_what_is_cut_from_it_are_known_as_that() {
         let _turn = one_at_a_time();
         let core = TestCore::new();
         let source = recorded(&core);
         let mut source_id = source.id;
-        for (i, smooth) in [false, true].into_iter().enumerate() {
+        for (i, blurred) in [false, true].into_iter().enumerate() {
             let path = Path::new(&source.file).with_file_name(format!("edit_{i}.mp4"));
             std::fs::copy(&source.file, &path).unwrap();
             let path = path.to_string_lossy().into_owned();
-            let added = ask(&core, Request::AddEdited { path: path.clone(), source_id, title: "Edit".into(), used: vec![source.id], smooth });
+            let added = ask(&core, Request::AddEdited { path: path.clone(), source_id, title: "Edit".into(), used: vec![source.id], blurred });
             let edited = added.state.unwrap().library.clips.into_iter().find(|clip| clip.file == path).expect("in the library");
-            assert_eq!(edited.smooth, smooth);
+            assert_eq!(edited.blurred, blurred);
             ask(&core, Request::SaveEdit(first_two_secs(edited.id)));
-            let cut = core.hold().snapshot().library.clips.iter().filter(|clip| clip.secs == 2.0).map(|clip| clip.smooth).collect::<Vec<_>>();
-            assert_eq!(cut.iter().filter(|known| **known).count(), usize::from(smooth));
+            let cut = core.hold().snapshot().library.clips.iter().filter(|clip| clip.secs == 2.0).map(|clip| clip.blurred).collect::<Vec<_>>();
+            assert_eq!(cut.iter().filter(|known| **known).count(), usize::from(blurred));
             source_id = edited.id;
         }
         core.wait_for_saves();
@@ -366,7 +366,7 @@ mod tests {
 
     /// The window has made the pictures. All else is as with any edit.
     #[test]
-    fn a_clip_can_be_replaced_by_a_smoother_one() {
+    fn a_clip_can_be_replaced_by_one_with_motion_blur() {
         let _turn = one_at_a_time();
         let core = TestCore::new();
         let source = recorded(&core);
@@ -381,11 +381,11 @@ mod tests {
         assert_eq!(message(&saved), "Saved as a new clip");
         let clips = saved.state.unwrap().library.clips;
         let (old, new): (Vec<_>, Vec<_>) = clips.iter().partition(|clip| clip.id == source.id);
-        assert!(!old[0].smooth && new[0].smooth && new[0].title.ends_with("(Edited)"));
+        assert!(!old[0].blurred && new[0].blurred && new[0].title.ends_with("(Edited)"));
         assert!(ask(&core, Request::SaveEdit(TrimEdit { overwrite: true, ..edit })).ok);
         let clips = core.hold().snapshot().library.clips.clone();
         let replaced = clips.iter().find(|clip| clip.id == source.id).unwrap();
-        assert_eq!((clips.len(), replaced.smooth, &replaced.file), (2, true, &source.file));
+        assert_eq!((clips.len(), replaced.blurred, &replaced.file), (2, true, &source.file));
         core.wait_for_saves();
     }
 

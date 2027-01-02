@@ -15,7 +15,7 @@ use super::audio_decode::TrackName;
 use super::fault::Fault;
 use super::frame_pool::SpareFrames;
 use super::room::{call_off, Guest};
-use super::worker::Smoothing;
+use super::worker::BlurState;
 
 const FALLBACK_SECS: f32 = 30.0;
 const START_RATE: f32 = 1.0;
@@ -50,7 +50,7 @@ pub(super) enum PlayerAsk {
     /// Pictures that fit into this.
     Size(u32, u32),
     /// From 0 to 1.
-    Smoothness(f32),
+    MotionBlur(f32),
     End,
 }
 
@@ -66,7 +66,7 @@ pub(super) struct PlayerNews {
     pub(super) landed_seq: u64,
     pub(super) open_failed: bool,
     pub(super) fault: Option<Fault>,
-    pub(super) smoothing: Smoothing,
+    pub(super) blur_state: BlurState,
     pub(super) sound_progress: f32,
     pub(super) sound_tracks: Vec<TrackName>,
     pub(super) sound_tracks_rev: u64,
@@ -130,8 +130,8 @@ pub struct ClipPlayer {
     link: Link,
     cmds: Sender<PlayerAsk>,
     playing: AtomicBool,
-    /// How smooth it was told to look, as `f32` bits.
-    smoothness: AtomicU32,
+    /// How much of it was asked for, as `f32` bits.
+    motion_blur: AtomicU32,
     /// Its sound is there, or on its way.
     has_sound: AtomicBool,
     thread: Option<JoinHandle<()>>,
@@ -160,6 +160,22 @@ impl ClipPlayer {
         })
     }
 
+    /// The same on a PC that is too slow to play motion blur.
+    pub fn open_nothing_slowly(_file: &Path, _secs: f32, _ctx: Option<egui::Context>) -> Result<Self, String> {
+        Self::start(false, |asks, link| {
+            link.with(|news| (news.sound_ready, news.sound_progress) = (true, 1.0));
+            while let Ok(ask) = asks.recv() {
+                match ask {
+                    PlayerAsk::End => break,
+                    PlayerAsk::MotionBlur(amount) => {
+                        link.with(|news| news.blur_state = if amount > 0.0 { BlurState::OnlyPaused } else { BlurState::Works });
+                    }
+                    _ => {}
+                }
+            }
+        })
+    }
+
     pub(super) fn open(path: &Path, secs: f32, ctx: Option<egui::Context>, how: How) -> Result<Self, String> {
         let path = path.to_path_buf();
         let secs = usable_length(secs);
@@ -182,7 +198,7 @@ impl ClipPlayer {
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(Self { link, cmds, playing: AtomicBool::new(true), smoothness: AtomicU32::new(0), has_sound: AtomicBool::new(sound), thread: Some(thread) })
+        Ok(Self { link, cmds, playing: AtomicBool::new(true), motion_blur: AtomicU32::new(0), has_sound: AtomicBool::new(sound), thread: Some(thread) })
     }
 
     /// Ends it without waiting. What is queued of its sound falls silent.
@@ -262,17 +278,17 @@ impl ClipPlayer {
         self.send(PlayerAsk::Size(width, height));
     }
 
-    /// How much smoother than it was recorded the clip looks, from 0 to 1; see
-    /// `motion_blur`. Only its pictures here: the file stays as it is.
-    pub fn set_smoothness(&self, amount: f32) {
+    /// How much motion blur the clip is shown with, from 0 to 1; see `motion_blur`.
+    /// Only its pictures here: the file stays as it is.
+    pub fn set_motion_blur(&self, amount: f32) {
         let amount = if amount.is_nan() { 0.0 } else { amount.clamp(0.0, 1.0) };
-        if self.smoothness.swap(amount.to_bits(), Ordering::Relaxed) != amount.to_bits() {
-            self.send(PlayerAsk::Smoothness(amount));
+        if self.motion_blur.swap(amount.to_bits(), Ordering::Relaxed) != amount.to_bits() {
+            self.send(PlayerAsk::MotionBlur(amount));
         }
     }
 
-    pub fn smoothing(&self) -> Smoothing {
-        self.link.with(|s| s.smoothing).unwrap_or_default()
+    pub fn blur_state(&self) -> BlurState {
+        self.link.with(|s| s.blur_state).unwrap_or_default()
     }
 
     /// Changes whenever `sound_tracks` does.

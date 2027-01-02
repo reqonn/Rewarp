@@ -184,7 +184,7 @@ pub fn preview_compress(clip: CompressSource, o: CompressOptions, has_audio: boo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Smoothness;
+    use crate::config::MotionBlur;
 
     fn clip(width: u32, height: u32, fps: u32, secs: f32, mbps: f64) -> CompressSource {
         CompressSource {
@@ -198,7 +198,7 @@ mod tests {
     }
 
     fn auto(max_mb: u32) -> CompressOptions {
-        CompressOptions { max_mb, height: 0, fps: 0, codec: CompressCodec::Auto, smooth: Smoothness::Off }
+        CompressOptions { max_mb, height: 0, fps: 0, codec: CompressCodec::Auto, blur: MotionBlur::Off }
     }
 
     #[test]
@@ -289,7 +289,7 @@ mod tests {
             let p = make(clip(w, h, 60, 30.0, 20.0), CompressOptions {
                 height: 720,
                 codec: CompressCodec::H264,
-                smooth: Smoothness::Off,
+                blur: MotionBlur::Off,
                 ..auto(20)
             }, true, 1.0);
             assert_eq!((p.width % 2, p.height % 2), (0, 0));

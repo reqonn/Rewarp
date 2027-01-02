@@ -96,25 +96,25 @@ choices! {
 }
 
 choices! {
-    /// How smooth clips look: for how long what moves leaves a trace.
-    Smoothness {
+    /// For how long what moves in a clip leaves a trace.
+    MotionBlur {
         Off = "Off",
-        Subtle = "Subtle",
-        Smooth = "Smooth",
-        Cinematic = "Cinematic",
-        Extra = "Extra",
+        Low = "Low",
+        Medium = "Medium",
+        High = "High",
+        Max = "Max",
     }
 }
 
-impl Smoothness {
+impl MotionBlur {
     /// What making the pictures goes by: 0 is none, 1 the most there is.
     pub const fn amount(self) -> f32 {
         match self {
             Self::Off => 0.0,
-            Self::Subtle => 0.25,
-            Self::Smooth => 0.5,
-            Self::Cinematic => 0.75,
-            Self::Extra => 1.0,
+            Self::Low => 0.25,
+            Self::Medium => 0.5,
+            Self::High => 0.75,
+            Self::Max => 1.0,
         }
     }
 }

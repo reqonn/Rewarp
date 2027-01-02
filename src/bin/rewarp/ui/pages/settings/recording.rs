@@ -5,7 +5,7 @@ use rewarp::config::Hotkey;
 use egui::{Ui, Vec2};
 use rewarp::config::{
     encoder_keeps_up, ReplayLength, ContainerFormat,
-    FrameRate, RateControl, ReplaySettings, Resolution, SharpenLevel, Smoothness, VideoCodec, QualityTile, VideoSettings, recommended_mbps, MBPS_RANGE, QP_RANGE,
+    FrameRate, RateControl, ReplaySettings, Resolution, SharpenLevel, MotionBlur, VideoCodec, QualityTile, VideoSettings, recommended_mbps, MBPS_RANGE, QP_RANGE,
 };
 use rewarp::ui_kit::theme::space;
 use rewarp::ui_kit::Toggle;
@@ -484,10 +484,10 @@ pub(super) fn player(ui: &mut Ui, state: &mut RewarpUiState) {
             }
         });
         divider(ui);
-        row(ui, "Smoothness", tr("Makes movement in your clips look smoother."), |ui| {
-            let looks = Smoothness::ALL.map(|look| (look, look.label()));
-            if let Some(look) = kit::choice(ui, "smoothness", state.snapshot.config.app.smoothness, &looks, DD_W) {
-                state.snapshot.config.app.smoothness = look;
+        row(ui, "Motion blur", tr("Makes your clips look smoother."), |ui| {
+            let levels = MotionBlur::ALL.map(|level| (level, level.label()));
+            if let Some(level) = kit::choice(ui, "motion_blur", state.snapshot.config.app.motion_blur, &levels, DD_W) {
+                state.snapshot.config.app.motion_blur = level;
                 commit(state);
             }
         });

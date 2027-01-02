@@ -27,7 +27,7 @@ mod playback;
 mod progress;
 mod save;
 pub(crate) mod scrub;
-mod smoothness;
+mod motion_blur;
 mod speed;
 mod status;
 pub(crate) mod still;
@@ -57,8 +57,7 @@ struct ViewerFrame<'a> {
     now_secs: f64,
     clip_before: Option<i64>,
     clip_after: Option<i64>,
-    /// Something in the clip could be saved: a trim, sounds left out, or a smoother
-    /// look.
+    /// Something in the clip could be saved: a trim, sounds left out, or motion blur.
     has_edits: bool,
     trashed: bool,
     /// Its file cannot be opened.
@@ -98,7 +97,7 @@ fn secs_of(clip: &SavedClip) -> f32 {
 }
 
 /// Whether the open clip has a trim that would be lost now. Sounds that are
-/// switched off and a smoother look do not count: that is also how a clip is only
+/// switched off and motion blur do not count: that is also how a clip is only
 /// watched.
 pub(crate) fn has_unsaved_trim(state: &RewarpUiState) -> bool {
     let clip = state.viewer.clip.and_then(|id| state.any_clip(id));
@@ -122,7 +121,7 @@ pub(in crate::ui) fn draw_viewer(ctx: &egui::Context, state: &mut RewarpUiState,
         now_secs,
         clip_before: around.prev,
         clip_after: around.next,
-        has_edits: is_trimmed(state, dur) || !state.viewer.muted_tracks.is_empty() || state.was_made_smoother(&clip),
+        has_edits: is_trimmed(state, dur) || !state.viewer.muted_tracks.is_empty() || state.blur_was_chosen(&clip),
         trashed,
         is_broken: state.player.fault().is_some(),
         modal_blocked: state.viewer.ask_discard.is_some()

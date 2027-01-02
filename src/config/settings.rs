@@ -7,7 +7,7 @@
 use super::paths::usual_clips_folder;
 use super::{
     ScreenshotCard, SnipBar, AutoKeep, ReplayLength, ContainerFormat, EcoMode,
-    FrameRate, Hotkey, RateControl, Resolution, SharpenLevel, Smoothness, Theme, UiSound, VideoCodec, LIME,
+    FrameRate, Hotkey, RateControl, Resolution, SharpenLevel, MotionBlur, Theme, UiSound, VideoCodec, LIME,
 };
 use serde::{Deserialize, Serialize};
 
@@ -302,7 +302,7 @@ group! {
         autoplay: bool = true,
         /// How clips look in the player, and what is made of them there. The
         /// clips themselves stay as they were recorded.
-        smoothness: Smoothness = Smoothness::Off,
+        motion_blur: MotionBlur = MotionBlur::Off,
         theme: Theme = Theme::Black,
         /// The color of `Theme::Custom`.
         own_theme: [u8; 3] = [250, 150, 70],

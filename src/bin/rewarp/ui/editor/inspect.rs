@@ -2,7 +2,7 @@
 //! the playhead, on tabs at the very edge.
 
 use egui::{Id, Margin, Rect, Rounding, TextEdit, Ui, Vec2};
-use rewarp::config::Smoothness;
+use rewarp::config::MotionBlur;
 use rewarp::editor::model::ZOOM;
 use rewarp::editor::{Lettering, Look, Music, Part, Title};
 use rewarp::ui_kit::place;
@@ -161,11 +161,11 @@ fn put(e: &mut Editor, p: &Part) {
     });
 }
 
-/// How smooth it looks: the same choice as in the player, and everything
-/// between.
-fn smoothness(ui: &mut Ui, e: &mut Editor, p: &mut Part) {
-    let looks = Smoothness::ALL.map(|look| (look.amount(), look.label()));
-    if let Some(much) = parts::pills(ui, "smoothness", &looks, Some(p.blur), 3) {
+/// The same choice as in the player, and everything between.
+fn motion_blur(ui: &mut Ui, e: &mut Editor, p: &mut Part) {
+    let before = p.blur;
+    let levels = MotionBlur::ALL.map(|level| (level.amount(), level.label()));
+    if let Some(much) = parts::pills(ui, "motion_blur", &levels, Some(p.blur), 3) {
         p.blur = much;
         put(e, p);
         e.h.settle();
@@ -178,13 +178,13 @@ fn smoothness(ui: &mut Ui, e: &mut Editor, p: &mut Part) {
             put(e, p);
         }
     }
-    if e.h.now().blurs_differ() && ui.add(Button::secondary(tr("Use for all clips")).full_width()).clicked() {
-        e.h.edit("smoothness", |x| x.blur_all(p.blur));
+    let for_all = e.h.now().blurs_differ() && ui.add(Button::secondary(tr("Use for all clips")).full_width()).clicked();
+    if for_all {
+        e.h.edit("motion_blur", |x| x.blur_all(p.blur));
         e.h.settle();
     }
-    if p.blur > 0.0 && e.preview.blur_rests() {
-        ui.add_space(space::SM);
-        ui.label(egui::RichText::new(tr("Only shown when paused. This PC is too slow to play it.")).font(text::caption()).color(color::text_dim()));
+    if for_all || p.blur != before {
+        e.blur_turned_on.set(p.blur > 0.0 && e.preview.playing(), ui.input(|i| i.time));
     }
 }
 
@@ -209,7 +209,7 @@ fn video_tab(ui: &mut Ui, e: &mut Editor, mut p: Part, still: bool) {
     };
     if !still {
         parts::group(ui, "Speed", |ui| speed(ui, e));
-        parts::group(ui, "Smoothness", |ui| smoothness(ui, e, &mut p));
+        parts::group(ui, "Motion blur", |ui| motion_blur(ui, e, &mut p));
     }
     if let Some(how) = p.hides {
         super::hidden::settings(ui, e, &p, how);

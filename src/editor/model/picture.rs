@@ -124,7 +124,7 @@ impl Project {
         self.all_parts().any(|p| !self.shutter(p, self.top_fps()).is_none())
     }
 
-    /// Whether some videos are smoother than others.
+    /// Whether some videos have more motion blur than others.
     pub fn blurs_differ(&self) -> bool {
         let mut all = self.all_parts().filter(|p| !self.media[p.media].still).map(|p| p.blur);
         let first = all.next();
@@ -138,7 +138,7 @@ impl Project {
         if m.still {
             return Exposure::NONE;
         }
-        Exposure::smooth(part.blur, m.fps, part.speed, fps, self.uncut_around(part))
+        Exposure::for_amount(part.blur, m.fps, part.speed, fps, self.uncut_around(part))
     }
 
     /// Part `i` goes on where the one before it ends, in the same way: it was

@@ -9,6 +9,7 @@ use std::sync::Arc;
 use egui::{Id, Key, Modifiers, Pos2, Rect, Rounding, Sense, Ui};
 use rewarp::editor::{History, Media, Part, Preview, Project, TitleStyle};
 use rewarp::library::SavedClip;
+use rewarp::player::BlurTurnedOn;
 use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius};
 
@@ -78,6 +79,7 @@ pub(crate) struct Editor {
     /// The edit the preview plays.
     played: Arc<Project>,
     preview: Preview,
+    blur_turned_on: BlurTurnedOn,
     volume: f32,
     muted: bool,
     /// Pictures of the tracks, and the soft background.
@@ -124,7 +126,7 @@ pub(crate) struct Editor {
     note: Option<&'static str>,
 }
 
-/// A clip for an edit, which begins as smooth as the player shows it.
+/// A clip for an edit, which begins with the motion blur it has in the player.
 fn media_of(state: &RewarpUiState, clip: &SavedClip) -> Media {
     Media {
         path: clip.file.clone(),
@@ -136,7 +138,7 @@ fn media_of(state: &RewarpUiState, clip: &SavedClip) -> Media {
         still: false,
         upright: false,
         clip: (clip.id > 0).then_some(clip.id),
-        blur: state.smoothness_of(clip).amount(),
+        blur: state.motion_blur_of(clip).amount(),
     }
 }
 
@@ -193,6 +195,7 @@ impl Editor {
             changed_at: 0.0,
             saved_rev: 1,
             preview: Preview::open(played.clone(), (960, 540), ctx.clone()),
+            blur_turned_on: BlurTurnedOn::default(),
             played,
             volume: prefs.volume,
             muted: false,
@@ -723,7 +726,7 @@ fn stand_in(m: &Media) -> SavedClip {
         bytes: 0,
         made_at: 0,
         marks: Vec::new(),
-        smooth: false,
+        blurred: false,
         id: 0,
         title: m.name.clone(),
         game: "Desktop".to_owned(),
@@ -755,6 +758,9 @@ pub(super) fn render(ctx: &egui::Context, state: &mut RewarpUiState, now: f64) -
         e.sel = None;
     }
     e.sync(ctx.input(|i| i.pointer.any_down()));
+    if e.blur_turned_on.must_pause(e.preview.playing(), e.preview.blur_rests(), ctx.input(|i| i.time)) {
+        e.preview.pause();
+    }
     place::rest_of_window(ctx, |ui| {
         close |= layout(ui, &mut e, state, ui.max_rect());
     });

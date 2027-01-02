@@ -97,7 +97,7 @@ pub(super) struct BarPlan {
     pub fullscreen: bool,
     pub sound: bool,
     pub speed: bool,
-    pub smoothness: bool,
+    pub motion_blur: bool,
     pub time: bool,
     pub slider: bool,
 }
@@ -114,7 +114,7 @@ impl BarPlan {
             fullscreen: fits(GAP + BUTTON),
             sound: fits(GAP + BUTTON),
             speed: fits(GAP + speed_w),
-            smoothness: fits(GAP + BUTTON),
+            motion_blur: fits(GAP + BUTTON),
             time: fits(GAP + 4.0 + time_w),
             slider: fits(GAP + SLIDER.x),
         }
@@ -174,8 +174,8 @@ fn buttons(ui: &mut Ui, state: &mut RewarpUiState, f: &ViewerFrame, bar: Rect) {
         speed::button(ui, state, f, slot(right, Vec2::new(speed_w, BUTTON)));
         right -= GAP;
     }
-    if plan.smoothness {
-        smoothness::button(ui, state, f, slot(right - BUTTON, square));
+    if plan.motion_blur {
+        motion_blur::button(ui, state, f, slot(right - BUTTON, square));
     }
 }
 

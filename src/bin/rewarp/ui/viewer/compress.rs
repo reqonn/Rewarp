@@ -5,7 +5,7 @@
 use super::*;
 use crate::state::{Made, Making};
 use crate::ui::pages::widgets::{segmented_in, typed_stepper, Typed};
-use rewarp::config::Smoothness;
+use rewarp::config::MotionBlur;
 use rewarp::recode::{preview_compress, CompressCodec, CompressOptions, CompressPreview, CompressSource};
 use rewarp::ui_kit::place;
 use rewarp::ui_kit::theme::{color, radius, space, text};
@@ -30,11 +30,11 @@ fn size_now_mb(clip: &SavedClip, secs: f32) -> f64 {
     clip.bytes as f64 * f64::from(part) / MB
 }
 
-/// The choices saved from last time, for a limit of `mb`. The copy is as smooth
-/// as the clip is shown.
+/// The choices saved from last time, for a limit of `mb`. The copy has the motion
+/// blur the clip is shown with.
 pub(crate) fn saved_options(state: &RewarpUiState, clip: &SavedClip, mb: u32) -> CompressOptions {
     let c = &state.snapshot.config;
-    CompressOptions { max_mb: mb, height: c.sharing.height, fps: c.sharing.fps, codec: CompressCodec::Auto, smooth: state.smoothness_of(clip) }
+    CompressOptions { max_mb: mb, height: c.sharing.height, fps: c.sharing.fps, codec: CompressCodec::Auto, blur: state.motion_blur_of(clip) }
 }
 
 /// How the result will look. `silent`: the clip has no sound that needs room too.
@@ -51,11 +51,10 @@ fn plan(clip: &SavedClip, secs: f32, silent: bool, o: CompressOptions) -> Compre
 }
 
 /// The clip fits as it is. Then only a smaller picture or frame rate that was
-/// chosen is worth doing, a smoother one, or a clip Discord may not play (HEVC
-/// and AV1).
+/// chosen is worth doing, motion blur, or a clip Discord may not play (HEVC and AV1).
 fn is_pointless(clip: &SavedClip, now_mb: f64, o: &CompressOptions) -> bool {
     let smaller = (1..clip.width.min(clip.height)).contains(&o.height) || (1..clip.fps).contains(&o.fps);
-    f64::from(o.max_mb) >= now_mb && !smaller && o.smooth == Smoothness::Off && clip.codec == "H.264"
+    f64::from(o.max_mb) >= now_mb && !smaller && o.blur == MotionBlur::Off && clip.codec == "H.264"
 }
 
 /// Whether compressing the clip to this size does something and can work.
@@ -310,7 +309,7 @@ mod tests {
     #[test]
     fn small_clips_can_be_made_playable() {
         let clip = SavedClip { codec: "HEVC".into(), ..crate::ui::viewer::tests::clip(1) };
-        let to = |max_mb, height, fps| CompressOptions { max_mb, height, fps, codec: CompressCodec::Auto, smooth: Smoothness::Off };
+        let to = |max_mb, height, fps| CompressOptions { max_mb, height, fps, codec: CompressCodec::Auto, blur: MotionBlur::Off };
         assert!(!is_pointless(&clip, 8.0, &to(20, 0, 0)));
         let clip = SavedClip { codec: "H.264".into(), ..clip };
         let (height, fps) = (clip.width.min(clip.height), clip.fps);
@@ -319,13 +318,13 @@ mod tests {
         assert!(!is_pointless(&clip, 30.0, &to(20, 0, 0)));
         assert!(!is_pointless(&clip, 8.0, &to(20, height / 2, 0)));
         assert!(!is_pointless(&clip, 8.0, &to(20, 0, fps / 2)));
-        assert!(!is_pointless(&clip, 8.0, &CompressOptions { smooth: Smoothness::Subtle, ..to(20, 0, 0) }));
+        assert!(!is_pointless(&clip, 8.0, &CompressOptions { blur: MotionBlur::Low, ..to(20, 0, 0) }));
     }
 
     #[test]
     fn only_sizes_that_can_work_are_offered() {
         let clip = SavedClip { codec: "H.264".into(), secs: 1800.0, bytes: 4_000 << 20, ..crate::ui::viewer::tests::clip(1) };
-        let to = |max_mb| CompressOptions { max_mb, height: 0, fps: 0, codec: CompressCodec::Auto, smooth: Smoothness::Off };
+        let to = |max_mb| CompressOptions { max_mb, height: 0, fps: 0, codec: CompressCodec::Auto, blur: MotionBlur::Off };
         assert!(!is_possible(&clip, 1800.0, false, &to(20)), "half an hour in 20 MB");
         assert!(is_possible(&clip, 1800.0, true, &to(20)), "its sound alone would have filled them");
         assert!(is_possible(&clip, 1800.0, false, &to(100)));

@@ -22,7 +22,7 @@ pub struct Media {
     /// another name or folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clip: Option<i64>,
-    /// How smooth its parts are when they are added, like [`Part::blur`].
+    /// The motion blur of its parts when they are added, like [`Part::blur`].
     #[serde(default, skip_serializing_if = "is_zero")]
     pub blur: f32,
 }
@@ -98,7 +98,7 @@ pub struct Part {
     pub turn: f32,
     #[serde(default)]
     pub look: Look,
-    /// Smoothness, from 0 to 1: how long the shutter of a camera would be open, and
+    /// Motion blur, from 0 to 1: how long the shutter of a camera would be open, and
     /// uneven movement is made even. See `Project::shutter`.
     #[serde(default)]
     pub blur: f32,

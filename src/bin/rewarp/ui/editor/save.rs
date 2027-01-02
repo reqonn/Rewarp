@@ -74,7 +74,7 @@ pub(super) fn poll(state: &mut RewarpUiState, now: f64) {
     }
 }
 
-const NO_BLUR: &str = "Saved without smoothness. Your graphics card can't make it.";
+const NO_BLUR: &str = "Saved without motion blur. Your graphics card doesn't support it.";
 
 /// Closing the window would end a running save. Keeps it open and asks.
 pub(in crate::ui) fn hold_close(ctx: &egui::Context, state: &RewarpUiState) -> bool {
@@ -168,11 +168,11 @@ fn used(project: &Project, clips: &[SavedClip]) -> Vec<i64> {
     known.chain(clips.iter().filter(by_file).map(|clip| clip.id)).collect()
 }
 
-/// Whether the video is smooth already, so that the player adds nothing to it.
-fn is_smooth(project: &Project, clips: &[SavedClip]) -> bool {
-    let was_smooth = |id: i64| clips.iter().any(|clip| clip.id == id && clip.smooth);
+/// Whether the video has motion blur already, so that the player adds none to it.
+fn is_blurred(project: &Project, clips: &[SavedClip]) -> bool {
+    let was_blurred = |id: i64| clips.iter().any(|clip| clip.id == id && clip.blurred);
     let mut shown = project.media.iter().enumerate().filter(|(i, _)| project.uses(*i));
-    project.has_blur() || shown.any(|(_, media)| media.clip.is_some_and(was_smooth))
+    project.has_blur() || shown.any(|(_, media)| media.clip.is_some_and(was_blurred))
 }
 
 /// The same format as the clip, so it plays wherever that does. Very wide
@@ -195,7 +195,7 @@ fn start(ctx: &egui::Context, e: &Editor, library: &LibrarySettings, clips: &[Sa
     let title = e.name.trim().to_owned();
     let job = SaveJob { progress: progress.clone(), cancel: cancel.clone(), rx, out: out.clone() };
     let (project, ctx) = (e.h.now().clone(), ctx.clone());
-    let (used, smooth, source_id) = (used(&project, clips), is_smooth(&project, clips), e.clip.id);
+    let (used, blurred, source_id) = (used(&project, clips), is_blurred(&project, clips), e.clip.id);
     let o = format_like(&e.clip, &project);
     std::thread::spawn(move || {
         // Games come first.
@@ -206,8 +206,8 @@ fn start(ctx: &egui::Context, e: &Editor, library: &LibrarySettings, clips: &[Sa
         }
         let made = render_video(&project, &out, o, &progress, &cancel).and_then(|made| {
             let path = out.to_string_lossy().into_owned();
-            let smooth = smooth && !made.blur_is_missing;
-            add_to_library(&Request::AddEdited { path, source_id, title, used, smooth })?;
+            let blurred = blurred && !made.blur_is_missing;
+            add_to_library(&Request::AddEdited { path, source_id, title, used, blurred })?;
             Ok(made)
         });
         let _ = tx.send(made);
@@ -245,17 +245,17 @@ mod tests {
     }
 
     #[test]
-    fn what_was_made_smooth_once_is_known() {
-        let clips = [clip(1), SavedClip { smooth: true, ..clip(2) }];
+    fn a_video_with_motion_blur_is_known() {
+        let clips = [clip(1), SavedClip { blurred: true, ..clip(2) }];
         let video = |id: i64| Media { clip: Some(id), still: false, ..Media::picture(format!("{id}.mp4"), "a".into(), 320, 180) };
         let mut project = Project::new(video(1));
-        assert!(!is_smooth(&project, &clips));
+        assert!(!is_blurred(&project, &clips));
         let later = project.import(video(2));
-        assert!(!is_smooth(&project, &clips), "only imported");
+        assert!(!is_blurred(&project, &clips), "only imported");
         project.add_media(project.media[later].clone(), 1);
-        assert!(is_smooth(&project, &clips), "a smooth clip is in it");
+        assert!(is_blurred(&project, &clips), "a clip that has it is in it");
         project = Project::new(Media { blur: 0.5, ..video(1) });
-        assert!(is_smooth(&project, &clips), "made smooth in the editor");
+        assert!(is_blurred(&project, &clips), "made in the editor");
     }
 
     #[test]

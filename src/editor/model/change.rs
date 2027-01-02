@@ -135,7 +135,7 @@ impl Project {
         }
     }
 
-    /// The same smoothness for every video.
+    /// The same motion blur for every video.
     pub fn blur_all(&mut self, much: f32) {
         let still: Vec<bool> = self.media.iter().map(|m| m.still).collect();
         self.all_parts_mut().filter(|p| !still[p.media]).for_each(|p| p.blur = much);

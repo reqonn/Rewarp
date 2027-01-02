@@ -18,7 +18,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 
-use crate::config::{AppConfig, Smoothness, WindowSettings};
+use crate::config::{AppConfig, MotionBlur, WindowSettings};
 use crate::library::FoundFolder;
 
 pub const RECORDER_EXE: &str = "rewarp-recorder.exe";
@@ -53,10 +53,10 @@ pub struct TrimEdit {
     pub silences: Vec<(usize, f32, f32)>,
     /// (track, volume)
     pub volumes: Vec<(usize, f32)>,
-    /// How much smoother it is to look, if that was chosen for this clip.
+    /// The motion blur, if it was chosen for this clip.
     #[serde(default)]
-    pub smoothness: Option<Smoothness>,
-    /// The smoother pictures. The window makes them, the recorder puts them in.
+    pub motion_blur: Option<MotionBlur>,
+    /// The pictures with it. The window makes them, the recorder puts them in.
     #[serde(default)]
     pub pictures: Option<MadePictures>,
 }
@@ -104,8 +104,8 @@ pub enum Request {
     /// The same change to many clips, answered once.
     Clips { ids: Vec<i64>, change: ClipChange },
     SaveEdit(TrimEdit),
-    /// A file of the editor. The clips in it are `used`, and `smooth` is what
-    /// becomes of [`crate::library::SavedClip::smooth`].
+    /// A file of the editor. The clips in it are `used`, and `blurred` is what
+    /// becomes of [`crate::library::SavedClip::blurred`].
     AddEdited {
         path: String,
         source_id: i64,
@@ -113,7 +113,7 @@ pub enum Request {
         #[serde(default)]
         used: Vec<i64>,
         #[serde(default)]
-        smooth: bool,
+        blurred: bool,
     },
     EmptyTrash,
 
@@ -252,7 +252,7 @@ mod tests {
         assert_eq!(json(&serde_json::from_str(&there_and_back).unwrap()), there_and_back);
         // Without what was added later.
         let old = r#"{"AddEdited":{"path":"a","source_id":1,"title":""}}"#;
-        assert!(matches!(serde_json::from_str(old).unwrap(), Request::AddEdited { used, smooth: false, .. } if used.is_empty()));
+        assert!(matches!(serde_json::from_str(old).unwrap(), Request::AddEdited { used, blurred: false, .. } if used.is_empty()));
     }
 
     #[test]

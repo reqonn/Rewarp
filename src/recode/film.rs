@@ -1,4 +1,4 @@
-//! The pictures of a clip on their way into another video, smoother where that is
+//! The pictures of a clip on their way into another video, with motion blur where that is
 //! wanted. Such a picture is made of the ones around it, so the clip is read a
 //! little ahead then.
 

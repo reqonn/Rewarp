@@ -33,7 +33,7 @@ impl RewarpUiState {
             starts_at,
             ends_at,
             silent_tracks: self.viewer.muted_tracks.clone(),
-            smoothness: self.viewer.smoothness,
+            motion_blur: self.viewer.motion_blur,
             ..Default::default()
         })
     }

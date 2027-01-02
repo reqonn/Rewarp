@@ -34,7 +34,7 @@ const KEPT: usize = 2;
 /// As many pairs of pictures are looked at to see whether one that is further off
 /// still shows the same place. Enough for both halves of an exposure.
 const PAIRS: usize = 6;
-/// So many pictures the shutter is open for with the most smoothness there is.
+/// So many pictures the shutter is open for with the most motion blur there is.
 const LONGEST: f64 = 4.0;
 /// Over so many pictures to each side uneven movement is made even.
 const EVEN: f64 = 3.0;
@@ -66,10 +66,10 @@ impl Exposure {
         Self { open, even: 0.0, usual: 1.0, from: f64::MIN, to: f64::MAX }
     }
 
-    /// For this much smoothness, from 0 to 1. `fps`: pictures a second of the
+    /// For this much motion blur, from 0 to 1. `fps`: pictures a second of the
     /// video, `shown`: of what it is played in or saved as. It plays at this
     /// `speed`, and without a cut from one moment of it to the other.
-    pub fn smooth(amount: f32, fps: u32, speed: f32, shown: u32, (from, to): (f64, f64)) -> Self {
+    pub fn for_amount(amount: f32, fps: u32, speed: f32, shown: u32, (from, to): (f64, f64)) -> Self {
         if amount.is_nan() || amount <= 0.0 {
             return Self::NONE;
         }

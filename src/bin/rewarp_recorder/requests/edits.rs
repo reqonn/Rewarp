@@ -47,7 +47,7 @@ pub(super) fn trim(core: &Core, edit: &TrimEdit) -> Answer {
     let edited = edit_mp4_with_segments(&from, &to, &spec);
     let (meta, kept) = edited.inspect_err(|e| rewarp::log::warn("trim", &format!("failed: {e}")))?;
     let marks = kept_bookmarks(&kept, &source.marks);
-    let smooth = source.smooth || edit.pictures.is_some();
+    let blurred = source.blurred || edit.pictures.is_some();
 
     if edit.overwrite {
         if goes {
@@ -66,8 +66,8 @@ pub(super) fn trim(core: &Core, edit: &TrimEdit) -> Answer {
         }
         g.library.clip_was_edited(edit.id, &meta, size).map_err(failed)?;
         let _ = g.library.set_bookmarks(edit.id, &marks);
-        if smooth {
-            let _ = g.library.set_smooth(edit.id);
+        if blurred {
+            let _ = g.library.set_blurred(edit.id);
         }
         // The new file has none of its details yet.
         g.tag_later(edit.id);
@@ -86,8 +86,8 @@ pub(super) fn trim(core: &Core, edit: &TrimEdit) -> Answer {
         .enter_own_clip(&to, &root, &title, &source.game, &meta, now)
         .map_err(|e| format!("The clip was saved as {} but could not be added to the library: {e}", to.display()))?;
     let _ = g.library.set_bookmarks(clip.id, &marks);
-    if smooth {
-        let _ = g.library.set_smooth(clip.id);
+    if blurred {
+        let _ = g.library.set_blurred(clip.id);
     }
     g.tag_later(clip.id);
     g.clips_changed = true;
@@ -128,7 +128,7 @@ fn target(from: &Path, overwrite: bool, suffix: &str, now: i64) -> PathBuf {
 
 /// Enters a file of the editor into the library, in the folder of its source.
 /// The clips in it are `used`.
-pub(super) fn add_edited(core: &Core, path: &Path, source_id: i64, title: &str, used: Vec<i64>, smooth: bool) -> Answer {
+pub(super) fn add_edited(core: &Core, path: &Path, source_id: i64, title: &str, used: Vec<i64>, blurred: bool) -> Answer {
     let failed = |e| format!("Could not add the edited clip: {e}");
     let meta = read_video_facts(path).map_err(failed)?;
     let (source, root) = source_of(core, source_id)?;
@@ -141,8 +141,8 @@ pub(super) fn add_edited(core: &Core, path: &Path, source_id: i64, title: &str, 
     if let Some(folder) = source.as_ref().and_then(|s| s.collection.as_deref()) {
         let _ = g.library.put_in_folder(clip.id, Some(folder));
     }
-    if smooth {
-        let _ = g.library.set_smooth(clip.id);
+    if blurred {
+        let _ = g.library.set_blurred(clip.id);
     }
     g.tag_later(clip.id);
     g.clips_changed = true;

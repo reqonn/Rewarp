@@ -1,8 +1,8 @@
 //! The player of the open clip, as far as the window is concerned: the decoder
 //! and the picture it gave last.
 
-use rewarp::config::Smoothness;
-use rewarp::player::{Fault, Smoothing};
+use rewarp::config::MotionBlur;
+use rewarp::player::{Fault, BlurState};
 
 use super::*;
 
@@ -60,9 +60,9 @@ impl Player {
         self.texture.as_ref().map(|t| t.size())
     }
 
-    /// What became of the smoothness, for the clip that is open.
-    pub fn smoothing(&self) -> Smoothing {
-        self.decoder.as_ref().map_or(Smoothing::Works, |decoder| decoder.smoothing())
+    /// What became of the motion blur, for the clip that is open.
+    pub fn blur_state(&self) -> BlurState {
+        self.decoder.as_ref().map_or(BlurState::Works, |decoder| decoder.blur_state())
     }
 
     /// Why the open clip cannot be played. `None` while it may.
@@ -90,13 +90,13 @@ impl Player {
     }
 
     /// Opens a clip in place of the one before.
-    pub fn open(&mut self, clip: &SavedClip, play: bool, smoothness: Smoothness, ctx: &egui::Context) {
+    pub fn open(&mut self, clip: &SavedClip, play: bool, motion_blur: MotionBlur, ctx: &egui::Context) {
         self.close();
         let file = Path::new(&clip.file);
         self.playing = play;
         self.decoder = (self.open_with)(file, clip.secs, Some(ctx.clone())).ok();
         if let Some(decoder) = &self.decoder {
-            decoder.set_smoothness(smoothness.amount());
+            decoder.set_motion_blur(motion_blur.amount());
             decoder.set_volume(self.gain());
             decoder.set_playing(play);
         }

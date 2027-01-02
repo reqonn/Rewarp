@@ -267,7 +267,7 @@ pub(in crate::ui) fn render_toast(ctx: &egui::Context, state: &mut RewarpUiState
             Kind::Counting => (icons::RECORDING, color::DANGER),
             Kind::Saving(_) | Kind::Waiting | Kind::Working(Made::Clip, _) => (icons::CLIPS, color::accent()),
             Kind::Working(Made::Smaller, _) => (icons::COMPRESS, color::accent()),
-            Kind::Working(Made::Smoother, _) => (icons::COPY, color::accent()),
+            Kind::Working(Made::Blurred, _) => (icons::COPY, color::accent()),
             Kind::Uploading => (icons::CLOUD_UP, color::text_muted()),
             Kind::Copying => (icons::COPY, color::text_muted()),
         };
@@ -368,7 +368,7 @@ mod tests {
     fn a_failure_does_not_wait_for_what_is_under_way() {
         let ctx = egui::Context::default();
         let mut state = RewarpUiState::for_tests();
-        state.waiting.making = Some(Making { what: Made::Smoother, done: std::sync::Arc::new(40.into()) });
+        state.waiting.making = Some(Making { what: Made::Blurred, done: std::sync::Arc::new(40.into()) });
         let mut kind = |msg: &str, now: f64| {
             state.banner = Some((msg.to_owned(), 0.0));
             let mut toast = None;
@@ -376,8 +376,8 @@ mod tests {
             toast.unwrap().kind
         };
         assert!(kind("Could not rename the clip", 1.0) == Kind::Problem);
-        assert!(kind("Could not rename the clip", 1.0 + STAY_SECS) == Kind::Working(Made::Smoother, 40));
-        assert!(kind("Clip saved", 1.0) == Kind::Working(Made::Smoother, 40));
+        assert!(kind("Could not rename the clip", 1.0 + STAY_SECS) == Kind::Working(Made::Blurred, 40));
+        assert!(kind("Clip saved", 1.0) == Kind::Working(Made::Blurred, 40));
     }
 
     #[test]

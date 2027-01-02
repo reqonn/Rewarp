@@ -37,9 +37,9 @@ pub struct ClipTag {
     /// the times, so that older versions still read those.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub moments: Vec<(u32, String)>,
-    /// See [`crate::library::SavedClip::smooth`].
+    /// See [`crate::library::SavedClip::blurred`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub smooth: bool,
+    pub blurred: bool,
 }
 
 impl ClipTag {
@@ -62,7 +62,7 @@ impl From<&crate::library::SavedClip> for ClipTag {
             created_unix: clip.made_at,
             bookmarks_ms: clip.marks.iter().map(|mark| mark.ms).collect(),
             moments: clip.marks.iter().filter_map(|mark| Some((mark.ms, mark.what?.id().to_owned()))).collect(),
-            smooth: clip.smooth,
+            blurred: clip.blurred,
         }
     }
 }
@@ -272,7 +272,7 @@ mod tests {
             created_unix: 5,
             bookmarks_ms: vec![1200, 3000],
             moments: vec![(3000, "ace".into())],
-            smooth: true,
+            blurred: true,
         };
         let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
         File::options().write(true).open(&p).unwrap().set_modified(long_ago).unwrap();

@@ -1,5 +1,5 @@
-//! How much work smoother pictures may be while they play. Where a PC takes too
-//! long for them they get smaller, and in the end they stay as they are.
+//! How much work motion blur may be while a clip plays. Where a PC takes too long
+//! for it the pictures get smaller, and in the end they stay as they are.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -71,6 +71,30 @@ impl Effort {
             let now = if self.rests() { "only shows while paused" } else { "plays in a smaller size" };
             crate::log::info("player", &format!("motion blur took too long and {now} from now on"));
         }
+    }
+}
+
+/// Motion blur that was turned on while a clip plays. Where the PC is too slow to
+/// play it the clip pauses, once: a paused picture always has it.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct BlurTurnedOn {
+    /// In seconds.
+    at: Option<f64>,
+}
+
+impl BlurTurnedOn {
+    /// It takes a moment to find out. Any later nobody would know why it pauses.
+    const WAIT: f64 = 5.0;
+
+    /// Somebody set it, and the clip `plays` with it or not.
+    pub fn set(&mut self, plays: bool, now: f64) {
+        self.at = plays.then_some(now);
+    }
+
+    /// Whether the clip has to pause now.
+    pub fn must_pause(&mut self, plays: bool, too_slow: bool, now: f64) -> bool {
+        self.at = self.at.filter(|at| plays && now - at < Self::WAIT);
+        too_slow && self.at.take().is_some()
     }
 }
 
@@ -222,6 +246,22 @@ mod tests {
         effort.is_too_slow(0, NO_BLUR);
         effort.try_again(after(60));
         assert!(!effort.rests());
+    }
+
+    #[test]
+    fn a_clip_pauses_once_to_show_what_was_turned_on() {
+        let mut on = BlurTurnedOn::default();
+        assert!(!on.must_pause(true, true, 0.0), "nobody turned it on");
+        on.set(true, 1.0);
+        assert!(!on.must_pause(true, false, 1.5), "nobody knows yet");
+        assert!(on.must_pause(true, true, 2.0));
+        assert!(!on.must_pause(true, true, 2.1), "it was played again");
+        on.set(true, 10.0);
+        assert!(!on.must_pause(false, true, 10.5) && !on.must_pause(true, true, 10.6), "it was paused anyway");
+        on.set(true, 20.0);
+        assert!(!on.must_pause(true, true, 25.0), "too late");
+        on.set(false, 30.0);
+        assert!(!on.must_pause(true, true, 30.1), "it was turned off, or on while paused");
     }
 
     #[test]

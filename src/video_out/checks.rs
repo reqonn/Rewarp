@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::clip_file::{probe_mp4_frame_times, read_video_facts};
-use crate::config::Smoothness;
+use crate::config::MotionBlur;
 use crate::recode::sound::Sound;
 use crate::recode::source::{probe, Pixels, Source};
 use crate::recode::{compress_with, CompressCodec, CompressOptions, Force};
@@ -153,7 +153,7 @@ fn every_encoder_keeps_time() {
             check(&name, &path, &MARKS);
             // A part of it, smaller and at half the frame rate.
             let small = dir.join(format!("{backend:?}_{codec:?}_part.mp4"));
-            let o = CompressOptions { max_mb: 1, height: 480, fps: 30, codec: CompressCodec::Hevc, smooth: Smoothness::Off };
+            let o = CompressOptions { max_mb: 1, height: 480, fps: 30, codec: CompressCodec::Hevc, blur: MotionBlur::Off };
             let made = compress_with(&path, &small, o, Some((2.0, 5.0)), 6.0, &Arc::new(AtomicU32::new(0)), &AtomicBool::new(false), None, Force::default()).expect("compress");
             assert!(made.bytes < 1_048_576);
             // 30 fps and a start between frames may shift the flash by one frame.
@@ -168,7 +168,7 @@ fn every_encoder_keeps_time() {
     }
     // Stopping leaves nothing behind.
     let (src, gone) = (last, dir.join("gone.mp4"));
-    let o = CompressOptions { max_mb: 1, height: 360, fps: 0, codec: CompressCodec::Auto, smooth: Smoothness::Off };
+    let o = CompressOptions { max_mb: 1, height: 360, fps: 0, codec: CompressCodec::Auto, blur: MotionBlur::Off };
     let r = compress_with(&src, &gone, o, None, 6.0, &Arc::new(AtomicU32::new(0)), &AtomicBool::new(true), None, Force::default());
     assert!(r.is_err() && !gone.exists());
     if std::env::var("REWARP_TEST_KEEP").is_err() {

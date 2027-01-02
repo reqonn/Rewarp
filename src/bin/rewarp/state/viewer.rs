@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use rewarp::config::Smoothness;
+use rewarp::config::MotionBlur;
 use rewarp::ipc::TrimEdit;
 use rewarp::library::{Mark, SavedClip};
-use rewarp::player::{Smoothing, TrackName};
+use rewarp::player::{BlurState, TrackName};
 
 use super::{RewarpUiState, Trim};
 
@@ -26,22 +26,22 @@ impl RewarpUiState {
         now_secs: f64,
     ) {
         self.reset_viewer_for(clip, now_secs);
-        let smoothness = self.smoothness_of(clip);
-        self.player.open(clip, self.snapshot.config.app.autoplay, smoothness, ctx);
+        let motion_blur = self.motion_blur_of(clip);
+        self.player.open(clip, self.snapshot.config.app.autoplay, motion_blur, ctx);
     }
 
-    /// How much smoother a clip is shown and copied: as in the settings, unless
-    /// another look was chosen for it in the viewer. One that was made smooth already
-    /// stays as it is.
-    pub fn smoothness_of(&self, clip: &SavedClip) -> Smoothness {
-        let chosen = self.viewer.smoothness.filter(|_| self.viewer.clip == Some(clip.id));
-        if clip.smooth { Smoothness::Off } else { chosen.unwrap_or(self.snapshot.config.app.smoothness) }
+    /// How much motion blur a clip is shown and copied with: as in the settings,
+    /// unless something else was chosen for it in the viewer. One that has it in its
+    /// file already stays as it is.
+    pub fn motion_blur_of(&self, clip: &SavedClip) -> MotionBlur {
+        let chosen = self.viewer.motion_blur.filter(|_| self.viewer.clip == Some(clip.id));
+        if clip.blurred { MotionBlur::Off } else { chosen.unwrap_or(self.snapshot.config.app.motion_blur) }
     }
 
-    /// Whether the open clip was made smoother by hand, which can be saved.
-    pub fn was_made_smoother(&self, clip: &SavedClip) -> bool {
-        let chosen = self.viewer.smoothness.is_some() && self.smoothness_of(clip) != Smoothness::Off;
-        chosen && self.player.smoothing() != Smoothing::Missing
+    /// Whether motion blur was chosen for the open clip by hand, which can be saved.
+    pub fn blur_was_chosen(&self, clip: &SavedClip) -> bool {
+        let chosen = self.viewer.motion_blur.is_some() && self.motion_blur_of(clip) != MotionBlur::Off;
+        chosen && self.player.blur_state() != BlurState::Missing
     }
 
     pub(super) fn reset_viewer_for(&mut self, clip: &SavedClip, now_secs: f64) {
@@ -58,7 +58,8 @@ impl RewarpUiState {
 
         self.viewer.trim = Trim { to: clip.secs.max(0.5), ..Default::default() };
         self.viewer.muted_tracks.clear();
-        self.viewer.smoothness = None;
+        self.viewer.motion_blur = None;
+        self.viewer.blur_turned_on = Default::default();
         self.sound_tracks = None;
         self.viewer.scrub.clear();
 
@@ -92,7 +93,7 @@ impl RewarpUiState {
     pub(super) fn show_edit(&mut self, edit: TrimEdit) {
         (self.viewer.trim.from, self.viewer.trim.to) = (edit.starts_at, edit.ends_at);
         self.viewer.muted_tracks = edit.silent_tracks;
-        self.viewer.smoothness = edit.smoothness;
+        self.viewer.motion_blur = edit.motion_blur;
         if let Some(decoder) = &self.player.decoder {
             decoder.set_muted_tracks(self.viewer.muted_tracks.clone());
             decoder.set_volumes(self.muted_as_volumes(usize::MAX));

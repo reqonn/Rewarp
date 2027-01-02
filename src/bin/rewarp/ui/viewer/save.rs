@@ -2,14 +2,14 @@
 
 use super::*;
 use copy_job::CopyJob;
-use rewarp::config::Smoothness;
+use rewarp::config::MotionBlur;
 use rewarp::ipc::TrimEdit;
 
 pub(super) fn reset(state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLayout) {
     state.viewer.trim.from = 0.0;
     state.viewer.trim.to = f.dur;
     state.viewer.muted_tracks.clear();
-    state.viewer.smoothness = None;
+    state.viewer.motion_blur = None;
     crate::ui::pages::push_edit_state(state, l.sound_tracks().len());
     f.ctx.request_repaint();
 }
@@ -40,11 +40,11 @@ pub(super) fn save_edits(state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLa
         overwrite,
         silent_tracks: state.tracks_muted_now(tracks),
         volumes: state.muted_as_volumes(tracks),
-        smoothness: state.viewer.smoothness,
+        motion_blur: state.viewer.motion_blur,
         ..Default::default()
     };
-    if state.was_made_smoother(f.clip) {
-        if state.start_smooth_save(f.clip, edit, f.now_secs) {
+    if state.blur_was_chosen(f.clip) {
+        if state.start_blurred_save(f.clip, edit, f.now_secs) {
             state.close_viewer();
         }
         return;
@@ -69,8 +69,8 @@ fn release_file(state: &mut RewarpUiState, clip: &SavedClip) {
 }
 
 pub(super) fn copy(state: &mut RewarpUiState, f: &ViewerFrame, l: &ModalLayout) {
-    if state.smoothness_of(f.clip) != Smoothness::Off {
-        return state.start_smooth_copy(f.clip, f.is_trimmed(state), f.now_secs);
+    if state.motion_blur_of(f.clip) != MotionBlur::Off {
+        return state.start_blurred_copy(f.clip, f.is_trimmed(state), f.now_secs);
     }
     if !f.has_edits {
         crate::ui::pages::copy_clip(state, f.clip, f.now_secs);

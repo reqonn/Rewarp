@@ -7,7 +7,7 @@ use std::rc::Rc;
 use egui::{
     Align2, Color32, CursorIcon, Id, Key, Pos2, Rect, RichText, Rounding, Sense, Stroke, Ui, Vec2,
 };
-use rewarp::config::Smoothness;
+use rewarp::config::MotionBlur;
 use rewarp::ipc::Request;
 use rewarp::library::SavedClip;
 use rewarp::ui_kit::place;

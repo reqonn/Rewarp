@@ -28,7 +28,7 @@ fn clip(id: i64, made_at: i64) -> SavedClip {
         bytes: 1000 * 1000,
         made_at,
         marks: Vec::new(),
-        smooth: false,
+        blurred: false,
         id,
         title: format!("Clip {id}"),
         game: "Some Game".into(),
