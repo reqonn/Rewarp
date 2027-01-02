@@ -32,6 +32,66 @@ jobs:
           path: look.json
           retention-days: 1
 
+  parts:
+    if: github.event.inputs.tag == 'parts'
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [plain-1, no-keys-1, no-keys-2, no-processes-1, no-processes-2, no-capture-1, no-capture-2, none-1, none-2]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - name: Build
+        shell: bash
+        env:
+          NAME: ${{ matrix.name }}
+        run: |
+          export RUSTFLAGS="$PLAIN"
+          case "$NAME" in
+            no-keys*) node test-builds/without.mjs keys ;;
+            no-processes*) node test-builds/without.mjs processes ;;
+            no-capture*) node test-builds/without.mjs capture ;;
+            none*) node test-builds/without.mjs keys processes capture ;;
+          esac
+          cargo build --release --locked --bin rewarp-recorder
+          mkdir -p "out/$NAME" && cp target/release/rewarp-recorder.exe "out/$NAME"
+          sha256sum "out/$NAME"/*
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: build-${{ matrix.name }}
+          path: out
+          retention-days: 2
+
+  ask:
+    needs: parts
+    if: always() && github.event.inputs.tag == 'parts'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: build-*
+          path: files
+          merge-multiple: true
+      - name: Scan them
+        env:
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
+        run: node test-builds/scan-once.mjs files
+
+  quota:
+    if: github.event.inputs.tag == 'quota'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Count
+        env:
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
+        run: node test-builds/scan-once.mjs
+
   build:
     if: github.event.inputs.tag == 'builds'
     strategy:
