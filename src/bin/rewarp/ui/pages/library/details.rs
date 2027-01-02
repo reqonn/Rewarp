@@ -21,14 +21,18 @@ pub(in crate::ui) fn render_details(ctx: &egui::Context, state: &mut RewarpUiSta
     // To the nearest hundred, as nobody needs the rest.
     let bitrate = crate::ui::format_kbps((bitrate / 100_000.0).round() as u32 * 100);
     let when = rewarp::win32::format_local_datetime(clip.made_at);
-    let rows: Vec<(&str, String)> = vec![
-        ("Length", clip.length_text()),
-        ("Resolution", format!("{} \u{d7} {}", clip.width, clip.height)),
-        ("Frame rate", format!("{} fps", clip.fps)),
-        ("Format", format!("{} \u{b7} {bitrate}", clip.codec.to_uppercase())),
+    let mut rows: Vec<(&str, String)> = vec![("Length", length_of(&clip))];
+    if clip.is_readable() {
+        rows.extend([
+            ("Resolution", format!("{} \u{d7} {}", clip.width, clip.height)),
+            ("Frame rate", format!("{} fps", clip.fps)),
+            ("Format", format!("{} \u{b7} {bitrate}", clip.codec.to_uppercase())),
+        ]);
+    }
+    rows.extend([
         ("File size", size),
         ("Folder", clip.collection.as_deref().map(folders::display).unwrap_or_else(|| tr("None").to_owned())),
-    ];
+    ]);
     const ROW_H: f32 = 34.0;
     // Esc or a click outside closes.
     let ((), dismissed) = rewarp::ui_kit::modal(ctx, Id::new("page_details"), 460.0, |ui| {

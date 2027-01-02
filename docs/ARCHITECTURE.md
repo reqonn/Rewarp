@@ -71,7 +71,7 @@ Shared by both programs.
 | `clip_file::sound_group` | The mix and the separate tracks are one group of alternatives in the file, with only the mix switched on; without it iPhones play two of them at once. Mends clips from before 2.6, called by `upkeep`. |
 | `player` | Video playback for the clip viewer, editor and previews. Public API re-exported from `player/mod.rs`. |
 | `player::decoder`, `worker` | `ClipPlayer`, the UI's handle, and the playback thread behind it (clock, A/V sync, seeking; its sound in `worker/sound`, smoother pictures in `worker/smooth`). |
-| `player::video_reader`, `blitter` | Reads a clip's pictures, on the GPU or (`open_cpu`, for thumbnails) on the CPU; scaling on the GPU and zero-copy frames. `video_reader/blurred` reads a little ahead for motion blur; while it plays, the card begins with the next picture before the last one is fetched. Where that takes too long the pictures get smaller (`effort`, shared by all clips), and only then sharp; a card without memory of its own begins with 1280x720. |
+| `player::video_reader`, `blitter` | Reads a clip's pictures, on the GPU or (`open_cpu`, for thumbnails) on the CPU; scaling on the GPU and zero-copy frames. `video_reader/blurred` reads a little ahead for motion blur; while it plays, the card begins with the next picture before the last one is fetched. Where that takes too long the pictures get smaller (`effort`, shared by all clips with about as many pictures a second), and only then sharp. A PC that is far too slow is found out while the clip is opened, and one that was only busy gets another try later. A card without memory of its own begins with 1280x720. |
 | `player::card`, `processor` | The graphics device that all open clips share, and the part of it that scales pictures and converts colours. |
 | `player::audio_decode`, `audio_mix` | Decoding audio tracks to PCM, each piece at the time the file gives for it (`mf::sound_begins`); mixing them with ramped gains. |
 | `player::stills`, `filmstrip` | Thumbnails, posters and warm-up; the pictures of the trim strip. |
@@ -100,7 +100,7 @@ Shared by both programs.
 | `audio::gate` | The microphone's switch and push to talk. Applied where its sound comes in, so nothing said before counts. |
 | `audio::mic_fx`, `denoise`, `sides` | The microphone: noise reduction (RNNoise), and those that use only one side. |
 | `audio::limiter` | Turns sounds that are too loud together down for a moment. Used wherever sounds are added up while recording, saving, playing or exporting. |
-| `test_dir`, `test_server`, `test_card` | Tests only: a folder that removes itself; a web server on this PC that answers what it is told; a graphics device made by software, with pictures and videos to try things on. |
+| `test_dir`, `test_server`, `test_card` | Tests only: a folder that removes itself; a web server on this PC that answers what it is told; a graphics device made by software, with pictures and videos to try things on. Only our two programs get at the real settings, clips, log and Recycle Bin: they say `config::this_is_rewarp()` first in `main`. Everything else, every test too, gets a folder in `%TEMP%`. |
 | `cloud` + `cloud/` | The user's own S3 storage. `address` finds bucket and host in what was typed, `sign` signs requests and links (AWS Signature V4), `storage` checks a storage and puts its answers into plain words (`Problem`), `upload` sends a clip, a big one in parts, so that a bad line only costs one of them, `secret` keeps the secret key in Windows' Credential Manager. The key and signed links never go into the settings, the log or a report. |
 | `auto_clip` | All builds understand existing marks and montages. With `auto-clips`, highlights (kill, multikill, ace, round won) from League's Live Client Data (`league`, read with WinHTTP in `live_client`) and Valve's Game State Integration (`gsi`; its cfg file in the game, `gsi_files`); `Combiner` makes one clip of a multikill. |
 | `store` | What is different in the version from the Microsoft Store. Packed by `tools/store.ps1`. |
@@ -115,7 +115,8 @@ Shared by both programs.
   `recorder`, `pictures`, `player`: everything about the clip that plays;
   `uploads`: what goes to the cloud storage, on a thread of its own, and what
   is there already; `making`: files made of a clip, which are smaller or as
-  smooth as it is shown). A clip file is never made smoother by itself. The
+  smooth as it is shown; `unsaved`: changes to a clip that are not saved yet, or
+  for which the recorder gave no answer). A clip file is never made smoother by itself. The
   setting only says how clips are shown and copied; a look chosen in the viewer is
   an edit like a trim, and for saving it the window makes the pictures and the
   recorder puts the clip together (`TrimEdit::pictures`).

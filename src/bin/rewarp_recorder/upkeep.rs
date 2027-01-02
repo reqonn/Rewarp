@@ -55,7 +55,7 @@ pub(super) fn run_upkeep(core: &Arc<Mutex<RecorderCore>>, stop: &AtomicBool) {
     let mut health = rewarp::health::Health::default();
     let mut tell_taken = TellTaken::default();
     while !stop.load(Ordering::Acquire) {
-        if let (Ok(lib), Ok(cfg)) = (ClipStore::open_own(), core.lock().map(|g| g.config.clone())) {
+        if let (Ok(lib), Ok(cfg)) = (RecorderCore::open_list(core), core.lock().map(|g| g.config.clone())) {
             let root = PathBuf::from(&cfg.library.folder);
             let layout = cfg.library.layout();
             if missing.is_due() {
@@ -186,7 +186,7 @@ fn restore_lost_library(core: &Arc<Mutex<RecorderCore>>) {
     }) else {
         return;
     };
-    let restored = ClipStore::open_own().and_then(|lib| {
+    let restored = RecorderCore::open_list(core).and_then(|lib| {
         let newest = backup::list_backups(&root).into_iter().next().ok_or("there is no backup")?;
         backup::apply_backup(&lib, &backup::read_backup(&newest.path)?, &root)
     });

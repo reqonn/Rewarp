@@ -144,6 +144,12 @@ impl SavedClip {
         length_text(self.secs)
     }
 
+    /// False if nothing could be read from its file: that is damaged, or no
+    /// video.
+    pub fn is_readable(&self) -> bool {
+        self.secs > 0.0 || self.width > 0
+    }
+
     /// How long ago the clip was made, roughly.
     pub fn time_ago(&self, now_unix: i64) -> String {
         const MINUTE: i64 = 60;
@@ -183,10 +189,9 @@ impl ClipStore {
         Ok(Self { conn })
     }
 
-    /// Opens the user's list on a connection of its own, for long work that
-    /// must not hold the recorder's lock.
-    pub fn open_own() -> Result<Self, String> {
-        Self::open(&crate::config::AppConfig::rewarp_folder().join("clips.db"))
+    /// The list in the folder for settings and other data.
+    pub fn open_in(data_dir: &Path) -> Result<Self, String> {
+        Self::open(&data_dir.join("clips.db"))
     }
 
     // ---- Building blocks, also for the submodules ----

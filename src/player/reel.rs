@@ -135,7 +135,8 @@ fn adjust(r: &mut VideoReader, job: &Job, effort: &Effort) -> Option<u8> {
 fn work(s: &Shared) {
     let mut open: Option<(PathBuf, VideoReader)> = None;
     let pool = SpareFrames::shared();
-    let mut at = 0.0_f64;
+    // Where to look for the next picture, and where the last one was.
+    let (mut at, mut last) = (0.0_f64, 0.0_f64);
     let (mut playing, mut blurred) = (None::<Job>, None);
     let mut pace = Pace::default();
     loop {
@@ -173,6 +174,7 @@ fn work(s: &Shared) {
             r.seek(j.from as f32);
             // The frame on screen at `from` may have begun just before it.
             at = j.from - 0.004;
+            last = at;
             playing = Some(j);
         }
         let (Some((_, r)), Some(j)) = (&mut open, &playing) else { continue };
@@ -190,14 +192,14 @@ fn work(s: &Shared) {
         };
         let pts = f64::from(pts);
         at = pts + step;
-        pace.add(made, (at - before) / speed);
-        if let Some(asked) = g.asked.filter(|asked| Pace::is_late((asked - pts) / speed)) {
-            // What is over by now is not worth making any more.
-            at = at.max(asked);
-            if let Some(down) = blurred.filter(|_| pace.too_slow()) {
-                s.effort.is_too_slow(down);
-                (blurred, pace) = (adjust(r, j, &s.effort), Pace::default());
-            }
+        pace.add(made, (at - before) / speed, (pts - last) / speed);
+        last = pts;
+        let late = g.asked.filter(|asked| Pace::is_late((asked - pts) / speed));
+        // What is over by now is not worth making any more.
+        at = late.map_or(at, |asked| at.max(asked));
+        if let Some((down, times)) = blurred.zip(pace.too_slow(late.is_some())) {
+            s.effort.is_too_slow(down, r.less_work(times));
+            (blurred, pace) = (adjust(r, j, &s.effort), Pace::default());
         }
         g.frames.push_back((pts, img));
     }

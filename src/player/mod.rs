@@ -29,7 +29,7 @@ mod tests;
 mod turned_test;
 
 pub use audio_decode::{TrackName, TrackSound, whole_sound};
-pub use decoder::ClipPlayer;
+pub use decoder::{ClipPlayer, Trouble};
 pub use filmstrip::Filmstrip;
 pub use frame_pool::{free_frames, kept_frames_mb, recycle};
 pub(crate) use effort::Effort;

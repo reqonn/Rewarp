@@ -70,6 +70,8 @@ fn texts_of_a_clip() {
     ] {
         assert_eq!(sample(0, 0, secs).length_text(), text);
     }
+    assert!(sample(1920, 1080, 0.0).is_readable() && sample(0, 0, 0.1).is_readable());
+    assert!(!sample(0, 0, 0.0).is_readable());
     for (age, text) in [
         (-9, "Just now"),
         (59, "Just now"),
@@ -394,13 +396,13 @@ fn a_clip_that_was_copied_first_is_there_once_when_the_old_one_is_gone() {
     library.sync_folder(&new, Layout::Together).unwrap();
     assert_eq!(listed(&library).len(), 4, "both are there");
 
+    let files = || listed(&library).into_iter().map(|(file, ..)| PathBuf::from(file)).collect::<Vec<_>>();
+    fs::remove_file(old.join("a.mp4")).unwrap();
+    library.sync_folder(&new, Layout::Together).unwrap();
+    assert_eq!(files(), [new.join("a.mp4"), new.join("b.mp4"), old.join("b.mp4")]);
     fs::remove_dir_all(&old).unwrap();
     library.sync_folder(&new, Layout::Together).unwrap();
-    let left = listed(&library).into_iter().map(|(file, ..)| file);
-    let wanted = [old.join("b.mp4"), new.join("a.mp4"), new.join("b.mp4")];
-    let mut wanted = wanted.map(|file| file.to_string_lossy().into_owned()).to_vec();
-    wanted.sort();
-    assert_eq!(left.collect::<Vec<_>>(), wanted);
+    assert_eq!(files(), [new.join("a.mp4"), new.join("b.mp4")]);
 }
 
 /// It would be deleted for good a few days later, in the place it was put.
@@ -495,6 +497,35 @@ fn the_list_changed_when_a_clip_has_another_place() {
     let seen = look();
     assert_eq!((seen.gone, seen.moved), (0, 1));
     assert!(Path::new(&library.listed_clips().unwrap()[0].file) == root.join("Quake/a.mp4"));
+}
+
+/// The clips folder was another one once. What is left of it on the list goes
+/// with its files, but not with a drive that is only unplugged.
+#[test]
+fn clips_from_an_earlier_folder_go_with_their_files() {
+    let dir = TestDir::new("earlier_folder");
+    let (before, root) = (dir.join("before"), dir.join("now"));
+    let library = memory();
+    put(&before.join("a.mp4"), b"one");
+    put(&before.join("b.mp4"), b"another");
+    put(&root.join("c.mp4"), b"the third");
+    library.sync_folder(&before, Layout::Together).unwrap();
+    let unplugged = ('D'..='Z').map(|d| PathBuf::from(format!(r"{d}:\"))).find(|d| !d.exists()).unwrap();
+    library.add_clip(&unplugged.join("Clips").join("d.mp4"), &before, "d", "Hades", &meta(1920, 1080), 5).unwrap();
+    let titles = || listed(&library).into_iter().map(|(_, title, _)| title).collect::<HashSet<_>>();
+    let are = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<HashSet<_>>();
+
+    library.sync_folder(&root, Layout::Together).unwrap();
+    assert_eq!(titles(), are(&["a", "b", "c", "d"]));
+    fs::remove_file(before.join("a.mp4")).unwrap();
+    // Asked for all the time, this leaves them alone.
+    library.prune_missing(&root, Layout::Together, Some(&mut HashSet::new())).unwrap();
+    assert_eq!(titles().len(), 4);
+    library.sync_folder(&root, Layout::Together).unwrap();
+    assert_eq!(titles(), are(&["b", "c", "d"]));
+    fs::remove_dir_all(&before).unwrap();
+    library.sync_folder(&root, Layout::Together).unwrap();
+    assert_eq!(titles(), are(&["c", "d"]));
 }
 
 #[test]

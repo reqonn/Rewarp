@@ -118,16 +118,6 @@ impl Queue {
     }
 }
 
-/// An edit that was to be saved, without an answer. What became of it shows when a
-/// recorder answers again.
-struct Unanswered {
-    edit: TrimEdit,
-    /// Which recorder may still be busy with it, if it may.
-    busy: Option<u32>,
-    /// Size of the clip at that time.
-    bytes: Option<u64>,
-}
-
 pub(super) struct RecorderLink {
     requests: Sender<Outgoing>,
     /// For those that overtake. `None` in tests, which play the recorder.
@@ -148,9 +138,6 @@ pub(super) struct RecorderLink {
     /// Backups that are being restored, oldest first: the clips folder at the
     /// time each was asked for. Settings wait until they are done.
     restoring: Vec<String>,
-    /// An edit that did not become a file, and those nobody knows that of yet.
-    not_saved: Option<TrimEdit>,
-    unanswered: Vec<Unanswered>,
     last_question_at: f64,
     /// The lists held here cannot be trusted: ask for them, changed or not.
     pub(super) needs_full_lists: bool,
@@ -182,8 +169,6 @@ impl RecorderLink {
             in_turn_open: Cell::new(0),
             fast_open: Cell::new(0),
             restoring: Vec::new(),
-            not_saved: None,
-            unanswered: Vec::new(),
             last_question_at: f64::NEG_INFINITY,
             needs_full_lists: first_answer.is_none(),
             last_auto_close: first_answer.map(|s| s.news.close_window),
@@ -646,19 +631,6 @@ impl RewarpUiState {
         any
     }
 
-    pub(super) fn open_again(&mut self, edit: TrimEdit) {
-        self.recorder.not_saved = Some(edit);
-    }
-
-    /// The clip opens again as it was edited, unless something else was begun.
-    fn open_unsaved_edit(&mut self, ctx: &egui::Context, now_secs: f64) {
-        let Some(edit) = self.recorder.not_saved.take() else { return };
-        let busy = self.viewer.clip.is_some() || self.editor.is_some() || self.photo.is_some();
-        let Some(clip) = self.any_clip(edit.id).filter(|_| !busy).cloned() else { return };
-        self.open_clip(ctx, &clip, now_secs);
-        self.show_edit(edit);
-    }
-
     fn take_answer(&mut self, mut answer: Answer, now_secs: f64) {
         self.link.up = answer.result.is_ok();
         if answer.restores && !self.recorder.restoring.is_empty() {
@@ -672,12 +644,9 @@ impl RewarpUiState {
             Ok(response) => response,
             Err(silence) => {
                 self.recorder.needs_full_lists = true;
-                let busy = silence.still_busy.then_some(self.snapshot.recorder.pid);
-                let unanswered = answer.edit.map(|edit| {
-                    let bytes = self.any_clip(edit.id).map(|clip| clip.bytes);
-                    Unanswered { edit, busy, bytes }
-                });
-                self.recorder.unanswered.extend(unanswered);
+                if let Some(edit) = answer.edit {
+                    self.edit_without_answer(edit, &silence);
+                }
                 return;
             }
         };
@@ -698,7 +667,9 @@ impl RewarpUiState {
                 self.snapshot.recording = snapshot.recording;
             } else if knows_all {
                 self.take_over_snapshot(snapshot);
-                self.look_after_unanswered(now_secs);
+                if !self.recorder.needs_full_lists {
+                    self.look_after_unanswered(now_secs);
+                }
             }
         }
         // The file of its picture is another one now.
@@ -713,25 +684,6 @@ impl RewarpUiState {
                 self.refused = Some(message.clone());
             }
             self.show_banner(message, now_secs);
-        }
-    }
-
-    /// Once the lists are new they tell whether an edit without an answer was saved.
-    /// If not, its clip opens again.
-    fn look_after_unanswered(&mut self, now_secs: f64) {
-        if self.recorder.needs_full_lists {
-            return;
-        }
-        for Unanswered { mut edit, busy, bytes } in std::mem::take(&mut self.recorder.unanswered) {
-            if busy == Some(self.snapshot.recorder.pid) {
-                // Nobody knows, and it may still read the pictures.
-                continue;
-            }
-            throw_away_pictures(&mut edit);
-            if self.any_clip(edit.id).is_some_and(|clip| Some(clip.bytes) == bytes) {
-                self.keep_trim(Some(edit));
-                self.show_banner("Could not save: the recorder stopped. Try again", now_secs);
-            }
         }
     }
 

@@ -53,6 +53,15 @@ pub(super) enum PlayerAsk {
     End,
 }
 
+/// Why a clip cannot be opened, where that is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trouble {
+    /// Its file was deleted, or the drive is unplugged.
+    NoFile,
+    /// Windows has no decoder for this format: "HEVC" or "AV1".
+    NoDecoder(&'static str),
+}
+
 /// What the worker tells the window.
 #[derive(Default)]
 pub(super) struct PlayerNews {
@@ -64,8 +73,7 @@ pub(super) struct PlayerNews {
     pub(super) sound_ready: bool,
     pub(super) landed_seq: u64,
     pub(super) open_failed: bool,
-    /// The format Windows has no decoder for.
-    pub(super) no_decoder: Option<&'static str>,
+    pub(super) trouble: Option<Trouble>,
     pub(super) smoothing: Smoothing,
     pub(super) sound_progress: f32,
     pub(super) sound_tracks: Vec<TrackName>,
@@ -279,9 +287,9 @@ impl ClipPlayer {
         self.link.with(|s| s.open_failed).unwrap_or(false)
     }
 
-    /// The format of the clip if Windows cannot play it: "HEVC" or "AV1".
-    pub fn missing_format(&self) -> Option<&'static str> {
-        self.link.with(|s| s.no_decoder).unwrap_or(None)
+    /// Why the clip cannot be opened.
+    pub fn trouble(&self) -> Option<Trouble> {
+        self.link.with(|s| s.trouble).unwrap_or(None)
     }
 
     /// Whether the clip is ready to play, and how far loading is (0 to 1).
@@ -370,7 +378,7 @@ mod tests {
         let mut decoder = ClipPlayer::open_clip(missing, 1.0, None).unwrap();
         decoder.thread.take().unwrap().join().unwrap();
         assert!(decoder.open_failed());
-        assert_eq!((decoder.sound_progress(), decoder.missing_format()), ((true, 1.0), None));
+        assert_eq!((decoder.sound_progress(), decoder.trouble()), ((true, 1.0), Some(Trouble::NoFile)));
     }
 
     #[test]

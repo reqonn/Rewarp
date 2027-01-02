@@ -438,7 +438,7 @@ fn shell_delete(path: &Path) -> (i32, bool) {
     let mut from = os_to_wide_null(path.as_os_str());
     from.push(0); // The list of paths needs its own closing zero.
     let mut flags = FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
-    if !crate::config::runs_tests() {
+    if crate::config::is_rewarp() {
         flags |= FOF_ALLOWUNDO;
     }
     let mut operation = SHFILEOPSTRUCTW {

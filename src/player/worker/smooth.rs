@@ -1,7 +1,7 @@
 //! Smoother pictures: tells the reader how they are to be made, and sees to it
 //! that the work for them never holds up the clip.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::super::effort::{Effort, Pace};
 use super::super::frame_pool::pixels_to_hold;
@@ -9,8 +9,20 @@ use super::super::video_reader::NO_BLUR;
 use super::Worker;
 use crate::motion_blur::{ready, Exposure};
 
-/// The same for all clips: what is too much for one is too much for the next.
-static EFFORT: Effort = Effort::new();
+/// The same for all clips: what is too much for one is too much for the next one
+/// like it. See [`kind`].
+static EFFORTS: [Effort; 4] = [const { Effort::new() }; 4];
+
+/// Twice as many pictures a second are twice the work.
+fn kind(pictures: f32) -> usize {
+    [40.0, 75.0, 150.0].iter().filter(|most| pictures > **most).count()
+}
+
+/// How far down the work is for a kind. What is too much for one with fewer
+/// pictures is too much for it as well.
+fn down_for(kind: usize) -> u8 {
+    EFFORTS[..=kind].iter().map(Effort::now).max().unwrap_or(0)
+}
 /// Pictures a second of a usual screen, which the length of an exposure is for.
 const SCREEN: u32 = 60;
 /// More of them a second would not look any smoother.
@@ -66,9 +78,12 @@ impl Smooth {
 
 impl Worker {
     pub(super) fn set_smoothness(&mut self, amount: f32) {
-        if self.gave_picture {
-            // Somebody chose it, so it is worth trying again.
-            EFFORT.start_over();
+        for effort in &EFFORTS {
+            match self.gave_picture {
+                // Somebody chose it, so it is worth trying again.
+                true => effort.start_over(),
+                false => effort.try_again(Instant::now()),
+            }
         }
         self.smooth.amount = amount;
     }
@@ -85,7 +100,7 @@ impl Worker {
             Exposure::smooth(self.smooth.amount, self.video.fps(), self.clock.rate, SCREEN, (f64::MIN, f64::MAX))
         };
         let step = self.playing.then(|| self.frame_gap());
-        let order = Order { light, size: self.smooth.size, step, effort: EFFORT.now() };
+        let order = Order { light, size: self.smooth.size, step, effort: down_for(self.kind()) };
         let before = self.smooth.order.replace(order);
         if before != Some(order) {
             self.obey(order, before);
@@ -93,7 +108,7 @@ impl Worker {
         let now = match order.light.is_none() {
             true => Smoothing::Works,
             false if self.video.cannot_blur() => Smoothing::Missing,
-            false if EFFORT.rests() => Smoothing::OnlyPaused,
+            false if order.effort >= NO_BLUR => Smoothing::OnlyPaused,
             false => Smoothing::Works,
         };
         if std::mem::replace(&mut self.smooth.told, now) != now {
@@ -133,11 +148,22 @@ impl Worker {
             return;
         }
         let shown = self.frame_gap().max(1.0 / self.video.fps() as f32) / self.clock.rate;
-        self.smooth.pace.add(took, f64::from(shown));
-        if self.now() - pts > LATE * self.clock.rate && self.smooth.pace.too_slow() {
-            EFFORT.is_too_slow(self.smooth.down);
+        let after = (pts - self.decoded) / self.clock.rate;
+        self.smooth.pace.add(took, f64::from(shown), f64::from(after));
+        let late = self.now() - pts > LATE * self.clock.rate;
+        if let Some(times) = self.smooth.pace.too_slow(late) {
+            EFFORTS[self.kind()].is_too_slow(self.smooth.down, self.video.less_work(times));
             self.smooth.pace = Pace::default();
         }
+    }
+
+    /// It goes on somewhere else: the way there says nothing about what follows.
+    pub(super) fn measure_anew(&mut self) {
+        self.smooth.pace = Pace::default();
+    }
+
+    fn kind(&self) -> usize {
+        kind(self.video.fps() as f32 * self.clock.rate)
     }
 }
 
@@ -146,7 +172,6 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::{Mutex, MutexGuard, PoisonError};
     use std::thread;
-    use std::time::Instant;
 
     use egui::ColorImage;
 
@@ -161,8 +186,20 @@ mod tests {
     fn one_at_a_time() -> MutexGuard<'static, ()> {
         static TURN: Mutex<()> = Mutex::new(());
         let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
-        EFFORT.start_over();
+        EFFORTS.iter().for_each(Effort::start_over);
         turn
+    }
+
+    /// Playing faster, or with more pictures, says nothing about the others.
+    #[test]
+    fn each_frame_rate_has_steps_of_its_own() {
+        let _turn = one_at_a_time();
+        assert_eq!([24.0, 30.0, 50.0, 60.0, 120.0, 144.0, 240.0].map(kind), [0, 0, 1, 1, 2, 2, 3]);
+        EFFORTS[kind(120.0)].is_too_slow(0, 1);
+        assert_eq!([0, 1, 2, 3].map(down_for), [0, 0, 1, 1]);
+        EFFORTS[kind(60.0)].is_too_slow(0, NO_BLUR);
+        assert_eq!([0, 1, 2, 3].map(down_for), [0, NO_BLUR, NO_BLUR, NO_BLUR]);
+        EFFORTS.iter().for_each(Effort::start_over);
     }
 
     /// A wall that goes by. `None` on machines without a real graphics card.
@@ -267,7 +304,7 @@ mod tests {
         let player = open(&clip, 0.5);
         let mut seen = 0;
         next(&player, &mut seen).unwrap();
-        EFFORT.is_too_slow(NO_BLUR - 1);
+        EFFORTS.iter().for_each(|effort| effort.is_too_slow(0, NO_BLUR));
         while player.smoothing() != Smoothing::OnlyPaused {
             next(&player, &mut seen).unwrap();
         }
@@ -279,7 +316,7 @@ mod tests {
         while next(&player, &mut seen).unwrap() * 10 > sharp * 8 {
             assert!(began.elapsed() < Duration::from_secs(30), "it stays sharp");
         }
-        EFFORT.start_over();
+        EFFORTS.iter().for_each(Effort::start_over);
     }
 
     /// On a PC that needs long for every jump there is no wrong picture on the

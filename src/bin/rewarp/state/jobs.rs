@@ -5,7 +5,6 @@ use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rewarp::ipc::TrimEdit;
 use rewarp::updater::ReleaseInfo;
 
 use super::{Made, RewarpUiState, Unfinished, UpdateStep};
@@ -227,34 +226,6 @@ impl RewarpUiState {
                 self.keep_trim(trim);
                 self.show_banner(format!("Nothing was copied: {error}"), now_secs);
             }
-        }
-    }
-
-    /// The trim of the open clip becomes a file, so it is not lost any more.
-    pub fn hand_out_trim(&mut self) -> Option<TrimEdit> {
-        let (starts_at, ends_at) = self.viewer.trim.range();
-        self.viewer.trim.taken = Some((starts_at, ends_at));
-        Some(TrimEdit {
-            id: self.viewer.clip?,
-            starts_at,
-            ends_at,
-            silent_tracks: self.viewer.muted_tracks.clone(),
-            smoothness: self.viewer.smoothness,
-            ..Default::default()
-        })
-    }
-
-    /// There is no file of it. If the clip was closed in the meantime, it opens
-    /// again.
-    pub(super) fn keep_trim(&mut self, trim: Option<TrimEdit>) {
-        let Some(trim) = trim else { return };
-        if self.viewer.clip != Some(trim.id) {
-            self.open_again(trim);
-        } else if self.viewer.trim.taken == Some((trim.starts_at, trim.ends_at)) {
-            self.viewer.trim.taken = None;
-        } else if self.viewer.trim.taken.is_none() && !crate::ui::has_unsaved_trim(self) {
-            // It was closed and opened by hand.
-            self.show_edit(trim);
         }
     }
 }

@@ -222,6 +222,15 @@ pub(super) fn clip_grid(
     }
 }
 
+/// How long a clip is, or that nothing could be read from its file.
+pub(in crate::ui) fn length_of(clip: &SavedClip) -> String {
+    if clip.is_readable() {
+        clip.length_text()
+    } else {
+        tr("Can't be opened").to_owned()
+    }
+}
+
 /// The name shown for a clip's game: "Unknown" when it is not known.
 pub(crate) fn game_label(game: &str) -> &str {
     if is_unknown_game(game) {

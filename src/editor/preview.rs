@@ -289,6 +289,7 @@ impl Preview {
             self.pos = 0.0;
         }
         self.playing = true;
+        self.s.effort.try_again(Instant::now());
         if let Ok(mut g) = self.s.st.lock() {
             if let Some(r) = g.run.as_mut().filter(|r| !r.go && r.from == self.pos) {
                 r.go = true;

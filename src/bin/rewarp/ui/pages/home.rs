@@ -306,7 +306,7 @@ fn latest(ui: &mut Ui, state: &mut RewarpUiState, rect: Rect, at: Pos2, clip: &S
     let font = FontId::new(big, semibold());
     let ago = clip.time_ago(rewarp::win32::unix_time());
     let size = crate::ui::file_size_text(clip.bytes);
-    let line = format!("{}  \u{b7}  {}  \u{b7}  {}  \u{b7}  {size}", library::game_label(&clip.game), tr(&ago), clip.length_text());
+    let line = format!("{}  \u{b7}  {}  \u{b7}  {}  \u{b7}  {size}", library::game_label(&clip.game), tr(&ago), library::length_of(clip));
     let y = row.top() - space::LG - 9.0;
     let mut x = at.x;
     if !library::is_unknown_game(&clip.game) {

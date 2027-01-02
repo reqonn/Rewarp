@@ -24,6 +24,14 @@ const MOST: [f64; 3] = [f64::MAX, 1280.0 * 720.0, 960.0 * 540.0];
 /// One step further than the last of them: no motion blur.
 pub(in crate::player) const NO_BLUR: u8 = MOST.len() as u8;
 
+/// The step to go on with where pictures of this size take so many `times` longer
+/// to make than they are shown. At best the work goes down as their pixels do, so
+/// steps that cannot be enough are left out.
+fn next_step(down: u8, times: f64, (w, h): (u32, u32)) -> u8 {
+    let pixels = |down: u8| MOST[usize::from(down)].min(f64::from(w) * f64::from(h));
+    (down + 1..NO_BLUR).find(|next| times * pixels(*next) <= pixels(down)).unwrap_or(NO_BLUR)
+}
+
 pub(super) struct Shutter {
     /// What it lets in for every picture.
     light: Exposure,
@@ -31,6 +39,9 @@ pub(super) struct Shutter {
     step: Option<f32>,
     /// They have to be made in the quickest way.
     quick: bool,
+    /// The step they are played with, and the size they are shown in.
+    down: u8,
+    shown: (u32, u32),
     /// Pictures that were read ahead and not handed out yet.
     ahead: VecDeque<Ahead>,
     /// The one after them that the card works on already.
@@ -59,7 +70,18 @@ impl Ahead {
 
 impl Default for Shutter {
     fn default() -> Self {
-        Self { light: Exposure::NONE, step: None, quick: false, ahead: VecDeque::new(), begun: None, runs: false, newest: None, broken: false }
+        Self {
+            light: Exposure::NONE,
+            step: None,
+            quick: false,
+            down: 0,
+            shown: (0, 0),
+            ahead: VecDeque::new(),
+            begun: None,
+            runs: false,
+            newest: None,
+            broken: false,
+        }
     }
 }
 
@@ -126,13 +148,18 @@ impl VideoReader {
         let down = down.max(u8::from(self.blitter.as_ref().is_some_and(Blitter::is_weak)));
         let most = MOST.get(usize::from(down));
         self.set_shutter(if most.is_some() { light } else { Exposure::NONE });
-        self.shutter.step = Some(step as f32);
+        (self.shutter.step, self.shutter.down, self.shutter.shown) = (Some(step as f32), down, self.size_out());
         if let Some(most) = most.filter(|_| down > 0 && self.shutter.opens()) {
             self.shutter.quick = true;
             let (w, h) = at_most(*most, self.size_out());
             self.fit_into(w, h);
         }
         down
+    }
+
+    /// The step to go on with, as they take so many `times` too long with this one.
+    pub(in crate::player) fn less_work(&self, times: f64) -> u8 {
+        next_step(self.shutter.down, times, self.shutter.shown)
     }
 
     /// `first`: the first picture that was read for it and not handed out. From
@@ -469,6 +496,15 @@ mod tests {
         // Upright ones have as many pixels.
         assert_eq!((small((1080, 1920)), at_most(MOST[2], (1080, 1920))), ((720, 1280), (540, 960)));
         assert_eq!(at_most(MOST[0], (7680, 4320)), (7680, 4320));
+    }
+
+    #[test]
+    fn steps_that_cannot_be_enough_are_left_out() {
+        let (large, small) = ((1920, 1080), (1190, 670));
+        assert_eq!([1.2, 3.0, 4.0, 4.1].map(|times| next_step(0, times, large)), [1, 2, 2, NO_BLUR]);
+        assert_eq!([1.2, 1.5, 1.6].map(|times| next_step(0, times, small)), [2, 2, NO_BLUR]);
+        assert_eq!([1.5, 4.0].map(|times| next_step(1, times, large)), [2, NO_BLUR]);
+        assert!([2, NO_BLUR].into_iter().all(|down| next_step(down, 1.1, large) == NO_BLUR));
     }
 
     /// The card turns out to be too slow while it plays: no picture is lost on the

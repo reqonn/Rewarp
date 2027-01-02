@@ -18,6 +18,7 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 fn main() {
+    rewarp::config::this_is_rewarp();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if rewarp::read_text::by_app::answer(&args) {
         return;

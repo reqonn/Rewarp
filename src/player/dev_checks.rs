@@ -129,6 +129,52 @@ mod viewer_bench {
 }
 
 #[cfg(test)]
+mod steps_bench {
+    use super::super::video_reader::NO_BLUR;
+    use super::*;
+    use crate::motion_blur::{ready, Exposure};
+
+    /// How long smoother pictures take with each step down:
+    /// `REWARP_TEST_CLIP=<mp4> REWARP_TEST_BLUR=0.5 cargo test --release --lib smooth_steps_bench -- --ignored --nocapture`
+    /// in the size `REWARP_TEST_SIZE=1920x1080`, from the second `REWARP_TEST_FROM` on,
+    /// `REWARP_TEST_RATE=2` times as fast.
+    #[test]
+    #[ignore = "needs a clip of your own"]
+    fn smooth_steps_bench() {
+        let set = |name: &str| std::env::var(name).ok();
+        let number = |name: &str, or: f32| set(name).and_then(|v| v.parse().ok()).unwrap_or(or);
+        let Some(path) = set("REWARP_TEST_CLIP") else { return };
+        let size = set("REWARP_TEST_SIZE").and_then(|v| v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))));
+        let ((w, h), from, rate) = (size.unwrap_or((1190, 670)), number("REWARP_TEST_FROM", 0.0), number("REWARP_TEST_RATE", 1.0));
+        while !ready() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let (pool, never) = (SpareFrames::new(), AtomicBool::new(false));
+        for down in 0..=NO_BLUR {
+            let mut reader = VideoReader::open(Path::new(&path)).expect("open");
+            // As the player does it: not more than 120 a second.
+            let step = (1.0 / reader.fps().max(1) as f32).max(rate / 120.0);
+            reader.fit_into(w, h);
+            let light = Exposure::smooth(number("REWARP_TEST_BLUR", 0.5), reader.fps(), rate, 60, (f64::MIN, f64::MAX));
+            let on = reader.play_with_shutter(light, f64::from(step), down);
+            reader.seek(from);
+            let (mut at, mut took) = (from, Vec::new());
+            let began = Instant::now();
+            while took.len() < 90 && began.elapsed() < Duration::from_secs(6) {
+                let t = Instant::now();
+                let Some((pts, _)) = reader.next_frame_at(at, &pool, &never) else { break };
+                took.push(t.elapsed().as_secs_f32() * 1000.0);
+                at = pts + step * 0.5;
+            }
+            let (first, rest) = took.split_at(took.len().min(8));
+            let mean = rest.iter().sum::<f32>() / rest.len().max(1) as f32;
+            let first: Vec<String> = first.iter().map(|ms| format!("{ms:.0}")).collect();
+            println!("step {down} (on {on}) at {:?}: {mean:.1} ms each, shown for {:.1}; the first ones {}", reader.size_out(), step * 1000.0 / rate, first.join(" "));
+        }
+    }
+}
+
+#[cfg(test)]
 mod open_cost {
     use super::*;
     #[test]

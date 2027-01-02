@@ -400,6 +400,7 @@ fn settings_changed_during_a_move_keep_the_new_folder() {
 fn clips_are_never_put_where_rewarp_removes_old_files() {
     let (mut state, recorder) = test_state();
     let own = AppConfig::rewarp_folder();
+    assert!(own.starts_with(std::env::temp_dir()), "not the folder of whoever runs this");
     let before = state.snapshot.config.library.folder.clone();
     for folder in [own.clone(), own.join("exports")] {
         state.use_clips_folder(folder.to_string_lossy().into_owned(), 0.0);

@@ -378,6 +378,13 @@ impl RecorderCore {
         &self.data_dir
     }
 
+    /// The list of clips on a connection of its own, for long work that must
+    /// not hold up this state.
+    pub(super) fn open_list(core: &Core) -> Result<ClipStore, String> {
+        let data_dir = hold(core).data_dir.clone();
+        ClipStore::open_in(&data_dir)
+    }
+
     pub(super) fn track_game(&mut self, game: &RunningGame) {
         super::lifecycle::source_changed();
         if self.game_now.as_ref() != Some(&game.display_name) {
@@ -635,7 +642,7 @@ pub(super) fn with_library<T>(
     work: impl FnOnce(&ClipStore) -> Result<T, String>,
 ) -> Result<T, String> {
     let shared_only = hold(core).library_in_memory;
-    match (!shared_only).then(ClipStore::open_own) {
+    match (!shared_only).then(|| RecorderCore::open_list(core)) {
         Some(Ok(own)) => work(&own),
         _ => work(&hold(core).library),
     }

@@ -14,6 +14,7 @@ mod player;
 mod recorder;
 #[cfg(test)]
 mod tests;
+mod unsaved;
 mod uploads;
 mod viewer;
 
@@ -212,6 +213,7 @@ pub struct RewarpUiState {
     updates: jobs::Updates,
     export: making::ExportJobs,
     sound_tracks: Option<viewer::AudioTracks>,
+    unsaved: unsaved::Unsaved,
     #[cfg(test)]
     outbox: Option<tests::FakeRecorder>,
 }
@@ -268,6 +270,7 @@ impl RewarpUiState {
             updates: jobs::Updates::new(),
             export: Default::default(),
             sound_tracks: None,
+            unsaved: Default::default(),
             #[cfg(test)]
             outbox: None,
         }

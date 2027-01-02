@@ -90,6 +90,7 @@ const THREADS_END_WITHIN: Duration = Duration::from_secs(5);
 const SAVES_END_WITHIN: Duration = Duration::from_secs(120);
 
 fn main() {
+    rewarp::config::this_is_rewarp();
     rewarp::win32::harden_dll_search_order();
     rewarp::win32::enable_per_monitor_dpi_awareness();
     // A scripted run stays beside the installed recorder and changes nothing

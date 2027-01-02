@@ -242,13 +242,7 @@ fn program_from_stem(stem: &str) -> &'static str {
 
 /// Tests and development runs must stay out of the user's log.
 fn is_test_program() -> bool {
-    crate::scripted::has_input() || is_cargo_test_stem(&program_stem())
-}
-
-/// Cargo names test programs `<name>-<16 hexadecimal digits>`.
-fn is_cargo_test_stem(stem: &str) -> bool {
-    stem.rsplit_once('-')
-        .is_some_and(|(_, hash)| hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+    crate::scripted::has_input() || !crate::config::is_rewarp()
 }
 
 fn time_text(unix: i64) -> String {

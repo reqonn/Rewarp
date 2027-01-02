@@ -26,7 +26,8 @@ pub use clip_length::ReplayLength;
 pub use encoder_load::encoder_keeps_up;
 pub use frame_rate::FrameRate;
 pub use normalize::{put_right, QP_RANGE};
-pub(crate) use paths::runs_tests;
+pub(crate) use paths::is_rewarp;
+pub use paths::this_is_rewarp;
 pub use settings::{
     AppConfig, AppSettings, AutoClipSettings, AutoMoments, CloudSettings, EncoderSpeed, GameProfile, GameSettings, OwnSound, Hotkeys, LibrarySettings,
     LimitSettings, MicSettings, ProgramSound, ReplaySettings, ScreenshotSettings, SharingSettings, SoundSettings, TrashedFolder, TrashedSubfolder,

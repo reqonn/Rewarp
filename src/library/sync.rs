@@ -21,7 +21,9 @@ impl Looked {
 
 impl ClipStore {
     /// Removes clips whose file is gone. With `seen_missing`, only those that
-    /// were missing the last time too (a file may be replaced right now).
+    /// were missing the last time too (a file may be replaced right now), and
+    /// only in the clips folder: this is asked for all the time, and other
+    /// drives may sleep.
     ///
     /// When every clip is missing, it is the drive that is gone: an error, and
     /// nothing is removed.
@@ -37,12 +39,11 @@ impl ClipStore {
         let trashed = self.ids_in_trash()?;
         // A deleted one is not put back from a copy that lies beside it.
         let is_back = |c: &SavedClip| !trashed.contains(&c.id) && put_back(Path::new(&c.file));
-        let (present, missing): (Vec<_>, Vec<_>) = self
-            .clips("", [])?
-            .into_iter()
-            .filter(|c| is_inside(root, Path::new(&c.file)))
-            // Not allowed to look is not gone.
-            .partition(|c| Path::new(&c.file).try_exists().unwrap_or(true) || is_back(c));
+        // Not allowed to look is not gone.
+        let is_there = |c: &SavedClip| Path::new(&c.file).try_exists().unwrap_or(true) || is_back(c);
+        let (inside, elsewhere): (Vec<_>, Vec<_>) =
+            self.clips("", [])?.into_iter().partition(|c| is_inside(root, Path::new(&c.file)));
+        let (present, missing): (Vec<_>, Vec<_>) = inside.into_iter().partition(is_there);
         let (gone_from_trash, mut missing): (Vec<_>, Vec<_>) = missing.into_iter().partition(|c| trashed.contains(&c.id));
         if present.is_empty() && missing.len() >= 5 {
             let n = missing.len();
@@ -52,6 +53,17 @@ impl ClipStore {
             let now: HashSet<i64> = missing.iter().map(|c| c.id).collect();
             missing.retain(|c| seen.contains(&c.id));
             *seen = now;
+        } else {
+            let mut folders = HashMap::new();
+            let would_be_found = |c: &SavedClip| is_in_reach(Path::new(&c.file), root, &mut folders);
+            let mut lost: Vec<_> = elsewhere.into_iter().filter(would_be_found).filter(|c| !is_there(c)).collect();
+            if !lost.is_empty() {
+                // One that is written or renamed right now is there again in a
+                // moment. Nothing would find it here once it is off the list.
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                lost.retain(|c| !is_there(c));
+            }
+            missing.extend(lost);
         }
         missing.extend(gone_from_trash);
         // The drive can have gone while this looked.
@@ -283,6 +295,18 @@ impl ClipStore {
         }
         Ok(())
     }
+}
+
+/// Whether a file outside the clips folder would be found if it were there. The
+/// drives of the clips folder and of Windows are. Another one may only be
+/// unplugged, and then the folder of the file is not there either. `folders`
+/// remembers the answers, as a drive in the network can take long with each.
+fn is_in_reach(file: &Path, root: &Path, folders: &mut HashMap<PathBuf, bool>) -> bool {
+    let windows = std::env::var_os("SystemDrive").map(PathBuf::from);
+    let mut drives = root.ancestors().last().into_iter().chain(windows.as_deref());
+    let folder = file.parent().unwrap_or(file);
+    drives.any(|drive| is_inside(drive, file))
+        || *folders.entry(folder.to_path_buf()).or_insert_with(|| folder.is_dir())
 }
 
 /// Where the clips folder was when this file had the same place in it. `None`

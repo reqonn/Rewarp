@@ -1,6 +1,7 @@
 //! What the video place says while there is no video.
 
 use super::*;
+use rewarp::player::Trouble;
 use rewarp::ui_kit::theme::text;
 use std::f32::consts::TAU;
 use std::time::Duration;
@@ -12,9 +13,10 @@ pub(super) fn paint_player_status(p: &egui::Painter, state: &RewarpUiState, rect
     let rounding = Rounding::same(if state.viewer.fullscreen { 0.0 } else { VIDEO_RADIUS });
     if state.player.decoder.as_ref().is_none_or(|d| d.open_failed()) {
         p.rect_filled(rect, rounding, color::SCRIM);
-        let words = match state.player.decoder.as_ref().and_then(|d| d.missing_format()) {
-            Some("HEVC") => tr("Install \"HEVC Video Extensions\" from the Microsoft Store to play this clip"),
-            Some(_) => tr("Install \"AV1 Video Extension\" from the Microsoft Store to play this clip"),
+        let words = match state.player.decoder.as_ref().and_then(|d| d.trouble()) {
+            Some(Trouble::NoDecoder("HEVC")) => tr("Install \"HEVC Video Extensions\" from the Microsoft Store to play this clip"),
+            Some(Trouble::NoDecoder(_)) => tr("Install \"AV1 Video Extension\" from the Microsoft Store to play this clip"),
+            Some(Trouble::NoFile) => tr("The file of this clip can't be found"),
             None => tr("This clip could not be opened"),
         };
         p.text(rect.center(), egui::Align2::CENTER_CENTER, words, text::title(), color::TEXT);

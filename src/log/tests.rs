@@ -122,8 +122,6 @@ fn tidying_moves_and_deletes_old_files() {
 #[test]
 fn programs_are_told_apart() {
     assert!(is_test_program());
-    assert!(!is_cargo_test_stem("rewarp-0123456789abcde"));
-    assert!(!is_cargo_test_stem("Rewarp"));
     assert_eq!(program_from_stem("Rewarp-Recorder"), "recorder");
     assert_eq!(program_from_stem("Rewarp-SETUP-x64"), "installer");
     assert_eq!(program_from_stem("Rewarp"), "app");
