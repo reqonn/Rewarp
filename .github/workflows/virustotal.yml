@@ -5,12 +5,16 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "look: compare with files of other projects"
+        description: "look: compare with files of other projects. builds: make test builds and scan them"
         required: true
 
 permissions:
   contents: read
   actions: read
+
+env:
+  PLAIN: -C target-feature=+crt-static
+  UCRT: -C target-feature=+crt-static -C link-arg=/NODEFAULTLIB:libucrt.lib -C link-arg=/DEFAULTLIB:ucrt.lib
 
 jobs:
   look:
@@ -27,3 +31,64 @@ jobs:
           name: look
           path: look.json
           retention-days: 1
+
+  build:
+    if: github.event.inputs.tag == 'builds'
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [plain-1, plain-2, settings, ucrt, local, thin, small, small-settings]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - name: Build
+        shell: bash
+        env:
+          NAME: ${{ matrix.name }}
+        run: |
+          home=$(cygpath -w "${CARGO_HOME:-$HOME/.cargo}") here=$(cygpath -w "$PWD")
+          settings="$UCRT -C control-flow-guard=yes -C link-arg=/CETCOMPAT -C link-arg=/RELEASE -C link-arg=/DEPENDENTLOADFLAG:0x800 --remap-path-prefix=$home=cargo --remap-path-prefix=$here=rewarp"
+          export RUSTFLAGS="$PLAIN"
+          what="--bin rewarp --bin rewarp-recorder"
+          case "$NAME" in
+            settings) RUSTFLAGS="$settings" ;;
+            ucrt) RUSTFLAGS="$UCRT" ;;
+            thin) export CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 ;;
+            local) rm -r src/https src/https.rs; cp test-builds/local/https.rs src/https.rs; cp test-builds/local/secret.rs src/cloud/secret.rs; what="--bin rewarp" ;;
+            small) what="--examples" ;;
+            small-settings) what="--examples"; RUSTFLAGS="$settings" ;;
+          esac
+          cargo build --release --locked $what
+          mkdir -p "out/$NAME"
+          if [ "$what" = --examples ]; then cp target/release/examples/{hello,window,panel}.exe "out/$NAME"; else cp target/release/rewarp*.exe "out/$NAME"; fi
+          sha256sum "out/$NAME"/*
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: build-${{ matrix.name }}
+          path: out
+          retention-days: 2
+
+  scan:
+    needs: build
+    if: always() && github.event.inputs.tag == 'builds'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: build-*
+          path: files
+          merge-multiple: true
+      - name: Scan them twice
+        env:
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
+        run: node test-builds/scan.mjs files
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: scan
+          path: scan.json
+          retention-days: 5

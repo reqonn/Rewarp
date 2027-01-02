@@ -4,7 +4,7 @@ const API = 'https://www.virustotal.com/api/v3';
 let last = 0;
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export async function ask(path, init = {}) {
-  for (let n = 0; n < 8; n++) {
+  for (let n = 0; n < 30; n++) {
     await sleep(Math.max(0, last + 15500 - Date.now()));
     last = Date.now();
     const r = await fetch(path.startsWith('http') ? path : API + path, { ...init, headers: { 'x-apikey': KEY, ...(init.headers ?? {}) } }).catch((e) => ({ status: 0, text: async () => String(e) }));
