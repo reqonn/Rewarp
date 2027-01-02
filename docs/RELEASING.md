@@ -33,7 +33,7 @@ If something is wrong, that workflow publishes nothing and puts "stopped" into
 the title of the draft. Look at its run, then start it by hand with the tag. To
 publish without waiting for the Store, publish the draft by hand, and start the
 workflow with the tag once the Store has the version: it adds the signed file.
-Until then that button in the README leads to the signed file of the version before.
+Until then the README links to the signed file of the version before.
 
 ## False positives
 
