@@ -6,9 +6,10 @@
 //! - Navigation and buttons are greyscale. The main button is white.
 //! - The accent colour is reserved for "live" state: toggles, tick-boxes,
 //!   the playhead, recording indicators.
-//! - The user chooses the theme (the greys) and the accent colour, so nothing
-//!   keeps one of those in a constant.
+//! - The user chooses the theme (the greys), which brings an accent colour along,
+//!   and can take another accent. So nothing keeps one of those in a constant.
 
+pub mod accent;
 pub mod color;
 
 use egui::{Color32, FontFamily, FontId};

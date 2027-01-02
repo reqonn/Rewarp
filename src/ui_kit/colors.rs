@@ -45,6 +45,13 @@ fn to_hsv(c: Rgb, before: Hsv) -> Hsv {
     [h / 6.0, by / most, most]
 }
 
+/// Where it is on the circle of hues, 0 to 1. `None`: too close to grey to have one.
+pub(super) fn hue_of(c: Rgb) -> Option<f32> {
+    const LEAST: f32 = 0.12;
+    let [hue, strength, _] = to_hsv(c, [0.0; 3]);
+    (strength >= LEAST).then_some(hue)
+}
+
 /// "#FF3B30", with or without the sign.
 fn read_code(code: &str) -> Option<Rgb> {
     let code = code.trim().trim_start_matches('#');

@@ -59,8 +59,9 @@ code wins; update this file in the same change.
    layers: dialogs, menus, popovers.
 2. **Greyscale chrome, colourful content.** Navigation, buttons and icons are
    grey or white. Colour comes from clip thumbnails and game art.
-3. **One accent, used sparingly.** Lime green (`#b6f03c`), or the colour the
-   user takes in its place, marks
+3. **One accent, used sparingly.** It comes with the theme: lime green
+   (`#b6f03c`) with black, white with gray, a light blue with blue and so on. The
+   user can take any other colour in its place. It marks
    what is on or chosen (switches, ticks, the picked tile or filter, the open
    tool) and the main action of a screen. Sliders and handles are white, other
    buttons white or grey. The editor's tracks have a hue each, see
@@ -89,7 +90,8 @@ code wins; update this file in the same change.
   drawn from the middle of its lane, up and down.
 - **Themes**: black, gray, blue, teal, green, purple, pink, red, and any colour of
   the user's own. Each is made of one colour: a little of it lies behind everything,
-  and every grey takes on some of it, the rail and the top bar too. Text, red, amber
+  and every grey takes on some of it, the rail, the top bar and the bars of the player
+  too. Each brings the accent of its hue (`theme::accent`). Text, red, amber
   and the tracks of the editor stay the same. All are dark, so the white logo can
   always be seen. The cards, menus and bars the recorder draws itself take the same
   colours.

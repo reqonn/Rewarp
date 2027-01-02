@@ -48,6 +48,8 @@ greys! {
     bg = 11, 11, 12;
     /// Window background: behind the rail, library panel and frame.
     side = 0, 0, 0;
+    /// Lies over the app, behind an open clip.
+    veil = 6, 8, 13;
     /// Cards, inputs, grouped setting blocks.
     surface = 20, 20, 21;
     /// Secondary buttons, selected rows, dropdowns.

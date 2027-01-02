@@ -283,7 +283,7 @@ fn latest(ui: &mut Ui, state: &mut RewarpUiState, rect: Rect, at: Pos2, clip: &S
     let over = ui.rect_contains_pointer(shown);
     let round = Rounding { nw: radius::LG, ne: radius::LG, sw: 0.0, se: 0.0 };
     let played = clip_picture(ui, state, rect, round, clip, over);
-    crate::drawing::paint_rounded(ui.painter(), shade(ui.ctx()).id(), rect, round, place::WHOLE, Color32::WHITE);
+    crate::drawing::paint_rounded(ui.painter(), shade(ui.ctx(), color::bg()).id(), rect, round, place::WHOLE, Color32::WHITE);
 
     let row = Rect::from_min_max(Pos2::new(at.x, at.y - 38.0), Pos2::new(rect.right() - space::XXL, at.y));
     let mut c = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)));
@@ -335,10 +335,11 @@ fn latest(ui: &mut Ui, state: &mut RewarpUiState, rect: Rect, at: Pos2, clip: &S
 }
 
 /// Darkens the big picture at the left, for the text, and lets its lower end
-/// go over into the page. A picture, so that it can have round corners.
-fn shade(ctx: &egui::Context) -> egui::TextureHandle {
+/// go over into the page, which is `back`. A picture, so that it can have round
+/// corners. Made again with another theme.
+fn shade(ctx: &egui::Context, back: Color32) -> egui::TextureHandle {
     let id = Id::new("page_home_shade");
-    if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+    if let Some((_, t)) = ctx.data(|d| d.get_temp::<(Color32, egui::TextureHandle)>(id)).filter(|(of, _)| *of == back) {
         return t;
     }
     const N: usize = 128;
@@ -351,10 +352,10 @@ fn shade(ctx: &egui::Context) -> egui::TextureHandle {
         let (x, y) = ((i % N) as f32 / (N - 1) as f32, (i / N) as f32 / (N - 1) as f32);
         let side = 0.8 * (1.0 - smooth(x / 0.65));
         let foot = smooth((y - 0.3) / 0.68);
-        *dot = color::bg().gamma_multiply(1.0 - (1.0 - side) * (1.0 - foot));
+        *dot = back.gamma_multiply(1.0 - (1.0 - side) * (1.0 - foot));
     }
     let t = ctx.load_texture("home_shade", img, egui::TextureOptions::LINEAR);
-    ctx.data_mut(|d| d.insert_temp(id, t.clone()));
+    ctx.data_mut(|d| d.insert_temp(id, (back, t.clone())));
     t
 }
 
@@ -367,4 +368,19 @@ fn empty_hero(ui: &mut Ui, state: &mut RewarpUiState, rect: Rect) {
     let combo = state.snapshot.config.keys.save_clip.clone();
     let kw = widgets::keycap_width(ui, &combo);
     widgets::keycap(ui, Pos2::new(rect.center().x - kw / 2.0, rect.center().y + 60.0), &combo);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// It went over into the black page after another theme was chosen.
+    #[test]
+    fn the_big_picture_goes_over_into_the_page_of_every_theme() {
+        let ctx = egui::Context::default();
+        let (red, blue) = (Color32::from_rgb(40, 10, 10), Color32::from_rgb(10, 10, 40));
+        let first = shade(&ctx, red).id();
+        assert_eq!(shade(&ctx, red).id(), first, "made once");
+        assert_ne!(shade(&ctx, blue).id(), first);
+    }
 }
